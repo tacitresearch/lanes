@@ -25,7 +25,7 @@ open Lanes.Db Std.Async
 universe u v
 
 /-- Runtime options for serving an `Effect.Router Q Cmd Ext E` on per-core event loops.
-DB `.query`, `.liveQuery`, and `.txn` run directly on each core's `Cores.EffectDriver` (zero
+DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.EffectDriver` (zero
 offload hop); only `.hashPassword`, `.verifyPassword`, `.httpCall`, `.ext`, and `.ext`-bearing
 `StreamSource` pulls offload off the core thread. -/
 structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
@@ -82,11 +82,13 @@ def verifyPasswordIO (cfg : Auth.Password) (pw stored : String) : IO Bool := do
     | .wrong => return false
 
 def execOffloadIO {Ext : Type → Type} {β : Type} (opts : EffectOptions Ext)
-    (httpPool : Client.Pool) : Effect.OffloadOp Ext β → IO β
+    (httpPool : Client.Pool) (mint : String → Db.Version → List Db.Span → BaseIO Effect.LiveToken) :
+    Effect.OffloadOp Ext β → IO β
   | .hashPassword pw => hashPasswordIO opts.password pw
   | .verifyPassword pw stored => verifyPasswordIO opts.password pw stored
   | .randomBytes n => Random.randomBytes n.toUSize
   | .httpCall outReq => defaultEffectHttpCall httpPool outReq
+  | .liveToken topic v spans => mint topic v spans
   | .ext op => opts.runExt op
 
 partial def evalPullStepIO {Ext : Type → Type} {S : Type}

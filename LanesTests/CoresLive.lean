@@ -36,10 +36,10 @@ def router : Effect.Router CoreQ CoreCmd :=
     endpoints := [
       Effect.Endpoint.eff "commit" (TypedRoute.get (.seg "commit"))
         (policy := { csrf := false, securityHeaders := false })
-        (fun _ _ _ => .txn (.call true) fun o => .pure (renderResult o)),
+        (fun _ _ _ => .txn (.call true) fun o => .done (renderResult o)),
       Effect.Endpoint.eff "abort" (TypedRoute.get (.seg "abort"))
         (policy := { csrf := false, securityHeaders := false })
-        (fun _ _ _ => .txn (.call false) fun o => .pure (renderResult o))] }
+        (fun _ _ _ => .txn (.call false) fun o => .done (renderResult o))] }
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
@@ -825,28 +825,28 @@ def appServeLive : IO (List (String × Bool)) := do
     cors := some { origins := .allowList ["https://eff.example"] }
     endpoints := [
       Effect.Endpoint.eff "ping" (.get (.seg "ping")) { csrf := false, securityHeaders := false }
-        fun () () _ => .pure (.text "pong\n"),
+        fun () () _ => .done (.text "pong\n"),
       Effect.Endpoint.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let r ← Effect.RouteEff.runQuery (fun () => "from-query")
+          let r ← Effect.RouteProgram.runQuery (fun () => "from-query")
           return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
       Effect.Endpoint.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let v ← Effect.RouteEff.runExt (pure "from-ext\n")
+          let v ← Effect.RouteProgram.runExt (pure "from-ext\n")
           return .text v,
       Effect.Endpoint.eff "pw" (.post (.seg "pw")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let h ← Effect.RouteEff.hashPw "secret"
-          let ok ← Effect.RouteEff.verifyPw "secret" h
-          let bad ← Effect.RouteEff.verifyPw "wrong" h
+          let h ← Effect.RouteProgram.hashPw "secret"
+          let ok ← Effect.RouteProgram.verifyPw "secret" h
+          let bad ← Effect.RouteProgram.verifyPw "wrong" h
           return .text (if ok && !bad then "pw-ok\n" else "pw-bad\n"),
       Effect.Endpoint.effResult "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
         fun () () _ =>
-          Effect.RouteEff.streamResp 200 [("content-type", "text/html; charset=utf-8")]
+          Effect.RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
       Effect.Endpoint.effResult "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
         fun () () _ =>
-          Effect.RouteEff.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
+          Effect.RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
             init := 0
             step := fun n =>
@@ -855,7 +855,7 @@ def appServeLive : IO (List (String × Bool)) := do
               else .done },
       Effect.Endpoint.effResult "ws" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
         fun () () _ =>
-          Effect.RouteEff.wsUpgrade (S := String × Nat) {
+          Effect.RouteProgram.wsUpgrade (S := String × Nat) {
             origin := .allowAny
             onConnect := fun () => some ("user-1", 0)
             onMessage := fun (tag, n) msg =>
@@ -882,7 +882,7 @@ def appServeLive : IO (List (String × Bool)) := do
     endpoints := [
       Effect.Endpoint.effResult "ws-disc" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
         fun () () _ =>
-          Effect.RouteEff.wsUpgrade (S := Nat) {
+          Effect.RouteProgram.wsUpgrade (S := Nat) {
             origin := .allowAny
             onConnect := fun () => some 7
             onMessage := fun n _ => (n + 1, [.send (.text s!"count={n + 1}")])
@@ -1014,7 +1014,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     endpoints := [
       Effect.Endpoint.eff "peer" (.get (.seg "peer")) { csrf := false, securityHeaders := false }
         fun () () ctx =>
-          .pure (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
+          .done (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
     ]
   }
   -- 3. On-loop Memory.Database.store with offload_max := 0
@@ -1041,11 +1041,11 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
       Effect.Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
           let body := ctx.request.text?.getD ""
-          let res ← Effect.RouteEff.runTxn (putKv k body)
+          let res ← Effect.RouteProgram.runTxn (putKv k body)
           return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
       Effect.Endpoint.eff "get" (.get ("kv" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () _ => do
-          let res ← Effect.RouteEff.runQuery (getKv k)
+          let res ← Effect.RouteProgram.runQuery (getKv k)
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }

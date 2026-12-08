@@ -87,6 +87,19 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Retry.half_le_backoff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.half_le_backoff
 
+-- Lanes.Db.Program
+/-- info: 'Lanes.Db.Program.Of.fold_step' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.fold_step
+
+/-- info: 'Lanes.Db.Program.Of.fold_bind' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.fold_bind
+
+/-- info: 'Lanes.Db.Program.Of.bind_done' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.bind_done
+
+/-- info: 'Lanes.Db.Program.Of.bind_assoc' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Program.Of.bind_assoc
+
 -- Lanes.Db.LiveSound
 /-- info: 'Lanes.Db.Live.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.step_bound

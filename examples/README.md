@@ -85,8 +85,8 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 `Http.Effect.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's
 `Effect.Router` with no socket: each request runs through `Router.decide`, policy
-checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's pure `RouteEff`
-(`QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, streaming,
+checks (auth, authz, CSRF, body limits, CORS, rate limits), and the route's program (`RouteProgram`,
+folded as production folds it: `QueryM`, `TxnM`, live queries, password hashing/verification, outbound HTTP mocks, streaming,
 and WebSocket handshakes) against a typed in-memory schema database, returning the updated
 `Loopback` and `Http.Response`. It is pure, so a test is a value; the database carries over from
 one exchange to the next, and `lb.atTime now_ms` advances the deterministic clock between two

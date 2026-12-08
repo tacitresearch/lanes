@@ -8,7 +8,5 @@ Cores.Dispatch 5
 Place.lost 1
 Model.Outside 26
 ofOutside 12
-RouteEff.lower 6
-Program.perform 1
 WsAction 11
 Effect.Router 85

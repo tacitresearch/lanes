@@ -30,28 +30,28 @@ def asksRouter : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn addTxn with
+            match ← RouteProgram.runTxn addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "count" (TypedRoute.get (.seg "count"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runQuery countQuery with
+            match ← RouteProgram.runQuery countQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "mode" (TypedRoute.get (.seg "mode"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runQuery modeQuery with
+            match ← RouteProgram.runQuery modeQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn modeTxn with
+            match ← RouteProgram.runTxn modeTxn with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -63,14 +63,14 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router (QueryM PgSt
         Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn txn with
+            match ← RouteProgram.runTxn txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.eff "none" (TypedRoute.get (.seg "none"))
           (policy := { csrf := false, securityHeaders := false })
           (fun () () _ => do
-            match ← RouteEff.runTxn txn with
+            match ← RouteProgram.runTxn txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :

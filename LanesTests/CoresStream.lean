@@ -38,12 +38,12 @@ def answering : Effect.Router CoreQ CoreCmd :=
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
-          | ["events"] | ["endless"] => some fun _ _ => .pure Response.events
-          | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .pure Response.stream
+          | ["events"] | ["endless"] => some fun _ _ => .done Response.events
+          | ["large"] | ["texts"] | ["orphan"] => some fun _ _ => .done Response.stream
           | ["called"] => some fun _ _ => .txn (.call true) fun o =>
-            .pure (.stream 200 [] [(renderResult o).body])
-          | ["upload"] | ["commit"] => some fun _ _ => .txn (.call true) fun o => .pure (renderResult o)
-          | ["abort"] => some fun _ _ => .txn (.call false) fun o => .pure (renderResult o)
+            .done (.stream 200 [] [(renderResult o).body])
+          | ["upload"] | ["commit"] => some fun _ _ => .txn (.call true) fun o => .done (renderResult o)
+          | ["abort"] => some fun _ _ => .txn (.call false) fun o => .done (renderResult o)
           | _ => none }] }).mount (U := Unit) {
     prefixSegs := ["sink"]
     rateLimit := some {
@@ -54,7 +54,7 @@ def answering : Effect.Router CoreQ CoreCmd :=
         method := .post
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ => .pure (.response (.text "sunk\n")) }] }
+        match? := fun _ => some fun _ _ => .done (.response (.text "sunk\n")) }] }
 
 /-- What answers the pulls of the streams whose heads `answering` opened directly, and says that
 `endless` was pulled. -/

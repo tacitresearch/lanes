@@ -47,9 +47,10 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    (`Http.serveDispatch`). One thread accepts, and gives each connection to the core that
    holds the fewest (`Http.Acceptor`).
 2. The router parses the request into a typed value, enforces body size, CORS, authentication,
-   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a pure
-   `Effect.RouteEff` computation (pure routes finish inline on the core; crypto, outbound HTTP, or
-   app extensions offload via `Cores.Place.offloadCancellable`).
+   role authorization, and CSRF rules (`Effect.Router.decide`), and produces a route program
+   (`Effect.RouteProgram`, a `Db.Program.Of`). The core folds it (`Db.Program.Of.fold`), as
+   `Loopback` and `Check.Service` do: a finished program answers inline; crypto, outbound HTTP, or
+   app extensions offload via `Cores.Place.offloadCancellable`.
 3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
 4. The core starts the store's call for it on the core's `Db.EffectDriver`, under the request's
    id, recording its continuation in the core's pending table.
@@ -61,7 +62,7 @@ API `SubRouter`s, off-core Argon2id extension effect, and live timeline), on Pos
    1-RTT pipelined batches). Read-only queries (`QueryM`) carry no write constructors by type;
    standalone read-only SQL (`RawQuery`, `Lanes/Db/RawSql.lean`) stays strictly outside `DbM`.
 7. The core hands the store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) back to
-   the `RouteEff` continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
+   the program's continuation and hands the rendered response to the gate (`Gate.Pending.receive`).
    A call that `.failed` or `.aborted` did nothing, and one whose outcome is `.unknown` may have
    committed: routes distinguish the two (`503` vs `504` by default). If the request's deadline
    passed first, the gate has answered `504` (`Gate.Pending.expire`), and drops the late answer.
@@ -112,7 +113,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   so that a lost notification costs at most `Config.interval` re-checks.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
-  meet none of them leaves its answer as it was. A store answers a live query (`Effect.RouteEff.liveQuery`)
+  meet none of them leaves its answer as it was. A store answers a live query (`Db.Program.Of.watch`)
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`SqlOp.spans`), and announces
   each commit's changes to live tables (`Db.Announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).

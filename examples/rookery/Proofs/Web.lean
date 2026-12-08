@@ -16,7 +16,7 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
       ep.matchesReq r = true → ep.policy.auth = .required)
     (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
-    ((Web.router config s).decide req).isPure = true := by
+    ((Web.router config s).decide req).isDone = true := by
   refine Router.forall_protected_routes (Web.router config s) req fun ep hmem r hr hmatch => ?_
   have hauth := hprot ep hmem r hr hmatch
   refine ⟨hauth, ?_⟩
@@ -63,7 +63,7 @@ theorem router_protected_requires_auth (config : Config) (s : Web.Settings) (req
         "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"])
     (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
-    ((Web.router config s).decide req).isPure = true :=
+    ((Web.router config s).decide req).isDone = true :=
   router_requires_auth config s req
     (fun ep hmem r hr hm => (router_protected config s ep hmem).mpr (hmatch ep hmem r hr hm))
     hbrowser hapi
@@ -74,7 +74,7 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
     (hmut : req.method.isMutating = true)
     (hnotApi : Http.Endpoint.stripPrefix ["api"] req.path = none)
     (hfail : (Web.browserAuth s).checkCsrf req ((Web.browserAuth s).authenticate req) = false) :
-    ((Web.router config s).decide req).isPure = true := by
+    ((Web.router config s).decide req).isDone = true := by
   refine Router.forall_mutating_routes (Web.router config s) req hmut fun ep hmem hmatch => ?_
   have hnorm : (Web.router config s).normalizeReq req = req := by
     simp [Web.router, Router.normalizeReq, Router.mount, Router.empty, TrailingSlashPolicy.normalize]

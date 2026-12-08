@@ -25,7 +25,7 @@ public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.WebSocketOrigin
 public import Lanes.Web.Http.WebSocketSession
 
-/-! Route effects (`RouteEff`), their terminal results, offload operations, live tokens, and WebSocket endpoints. -/
+/-! Route programs (`RouteProgram`), their terminal results, offload operations, live tokens, and WebSocket endpoints. -/
 
 @[expose] public section
 
@@ -55,7 +55,7 @@ def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
 
 /-! ## Live tokens, outbound HTTP, pull streams, and first-class WebSockets -/
 
-/-- Live subscription token minted for `.liveQuery` routes. -/
+/-- Live subscription token minted for a route's live query (`OffloadOp.liveToken`). -/
 structure LiveToken where
   topic : String
   version : Nat
@@ -87,7 +87,7 @@ instance {α β : Type} : ToAttr (TypedRoute α β × α × Option LiveToken) wh
   toAttr _ triple :=
     Hx.liveRegion triple.1 triple.2.1 (triple.2.2.bind (·.token)) (triple.2.2.bind (·.versionHeader))
 
-/-- Outbound HTTP request performed by `.httpCall` inside `RouteEff`. -/
+/-- Outbound HTTP request performed by `OffloadOp.httpCall`. -/
 structure OutboundHttpReq where
   method : Method := .get
   url : String
@@ -102,7 +102,7 @@ structure OutboundHttpResp where
   body : ByteArray := .empty
   deriving DecidableEq, Repr
 
-/-- Empty extension functor (`fun _ => Empty`) used by default in `RouteEff` / `Router`. -/
+/-- Empty extension functor (`fun _ => Empty`) used by default in `RouteProgram` / `Router`. -/
 abbrev NoExt : Type → Type := fun _ => Empty
 
 /-- One step of a pull-based stream producer (`O(1)` RAM streaming). Supports both pure generators
@@ -267,19 +267,21 @@ def wsAcceptResponse {Q : Type → Type u} {Cmd : Type → Type v} {S E : Type}
     (handler : WsEndpoint Q Cmd S E) (post : Response → Response) : Response :=
   post (WebSocket.accept handler.subprotocol)
 
-/-! ## Offload operations, terminal `RouteResult`, and lawful `RouteEff` effect algebra -/
+/-! ## Offload operations, terminal `RouteResult`, and route programs -/
 
-/-- Operations executed off the core event loop (CPU-bound crypto, CSPRNG, outbound HTTP, or
-application-defined `Ext` effects). -/
+/-- Operations a route hands to the world beside its database: CPU-bound crypto, CSPRNG, outbound
+HTTP, live tokens, or application-defined `Ext` effects. -/
 inductive OffloadOp (Ext : Type → Type := NoExt) : Type → Type 1 where
   | hashPassword (password : String) : OffloadOp Ext String
   | verifyPassword (password storedHash : String) : OffloadOp Ext Bool
   | randomBytes (n : Nat) : OffloadOp Ext ByteArray
   | httpCall (req : OutboundHttpReq) : OffloadOp Ext (Except String OutboundHttpResp)
+  /-- The token of a live query that read `version` and `spans`: minted by the server's live keys
+  and clock, on the core's own thread. -/
+  | liveToken (topic : String) (version : Version) (spans : List Span) : OffloadOp Ext LiveToken
   | ext {β : Type} (op : Ext β) : OffloadOp Ext β
 
-/-- Terminal result of an HTTP or WebSocket route handler. Separated from `RouteEff` so
-`RouteEff.bind` is a lawful monad that never silently drops continuations. -/
+/-- Terminal result of an HTTP or WebSocket route handler. -/
 inductive RouteResult (Q : Type → Type u) (Cmd : Type → Type v)
     (Ext : Type → Type := NoExt) (E : Type := String) : Type (max 1 u v) where
   | response (resp : Response)
@@ -305,108 +307,63 @@ def RouteResult.mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext :
     .streamPull r.status r.headers src
   | .ws h post => .ws h (fun r => f (post r))
 
-/-- Unified universe-polymorphic effect algebra for all HTTP and WebSocket routes:
-- `.pure`, `.query`, `.liveQuery`, `.txn`, and `.offload` (all composable; lawful `Monad`),
-- Terminal leaves (`Response`, streaming, WebSockets) live in `RouteResult`. -/
-inductive RouteEff (Q : Type → Type u) (Cmd : Type → Type v)
-    (Ext : Type → Type := NoExt) (E : Type := String) :
-    Type w → Type (max 1 u v w) where
-  | pure {α : Type w} (a : α) : RouteEff Q Cmd Ext E α
-  | query {α : Type w} {β : Type} (q : Q β) (k : Db.Outcome E β → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | liveQuery {α : Type w} {β : Type} (q : Q β) (topic : String)
-      (k : Db.Outcome E β → Option LiveToken → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | txn {α : Type w} {R : Type} (c : Cmd R) (k : Db.Outcome E R → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
-  | offload {α : Type w} {β : Type} (op : OffloadOp Ext β) (k : β → RouteEff Q Cmd Ext E α) :
-      RouteEff Q Cmd Ext E α
+/-- What a route handler does: a `Db.Program.Of` over the router's queries `Q` and commands `Cmd`,
+whose offloaded operations are `OffloadOp Ext`, and which calls nothing outside. -/
+abbrev RouteProgram (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type := NoExt)
+    (E : Type := String) :=
+  Db.Program.Of Q Cmd (OffloadOp Ext) E Empty Empty
 
-namespace RouteEff
+namespace RouteProgram
 
-def bind {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    {α : Type w₁} {β : Type w₂} :
-    RouteEff Q Cmd Ext E α → (α → RouteEff Q Cmd Ext E β) → RouteEff Q Cmd Ext E β
-  | .pure a, f => f a
-  | .query q k, f => .query q fun r => bind (k r) f
-  | .liveQuery q t k, f => .liveQuery q t fun r tok => bind (k r tok) f
-  | .txn c k, f => .txn c fun r => bind (k r) f
-  | .offload op k, f => .offload op fun r => bind (k r) f
+variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
 
-def map {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    {α : Type w₁} {β : Type w₂} (f : α → β) :
-    RouteEff Q Cmd Ext E α → RouteEff Q Cmd Ext E β
-  | .pure a => .pure (f a)
-  | .query q k => .query q fun r => map f (k r)
-  | .liveQuery q t k => .liveQuery q t fun r tok => map f (k r tok)
-  | .txn c k => .txn c fun r => map f (k r)
-  | .offload op k => .offload op fun r => map f (k r)
+/-- Apply response post-processing `f` to every terminal `RouteResult` the program produces. -/
+def mapResponse (f : Response → Response) (p : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  p.map (·.mapResponse f)
 
-instance {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type} :
-    Monad (RouteEff.{u, v, w} Q Cmd Ext E) where
-  pure := RouteEff.pure
-  bind := RouteEff.bind
+def runQuery {β : Type} (q : Q β) : RouteProgram Q Cmd Ext E (Db.Outcome E β) :=
+  .query q .done
 
-/-- Apply response post-processing `f` to every terminal `RouteResult` produced by the effect. -/
-def mapResponse {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (f : Response → Response) :
-    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) →
-      RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E)
-  | .pure r => .pure (r.mapResponse f)
-  | .query q k => .query q fun r => mapResponse f (k r)
-  | .liveQuery q t k => .liveQuery q t fun r tok => mapResponse f (k r tok)
-  | .txn c k => .txn c fun r => mapResponse f (k r)
-  | .offload op k => .offload op fun r => mapResponse f (k r)
+/-- Run `q` as a live query: its outcome, with the token minted from the version and spans it
+read (`OffloadOp.liveToken`) when it ran. -/
+def runLiveQuery {β : Type} (q : Q β) (topic : String) :
+    RouteProgram Q Cmd Ext E (Db.Outcome E β × Option LiveToken) :=
+  .watch q fun
+    | .ok (a, v, spans) => .offload (.liveToken topic v spans) fun tok => .done (.ok a, some tok)
+    | .aborted e => .done (.aborted e, none)
+    | .failed why => .done (.failed why, none)
+    | .unknown why => .done (.unknown why, none)
 
-def respond {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (resp : Response) : RouteEff Q Cmd Ext E Response :=
-  .pure resp
+def runTxn {R : Type} (c : Cmd R) : RouteProgram Q Cmd Ext E (Db.Outcome E R) :=
+  .txn c .done
 
-def runQuery {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
-    (q : Q β) : RouteEff Q Cmd Ext E (Db.Outcome E β) :=
-  .query q .pure
+def hashPw (password : String) : RouteProgram Q Cmd Ext E String :=
+  .offload (.hashPassword password) .done
 
-def runLiveQuery {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
-    (q : Q β) (topic : String) : RouteEff Q Cmd Ext E (Db.Outcome E β × Option LiveToken) :=
-  .liveQuery q topic fun r tok => .pure (r, tok)
+def verifyPw (password storedHash : String) : RouteProgram Q Cmd Ext E Bool :=
+  .offload (.verifyPassword password storedHash) .done
 
-def runTxn {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E R : Type}
-    (c : Cmd R) : RouteEff Q Cmd Ext E (Db.Outcome E R) :=
-  .txn c .pure
+def randBytes (n : Nat) : RouteProgram Q Cmd Ext E ByteArray :=
+  .offload (.randomBytes n) .done
 
-def hashPw {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (password : String) : RouteEff Q Cmd Ext E String :=
-  .offload (.hashPassword password) .pure
+def fetch (req : OutboundHttpReq) : RouteProgram Q Cmd Ext E (Except String OutboundHttpResp) :=
+  .offload (.httpCall req) .done
 
-def verifyPw {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (password storedHash : String) : RouteEff Q Cmd Ext E Bool :=
-  .offload (.verifyPassword password storedHash) .pure
+def runExt {β : Type} (op : Ext β) : RouteProgram Q Cmd Ext E β :=
+  .offload (.ext op) .done
 
-def randBytes {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (n : Nat) : RouteEff Q Cmd Ext E ByteArray :=
-  .offload (.randomBytes n) .pure
+def streamResp (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
+    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  .done (.stream status headers chunks)
 
-def fetch {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (req : OutboundHttpReq) : RouteEff Q Cmd Ext E (Except String OutboundHttpResp) :=
-  .offload (.httpCall req) .pure
+def streamPullResp (status : Nat) (headers : List (String × String)) (source : StreamSource Ext) :
+    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  .done (.streamPull status headers source)
 
-def streamResp {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
-  .pure (.stream status headers chunks)
-
-def streamPullResp {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (status : Nat) (headers : List (String × String)) (source : StreamSource Ext) :
-    RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
-  .pure (.streamPull status headers source)
-
-def wsUpgrade {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E S : Type}
-    (handler : WsEndpoint Q Cmd S E) : RouteEff Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
-  .pure (.ws handler)
-
-def runExt {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
-    (op : Ext β) : RouteEff Q Cmd Ext E β :=
-  .offload (.ext op) .pure
+def wsUpgrade {S : Type} (handler : WsEndpoint Q Cmd S E) :
+    RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+  .done (.ws handler)
 
 /-- Default `503` / `504` response for infrastructure failures. -/
 def defaultFailedResponse : Response := Response.text "temporary error, please try again\n" 503
@@ -414,56 +371,46 @@ def defaultUnknownResponse : Response := Response.text "request outcome unknown\
 
 /-- Run a query, answering `503` on `.failed` and `504` on `.unknown` automatically, passing
 only `Except E β` (`.ok` or `.aborted`) to `k`. -/
-def withQuery {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
-    (q : Q β) (k : Except E β → RouteEff Q Cmd Ext E Response) :
-    RouteEff Q Cmd Ext E Response :=
+def withQuery {β : Type} (q : Q β) (k : Except E β → RouteProgram Q Cmd Ext E Response) :
+    RouteProgram Q Cmd Ext E Response :=
   .query q fun
     | .ok a => k (.ok a)
     | .aborted e => k (.error e)
-    | .failed _ => .pure defaultFailedResponse
-    | .unknown _ => .pure defaultUnknownResponse
+    | .failed _ => .done defaultFailedResponse
+    | .unknown _ => .done defaultUnknownResponse
 
-/-- Run a live query, answering `503` on `.failed` and `504` on `.unknown` automatically. -/
-def withLiveQuery {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type}
-    (q : Q β) (topic : String)
-    (k : Except E β → Option LiveToken → RouteEff Q Cmd Ext E Response) :
-    RouteEff Q Cmd Ext E Response :=
-  .liveQuery q topic fun res tok =>
-    match res with
-    | .ok a => k (.ok a) tok
-    | .aborted e => k (.error e) tok
-    | .failed _ => .pure defaultFailedResponse
-    | .unknown _ => .pure defaultUnknownResponse
+/-- Run a live query, answering `503` on `.failed` and `504` on `.unknown` automatically; the
+response carries the minted token's headers (`LiveToken.applyHeaders`). -/
+def withLiveQuery {β : Type} (q : Q β) (topic : String)
+    (k : Except E β → Option LiveToken → RouteProgram Q Cmd Ext E Response) :
+    RouteProgram Q Cmd Ext E Response :=
+  .watch q fun
+    | .ok (a, v, spans) =>
+      .offload (.liveToken topic v spans) fun tok => (k (.ok a) (some tok)).map tok.applyHeaders
+    | .aborted e => k (.error e) none
+    | .failed _ => .done defaultFailedResponse
+    | .unknown _ => .done defaultUnknownResponse
 
 /-- Run a transaction, answering `503` on `.failed` and `504` on `.unknown` automatically,
 passing only `Except E R` (`.ok` or `.aborted`) to `k`. -/
-def withTxn {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E R : Type}
-    (c : Cmd R) (k : Except E R → RouteEff Q Cmd Ext E Response) :
-    RouteEff Q Cmd Ext E Response :=
+def withTxn {R : Type} (c : Cmd R) (k : Except E R → RouteProgram Q Cmd Ext E Response) :
+    RouteProgram Q Cmd Ext E Response :=
   .txn c fun
     | .ok a => k (.ok a)
     | .aborted e => k (.error e)
-    | .failed _ => .pure defaultFailedResponse
-    | .unknown _ => .pure defaultUnknownResponse
+    | .failed _ => .done defaultFailedResponse
+    | .unknown _ => .done defaultUnknownResponse
 
 /-- Run an abort-free query (`E = Empty`), answering `503`/`504` automatically and passing `β`
 directly to `k`. -/
-def withRead {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {β : Type}
-    (q : Q β) (k : β → RouteEff Q Cmd Ext Empty Response) :
-    RouteEff Q Cmd Ext Empty Response :=
+def withRead {β : Type} (q : Q β) (k : β → RouteProgram Q Cmd Ext Empty Response) :
+    RouteProgram Q Cmd Ext Empty Response :=
   .query q fun
     | .ok a => k a
     | .aborted e => Empty.elim e
-    | .failed _ => .pure defaultFailedResponse
-    | .unknown _ => .pure defaultUnknownResponse
+    | .failed _ => .done defaultFailedResponse
+    | .unknown _ => .done defaultUnknownResponse
 
-/-- `true` iff the effect produces an immediate value without touching DB, crypto, HTTP,
-or extension effects. -/
-def isPure {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type} {α : Type w} :
-    RouteEff Q Cmd Ext E α → Bool
-  | .pure _ => true
-  | _ => false
-
-end RouteEff
+end RouteProgram
 
 end Lanes.Http.Effect

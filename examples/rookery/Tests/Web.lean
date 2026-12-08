@@ -183,7 +183,7 @@ def tests : List (String × Bool) :=
     ("loopback: HTMX POST /post still returns an HTML fragment",
       htmxPosted.status == 200 && contains htmxPosted.body "Posted #"),
     ("loopback: GET /timeline/live runs a read-only liveQuery and leaves the DB untouched",
-      liveResp.status == 200 && lbLive.liveVersion == lb4.liveVersion + 1
+      liveResp.status == 200 && lbLive.commits == lb4.commits
         && contains liveResp.body "hello" && lbLive.db == lb4.db),
     ("loopback: live timeline refuses at token expiry (303) and accepts 1 ms before",
       liveBeforeExp.status == 200 && liveAtExp.status == 303),

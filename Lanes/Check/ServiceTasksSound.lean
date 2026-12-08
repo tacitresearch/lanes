@@ -40,15 +40,21 @@ theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R},
     rest (seen ++ more) t = rest more (rest seen t)
   | [], _, _, _ => rfl
   | saw :: seen, more, t, h => by
-    cases t <;> cases saw <;> simp only [Fed] at h <;>
-      simp only [List.cons_append, rest] <;> exact rest_append seen more h
+    cases t with
+    | offload op => exact nomatch op
+    | _ =>
+      cases saw <;> simp only [Fed] at h <;>
+        simp only [List.cons_append, rest] <;> exact rest_append seen more h
 
 theorem Fed.append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R}, Fed seen t →
     Fed more (rest seen t) → Fed (seen ++ more) t
   | [], _, _, _, h => h
   | saw :: seen, more, t, h, hmore => by
-    cases t <;> cases saw <;> simp only [Fed] at h <;>
-      simp only [List.cons_append, Fed, rest] at hmore ⊢ <;> exact Fed.append seen more h hmore
+    cases t with
+    | offload op => exact nomatch op
+    | _ =>
+      cases saw <;> simp only [Fed] at h <;>
+        simp only [List.cons_append, Fed, rest] at hmore ⊢ <;> exact Fed.append seen more h hmore
 
 /-- A task in flight as a proof reads it. -/
 structure Seat (X S E Q A R : Type) [Tables S] where
