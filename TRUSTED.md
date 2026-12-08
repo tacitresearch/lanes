@@ -350,7 +350,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 384 lines\
+`Lanes/Web/IO/Live.lean`, 381 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -388,7 +388,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 266 lines
+`Lanes/Db/IO/Memory.lean`, 268 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -846,7 +846,7 @@ rolls back, for the oracle and an application's checks only (`Lanes.Services.Pos
 
 `Lanes/Services/Postgres/EngineState.lean`, 631 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 183 lines\
-`Lanes/Web/LiveState.lean`, 458 lines\
+`Lanes/Web/LiveState.lean`, 484 lines\
 `Lanes/Web/CoresTypes.lean`, 140 lines\
 `Lanes/Web/ServerConfig.lean`, 131 lines
 
