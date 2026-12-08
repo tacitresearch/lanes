@@ -11,14 +11,8 @@ namespace Shop
 open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 
 /-- The charges table has no unique index but its key. -/
-theorem charges_keyIndexed : Queue.KeyIndexed charges := by
-  intro m v
-  simp only [charges_ref, TableRef.clashes, Table.clashes, ShopDb.chargesRef, JobRow.tableCodec,
-    JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
-    List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
-  congr 1; funext kv
-  rw [Bool.eq_iff_iff]
-  simp [bne_iff_ne]
+theorem charges_keyIndexed : Queue.KeyIndexed charges :=
+  Queue.KeyIndexed.of_codec _ rfl
 
 /-- The charges of `db'` are those of `db`, or those and one more: a pending job under lease 0,
 at an id the table had no row of, that clashes with no row. -/

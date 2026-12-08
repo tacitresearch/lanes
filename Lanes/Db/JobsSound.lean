@@ -1397,6 +1397,23 @@ def KeyIndexed  : Prop :=
   ∀ (m : TableMap Int64 JobRow) (v : JobRow),
     q.ref.clashes m v = m.entries.any fun kv => kv.2.id != v.id && kv.2.key == v.key
 
+/-- A table of `JobRow.tableCodec`, whatever its name, is `KeyIndexed`. -/
+theorem KeyIndexed.of_codec {name : String} (h : q.ref.codec = JobRow.tableCodec name) :
+    q.KeyIndexed := by
+  intro m v
+  have hrow : ∀ r : JobRow, (JobRow.tableCodec name).toRow r = JobRow.toRow r := fun _ => rfl
+  have hkey : ∀ r : JobRow, (JobRow.tableCodec name).table.keyOf (JobRow.toRow r) = [.int r.id] :=
+    fun _ => rfl
+  have hk : ∀ r : JobRow, byKey.project (JobRow.toRow r) = [.text r.key] := fun _ => rfl
+  have hidx : (JobRow.tableCodec name).table.indexes = [byKey, byDue] := rfl
+  have hu : byDue.unique = false := rfl
+  have hu' : byKey.unique = true := rfl
+  simp only [TableRef.clashes, TableRef.table, h, hrow, Table.clashes, hidx, List.any_map, hkey, hk,
+    hu, hu', List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
+  congr 1; funext kv
+  rw [Bool.eq_iff_iff]
+  simp [bne_iff_ne, hkey, hk]
+
 /-- A row written again under its id and key clashes with what it clashed with. -/
 theorem KeyIndexed.clash_same 
     (h : q.KeyIndexed) (m : TableMap Int64 JobRow) (id : Int64)

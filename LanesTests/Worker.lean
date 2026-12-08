@@ -193,6 +193,22 @@ def transactionTests : List (String × Bool) :=
       | .ok (ts, _) => ts == [some 12345, some 12345, some 12345, some 12345]
       | .error _ => false) ]
 
+/-! ## The jobs and keys tables keep their columns -/
+
+example : JobRow.table "jobs" =
+    { name := "jobs", key := 1, indexes := [byKey, byDue],
+      columns := [{ name := "id", ty := .int }, { name := "key", ty := .text },
+        { name := "work", ty := .text }, { name := "due_ms", ty := .int },
+        { name := "status", ty := .int }, { name := "attempts", ty := .int },
+        { name := "lease", ty := .int }, { name := "every_ms", ty := .int },
+        { name := "note", ty := .text }, { name := "created_at_ms", ty := .int },
+        { name := "runs", ty := .int }] } := rfl
+
+example : Keys.KeyEntry.table "once_keys" =
+    { name := "once_keys", key := 1, indexes := [Keys.KeyEntry.byCreated],
+      columns := [{ name := "key", ty := .text }, { name := "request_hash", ty := .text },
+        { name := "answer", ty := .text }, { name := "created_at_ms", ty := .int }] } := rfl
+
 /-! ## Endings: what `onEnd` is told -/
 
 def tag : Ending String → String

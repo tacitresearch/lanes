@@ -417,12 +417,6 @@ def byKey : Index := { name := "by_key", columns := [1], unique := true }
 /-- Pending jobs by the time they are due, then by id: the order `due` reads them in. -/
 def byDue : Index := { name := "by_due", columns := [4, 3, 0] }
 
-def columns : List Column :=
-  [{ name := "id", ty := .int }, { name := "key", ty := .text }, { name := "work", ty := .text },
-   { name := "due_ms", ty := .int }, { name := "status", ty := .int }, { name := "attempts", ty := .int },
-   { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text },
-   { name := "created_at_ms", ty := .int }, { name := "runs", ty := .int }]
-
 /-! ## Native `DbM` / `TableRef` API (single safe path with poison-pill isolation & clamping) -/
 
 /-- Physical jobs table row for `DbM` / `TableRef`, storing the encoded `work : String` and raw
@@ -444,37 +438,25 @@ structure JobRow where
 
 namespace JobRow
 
-def table (name : String) : Table :=
-  { name, key := 1, columns, indexes := [byKey, byDue] }
+open Columns in
+/-- The columns of a jobs table, as `lanes_data` writes a table's, whatever its name. -/
+def columns : Columns JobRow :=
+  (column "id" |>.pair <| column "key" |>.pair <| column "work" |>.pair <| column "due_ms" |>.pair <|
+    column "status" |>.pair <| column "attempts" |>.pair <| column "lease" |>.pair <|
+    column "every_ms" |>.pair <| column "note" |>.pair <| column "created_at_ms" |>.pair <|
+    column "runs" |>.pair unit).map
+    (fun r => (r.id, r.key, r.work, r.due_ms, r.status, r.attempts, r.lease, r.every_ms, r.note,
+      r.created_at_ms, r.runs, ()))
+    (fun (id, key, work, due_ms, status, attempts, lease, every_ms, note, created_at_ms, runs, ()) =>
+      { id, key, work, due_ms, status, attempts, lease, every_ms, note, created_at_ms, runs })
+    (fun _ => rfl) (fun _ => rfl)
 
-def toRow (r : JobRow) : Row :=
-  [.int r.id, .text r.key, .text r.work, .int r.due_ms, .int r.status,
-   .int r.attempts, .int r.lease, .int r.every_ms, .text r.note, .int r.created_at_ms, .int r.runs]
+def tableCodec (name : String) : TableCodec Int64 JobRow :=
+  Columns.tableCodec columns name 1 [byKey, byDue] false (Columns.column "id") (·.id) fun _ => rfl
 
-def ofRow : Row → Option JobRow
-  | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
-     .int every_ms, .text note, .int created_at_ms, .int runs] =>
-    some { id, key, work, due_ms, status, attempts, lease, every_ms, note, created_at_ms, runs }
-  | _ => none
+abbrev table (name : String) : Table := (tableCodec name).table
 
-def tableCodec (name : String) : TableCodec Int64 JobRow where
-  table := table name
-  toRow := toRow
-  ofRow := ofRow
-  ofRow_toRow _ := rfl
-  toRow_of_ofRow {r j} h := by
-    dsimp only [ofRow] at h
-    split at h
-    · cases h; rfl
-    · cases h
-  encodeKey i := [.int i]
-  decodeKey
-    | [.int i] => some i
-    | _ => none
-  keyOf r := r.id
-  decodeKey_encodeKey _ := rfl
-  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encodeKey_keyOf _ := rfl
+abbrev toRow (r : JobRow) : Row := (tableCodec "").toRow r
 
 /-- `t` stores a job's key, due time, and status in columns 1, 3, and 4, and keys rows by `r.id`. -/
 structure Layout (t : TableCodec Int64 JobRow) : Prop where
@@ -492,13 +474,13 @@ structure Layout (t : TableCodec Int64 JobRow) : Prop where
 theorem tableCodec_layout (name : String) : Layout (tableCodec name) where
   keyGet _ := rfl
   keySet _ _ := rfl
-  keyValid := by simp [tableCodec, table, columns]
+  keyValid := (by decide : 1 < 11)
   dueGet _ := rfl
   dueSet _ _ := rfl
-  dueValid := by simp [tableCodec, table, columns]
+  dueValid := (by decide : 3 < 11)
   statusGet _ := rfl
   statusSet _ _ := rfl
-  statusValid := by simp [tableCodec, table, columns]
+  statusValid := (by decide : 4 < 11)
   keyOf_eq _ := rfl
 
 /-- Proves a `Layout` of a concrete or symbolic `JobRow.tableCodec` table. -/

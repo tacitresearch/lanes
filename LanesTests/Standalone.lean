@@ -35,13 +35,7 @@ def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow where
   rep_set _ _ _ _ _ hm _ _ := hm
 
 theorem jobs_keyIndexed {W : Type} (name : String) (payload : Payload W) :
-    Queue.KeyIndexed ({ ref := jobsRef name, payload } : Queue (JobsDb name) W) := by
-  intro m v
-  simp only [TableRef.clashes, Table.clashes, jobsRef, JobRow.tableCodec,
-    JobRow.table, byKey, byDue, List.any_map, Table.keyOf, JobRow.toRow, Index.project,
-    List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
-  congr 1; funext kv
-  rw [Bool.eq_iff_iff]
-  simp [bne_iff_ne]
+    Queue.KeyIndexed ({ ref := jobsRef name, payload } : Queue (JobsDb name) W) :=
+  Queue.KeyIndexed.of_codec _ rfl
 
 end LanesTests.Standalone
