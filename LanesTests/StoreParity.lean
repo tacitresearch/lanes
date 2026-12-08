@@ -547,7 +547,7 @@ def live : IO (List (String × Bool)) := do
   let missingIdxRefused := (← (noIdxDb.prepareSchema ParityItemsDb.schema).block).length == 2
 
   let rawSess ← Sqlite.Session.open ":memory:" 0
-  let commentRejected ← match ← rawSess.exec (.statement { sql := "SELECT 1; /* unterminated" }) with
+  let commentRejected ← match ← rawSess.ask (.statement { sql := "SELECT 1; /* unterminated" }) with
     | .error msg _ => pure (msg.contains "unterminated")
     | .rows _ => pure false
 

@@ -24,10 +24,10 @@ open LanesTests.Oracle.Service.Typed (Step Out stepsTxn schema everything Gen)
 
 def fresh (path : String := ":memory:") : IO Session := do
   let s ← Session.open path 0
-  if path != ":memory:" then discard <| s.exec (.statement { sql := "PRAGMA journal_mode = WAL" })
+  if path != ":memory:" then discard <| s.ask (.statement { sql := "PRAGMA journal_mode = WAL" })
   for t in schema do
     for sql in Sql.create t do
-      let .rows _ ← s.exec (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
+      let .rows _ ← s.ask (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
   return s
 
 def attemptTxn {α : Type} (s : Session) (t : TxnM Db String α) : IO (Attempt String α) := do
@@ -112,7 +112,7 @@ def opTxn (o : SqlOp) : TxnM Db String String :=
 /-- Operations on `notes`, one a transaction, each answer compared with its meaning. -/
 def ties (seed n : Nat) : IO Bool := do
   let s ← Session.open ":memory:" 0
-  for sql in Sql.create notes do discard <| s.exec (.statement { sql })
+  for sql in Sql.create notes do discard <| s.ask (.statement { sql })
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let mut db := Db.empty [notes]
   let mut same := true
@@ -135,17 +135,17 @@ def busy : IO (List (String × Bool)) := do
   let path := (← IO.FS.createTempDir) / "busy.db"
   let s ← fresh path.toString
   let other ← Session.open path.toString 0
-  let held ← other.exec (.begin false)
+  let held ← other.ask (.begin false)
   let atBegin ← attempt s [.insert 1 [.int 1, .text "a", .null]]
   let open1 ← s.conn.autocommit
-  discard <| other.exec .rollback
+  discard <| other.ask .rollback
   -- A reader's snapshot taken before a write is let go: the reader's own write is then busy.
   let r ← Session.open path.toString 0
-  discard <| r.exec (.begin true)
-  discard <| r.exec (.statement { sql := "SELECT count(*) FROM lanes_pairs" })
+  discard <| r.ask (.begin true)
+  discard <| r.ask (.statement { sql := "SELECT count(*) FROM lanes_pairs" })
   let wrote ← attempt s [.insert 1 [.int 2, .text "a", .null]]
-  let late ← r.exec (.statement (Sql.sqlOpStatement (.insert LanesTests.Oracle.Service.Typed.pairs [.int 3, .text "a", .null])))
-  discard <| r.exec .rollback
+  let late ← r.ask (.statement (Sql.sqlOpStatement (.insert LanesTests.Oracle.Service.Typed.pairs [.int 3, .text "a", .null])))
+  discard <| r.ask .rollback
   -- A statement answered busy inside a transaction is rolled back, and the attempt is a conflict.
   let get1 : SqlOp := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
   let decRow : SqlResult → Except String (Option Row) := fun | .row r => .ok r | _ => .error "row"
@@ -188,10 +188,10 @@ def tied : IO (List (String × Bool)) := do
 
 def overflow : IO (List (String × Bool)) := do
   let s ← Session.open ":memory:" 0
-  for sql in Sql.create notes do discard <| s.exec (.statement { sql })
+  for sql in Sql.create notes do discard <| s.ask (.statement { sql })
   let agg (fn : AggFn) : SqlOp := .aggregate { table := notes, limit := 0 } fn 1
   let agrees (owners : List Int64) : IO Bool := do
-    discard <| s.exec (.statement { sql := "DELETE FROM notes" })
+    discard <| s.ask (.statement { sql := "DELETE FROM notes" })
     let rows : List Row := owners.zipIdx.map fun (o, i) => [.int (Int64.ofNat i), .int o, .text s!"t{i}"]
     for r in rows do discard <| attemptTxn s (opTxn (.insert notes r))
     let db := (Db.empty [notes]).setRows notes.name rows
@@ -227,7 +227,7 @@ def hygiene : List (String × Bool) :=
 def foreignKeysAndMigrations : IO (List (String × Bool)) := do
   -- 1. PRAGMA foreign_keys = ON enforced on every opened SQLite session
   let s ← Session.open ":memory:" 0
-  let fkPragma ← s.exec (.statement { sql := "PRAGMA foreign_keys" })
+  let fkPragma ← s.ask (.statement { sql := "PRAGMA foreign_keys" })
 
   -- 2. Live SQLite rolling-deploy allowExtraColumns & strict indexesDiff
   let s2 ← Session.open ":memory:" 0
@@ -235,12 +235,12 @@ def foreignKeysAndMigrations : IO (List (String × Bool)) := do
     { name := "items", key := 1,
       columns := [{ name := "id", ty := .int }, { name := "owner", ty := .int }, { name := "tag", ty := .text }],
       indexes := [{ name := "by_owner", columns := [1], unique := false }] }
-  for sql in Sql.create v1 do discard <| s2.exec (.statement { sql })
-  discard <| s2.exec (.statement { sql := "ALTER TABLE \"items\" ADD COLUMN \"extra_note\" TEXT COLLATE BINARY" })
+  for sql in Sql.create v1 do discard <| s2.ask (.statement { sql })
+  discard <| s2.ask (.statement { sql := "ALTER TABLE \"items\" ADD COLUMN \"extra_note\" TEXT COLLATE BINARY" })
   let strictDiff ← Sqlite.Database.checkTables s2 [v1] false
   let rollingDiff ← Sqlite.Database.checkTables s2 [v1] true
   -- Adding an undeclared expression unique index must be rejected even with allowExtraColumns := true
-  discard <| s2.exec (.statement { sql := "CREATE UNIQUE INDEX \"items_expr_tag\" ON \"items\" (lower(\"tag\"))" })
+  discard <| s2.ask (.statement { sql := "CREATE UNIQUE INDEX \"items_expr_tag\" ON \"items\" (lower(\"tag\"))" })
   let exprUniqDiff ← Sqlite.Database.checkTables s2 [v1] true
 
   -- 3. Live SQLite execution of compiled MigrationOp sequence
@@ -258,7 +258,7 @@ def foreignKeysAndMigrations : IO (List (String × Bool)) := do
   let compiled := MigrationOp.compileSqlite ops
   let mut opsOk := true
   for sql in compiled.statements do
-    match ← s3.exec (.statement { sql }) with
+    match ← s3.ask (.statement { sql }) with
     | .rows _ => pure ()
     | .error _ _ => opsOk := false
   let expectedSchema := MigrationOp.applySchemaAll ops []
@@ -280,9 +280,9 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
       columns := [{ name := "id", ty := .int }, { name := "name", ty := .text },
                   { name := "tag", ty := .text }, { name := "note", ty := .text, nullable := true }],
       indexes := [{ name := "by_tag", columns := [2], unique := true }] }
-  for sql in Sql.create items do discard <| s2.exec (.statement { sql })
+  for sql in Sql.create items do discard <| s2.ask (.statement { sql })
   let runOp (o : SqlOp) : IO (Option SqlResult) := do
-    match ← s2.exec (.statement (Sql.sqlOpStatement o)) with
+    match ← s2.ask (.statement (Sql.sqlOpStatement o)) with
     | .rows rs => return (Sql.decodeSqlOp o false rs).map (·.1)
     | .error _ _ => return none
   discard <| runOp (.insert items [.int 1, .text "a*b?c[0]", .text "t1", .text "Alpha"])

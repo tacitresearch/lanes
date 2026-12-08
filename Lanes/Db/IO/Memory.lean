@@ -65,7 +65,7 @@ structure Database where
   /-- Given after each call that committed and changed something, so that a waiter whose own
   calls change nothing is not woken by them. -/
   written : Hint
-  /-- The most announcements kept for listeners behind; one further behind hears `lost`. -/
+  /-- The most announcements held for listeners behind; one further behind hears `lost`. -/
   heard_max : Nat
   /-- The most listeners at once; one more is refused. -/
   listeners_max : Nat

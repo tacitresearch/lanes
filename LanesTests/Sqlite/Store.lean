@@ -53,7 +53,7 @@ def tables : IO (List (String × Bool)) := do
   let migrated ← Sqlite.Database.open path [("0001_counts.sql", migration countsTbl)]
   let first ← prepare migrated StoreSchema.schema
   let again ← prepare migrated StoreSchema.schema
-  let ranOnce ← match ← (migrated.onConnection fun s => s.exec (.statement { sql := "SELECT count(*) FROM lanes_migrations" })).block with
+  let ranOnce ← match ← (migrated.onConnection fun s => s.ask (.statement { sql := "SELECT count(*) FROM lanes_migrations" })).block with
     | some (.rows rows) => pure (rows == #[#[.int 1]])
     | _ => pure false
   let wider := { countsTbl with columns := countsTbl.columns ++ [{ name := "extra", ty := .int }] }
@@ -64,8 +64,8 @@ def tables : IO (List (String × Bool)) := do
   let broken ← Sqlite.Database.open brokenPath [("0001_bad.sql", "CREATE TABLE x (;\n")]
   let badMigration ← prepare broken StoreSchema.schema
   let other ← Sqlite.Session.open brokenPath 0
-  let lockFree ← other.exec (.begin false)
-  discard <| other.exec .rollback
+  let lockFree ← other.ask (.begin false)
+  discard <| other.ask .rollback
   -- Used after the check, so that its connection is not closed, which would roll back alone.
   let brokenAgain ← prepare broken StoreSchema.schema
   let refusedNull ← prepare migrated [{ countsTbl with columns := countsTbl.columns.map ({ · with nullable := true }) }]
@@ -98,8 +98,8 @@ def tables : IO (List (String × Bool)) := do
     [("0001_notes.sql", (migration unindexedNocase).replace "COLLATE BINARY" "COLLATE NOCASE")]
   let refusedUnindexedNocase ← prepare unindexedDb [unindexedNocase]
   let pragmas ← (migrated.onConnection fun s => do
-    let mode ← s.exec (.statement { sql := "PRAGMA journal_mode" })
-    let sync ← s.exec (.statement { sql := "PRAGMA synchronous" })
+    let mode ← s.ask (.statement { sql := "PRAGMA journal_mode" })
+    let sync ← s.ask (.statement { sql := "PRAGMA synchronous" })
     return (mode, sync)).block
   let emptyPath ← try discard <| Sqlite.Database.open ""; pure false catch _ => pure true
   for p in missing ++ refusedWider ++ refusedKey ++ refusedType do
@@ -187,10 +187,10 @@ def locked : IO (List (String × Bool)) := do
     (cfg := { busy_ms := 0, attempts_max := 2, backoff_ms := 1, backoffMax_ms := 1 })
   unless (← prepare db StoreSchema.schema).isEmpty do return [("sqlite store: starts on a file", false)]
   let holder ← Sqlite.Session.open path 0
-  discard <| holder.exec (.begin false)
+  discard <| holder.ask (.begin false)
   let busy ← ((db.store _ _).txn "add" (← Moment.read) addTxn).block
   let read ← ((db.store _ _).query "read" (← Moment.read) readQuery).block
-  discard <| holder.exec .rollback
+  discard <| holder.ask .rollback
   let after ← ((db.store _ _).txn "add" (← Moment.read) addTxn).block
   -- What was committed is read by the next life of the file.
   let next ← Sqlite.Database.open path [("0001_counts.sql", migration counts.table)]
@@ -228,7 +228,7 @@ def bounds : IO (List (String × Bool)) := do
   let ended ← waiters.mapM fun t => (IO.wait t : IO _)
   let texts := ["SELECT 1", "SELECT 2", "SELECT 3"]
   let answered ← (texts ++ texts).mapM fun sql => do
-    match ← (db.onConnection fun s => s.exec (.statement { sql })).block with
+    match ← (db.onConnection fun s => s.ask (.statement { sql })).block with
     | some (.rows rows) => pure (some rows)
     | _ => pure none
   return [
@@ -302,10 +302,10 @@ def retriedOnLoops : IO (List (String × Bool)) := do
   let holder ← Sqlite.Session.open path 0
   try
     let port := running.port
-    discard <| holder.exec (.begin false)
+    discard <| holder.ask (.begin false)
     let added ← IO.asTask (prio := .dedicated) (get port "add")
     let met ← (LanesTests.Live.waitFor 30000 do return ((← countsRef.read).get "txn").conflicts ≥ 1).block
-    discard <| holder.exec .rollback
+    discard <| holder.ask .rollback
     let added ← IO.ofExcept added.get
     let read ← get port "read"
     let tally := (← countsRef.read).get "txn"
@@ -315,7 +315,7 @@ def retriedOnLoops : IO (List (String × Bool)) := do
         met && added == (200, "1") && read == (200, "1") && 1 < tally.attempts && tally.conflicts + 1 == tally.attempts
           && tally.committed == 1) ]
   catch e =>
-    try discard <| holder.exec .rollback catch _ => pure ()
+    try discard <| holder.ask .rollback catch _ => pure ()
     running.stop.block
     throw e
 
@@ -328,10 +328,10 @@ def expiredOnLoops : IO (List (String × Bool)) := do
   let holder ← Sqlite.Session.open path 0
   try
     let port := running.port
-    discard <| holder.exec (.begin false)
+    discard <| holder.ask (.begin false)
     let added ← get port "add"
     IO.sleep 300
-    discard <| holder.exec .rollback
+    discard <| holder.ask .rollback
     let ended ← (LanesTests.Live.waitFor 30000 do return (← running.offloading) == 0).block
     let read ← get port "read"
     running.stop.block
@@ -339,7 +339,7 @@ def expiredOnLoops : IO (List (String × Bool)) := do
       ("sqlite on loops: an attempt past its request's deadline is answered 504 and commits once",
         ended && added.1 == 504 && read == (200, "1")) ]
   catch e =>
-    try discard <| holder.exec .rollback catch _ => pure ()
+    try discard <| holder.ask .rollback catch _ => pure ()
     running.stop.block
     throw e
 
@@ -395,7 +395,7 @@ def classified : List (String × Bool) :=
         && (Sqlite.Offloaded.classify (none : Option (Outcome String Nat)) (.done ()) matches .unknown _)) ]
 
 def recordedIn (db : Sqlite.Database) : IO (Option (Array (Array Sqlite.Value))) := do
-  match ← (db.onConnection fun s => s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" })).block with
+  match ← (db.onConnection fun s => s.ask (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" })).block with
   | some (.rows rows) => return some rows
   | some (.error ..) | none => return none
 
@@ -417,15 +417,15 @@ def hashes : IO (List (String × Bool)) := do
   let refusing ← Sqlite.Database.open path [edited, m2, m3]
   let refusedBoth ← prepare refusing StoreSchema.schema
   let probe ← Sqlite.Session.open path 0
-  let freeAfter ← probe.exec (.begin false)
-  discard <| probe.exec .rollback
-  let extraMade ← probe.exec (.statement { sql := "SELECT count(*) FROM sqlite_schema WHERE name = 'extra2'" })
+  let freeAfter ← probe.ask (.begin false)
+  discard <| probe.ask .rollback
+  let extraMade ← probe.ask (.statement { sql := "SELECT count(*) FROM sqlite_schema WHERE name = 'extra2'" })
   let stillRecorded ← recordedIn refusing
   let beforeHashes ← tempFile "old.db"
   let s ← Sqlite.Session.open beforeHashes 0
   for sql in ["CREATE TABLE lanes_migrations (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY) STRICT",
       s!"INSERT INTO lanes_migrations (name) VALUES ('{m1.1}')"] ++ Sqlite.Sql.create countsTbl do
-    discard <| s.exec (.statement { sql })
+    discard <| s.ask (.statement { sql })
   let filled ← prepare (← Sqlite.Database.open beforeHashes [m1]) StoreSchema.schema
   let filledHash ← recordedIn (← Sqlite.Database.open beforeHashes [m1])
   let oldChanged ← prepare (← Sqlite.Database.open beforeHashes [edited]) StoreSchema.schema
@@ -564,19 +564,19 @@ def freshIdAcrossRetries : IO (List (String × Bool)) := do
   let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoffMax_ms := 20 })
   let fProbs ← (fileDb.prepareSchema [id_items.table]).block
   let noIdRes ← ((fileDb.store _ _).txn "txn" (← Moment.read) (ref.insert (E := String) { id := 999, v := "manual" })).block
-  let nextBefore ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
+  let nextBefore ← (fileDb.onConnection fun s => s.ask (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
   -- 3. Retry-memoized freshId across SQLITE_BUSY conflict
   let holder ← Sqlite.Session.open path 0
-  discard <| holder.exec (.begin false)
+  discard <| holder.ask (.begin false)
   let busyTxn : TxnM SqIdSchema String Int64 := do
     let id ← DbM.freshId
     discard <| ref.insert { id, v := "retried" }
     return id
   let task ← IO.asTask (prio := .dedicated) ((fileDb.store _ _).txn "txn" (← Moment.read) busyTxn).block
   IO.sleep 60
-  discard <| holder.exec .rollback
+  discard <| holder.ask .rollback
   let retriedRes ← IO.ofExcept task.get
-  let nextAfter ← (fileDb.onConnection fun s => s.exec (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
+  let nextAfter ← (fileDb.onConnection fun s => s.ask (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
   let gotRetried ← ((fileDb.store _ _).query "query" (← Moment.read) (ref.get (E := String) (match retriedRes with | .ok id => id | _ => 0))).block
   return [
     ("sqlite DbM: freshId refills cleanly across block boundaries on :memory: without deadlock",

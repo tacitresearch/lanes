@@ -65,7 +65,7 @@ structure Config where
   /-- Accept extra nullable or defaulted columns during startup schema verification for rolling
   deploys. Defaults to `false` (strict). -/
   allowExtraColumns : Bool := false
-  /-- The most live announcements kept for listeners behind; one further behind hears `lost`. -/
+  /-- The most live announcements held for listeners behind; one further behind hears `lost`. -/
   heard_max : Nat := 1024
   /-- The most live listeners at once; one more is refused. -/
   listeners_max : Nat := 64
@@ -112,7 +112,7 @@ def memory (path : String) : Bool := path == ":memory:"
 def connect (path : String) (cfg : Config) : IO Session := do
   let s ← Session.open path cfg.busy_ms cfg.statements_max
   for (sql, want) in Store.pragmas (memory path) do
-    match ← s.exec (.statement { sql }), want with
+    match ← s.ask (.statement { sql }), want with
     | .error message _, _ => throw (IO.userError s!"sqlite: {sql}: {message}")
     | .rows got, some want =>
       unless got == want do throw (IO.userError s!"sqlite: {sql}: answered {repr got.toList}")
@@ -166,7 +166,7 @@ private def finishSession {α : Type} (db : Database) (ps : PooledSession)
   match result with
   | .ok a => return some a
   | .error _ =>
-    discard <| (ps.session.exec .rollback).toBaseIO
+    discard <| (ps.session.ask .rollback).toBaseIO
     let ended ← (ps.session.conn.autocommit).toBaseIO
     match ended, memory db.path with
     | .ok true, _ | .ok false, true | .error _, true => pure ()
@@ -346,29 +346,29 @@ def runRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α)
   let mut n := 0
   while n < db.cfg.attempts_max do
     let a : Attempt E α ← match ← db.onConnection (fun s => s.withQueryOnly do
-        match Sql.classify (← s.exec (.begin true)) with
+        match Sql.classify (← s.ask (.begin true)) with
         | .rows _ =>
-          let ans ← s.exec (.statement stmt)
+          let ans ← s.ask (.statement stmt)
           match Sql.replySqlOp op false ans with
           | .error ended =>
-            discard <| s.exec .rollback
+            discard <| s.ask .rollback
             return ended
           | .ok (res, _) =>
             match res with
             | .rows rs =>
               match q.decode rs with
               | .ok v =>
-                let c := Sql.committed v (← s.exec .commit)
+                let c := Sql.committed v (← s.ask .commit)
                 match c with
                 | .committed _ => return c
                 | .aborted _ | .refused _ | .conflict | .dropped | .unknown | .error _ =>
-                  discard <| s.exec .rollback
+                  discard <| s.ask .rollback
                   return c
               | .error why =>
-                discard <| s.exec .rollback
+                discard <| s.ask .rollback
                 return .refused why
             | .row _ | .count _ | .bool _ | .agg _ | .unit =>
-              discard <| s.exec .rollback
+              discard <| s.ask .rollback
               return .refused "expected rows from rawRead"
         | .conflict => return .conflict
         | .dropped => return .dropped
@@ -396,7 +396,7 @@ def watchRawQuery {S E α : Type} (db : Database) (q : RawQuery S E α) (liveTab
 /-- Each statement of `sqls`, stopping at the first error. -/
 private def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
   for (sql, params) in sqls do
-    if let .error message code ← s.exec (.statement { sql, params }) then
+    if let .error message code ← s.ask (.statement { sql, params }) then
       return [s!"{what}: {sql}: {message} ({code})"]
   return []
 
@@ -404,12 +404,12 @@ private def execAll (s : Session) (what : String) (sqls : List (String × Array 
 gives (the start refused if a migration that ran has changed), the table of ids, and for a database in memory the program's tables not there.
 The errors, if any; a transaction with an error is rolled back. -/
 private def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List String) := do
-  if let .error message _ ← s.exec (.begin false) then return [s!"BEGIN: {message}"]
-  let steps ← match ← s.exec (.statement { sql := Store.migrationsCreate }), ← s.exec (.statement { sql := Store.hashColumnQuery }) with
+  if let .error message _ ← s.ask (.begin false) then return [s!"BEGIN: {message}"]
+  let steps ← match ← s.ask (.statement { sql := Store.migrationsCreate }), ← s.ask (.statement { sql := Store.hashColumnQuery }) with
     | .rows _, .rows answer =>
       match Store.hashColumn answer with
       | some column =>
-        match ← s.exec (.statement { sql := Store.migrationsRead column }) with
+        match ← s.ask (.statement { sql := Store.migrationsRead column }) with
         | .rows rows => pure (Store.migrationSteps column rows db.migrations)
         | .error message _ => pure (.error [s!"the migrations run: {message}"])
       | none => pure (.error ["the table of migrations: an answer not of its shape"])
@@ -426,24 +426,24 @@ private def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (
       ++ (if memory db.path then schema.flatMap (Sql.create · (ifAbsent := true)) else [])
     errors ← execAll s "the store's tables" (made.map (·, #[]))
   if errors.isEmpty then
-    if let .error message _ ← s.exec .commit then errors := [s!"COMMIT: {message}"]
-  unless errors.isEmpty do discard <| s.exec .rollback
+    if let .error message _ ← s.ask .commit then errors := [s!"COMMIT: {message}"]
+  unless errors.isEmpty do discard <| s.ask .rollback
   return errors
 
 /-- How the tables, indexes, and foreign keys `schema` declares differ from the file's. -/
 def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := false) :
     IO (List String) := do
-  match ← s.exec (.statement { sql := Store.catalogQuery }) with
+  match ← s.ask (.statement { sql := Store.catalogQuery }) with
   | .rows rows =>
     match Store.readCatalog rows with
     | some held =>
-      match ← s.exec (.statement { sql := Store.collationsQuery }) with
+      match ← s.ask (.statement { sql := Store.collationsQuery }) with
       | .rows colls =>
-        match ← s.exec (.statement { sql := Store.indexesQuery }) with
+        match ← s.ask (.statement { sql := Store.indexesQuery }) with
         | .rows idxRows =>
           match Store.readIndexes idxRows with
           | some idxs =>
-            match ← s.exec (.statement { sql := Store.tableDefsQuery }) with
+            match ← s.ask (.statement { sql := Store.tableDefsQuery }) with
             | .rows defRows =>
               match Store.readTables defRows with
               | some defs =>
