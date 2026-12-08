@@ -58,6 +58,9 @@ def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
 inductive Cmd : Type → Type where
   | increment : Cmd Count
 
+def Cmd.kind {α : Type} : Cmd α → String
+  | .increment => "increment"
+
 def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
@@ -67,17 +70,19 @@ abbrev Within (config : Config) (db : CounterDb) : Prop :=
 
 -- 2. Typed HTTP edge with XSS-proved HTML and live region (Counter/Web.lean & Main.lean)
 def CounterView (value : Int64) (error : Option String := none) : Html :=
-  Html.fragment [
-    <p>{s!"Count: {value}"}</p>,
-    match error with | none => Html.empty | some msg => <p class="error">{msg}</p>,
+  <>
+    <p>{s!"Count: {value}"}</p>
+    {error.map fun msg => <p class="error">{msg}</p>}
     <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
     </form>
-  ]
+  </>
 
 def main (args : List String) : IO UInt32 :=
   Lanes.App.run "counter" Counter.CounterDb.schema
-    Counter.Web.router (Counter.cmdHandler {}) args
+    Counter.Web.router (Counter.cmdHandler {}) Counter.Cmd.kind args
+    (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
+    (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))
 
 -- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
 theorem within_sql_always (config : Config) :

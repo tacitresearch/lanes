@@ -11,6 +11,7 @@ public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Live
 public import Lanes.Db.IO.Counts
 public import Lanes.Db.IO.Backend
+public import Lanes.Db.IO.Memory
 
 /-!
 Serving typed `Effect.Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
@@ -594,9 +595,10 @@ def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type �
     (store : Db.Store S E) (announcements : Db.Announcements) (counts : Db.Counts)
     (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
     (runCmd : {R : Type} → Cmd R → Db.TxnM S E R)
-    (kind : {R : Type} → Cmd R → String := fun _ => "txn")
+    (kind : {R : Type} → Cmd R → String)
     (defaultPort : UInt16 := 8080)
-    (extraOpts : EffectOptions Ext → EffectOptions Ext := id) : IO UInt32 := do
+    (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
+    (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
   let port ← match App.parsePort portArgs defaultPort with
     | .ok p => pure p
     | .error why => IO.eprintln s!"{appName}: {why}"; return 2
@@ -618,7 +620,84 @@ def App.runMain {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type �
       return 1
   IO.println s!"{appName} listening on http://{env.host}:{running.port}"
   (← IO.getStdout).flush
-  Lanes.block (running.stopOnSignal env.drain_ms)
+  match waitForStop with
+  | some f => f running
+  | none => Lanes.block (running.stopOnSignal env.drain_ms)
   return 0
 
 end Lanes.Http
+
+namespace Lanes.App
+
+open Lanes.Http
+
+/-- Pluggable database backend (PostgreSQL or SQLite) for `Lanes.App.withStore` and `Lanes.App.run`.
+Services provide these independently so PostgreSQL-only apps never link SQLite. -/
+structure StoreBackend (S E : Type) [Db.Tables S] where
+  named : String → IO Bool := fun _ => pure false
+  naming : String := ""
+  withOpened : String → Db.Schema → List String → Db.Counts →
+    (Db.Store S E → Db.Announcements → IO UInt32) → IO (Except (List String) UInt32)
+
+/-- Open the store selected by `args` / `conninfo` (`--memory`, `sqlite:PATH`, or PostgreSQL),
+verify/migrate `schema`, run `body`, and always close the store on exit. -/
+def withStore {S E : Type} [Db.Tables S]
+    (appName : String) (schema : Db.Schema)
+    (args : List String) (conninfo : String)
+    (postgres : Option (StoreBackend S E) := none)
+    (sqlite : Option (StoreBackend S E) := none)
+    (liveTables : List String := schema.map (·.name))
+    (body : List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) : IO UInt32 := do
+  let fail (ps : List String) : IO UInt32 := do
+    for p in ps do IO.eprintln s!"{appName}: {p}"
+    return 1
+  let named ← match postgres with
+    | some pg => pg.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
+    | none => pure false
+  let naming := (postgres.map (·.naming)).getD ""
+  let counts ← Db.Counts.new
+  match Db.Choice.of args conninfo named naming with
+  | .error why => fail [s!"not started: {why}"]
+  | .ok (.memory, rest) =>
+    let mem ← Db.Memory.Database.new (counts := some counts)
+    if let .error ps ← mem.declareSchema schema then return ← fail ps
+    body rest (mem.store S E liveTables) { listen := mem.listen } counts
+  | .ok (.sqlite path, rest) =>
+    match sqlite with
+    | none => fail ["not started: this app does not link SQLite"]
+    | some sq =>
+      match ← sq.withOpened path schema liveTables counts (fun store ann => body rest store ann counts) with
+      | .error ps => fail ps
+      | .ok code => return code
+  | .ok (.database, rest) =>
+    match postgres with
+    | none => fail ["not started: this app does not link PostgreSQL"]
+    | some pg =>
+      match ← pg.withOpened conninfo schema liveTables counts (fun store ann => body rest store ann counts) with
+      | .error ps => fail ps
+      | .ok code => return code
+
+/-- Open the selected store (`--memory`, `sqlite:PATH`, or PostgreSQL), verify/migrate `schema`,
+and serve `mkRouter` on per-core event loops until signaled to stop. -/
+def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} {Ext : Type → Type}
+    (appName : String) (schema : Db.Schema)
+    (mkRouter : String → Effect.Router (Db.QueryM S E) Cmd Ext E)
+    (handler : Db.CmdHandler S E Cmd)
+    (kind : {R : Type} → Cmd R → String)
+    (args : List String)
+    (postgres : Option (StoreBackend S E) := none)
+    (sqlite : Option (StoreBackend S E) := none)
+    (liveTables : List String := schema.map (·.name))
+    (defaultPort : UInt16 := 8080)
+    (extraOpts : EffectOptions Ext → EffectOptions Ext := id)
+    (envOverride : Option Http.App.EnvConfig := none)
+    (waitForStop : Option (Running → IO Unit) := none) : IO UInt32 := do
+  let env ← match envOverride with
+    | some e => pure e
+    | none => Environment.load Http.App.envReader appName
+  let conninfo := (env.database.map (·.reveal)).getD ""
+  withStore appName schema args conninfo postgres sqlite liveTables fun rest store ann counts =>
+    Http.App.runMain appName env rest store ann counts mkRouter handler.run kind defaultPort extraOpts
+      waitForStop
+
+end Lanes.App

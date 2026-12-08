@@ -2,7 +2,7 @@ import Lanes
 import Lanes.Testing
 import Proofs.Domain
 import Lanes.Services.Postgres
-import Lanes.Services.Sqlite.IO.Database
+import Lanes.Services.Sqlite
 
 /-!
 `lake test`: the model check of `Counter.service`, typed `Find.Typed` counterexample search, pure
@@ -172,7 +172,7 @@ def inMemory : IO (List (String × Bool)) := do
   let missingOrigin ← Http.App.start Web.router store (cmdHandler config).run server
   let badPg ← postgresConfig "port=notanumber"
   let .ok running ← Http.App.start Web.router store (cmdHandler config).run server
-      (origin := some testOrigin) (opts := opts)
+      (origin := some testOrigin) (opts := opts) (kind := Cmd.kind)
     | return [("counter: memory server starts", false)]
   let port := running.port
   IO.sleep 100
@@ -216,22 +216,56 @@ def inMemory : IO (List (String × Bool)) := do
   let freshMem ← Db.Memory.Database.new
   discard <| freshMem.declareSchema CounterDb.schema
   let .ok fresh ← Http.App.start Web.router (freshMem.store CounterDb CounterError liveTables)
-      (cmdHandler config).run server (origin := some testOrigin)
+      (cmdHandler config).run server (origin := some testOrigin) (kind := Cmd.kind)
     | return [("counter: fresh memory server starts", false)]
   let lost ← fetch fresh.port .get ["count"]
   Lanes.block fresh.stop
+  -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
+  let baseEnv (db? : Option Secret := none) : Http.App.EnvConfig :=
+    { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
+      database := db?, liveKey := none }
+  let appRunMemOk ← IO.mkRef false
+  let memExit ← App.run "counter" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+    ["--memory", "0"] (envOverride := some (baseEnv none))
+    (waitForStop := some fun srv => do
+      IO.sleep 50
+      let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+      appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
+      Lanes.block srv.stop)
+  let appRunNoStore ← App.run "counter" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+    [] (envOverride := some (baseEnv none))
+  let appRunBadPort ← App.run "counter" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+    ["--memory", "99999"] (envOverride := some (baseEnv none))
+  let sqSuffix ← Random.randomUInt64
+  let sqPath := s!"/tmp/counter_apprun_{sqSuffix}.db"
+  let appRunSqOk ← IO.mkRef false
+  let sqExit ← try
+    App.run "counter" CounterDb.schema Web.router (cmdHandler config) Cmd.kind
+      ["0"] (sqlite := some (Sqlite.App.backend CounterDb.schema))
+      (envOverride := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}"))))
+      (waitForStop := some fun srv => do
+        IO.sleep 50
+        let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+        appRunSqOk.set (r.status == 200 && shows (text r) "Count: 1")
+        Lanes.block srv.stop)
+  finally
+    for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
+      if ← System.FilePath.pathExists p then IO.FS.removeFile p
   return [
     ("counter: Http.App.start refuses ephemeral port 0 without an explicit origin",
       missingOrigin matches .error _
         && (Http.App.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
+    ("counter: App.run serves --memory and sqlite:, and refuses missing store / bad port",
+      memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
+        && appRunNoStore == 1 && appRunBadPort == 2),
     ("counter: memory App.serve increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("counter: live region survives HX innerHTML increment swap and pushes to second tab",
       liveSurvivesSwap),
     ("counter: memory /metrics counts store calls",
-      shows (text metrics) "lanes_store_calls_ended_total{kind=\"txn\",outcome=\"committed\"} 2\n"),
+      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
     ("counter: memory refuses a table differing from the declared schema", refused),
     ("counter: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
@@ -311,6 +345,7 @@ def onPostgres : IO (List (String × Bool)) := do
   let .ok srvA ← Http.App.start Web.router (dbA.store CounterDb CounterError liveTables)
       (cmdHandler config).run serverCfg (origin := some testOrigin)
       (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
+      (kind := Cmd.kind)
     | do Lanes.block dbA.close; Lanes.block dbB.close; return [("counter: instance A starts", false)]
   let .ok srvB ← Http.App.start Web.router (dbB.store CounterDb CounterError liveTables)
       (cmdHandler config).run serverCfg (origin := some testOrigin)
@@ -376,7 +411,7 @@ def onPostgres : IO (List (String × Bool)) := do
     ("counter: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
       inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
     ("counter: /metrics counts PostgreSQL store calls",
-      shows metricsText "lanes_store_calls_ended_total{kind=\"txn\",outcome=\"committed\"} 2\n"),
+      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
     ("counter: PostgreSQL refuses to start on a table differing from CounterDb.schema",
       !driftErrs.isEmpty),
     ("counter: restart preserves Count: 2 on PostgreSQL",

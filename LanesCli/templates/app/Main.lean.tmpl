@@ -1,5 +1,6 @@
 import {{Name}}.Web
-import Lanes.Services.Sqlite.IO.App
+import Lanes.Services.Postgres
+import Lanes.Services.Sqlite
 
 /-!
 `{{name}} [--memory] [port]`. Serves on `--memory`, `DATABASE_URL=sqlite:PATH`, or PostgreSQL
@@ -8,4 +9,6 @@ import Lanes.Services.Sqlite.IO.App
 
 def main (args : List String) : IO UInt32 :=
   Lanes.App.run "{{name}}" {{Name}}.CounterDb.schema
-    {{Name}}.Web.router ({{Name}}.cmdHandler {}) args
+    {{Name}}.Web.router ({{Name}}.cmdHandler {}) {{Name}}.Cmd.kind args
+    (postgres := some (Lanes.Postgres.App.backend {{Name}}.CounterDb.schema))
+    (sqlite := some (Lanes.Sqlite.App.backend {{Name}}.CounterDb.schema))

@@ -1,5 +1,6 @@
 import Counter.Web
-import Lanes.Services.Sqlite.IO.App
+import Lanes.Services.Postgres
+import Lanes.Services.Sqlite
 
 /-!
 `counter [--memory] [port]`. Serves on `--memory`, `DATABASE_URL=sqlite:PATH`, or PostgreSQL
@@ -8,4 +9,6 @@ import Lanes.Services.Sqlite.IO.App
 
 def main (args : List String) : IO UInt32 :=
   Lanes.App.run "counter" Counter.CounterDb.schema
-    Counter.Web.router (Counter.cmdHandler {}) args
+    Counter.Web.router (Counter.cmdHandler {}) Counter.Cmd.kind args
+    (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
+    (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))

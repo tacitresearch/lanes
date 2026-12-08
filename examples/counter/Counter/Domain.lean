@@ -49,6 +49,9 @@ def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
 inductive Cmd : Type → Type where
   | increment : Cmd Count
 
+def Cmd.kind {α : Type} : Cmd α → String
+  | .increment => "increment"
+
 def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
     | .increment => incrementTxn config
