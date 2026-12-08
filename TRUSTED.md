@@ -327,7 +327,7 @@ Trusted of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 62 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 232 lines\
-`Lanes/Web/IO/App.lean`, 190 lines
+`Lanes/Web/IO/App.lean`, 198 lines
 
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
