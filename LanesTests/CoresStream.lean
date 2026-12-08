@@ -143,7 +143,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
     server.stop.block
     return [
       ("cores stream: a route that asks the store and then opens a pulled stream is streamed in "
-        ++ "chunks, whole requests' answers as those of requests that stream",
+        ++ "chunks",
         got.status == 200 && text got == "7\nend"
           && got.headers.contains ("transfer-encoding", "chunked")),
       ("cores stream: the work of a pull of a stream opened after a store call is counted against "

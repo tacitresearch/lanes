@@ -143,7 +143,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/SigV4.lean` | `oracles/botocore` | |
 | `Lanes/Web/Http/Sse.lean` | | Proved to read what it writes against a model of the WHATWG reader (`Lanes/Web/Http/SseSound.lean`); a comparison with another reader, a browser's, is owed |
 | `Lanes/Web/Http/Static.lean` | | Static asset ETag (`304`), `Last-Modified`/`If-Modified-Since`, byte `Range` (`206`/`416`), `Accept-Encoding`, and MIME-type responses over `Http.Basic`, `TimeFormat`, and `Sha256`, proved (`Static.serve_non_get`, `Static.respond_not_modified`, `Static.respond_ok`, `Static.respond_partial_content`, `Static.respond_range_not_satisfiable`) and tested (`LanesTests/Router.lean`) |
-| `Lanes/Web/Http/Stream.lean` | | Pieces and parts of a streamed body through the gate, not a format: the bytes are `Conn`'s and `Wire`'s |
+| `Lanes/Web/Http/Stream.lean` | | Parts of a streamed response through the gate, not a format: the bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/TrustedProxy.lean` | | Pure trusted-proxy CIDR resolution for `X-Forwarded-For`/`Proto`/`Host` over `Ip.Cidr` and `Http.Basic`, proved (`TrustedProxyConfig.resolveClient_untrusted_ignores_xff`, `resolveClient_none_peer_ignores_xff`, `resolveClient_empty_trusted_ignores_xff`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/CoresTypes.lean` | | Pure server/core interface records (`Running`, `ConnHandle`, `Place`, `Dispatch`, `Behind`, `Driver`, `Backend`) and request-id core partitioning, not a wire format |

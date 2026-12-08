@@ -222,7 +222,7 @@ Trusted of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 87 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 772 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 762 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -257,10 +257,9 @@ Trusted of every C file (`native/`):
   - *Prepare.* `App.Started.prepare` is applied to every request before
     it has an id or reaches what serves the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
-  - *Pulls and pieces answered on the core.* A pull of a response that streams is answered by
-    `Cores.Served.pull` on the core's thread, under the id its request entered with, and a piece
-    of a body that streams refuses the rest of the body (`Cores.Core.untaken`); neither enters the
-    gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
+  - *Pulls answered on the core.* A pull of a response that streams is answered by
+    `Cores.Served.pull` on the core's thread, under the id its request entered with, and does not
+    enter the gate. For a router, `Serving.step` decides each pull, and work a stream's step needs off the
     core is sent off it and its pull answered with nothing until the work wakes the connection.
     `App.respond`'s `pull` runs on the core's thread, so it must not wait: the application's
     obligation, which `BaseIO` does not enforce.
@@ -298,8 +297,8 @@ Trusted of every C file (`native/`):
     stream no connection writes (`closed`) and each request the gate answered itself (`cancel`).
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
     thread: for offloaded work and for streams told to wake (`Cores.Place.wakeStream`).
-  - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
-    the operators' front. The core keeps each stream's head id with its
+  - *Streams.* A stream's pulls enter the core's gate as they are, not through the operators'
+    front. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
     write, and each time the socket takes what waited, it tells the connection `sent` once the
     socket holds no byte written, `Streaming.sentRounds` times at most. A stream's request enters
@@ -847,7 +846,7 @@ the store `main` chooses.
 `Lanes/Services/Postgres/CoreState.lean`, 268 lines\
 `Lanes/Web/LiveState.lean`, 500 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
-`Lanes/Web/ServerConfig.lean`, 107 lines
+`Lanes/Web/ServerConfig.lean`, 106 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
   PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).

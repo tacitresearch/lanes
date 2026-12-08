@@ -52,7 +52,7 @@ private def hasEventMeta (r : Response) : Bool :=
     if r.body.isEmpty && !hasEventMeta r then .nothing else .data r.body
   else .cut
 
-/-- Whether an answer to a request that streams opens a streamed response, and how:
+/-- Whether an answer opens a streamed response, and how:
 `Transfer-Encoding: chunked` among its headers, with `Content-Type: text/event-stream` for
 events. -/
 def mode? (r : Response) : Option Mode :=
