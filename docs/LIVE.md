@@ -62,10 +62,9 @@ At each limit and fault:
 -- In Domain.lean: declare which tables announce commits
 def liveTables : List String := [counts.table.name]
 
--- In Web.lean: run a live query inside an Router endpoint
-.eff "count" Routes.count { csrf := false } fun () () _ => do
-  let (res, tok?) ← Http.Effect.RouteEff.runLiveQuery readCount (Routes.count.link ())
-  return withLiveHeaders (render res tok?) tok?
+-- In Web.lean: run a live query inside a Router endpoint
+.eff "count" Routes.count { csrf := false } fun () () _ =>
+  Http.RouteEff.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
 -- In Main.lean / Serve.lean: pass live keys and store announcements
 let opts : Http.EffectOptions :=
@@ -75,8 +74,9 @@ let store := db.store AppDb AppError liveTables
 Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
 ```
 
-- A route becomes live by calling `Effect.RouteEff.runLiveQuery` and attaching the returned
-  `LiveToken` headers (`lanes-live`, `lanes-version`) and/or SSR `Hx.liveRegion` attributes.
+- A route becomes live by calling `RouteEff.withLiveQuery` (or `runLiveQuery`): the router
+  automatically attaches the returned `LiveToken` headers (`lanes-live`, `lanes-version`,
+  `lanes-rewatch`), and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
 - On PostgreSQL, pass `liveTables` to `db.prepareSchema AppDb.schema liveTables` and
   `db.store AppDb AppError liveTables` so writes touching those tables announce to
   `lanes_announced`.
