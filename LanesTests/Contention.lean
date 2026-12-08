@@ -100,15 +100,15 @@ def onMemory (r : Run) : IO Measured := do
 def onPostgres (r : Run) : IO (Option Measured) := do
   let some (host, port) ← LanesTests.PostgresLive.server | return none
   let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
-  let .ok s ← (connect cfg).block | throw (IO.userError "contention: connects")
-  for sql in [s!"DROP TABLE IF EXISTS {Sql.quote queue.name}", s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"] do
-    discard <| (s.exec (.statement { sql })).block
-  let errors ← (Typed.create s [queue.table] [ids]).block
-  (s.close).block
+  let errors ← (Postgres.Database.once cfg do
+    for sql in [s!"DROP TABLE IF EXISTS {Sql.quote queue.name}", s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"] do
+      discard <| Script.statement { sql }
+    Typed.create [queue.table] [ids]).block
   unless errors.isEmpty do throw (IO.userError s!"contention: creates the table: {errors}")
   let counts ← Counts.new
-  let pool ← Pool.new cfg { max := r.claimers + r.enqueuers + 2 }
-  let db : Postgres.Database := { pool, source := some ⟨ids⟩, counts := some counts }
+  let db ← Postgres.Database.open
+    { pool := ← Pool.new cfg { max := r.claimers + r.enqueuers + 2 }, source := some ⟨ids⟩,
+      counts := some counts }
   let m ← measure (db.store CDb String) counts r
   db.close.block
   return some m
