@@ -671,9 +671,9 @@ def Runner.watch {S E α : Type} [Tables S] (r : Runner) (kind : String) (q : Qu
 private structure RunnerKey where
   poolId : Nat
   liveTables : List String
-  attempts_max : Nat
+  attempts : Nat
   backoff_ms : Nat
-  backoffMax_ms : Nat
+  backoffCap_ms : Nat
   checkout_ms : Nat
   hasSource : Bool
   hasCounts : Bool
@@ -688,8 +688,8 @@ def Runner.forPool (pool : Pool) (source : Option Source := none) (counts : Opti
     (announced_max : Nat := Live.announced_max) : IO Runner := do
   let key : RunnerKey := {
     poolId := pool.id, liveTables
-    attempts_max := flowCfg.attempts_max, backoff_ms := flowCfg.backoff_ms
-    backoffMax_ms := flowCfg.backoffMax_ms, checkout_ms
+    attempts := flowCfg.attempts_max, backoff_ms := flowCfg.backoff_ms
+    backoffCap_ms := flowCfg.backoffMax_ms, checkout_ms
     hasSource := source.isSome, hasCounts := counts.isSome }
   let existing? ← poolRunners.atomically do return (← get)[key]?
   if let some r := existing? then return r
