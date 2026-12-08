@@ -996,6 +996,20 @@ def effAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     | some _, .error msg => .pure (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .pure (.response (Http.formatError ctx.request 401 "unauthorized"))
 
+/-- Parameterless effect route (`TypedRoute Unit Unit`): `handle` takes `ctx` directly. -/
+@[simp] def on {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := {})
+    (handle : Ctx U Env → RouteEff Q Cmd Ext E Response) :
+    Endpoint Q Cmd U Ext E Env :=
+  eff name route policy fun () () ctx => handle ctx
+
+/-- Parameterless authenticated effect route (`TypedRoute Unit Unit`): `handle` takes `ctx` and `me` directly. -/
+@[simp] def onAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (name : String) (route : TypedRoute Unit Unit) (policy : RoutePolicy := { auth := .required })
+    (handle : Ctx U Env → AuthenticatedAs U → RouteEff Q Cmd Ext E Response) :
+    Endpoint Q Cmd U Ext E Env :=
+  effAuth name route policy fun () () ctx me => handle ctx me
+
 /-- Role-narrowed authenticated effect route: narrows `U → Option Role` (enforcing `403` via
 `guard` when `narrow u = none`) and passes `AuthenticatedAs Role` to `handle`. -/
 def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}

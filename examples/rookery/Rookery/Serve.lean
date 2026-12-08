@@ -34,8 +34,8 @@ def start (store : Db.Store RookeryDb RookeryError)
     (d : Deployment) (announcements : Option Db.Announcements := none)
     (metrics : BaseIO (List Metrics.Family) := pure []) : IO Running :=
   Http.serve
-    (Http.App.serve (Web.router d.config d.settings) store (cmdHandler d.config).run Cmd.kind
-      (effectOptions d.settings announcements metrics))
+    (Http.App.serve (Web.router d.config d.settings) store (cmdHandler d.config).run
+      (opts := effectOptions d.settings announcements metrics))
     d.server
 
 end Rookery.Serve

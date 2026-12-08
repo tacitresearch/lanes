@@ -639,6 +639,11 @@ theorem every_iff_get [BEq K] [LawfulBEq K] (P : V → Prop) (m : TableMap K V) 
     m.Every P ↔ ∀ k v, m.get k = some v → P v :=
   ⟨fun h _ _ hg => get_of_every h hg, every_of_get⟩
 
+theorem everyEntry_iff_get [BEq K] [LawfulBEq K] (P : K → V → Prop) (m : TableMap K V) :
+    m.EveryEntry P ↔ ∀ k v, m.get k = some v → P k v :=
+  ⟨fun h k v hg => h (k, v) ((get_some_iff_mem m k v).mp hg),
+   fun h ⟨k, v⟩ hmem => h k v ((get_some_iff_mem m k v).mpr hmem)⟩
+
 end TableMap
 
 end Lanes.Db

@@ -61,7 +61,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 ## How it works
 
 - `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), schema-generated
-  DDL (`Shop.first`), `Keys.onceM` with `requestHash` payload-mismatch rejection, and pure `DbM`
+  DDL (`Db.Ddl.postgresSchemaDdl`), `Keys.onceM` with `requestHash` payload-mismatch rejection, and pure `DbM`
   transactions.
 - `Shop/Jobs.lean`: the charge worker (`Shop.worker`), how it reads Stripe's answers (`classify`),
   `onChargeFinished` (saving the charge's key on its order in the transaction that records the

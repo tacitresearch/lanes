@@ -21,7 +21,7 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
     (s : Settings := settings) (cfg : Config := Rookery.Check.config) :
-    Effect.Loopback RookeryQuery Cmd RookeryDb PasswordExt RookeryError :=
+    Effect.Loopback (QueryM RookeryDb RookeryError) Cmd RookeryDb PasswordExt RookeryError :=
   { router := Web.router cfg s
     runQuery := fun m d q =>
       match q.run m (fun i => Int64.ofNat i) 0 d with
@@ -213,7 +213,7 @@ def tests : List (String × Bool) :=
     ("loopback: wrong HTTP method returns 405 Method Not Allowed",
       methodNotAllowed.status == 405 && (methodNotAllowed.header? "allow").isSome),
     ("loopback: delete refuses post ids >= 2^63 on both web and API",
-      (deleteOp (webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7)))).toOption.isNone
+      ((webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7))).parseForm deleteForm).toOption.isNone
         && apiBigDel.status == 400),
     ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
       check settings salt rfl "longenough" (some stored) == .right stored none

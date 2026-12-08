@@ -63,7 +63,7 @@ def Config.hook? (config : Config) (e : Stripe.Event) : Option Webhook :=
   (config.charge? e).map (⟨e.intent, e.status, ·⟩)
 
 /-- Saves the charge's key on its order, in the transaction that records the charge done. -/
-def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Unit
+def onChargeFinished (config : Config) (j : Job Charge) : Verdict → TxnM ShopDb ShopError Unit
   | .ok => do
     match ← ShopDb.ordersRef.get j.work.order with
     | some o =>
@@ -75,13 +75,10 @@ def onChargeFinished (config : Config) (j : Job Charge) : Verdict → ShopTxn Un
 
 /-- Every transaction the shop's HTTP router commits: placing an order or handling a Stripe webhook.
 Worker transactions (`claim`/`finish`) live in the library's `Lease.Cmd`. -/
-inductive ShopCmd : Type → Type where
+lanes_data inductive ShopCmd : Type → Type where
   | place (key : String) (order amount : Int64) : ShopCmd Reply
   | webhook (w : Webhook) : ShopCmd Reply
-
-def ShopCmd.kind : ∀ {R : Type}, ShopCmd R → String
-  | _, .place .. => "place"
-  | _, .webhook _ => "webhook"
+  deriving CmdKind
 
 def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
   run

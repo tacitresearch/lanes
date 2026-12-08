@@ -53,8 +53,7 @@ namespace Failures
 /-- Every limit is explicit. -/
 structure Config where
   /-- Failures that lock an account. -/
-  limit : Nat := 5
-  limit_lt : limit < 2 ^ 63 := by decide
+  limit : Int64 := 5
   /-- How long a lock lasts, in seconds, before expiring automatically. -/
   lockout_s : Nat := 900
   name : String := "login_attempts"
@@ -93,7 +92,7 @@ an active lock keeps its original `lockedAt_s` so repeated guesses cannot extend
 def failRow (user : String) (r : AttemptsRow) (now_s : Int64) : AttemptsRow :=
   let active := isLocked cfg r now_s
   let base : Attempts := if r.locked && !active then {} else r.attempts
-  let next := base.fail cfg.limit
+  let next := base.fail cfg.limit.toInt.toNat
   let lockedAt_s := if active then r.lockedAt_s else if next.locked then now_s else 0
   AttemptsRow.of user next lockedAt_s
 

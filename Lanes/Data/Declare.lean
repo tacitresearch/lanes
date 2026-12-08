@@ -33,6 +33,14 @@ syntax: so the declaration is written inside the command, which reads the fields
 
 namespace Lanes
 
+/-- Metric/wire constructor tag name for a sum type (derived by `lanes_data`). -/
+class TagName (α : Type) where
+  tagName : α → String
+
+/-- Metric label for an indexed command constructor (derived by `lanes_data`). -/
+class CmdKind (Cmd : Type → Type v) where
+  cmdKind : {R : Type} → Cmd R → String
+
 /-- A type written as another that holds the same values: listed by listing the other. -/
 @[instance_reducible] def Enum.ofEquiv {α β : Type} [Enum α] (f : α → β) (g : β → α)
     (h : ∀ b, f (g b) = b) : Enum β where
@@ -43,6 +51,7 @@ syntax lanesDataField :=
   ppLine (docComment)? atomic(ident " : ") term (" := " term)?
 syntax lanesDataArgs := " (" ident+ " : " term (" := " term)? ")"
 syntax lanesDataCtor := ppLine (docComment)? "| " rawIdent lanesDataArgs*
+syntax lanesDataCmdCtor := ppLine (docComment)? "| " rawIdent lanesDataArgs* " : " term
 syntax lanesDataDeriving := ppLine "deriving " ident,+
 /-- A secondary index of a table, on some of its fields. -/
 declare_syntax_cat lanesDataIndex (behavior := symbol)
@@ -61,6 +70,9 @@ syntax (name := lanesDataStructure) (docComment)? "lanes_data " "structure " ide
 
 syntax (name := lanesDataInductive) (docComment)? "lanes_data " "inductive " ident
   bracketedBinder* " where" lanesDataCtor* (lanesDataDeriving)? : command
+
+syntax (name := lanesDataCmd) (docComment)? "lanes_data " "inductive " ident
+  " : " "Type" " → " "Type" " where" lanesDataCmdCtor* (lanesDataDeriving)? : command
 
 syntax lanesDataSchemaTable :=
   ppLine (docComment)? atomic(ident " : ") &"Rows " term
@@ -178,6 +190,8 @@ meta def classifyDeriving (n : Name) : Option Name :=
   | `LawfulBEq => some `LawfulBEq
   | `Scalar | `Db.Scalar | `Lanes.Db.Scalar => some `Scalar
   | `TableOf | `Db.TableOf | `Lanes.Db.TableOf => some `TableOf
+  | `TagName | `Lanes.TagName => some `TagName
+  | `CmdKind | `Lanes.CmdKind => some `CmdKind
   | _ => none
 
 meta def splitDeriving (classes : Array Ident) : MacroM (Array Ident × Array Name) :=
@@ -735,10 +749,47 @@ macro_rules
         cmds := cmds.push (← sample p applied code back
           #[← strings (ctors.map nameString),
             ← `(fun x => $casesOn:ident (motive := fun _ => String) x $names*)])
+    if ours.contains `TagName then
+      let n := ctors.size
+      let mut names : Array (TSyntax `term) := #[]
+      for k in [0:n] do
+        let vars ← fresh args[k]!
+        let name := Syntax.mkStrLit (nameString ctors[k]!)
+        names := names.push (← if vars.isEmpty then pure ⟨name.raw⟩ else `(fun $vars* => $name))
+      let casesOn := mkIdent (T.getId ++ `casesOn)
+      let x := mkIdent (← Macro.addMacroScope `x)
+      cmds := cmds.push (← `(instance $p.binders:bracketedBinder* : _root_.Lanes.TagName $applied where
+        tagName := fun $x => $casesOn:ident (motive := fun _ => String) $x $names*))
     if ours.contains `Scalar then
       cmds := cmds.push (← enumScalar T p ctors fieldss)
     if ours.contains `LawfulBEq then
       Macro.throwError "lanes_data: `LawfulBEq` is derived for a structure only"
+    if ours.contains `CmdKind then
+      Macro.throwError "lanes_data: `CmdKind` is derived for indexed `: Type → Type` inductives; use `TagName` for plain sum types"
+    return mkNullNode (cmds.map (·.raw))
+
+open Lean Declare in
+macro_rules
+  | `(lanesDataCmd|
+      $[$doc:docComment]? lanes_data inductive $T : Type → Type where
+        $[$[$cdocs:docComment]? | $ctors $argss* : $rets]* $[deriving $classes,*]?) => do
+    let (lean, ours) ← splitDeriving (classes.map (·.getElems) |>.getD #[])
+    let binders ← argss.mapM (·.mapM ctorBinder)
+    let decl ← `(command| $[$doc:docComment]? inductive $T : Type → Type where
+      $[$[$cdocs:docComment]? | $ctors:ident $binders* : $rets]*)
+    let mut cmds := #[decl] ++ (← leanDeriving T lean)
+    if ours.contains `CmdKind then
+      let fieldss ← argss.mapM ctorArgs
+      let args : Array (Array Ident) := fieldss.map (·.map (·.1))
+      let mut names : Array (TSyntax `term) := #[]
+      for k in [0:ctors.size] do
+        let vars ← fresh args[k]!
+        let name := Syntax.mkStrLit (nameString ctors[k]!)
+        names := names.push (← if vars.isEmpty then pure ⟨name.raw⟩ else `(fun $vars* => $name))
+      let casesOn := mkIdent (T.getId ++ `casesOn)
+      let x := mkIdent (← Macro.addMacroScope `x)
+      cmds := cmds.push (← `(instance : _root_.Lanes.CmdKind $T where
+        cmdKind := fun {_} $x => $casesOn:ident (motive := fun _ _ => String) $x $names*))
     return mkNullNode (cmds.map (·.raw))
 
 namespace Declare

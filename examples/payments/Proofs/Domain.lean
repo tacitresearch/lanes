@@ -77,8 +77,9 @@ theorem settle_amount {o o' : Order} {amount : Int64} {status : Payments.Status}
 /-- The initial migration creates `ShopDb.schema` with every table empty, and `ShopDb.empty`
 satisfies `AllKeyed ∧ Charged`. -/
 theorem first_keeps :
-    first.schema [] = ShopDb.schema ∧
-    (∀ t ∈ ShopDb.schema, (first.apply (Db.empty [])).rows t.name = []) ∧
+    let m := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
+    m.schema [] = ShopDb.schema ∧
+    (∀ t ∈ ShopDb.schema, (m.apply (Db.empty [])).rows t.name = []) ∧
     ShopInv ShopDb.empty := by
   refine ⟨by decide, ?_, shopInv_empty⟩
   intro t ht

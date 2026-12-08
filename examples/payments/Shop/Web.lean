@@ -27,15 +27,10 @@ def stripeWebhook : TypedRoute Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
 
-def Status.name : Status → String
-  | .placed => "placed"
-  | .paid => "paid"
-  | .declined => "declined"
-
 def answer : Reply → Response
   | .placed => .text "placed\n"
   | .refused => .text "this order was placed under another key\n" 409
-  | .status (some s) => .text (Status.name s ++ "\n")
+  | .status (some s) => .text (TagName.tagName s ++ "\n")
   | .status none => .text "no such order\n" 404
   | .noted => .text "noted\n"
 
@@ -50,13 +45,17 @@ def onOutcome : Db.Outcome ShopError Reply → Response
   | .unknown _ =>
     .text "It may or may not have been done. Send it again under the same key.\n" 504
 
-def placeParams (r : Request) : Except Response (String × Int64 × Int64) :=
-  match r.header? "idempotency-key", (r.field? "order").bind Payload.int64.decode,
-    (r.field? "amount").bind Payload.int64.decode with
-  | some key, some order, some amount =>
-    if 0 ≤ order && 0 < amount then .ok (key, order, amount)
-    else .error (.text "a non-negative order and an amount above zero\n" 400)
-  | _, _, _ => .error (.text "an Idempotency-Key, an order and an amount\n" 400)
+def placeForm : FormSpec (Int64 × Int64) := do
+  let order ← FormSpec.int64 "order" "an Idempotency-Key, an order and an amount\n"
+  let amount ← FormSpec.int64 "amount" "an Idempotency-Key, an order and an amount\n"
+  if 0 ≤ order && 0 < amount then return (order, amount)
+  else FormSpec.fail "a non-negative order and an amount above zero\n"
+
+def placeParams (r : Request) : Except Response (String × Int64 × Int64) := do
+  let key ← (r.header? "idempotency-key").elim
+    (.error (.text "an Idempotency-Key, an order and an amount\n" 400)) .ok
+  let (order, amount) ← (r.parseForm placeForm).mapError fun msg => .text msg 400
+  return (key, order, amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
   let signature := (ctx.request.header? "stripe-signature").getD ""
@@ -72,14 +71,14 @@ abbrev Router :=
 def subRouter (config : Config) (s : Settings) :
     Http.DbSubRouter ShopDb ShopCmd Unit Http.NoExt ShopError where
   endpoints := [
-    .eff "placeOrder" Routes.placeOrder RoutePolicy.api fun () () ctx => do
+    .on "placeOrder" Routes.placeOrder RoutePolicy.api fun ctx => do
       match placeParams ctx.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
         return onOutcome (← Http.RouteEff.runTxn (ShopCmd.place key order amount)),
     .eff "orderStatus" Routes.orderStatus RoutePolicy.api fun order () _ => do
       return onOutcome (← Http.RouteEff.runQuery (statusQuery order)),
-    .eff "stripeWebhook" Routes.stripeWebhook RoutePolicy.api fun () () ctx => do
+    .on "stripeWebhook" Routes.stripeWebhook RoutePolicy.api fun ctx => do
       match webhookEvent config s ctx with
       | .error resp => return resp
       | .ok w =>

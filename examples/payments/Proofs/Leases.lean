@@ -147,10 +147,10 @@ theorem webhookTxn_charges (w : Webhook) (m : Moment) (db : ShopDb) :
       split <;> rw [DbM.wp_pure, DbM.pure_eq, DbM.wp_pure]
 
 /-- The transaction is a router command (`ShopCmd`: an order placed or a webhook). -/
-def IsRequest {β : Type} (t : ShopTxn β) : Prop :=
+def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
   ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
 
-theorem request_grew {β : Type} {t : ShopTxn β} (h : IsRequest t)
+theorem request_grew {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t)
     (m : Moment) (db : ShopDb) : t.wp (fun _ db' => Grew db db') m db := by
   obtain ⟨cmd, rfl⟩ := h
   cases cmd with
@@ -255,12 +255,12 @@ theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell ch
       rw [hlease]; decide
 
 /-- A command a request issues keeps the charges' ids, their keys apart and every lease. -/
-theorem request_leaseKeeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
+theorem request_leaseKeeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t) :
     Queue.LeaseKeepsM charges t := fun m ids i db a db' i' hwell hnc hnn hrun =>
   (DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun).leases hwell hnc hnn
 
 /-- A command a request issues keeps every job of the charges table, and records none done. -/
-theorem request_keeps {β : Type} {t : ShopTxn β} (h : IsRequest t) :
+theorem request_keeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t) :
     charges.KeepsM t ∧ charges.KeepsDoneM t := by
   refine ⟨fun m ids i db a db' i' hwell hrun => ?_, fun m ids i db a db' i' hrun j' hj' => ?_⟩
   · have hgrew := DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun

@@ -30,22 +30,23 @@ theorem attempts_of {user : String} {a : Auth.Attempts} {lockedAt_s : Int64} (h 
   simp [AttemptsRow.of, AttemptsRow.attempts, Int64.toInt_ofNat_of_lt h]
 
 theorem failRow_bounded (user : String) (r : AttemptsRow) (now_s : Int64) :
-    Auth.Attempts.Bounded cfg.limit (failRow cfg user r now_s).attempts := by
-  have hb := Auth.Attempts.bounded_fail cfg.limit (if r.locked && !isLocked cfg r now_s then {} else r.attempts)
+    Auth.Attempts.Bounded cfg.limit.toInt.toNat (failRow cfg user r now_s).attempts := by
+  have hb := Auth.Attempts.bounded_fail cfg.limit.toInt.toNat
+    (if r.locked && !isLocked cfg r now_s then {} else r.attempts)
   unfold failRow
-  rw [attempts_of (by have := hb.1; have := cfg.limit_lt; omega)]
+  rw [attempts_of (by have := hb.1; have := Int64.toInt_lt cfg.limit; omega)]
   exact hb
 
 theorem succeedRow_bounded (user : String) (r : AttemptsRow) (now_s : Int64) :
-    Auth.Attempts.Bounded cfg.limit (succeedRow cfg user r now_s).attempts := by
+    Auth.Attempts.Bounded cfg.limit.toInt.toNat (succeedRow cfg user r now_s).attempts := by
   unfold succeedRow
   split
-  · have hb := Auth.Attempts.bounded_succeed cfg.limit r.attempts
-    rw [attempts_of (by have := hb.1; have := cfg.limit_lt; omega)]
+  · have hb := Auth.Attempts.bounded_succeed cfg.limit.toInt.toNat r.attempts
+    rw [attempts_of (by have := hb.1; have := Int64.toInt_lt cfg.limit; omega)]
     exact hb
   · rw [attempts_of (by simp [Auth.Attempts.unlock])]
-    simp [Auth.Attempts.Bounded, Auth.Attempts.unlock]
-    exact Eq.symm
+    simp only [Auth.Attempts.Bounded, Auth.Attempts.unlock, Nat.zero_le, true_and, Bool.false_eq_true]
+    exact fun h hpos => by omega
 
 /-- **A locked account unlocks automatically once `lockout_s` seconds have elapsed.** -/
 theorem auto_unlock_after_window (r : AttemptsRow) (now_s : Int64)
@@ -55,9 +56,9 @@ theorem auto_unlock_after_window (r : AttemptsRow) (now_s : Int64)
   exact .inr helapsed
 
 /-- **Failed log-ins stay within their limit (`DbM`).** Every row in `ref.getMap db` satisfies
-`Auth.Attempts.Bounded cfg.limit`. -/
+`Auth.Attempts.Bounded cfg.limit.toInt.toNat`. -/
 def BoundedM {S : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
-  ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit r.attempts
+  ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit.toInt.toNat r.attempts
 
 theorem wp_readRowM {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S String AttemptsRow)
     (user : String) (post : AttemptsRow → S → Prop) (m : Moment) (db : S) :

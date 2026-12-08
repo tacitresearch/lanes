@@ -61,11 +61,11 @@ def subRouter (origin : String) :
     Http.DbSubRouter CounterDb Cmd Unit Http.NoExt CounterError where
   auth := { origin := some origin }
   endpoints := [
-    .eff "home" Routes.home {} fun () () _ =>
+    .on "home" Routes.home {} fun _ =>
       serveCount fun view status tok? => .html (Page view tok?).document status,
-    .eff "count" Routes.count {} fun () () _ =>
+    .on "count" Routes.count {} fun _ =>
       serveCount fun view status _ => .html view.render status,
-    .eff "increment" Routes.increment {} fun () () ctx =>
+    .on "increment" Routes.increment {} fun ctx =>
       Http.RouteEff.withTxn Cmd.increment fun res =>
         let (view, status) := renderResult res
         return Http.Response.view ctx.request (Page ·) view status
