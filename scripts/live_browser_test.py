@@ -68,7 +68,10 @@ def post_say(port, text):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/say",
         data=text.encode("utf-8"),
-        headers={"Content-Type": "text/plain; charset=utf-8"},
+        headers={
+            "Content-Type": "text/plain; charset=utf-8",
+            "Origin": f"http://127.0.0.1:{port}",
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=5) as resp:

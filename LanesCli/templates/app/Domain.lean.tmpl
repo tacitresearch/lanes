@@ -8,7 +8,7 @@ Typed schema (`lanes_data schema`), pure `QueryM` / `TxnM` operations with typed
 Pure: no IO, no HTTP/HTML, and no theorems.
 -/
 
-namespace Counter
+namespace {{Name}}
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
@@ -57,4 +57,4 @@ def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
 abbrev Within (config : Config) (db : CounterDb) : Prop :=
   db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
 
-end Counter
+end {{Name}}

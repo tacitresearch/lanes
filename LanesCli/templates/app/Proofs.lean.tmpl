@@ -1,9 +1,9 @@
 import Lanes.Proofs
-import Counter.Web
+import {{Name}}.Web
 
 /-! The counter as a service, its model check, and its theorems: no request through `Web.router` takes a count past the limit. -/
 
-namespace Counter
+namespace {{Name}}
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
@@ -148,4 +148,4 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
   unfold defaultMethodNotAllowed Http.formatError
   split <;> rfl
 
-end Counter
+end {{Name}}

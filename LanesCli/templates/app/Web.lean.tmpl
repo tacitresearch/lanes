@@ -1,12 +1,12 @@
 import Lanes
-import Counter.Domain
+import {{Name}}.Domain
 
 /-!
 The HTTP edge of `{{name}}`: typed `Router`, HTML views with `<form route={...}>`, `Hx.*`, and a
 live region (`live={...}`), served directly on per-core loops via `Http.App.serve`.
 -/
 
-namespace Counter.Web
+namespace {{Name}}.Web
 
 open Lanes
 open scoped Lanes.Html
@@ -74,4 +74,4 @@ def subRouter (origin : String) :
 def router (origin : String) : Router :=
   Http.Router.of (subRouter origin).mount
 
-end Counter.Web
+end {{Name}}.Web
