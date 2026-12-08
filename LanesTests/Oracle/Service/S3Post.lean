@@ -38,11 +38,11 @@ inductive In where
 
 abbrev TraceItem := Rpc.Call Req ⊕ In
 
-def port : Rpc.Port In (Rpc.Call Req) Req Ans Empty where
-  called c := some c
-  replied | .reply id r => some (id, r)
+def toStep : TraceItem → Option (Rpc.Step Req Ans Empty)
+  | .inl c => some (.call c)
+  | .inr (.reply id r) => some (.reply id r)
 
-def model := Rpc.outside port ObjectStore.server
+def model (events : List TraceItem) : Bool := ObjectStore.server.allows (events.filterMap toStep)
 
 /-! ## An upload, as recorded -/
 
@@ -146,9 +146,9 @@ def checks (lines : List Json) : List (String × Bool) :=
   ("s3 post on moto: every line reads, four uploads", events.length == lines.length
       && uploads.map (·.case) == ["within", "over", "key", "expired"])
     :: uploads.map judge
-    ++ [("s3 post on moto: the run is one the object store's model allows", model.allows events),
+    ++ [("s3 post on moto: the run is one the object store's model allows", model events),
       ("s3 post on moto: and not with a read of an object no form sent",
-        !model.allows (events ++ [.inl ⟨1000000, 0, .get "up/within.txt"⟩,
+        !model (events ++ [.inl ⟨1000000, 0, .get "up/within.txt"⟩,
           .inr (.reply 1000000 (.answer (.found "never sent".toUTF8)))]))]
 
 /-! ## Against moto -/

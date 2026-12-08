@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Outside.Rpc
+public import Lanes.Model.Rpc
 
 /-!
 # Requests with idempotency keys
@@ -20,8 +20,9 @@ had is a `Slot`: made by the first request under its key, or by one without a ke
 has been. A slot is made when the request is sent, not when its effect is known: a request
 whose answer was `unknown` may have had its effect, and a slot counts it.
 
-`at_most_once` is the guarantee: a request that is always sent under one key has its effect at
-most once, in every run the model allows, whatever was lost, repeated, late or timed out.
+`Holds.at_most_once` is the guarantee: every call and answer keeps `Holds` (`holds_receive`,
+`holds_answer`), and while it holds a request that is always sent under one key has its effect
+at most once, whatever was lost, repeated, late or timed out.
 
 Not yet checked against a real service: no run recorded from one that takes idempotency keys;
 the runs are written by hand (`oracles/README.md`).
@@ -206,32 +207,6 @@ theorem Slotted.read {R : Type} {srv : Rpc.Server (State K Q A S) (Keyed K Q) A 
     · obtain rfl := Option.some.inj hanswer; exact hd
   event := h.event
 
-/-- What holds of the keys and requests of the slots, in every run whose calls `good`
-admits. -/
-theorem holds {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) (good : Option K × Q → Prop) {tr : List (Out ⊕ In)}
-    (hgood : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
-      good (call.request.key, call.request.request))
-    {d : Rpc.State (State K Q A S)}
-    (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
-    Holds good d.server :=
-  Rpc.server_invariant port _ (fun call => good (call.request.key, call.request.request))
-    (Holds good) (by simp [Holds, requests, server])
-    (fun _ _ h hcall => holds_receive inner refusal h hcall)
-    (fun _ _ _ _ h hanswer => holds_answer inner refusal h hanswer)
-    (fun _ _ _ h hevent => by
-      obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hevent
-      exact h)
-    hgood h
-
-/-- No two effects the service may have had share a key, in every run the model allows. -/
-theorem keys_nodup {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) {tr : List (Out ⊕ In)} {d : Rpc.State (State K Q A S)}
-    (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
-    (d.server.slots.filterMap (·.key)).Nodup := by
-  have := (holds port inner refusal (fun _ => True) (fun _ _ _ _ => trivial) h).1
-  simpa [requests, List.filterMap_map, Function.comp_def] using this
-
 omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
 /-- At most one slot is of a request `p` picks, when every such request `good` admits is under
 key `k`. -/
@@ -257,19 +232,6 @@ theorem Holds.at_most_once {good : Option K × Q → Prop} {d : State K Q A S} (
     hsub.nodup (by simpa [requests, List.filterMap_map, Function.comp_def] using hnodup)
   rw [hkeys] at hn
   exact List.nodup_replicate.mp hn
-
-/-- A request that is always sent under one key has its effect at most once: if every call
-whose request `p` picks carries key `k`, at most one effect the service may have had is of a
-request `p` picks, in every run the model allows. -/
-theorem at_most_once {In Out : Type} (port : Rpc.Port In Out (Keyed K Q) A E) (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) (p : Q → Bool) (k : K) {tr : List (Out ⊕ In)}
-    (hkey : ∀ out, Sum.inl out ∈ tr → ∀ call, port.called out = some call →
-      p call.request.request = true → call.request.key = some k)
-    {d : Rpc.State (State K Q A S)}
-    (h : (Rpc.outside port (server inner refusal)).after tr = some d) :
-    (d.server.slots.filter (p ·.request)).length ≤ 1 :=
-  (holds port inner refusal (fun r => p r.2 = true → r.1 = some k)
-    (fun out hout call hcall => hkey out hout call hcall) h).at_most_once p k fun _ hr => hr
 
 /-- A repeat is answered as the first was, or refused: an answer the model allows to a call
 whose slot was answered before is that answer, or a refusal of a repeat. -/

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Model
 import Lanes.Outside.Cache
 
 /-!
@@ -85,33 +86,18 @@ def procStep (lease : Bool) (t : Tokens) : In → Tokens × List Out
       else [ask (10 * who.val + 1) (.set () v)])
   | .dbWriteDone => (t, [ask 20 (.delete ())])
 
-def port : Rpc.Port In Out Request Answer Unit where
-  called | .cache c => some c | _ => none
-  replied | .reply id r => some (id, r) | _ => none
+/-- What the cache sees of a run: the calls to it and their replies. -/
+def toStep : TraceItem → Option (Rpc.Step Request Answer Unit)
+  | .inl (.cache c) => some (.call c)
+  | .inr (.reply id r) => some (.reply id r)
+  | _ => none
 
-/-- Async backing store modeled as an `Outside`: reads and writes may interleave arbitrarily. -/
+/-- Async backing store: reads and writes may interleave arbitrarily. -/
 structure DbState where
   value : Nat := 0
   pendingReads : List (Fin 2) := []
   pendingWrites : List Nat := []
   deriving DecidableEq, Repr, Hashable
-
-def dbOutside : Outside In Out DbState where
-  init := {}
-  allow d
-    | .dbReadDone who v =>
-      if who ∈ d.pendingReads && v == d.value then
-        some { d with pendingReads := d.pendingReads.erase who }
-      else none
-    | .dbWriteDone =>
-      match d.pendingWrites with
-      | v :: rest => some { d with value := v, pendingWrites := rest }
-      | [] => none
-    | _ => none
-  observe d
-    | .dbRead who => { d with pendingReads := d.pendingReads ++ [who] }
-    | .dbWrite v => { d with pendingWrites := d.pendingWrites ++ [v] }
-    | _ => d
 
 /-- Who has been asked to read, whether the update was asked for and has been done, the reads
 begun after it was done, and whether one of those gave the old value. -/
@@ -124,25 +110,44 @@ structure Clients where
   stale : Bool := false
   deriving DecidableEq, Repr, Hashable
 
-def clients : Outside In Out Clients where
-  init := {}
-  allow d
-    | .read i => if i ∈ d.asked then none
-      else some { d with asked := i :: d.asked, late := if d.updated then i :: d.late else d.late }
-    | .update => if d.updating then none else some { d with updating := true }
-    | _ => none
-  observe d
-    | .updated => { d with updated := true }
-    | .result i v =>
-      if i ∈ d.late then { d with lateAnswered := true, stale := d.stale || v == 0 } else d
-    | _ => d
-
 abbrev Model := Rpc.State (Lanes.Cache.State Unit Nat)
 
-def world (stale : Bool) :=
-  (clients.combine dbOutside fun x => x matches .read _ | .update).combine
-    (Rpc.outside port (Lanes.Cache.server { stale }))
-    fun x => !(x matches .reply ..)
+/-- The readers' and writer's machine, its clients, the store, and the cache. -/
+structure World where
+  tokens : Tokens := {}
+  clients : Clients := {}
+  db : DbState := {}
+  cache : Model := ⟨[], {}⟩
+  deriving DecidableEq, Hashable
+
+def World.allow (stale : Bool) (w : World) : In → Option World
+  | .read i =>
+    let d := w.clients
+    if i ∈ d.asked then none
+    else some { w with clients := { d with asked := i :: d.asked
+                                           late := if d.updated then i :: d.late else d.late } }
+  | .update => if w.clients.updating then none else some { w with clients.updating := true }
+  | .dbReadDone who v =>
+    let d := w.db
+    if who ∈ d.pendingReads && v == d.value then
+      some { w with db := { d with pendingReads := d.pendingReads.erase who } }
+    else none
+  | .dbWriteDone =>
+    match w.db.pendingWrites with
+    | v :: rest => some { w with db := { w.db with value := v, pendingWrites := rest } }
+    | [] => none
+  | .reply call r =>
+    ((Lanes.Cache.server { stale }).step w.cache (.reply call r)).map ({ w with cache := · })
+
+def World.see (stale : Bool) (w : World) : Out → World
+  | .cache c => { w with cache := ((Lanes.Cache.server { stale }).step w.cache (.call c)).getD w.cache }
+  | .dbRead who => { w with db.pendingReads := w.db.pendingReads ++ [who] }
+  | .dbWrite v => { w with db.pendingWrites := w.db.pendingWrites ++ [v] }
+  | .updated => { w with clients.updated := true }
+  | .result i v =>
+    let d := w.clients
+    if i ∈ d.late then { w with clients := { d with lateAnswered := true, stale := d.stale || v == 0 } }
+    else w
 
 def answers (granted : List Nat) : Request → List Answer
   | .get _ => [.hit 0, .hit 1, .miss none]
@@ -151,17 +156,22 @@ def answers (granted : List Nat) : Request → List Answer
   | .fill .. => [.stored, .refused]
   | .delete _ => [.deleted]
 
-def samples (d : (Clients × DbState) × Model) : List In :=
+def samples (w : World) : List In :=
   [.read 0, .read 1, .update]
-    ++ d.1.2.pendingReads.map (fun who => .dbReadDone who d.1.2.value)
-    ++ (if d.1.2.pendingWrites.isEmpty then [] else [.dbWriteDone])
-    ++ d.2.server.core.open_.flatMap fun p =>
-      (answers d.2.server.core.granted p.request).map (.reply p.call ∘ .answer)
+    ++ w.db.pendingReads.map (fun who => .dbReadDone who w.db.value)
+    ++ (if w.db.pendingWrites.isEmpty then [] else [.dbWriteDone])
+    ++ w.cache.server.core.open_.flatMap fun p =>
+      (answers w.cache.server.core.granted p.request).map (.reply p.call ∘ .answer)
 
 def check (lease stale : Bool) :=
-  Check.search (Check.Model.ofOutside {} (procStep lease) (world stale) samples)
-    [ .always "a read begun after the update gives the new value" fun w => !w.2.1.1.stale,
-      .sometimes "a read begun after the update is answered" (·.2.1.1.lateAnswered) ]
+  Check.search
+    { init := [({} : World)]
+      next := fun w => (samples w).filterMap fun x =>
+        (w.allow stale x).map fun w' =>
+          let (tokens, outs) := procStep lease w'.tokens x
+          (x, outs.foldl (World.see stale) { w' with tokens }) }
+    [ .always "a read begun after the update gives the new value" fun w => !w.clients.stale,
+      .sometimes "a read begun after the update is answered" (·.clients.lateAnswered) ]
 
 def steps {S L : Type} : Option (Check.Failure S L) → Nat
   | some (.violated _ t) => t.steps.length
@@ -171,7 +181,8 @@ def call (id : Nat) (r : Request) : TraceItem := .inl (.cache ⟨id, 1000, r⟩)
 
 def answer (id : Nat) (a : Answer) : TraceItem := .inr (.reply id (.answer a))
 
-def model (stale : Bool := false) := Rpc.outside port (Lanes.Cache.server { stale })
+def allows (stale : Bool) (tr : List TraceItem) : Bool :=
+  (Lanes.Cache.server { stale }).allows (tr.filterMap toStep)
 
 /-- The model checks, run by `lanesCheck`. -/
 def checks : IO (List (String × Bool)) := do
@@ -193,19 +204,19 @@ def checks : IO (List (String × Bool)) := do
 
 def tests : List (String × Bool) :=
   [ ("cache model: a get may miss at any time, and hit only what was written",
-      (model).allows [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), answer 1 (.miss none)]
-        && (model).allows [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), answer 1 (.hit 3)]
-        && !(model).allows [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), answer 1 (.hit 4)]),
+      allows false [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), answer 1 (.miss none)]
+        && allows false [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), answer 1 (.hit 3)]
+        && !allows false [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), answer 1 (.hit 4)]),
     ("cache model: a get open while a write lands may see the value before it",
-      (model).allows [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), call 2 (.set () 4),
+      allows false [call 0 (.set () 3), answer 0 .stored, call 1 (.get ()), call 2 (.set () 4),
         answer 2 .stored, answer 1 (.hit 3)]
-        && !(model).allows [call 0 (.set () 3), answer 0 .stored, call 2 (.set () 4),
+        && !allows false [call 0 (.set () 3), answer 0 .stored, call 2 (.set () 4),
           answer 2 .stored, call 1 (.get ()), answer 1 (.hit 3)]),
     ("cache model: a get open while two writes land may see the first of them",
-      (model).allows [call 1 (.get ()), call 0 (.set () 3), answer 0 .stored, call 2 (.set () 4),
+      allows false [call 1 (.get ()), call 0 (.set () 3), answer 0 .stored, call 2 (.set () 4),
         answer 2 .stored, answer 1 (.hit 3)]),
     ("cache model: a fill refused is over, and never lands",
-      !(model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.fill () 5 7),
+      !allows false [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.fill () 5 7),
         answer 1 .refused, call 2 (.get ()), answer 2 (.hit 7)]),
     ("cache model: a get answered is no longer open: the model keeps no call it answered",
       let s := Lanes.Cache.server (K := Unit) (V := Nat) {}
@@ -215,15 +226,15 @@ def tests : List (String × Bool) :=
       (get s.init (.miss none)).any (·.core.open_.isEmpty)
         && (stored.bind (get · (.hit 3))).any (·.core.open_.isEmpty)),
     ("cache model: a write whose answer was lost may land later",
-      (model).allows [call 0 (.set () 3), .inr (.reply 0 .unknown), call 1 (.get ()),
+      allows false [call 0 (.set () 3), .inr (.reply 0 .unknown), call 1 (.get ()),
         answer 1 (.hit 3)]),
     ("cache model: a fill after a delete of its key is refused, and one before it is overwritten",
-      !(model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
+      !allows false [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
           answer 1 .deleted, call 2 (.fill () 5 7), answer 2 .stored]
-        && (model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
+        && allows false [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
           call 2 (.fill () 5 7), answer 2 .stored, answer 1 .deleted, call 3 (.get ()),
           answer 3 (.miss none)]
-        && !(model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
+        && !allows false [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
           call 2 (.fill () 5 7), answer 2 .stored, answer 1 .deleted, call 3 (.get ()),
           answer 3 (.hit 7)]),
     ("cache model: each answer is taken only for the requests that give it, a fill's stored only "
@@ -243,7 +254,7 @@ def tests : List (String × Bool) :=
             [false, false, false, false, false, true] ]
         && (leasedFill.open_.head?.bind (leasedFill.answer · .stored)).isSome),
     ("cache model: a stale cache may answer a value overwritten long ago",
-      (model true).allows [call 0 (.set () 3), answer 0 .stored, call 1 (.set () 4),
+      allows true [call 0 (.set () 3), answer 0 .stored, call 1 (.set () 4),
         answer 1 .stored, call 2 (.get ()), answer 2 (.hit 3)]) ]
 
 end LanesTests.Cache

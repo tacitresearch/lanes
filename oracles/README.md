@@ -13,7 +13,7 @@ There are two kinds, kept apart:
   their own (`--shard I/N`). The shards take about equal time in CI; put a new package in the
   shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
-  check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
+  check the run against our model of it with `Rpc.Server.allows`: `oracles/moto/run.sh`,
   `oracles/postgres/run.sh` and `oracles/redis/run.sh` start the service, run `lake exe
   lanesServiceOracle` and stop it;
   `--record` rewrites the record in
@@ -116,7 +116,6 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Html/Unescape.lean` | `oracles/go/html` | Known: Go reads `&#x;` as U+FFFD and keeps a decimal reference of one digit without `;`, where the WHATWG standard keeps the first as written and reads the second |
 | `Lanes/Web/Http/Basic.lean` | | HTTP as data, not text |
 | `Lanes/Web/Http/Client.lean` | | Pure HTTP client request/config/pool-key types (`Call`, `Config`, `EndpointKey`, `PoolConfig`), not a wire format; its bytes are `Wire`'s and `Proxy`'s |
-| `Lanes/Web/Http/ClientModel.lean` | | `Outside` model for HTTP client calls (`Client.Port`, `Client.outside`), not a wire format; exercised in `LanesTests/HttpClient.lean` |
 | `Lanes/Web/Http/Conn.lean` | | A connection's decisions, proved (`Lanes/Web/Http/ConnSound.lean`); its bytes are `Wire`'s and `ReadRequest`'s |
 | `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`LanesTests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
 | `Lanes/Web/Http/Cors.lean` | | Pure CORS policy and preflight decisions over `Http.Basic`, not a format of its own; proved (`Lanes/Web/Http/CorsSound.lean`) and tested (`LanesTests/Router.lean`) |
@@ -161,15 +160,12 @@ every module a row names exists, and so does every path it cites.
 
 | Model | Recorded run | Or why not |
 | --- | --- | --- |
-| `Lanes/Outside/Basic.lean` | | What an outside may do, `Outside`, and no service |
 | `Lanes/Outside/Cache.lean` | `oracles/redis/redis.jsonl` | Its gets, sets and deletes, against Redis with eviction, expiry, lost answers and a restart from a snapshot, which it allows only with `stale`; also checked against a seeded bug in `LanesTests/Cache.lean`. Leases are memcached's, and no run is recorded from memcached |
-| `Lanes/Outside/Clock.lean` | | A clock is not a service to record: its jumps and skew are what NTP and the kernel document; checked against a seeded bug in `LanesTests/WallClock.lean` |
 | `Lanes/Outside/Effects/Basic.lean` | `LanesTests/Outside.lean` | The class of services with a lifecycle; verified against simulated HTTP/Stripe trace-replay runs (409 contention refusal + replay, 400 parameter mismatch refusal, unknown timeout + canceled webhook, and invalid transition rejection) in `LanesTests/Outside.lean` and `examples/payments/` |
 | `Lanes/Outside/Events.lean` | `LanesTests/Outside.lean` | Simulated Stripe webhook delivery, reordering, duplicate, and unknown-timeout trace-replay checks in `LanesTests/Outside.lean` and `examples/payments/` |
 | `Lanes/Outside/Idempotent.lean` | `LanesTests/Outside.lean` | S3 takes no idempotency key; verified against simulated HTTP/Stripe idempotency-key trace-replay runs (409 contention refusal + replay, 400 parameter mismatch refusal, unknown timeout) in `LanesTests/Outside.lean` and `examples/payments/` |
 | `Lanes/Outside/ObjectStore.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/s3-post.jsonl` | `POST` uploads as writes granted to a browser |
 | `Lanes/Outside/PubSub.lean` | `oracles/redis/redis-pubsub.jsonl` | Through Redis's pub/sub, with the subscriber's connection killed between publishes; runs written by hand (`LanesTests/Redis/Model.lean`). PostgreSQL's `NOTIFY` is not checked against it |
-| `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl` | The calls the object store model is made of |
 | `Lanes/Db/DbMModel.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
 | `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
 

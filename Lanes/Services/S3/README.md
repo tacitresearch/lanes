@@ -11,10 +11,10 @@ Status: **checked: model plus oracle**. For any S3-compatible store (AWS, MinIO)
   its ETag, the MD5 of the parts' MD5s and their number (`Multipart.Flow.done_completed`,
   `Multipart.Flow.check_confirmed`). `failed` says that no Complete was sent, or one only, which
   S3 refused for good (`Multipart.Flow.failed_unsent`, `Multipart.read_rejected`, joined in
-  `MultipartSound.lean` by `Multipart.Flow.failed_makes_nothing`); after a
-  Complete, what the `HEAD` does not confirm is `unknown`.
+  `MultipartSound.lean` by `Multipart.Flow.failed_makes_nothing`); after a Complete, what the
+  `HEAD` does not confirm is `unknown`.
 - **Model**: the object store, `Lanes/Outside/ObjectStore.lean`, a shape of the core; and S3's
-  multipart uploads, `MultipartModel.lean`, built from the core's `Lanes/Outside/Rpc.lean`. The
+  multipart uploads, `MultipartModel.lean`, an `Rpc.Server` (`Lanes/Model/Rpc.lean`). The
   multipart model is here, not in the core, because only S3 has it.
 - **Oracle**: moto, an emulator. `oracles/moto/run.sh` runs the calls, the forms and the
   multipart flow against moto's S3 and checks the runs against the models

@@ -244,7 +244,8 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   (`offload_max`), and connection pool (`Pool.Config.max`) are bounded and refuse excess work with
   `503`.
 - **An adapter decides nothing in IO.** Split every adapter into a pure function or machine that
-  decides, a model of the outside (`Outside`), and an IO shell that only performs.
+  decides, a model of the service (`Rpc.Server`, `Lanes/Model/Rpc.lean`), and an IO shell that
+  only performs.
 - **Memory is for state you can lose; what invariants mention lives in the database.** A restart
   wipes process memory, and each instance has memory of its own. Caches, connections, pools, live
   watches, rate limits, and per-socket state may live in memory because losing them or reading a
@@ -427,7 +428,7 @@ Check every proved change against the four places bugs hide beside passing proof
   - lists: `Lanes/Proof/List/` (`Erase`, `Prefix`, `Fold`, `Basic`);
   - strings and byte arrays: `Lanes/Proof/Utf8.lean`, `Lanes/Proof/ByteArray.lean`;
   - transition specs, refinement, weak-fairness liveness: `Lanes/Model/Spec.lean`;
-  - external service composition (`Outside`): `Lanes/Model/Outside.lean`.
+  - external service models (`Rpc.Server`): `Lanes/Model/Rpc.lean`.
 - **Refactor long proofs:** Extract named lemmas once a proof passes ~30 tactic lines; proof pain
   signals a design issue.
 - **Axiom gates:** Add new gates to `LanesTests/Axioms/<Area>.lean` under the module's heading.

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Redis.IO.Pool
 import Lanes.Services.Redis.IO.Subscriber
+import Lanes.Model
 import Lanes.Outside.Cache
 import LanesTests.Redis.Model
 import LanesTests.Oracle.Service.Basic
@@ -257,11 +258,13 @@ def cacheView (events : List (TraceItem)) : List (TraceItem) :=
     | .inr (In.reply id _) => ids.contains id
     | _ => false
 
-def cachePort : Rpc.Port In Out CacheRequest (Lanes.Cache.Answer ByteArray) Unit where
-  called | Out.call c => (toCache c.request).map fun r => ⟨c.id, c.deadline_ms, r⟩ | _ => none
-  replied | In.reply id r => some (id, toCacheAnswer r) | _ => none
+def cacheStep : TraceItem → Option (Rpc.Step CacheRequest (Lanes.Cache.Answer ByteArray) Unit)
+  | .inl (Out.call c) => (toCache c.request).map fun r => .call ⟨c.id, c.deadline_ms, r⟩
+  | .inr (In.reply id r) => some (.reply id (toCacheAnswer r))
+  | _ => none
 
-def cacheModel (stale : Bool) := Rpc.outside cachePort (Lanes.Cache.server { stale })
+def cacheModel (stale : Bool) (events : List TraceItem) : Bool :=
+  (Lanes.Cache.server { stale }).allows (events.filterMap cacheStep)
 
 /-! ## Pub/sub -/
 
@@ -352,12 +355,12 @@ def afterGap (events : List (TraceItem)) (n : Nat) (e : TraceItem) : List (Trace
 def commandChecks (events : List (TraceItem)) : List (String × Bool) :=
   let before := events.takeWhile (!isReloadStart ·)
   [("redis oracle: the run is one the model allows, with eviction and failover",
-      (model {}).allows events),
+      (model {}) events),
     ("redis oracle: without failover the model refuses the run, which read a write the reload lost",
-      !(model { failover := false }).allows events && (model { failover := false }).allows before),
+      !(model { failover := false }) events && (model { failover := false }) before),
     ("redis oracle: without eviction the model refuses the run before the reload, and only for the keys it lost",
-      evicted before && !(model { evicts := false, failover := false }).allows before
-        && (model { evicts := false, failover := false }).allows (withoutEvictionReads before)),
+      evicted before && !(model { evicts := false, failover := false }) before
+        && (model { evicts := false, failover := false }) (withoutEvictionReads before)),
     ("redis oracle: the set held behind DEBUG SLEEP was unknown and landed, and CLIENT KILL gave an unknown",
       replyTo events (.set (b "c:slow") (b "late") none .always) matches some .unknown
         && replyTo events (.get (b "c:slow")) matches some (.answer (.value (some _)))
@@ -366,17 +369,17 @@ def commandChecks (events : List (TraceItem)) : List (String × Bool) :=
               | _ => none
             events.any fun | .inr (In.reply i .unknown) => ids.contains i | _ => false)),
     ("redis oracle: the Cache model allows its gets, sets and deletes only with stale",
-      (cacheModel true).allows (cacheView events) && !(cacheModel false).allows (cacheView events))]
+      (cacheModel true) (cacheView events) && !(cacheModel false) (cacheView events))]
 
 def pubsubChecks (events : List (TraceItem)) : List (String × Bool) :=
   let delivered := events.filterMap fun | .inr (In.delivered m) => some m.payload | _ => none
   let gaps := events.countP fun | .inr In.gap => true | _ => false
-  [("redis pubsub oracle: the run is one the pub/sub model allows", pubsub.allows events),
+  [("redis pubsub oracle: the run is one the pub/sub model allows", pubsub events),
     ("redis pubsub oracle: the subscriber opened and said gap twice, and a message was lost across it",
       gaps == 2 && delivered == [b "1", b "2", b "3", b "5", b "6"]),
     ("redis pubsub oracle: the model refuses the lost message told after the opening, and a message told twice",
-      !pubsub.allows (afterGap events 2 (.inr (In.delivered ⟨channel, b "4"⟩)))
-        && !pubsub.allows (events ++ [.inr (In.delivered ⟨channel, b "6"⟩)]))]
+      !pubsub (afterGap events 2 (.inr (In.delivered ⟨channel, b "4"⟩)))
+        && !pubsub (events ++ [.inr (In.delivered ⟨channel, b "6"⟩)]))]
 
 def replayWith (checks : List (TraceItem) → List (String × Bool)) (name : String) (ls : List Json) :
     List (String × Bool) :=

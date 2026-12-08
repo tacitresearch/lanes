@@ -4,11 +4,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
-import Lanes.Outside.Clock
+import Lanes.Model
 
 /-!
 An adapter end to end: a stamper that asks the clock adapter for the time. Its property is
-model-checked against what a clock may do, and a real run with the real clock is checked to be
+model-checked against what a monotonic clock may do (`monotonic`, an `Rpc.Server` asked a
+question and answering it with a time no earlier than the last it gave), and a real run with the real clock is checked to be
 one of the runs that model allows.
 -/
 
@@ -35,36 +36,47 @@ def stamperStep (ahead : Bool := false) (latest : Nat) : In → Nat × List Out
     let stamp := if ahead then max latest time_ms + 1 else max latest time_ms
     (stamp, [.stamped id stamp])
 
-def port : Lanes.Clock.Port In Out where
-  asked
-    | .ask id => some id
-    | .stamped .. => none
-  tell id time_ms := .time id time_ms
-  told
-    | .time id time_ms => some (id, time_ms)
-    | .stamp _ => none
+def monotonic : Rpc.Server Nat Unit Nat Empty where
+  init := 0
+  receive last _ := last
+  answer last _ time_ms := if last ≤ time_ms then some time_ms else none
 
-/-- Clients ask for each stamp once, and remember the stamps they were given, newest first. -/
-def clients : Outside In Out (List Nat × List Nat) where
-  init := ([], [])
-  allow d x :=
-    match x with
-    | .stamp id => if id ∈ d.1 then none else some (id :: d.1, d.2)
-    | .time .. => none
-  observe d out :=
-    match out with
-    | .stamped _ time_ms => (d.1, time_ms :: d.2)
-    | .ask _ => d
+/-- The stamper, the clients that ask for each stamp once and remember the stamps they were
+given, newest first, and the clock. -/
+structure World where
+  latest : Nat := 0
+  asked : List Nat := []
+  stamps : List Nat := []
+  clock : Rpc.State Nat := monotonic.start
+  deriving DecidableEq, Hashable
 
-def world := clients.combine (Lanes.Clock.outside port) fun x => x matches .stamp ..
+def World.allow (w : World) : In → Option World
+  | .stamp id => if id ∈ w.asked then none else some { w with asked := id :: w.asked }
+  | .time id time_ms =>
+    (monotonic.step w.clock (.reply id (.answer time_ms))).map ({ w with clock := · })
+
+def World.see (w : World) : Out → World
+  | .ask id => { w with clock := (monotonic.step w.clock (.call ⟨id, 0, ()⟩)).getD w.clock }
+  | .stamped _ time_ms => { w with stamps := time_ms :: w.stamps }
+
+def World.allows (events : List TraceItem) : Bool :=
+  (events.foldlM (fun (w : World) (e : TraceItem) => match e with
+    | .inl out => some (w.see out)
+    | .inr x => w.allow x) {}).isSome
 
 /-- Two stamps, and a clock that answers each open question with the last time or the next. -/
 def check (ahead : Bool) :=
-  Check.search (Check.Model.ofOutside 0 (stamperStep ahead) world fun d =>
-      [.stamp 0, .stamp 1] ++ d.2.1.flatMap fun id => [.time id d.2.2, .time id (d.2.2 + 1)])
-    [ .always "no stamp is ahead of the clock" fun w => w.2.1.2.all (· ≤ w.2.2.2),
-      .sometimes "both stamps are given" fun w => w.2.1.2.length == 2,
-      .sometimes "time passes between two stamps" fun w => w.2.1.2.contains 2 ]
+  Check.search
+    { init := [({} : World)]
+      next := fun w =>
+        (([.stamp 0, .stamp 1] : List In) ++ w.clock.pending.flatMap fun id =>
+          [In.time id w.clock.server, In.time id (w.clock.server + 1)]).filterMap fun x =>
+            (w.allow x).map fun w' =>
+              let (latest, outs) := stamperStep ahead w'.latest x
+              (x, outs.foldl World.see { w' with latest }) }
+    [ .always "no stamp is ahead of the clock" fun w => w.stamps.all (· ≤ w.clock.server),
+      .sometimes "both stamps are given" fun w => w.stamps.length == 2,
+      .sometimes "time passes between two stamps" fun w => w.stamps.contains 2 ]
 
 def tests : List (String × Bool) :=
   [ ("clock: no stamp is ahead of the clock, against everything a clock may do",
@@ -93,7 +105,7 @@ def live : Async (List (String × Bool)) := do
   let randBytes ← Lanes.Random.randomBytes 16
   let _ ← Lanes.Random.randomUInt64
   return [
-    ("clock: the real clock does only what its model allows", world.allows events),
+    ("clock: the real clock does only what its model allows", World.allows events),
     ("clock: every stamp was given, in non-decreasing order",
       stamps.length == 20 && stamps.Pairwise (· ≤ ·) && stamps.all (· > 0)),
     ("clock: a clock started with a floor gives no time before it",

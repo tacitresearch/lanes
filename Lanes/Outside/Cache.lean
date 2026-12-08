@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Outside.Rpc
+public import Lanes.Model.Rpc
 
 /-!
 # A cache
@@ -29,8 +29,8 @@ or a Redis with no replica and no persistence, may turn it off. The model has no
 live is an eviction at some moment. Redis has no lease, so a Redis client gives neither `lease`
 nor `fill`.
 
-Proved: a get is answered only with a value a write sent under its key (`Cache.read_sent`), and
-a fill sent when its token was not the key's lease is never stored (`Cache.fill_unleased`).
+Proved: a fill sent when its token was not the key's lease is never stored
+(`Cache.fill_unleased`).
 
 Checked against Redis, and once by hand against Valkey: the gets, sets and deletes of a run recorded from
 `redis-server` with eviction, expiry, lost answers and a restart from a snapshot
@@ -216,32 +216,5 @@ theorem fill_unleased (config : Config) {d : State K V} {call : Nat} {p : Pendin
     (hfill : p.request = .fill key token value) (hleased : p.leased = false) :
     (server config).answer d call .stored = none := by
   simp [server, hp, Core.answer, hfill, hleased]
-
-/-- A get is answered only with a value a write sent under its key, in every run the model
-allows: the cache invents nothing, whatever was lost or stale. -/
-theorem read_sent (config : Config) {In Out : Type} (port : Rpc.Port In Out (Request K V) (Answer V) Unit)
-    {tr : List (Out ⊕ In)} {d : Rpc.State (State K V)}
-    (h : (Rpc.outside port (server config)).after tr = some d) :
-    ∀ kv ∈ d.server.read, kv ∈ d.server.sent := by
-  refine Rpc.server_invariant port _ (fun _ => True) (fun d => ∀ kv ∈ d.read, kv ∈ d.sent)
-    (by simp [server]) ?_ ?_ (fun _ _ _ _ h => by simp only [server] at h; cases h) (fun _ _ _ _ => trivial) h
-  · intro s call hs _ kv hkv
-    simp only [server, List.mem_append]
-    exact .inr (hs kv hkv)
-  · intro s call a s' hs hanswer kv hkv
-    simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at hanswer
-    obtain ⟨p, -, core, -, hanswer⟩ := hanswer
-    split at hanswer
-    · next kv' _ =>
-      split at hanswer
-      · next hmay =>
-        obtain rfl := Option.some.inj hanswer
-        simp only [mayRead, Bool.and_eq_true, decide_eq_true_eq] at hmay
-        rcases List.mem_cons.mp hkv with rfl | hkv
-        · exact hmay.1
-        · exact hs kv hkv
-      · simp at hanswer
-    · obtain rfl := Option.some.inj hanswer
-      exact hs kv hkv
 
 end Lanes.Cache

@@ -34,7 +34,7 @@ def nowMs : IO Nat := Clock.wallMs
 
 /-- One fetch: the turns of the flow (`Imds.Flow.turn`), which ends within `Flow.calls_max` calls
 (`Imds.Flow.ends`). The deadline is measured on the monotonic clock: a step of the wall clock
-would give the fetch more time, or none (`Lanes/Outside/Clock.lean`). -/
+would give the fetch more time, or none (`LanesTests/WallClock.lean`). -/
 def fetch (source : Imds.Source) (deadline_ms : Nat) (client : Client.Config) :
     Async (Except String (Refresh.Held SigV4.Credentials)) := do
   let start ← IO.monoMsNow
