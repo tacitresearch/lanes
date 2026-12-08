@@ -120,10 +120,10 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`LanesTests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
 | `Lanes/Web/Http/Cors.lean` | | Pure CORS policy and preflight decisions over `Http.Basic`, not a format of its own; proved (`Lanes/Web/Http/CorsSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router.lean` | | Umbrella of the four `Lanes/Web/Http/Router/` modules below, not a format |
-| `Lanes/Web/Http/Router/Effect.lean` | | Route programs (`RouteProgram`), its terminal results, and first-class WebSocket endpoints, not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Router/Effect.lean` | | Route programs (`RouteProgram`) and their terminal results, not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Policy.lean` | | Per-route auth, CSRF, AuthZ, body-limit, and rate-limit policy (`guard`), not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Endpoint.lean` | | Mounted sub-routers with per-mount auth/DB revocation/AuthZ/CORS/rate-limiting and the unified `Router`, not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
-| `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes and WebSocket sessions, not a format: tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes, not a format: tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
@@ -144,15 +144,13 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Static.lean` | | Static asset ETag (`304`), `Last-Modified`/`If-Modified-Since`, byte `Range` (`206`/`416`), `Accept-Encoding`, and MIME-type responses over `Http.Basic`, `TimeFormat`, and `Sha256`, proved (`Static.serve_non_get`, `Static.respond_not_modified`, `Static.respond_ok`, `Static.respond_partial_content`, `Static.respond_range_not_satisfiable`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Stream.lean` | | Pieces and parts of a streamed body through the gate, not a format: the bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/TrustedProxy.lean` | | Pure trusted-proxy CIDR resolution for `X-Forwarded-For`/`Proto`/`Host` over `Ip.Cidr` and `Http.Basic`, proved (`TrustedProxyConfig.resolveClient_untrusted_ignores_xff`, `resolveClient_none_peer_ignores_xff`, `resolveClient_empty_trusted_ignores_xff`) and tested (`LanesTests/Router.lean`) |
-| `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/CoresTypes.lean` | | Pure server/core interface records (`Running`, `ConnHandle`, `Place`, `Dispatch`, `Behind`, `EffectDriver`, `EffectBackend`) and request-id core partitioning, not a wire format |
 | `Lanes/Web/LiveState.lean` | `LanesTests/LiveServe.lean` | Pure live-route subscription table state machine, lease heap, revocation/expiry, and pull/disconnect transitions (`Lanes/Web/IO/Live.lean`), not a wire format of its own |
 | `Lanes/Web/ServerConfig.lean` | | Pure HTTP server configuration (`TlsConfig`, `ServerConfig`) and per-core gate budgeting, not a wire format |
 | `Lanes/Db/CountsMetrics.lean` | | An interface, not a format |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`LanesTests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
-| `Lanes/Web/Http/WebSocketOrigin.lean` | | WebSocket origin policy, not a format |
-| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `LanesTests/WebSocket.lean` when the oracle's environment is there) |
+| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). No server runs it (WebSocket routes are not in v0.1), so no live run |
 | `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`LanesTests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |
 

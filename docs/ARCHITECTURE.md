@@ -8,7 +8,7 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 
 All logic is pure functions. Application state transitions are pure `SERIALIZABLE` `DbM`
 transactions (`TxnM` / `QueryM`) over typed `lanes_data schema` tables (`TableMap`); protocol and
-worker state machines are pure step functions (`WebSocket.Session.step`, `Db.Lease.next`)
+worker state machines are pure step functions (`Http.Conn.step`, `Db.Lease.next`)
 explored by the model checker and proved in Lean. IO happens only in small shells, each of which performs what
 a pure function decides.
 
@@ -24,7 +24,7 @@ time.
 
 - **Database state:** everything durable, shared across instances, or mentioned by an invariant
   lives in typed `lanes_data schema` tables updated via `TxnM`.
-- **Per-connection state:** each socket's protocol state (`Http.Conn`, `WebSocket.Session`) steps
+- **Per-connection state:** each socket's protocol state (`Http.Conn`) steps
   sequentially on its core's event loop and is lost on disconnect or restart.
 - **Verification models:** `Check.Service.model` (`Lanes/Check/Service.lean`) models requests and
   jobs as `Db.Program` tasks over the store and external service models (`Lanes/Outside/`).
@@ -78,10 +78,9 @@ a gate, a share of the pool and connections of its own, and nothing a request to
 thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.serve` (an `Effect.Router` with its WebSocket routes,
-over a `Db.Store`) or `App.respond` (a pure handler). `App.serveBackend` is the layer under
-`App.serve`, over per-core `Db.EffectBackend` drivers; the server's own tests build
-drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
+`Http.App`: `App.serve` (an `Effect.Router` over a `Db.Store`) or `App.respond` (a pure
+handler). `App.serveBackend` is the layer under `App.serve`, over per-core
+`Db.EffectBackend` drivers; the server's own tests build drivers by hand for it. `ServerConfig` holds the server options, `arrive` among them.
 `serve` says on standard error where it serves (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
@@ -90,7 +89,7 @@ A transaction's effects leave after its commit: as jobs, and as what live routes
 | --- | --- | --- |
 | Pure code | decides | an application's functions, `DbM` transactions, `Router` endpoints, and protocol steps |
 | Rows | what a transaction writes | jobs, idempotency keys, domain tables (`lanes_data schema`) |
-| In-memory owners | live state of one process | connections, live watches, WebSocket sessions |
+| In-memory owners | live state of one process | connections, live watches, streams |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
 
 ```
@@ -181,9 +180,11 @@ its directory layers (`Directory == Library == Layer`, `LanesCli/Layers.lean`): 
   model of an external service: the calls it receives and the answers and events it may give. A request or a job is a task
   (`Lanes/Db/Program.lean`). `Lanes/Model/`. Gate: `LanesTests/Axioms/Model.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
-  deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
+  deadline, and answers with the store's response or `504`. Connections, streams,
   TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
-  Gate: `LanesTests/Axioms/Web.lean`.
+  Gate: `LanesTests/Axioms/Web.lean`. The WebSocket protocol (`Lanes/Web/Http/WebSocket.lean`,
+  `Lanes/Web/Http/WebSocketSession.lean`) is a library no server runs: WebSocket routes are not in
+  v0.1.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,

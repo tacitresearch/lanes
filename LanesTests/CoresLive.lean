@@ -454,7 +454,7 @@ def haltedCore : IO (List (String × Bool)) := do
       wakeAt := pure none
       stop := pure () }
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } { decode := fun _ _ => .error (.text "ok") } none make shared root reading none a.feeds[0].dealt a.feeds[0].left none
+    let core ← Cores.start 0 1 { port := 0 } { decode := fun _ _ => .error (.text "ok") } make shared root reading none a.feeds[0].dealt a.feeds[0].left none
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let socket ← (connect port).block
     discard <| wakeUntil a (return (← a.feeds[0].dealt.get) == 1)
@@ -499,7 +499,7 @@ def haltedGate : IO (List (String × Bool)) := do
       stop := pure ()
       cancel := fun id => cancelled.modify (id :: ·) }
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } { decode := fun id _ => .ok id } none make shared root reading none a.feeds[0].dealt a.feeds[0].left none
+    let core ← Cores.start 0 1 { port := 0 } { decode := fun id _ => .ok id } make shared root reading none a.feeds[0].dealt a.feeds[0].left none
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let id ← core.enterPrepared { method := .get, path := ["held"] }
       fun id response => answers.modify ((id, response.status) :: ·)
@@ -809,12 +809,10 @@ def ownListenersBound : IO (List (String × Bool)) := do
         left && refilled && closed) ]
 
 /-- `App.serve` serves pure, `.query`, `.hashPassword`/`.verifyPassword`, custom `Ext`,
-chunked `.stream`, pull-based `O(1)`-RAM `.streamPull`, and stateful `.ws` routes (with typed
-state `S` and `onDisconnect`), applying CORS/security headers uniformly and recording real `Ops`
-access logs and metrics for HTTP, streams, and WebSockets. -/
+chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS/security headers
+uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
-  let disconnected ← IO.mkRef (none : Option String)
   let sub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
@@ -848,47 +846,17 @@ def appServeLive : IO (List (String × Bool)) := do
             step := fun n =>
               if n < 3 then
                 .ext (pure s!"c{n}-") fun s => .yield s.toUTF8 (n + 1)
-              else .done },
-      Effect.Endpoint.effResult "ws" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
-        fun () () _ =>
-          Effect.RouteProgram.wsUpgrade (S := String × Nat) {
-            origin := .allowAny
-            onConnect := fun () => some ("user-1", 0)
-            onMessage := fun (tag, n) msg =>
-              let n' := n + 1
-              match msg with
-              | .text s => ((tag, n'), [.send (.text s!"{tag}#{n'}:{s}")])
-              | .binary b => ((tag, n'), [.send (.binary b)])
-            onDisconnect := fun (tag, n) =>
-              [.query 1 (fun () => s!"{tag}:{n}") fun _ => []] }
-    ]
+              else .done } ]
   }
   let effRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
-  let discBackend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
+  let backend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
       query := fun _ _ q onDone => onDone (.ok (q ()))
-      txn := fun _ _ c onDone => do
-        disconnected.set (some "final=8")
-        onDone (.ok (c ())) } }
-  let discSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
-    prefixSegs := ["disc"]
-    endpoints := [
-      Effect.Endpoint.effResult "ws-disc" (.get (.seg "ws")) { csrf := false, securityHeaders := false }
-        fun () () _ =>
-          Effect.RouteProgram.wsUpgrade (S := Nat) {
-            origin := .allowAny
-            onConnect := fun () => some 7
-            onMessage := fun n _ => (n + 1, [.send (.text s!"count={n + 1}")])
-            onDisconnect := fun n =>
-              [.txn n (fun () => ()) fun _ => []] }
-    ]
-  }
-  let fullRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
-    { endpoints := effRouter.endpoints ++ discSub.mount }
-  let server ← Http.serve (.serveBackend fullRouter discBackend
+      txn := fun _ _ c onDone => onDone (.ok (c ())) } }
+  let server ← Http.serve (.serveBackend effRouter backend
       { runExt := fun op => op, password := { cost := { ops := 1, mem_kib := 64 } } }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
@@ -901,91 +869,26 @@ def appServeLive : IO (List (String × Bool)) := do
     let rPw ← Client.fetch port { method := .post, path := ["pw"] }
     let rStream ← Client.fetch port { method := .get, path := ["stream"], headers := [("origin", "https://eff.example")] }
     let rPull ← Client.fetch port { method := .get, path := ["pull"], headers := [("origin", "https://eff.example")] }
-    -- Exercise stateful WS endpoint: send 2 masked text frames and decode server frames.
-    let sock ← (connect port).block
-    let hs :=
-      "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    (sock.send hs.toUTF8).block
-    let mut headBuf := ByteArray.empty
-    for _ in [0:100] do
-      if let some chunk ← (sock.recv? 4096).block then
-        headBuf := headBuf ++ chunk
-        if (((String.fromUTF8? headBuf).getD "").splitOn "\r\n\r\n").length > 1 then break
-      else break
-    let headStr := (String.fromUTF8? headBuf).getD ""
-    let ws101 := headStr.startsWith "HTTP/1.1 101"
-    let f1 := WebSocket.encode { opcode := .text, mask := some #v[1, 2, 3, 4], payload := "hi".toUTF8 }
-    let f2 := WebSocket.encode { opcode := .text, mask := some #v[5, 6, 7, 8], payload := "yo".toUTF8 }
-    (sock.send (f1 ++ f2)).block
-    let mut wsBuf := ByteArray.empty
-    let mut gotMsgs : Array String := #[]
-    for _ in [0:100] do
-      if let some chunk ← (sock.recv? 4096).block then
-        wsBuf := wsBuf ++ chunk
-        let mut pos := 0
-        let mut decoded : Array String := #[]
-        for _ in [0:10] do
-          match WebSocket.decodeAt {} wsBuf pos (some false) with
-          | .frame f taken =>
-            pos := pos + taken
-            if let some s := String.fromUTF8? f.payload then decoded := decoded.push s
-          | .more | .fail _ => break
-        gotMsgs := decoded
-        if gotMsgs.size ≥ 2 then break
-      else break
-    let wsEcho := gotMsgs == #["user-1#1:hi", "user-1#2:yo"]
-    sock.close
-    -- Exercise onDisconnect on /disc/ws: connect (init=7), send 1 msg (state=8), close -> bridge sees "final=8".
-    let dsock ← (connect port).block
-    let dhs :=
-      "GET /disc/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    (dsock.send dhs.toUTF8).block
-    let mut dHead := ByteArray.empty
-    for _ in [0:100] do
-      if let some chunk ← (dsock.recv? 4096).block then
-        dHead := dHead ++ chunk
-        if (((String.fromUTF8? dHead).getD "").splitOn "\r\n\r\n").length > 1 then break
-      else break
-    (dsock.send f1).block
-    let mut dBuf := ByteArray.empty
-    for _ in [0:100] do
-      if let some chunk ← (dsock.recv? 4096).block then
-        dBuf := dBuf ++ chunk
-        match WebSocket.decodeAt {} dBuf 0 (some false) with
-        | .frame _ _ => break
-        | .more | .fail _ => pure ()
-      else break
-    let closeFrame := WebSocket.encode { opcode := .close, mask := some #v[9, 9, 9, 9], payload := ByteArray.empty }
-    (dsock.send closeFrame).block
-    dsock.close
-    for _ in [0:100] do
-      if (← disconnected.get).isSome then break
-      IO.sleep 10
     let m ← get port "metrics"
     server.stop.block
     let ls ← logged.get
-    let hasWsLog := ls.any fun l => (l.splitOn "/ws").length > 1 && (l.splitOn "101").length > 1
     let hasStreamLog := ls.any fun l => (l.splitOn "/stream").length > 1
     let mBody := (String.fromUTF8? m.body).getD ""
-    let discVal ← disconnected.get
     return [
-      ("App.serve: serves pure, query, Ext, password, chunked & O(1)-RAM pull stream, and stateful WS with onDisconnect",
+      ("App.serve: serves pure, query, Ext, password, chunked & O(1)-RAM pull stream",
         rPing.status == 200 && String.fromUTF8? rPing.body == some "pong\n"
           && rItem.status == 200 && String.fromUTF8? rItem.body == some "from-query\n"
           && rExt.status == 200 && String.fromUTF8? rExt.body == some "from-ext\n"
           && rPw.status == 200 && String.fromUTF8? rPw.body == some "pw-ok\n"
           && rStream.status == 200 && String.fromUTF8? rStream.body == some "part1-part2"
-          && rPull.status == 200 && String.fromUTF8? rPull.body == some "c0-c1-c2-"
-          && ws101 && wsEcho && discVal == some "final=8"),
+          && rPull.status == 200 && String.fromUTF8? rPull.body == some "c0-c1-c2-"),
       ("App.serve: production .stream and .streamPull apply CORS and security headers matching Loopback",
         rStream.header? "access-control-allow-origin" == some "https://eff.example"
           && (rStream.header? "x-content-type-options").isSome
           && rPull.header? "access-control-allow-origin" == some "https://eff.example"
           && (rPull.header? "x-content-type-options").isSome),
-      ("App.serve: Ops.front records access logs and metrics for HTTP, streams, and WebSockets",
-        hasWsLog && hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
+      ("App.serve: Ops.front records access logs and metrics for HTTP and streams",
+        hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
 
 /-- Live regressions for Track F2:
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`

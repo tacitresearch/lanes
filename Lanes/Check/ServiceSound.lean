@@ -471,8 +471,8 @@ theorem Routes.fold_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
 /-- A route's task keeps what every command and query of the application preserves. -/
 theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
-    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {upgrade : Bool} :
-    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Q' Cmd Ext E), Keeps I (rt.task observe e upgrade) := by
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
+    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Ext), Keeps I (rt.task observe e) := by
   intro e
   simp only [Routes.task, Program.Of.fold_bind]
   exact rt.fold_keeps hcmd _ (fun r => rt.fold_keeps hcmd (fun resp => .done (observe resp)) (fun _ => trivial) _) e
@@ -503,9 +503,9 @@ theorem Routes.fold_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
 it calls nothing outside, and each of its transactions is a command of the application. -/
 theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
-    (hhttp : ∀ req, rt.http req = none) {upgrade : Bool} :
-    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Q' Cmd Ext E),
-      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e upgrade) := by
+    (hhttp : ∀ req, rt.http req = none) :
+    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Ext),
+      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
   simp only [Routes.task, Program.Of.fold_bind]
   exact rt.fold_front hhttp _ (fun r => rt.fold_front hhttp (fun resp => .done (observe resp)) (fun _ => trivial) _) e

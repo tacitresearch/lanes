@@ -27,14 +27,14 @@ structure Endpoint (Q : Type → Type u) (Cmd : Type → Type v) (U : Type)
   /-- Authorization predicate enforced after authentication (and after `checkDb` when set). -/
   authz : U → Bool := fun _ => true
   matchPath : List String → Bool
-  match? : Request → Option (Ctx U Env → Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+  match? : Request → Option (Ctx U Env → Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
 
 namespace Endpoint
 
-/-- General effect route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`, `.ws`). -/
+/-- General effect route returning `RouteResult` (supports `.response`, `.stream`, `.streamPull`). -/
 def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := {})
-    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (handle : α → β → Ctx U Env → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -48,7 +48,7 @@ def effResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type
 /-- Authenticated effect route returning `RouteResult`. -/
 def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env α β : Type}
     (name : String) (route : TypedRoute α β) (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (handle : α → β → Ctx U Env → AuthenticatedAs U → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -64,7 +64,7 @@ def effAuthResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
 def effRoleResult {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role α β : Type}
     (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
     (policy : RoutePolicy := { auth := .required })
-    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :
+    (handle : α → β → Ctx U Env → AuthenticatedAs Role → RouteProgram Q Cmd Ext E (RouteResult Ext)) :
     Endpoint Q Cmd U Ext E Env where
   name := name
   method := route.method
@@ -145,34 +145,6 @@ def effRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} 
     | some _, .error msg => .done (.response (Http.formatError ctx.request 400 msg))
     | none, _ => .done (.response (Http.formatError ctx.request 401 "unauthorized"))
 
-/-- First-class authenticated WebSocket route with typed per-connection state `S`: inherits the
-owning `SubRouter`'s `AuthScheme`, DB `checkDb` revocation, and CSWSH `OriginPolicy` check before
-emitting terminal `.ws`. -/
-def wsAuth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env S α β : Type}
-    (name : String) (route : TypedRoute α β)
-    (policy : RoutePolicy := { auth := .required, csrf := false })
-    (handle : α → β → Ctx U Env → AuthenticatedAs U → WsEndpoint Q Cmd S E) :
-    Endpoint Q Cmd U Ext E Env :=
-  effAuthResult name route { policy with auth := .required, csrf := false } fun a b ctx me =>
-    let wsEp := handle a b ctx me
-    if wsEp.checkOrigin ctx.routerOrigin ctx.request then
-      RouteProgram.wsUpgrade wsEp
-    else
-      .done (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
-
-/-- First-class role-narrowed WebSocket route (`U → Option Role` AuthZ + CSWSH origin check). -/
-def wsRole {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env Role S α β : Type}
-    (name : String) (route : TypedRoute α β) (narrow : U → Option Role)
-    (policy : RoutePolicy := { auth := .required, csrf := false })
-    (handle : α → β → Ctx U Env → AuthenticatedAs Role → WsEndpoint Q Cmd S E) :
-    Endpoint Q Cmd U Ext E Env :=
-  effRoleResult name route narrow { policy with auth := .required, csrf := false } fun a b ctx roleAuth =>
-    let wsEp := handle a b ctx roleAuth
-    if wsEp.checkOrigin ctx.routerOrigin ctx.request then
-      RouteProgram.wsUpgrade wsEp
-    else
-      .done (.response (Http.formatError ctx.request 403 "websocket origin forbidden"))
-
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, and `Accept-Encoding`). -/
 def static {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
@@ -229,7 +201,7 @@ structure MountedEndpoint (Q : Type → Type u) (Cmd : Type → Type v)
   onUnauthenticated : Request → Response
   onForbidden : Request → Response
   onTooLarge : Request → Response
-  run : TrustedProxyConfig → Request → Option (RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E))
+  run : TrustedProxyConfig → Request → Option (RouteProgram Q Cmd Ext E (RouteResult Ext))
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
   run_maxBody :
     ∀ cfg req limit, matchesReq req = true → policy.maxBodyBytes = some limit →
@@ -407,7 +379,7 @@ def normalizeReq {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → T
 fallback). -/
 def findEndpoint {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
     (router : Router Q Cmd Ext E) (req : Request) :
-    Option (MountedEndpoint Q Cmd Ext E × RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) :=
+    Option (MountedEndpoint Q Cmd Ext E × RouteProgram Q Cmd Ext E (RouteResult Ext)) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
   | some hit => some hit
@@ -434,7 +406,7 @@ def subPreflight? {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
 structure Routed (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :
     Type (max 1 u v) where
   endpoint : Option (MountedEndpoint Q Cmd Ext E)
-  eff : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)
+  eff : RouteProgram Q Cmd Ext E (RouteResult Ext)
 
 /-- Match `req` once and decide its `RouteProgram`: enforces top-level/sub-router CORS preflight,
 trailing-slash redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`),
@@ -467,7 +439,7 @@ def route {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
 
 /-- The `RouteProgram` for `req`. -/
 def decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
-    (router : Router Q Cmd Ext E) (req : Request) : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E) :=
+    (router : Router Q Cmd Ext E) (req : Request) : RouteProgram Q Cmd Ext E (RouteResult Ext) :=
   (router.route req).eff
 
 /-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/

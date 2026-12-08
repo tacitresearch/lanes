@@ -5,6 +5,9 @@ route read may have changed, and the client fetches the route again (or dispatch
 `lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
 the same `Router` endpoint, session check, and encoding as the first fetch.
 
+The server tells clients over Server-Sent Events. WebSocket routes are not in v0.1
+(`docs/CLAIMS.md`), so nothing here runs over a WebSocket.
+
 ## What a subscriber is promised
 
 A subscriber is a page that shows a live route. `Check.Service.Live.model`

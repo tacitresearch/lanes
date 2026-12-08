@@ -5,7 +5,8 @@
 Lean on Lanes is a web framework, typed database layer, and verified runtime for Lean 4. You write
 your tables, `SERIALIZABLE` transactions, routes, and optional HTML views as pure Lean code; Lanes
 runs them on a native per-core event-loop server backed by PostgreSQL, SQLite, or memory — with
-outbox jobs, live-updating routes, auth, WebSockets, S3, and Redis built in.
+outbox jobs, live-updating routes, auth, S3, and Redis built in. WebSocket routes are not in
+v0.1; the WebSocket protocol ships as a proved library.
 
 Because your application logic is pure and zero-IO, the **exact code you deploy** is type-checked,
 tested with a counterexample finder (`Find.Typed`), explored by a model checker (`Check.search`), and
@@ -143,7 +144,7 @@ edge, pure verified application logic, and a durable database:
   (`LanesLib` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
   Pure-Lean PostgreSQL wire protocol (unified `Loop` engine, SCRAM-SHA-256, TLS, `LISTEN/NOTIFY`,
   startup schema & index verification), SQLite, S3 (SigV4), Redis (RESP), OAuth 2.0 / OIDC,
-  Argon2id passwords, and WebSockets are opt-in — you only link what you import
+  Argon2id passwords, and the WebSocket protocol library are opt-in — you only link what you import
   (`Lanes/Services/README.md`).
 
 `docs/ARCHITECTURE.md` maps every package and how the layers fit.
@@ -155,7 +156,7 @@ Verification runs from fastest feedback to strongest guarantee:
 1. **Type checker:** Refuses IO inside `TxnM`/`QueryM` (and keeps `RawQuery` strictly outside
    `DbM`), catches broken route links at compile time, and enforces exhaustive `match`es at
    protocol seams.
-2. **Pure loopback (`Effect.Loopback`):** Drives full HTTP/HTML/JSON/WebSocket/DB flows in memory
+2. **Pure loopback (`Effect.Loopback`):** Drives full HTTP/HTML/JSON/DB flows in memory
    with zero sockets and deterministic clocks.
 3. **Counterexample finder, model checker, and DST (`Find.Typed`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dstWithRole`):**
    Exhaustively tests transactions, migrations, and small state-machine interleavings (with lost

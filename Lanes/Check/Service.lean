@@ -436,20 +436,19 @@ def Routes.answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → 
   | .offload (.ext op), k => k (rt.ext op)
 
 /-- A route's program as a task: the fold of its steps and of what its terminal result answers
-(`RouteResult.answer`), each answered by `Routes.answer`. A WebSocket's request asks to switch
-unless `upgrade` is false. -/
+(`RouteResult.answer`), each answered by `Routes.answer`. -/
 def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
     [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R)
-    (p : RouteProgram Q Cmd Ext E (RouteResult Q Cmd Ext E)) (upgrade : Bool := true) :
+    (p : RouteProgram Q Cmd Ext E (RouteResult Ext)) :
     Program S E OQ OA R :=
-  (p.bind (RouteResult.answer rt.ext rt.streamMaxChunks upgrade)).fold (fun resp => .done (observe resp))
+  (p.bind (RouteResult.answer rt.ext rt.streamMaxChunks)).fold (fun resp => .done (observe resp))
     rt.answer
 
 def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
     [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
   let request := Router.prepareRequest request
-  rt.task observe (router.decide request) (isWsUpgrade request)
+  rt.task observe (router.decide request)
 
 end Routes
 

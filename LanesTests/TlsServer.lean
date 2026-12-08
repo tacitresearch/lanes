@@ -3,17 +3,15 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Web.Http.WebSocketSession
 import LanesTests.Live
 import LanesTests.Tls
-import LanesTests.WebSocket
 
 /-!
 The HTTP server with `ServerConfig.tls`, with certificates made for the test by `openssl`: an
 authority, a certificate from it for `localhost` and `127.0.0.1`, one for another name, one that
 has expired, and a second authority with a certificate of its own, for reloads. The server is
 called by the HTTPS client, by a TLS client written here over `Tls.Session` (several requests on
-one connection, ALPN, a WebSocket), by `openssl s_client`, and in the clear. A child process
+one connection, ALPN), by `openssl s_client`, and in the clear. A child process
 (`LanesTests/StopChildMain.lean`) is reloaded by SIGHUP and stopped by SIGTERM over TLS. Skipped where
 there is no `openssl` command.
 -/
@@ -372,56 +370,6 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
     ("tls server: a reload that fails throws and leaves the certificate as it was",
       failed && says still 200 "ok") ]
 
-/-- A WebSocket over TLS: the handshake, a text echoed to its sender, and a close at `stop`. -/
-def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
-  let server ← Http.serve (LanesTests.WebSocket.roomApp LanesTests.WebSocket.wsConfig)
-      { port := 0, tls := some (tlsOf dir "good") }
-  let port := server.port
-  let .ok p ← dial port trust | do
-    server.stop
-    return [("tls server: a WebSocket over TLS opens", false)]
-  p.send (LanesTests.WebSocket.handshake (path := "/chat?greet=1")).toUTF8
-  let buffer ← IO.mkRef ByteArray.empty
-  let mut head := ""
-  for _ in [0:64] do
-    let got ← buffer.get
-    if let some stop := LanesTests.WebSocket.headEnd? got then
-      head := text (got.extract 0 (stop + 4))
-      buffer.set (got.extract (stop + 4) got.size)
-      break
-    match ← p.recv with
-    | some bytes => buffer.modify (· ++ bytes)
-    | none => break
-  let frame : Async (Option WebSocket.Frame) := do
-    for _ in [0:256] do
-      match WebSocket.decode { maxPayload := 1 <<< 24 } (← buffer.get) (some false) with
-      | .frame f n =>
-        buffer.modify fun b => b.extract n b.size
-        return some f
-      | .fail _ => return none
-      | .more =>
-        match ← p.recv with
-        | some bytes => buffer.modify (· ++ bytes)
-        | none => return none
-    return none
-  let here ← frame
-  p.send (LanesTests.WebSocket.masked .text "over tls".toUTF8)
-  let echoed ← frame
-  let stopping ← async server.stop
-  let closed ← frame
-  let ended ← within 5000 do
-    await stopping
-    p.recv
-  p.socket.close
-  return [
-    ("tls server: a WebSocket over TLS opens with 101, and a text is echoed to its sender",
-      head.startsWith "HTTP/1.1 101" && here.any (LanesTests.WebSocket.isText "here")
-        && echoed.any (LanesTests.WebSocket.isText "over tls")),
-    ("tls server: a WebSocket over TLS is closed when the server stops",
-      closed.any (·.opcode == .close)),
-    ("tls server: a WebSocket over TLS whose peer does not answer its close is ended at \
-      close_ms, and stop returns", ended matches some none) ]
-
 /-- Whether readiness over TLS answers `want` within ten seconds. -/
 def readiness (port : UInt16) (trust : Tls.Trust) (want : Nat) : Async Bool :=
   waitFor 10000 do
@@ -486,7 +434,7 @@ def offline : Async (List (String × Bool)) := do
     unless says spoken 200 "ok" do
       return [("tls server: an HTTPS request is answered, to the name and to the address", false)]
     return (← requests dir trust) ++ (← openssl dir) ++ (← refusals dir trust)
-      ++ (← reload dir trust next) ++ (← webSocket dir trust) ++ (← child dir trust next) ++ (← closeNotify dir trust)
+      ++ (← reload dir trust next) ++ (← child dir trust next) ++ (← closeNotify dir trust)
   finally
     IO.FS.removeDirAll dir
 
