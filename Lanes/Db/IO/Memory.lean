@@ -16,7 +16,7 @@ public import Lanes.Db.IO.Counts
 public import Lanes.Lib.Net.IO.Hint
 
 /-!
-The store in memory as the store `main` chooses (`Http.WebStore`): `Db.Memory.Database`. What it
+The store in memory as the store `main` chooses (`Db.Choice`): `Db.Memory.Database`. What it
 holds is one reference, and each call and each start of a program is one `modifyGet` of a pure
 function of it (`Memory.Held.txn`, `Memory.Held.declare`, `DbM`). It decides nothing.
 
@@ -65,7 +65,7 @@ structure Database where
   /-- Given after each call that committed and changed something, so that a waiter whose own
   calls change nothing is not woken by them. -/
   written : Hint
-  /-- The most announcements kept for listeners behind; one further behind hears `lost`. -/
+  /-- The most announcements held for listeners behind; one further behind hears `lost`. -/
   heard_max : Nat
   /-- The most listeners at once; one more is refused. -/
   listeners_max : Nat

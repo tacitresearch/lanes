@@ -302,6 +302,9 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Typed.coreSlice_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Typed.coreSlice_pos
 
+/-- info: 'Lanes.Postgres.Typed.sliceProblem_fitMax' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Typed.sliceProblem_fitMax
+
 -- Lanes.Services.Postgres.Sql
 /-- info: 'Lanes.Postgres.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decode_param

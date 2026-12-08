@@ -111,10 +111,8 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
   on a function), or prefix `Effect`, `Typed`, `Raw` (`LanesCli/Twins.lean`). Under `Lanes/`, no
   comment saying `legacy`, `deprecated`, or `kept for`. `LanesCli/twins-baseline.txt` and
   `LanesCli/kept-baseline.txt` hold what was there when the check began; `--fix` only removes.
-- `shapes`: under `Lanes/`, `LanesTests/`, and `examples/`, each shape the cleanup deletes
-  (`LanesCli/Shapes.lean` lists the names, issue #942) occurs, as a whole name in code or
-  comments, no more often across the tree than `LanesCli/shapes-baseline.txt` allows; `--fix`
-  only lowers. The baseline reaches zero before v0.1.
+- `shapes`: under `Lanes/`, `LanesTests/`, and `examples/`, no shape the cleanup deleted
+  (`LanesCli/Shapes.lean` lists the names, issue #942) occurs as a whole name in code or comments.
 
 ### What `lanesReach` checks
 
@@ -193,8 +191,9 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   optimisation.
 - **Layers run one way** (enforced by lint `layering`, `LanesCli/Layers.lean`):
   - Production layers (`Directory == Library == Layer`, zero model/checker/proof/testing imports):
-    `lib` (`Lanes/Data/`, `Lanes/Lib/`) → `db` (`Lanes/Db/`) → `web` (`Lanes/Runtime/`, `Lanes/Web/`)
-    → `lanes` (`Lanes.lean`, lean production umbrella).
+    `lib` (`Lanes/Data/`, `Lanes/Lib/`) → `runtime` (`Lanes/Runtime/`) → `db` (`Lanes/Db/`) → `web`
+    (`Lanes/Web/`) → `ext` (the extension modules of `Lanes/Db/` and `Lanes/Web/`) → `lanes`
+    (`Lanes.lean`, lean production umbrella).
   - Verification & test layers (never imported by production): `model` (`Lanes/Model/`,
     `Lanes/Outside/`) → `check` (`Lanes/Check/`) → `proofs` (`Lanes/Proof/`, `Lanes.Proofs`,
     `Lanes.Semantics`, `*Sound`); `testing` (`Lanes/Testing/`).

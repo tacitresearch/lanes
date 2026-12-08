@@ -32,9 +32,11 @@ def backend {S E : Type} [Db.Tables S]
       | none => []
     let migs := migrations.getD [("0001_schema.sql", Db.Ddl.postgresSchemaDdl schema seqs)]
     let source := sequence.map fun seq => ({ sequence := seq } : Postgres.Typed.Source)
+    -- `App.run` serves on every CPU (`Cores.count`), each core with a connection of its own.
+    let max := Postgres.Typed.fitMax ({} : Lanes.Pool.Config).max 1 (← Loop.cpus).toNat
     let pg ← Postgres.Database.open
-      { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)
-        migrations := migs, source, counts := some counts, live }
+      { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo) { max }
+        runner_max := 1, migrations := migs, source, counts := some counts, live }
     let ps ← (pg.prepareSchema schema liveTables).block
     unless ps.isEmpty do
       Lanes.block pg.close

@@ -5,14 +5,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import LanesCli.Seams
 
 /-!
-`shapes`: the names of shapes the v0.1 cleanup deletes (issue #942) may only become fewer. Each
-name is counted across the tree, so moving code between files changes nothing.
+`shapes`: the names of shapes the v0.1 cleanup deleted (issue #942), which occur nowhere.
 -/
 
 namespace Lanes.Cli.Shapes
 
 def identifiers : List String :=
-  ["BgCmd", "bgManager", "poolRunners", "Session.exec", "serveDispatch", "Cores.Behind",
+  ["BgCmd", "bgManager", "poolRunners", "serveDispatch", "Cores.Behind",
     "Cores.Dispatch", "Place.lost", "Behind.turn", "Model.Outside", "ofOutside", "RouteEff.lower",
     "Loopback.evalEff", "Program.perform", "WsAction", "Effect.Router"]
 
@@ -39,9 +38,5 @@ def occurrences (name text : String) : List Nat := Id.run do
       let rightOk := (pieces[j + 1]?.getD "").isEmpty || !nameChar after
       if leftOk && rightOk then found := found.push (k + 1)
   return found.toList
-
-/-- `name count` lines: the occurrences each name may have across the tree. `lanes lint --fix`
-lowers a count, drops a name at zero, and never raises one; it reaches zero before v0.1. -/
-def baselinePath : String := "LanesCli/shapes-baseline.txt"
 
 end Lanes.Cli.Shapes

@@ -69,7 +69,7 @@ def liveTables : List String := [counts.table.name]
 .eff "count" Routes.count { csrf := false } fun () () _ =>
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
--- In Main.lean / Serve.lean: pass live keys and store announcements
+-- In a main of its own (App.run does this): pass live keys and store announcements
 let opts : Http.ServeOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
@@ -86,7 +86,7 @@ Http.serve (Http.App.serve router store id (opts := opts)) serverConfig
 - `Live.Options.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
   `App.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
-  present (SQLite serves no live routes).
+  present.
 - `App.run` takes the key from `LANES_LIVE_KEY`, and on PostgreSQL with `liveTables` watched
   refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
 - A live query runs directly on the core's loop like any other read: the router dispatches each

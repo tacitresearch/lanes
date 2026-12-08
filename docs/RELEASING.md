@@ -42,22 +42,25 @@ module without that line is stable. `lanes lint` does not check this yet.
 
 ## Checklist
 
-1. Write the release's notes: the net change since the last tag, from the pull requests merged
+1. Check the guards are at zero: `LanesCli/twins-baseline.txt`, `LanesCli/kept-baseline.txt`
+   and `LanesCli/seams-baseline.txt` are empty, `LanesCli/reach/proved-runs-baseline.txt` holds
+   only its header, and every open issue labelled `known-limit` is fixed or named in the notes.
+2. Write the release's notes: the net change since the last tag, from the pull requests merged
    since (`git log --merges vPREV..HEAD`, each with its description). Something added and taken
    out again between releases is not in them. Keep them short: one line per change a user
    notices, breaking changes first, and the toolchain line.
-2. Set `version` in `lakefile.lean` to `X.Y.Z`, in the same pull request.
-3. Run the benchmark on the runner machine (`.github/workflows/bench.yml`, `bench/README.md`) and
+3. Set `version` in `lakefile.lean` to `X.Y.Z`, in the same pull request.
+4. Run the benchmark on the runner machine (`.github/workflows/bench.yml`, `bench/README.md`) and
    compare it with the last release; say a regression in the notes.
-4. Merge the pull request through the merge queue. Tag the merge commit on `main`, signed
+5. Merge the pull request through the merge queue. Tag the merge commit on `main`, signed
    (`git tag -s vX.Y.Z -m "Lanes X.Y.Z"`) or annotated (`git tag -a`), and push the tag.
-5. Make a GitHub Release from the tag with those notes:
+6. Make a GitHub Release from the tag with those notes:
    `gh release create vX.Y.Z --verify-tag --title "Lanes X.Y.Z" --notes-file <notes>`.
-6. Check that `.github/workflows/release.yml` succeeds on all three platforms (Linux, macOS,
+7. Check that `.github/workflows/release.yml` succeeds on all three platforms (Linux, macOS,
    Windows): publishing the GitHub Release triggers it to build the public libraries and `lanes`
    CLI and upload platform-specific Lake build archives (`lanes-<target>.tar.gz`) via
    `lake upload`. With `preferReleaseBuild := true` in `lakefile.lean`, downstream apps requiring
    the release tag download the matching archive automatically (re-run the workflow via
    `workflow_dispatch` with the tag if an upload fails).
-7. Within a day, check that Reservoir lists `X.Y.Z` and that its build of it passed; if not,
+8. Within a day, check that Reservoir lists `X.Y.Z` and that its build of it passed; if not,
    find out why before announcing the release.

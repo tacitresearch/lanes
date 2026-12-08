@@ -18,8 +18,8 @@ test` runs them beside a PostgreSQL made for the run).
    request, its read a `QueryM`, a typed `Http.Router` with full server-side rendering
    and live region (`Hx.liveRegion`), one command type (`Cmd`, `cmdHandler`) that the router
    issues and the store runs, an invariant proved per command with `db_wp` and lifted to every
-   state `Check.Service.model` reaches of requests through the router and to every SQL run with
-   `DbM.Store.invariant_sql`, the model check of that service, `Find.Typed` counterexample search, pure
+   state `Check.Service.model` reaches of requests through the router and to every SQL run of its
+   `App.Spec` with `App.Spec.invariant_sql`, the model check of that service, `Find.Typed` counterexample search, pure
    `Http.Loopback` tests, the store's calls counted by kind on the metrics page, and a
    production `Dockerfile`. At the start it runs its migrations and refuses to start on tables
    other than the declared ones. `lake test` fails if it and the template differ.
@@ -43,7 +43,7 @@ test` runs them beside a PostgreSQL made for the run).
 | A stateless app with a store: a `lanes_data schema`, migrations, `DbM` transactions, startup schema verification | `counter`, `rookery` |
 | A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL | `counter`, `payments` |
 | `lanes_data`, with JSON (`ToJson, FromJson`), `Scalar`, and `table` / `schema` | `counter`, `chat`, `payments`, `rookery` |
-| Invariants per transaction lifted across all SQL runs (`DbM.Preserves`, `DbM.Store.invariant_sql`) | `counter`, `chat`, `payments`, `rookery` |
+| Invariants per transaction lifted across all SQL runs of an application's `App.Spec` (`DbM.Preserves`, `App.Spec.invariant_sql`) | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries run `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`) | `counter`, `chat`, `payments`, `rookery` |
 | Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |

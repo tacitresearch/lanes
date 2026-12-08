@@ -38,7 +38,7 @@ def Session.prepare (s : Session) (sql : String) : IO Prepared := do
     s.stmts.modify fun m => kept s.statements_max m sql stmt
   return prepared
 
-def Session.exec (s : Session) (r : Request) : IO Answer := do
+def Session.ask (s : Session) (r : Request) : IO Answer := do
   let prepared ← if r.prepare then s.prepare r.sql else s.conn.prepare r.sql
   match prepared with
   | .ok stmt => stmt.run r.params s.rows_max s.bytes_max
@@ -51,20 +51,20 @@ def Session.open (path : String) (busy_ms : UInt32) (statements_max : Nat := 256
   let s : Session :=
     { conn := ← Conn.open path busy_ms, stmts := ← IO.mkRef {}, statements_max, rows_max,
       bytes_max }
-  match ← s.exec (.statement { sql := "PRAGMA foreign_keys = ON", prepare := false }) with
+  match ← s.ask (.statement { sql := "PRAGMA foreign_keys = ON", prepare := false }) with
   | .rows _ => return s
   | .error message _ => throw (IO.userError s!"sqlite: PRAGMA foreign_keys = ON: {message}")
 
 /-- Run `action` under `PRAGMA query_only = ON` and unconditionally restore `PRAGMA query_only = OFF`
 on exit; throws if either pragma fails so the pool discards a poisoned connection. -/
 def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := do
-  match ← s.exec (.statement { sql := "PRAGMA query_only = ON", prepare := false }) with
+  match ← s.ask (.statement { sql := "PRAGMA query_only = ON", prepare := false }) with
   | .rows _ => pure ()
   | .error message _ => throw (IO.userError s!"sqlite: PRAGMA query_only = ON: {message}")
   try
     action
   finally
-    match ← s.exec (.statement { sql := "PRAGMA query_only = OFF", prepare := false }) with
+    match ← s.ask (.statement { sql := "PRAGMA query_only = OFF", prepare := false }) with
     | .rows _ => pure ()
     | .error message _ => throw (IO.userError s!"sqlite: PRAGMA query_only = OFF: {message}")
 
@@ -96,6 +96,6 @@ partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Se
           (DbMStage.abortForIds (eff := eff) (S := S) (E := E) inTxn)
   | .send request stage => do
     s.attemptDbM query trackLive moment memo drawOne
-      (stage.next query trackLive moment (← s.exec request))
+      (stage.next query trackLive moment (← s.ask request))
 
 end Lanes.Sqlite
