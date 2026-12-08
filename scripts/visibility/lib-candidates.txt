@@ -395,10 +395,10 @@ Lanes.Pbkdf2.be32
 Lanes.Pbkdf2.block
 Lanes.Pbkdf2.deriveReference
 Lanes.Pbkdf2.xor
-Lanes.Pool.Runner.answer
-Lanes.Pool.Runner.checkin
-Lanes.Pool.Runner.checkout
-Lanes.Pool.Runner.fresh
+Lanes.Pool.Shell.answer
+Lanes.Pool.Shell.checkin
+Lanes.Pool.Shell.checkout
+Lanes.Pool.Shell.fresh
 Lanes.Pool.State.size
 Lanes.Pool.hand
 Lanes.Pool.onCheckin

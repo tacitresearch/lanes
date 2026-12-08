@@ -505,7 +505,7 @@ theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
 theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
     {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) :
-    (rt.serving opts keys now_s request).mint = Live.Runner.mint opts keys now_s request := rfl
+    (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
 
 end Routes
 

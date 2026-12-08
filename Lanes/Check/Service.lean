@@ -407,11 +407,11 @@ structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
-the one the server mints (`Live.Runner.mint`). -/
+the one the server mints (`Live.Shell.mint`). -/
 def Routes.serving {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA : Type}
     [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) : Routes Q Cmd Ext S E OQ OA :=
-  { rt with mint := Live.Runner.mint opts keys now_s request }
+  { rt with mint := Live.Shell.mint opts keys now_s request }
 
 /-- The model's answer to what a route program asks, as a step of a task's program. -/
 def Routes.answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R γ : Type}

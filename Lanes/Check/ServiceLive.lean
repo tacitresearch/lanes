@@ -67,7 +67,7 @@ def Client.told {R : Type} (k : Client R) (event : String) : Client R :=
   else if event == "full" then { k with conn := none, unsent := k.token.isSome }
   else k
 
-/-- An instance's live machine, as `Live.Runner` runs it: what it heard of the store's
+/-- An instance's live machine, as `Live.Shell` runs it: what it heard of the store's
 announcements, and what waits for each stream's pull. -/
 structure Instance where
   machine : Live.State := {}
@@ -295,7 +295,7 @@ def watch (s : State X S A R D) (c : Nat) (k : Client R) : State X S A R D :=
   | none, some conn =>
     State.setClient (State.setInstance s i (·.feed lv.machine (.unwatch conn 0))) c ({ · with unsent := false })
   | some token, conn? =>
-    match Live.Runner.verifySubWatches lv.keys lv.now_s "" (max lv.opts.token_max Live.subToken_max)
+    match Live.Shell.verifySubWatches lv.keys lv.now_s "" (max lv.opts.token_max Live.subToken_max)
         [⟨0, token⟩] with
     | some [(id, w, _)] =>
       match conn? with

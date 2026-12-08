@@ -177,10 +177,10 @@ def live : Async (List (String × Bool)) := do
   let dialWhy ← dialling.lastFailure
   dialling.close
   server.close
-  -- Generic closeable Pool.Runner: closes idle and returned connections, refuses new checkouts.
+  -- Generic closeable Pool.Shell: closes idle and returned connections, refuses new checkouts.
   let closedIds ← IO.mkRef ([] : List Nat)
   let seq ← IO.mkRef 0
-  let runner ← Lanes.Pool.Runner.new { max := 2, waiting_max := 2 }
+  let runner ← Lanes.Pool.Shell.new { max := 2, waiting_max := 2 }
     (do let n ← seq.modifyGet fun k => (k + 1, k + 1); return some n)
     (fun _ => pure true)
     (fun id => closedIds.modify (· ++ [id]))
@@ -197,7 +197,7 @@ def live : Async (List (String × Bool)) := do
     let refused ← runner.checkout 50
     runnerOk := closedIdle == [s1] && closedAll.contains s1 && closedAll.contains s2
       && (match refused with | .error .unavailable => true | _ => false)
-  let lone ← Lanes.Pool.Runner.new { max := 1, waiting_max := 2 }
+  let lone ← Lanes.Pool.Shell.new { max := 1, waiting_max := 2 }
     (pure (some 7)) (fun _ => pure true) (fun _ => pure ())
   let held ← lone.checkout 500
   let late ← Lanes.Async.within 2000 (lone.checkout 50)
@@ -206,7 +206,7 @@ def live : Async (List (String × Bool)) := do
   let openStarted ← IO.Promise.new
   let openGate ← IO.Promise.new
   let raceClosed ← IO.mkRef ([] : List Nat)
-  let raceRunner ← Lanes.Pool.Runner.new { max := 1, waiting_max := 2 }
+  let raceRunner ← Lanes.Pool.Shell.new { max := 1, waiting_max := 2 }
     (do
       openStarted.resolve ()
       discard <| Std.Async.await openGate.result?

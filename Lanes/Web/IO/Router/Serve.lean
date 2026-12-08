@@ -25,7 +25,7 @@ private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Typ
   cfg : Serving.Config Q Cmd Ext E
   driver : Cores.Driver Q Cmd E
   opts : ServeOptions Ext
-  live : Option Live.Runner
+  live : Option Live.Shell
   place : Cores.Place
   state : IO.Ref Serving.State
   /-- What cancels the work each request or stream has off the core. -/
@@ -184,9 +184,9 @@ def App.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cm
     let dups := router.duplicateNames
     unless dups.isEmpty do
       throw (IO.userError s!"duplicate endpoint names in router: {", ".intercalate dups}")
-    let live : Option Live.Runner ←
+    let live : Option Live.Shell ←
       match opts.live.signing, opts.announcements with
-      | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
+      | some keys, some heard => pure (some (← Live.Shell.start opts.live keys heard))
       | some _, none | none, some _ | none, none => pure none
     if let some runner := live then runner.attachWake wake
     return {

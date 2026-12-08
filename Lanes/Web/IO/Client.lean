@@ -203,7 +203,7 @@ private structure PooledConn where
 structure Pool where
   private mk ::
   config : PoolConfig
-  private runners : IO.Ref (Std.HashMap EndpointKey (Lanes.Pool.Runner PooledConn))
+  private runners : IO.Ref (Std.HashMap EndpointKey (Lanes.Pool.Shell PooledConn))
   private order : IO.Ref (List EndpointKey)
   private closed : IO.Ref Bool
   private trusted : IO.Ref (Option Tls.Trusted)
@@ -275,12 +275,12 @@ private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledCon
     return none
 
 private def runnerFor (pool : Pool) (key : EndpointKey) :
-    Async (Option (Lanes.Pool.Runner PooledConn)) := do
+    Async (Option (Lanes.Pool.Shell PooledConn)) := do
   if ← pool.closed.get then return none
   if let some r := (← pool.runners.get)[key]? then
     return some r
   let maxHosts := max 1 pool.config.hosts_max
-  let runner ← Lanes.Pool.Runner.new
+  let runner ← Lanes.Pool.Shell.new
     pool.config.perHost
     (openConn pool key)
     (isConnReusable pool.config.idle_ms)
@@ -371,7 +371,7 @@ def close (pool : Pool) : Async Unit := do
   for (_, r) in all do
     r.close
 
-private def runOnce (pool : Pool) (runner : Lanes.Pool.Runner PooledConn)
+private def runOnce (pool : Pool) (runner : Lanes.Pool.Shell PooledConn)
     (remaining : BaseIO Nat) (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
   let left ← remaining
   if left == 0 then return .err "no answer by the deadline"
@@ -387,7 +387,7 @@ private def runOnce (pool : Pool) (runner : Lanes.Pool.Runner PooledConn)
   | .error .timeout => return .err "no answer by the deadline"
   | .error .unavailable => return .err "could not open connection"
 
-private def runFresh (pool : Pool) (runner : Lanes.Pool.Runner PooledConn)
+private def runFresh (pool : Pool) (runner : Lanes.Pool.Shell PooledConn)
     (remaining : BaseIO Nat) (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
   let maxIdleSkips := max 1 pool.config.perHost.max
   let mut outcome := ExchangeOutcome.expiredIdle

@@ -8,7 +8,7 @@ public import Lanes.Lib.Pool
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Resolve
 
-/-! # Generic closeable connection pool runner driven by `Lanes.Pool.step` -/
+/-! # Generic closeable connection pool: the IO shell of `Lanes.Pool.step` -/
 
 public section
 
@@ -17,7 +17,7 @@ namespace Lanes.Pool
 open Std Std.Async
 
 /-- A generic async connection pool backed by the proved `Lanes.Pool.step` policy. -/
-structure Runner (S : Type) where
+structure Shell (S : Type) where
   policy : Lanes.Pool.Config
   openConn : Async (Option S)
   isReusable : S → BaseIO Bool
@@ -29,30 +29,30 @@ structure Runner (S : Type) where
   private gate : Std.Mutex Unit
   private tasks : IO.Ref (Std.HashMap Nat (Task (Option Unit)))
 
-namespace Runner
+namespace Shell
 
 variable {S : Type}
 
 def new (policy : Lanes.Pool.Config) (openConn : Async (Option S))
-    (isReusable : S → BaseIO Bool) (closeConn : S → Async Unit) : BaseIO (Runner S) := do
+    (isReusable : S → BaseIO Bool) (closeConn : S → Async Unit) : BaseIO (Shell S) := do
   return { policy, openConn, isReusable, closeConn
            state := ← IO.mkRef {}
            sessions := ← IO.mkRef {}, clients := ← IO.mkRef {}, next := ← IO.mkRef 0
            gate := ← Std.Mutex.new (), tasks := ← IO.mkRef {} }
 
-def fresh (p : Runner S) : BaseIO Nat := p.next.modifyGet fun n => (n, n + 1)
+def fresh (p : Shell S) : BaseIO Nat := p.next.modifyGet fun n => (n, n + 1)
 
-def answer (p : Runner S) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : BaseIO Bool := do
+def answer (p : Shell S) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : BaseIO Bool := do
   if let some promise ← p.clients.modifyGet fun m => (m[client]?, m.erase client) then
     promise.resolve a
     return true
   return false
 
-private def closeSafely (p : Runner S) (s : S) : Async Unit := do
+private def closeSafely (p : Shell S) (s : S) : Async Unit := do
   match ← observing (p.closeConn s) with
   | .ok () | .error _ => pure ()
 
-private def spawnTracked (p : Runner S) (work : Async Unit) : Async Unit := do
+private def spawnTracked (p : Shell S) (work : Async Unit) : Async Unit := do
   let tid ← p.fresh
   let done ← IO.Promise.new
   p.tasks.modify (·.insert tid done.result?)
@@ -65,7 +65,7 @@ private def spawnTracked (p : Runner S) (work : Async Unit) : Async Unit := do
       done.resolve ()
 
 /-- Tell the policy `e` and perform the returned actions. -/
-partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
+partial def tell (p : Shell S) (e : Lanes.Pool.Event) : Async Unit := do
   let actions ← p.gate.atomically do
     p.state.modifyGet fun st =>
       let (st, actions) := Lanes.Pool.step p.policy st e
@@ -92,7 +92,7 @@ partial def tell (p : Runner S) (e : Lanes.Pool.Event) : Async Unit := do
         p.spawnTracked (p.closeSafely s)
 
 /-- Check out a connection or receive the policy refusal by `deadline_ms`. -/
-def checkout (p : Runner S) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × S)) := do
+def checkout (p : Shell S) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × S)) := do
   let client ← p.fresh
   let promise ← IO.Promise.new
   p.clients.modify (·.insert client promise)
@@ -109,11 +109,11 @@ def checkout (p : Runner S) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refus
   | none => return .error .unavailable
 
 /-- Return a connection to the pool, which closes it when `isReusable` is false or the pool is closed. -/
-def checkin (p : Runner S) (conn : Nat) (s : S) : Async Unit := do
+def checkin (p : Shell S) (conn : Nat) (s : S) : Async Unit := do
   p.tell (.checkin conn (← p.isReusable s))
 
 /-- Run `work` on a pooled session and always return it, even when `work` throws. -/
-def withSession {α : Type} (p : Runner S) (deadline_ms : Nat) (work : S → Async α) :
+def withSession {α : Type} (p : Shell S) (deadline_ms : Nat) (work : S → Async α) :
     Async (Except Lanes.Pool.Refusal α) := do
   match ← p.checkout deadline_ms with
   | .error why => return .error why
@@ -122,7 +122,7 @@ def withSession {α : Type} (p : Runner S) (deadline_ms : Nat) (work : S → Asy
     finally p.checkin conn s
 
 /-- Tell the policy `close`, and wait for every connection being opened or closed. -/
-partial def close (p : Runner S) : Async Unit := do
+partial def close (p : Shell S) : Async Unit := do
   p.tell .close
   let rec joinAll : Async Unit := do
     let pending ← p.tasks.modifyGet fun m => (m.toList, {})
@@ -132,6 +132,6 @@ partial def close (p : Runner S) : Async Unit := do
     joinAll
   joinAll
 
-end Runner
+end Shell
 
 end Lanes.Pool

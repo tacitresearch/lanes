@@ -69,7 +69,7 @@ def router : Router (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
           (fun n () ctx =>
             match n.text.toInt? with
             | some i => do
-              let (res, tok?) ← RouteProgram.runLiveQuery (readQ (Int64.ofInt i)) (Live.Runner.route ctx.request)
+              let (res, tok?) ← RouteProgram.runLiveQuery (readQ (Int64.ofInt i)) (Live.Shell.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
               | .aborted e | .unknown e => return .text e 500
@@ -80,7 +80,7 @@ def router : Router (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
           (fun n () ctx =>
             match n.text.toNat? with
             | some k => do
-              let (res, tok?) ← RouteProgram.runLiveQuery (spanQ k) (Live.Runner.route ctx.request)
+              let (res, tok?) ← RouteProgram.runLiveQuery (spanQ k) (Live.Shell.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
               | .aborted e | .unknown e => return .text e 500
@@ -279,8 +279,8 @@ def serving (label : String)
         revokedRef.set true
   let revPostAfter ← postSub revPort (.create [{ id := 0, token := revTok }])
   revSrv.stop.block
-  -- Runner.start cleans up background threads cleanly when announcements.listen throws.
-  let failedStart ← (Live.Runner.start { keys := [⟨0, Hmac.Key.of key⟩], tick_ms := 20, jitter_ms := 5 }
+  -- Shell.start cleans up background threads cleanly when announcements.listen throws.
+  let failedStart ← (Live.Shell.start { keys := [⟨0, Hmac.Key.of key⟩], tick_ms := 20, jitter_ms := 5 }
     { current := ⟨0, Hmac.Key.of key⟩ }
     { listen := fun _ => throw (.userError "boom") }).toBaseIO
   return [
@@ -311,7 +311,7 @@ def serving (label : String)
       named "watching" expEvents == ["1"] && !(named "denied" expEvents).isEmpty),
     (s!"{label}: a stream whose session expires mid-stream stops with denied on subsequent pulls",
       named "watching" sessEvents == ["1"] && !(named "denied" sessEvents).isEmpty),
-    (s!"{label}: Runner.start cleans up background threads when announcements.listen throws",
+    (s!"{label}: Shell.start cleans up background threads when announcements.listen throws",
       match failedStart with | .error e => toString e == "boom" | .ok _ => false),
     (s!"{label}: a forged token is rejected on POST /_lanes/live",
       forgedPost.status == 400 || forgedPost.status == 403),
@@ -395,7 +395,7 @@ def tests : List (String × Bool) :=
     ("live wire: undoing a failed upsert takes back only what it wrote on its handle (#937)",
       let w2 : Http.Live.Watch := { watch with route := "/other" }
       let ws (l : List (Nat × Http.Live.Watch × Nat)) : Std.HashMap Nat (Http.Live.Watch × Nat) :=
-        Live.Runner.watchExpiryMap l
+        Live.Shell.watchExpiryMap l
       let st0 := ((({} : Live.StreamTable).createSub 4 1 "h1" "s" 0 100 (ws [(0, watch, 100)])).2.createSub
         4 2 "h2" "s" 0 100 (ws [(0, watch, 100)])).2
       let ((_, snap?), st1) := st0.upsertSub 8 60 1 10 "h1" "s" [(0, w2, 90), (5, w2, 90)]
@@ -413,8 +413,8 @@ def tests : List (String × Bool) :=
           && watchesOf sent 1 0 == none && watchesOf sent 1 5 == none
           && back.handles.size == 2
       | none => false),
-    ("live wire: Runner.route percent-encodes path segments and query values",
-      Live.Runner.route { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
+    ("live wire: Shell.route percent-encodes path segments and query values",
+      Live.Shell.route { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
         == "/a%2Fb/c%20d?k%261=v%3D2%233"),
     ("live wire: outputs wait for a pull once each, and a pull tells one kind, leaving the rest for the next",
       let p := ([.changed 1 [0, 2], .changed 1 [2], .refused 1 2, .refused 1 3] : List Live.Out).foldl Live.Pending.add {}

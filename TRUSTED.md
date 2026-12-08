@@ -523,7 +523,7 @@ Trusted of every C file (`native/`):
     to `Std.Async.DNS.getAddrInfo`, picking via `Net.Address.preferred`.
   - `Net.Transport` wraps a TCP socket with optional OpenSSL `Tls.Session`, checking
     `session.closed` (`close_notify`) on TLS EOF and failing on truncation.
-  - `Pool.Runner` tells `Pool.step` each checkout, opening, failure, hand-back, deadline and its
+  - `Pool.Shell` tells `Pool.step` each checkout, opening, failure, hand-back, deadline and its
     `close`, one at a time, and performs what it answers; it keeps no word of its own on whether
     the pool is closed. It numbers connections and clients from one counter (the premise of
     `Pool.never_again`), reports a connection opened only once it is, and its `close` joins
@@ -699,14 +699,14 @@ the store `main` chooses.
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
-  managed by `Lanes.Pool.Runner` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
+  managed by `Lanes.Pool.Shell` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
   thread that asked, its start, its calls and its ids. An attempt runs on Lean's managed task
   pool; on a core's loop and on the database's runner an offload thread waits for each call, its
   backoffs included (`Store.Calls.offloaded`), at the `Moment` its caller gives.
 - **Trusted:**
   - A connection is given back in `try/finally` only once its attempt has ended, so no two attempts
     share one. A file's connection whose attempt threw or left a transaction open is returned as
-    not reusable so `Pool.Runner` closes it and opens a fresh one on demand.
+    not reusable so `Pool.Shell` closes it and opens a fresh one on demand.
   - On loops the core's driver is used by the core's thread alone. A call's job runs its
     attempts off the core's thread, tried again only as `Retry.next` says, and writes the outcome
     it reached to a reference of its own before the core is told. The core reads it only when

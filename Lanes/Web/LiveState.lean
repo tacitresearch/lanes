@@ -116,7 +116,7 @@ structure StreamTable where
   byHead : Std.HashMap ReqId Nat := {}
   gone : Std.HashSet Nat := ∅
 
-namespace Runner
+namespace Shell
 
 def heapPush (h : Array (Nat × Nat)) (item : Nat × Nat) : Array (Nat × Nat) :=
   siftUp h.size (h.push item) h.size
@@ -267,11 +267,11 @@ def mint (opts : Options) (keys : Auth.Keys) (now_s : Nat) (req : Request) (topi
     token := w.tokenWithMax keys (now_s + opts.token_s) session opts.token_max
     versionHeader := some (version v), rewatch := rewatch old? w }
 
-end Runner
+end Shell
 
 namespace StreamTable
 
-open Runner
+open Shell
 
 def evict (st : StreamTable) (c : Nat) : StreamTable :=
   let (handles', byHead') := match st.active.get? c with

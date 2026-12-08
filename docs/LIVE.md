@@ -154,7 +154,7 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 | `full`, `busy` | `conns_max`, `inbox_max` | retries subscription with exponential backoff |
 
 - A stream not pulled for `lease_ms` (30 s) expires and releases its watches. When a client
-  disconnects, `Runner.disconnect` detaches its socket immediately while keeping its POST handle
+  disconnects, `Shell.disconnect` detaches its socket immediately while keeping its POST handle
   valid until explicit `close` or lease expiry.
 - What waits for a pull is kept once per kind and per route, and a pull sends one event: a
   connection refused ends the rest, `resync` covers what changed, and a refusal covers the
