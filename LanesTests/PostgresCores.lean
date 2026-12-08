@@ -122,8 +122,8 @@ def paths : List (String × Bool) :=
 /-- Where nothing listens: a `freshId` without a source fails closed before opening any connection. -/
 def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }
 
-/-- `freshId` without a `Typed.Source` fails closed before connecting, and the pool shares its
-process-wide connection budget across all cores without clamping core count. -/
+/-- `freshId` without a `Typed.Source` fails closed before connecting, and a database or server
+whose pool cannot give the runner and each core a connection refuses to start. -/
 def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
   let db ← Database.open { pool, checkout_ms := 500 }
@@ -132,9 +132,25 @@ def refusals : IO (List (String × Bool)) := do
   let noSource := match noSourceRes with
     | .failed why => why.describe.contains "Postgres.Typed.Source"
     | _ => false
-  let sharedBudget := pool.budget.cap == 3
+  let refused (start : IO Unit) : IO Bool := do
+    match ← start.toBaseIO with
+    | .ok () => return false
+    | .error e => return (toString e).contains "lanes: PostgreSQL:"
+  let noRunner ← refused do
+    (← Database.open { pool := ← Pool.new nowhere { max := 3 }, runner_max := 0 }).close.block
+  let small ← Database.open { pool := ← Pool.new nowhere { max := 2 } }
+  let tooMany ← refused do
+    let server ← Http.serve (App.serve asksRouter (small.store PgStoreDb String) id)
+      { port := 0, cores := 2, offload_max := 0 }
+    server.stop.block
+  let fits ← refused do
+    let server ← Http.serve (App.serve asksRouter (small.store PgStoreDb String) id)
+      { port := 0, cores := 1, offload_max := 0 }
+    server.stop.block
+  small.close.block
   return [("database: a transaction calling freshId with no source fails closed", noSource),
-    ("database: pool shares the process-wide connection budget across all cores", sharedBudget)]
+    ("database: a runner given no connection, or a server with more cores than the pool has connections past the runner's, refuses to start",
+      noRunner && tooMany && !fits)]
 
 /-- Serve `asksRouter` on loops backed by `db`: whether the store's driver serves on one core
 with zero offload threads, and what `count` answers. -/
@@ -236,7 +252,7 @@ def live : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "txn"
   server.stop.block
   db.close.block
-  let giving ← Database.open { pool := ← Pool.new cfg { max := 2 }, source := some (⟨ids⟩ : Typed.Source) }
+  let giving ← Database.open { pool := ← Pool.new cfg { max := 3 }, source := some (⟨ids⟩ : Typed.Source) }
   let server ← Http.serve (App.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
@@ -273,9 +289,8 @@ def live : IO (List (String × Bool)) := do
     ("postgres store: a call that takes no id draws none from the store's source, on tasks and on a loop",
       onTasks == .ok [] && onLoop == (200, "[]") && servedNone) ]
 
-/-- The pool on a server, with room for one connection: an idle connection is shed when another
-user of the budget asks for one, on the runner's loop and on a core's, and a database is closed
-with a connection idle, and with one out and a call waiting. -/
+/-- The pool on a server: a database is closed with a connection idle, and with one out and a
+call waiting; the runner and a core each hold a connection of their own. -/
 def pooled : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres pool on a server" .postgres
@@ -288,22 +303,18 @@ def pooled : IO (List (String × Bool)) := do
       IO.sleep 10
     return false
   let pid := Script.statement { sql := "SELECT pg_backend_pid()::text" }
-  let pool ← Pool.new cfg { max := 1, waiting_max := 2 }
-  let db ← Database.open { pool }
+  let db ← Database.open { pool := ← Pool.new cfg { max := 1, waiting_max := 2 } }
   let .ok first ← (db.script pid).block
     | return [("postgres pool on a server: a connection opens", false)]
-  let idle ← eventually (return (← pool.openConnections) == 1)
-  let room ← pool.budget.tryAcquire
-  let shed ← eventually (return (← pool.openConnections) == 0)
   let .ok next ← (db.script pid).block
-    | return [("postgres pool on a server: a connection opens after one was shed", false)]
-  let idleAgain ← eventually (return (← pool.openConnections) == 1)
+    | return [("postgres pool on a server: a connection opens", false)]
+  let idle ← eventually (return (← db.connections) == 1)
   db.close.block
-  let closedIdle := (← pool.openConnections) == 0
+  let closedIdle := (← db.connections) == 0
   let outPool ← Pool.new cfg { max := 1, waiting_max := 2 }
   let out ← Database.open { pool := outPool, attempts_max := 1 }
   let held ← IO.asTask (prio := .dedicated) (out.script (Script.statement { sql := "SELECT pg_sleep(2)::text" })).block
-  let opened ← eventually (return (← outPool.openConnections) == 1)
+  let opened ← eventually (return (← out.connections) == 1)
   let waiter ← IO.asTask (prio := .dedicated) (out.script pid).block
   IO.sleep 50
   out.close.block
@@ -311,24 +322,24 @@ def pooled : IO (List (String × Bool)) := do
     return match ← IO.wait t with
       | .ok (.failed .unavailable) => true
       | .ok _ | .error _ => false
-  let closedOut := opened && (← failed held) && (← failed waiter) && (← outPool.openConnections) == 0
-  let both ← Database.open { pool := ← Pool.new cfg { max := 1, waiting_max := 2 } }
+  let closedOut := opened && (← failed held) && (← failed waiter) && (← out.connections) == 0
+  let both ← Database.open { pool := ← Pool.new cfg { max := 2, waiting_max := 2 } }
   let server ← Http.serve (App.serve asksRouter (both.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let onCore ← get server.port "count"
   let onEngine ← (both.script pid).block
-  let coreShed := onEngine matches .ok _
+  let ownEach := onEngine matches .ok _ && (← both.connections) == 1
   let onCoreAgain ← (get server.port "count").toBaseIO
   server.stop.block
   both.close.block
   return [
-    ("postgres pool on a server: an idle connection of the runner is shed when the budget is asked for one, and the next call's is opened",
-      idle && !room && shed && idleAgain && first != next),
+    ("postgres pool on a server: the runner's one connection, idle, serves its next call",
+      idle && first == next),
     ("postgres pool on a server: close closes the idle connection and gives its room back",
       closedIdle),
     ("postgres pool on a server: close fails the call holding the connection and the one waiting, and gives the room back",
       closedOut),
-    ("postgres pool on a server: a core sheds its idle connection for the runner, and the runner its for the core",
-      onCore.1 == 200 && coreShed && (onCoreAgain.toOption.map (·.1)) == some 200) ]
+    ("postgres pool on a server: a core and the runner each call on a connection of their own",
+      onCore.1 == 200 && ownEach && (onCoreAgain.toOption.map (·.1)) == some 200) ]
 
 end LanesTests.PostgresCores

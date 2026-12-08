@@ -22,6 +22,9 @@ open Std.Async Lanes.Db Lanes.Postgres.Typed
 /-- What a `Postgres.Database` is opened with (`Database.open`). -/
 structure Database.Config where
   pool : Pool
+  /-- The connections of the pool's `max` the database's runner holds; the HTTP cores split the
+  rest (`Typed.coreSlice`). At least 1. -/
+  runner_max : Nat := 1
   /-- Each a file's name and its text, run once each, in the order of their names
   (`Typed.migrateOnce`). -/
   migrations : List (String × String) := []
@@ -53,9 +56,10 @@ namespace Database
 def Config.flowConfig (c : Database.Config) : CallFlow.Config :=
   { attempts_max := c.attempts_max, backoff_ms := c.backoff_ms, backoffMax_ms := c.backoffMax_ms }
 
-/-- Open `c`, starting the runner its calls off the HTTP cores run on. -/
+/-- Open `c`, starting the runner its calls off the HTTP cores run on; refused when the pool's
+`max` cannot give the runner `runner_max` (`Typed.sliceProblem`). -/
 def «open» (c : Database.Config) : IO Database := do
-  let runner ← DbMCore.Runner.start c.pool c.source c.counts c.flowConfig c.checkout_ms
+  let runner ← DbMCore.Runner.start c.pool c.runner_max c.source c.counts c.flowConfig c.checkout_ms
     c.live.announced_max
   return { c with runner }
 
@@ -96,6 +100,9 @@ def exec (db : Database) (st : Statement) : Async (Option (List (List (Option St
 
 /-- Why the last connection that failed to open closed, if one has. -/
 def lastFailure (db : Database) : BaseIO (Option Closing) := db.runner.lastFailure
+
+/-- The runner's connections, open or being opened. -/
+def connections (db : Database) : BaseIO Nat := db.runner.connections
 
 /-- What a script's problems are, or why it did not run. -/
 def problems (db : Database) (s : Script (List String)) : Async (List String) := do
@@ -140,7 +147,7 @@ def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := [
   txn kind t := db.run kind t liveTables
   query kind q := db.run kind q liveTables
   watch kind q := db.runner.watch liveTables kind q
-  onCores := some (Typed.onCores S E db.pool db.source db.counts liveTables db.flowConfig
+  onCores := some (Typed.onCores S E db.pool db.runner_max db.source db.counts liveTables db.flowConfig
     db.checkout_ms db.live.announced_max)
 
 /-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard; what stops it

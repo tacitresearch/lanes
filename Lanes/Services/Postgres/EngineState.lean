@@ -13,8 +13,7 @@ public import Lanes.Services.Postgres.Conn
 public import Lanes.Services.Postgres.Settings
 
 /-! Pure state machines and helpers for the unified `Loop`-backed PostgreSQL engine
-(`Lanes/Services/Postgres/IO/Engine.lean`): process-wide `BudgetState`, refcounted `ResolverMap`,
-and `Wire` line/failover/handshake transitions. -/
+(`Lanes/Services/Postgres/IO/Engine.lean`): refcounted `ResolverMap` and `Wire` line/failover/handshake transitions. -/
 
 @[expose] public section
 
@@ -31,56 +30,12 @@ def readRoundsMax : Nat := 16
 /-- Timeout in milliseconds for an out-of-band `CancelRequest` socket. -/
 private def cancelTimeout_ms : Nat := 2000
 
-/-- Maximum queued wake callbacks waiting on a saturated `Budget`. -/
-private def maxBudgetWaiters : Nat := 128
-
 /-- Literal address bytes for an IPv4/IPv6 host, or `none` for a DNS hostname. -/
 def literalAddress? (host : String) : Option ByteArray :=
   match Address.of host with
   | .ip (.v4 n) => some ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩
   | .ip (.v6 n) => some ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩
   | .name _ => none
-
-/-! ## Pure process-wide connection budget state -/
-
-/-- Pure accounting state for `Budget`: tracks open+opening count, shedding demand, and bounded
-waiter wake callbacks. -/
-structure BudgetState (W : Type) where
-  openCount : Nat := 0
-  wantShed : Nat := 0
-  waiters : Array W := #[]
-
-namespace BudgetState
-
-variable {W : Type}
-
-/-- Reserve a connection slot if below `cap`; otherwise record shedding demand (capped at `cap`,
-only when `requestShed` is true so periodic retry ticks do not inflate `wantShed`) and queue `wake`. -/
-@[no_expose] def tryAcquire (cap : Nat) (wake : Option W) (st : BudgetState W) (requestShed : Bool := true) :
-    Bool × BudgetState W :=
-  if st.openCount < cap then
-    (true, { st with openCount := st.openCount + 1, wantShed := st.wantShed - 1 })
-  else
-    let waiters := match wake with
-      | some w => if st.waiters.size < maxBudgetWaiters then st.waiters.push w else st.waiters
-      | none => st.waiters
-    let wantShed := if requestShed then min cap (st.wantShed + 1) else min cap st.wantShed
-    (false, { st with wantShed, waiters })
-
-/-- Release one connection slot and drain waiting callbacks when count drops below `cap`. -/
-def release (cap : Nat) (st : BudgetState W) : Array W × BudgetState W :=
-  let openCount := st.openCount - 1
-  let ws := if openCount < cap then st.waiters else #[]
-  let waiters := if openCount < cap then #[] else st.waiters
-  let wantShed := if openCount < cap then st.wantShed - 1 else st.wantShed
-  (ws, { st with openCount, wantShed, waiters })
-
-/-- Claim one pending shed request if another core/pool is waiting for a connection slot. -/
-def takeShed (st : BudgetState W) : Bool × BudgetState W :=
-  if st.wantShed > 0 then (true, { st with wantShed := st.wantShed - 1 })
-  else (false, st)
-
-end BudgetState
 
 /-! ## Pure refcounted DNS resolver map -/
 
@@ -155,7 +110,6 @@ structure LineOf (S : Type) where
   since_ms : Nat
   out : ByteArray := .empty
   sent : Nat := 0
-  budgetHeld : Bool := false
   lastClosing : Option Closing := none
 
 /-- High-level outcomes emitted by `Wire.run` to its owner (`DbMCore`). -/
@@ -174,13 +128,13 @@ def markClosed (line : LineOf S) : LineOf S :=
 
 def startLine (socket : UInt32) (addr : ByteArray) (target : Target) (want : TargetSessionAttrs)
     (dialRest : List (TargetSessionAttrs × Target)) (clientCfg : Client.Config) (nonce : String)
-    (now_ms : Nat) (budgetHeld : Bool) (lastClosing : Option Closing) :
+    (now_ms : Nat) (lastClosing : Option Closing) :
     LineOf S × List Conn.Action :=
   let connCfg := { clientCfg.conn with nonce, encryption := clientCfg.encryption,
                                        password := target.password }
   let (conn, actions) := Conn.start connCfg
   ({ socket, peerAddr := addr, peerPort := target.port, target, want, dialRest,
-     cfg := connCfg, conn, since_ms := now_ms, budgetHeld, lastClosing }, actions)
+     cfg := connCfg, conn, since_ms := now_ms, lastClosing }, actions)
 
 def stepConn (line : LineOf S) (event : Conn.Event) : LineOf S × List Conn.Action :=
   let conn := line.conn

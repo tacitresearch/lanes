@@ -21,14 +21,6 @@ Lanes.Postgres.Backend.decodeAuth
 Lanes.Postgres.Backend.decodeAuthBa
 Lanes.Postgres.Backend.tag
 Lanes.Postgres.Backend.wire
-Lanes.Postgres.Budget.new
-Lanes.Postgres.Budget.opened
-Lanes.Postgres.Budget.release
-Lanes.Postgres.Budget.takeShed
-Lanes.Postgres.Budget.tryAcquire
-Lanes.Postgres.BudgetState.release
-Lanes.Postgres.BudgetState.takeShed
-Lanes.Postgres.BudgetState.tryAcquire
 Lanes.Postgres.Client.Config.dialPlan
 Lanes.Postgres.Client.Config.encryption
 Lanes.Postgres.Client.Config.ofSettings
@@ -325,7 +317,6 @@ Lanes.Postgres.Typed.DbMCore.collectLateClients
 Lanes.Postgres.Typed.DbMCore.collectSlowLines
 Lanes.Postgres.Typed.DbMCore.collectStaleCancels
 Lanes.Postgres.Typed.DbMCore.collectStopFinishes
-Lanes.Postgres.Typed.DbMCore.corePolicy
 Lanes.Postgres.Typed.DbMCore.count
 Lanes.Postgres.Typed.DbMCore.drain
 Lanes.Postgres.Typed.DbMCore.drop
@@ -434,7 +425,6 @@ Lanes.Postgres.getValue
 Lanes.Postgres.literalAddress?
 Lanes.Postgres.lookupHost
 Lanes.Postgres.many
-Lanes.Postgres.maxBudgetWaiters
 Lanes.Postgres.maxBufferedNotifications
 Lanes.Postgres.md5Answer
 Lanes.Postgres.protocol30

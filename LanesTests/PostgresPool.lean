@@ -43,7 +43,6 @@ structure World where
   violation : Bool := false
   /-- A connection closed in a client's hands. -/
   taken : Bool := false
-  shedIdle : Bool := false
   closedWaiting : Bool := false
   closedOpening : Bool := false
   full : Bool := false
@@ -84,12 +83,7 @@ def next (w : World) : List (String × World) :=
   let closes := if w.pool.closed then [] else
     [("the pool closes", tell { w with closedWaiting := !w.pool.waiting.isEmpty,
                                        closedOpening := 0 < w.pool.opening } .close)]
-  let sheds := (List.range w.conns).map fun c =>
-    let idle := w.pool.idle.contains c
-    ("a connection is shed",
-      tell { w with broken := if idle then c :: w.broken else w.broken,
-                    shedIdle := w.shedIdle || idle } (.shed c))
-  asks ++ opens ++ back ++ expires ++ sheds ++ closes
+  asks ++ opens ++ back ++ expires ++ closes
 
 def model : Model World String where
   init := [{}]
@@ -109,7 +103,6 @@ def properties : List (Property World) :=
     .always "a closed pool has closed every connection not in a client's hands" fun w =>
       !w.pool.closed || (List.range w.conns).all fun c => w.holding.contains c || w.shut.contains c,
     .always "no connection is closed in a client's hands" fun w => !w.taken,
-    .sometimes "an idle connection is shed" (·.shedIdle),
     .sometimes "the pool closes with a client waiting" (·.closedWaiting),
     .sometimes "a connection opens after the pool closed, and is closed" fun w =>
       w.closedOpening && w.pool.opening == 0 && w.shut.length == w.conns && 0 < w.conns,
@@ -128,12 +121,6 @@ def checks : IO (List (String × Bool)) := do
     ("postgres pool: a broken connection handed back with no client waiting is closed, none opened",
       (Pool.step cfg { busy := [0] } (.checkin 0 false)).2 == [.close 0]
         && (Pool.step cfg { busy := [0], waiting := [5] } (.checkin 0 false)).2 == [.close 0, .connect]),
-    ("pool: an idle connection shed is closed and leaves the pool; one in a client's hands, or not the pool's, is left",
-      Pool.step cfg { idle := [1, 2], busy := [0] } (.shed 1) == ({ idle := [2], busy := [0] }, [.close 1])
-        && Pool.step cfg { idle := [1], busy := [0] } (.shed 0) == ({ idle := [1], busy := [0] }, [])
-        && Pool.step cfg { closed := true, busy := [0] } (.shed 0) == ({ closed := true, busy := [0] }, [])
-        && (Pool.run cfg {} [.checkout 0, .opened 3, .checkin 3 true, .shed 3, .checkout 1]).2
-          == [.connect, .give 0 3, .close 3, .connect]),
     ("pool: close refuses who waits and closes the idle; then a checkout is refused, a deadline says nothing more, and a connection opened or handed back is closed",
       let closed : Pool.State := { closed := true, busy := [0], opening := 1 }
       Pool.step cfg { busy := [0], opening := 1, waiting := [5, 6] } .close
@@ -178,7 +165,7 @@ def live : Async (List (String × Bool)) := do
   let got ← db.script one
   let took := (← IO.monoMsNow) - start
   db.close
-  let closed ← pool.openConnections
+  let closed ← db.connections
   let closedStart ← IO.monoMsNow
   let afterClose ← db.script one
   let afterTook := (← IO.monoMsNow) - closedStart
