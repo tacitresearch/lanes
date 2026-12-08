@@ -326,14 +326,24 @@ def SqlOp.valid : SqlOp → Bool
       && params.all (fun v => match v with | .text s => !s.toList.contains '\x00' | _ => true)
       && (params.map Value.wireBytes).sum ≤ Table.rowBytes_max
 
+def aggInts (s : RichScan) (col : Nat) (rows : List Row) : List Int64 :=
+  (rows.filter s.matches).filterMap fun r =>
+    match r.getD col .null with | .int i => some i | _ => none
+
+/-- A `SUM` (or the sum under an `AVG`) whose exact value leaves `Int64`, which PostgreSQL refuses
+with `22003` and SQLite's driver refuses on decoding (`Sqlite.Sql.exactSum`). -/
+def SqlOp.overflows : SqlOp → List Row → Bool
+  | .aggregate s .sum col, rows | .aggregate s .avg col, rows =>
+    !fitsInt64 ((aggInts s col rows).foldl (fun acc x => acc + x.toInt) 0)
+  | _, _ => false
+
 def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
   | .get t k, rows => (rows.find? (t.hasKey k), rows)
   | .scan s, rows => (s.run rows, rows)
   | .count s, rows => ((rows.filter s.matches).length, rows)
   | .exists_ s, rows => (rows.any s.matches, rows)
   | .aggregate s fn col, rows =>
-    let vals := (rows.filter s.matches).filterMap fun r =>
-      match r.getD col .null with | .int i => some i | _ => none
+    let vals := aggInts s col rows
     let res : AggResult := match fn with
       | .sum => .sum (vals.foldl (· + ·) 0)
       | .min => .opt (vals.foldl (fun acc x =>
@@ -390,8 +400,10 @@ def SqlOp.apply (o : SqlOp) (db : Db) : Except String (o.Ret × Db) :=
   | .rawRead .. => .error "rawRead requires a SQL backend"
   | o =>
     if o.valid && db.holds o.table.name then
-      let (ret, rows) := o.onRows (db.rows o.table.name)
-      .ok (ret, if o.writes then db.setRows o.table.name rows else db)
+      if o.overflows (db.rows o.table.name) then .error s!"integer overflow in an aggregate of {o.table.name}"
+      else
+        let (ret, rows) := o.onRows (db.rows o.table.name)
+        .ok (ret, if o.writes then db.setRows o.table.name rows else db)
     else .error s!"a SQL operation on {o.table.name} that the schema does not admit"
 
 def SqlOp.toResult : (o : SqlOp) → o.Ret → SqlResult

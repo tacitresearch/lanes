@@ -54,7 +54,7 @@ def scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause 
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E Int64 :=
-  .read ⟨t.sumWhereOp w col, .of_table t fun hv => t.sumWhere_sql_sound w col hv henc⟩ .pure
+  .read ⟨t.sumWhereOp w col, .of_table_fails t fun hv => t.sumWhere_sql_sound w col hv henc⟩ .pure
 
 def minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : ColOf t.codec Int64)
@@ -69,7 +69,7 @@ def maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.
 def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : ColOf t.codec Int64)
     (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
-  .read ⟨t.avgWhereOp w col, .of_table t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
+  .read ⟨t.avgWhereOp w col, .of_table_fails t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
 
 def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ .pure
