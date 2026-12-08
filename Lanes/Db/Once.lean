@@ -41,38 +41,19 @@ namespace KeyEntry
 
 def byCreated : Index := { name := "by_created", columns := [3] }
 
-def table (name : String) : Table :=
-  { name, key := 1,
-    columns := [{ name := "key", ty := .text }, { name := "request_hash", ty := .text },
-                { name := "answer", ty := .text }, { name := "created_at_ms", ty := .int }],
-    indexes := [byCreated] }
+open Columns in
+/-- The columns of a keys table, as `lanes_data` writes a table's, whatever its name. -/
+def columns : Columns KeyEntry :=
+  (column "key" |>.pair <| column "request_hash" |>.pair <| column "answer" |>.pair <|
+    column "created_at_ms" |>.pair unit).map
+    (fun e => (e.key, e.requestHash, e.answer, e.created_at_ms, ()))
+    (fun (key, requestHash, answer, created_at_ms, ()) => { key, requestHash, answer, created_at_ms })
+    (fun _ => rfl) (fun _ => rfl)
 
-def toRow (e : KeyEntry) : Row :=
-  [.text e.key, .text e.requestHash, .text e.answer, .int e.created_at_ms]
+def tableCodec (name : String) : TableCodec String KeyEntry :=
+  Columns.tableCodec columns name 1 [byCreated] false (Columns.column "key") (·.key) fun _ => rfl
 
-def ofRow : Row → Option KeyEntry
-  | [.text key, .text requestHash, .text answer, .int created_at_ms] =>
-    some { key, requestHash, answer, created_at_ms }
-  | _ => none
-
-def tableCodec (name : String) : TableCodec String KeyEntry where
-  table := table name
-  toRow := toRow
-  ofRow := ofRow
-  ofRow_toRow _ := rfl
-  toRow_of_ofRow {r e} h := by
-    dsimp only [ofRow] at h
-    split at h
-    · cases h; rfl
-    · cases h
-  encodeKey s := [.text s]
-  decodeKey
-    | [.text s] => some s
-    | _ => none
-  keyOf e := e.key
-  decodeKey_encodeKey _ := rfl
-  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
-  encodeKey_keyOf _ := rfl
+abbrev table (name : String) : Table := (tableCodec name).table
 
 /-- `t` stores `created_at_ms` in column 3 and keys rows by `e.key`. -/
 structure Layout (t : TableCodec String KeyEntry) : Prop where
@@ -84,7 +65,7 @@ structure Layout (t : TableCodec String KeyEntry) : Prop where
 theorem tableCodec_layout (name : String) : Layout (tableCodec name) where
   createdGet _ := rfl
   createdSet _ _ := rfl
-  createdValid := by simp [tableCodec, table]
+  createdValid := (by decide : 3 < 4)
   keyOf_eq _ := rfl
 
 def colCreatedAt {t : TableCodec String KeyEntry} (layout : Layout t) : ColOf t Int64 :=

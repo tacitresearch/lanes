@@ -37,13 +37,13 @@ def Later (Claimed : S → Held W M D → Job W → Prop) (Sent : Held W M D →
     ∀ j v, May db d j v → May db d' j v
 
 variable (q : Queue S W) (front : F → Program S E (Call W) A R)
-  (workers : Nat) (cfg : Config A) (onFinish : Job W → Verdict → TxnM S E Unit) (db : S)
+  (workers : Nat) (cfg : Config A) (onEnd : Ending W → TxnM S E Unit) (db : S)
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
 
 local notation "theApp" =>
-  beside q front workers cfg onFinish db outside answers todo events faults idleRounds tasks_max
+  beside q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max
 
 /-- A proof about the workers and the application: `World` of the database and the outside,
 `Claimed` of each job a task holds, `Pair` of each two held, `Sent` of the call an attempt waits
@@ -62,17 +62,17 @@ structure Proof where
   init : World db outside.init 0
   fronts : ∀ f, Service.Front Txn (front f)
   claims : ∀ limit,
-    Txn (claimDueM (E := E) q cfg.jobs limit)
+    Txn (claimDueM q cfg.jobs onEnd limit)
   commit : ∀ {db d n β} {t : TxnM S E β} {moment firstId a db' used}, Txn t → World db d n →
     t.run moment (Service.ids firstId) 0 db = .ok (a, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   finish : ∀ {db d n job verdict moment firstId counted db' used}, May db d job verdict →
     World db d n →
-    (finishM q cfg.jobs onFinish job.id job.lease verdict).run moment (Service.ids firstId) 0 db =
+    (finishM q cfg.jobs onEnd job.id job.lease verdict).run moment (Service.ids firstId) 0 db =
       .ok (counted, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   claim : ∀ {db d n limit moment firstId jobs db' used}, World db d n →
-    (claimDueM (E := E) q cfg.jobs limit).run
+    (claimDueM q cfg.jobs onEnd limit).run
       moment (Service.ids firstId) 0 db = .ok (jobs, db', used) → fits db' = true →
     (∀ j ∈ jobs, Claimed db' d j ∧ ∀ j₀, Claimed db d j₀ → Pair j j₀) ∧ jobs.Pairwise Pair
   send : ∀ {db d n job deadline_ms}, World db d n → Claimed db d job →
@@ -86,18 +86,18 @@ structure Proof where
   event : ∀ {db d n e d'}, World db d n → outside.event d e = some d' →
     World db d' n ∧ Later Claimed Sent May db d d'
 
-variable {q front workers cfg onFinish db outside answers todo events faults idleRounds tasks_max}
+variable {q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max}
 
 namespace Proof
 
-variable (P : Proof q front cfg onFinish db outside)
+variable (P : Proof q front cfg onEnd db outside)
 
 /-- A transaction that may commit, now or late: one `Txn` admits, or the finish of a verdict
 that may be recorded. -/
 inductive Late (db : S) (d : Held W M D) : ∀ {β : Type}, TxnM S E β → Prop
   | txn {β : Type} {t : TxnM S E β} : P.Txn t → Late db d t
   | finish {job : Job W} {verdict : Verdict} : P.May db d job verdict →
-    Late db d (finishM q cfg.jobs onFinish job.id job.lease verdict)
+    Late db d (finishM q cfg.jobs onEnd job.id job.lease verdict)
 
 variable {P} in
 theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnM S E β}
@@ -113,11 +113,11 @@ def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   match seat.start with
   | .inl _ => ∃ p, Service.Front (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
   | .inr (_, .round limit) =>
-    seat.left = (program q cfg onFinish (.round limit)).map .inr
+    seat.left = (program q cfg onEnd (.round limit)).map .inr
     ∨ ∃ jobs, seat.left = .done (.inr (.claimed jobs)) ∧ jobs.Pairwise P.Pair
   | .inr (_, .attempt job) =>
-    (seat.left = (attempt q cfg onFinish job).map .inr ∧ ∀ id, seat.call = some id → P.Sent d id job)
-    ∨ (∃ verdict tries, seat.left = (record q cfg onFinish job verdict tries).map .inr ∧
+    (seat.left = (attempt q cfg onEnd job).map .inr ∧ ∀ id, seat.call = some id → P.Sent d id job)
+    ∨ (∃ verdict tries, seat.left = (record q cfg onEnd job verdict tries).map .inr ∧
       P.May db d job verdict)
     ∨ ∃ result, seat.left = .done (.inr result) ∧ follow result = []
 
@@ -247,18 +247,22 @@ theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Optio
         have hnext : ∀ (db₁ : S) (o : Outcome E Bool), P.Claimed db₁ d job →
             P.May db₁ d job verdict → ∀ c',
             P.Task db₁ d (⟨.inr (worker, .attempt job), c',
-              (match o with
-                | .ok counted => (.done (.finished counted) : Program S E (Call W) A (Result W))
-                | .aborted _ => .done .abandoned
-                | .failed _ | .unknown _ => record q cfg onFinish job verdict tries).map .inr⟩ :
+              (match again o with
+                | some result => (.done result : Program S E (Call W) A (Result W))
+                | none => record q cfg onEnd job verdict tries).map .inr⟩ :
               Seat F W S E A R) := by
           intro db₁ o hjob₁ hmay₁ c'
           refine ⟨fun j hj => ?_, ?_⟩
           · obtain rfl := List.mem_singleton.mp hj; exact hjob₁
-          · cases o with
-            | ok counted => exact .inr (.inr ⟨_, rfl, rfl⟩)
-            | aborted _ => exact .inr (.inr ⟨_, rfl, rfl⟩)
-            | failed _ | unknown _ => exact .inr (.inl ⟨verdict, tries, rfl, hmay₁⟩)
+          · cases hag : again (W := W) o with
+            | some result =>
+              refine .inr (.inr ⟨_, rfl, ?_⟩)
+              cases o with
+              | ok counted => cases hag; rfl
+              | aborted _ => cases hag; rfl
+              | failed why => cases why <;> cases hag <;> rfl
+              | unknown _ => cases hag
+            | none => exact .inr (.inl ⟨verdict, tries, rfl, hmay₁⟩)
         refine ⟨.finish hmay, fun o _ => ⟨hnext db o hjob hmay c, fun z hz => hz⟩,
           fun moment firstId a db' used hrun hfits => ⟨?_, fun z _ hz => hz⟩⟩
         obtain ⟨-, hclaimed, hmay'⟩ := P.finish hmay hworld hrun hfits

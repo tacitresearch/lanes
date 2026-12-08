@@ -24,6 +24,7 @@ def classify : Stripe.Answer → Verdict
 structure Config where
   jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
   attempt_ms : Nat := 10000
+  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
   /-- What the shop is called at its Stripe account: before a charge's id in its idempotency
   key, and in the metadata of its payments. Two databases that charge one account take two
   names. -/
@@ -39,7 +40,8 @@ structure Config where
   customer : Option String := none
 
 def Config.lease (config : Config) : Lease.Config Stripe.Answer :=
-  { jobs := config.jobs, attempt_ms := config.attempt_ms, classify }
+  { jobs := config.jobs, attempt_ms := config.attempt_ms, attempt_lt_lease := config.attempt_lt_lease
+    classify }
 
 /-- The payment Stripe is asked to make for a charge. Its metadata names the shop, the order
 and when it was placed. -/
@@ -63,15 +65,15 @@ def Config.hook? (config : Config) (e : Stripe.Event) : Option Webhook :=
   (config.charge? e).map (⟨e.intent, e.status, ·⟩)
 
 /-- Saves the charge's key on its order, in the transaction that records the charge done. -/
-def onChargeFinished (config : Config) (j : Job Charge) : Verdict → TxnM ShopDb ShopError Unit
-  | .ok => do
+def onChargeFinished (config : Config) : Ending Charge → TxnM ShopDb ShopError Unit
+  | .done j => do
     match ← ShopDb.ordersRef.get j.work.order with
     | some o =>
       if o.stripeChargeId.isNone then
         ShopDb.ordersRef.replace_
           { o with stripeChargeId := some (Stripe.jobKey config.name j.run) }
     | none => pure ()
-  | .retry _ | .fatal _ => pure ()
+  | .failed _ | .cancelled _ | .unreadable _ => pure ()
 
 /-- Every transaction the shop's HTTP router commits: placing an order or handling a Stripe webhook.
 Worker transactions (`claim`/`finish`) live in the library's `Lease.Cmd`. -/

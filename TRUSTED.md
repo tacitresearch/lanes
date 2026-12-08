@@ -869,10 +869,11 @@ against their RFCs' vectors and libpq's answers, not proved.
 - **Progress.** No statement about time is proved. On loops (`Http.serveDispatch`), it is
   assumed that a core's ticks pass each deadline that stays armed, the gate is given each result
   of a call, each call is started and each answer written, and the store answers every call.
-- **A jobs table's time.** Assumed: a lease (`lease_ms`) outlasts an attempt (`attempt_ms`) on
-  the worker's clock, so a job is not attempted twice at once. With instances' clocks apart by
-  more than the difference it may be, and the idempotency key makes the second attempt take no
-  effect.
+- **A jobs table's time.** A lease worker's configuration holds a proof that an attempt
+  (`attempt_ms`) is shorter than a lease (`lease_ms`). Assumed: on the worker's clock the lease
+  also outlasts the attempt's finish, so a job is not attempted twice at once. With instances'
+  clocks apart by more than the difference it may be, and the idempotency key makes the second
+  attempt take no effect.
 - **The gate.** The theorems in `Lanes/Web/Http/Gate.lean` and `Lanes/Web/Http/GateSound.lean`
   are about `Gate.admit`, `Gate.receive`, `Gate.expire`, `Gate.stop`, and their ordered-set implementation
   `Gate.Pending`. They hold of the server as far as the entry "The server on loops" does.
