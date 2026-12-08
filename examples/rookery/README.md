@@ -42,8 +42,8 @@ than the last acted on is refused (`409`).
   `SubRouter`s. `browserSubRouter` has cookie sessions, CSRF, `Flash` notices and the live
   timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
   `Cmd`s. Passwords are hashed and checked off the loop (`PasswordExt`).
-- `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops
-  (`Http.App.serve`) over PostgreSQL, SQLite, or memory, each running `cmdHandler`.
+- `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops (`App.run`) over
+  PostgreSQL, SQLite, or memory, each running `spec`, whose writes are `cmdHandler`'s.
 
 ## The claims
 
@@ -55,7 +55,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | A command that commits changes only its account's rows | `others_kept` |
 | `Valid` (windows and failed log-ins within bounds, posts and follows name members) in every state `Check.Service.model` reaches of requests through `Web.router` | `valid_service` |
 | `Valid` in every run of the store (`DbM.Store.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
-| `Valid` in every database the store holds as SQL (`DbM.Store.invariant_sql`) | `social_invariant_sql` |
+| `Valid` in every database the store holds running `spec` as SQL (`App.Spec.invariant_sql`) | `social_invariant_sql` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
 | A change retried with its `seq` is answered as recorded and writes nothing; another change under that `seq` aborts | `api_again`, `api_reused` |

@@ -77,16 +77,17 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
   </>
 
 def main (args : List String) : IO UInt32 :=
-  Lanes.App.run "counter" Counter.CounterDb.schema
-    Counter.Web.router (Counter.cmdHandler {}) args
+  Lanes.App.run "counter" Counter.CounterDb.schema (Counter.spec {})
+    Counter.Web.router args
     (postgres := some (Lanes.Postgres.App.backend Counter.CounterDb.schema))
     (sqlite := some (Lanes.Sqlite.App.backend Counter.CounterDb.schema))
 
 -- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (cmdHandler config) (Db.Db.empty CounterDb.schema)).Invariant
+    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty CounterDb.schema)).Invariant
       (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
-  DbM.Store.invariant_sql CounterDb.rep_empty first_keeps (cmd_preserves config)
+  App.Spec.invariant_sql CounterDb.rep_empty first_keeps
+    (.of_commands rfl rfl (cmd_preserves config))
 ```
 
 Before you write a proof, `lake exe check find` searches for counterexamples across databases and

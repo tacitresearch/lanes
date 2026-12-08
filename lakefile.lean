@@ -148,6 +148,7 @@ lean_lib LanesProofs where
     .one `Lanes.Check.ServiceSound,
     .one `Lanes.Check.ServiceStoreSound,
     .one `Lanes.Check.ServiceTasksSound,
+    .one `Lanes.Db.AppSpecSound,
     .one `Lanes.Db.DbMSound,
     .one `Lanes.Db.DbMStoreSound,
     .one `Lanes.Db.FootprintSound,

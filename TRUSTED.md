@@ -333,7 +333,7 @@ Trusted of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 185 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 359 lines\
-`Lanes/Web/IO/App.lean`, 195 lines
+`Lanes/Web/IO/App.lean`, 179 lines
 
 - **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and
   `Check.Service.Routes` do, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -346,6 +346,10 @@ Trusted of every C file (`native/`):
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
   them.
+- **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.program`, its
+  prune tasks on one `Db.Pruner`, and its server on `App.Spec.handler`, and nothing else that
+  writes; stopping the server stops them. So every transaction it commits is one of
+  `App.Spec.alphabet`'s, which `App.Spec.invariant_sql` is about.
 
 ### Live routes served
 

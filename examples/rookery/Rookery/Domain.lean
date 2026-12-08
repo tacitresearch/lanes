@@ -366,6 +366,10 @@ def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
     | .web at_s session action => webActTxn config at_s c.name.val session action
     | .api at_s token seq action => apiTxn config at_s c.name.val token seq action
 
+/-- Everything rookery writes with: its commands, and no worker or prune task. -/
+def spec : App.Spec RookeryDb RookeryError Cmd where
+  handler := cmdHandler config
+
 /-! ## Domain invariants (decidable for `Find.Typed` & proved in `Proofs/Domain.lean`) -/
 
 /-- A rate-limit window holds at most `maxPerWindow` posts. -/

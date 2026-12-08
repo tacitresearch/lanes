@@ -627,7 +627,7 @@ Requests a second at 1 / 16 / 64 connections, and per-request costs at 64 connec
 ### v0.1 post-Wave-5 baseline & `SERIALIZABLE` contention (1 server CPU devbox)
 
 2026-12-08, commit `58ef9cd1c765` (after Wave 3A unified `DbMCore`, Wave 4A route-effect lowering +
-single `inFlight` dispatch, Wave 4B `App.runMain`, and Wave 5C), on the same 2-vCPU KVM VM
+single `inFlight` dispatch, Wave 4B's single run entry point, and Wave 5C), on the same 2-vCPU KVM VM
 (`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65, PostgreSQL 16.16, Go 1.24.3, Lean
 `v4.37.0-rc1`). Same pinning (`SERVER_CPUS=0`, `LOAD_CPUS=1`, `DB_CPUS=1`, `POOL=64`, 3 runs of
 3 s after 1 s warm-up, medians, zero disturbed runs):

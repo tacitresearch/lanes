@@ -54,8 +54,7 @@ def main (args : List String) : IO UInt32 := do
   let s ← Environment.load setup "shop"
   let config : Config :=
     { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
-  App.run "shop" ShopDb.schema
-    (fun _ => Web.router config { webhookSecret := s.webhookSecret }) cmdHandler args
+  App.run "shop" ShopDb.schema (Serve.spec config s.stripe)
+    (fun _ => Web.router config { webhookSecret := s.webhookSecret }) args
     (postgres := some (Postgres.App.backend ShopDb.schema))
     (envOverride := some s.env)
-    (around := Serve.startWorkers config s.stripe)

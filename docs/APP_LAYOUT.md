@@ -74,9 +74,9 @@ and full-stack web apps without empty folders or web-framework boilerplate:
 | External API client (e.g. Stripe) | `MyApp/Services/<Vendor>.lean` (its fake goes in `Tests/Fakes/<Vendor>.lean`) |
 | Route, `AuthScheme`, `Cors`, HTML view, JSON endpoint, `SubRouter` | `MyApp/Web.lean` or `MyApp/Web/{Auth,Layout,Views,Pages,Api,Router}.lean` |
 | Static CSS, JS, or small embedded assets | `assets/<file>` loaded via `Static.Asset` + `include_str` (with `[[input_dir]]` in `lakefile.toml`) |
-| `Http.App.serve`, `Http.serve`, worker startup wiring | `MyApp/Serve.lean` (store-generic over `Db.Store`, no DB driver import) |
+| `App.Spec` (commands, workers with their outside calls, prune tasks) | `MyApp/Domain.lean`, or `MyApp/Serve.lean` once workers call outside (store-generic over `Db.Store`, no DB driver import) |
 | Environment loading, DB driver choice, `main` | `Main.lean` |
-| Theorem (`DbM.Preserves`, `DbM.Store.invariant_sql`, `Migration.Keeps`, `RouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
+| Theorem (`DbM.Preserves`, `App.Spec.invariant_sql`, `Migration.Keeps`, `RouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
 | Model check, `Find.Typed` search, `Effect.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
 
 ## Static assets and Lake's artifact cache
@@ -151,9 +151,10 @@ boundary:
    types grow.
 2. Split `MyApp/Domain.lean` into feature modules (`MyApp/Domain/{Auth,Posts,...}.lean`), each
    writing typed `QueryM`/`TxnM` functions over the shared `lanes_data schema`, with one
-   command type (`CmdHandler`) naming every write the router and workers issue. In `Proofs/`,
-   prove each command's `DbM.Preserves` independently and lift them to the service
-   (`Check.Service.invariant`) and across all SQL runs (`DbM.Store.invariant_sql`).
+   command type (`CmdHandler`) naming every write the router issues, and one `App.Spec` naming
+   it beside every worker and prune task. In `Proofs/`, prove each command's `DbM.Preserves`
+   independently and lift them to the service (`Check.Service.invariant`) and, with one
+   obligation per component (`App.Spec.Keeps`), across all SQL runs (`App.Spec.invariant_sql`).
 3. Extract background workers, outbox consumers, and service bridges into `MyApp/Jobs.lean` (or
    `MyApp/Jobs/*.lean`) so `MyApp/Domain.lean` stays focused on core state transitions and queries
    (see `examples/payments/Shop/Jobs.lean`).

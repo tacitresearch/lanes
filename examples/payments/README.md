@@ -63,10 +63,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), schema-generated
   DDL (`Db.Ddl.postgresSchemaDdl`), `Keys.onceM` with `requestHash` payload-mismatch rejection, and pure `DbM`
   transactions.
-- `Shop/Jobs.lean`: the charge worker (`Shop.worker`), how it reads Stripe's answers (`classify`),
+- `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`), how it reads Stripe's answers (`classify`),
   `onChargeFinished` (saving the charge's key on its order in the transaction that records the
-  charge done), and `ShopCmd`: every transaction the shop commits, the router's and the worker's,
-  run by one handler. `Config.create` is the
+  charge done), and `ShopCmd`: every transaction the router commits, run by `cmdHandler`. `Config.create` is the
   PaymentIntent of a charge, with the shop's name, the order and when it was placed in its metadata.
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
@@ -74,9 +73,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Web.lean`: the shop over HTTP (`Http.Effect.Router`), mapping 4-way `Db.Outcome`
   (including `409` on `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`)
   against the time the server stamped on the request.
-- `Shop/Serve.lean` serves `Web.router` directly on per-core loops (`Http.App.serve`) and
-  starts the charge worker (`Db.Worker.start`). It decides nothing.
-- `Main.lean` reads the environment into `Serve.Deployment`.
+- `Shop/Serve.lean`: `Serve.spec`, everything the shop writes with (`App.Spec`): `cmdHandler`, the
+  charge worker with its calls to Stripe, and the pruner's tasks. It decides nothing.
+- `Main.lean` reads the environment and runs `Serve.spec` and `Web.router` (`App.run`).
 
 ## The claims
 
@@ -84,9 +83,11 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   makes at most one payment for each order, in every state `Check.Service.model` reaches of the
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
   crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_front`).
-  Every order is placed with the charge of its id or not at all (`Shop.charged_preserves`,
-  `Shop.charged_store_always`, `Shop.charged_sql_always`), and the pruner keeps it, deleting placed
-  keys and never a charge row (`Proofs/Prune.lean`: `Shop.pruneTasks_keep`). Replaying `placeOrder` with the same key
+  Every order is placed with the charge of its id or not at all, whichever of the shop's
+  transactions commit: commands, the charge worker's with `onChargeFinished`, and the pruner's,
+  which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_keeps`,
+  `Shop.pruneTasks_keep`, `Shop.charged_preserves`, `Shop.charged_store_always`,
+  `Shop.charged_sql_always`). Replaying `placeOrder` with the same key
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
