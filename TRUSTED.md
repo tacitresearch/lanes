@@ -320,13 +320,13 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
-`Lanes/Db/IO/Backend.lean`, 52 lines\
-`Lanes/Runtime/IO/Runner.lean`, 150 lines\
+`Lanes/Db/IO/Backend.lean`, 64 lines\
+`Lanes/Runtime/IO/Runner.lean`, 166 lines\
 `Lanes/Db/IO/Prune.lean`, 107 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 171 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 269 lines\
-`Lanes/Web/IO/App.lean`, 179 lines
+`Lanes/Web/IO/App.lean`, 181 lines
 
 - **Trusted:** `Http.App.serve` runs a route's program as `Db.Program.Of.fold`, as `Loopback` and
   `Check.Service.Routes` do, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -390,7 +390,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 268 lines
+`Lanes/Db/IO/Memory.lean`, 260 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -408,7 +408,7 @@ Trusted of every C file (`native/`):
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 119 lines
+`Lanes/Web/IO/Jobs.lean`, 120 lines
 
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
@@ -610,8 +610,8 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 626 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 199 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 196 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 45 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
@@ -692,7 +692,7 @@ the store `main` chooses.
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 494 lines\
+`Lanes/Services/Sqlite/IO/Database.lean`, 500 lines\
 `Lanes/Services/Sqlite/IO/App.lean`, 33 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
@@ -840,7 +840,7 @@ the store `main` chooses.
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 247 lines\
+`Lanes/Services/Postgres/CoreState.lean`, 259 lines\
 `Lanes/Web/LiveState.lean`, 484 lines\
 `Lanes/Web/CoresTypes.lean`, 128 lines\
 `Lanes/Web/ServerConfig.lean`, 123 lines
