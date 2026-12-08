@@ -1540,6 +1540,14 @@ def ToldWp {E : Type} (onEnd : Ending W → TxnM S E Unit) (r : JobRow) (post : 
   | some e => (onEnd e).wp (fun _ db' => post db') m db
   | none => post db
 
+theorem ToldWp.of_wp {E : Type} {onEnd : Ending W → TxnM S E Unit} {r : JobRow} {post : S → Prop}
+    {m : Moment} {db : S} (hpost : post db)
+    (hend : ∀ e, (onEnd e).wp (fun _ db' => post db') m db) : q.ToldWp onEnd r post m db := by
+  unfold ToldWp
+  split
+  · exact hend _
+  · exact hpost
+
 /-- Composable weakest precondition for `Queue.writeM`. -/
 theorem wp_writeM {E : Type} (onEnd : Ending W → TxnM S E Unit) (r : JobRow)
     (post : Option JobRow → S → Prop) (m : Moment) (db : S)
