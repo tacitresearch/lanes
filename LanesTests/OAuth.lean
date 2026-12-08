@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
-import Lanes.Outside.Basic
 import Lanes.Testing
 import LanesTests.Web
 import Lanes.Services.S3.Testing
@@ -533,22 +532,15 @@ def signInStep (s : State) : In → State × List Out
 def signInRecover (s : State) : State :=
   { s with epoch := s.epoch + 1, used := {}, asked := [] }
 
-/-- An outside feeding each input in `inputs` at most once in any order, recording all emitted outputs. -/
-def anyOrder (inputs : List In) : Outside In Out (List In × List Out) where
-  init := (inputs, [])
-  allow d x := if x ∈ d.1 then some (d.1.erase x, d.2) else none
-  observe d y := (d.1, d.2 ++ [y])
-
+/-- Each input of `inputs` fed at most once, in any order, beside the outputs emitted so far. -/
 def check (inputs : List In) (reached : List (String × (State → List Out → Bool))) :=
-  let o := anyOrder inputs
   let m : Check.Model (State × (List In × List Out)) (Option In) := {
-    init := [({}, o.init)]
-    next := fun (s, d) =>
-      let ins := d.1.eraseDups.filterMap fun x =>
-        (o.allow d x).map fun d' =>
-          let (s', outs) := signInStep s x
-          (some x, (s', outs.foldl o.observe d'))
-      let restart := if s.epoch == 0 then [(none, (signInRecover s, d))] else []
+    init := [({}, (inputs, []))]
+    next := fun (s, left, outs) =>
+      let ins := left.eraseDups.map fun x =>
+        let (s', more) := signInStep s x
+        (some x, (s', (left.erase x, outs ++ more)))
+      let restart := if s.epoch == 0 then [(none, (signInRecover s, (left, outs)))] else []
       ins ++ restart }
   Check.search m
     ([ .always "no state is accepted more often than it was issued" fun w =>

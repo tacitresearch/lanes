@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Check
 import Lanes.Services.S3
 import Lanes.Services.S3.MultipartModel
+import Lanes.Model
 
 /-!
 The multipart upload's model (`Lanes/Services/S3/MultipartModel.lean`) on runs written out, and two
@@ -43,27 +44,31 @@ abbrev Request := Multipart.Request Unit Range String
 
 abbrev Reply := Rpc.Reply (Multipart.Answer Range String)
 
-def runs (port : Rpc.Port In Out Request (Multipart.Answer Range String) Empty) (events : List (Out ⊕ In)) :
-    Bool :=
-  (Rpc.outside port (Multipart.server tag)).allows events
+abbrev Server := Rpc.Server Store Request (Multipart.Answer Range String) Empty
+
+/-- A machine that is started once and then calls the store, beside the store, told each answer
+the store may give. -/
+def beside {I S : Type} (store : Server) (step : S → I → S × List (Rpc.Call Request))
+    (isStart : I → Bool) (reply : I → Option (Nat × Reply)) (init : S)
+    (samples : Bool × Rpc.State Store → List I) : Check.Model (S × (Bool × Rpc.State Store)) I where
+  init := [(init, (false, store.start))]
+  next := fun (s, booted, d) => (samples (booted, d)).filterMap fun x =>
+    let allowed : Option (Bool × Rpc.State Store) :=
+      if isStart x then (if booted then none else some (true, d))
+      else (reply x).bind fun (id, r) => (store.step d (.reply id r)).map (booted, ·)
+    allowed.map fun (b, d') =>
+      let (s', calls) := step s x
+      (x, (s', (b, calls.foldl (fun d c => (store.step d (.call c)).getD d) d')))
 
 /-! ## Runs written out -/
 
-inductive In where
-  | reply (call : Nat) (r : Reply)
-  deriving DecidableEq, Repr, Hashable
+abbrev TraceItem := Rpc.Step Request (Multipart.Answer Range String) Empty
 
-abbrev TraceItem := Rpc.Call Request ⊕ In
+def call (id : Nat) (r : Request) : TraceItem := .call ⟨id, 1000, r⟩
 
-def runPort : Rpc.Port In (Rpc.Call Request) Request (Multipart.Answer Range String) Empty where
-  called c := some c
-  replied | .reply call r => some (call, r)
+def ans (id : Nat) (a : Multipart.Answer Range String) : TraceItem := .reply id (.answer a)
 
-def call (id : Nat) (r : Request) : TraceItem := .inl ⟨id, 1000, r⟩
-
-def ans (id : Nat) (a : Multipart.Answer Range String) : TraceItem := .inr (.reply id (.answer a))
-
-def lost (id : Nat) : TraceItem := .inr (.reply id .unknown)
+def lost (id : Nat) : TraceItem := .reply id .unknown
 
 def begun : List TraceItem := [call 0 (.create ()), ans 0 (.created 7)]
 
@@ -73,7 +78,7 @@ def p2 : Range := (5, 8)
 def listing : List (Nat × String) := [(1, tag p1), (2, tag p2)]
 
 def modelTests : List (String × Bool) :=
-  let run := runs runPort
+  let run := (Multipart.server tag).allows
   let parts := begun ++ [call 1 (.part 7 2 p2), call 2 (.part 7 1 p1), ans 2 (.stored (tag p1)),
     ans 1 (.stored (tag p2))]
   [ ("multipart model: parts out of order, completed in order, read back in order",
@@ -118,7 +123,7 @@ def modelTests : List (String × Bool) :=
         && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .aborted,
           call 5 (.get ()), ans 5 .missing, call 6 (.get ()), ans 6 (.found [p1, p2])])),
     ("multipart model: an object there before the run is read, and no other that no Complete lists",
-      (Rpc.outside runPort (Multipart.server tag [((), [p2])])).allows
+      (Multipart.server tag [((), [p2])]).allows
           [call 0 (.get ()), ans 0 (.found [p2])]
         && !run [call 0 (.get ()), ans 0 (.found [p2])]),
     ("multipart model: gone only after another call's Complete or abort, and a read of nothing then settles nothing",
@@ -215,16 +220,14 @@ def request : Step → Request
   | .abort id => .abort (uploadId id)
   | .check => .get ()
 
-def flowPort : Rpc.Port FIn FOut Request (Multipart.Answer Range String) Empty where
-  called | .call c => some ⟨c.id, c.deadline_ms, request c.request⟩
-  replied | .reply call r _ => some (call, r) | .start => none
+/-- The flow's step, its calls as the store reads them. -/
+def fcalls (s : FState) (x : FIn) : FState × List (Rpc.Call Request) :=
+  let (s', outs) := fstep s x
+  (s', outs.map fun | .call c => ⟨c.id, c.deadline_ms, request c.request⟩)
 
-def bootOnce {In Out : Type} (start : In) [DecidableEq In] : Outside In Out Bool where
-  init := false
-  allow booted x := if !booted && x == start then some true else none
-
-def store := (bootOnce (Out := FOut) FIn.start).combine
-  (Rpc.outside flowPort (Multipart.server tag [((), foreign)])) (· == .start)
+def freply : FIn → Option (Nat × Reply)
+  | .reply call r _ => some (call, r)
+  | .start => none
 
 /-- The parts of the plan, in order, with their tags. -/
 def planned : List (Nat × String) :=
@@ -259,7 +262,7 @@ def phase (w : FW) : Phase := w.1.flow.phase
 
 set_option compiler.extract_closed false in
 def flowCheck (_ : Unit) :=
-  Check.search (Check.Model.ofOutside {} fstep store samples)
+  Check.search (beside (Multipart.server tag [((), foreign)]) fcalls (· == .start) freply {} samples)
     [ .always "every Complete sent lists the plan's parts, in order, with the tags answered" fun w =>
         w.2.2.server.completions.all fun (_, _, l) => l == planned,
       .always "done only when the store may hold the planned object" fun w =>
@@ -454,21 +457,9 @@ def bstep (s : BState) : BIn → BState × List (Rpc.Call Request)
       | .complete .., .unknown, some u => complete s u
       | _, _, _ => (s, [])
 
-def bPort : Rpc.Port BIn (Rpc.Call Request) Request (Multipart.Answer Range String) Empty where
-  called c := some c
-  replied
-    | .reply call r => some (call, r)
-    | .start => none
-
-def bBoot : Outside BIn (Rpc.Call Request) Bool where
-  init := false
-  allow started
-    | .start => if started then none else some true
-    | .reply .. => none
-  observe started _ := started
-
-def bStore : Outside BIn (Rpc.Call Request) (Bool × Rpc.State Store) :=
-  bBoot.combine (Rpc.outside bPort (Multipart.server tag)) fun | .start => true | _ => false
+def breply : BIn → Option (Nat × Reply)
+  | .reply call r => some (call, r)
+  | .start => none
 
 def bSamples (d : Bool × Rpc.State Store) : List BIn :=
   (if !d.1 then [.start] else []) ++
@@ -484,7 +475,7 @@ abbrev BW := BState × (Bool × Rpc.State Store)
 
 set_option compiler.extract_closed false in
 def browserCheck (_ : Unit) :=
-  Check.search (Check.Model.ofOutside {} bstep bStore bSamples)
+  Check.search (beside (Multipart.server tag) bstep (· matches .start) breply {} bSamples)
     [ .always "every listing answered completed is the parts in order" fun w =>
         w.2.2.server.completed.all fun (_, l) => l == bParts.map fun (n, r) => (n, tag r),
       .always "every object the store may hold is the parts in order" fun w =>

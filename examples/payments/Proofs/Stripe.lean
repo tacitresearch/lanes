@@ -8,7 +8,7 @@ import Shop.Services.Stripe
 /-!
 Abstract payment lifecycle model (`Effects.Lifecycle`) and theorems about Stripe's payment status
 wire format and lifecycle for `examples/payments`. Lives under `Proofs/` so the serving `shop`
-binary links zero `Outside`/`Model`/`Proof` modules.
+binary links zero `Model`/`Proof` modules.
 -/
 
 namespace Shop.Payments
@@ -45,13 +45,6 @@ def lifecycle : Lifecycle Status where
   reported st := (Status.event st).isSome
 
 abbrev Answer (R : Type) : Type := Effects.Answer R Status
-
-variable {In Out K R P : Type} [DecidableEq K] [DecidableEq R] [DecidableEq P]
-
-/-- What a payment service may do, its webhooks each delivered at most `maxDeliveries` times. -/
-def outside (port : Rpc.Port In Out (Idempotent.Keyed K P) (Answer R) (Report R Status P))
-    (maxDeliveries : Nat) : Outside In Out (Rpc.State (Model K R Status P)) :=
-  Effects.outside port lifecycle maxDeliveries
 
 theorem Status.ofWire?_wire (st : Status) : Status.ofWire? (Status.wire st) = some st := by
   cases st <;> decide

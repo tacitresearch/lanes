@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Outside.Rpc
+public import Lanes.Model.Rpc
 
 /-!
 # Events a service reports on its own
@@ -34,7 +34,7 @@ structure State (S E : Type) where
   delivered : List (E × Nat)
   deriving DecidableEq, Repr, Hashable
 
-variable {In Out S Q A E : Type} [DecidableEq E]
+variable {S Q A E : Type} [DecidableEq E]
 
 def count (delivered : List (E × Nat)) (e : E) : Nat := (delivered.lookup e).getD 0
 
@@ -69,59 +69,5 @@ theorem count_bump_of_ne (delivered : List (E × Nat)) {e e' : E} (h : e' ≠ e)
     · subst ha
       simp [List.lookup, hne, ih]
     · cases hp' : e' == a <;> simp [ha, List.lookup, hp', ih]
-
-/-- How often `tr` delivers `e`. -/
-def deliveries (port : Rpc.Port In Out Q A E) (e : E) (tr : List (Out ⊕ In)) : Nat :=
-  tr.countP fun
-    | .inr x => Rpc.Port.reported port x == some e
-    | .inl _ => false
-
-/-- Each event is delivered at most `maxDeliveries` times, in every run the model allows. -/
-theorem deliveries_le (port : Rpc.Port In Out Q A E) (maxDeliveries : Nat)
-    (inner : Rpc.Server S Q A E) {tr : List (Out ⊕ In)} {d : Rpc.State (State S E)}
-    (h : (Rpc.outside port (bounded maxDeliveries inner)).after tr = some d) (e : E) :
-    deliveries port e tr ≤ maxDeliveries := by
-  suffices hc : deliveries port e tr = count d.server.delivered e ∧
-      count d.server.delivered e ≤ maxDeliveries by omega
-  refine (Rpc.outside port (bounded maxDeliveries inner)).after_induction
-    (P := fun tr d => deliveries port e tr = count d.server.delivered e ∧
-      count d.server.delivered e ≤ maxDeliveries)
-    (by simp [deliveries, count, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside, bounded]) ?_ h
-  intro tr d item d' ⟨ih, hle⟩ hsee
-  cases item with
-  | inr x =>
-    simp only [Model.Outside.see] at hsee
-    simp only [deliveries, List.countP_append] at ih ⊢
-    cases hrep : Rpc.Port.reported port x with
-    | some e' =>
-      obtain ⟨s, hs, rfl⟩ := Rpc.allow_reported hrep hsee
-      simp only [bounded] at hs
-      split at hs
-      · next hlt =>
-        have hdel : s.delivered = bump d.server.delivered e' := by
-          split at hs
-          · obtain rfl := Option.some.inj hs; rfl
-          · obtain ⟨_, -, rfl⟩ := Option.map_eq_some_iff.mp hs; rfl
-        rw [hdel]
-        by_cases he : e' = e
-        · subst he
-          simp [hrep, ih]
-          omega
-        · simp [hrep, he, count_bump_of_ne _ (Ne.symm he), ih, hle]
-      · simp at hs
-    | none =>
-      have hd : d'.server.delivered = d.server.delivered := by
-        rcases Rpc.allow_not_reported hrep hsee with h | ⟨_, _, _, hans⟩
-        · rw [h]
-        · simp only [bounded] at hans
-          obtain ⟨s, -, hs⟩ := Option.map_eq_some_iff.mp hans
-          rw [← hs]
-      simp [hrep, hd, ih, hle]
-  | inl out =>
-    simp only [Model.Outside.see, Rpc.outside, Model.Rpc.Port.outside, Model.Rpc.Server.toOutside,
-      Option.some.injEq] at hsee
-    subst hsee
-    simp only [deliveries, List.countP_append] at ih ⊢
-    split <;> simp [bounded, ih, hle]
 
 end Lanes.Events

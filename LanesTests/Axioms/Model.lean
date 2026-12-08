@@ -27,10 +27,3 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Model.LeadsTo.induction' depends on axioms: [Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Model.LeadsTo.induction
-
--- Lanes.Model.Outside
-/-- info: 'Lanes.Model.Outside.after_invariant' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Outside.after_invariant
-
-/-- info: 'Lanes.Model.Outside.after_both_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Model.Outside.after_both_iff

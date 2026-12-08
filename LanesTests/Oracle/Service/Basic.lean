@@ -3,12 +3,11 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Outside.Basic
 
 /-!
 Service oracles (`oracles/README.md`): our client runs against a real or reference
 implementation of a service, the run is recorded, and the record is checked against our model of
-the service with `Outside.allows`. The record is kept in `oracles/<reference>/<model>.jsonl`, one
+the service with `Rpc.Server.allows`. The record is kept in `oracles/<reference>/<model>.jsonl`, one
 event a line, so that `lake test` checks it again without the service, and a model made stricter
 than the service it describes fails there. A service oracle fails when the variable that
 names its service is not set.

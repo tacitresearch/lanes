@@ -14,15 +14,12 @@ public import Lanes.Check.ServiceSound
 public import Lanes.Check.ServiceStoreSound
 public import Lanes.Check.ServiceTasksSound
 public import Lanes.Check.ServiceLiveSound
-public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
-public import Lanes.Outside.Clock
 public import Lanes.Outside.Effects.Basic
 public import Lanes.Outside.Events
 public import Lanes.Outside.Idempotent
 public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.PubSub
-public import Lanes.Outside.Rpc
 public import Lanes.Proof.List
 public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound
