@@ -624,9 +624,36 @@ Requests a second at 1 / 16 / 64 connections, and per-request costs at 64 connec
   (`App.respond`), pointing directly to where future single-core `Router` / `DbM` dispatch
   optimization pays off.
 
+### v0.1 post-Wave-5 baseline & `SERIALIZABLE` contention (1 server CPU devbox)
+
+2026-12-08, commit `58ef9cd1c765` (after Wave 3A unified `DbMCore`, Wave 4A `RouteEff.lower` +
+single `inFlight` dispatch, Wave 4B `App.runMain`, and Wave 5C), on the same 2-vCPU KVM VM
+(`Intel(R) Xeon(R) CPU @ 2.30GHz`, Linux 6.18.65, PostgreSQL 16.16, Go 1.24.3, Lean
+`v4.37.0-rc1`). Same pinning (`SERVER_CPUS=0`, `LOAD_CPUS=1`, `DB_CPUS=1`, `POOL=64`, 3 runs of
+3 s after 1 s warm-up, medians, zero disturbed runs):
+
+| server | req/s (1 / 16 / 64 conns) | p99 ms (64) | server CPU µs/req (64) | server ctx switches/req (64) | PG CPU µs/req (64) | attempts/req (64) | conflicts/req (64) | 503s over 3 runs (16 / 64) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lanes` | 7,555 / 21,773 / 22,246 | 4.0 | 43.8 | 0.0 | | | | 0 / 0 |
+| `lanes-handler` | 4,540 / 5,586 / 5,693 | 14.7 | 172.1 | 0.1 | | | | 0 / 0 |
+| `lanes-db-read` | 2,021 / 3,776 / 3,821 | 27.1 | 263.4 | 0.1 | 151.8 | 1.000 | 0.000 | 0 / 0 |
+| `lanes-db-write` | 352 / 2,312 / 2,795 | 53.3 | 289.1 | 0.7 | 302.0 | 1.000 | 0.000 | 0 / 0 |
+| `lanes-db-contend` | 343 / 395 / 485 | 237.6 | 1,067.8 | 7.5 | 1,572.0 | 4.263 | 3.872 | 628 / 2,698 |
+| `go-db-contend` | 352 / 380 / 418 | 324.4 | 1,494.3 | 37.4 | 1,857.8 | 3.723 | 3.225 | 427 / 1,891 |
+
+- **Post-Wave-5 vs. Wave 1 baseline:** `lanes` (+8%), `lanes-handler` (+11%), `lanes-db-read`
+  (+4%, server ctx switches dropped from `0.3` to `0.1`/req), and `lanes-db-write` (+65%, `2,795`
+  vs `1,694` req/s at 64 conns) all improved on the same hardware.
+- **Single-row `SERIALIZABLE` contention (`lanes-db-contend` vs `go-db-contend`):** Under
+  identical retry policy (`Lanes/Db/Retry.lean`: 5 attempts, 10–200 ms backoff, then `503`),
+  `lanes-db-contend` delivers higher throughput (`485` vs `418` req/s at 64 conns), lower tail
+  latency (`238` vs `324` ms p99), lower server CPU (`1,068` vs `1,494` µs/req), and **5× fewer
+  server context switches** (`7.5` vs `37.4`/req) than `go-db-contend`. Both hit PostgreSQL's
+  `SERIALIZABLE` single-row conflict ceiling (~3.2–3.9 conflicts/req at 64 conns, exhausting 5
+  retries on ~50–62% of requests).
+
 ### What has no result
 
-- `lanes-db-contend` and `go-db-contend` on the unified v0.1 driver.
 - Multi-core 64-vCPU runner numbers on the v0.1 `Router` + `DbM` stack (re-run
   `.github/workflows/bench.yml` on the warm machine before tagging `v0.1.0`).
 
