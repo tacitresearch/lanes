@@ -134,7 +134,7 @@ edge, pure verified application logic, and a durable database:
   (`LanesLib` → `LanesDb` → `LanesWeb` → `Lanes`) pull in zero verification or test modules.
   Pure-Lean PostgreSQL wire protocol (unified `Loop` engine, SCRAM-SHA-256, TLS, `LISTEN/NOTIFY`,
   startup schema & index verification), SQLite, S3 (SigV4), Redis (RESP), OAuth 2.0 / OIDC,
-  Argon2id passwords, and WebSockets (`Http.Hub`) are opt-in — you only link what you import
+  Argon2id passwords, and WebSockets are opt-in — you only link what you import
   (`Lanes/Services/README.md`).
 
 `docs/ARCHITECTURE.md` maps every package and how the layers fit.
@@ -171,13 +171,13 @@ Every framework claim — with its theorem, check, test, and accepted limits —
   `Router.decide_enforces_csrf`, `Router.decide_enforces_authz`), HTTP wire parsing,
   bounded gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`, `Gate.expire_bounded`),
   S3 multipart failure safety (`S3.Multipart.Flow.failed_makes_nothing`), OAuth single-use state
-  (`Used.accepted_once`), signed/encrypted tokens, WebSocket framing, bounded `Http.Hub`, and
+  (`Used.accepted_once`), signed/encrypted tokens, WebSocket framing, and
   model-checker safety & fair-liveness soundness (`Check.search_sound`, `Check.live_sound`).
 - **Checked against oracles & mutants:** Parsers and service models are fuzzed and replayed against
   Go, Python, real PostgreSQL, Redis, SQLite, and Moto/S3 (`oracles/README.md`), and nightly
   mutation runs (`scripts/mutants.py`) verify claims catch injected bugs.
 - **Trusted computing base:** The IO adapters, per-core event loop, unproved runtime state
-  machines, and C bindings — about 15,000 lines as `lake exe lanes stats` prints it — plus
+  machines, and C bindings — about 14,000 lines as `lake exe lanes stats` prints it — plus
   PostgreSQL and SQLite matching their store models. Every trusted file, why it is trusted, and
   how it is tested is listed in `TRUSTED.md`.
 

@@ -57,7 +57,7 @@ test` runs them beside a PostgreSQL made for the run).
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
 | Live routes: stateless `/_lanes/live` pages kept current across instances | `counter`, `chat`, `rookery` |
-| WebSockets and `Http.Hub`: a request that switches protocols, messages in, broadcasts out | `LanesTests/WebSocket.lean` |
+| WebSockets: a request that switches protocols, messages in and out | `LanesTests/WebSocket.lean` |
 
 ## The serious systems
 

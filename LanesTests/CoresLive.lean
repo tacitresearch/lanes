@@ -869,13 +869,14 @@ def appServeLive : IO (List (String × Bool)) := do
   }
   let effRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
-  let backend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
+  let discBackend : Cores.EffectBackend (fun α => Unit → α) (fun α => Unit → α) String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
       query := fun _ _ q onDone => onDone (.ok (q ()))
-      txn := fun _ _ c onDone => onDone (.ok (c ())) } }
-  -- Also verify onDisconnect fires cleanly using a hub topic publish.
+      txn := fun _ _ c onDone => do
+        disconnected.set (some "final=8")
+        onDone (.ok (c ())) } }
   let discSub : Effect.SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := ["disc"]
     endpoints := [
@@ -885,22 +886,14 @@ def appServeLive : IO (List (String × Bool)) := do
             origin := .allowAny
             onConnect := fun () => some 7
             onMessage := fun n _ => (n + 1, [.send (.text s!"count={n + 1}")])
-            onDisconnect := fun n => [.publish "disc-topic" (.text s!"final={n}")] }
+            onDisconnect := fun n =>
+              [.txn n (fun () => ()) fun _ => []] }
     ]
   }
   let fullRouter : Effect.Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := effRouter.endpoints ++ discSub.mount }
-  let discBridge : Hub.Bridge := {
-    publish := fun topic m => do
-      if topic == "disc-topic" then
-        match m with
-        | .text s => disconnected.set (some s)
-        | .binary _ => pure ()
-      return true
-    listen := fun _ _ => return pure () }
-  let hub ← Hub.new {} (some discBridge)
-  let server ← Http.serve (.serveBackend fullRouter backend
-      { runExt := fun op => op, password := { cost := { ops := 1, mem_kib := 64 } }, hub := some hub }) {
+  let server ← Http.serve (.serveBackend fullRouter discBackend
+      { runExt := fun op => op, password := { cost := { ops := 1, mem_kib := 64 } } }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
              accessLog := .call fun line => logged.modify (·.push line) } }

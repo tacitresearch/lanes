@@ -427,18 +427,6 @@ end Wire
 
 /-! ## Single shared refcounted background `Loop` (`BgLoop`) + `IO.Promise` bridge -/
 
-/-- Configuration for a `LISTEN` channel driven directly on `BgLoop` (no dedicated thread). -/
-structure ListenSpec where
-  client : Client.Config
-  listenSql : String
-  retry_ms : Nat
-  quiet_ms : Nat
-  answer_ms : Nat
-  heard : String → BaseIO Unit
-  listening : BaseIO Unit
-  hinted : Hint
-  failure : IO.Ref (Option String)
-
 /-- A `Loop`-backed PostgreSQL session usable from `Async` tasks via the `IO.Promise` bridge. -/
 structure Session where
   /-- Snapshot of the connection state updated before each `exec`/`connect` promise resolves. -/
@@ -479,21 +467,17 @@ private inductive BgCmd where
   | poolCheckin (pid connId : Nat)
   | poolWake (pid : Nat)
   | poolClose (pid : Nat) (done : IO.Promise Unit)
-  | addListener (lid : Nat) (spec : ListenSpec) (trusted : Option Tls.Trusted) (hosts : HostBook)
-  | removeListener (lid : Nat) (done : IO.Promise Unit)
   | shutdown
 
 private abbrev BgSession :=
   BgSessionOf Tls.Session (IO.Ref Conn) (IO.Promise (Except (Option Closing) Session))
     (IO.Promise Reply) (IO.Promise (Option (String × String))) (Option Tls.Trusted) HostBook
 
-private abbrev BgListenPhase := BgListenPhaseOf Tls.Session
-
 private abbrev BgState :=
   BgStateOf Tls.Session (IO.Ref Conn) (IO.Promise (Except (Option Closing) Session))
     (IO.Promise Reply) (IO.Promise (Option (String × String)))
     (IO.Promise (Except Lanes.Pool.Refusal (Nat × Session))) Budget (Option Tls.Trusted)
-    HostBook (IO.Ref Lanes.Pool.State) ListenSpec
+    HostBook (IO.Ref Lanes.Pool.State)
 
 private structure BgGate where
   inbox : Array BgCmd := #[]
@@ -656,65 +640,6 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
           bs.hosts.release
         if let some (_, prom) := bs.inflight then prom.resolve .unknown
         if let some p := bs.notifyWaiter then p.resolve none
-  let handleListenSignals (lid : Nat) (line : Wire.Line) (sigs : Array Wire.Signal) : BaseIO Unit := do
-    let some ls := (← stRef.get).listeners[lid]? | do discard <| Wire.shutSocket closeSock line; return
-    let mut line := line
-    let mut phase := ls.phase
-    let mut lost : Option String := none
-    for sig in sigs do
-      match sig with
-      | .redialed oldSock newSock =>
-        stRef.modify fun st =>
-          { st with sockets := (st.sockets.erase oldSock).insert newSock (.listener lid) }
-      | .opened =>
-        let (l', reqId, moreSigs) ← Wire.submit watch closeSock IO.monoMsNow ls.spec.client ls.trusted ls.hosts line
-          (.statement { sql := ls.spec.listenSql })
-        line := l'; phase := .subscribing line reqId
-        let (payloads, subLost) := classifyListenSubmitSigs moreSigs
-        for p in payloads do ls.spec.heard p; ls.spec.hinted.give
-        if let some msg := subLost then lost := some msg
-      | .reply replied reply =>
-        match phase.onReply line replied reply (← IO.monoMsNow) with
-        | .subscribed nextP =>
-          ls.spec.failure.set none; ls.spec.listening; ls.spec.hinted.give
-          phase := nextP
-        | .activeUpdated nextP => phase := nextP
-        | .failed msg => lost := some msg
-        | .ignored => pure ()
-      | .notified _ payload =>
-        ls.spec.heard payload; ls.spec.hinted.give
-        phase := phase.onNotified line (← IO.monoMsNow)
-      | .failed why => lost := some s!"no session: {repr why}"
-      | .closed why => lost := some s!"closed: {repr why}"
-    match lost with
-    | some msg =>
-      ls.spec.failure.set (some msg)
-      discard <| Wire.shutSocket closeSock line
-      let now ← IO.monoMsNow
-      stRef.modify fun st =>
-        match st.listeners[lid]? with
-        | some cur => { st with listeners := st.listeners.insert lid { cur with phase := .idle (now + cur.spec.retry_ms) } }
-        | none => st
-    | none =>
-      let nextPhase := phase.withLine line
-      stRef.modify fun st =>
-        match st.listeners[lid]? with
-        | some cur => { st with listeners := st.listeners.insert lid { cur with phase := nextPhase } }
-        | none => st
-  let startListenerDial (lid : Nat) : BaseIO Unit := do
-    let some ls := (← stRef.get).listeners[lid]? | return
-    let now ← IO.monoMsNow
-    match ← Wire.dialPlan watch closeSock now ls.spec.client ls.hosts ls.spec.client.dialPlan false with
-    | none =>
-      ls.spec.failure.set (some "no session: none")
-      stRef.modify fun st =>
-        { st with listeners := st.listeners.insert lid { ls with phase := .idle (now + ls.spec.retry_ms) } }
-    | some (line, initActs) =>
-      stRef.modify fun st =>
-        { st with sockets := st.sockets.insert line.socket (.listener lid)
-                  listeners := st.listeners.insert lid { ls with phase := .connecting line } }
-      let (line', sigs) ← Wire.run watch closeSock IO.monoMsNow ls.spec.client ls.trusted ls.hosts line initActs
-      handleListenSignals lid line' sigs
   let processCmd (cmd : BgCmd) : BaseIO Unit := do
     match cmd with
     | .connect cfg trusted hosts prom =>
@@ -803,19 +728,6 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
             poolStep pid .failed
         p.hosts.release
       done.resolve ()
-    | .addListener lid spec trusted hosts =>
-      stRef.modify fun st =>
-        { st with listeners := st.listeners.insert lid { lid, spec, trusted, hosts, phase := .idle 0 } }
-      startListenerDial lid
-    | .removeListener lid done =>
-      if let some ls ← stRef.modifyGet fun st => (st.listeners[lid]?, { st with listeners := st.listeners.erase lid }) then
-        match ls.phase with
-        | .connecting line | .subscribing line _ | .active line .. =>
-          let (line', _) ← Wire.tell watch closeSock IO.monoMsNow ls.spec.client ls.trusted ls.hosts line .stop
-          discard <| Wire.shutSocket closeSock line'
-        | .idle _ => pure ()
-        ls.hosts.release
-      done.resolve ()
     | .shutdown =>
       stRef.modify fun st => { st with stopping := true }
   let handleSocket (sock : UInt32) (flags : UInt64) : BaseIO Unit := do
@@ -839,15 +751,6 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
           if hitCap && !line'.closed then
             stRef.modify fun st => { st with moreReadable := st.moreReadable.push (line'.socket, flags) }
           handlePoolSignals pid connId sid line' sigs
-    | some (.listener lid) =>
-      if let some ls := (← stRef.get).listeners[lid]? then
-        match ls.phase with
-        | .connecting line | .subscribing line _ | .active line .. =>
-          let (line', sigs, hitCap) ← Wire.ready watch closeSock IO.monoMsNow ls.spec.client ls.trusted ls.hosts line flags
-          if hitCap && !line'.closed then
-            stRef.modify fun st => { st with moreReadable := st.moreReadable.push (line'.socket, flags) }
-          handleListenSignals lid line' sigs
-        | .idle _ => pure ()
   let tickAll : BaseIO Unit := do
     let now ← IO.monoMsNow
     for (_, sock) in ← stRef.modifyGet (BgStateOf.dueCancels now) do closeSock sock
@@ -862,25 +765,6 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
         match poolOwner with
         | some (pid, connId) => handlePoolSignals pid connId sid line' sigs
         | none => handleStandaloneSignals sid line' sigs
-    for (lid, ls) in (← stRef.get).listeners.toList do
-      let setPhase (p : BgListenPhase) : BaseIO Unit :=
-        stRef.modify fun st => { st with listeners := st.listeners.insert lid { ls with phase := p } }
-      match ls.phase.tick ls.spec.client ls.spec.retry_ms ls.spec.quiet_ms ls.spec.answer_ms now with
-      | .noop => pure ()
-      | .dial => startListenerDial lid
-      | .breakLine line =>
-        let (line', sigs) ← Wire.tell watch closeSock IO.monoMsNow ls.spec.client ls.trusted ls.hosts line .broken
-        handleListenSignals lid line' sigs
-      | .probeDead line retryAt =>
-        ls.spec.failure.set (some "probe timed out")
-        discard <| Wire.shutSocket closeSock line
-        setPhase (.idle retryAt)
-      | .probeAsk line pr' =>
-        let (line', reqId, sigs) ← Wire.submit watch closeSock IO.monoMsNow ls.spec.client ls.trusted ls.hosts line
-          (.statement { sql := "SELECT 1" })
-        setPhase (.active line' pr' (some reqId))
-        handleListenSignals lid line' sigs
-      | .probeSleep nextPhase => setPhase nextPhase
   let mut events := ByteArray.empty
   let mut idleSince : Option Nat := none
   repeat
@@ -908,8 +792,7 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
           if parked then return
           idleSince := none
     else idleSince := none
-    let waitMs := BgStateOf.nextTimeoutMs (fun sp => (sp.client, sp.quiet_ms, sp.answer_ms))
-      (← IO.monoMsNow) stNow
+    let waitMs := BgStateOf.nextTimeoutMs (← IO.monoMsNow) stNow
     let waitMs := if idleSince.isSome then min waitMs 50 else waitMs
     events ← Loop.wait loopFd events waitMs
     for i in [0:events.size / 8] do
@@ -928,11 +811,6 @@ private partial def bgLoopMain (rt : BgRuntime) (sendCmd : BgCmd → BaseIO Unit
     discard <| Wire.shutSocket closeSock bs.line
     if let some (_, prom) := bs.inflight then prom.resolve .unknown
     if let some prom := bs.connectPromise then prom.resolve (.error none)
-  for (_, ls) in finalSt.listeners.toList do
-    match ls.phase with
-    | .connecting line | .subscribing line _ | .active line .. =>
-      discard <| Wire.shutSocket closeSock line
-    | .idle _ => pure ()
   Loop.close pipeRead; Loop.close pipeWrite; Loop.close loopFd
   rt.gate.atomically (modify fun g => { g with worker := none })
 
@@ -1125,27 +1003,5 @@ def close (p : Pool) : Async Unit := do
     if release then releaseBgLoop
 
 end Pool
-
-/-! ## `BgLoop` listener registration (used by `Postgres/IO/Listen.lean`, zero dedicated threads) -/
-
-structure BgListenerHandle where
-  private rt : BgRuntime
-  private lid : Nat
-  private stopped : IO.Ref Bool
-
-def startBgListener (spec : ListenSpec) : IO BgListenerHandle := do
-  let trusted ← loadTrusted spec.client
-  let (rt, lid) ← acquireBgLoop
-  let resolvers ← IO.mkRef (0, ({} : Std.HashMap String (SharedResolver × Nat)))
-  let hosts ← HostBook.acquire resolvers spec.client
-  bgSend rt (.addListener lid spec trusted hosts)
-  return { rt, lid, stopped := ← IO.mkRef false }
-
-def BgListenerHandle.stop (h : BgListenerHandle) : Async Unit := do
-  unless ← h.stopped.modifyGet fun s => (!s, true) do return
-  let done ← IO.Promise.new
-  bgSend h.rt (.removeListener h.lid done)
-  awaitPromise done ()
-  releaseBgLoop
 
 end Lanes.Postgres

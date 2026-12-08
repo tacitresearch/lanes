@@ -7,7 +7,6 @@ module
 public import Lanes.Web.Auth.Password
 public import Lanes.Web.Http.Router
 public import Lanes.Web.IO.Client
-public import Lanes.Web.IO.Hub
 public import Lanes.Web.IO.Live
 public import Lanes.Web.IO.Store
 
@@ -15,7 +14,7 @@ public import Lanes.Web.IO.Store
 Serving typed `Effect.Router` on per-core event loops (`Lanes/Web/IO/Cores.lean`):
 `App.serve` serves a router on a `Db.Store` (`App.serveBackend` on the store's per-core drivers). It executes pure routes inline on the core loop, DB `.query`/`.liveQuery`/`.txn` directly on each core's `Cores.EffectDriver`,
 crypto/HTTP/extension effects on offload threads, chunked streaming via typed `onPull`, live
-subscriptions via `Live.Runner`, and first-class WebSockets via typed `Upgrade` + sharded `Hub`.
+subscriptions via `Live.Runner`, and first-class WebSockets via typed `Upgrade`.
 -/
 
 public section
@@ -36,9 +35,6 @@ structure EffectOptions (Ext : Type → Type := Effect.NoExt) where
   runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
   password : Auth.Password := { cost := { ops := 3, mem_kib := 65536 } }
   httpConfig : Client.Config := {}
-  hub : Option Hub := none
-  hubConfig : Hub.Config := {}
-  onStart : Hub → BaseIO Unit := fun _ => pure ()
   wsConfig : WebSocket.Session.Config := {}
   /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
   live : Live.Options := {}
@@ -203,9 +199,6 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
       match opts.live.signing, opts.announcements with
       | some keys, some heard => pure (some (← Live.Runner.start opts.live keys heard))
       | some _, none | none, some _ | none, none => pure none
-    let hub ← match opts.hub with
-      | some h => pure h
-      | none => Hub.new opts.hubConfig
     let streamPullers ← IO.mkRef ({} : Std.HashMap ReqId StreamPuller)
     let prevOnPull := config.onPull
     let prevOnClose := config.onStreamClose
@@ -299,20 +292,9 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
     }
     let stopAll : BaseIO Unit := do
       if let some runner := liveRunner then runner.stop
-      hub.stop
     let startCores :=
-      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun wakes wakeStream => do
+      serveDispatch dispatch (config := cfg) (upgrade := upgradeOpt) fun _wakes wakeStream => do
         if let some runner := liveRunner then runner.attachWake wakeStream
-        let mailboxes ← wakes.mapM fun _ =>
-          IO.mkRef (Hub.Mailboxes.empty : Hub.Mailboxes ReqId Upgrade.Push)
-        let sendPush : ReqId → Upgrade.Push → BaseIO Hub.EnqueueResult := fun sockId payload => do
-          let c := Cores.coreOf sockId
-          let (some mb, some wake) := (mailboxes[c]?, wakes[c]?) | return .full
-          let res ← mb.modifyGet fun m => m.push hub.config.mailbox_max sockId payload
-          wake
-          return res
-        hub.attach wakes.size sendPush
-        opts.onStart hub
         return fun place => do
           let backendSt ← backend.openCore place
           let driver := backend.driver backendSt
@@ -322,13 +304,15 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
           let activeReqs ← IO.mkRef ({} : Std.HashSet ReqId)
           let cancels ← IO.mkRef ({} : Std.HashMap ReqId (BaseIO Unit))
           let wsCallSeq ← IO.mkRef ((place.index + 1) * Cores.idSpan - 1)
-          let mineMb := mailboxes[place.index]?
           let nextMoment : BaseIO Moment := do
             let now ← place.wall_ms
             let seed := match ← (Random.randomUInt64).toBaseIO with
               | .ok s => s
               | .error _ => 0
             return { now_ms := now, seed }
+          let pushMsg (sockId : ReqId) : WebSocket.Message → BaseIO Unit
+            | .text s => place.push sockId (.text s)
+            | .binary b => place.push sockId (.binary b)
           let wsCall (sock : WsSocket) (sockId corrId : ReqId)
               (start : ReqId → Moment → (List WebSocket.Message → BaseIO Unit) → BaseIO Unit) :
               BaseIO Unit := do
@@ -341,8 +325,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
                 if (← sock.driverIds.get)[corrId]? == some callId then
                   sock.driverIds.modify (·.erase corrId)
                   if ← sock.calls.modifyGet (·.complete corrId) then
-                    for m in msgs do discard <| hub.send sockId m
-            else discard <| hub.send sockId (Effect.wsBusy corrId)
+                    for m in msgs do pushMsg sockId m
+            else pushMsg sockId (Effect.wsBusy corrId)
           let wsExpire (sock : WsSocket) (now_ms : Nat) : BaseIO Unit := do
             for corrId in ← sock.calls.modifyGet (·.expire now_ms) do
               if let some callId ← sock.driverIds.modifyGet fun m => (m[corrId]?, m.erase corrId) then
@@ -351,12 +335,8 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               (actions : List (Effect.WsAction Q Cmd E)) : BaseIO Unit := do
             for a in actions do
               match a with
-              | .send m => discard <| hub.send sockId m
-              | .close code reason => discard <| hub.close sockId code reason
-              | .subscribe topic => discard <| hub.subscribe topic sockId
-              | .unsubscribe topic => hub.unsubscribe topic sockId
-              | .publish topic m => discard <| hub.publish topic m
-              | .publishOthers topic m => discard <| hub.publishOthers topic sockId m
+              | .send m => pushMsg sockId m
+              | .close code reason => place.push sockId (.close code reason)
               | .query corrId q onRes =>
                 wsCall sock sockId corrId fun callId mom done =>
                   driver.query callId mom q fun res => done (onRes res)
@@ -569,21 +549,9 @@ def App.serveBackend {Q : Type → Type u} {Cmd : Type → Type v}
               | .closed _ =>
                 let hs? ← wsStates.modifyGet fun m => (m[sockId]?, m.erase sockId)
                 if let some hs := hs? then hs.onClose
-                hub.leave sockId
-                if let some mb := mineMb then mb.modify (·.remove sockId)
                 reply .taken
             ready := driver.ready
-            turn := do
-              if let some mb := mineMb then
-                let (batches, overflowed) ← mb.modifyGet fun m =>
-                  let (bs, ov, m') := m.drain
-                  ((bs, ov), m')
-                for (sockId, msgs) in batches do
-                  for payload in msgs do
-                    place.push sockId payload
-                for sockId in overflowed do
-                  place.lost sockId
-              return false
+            turn := pure false
             tick := do
               driver.tick
               let now ← place.now_ms

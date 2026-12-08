@@ -64,10 +64,8 @@ import LanesTests.Postgres
 import LanesTests.PostgresConn
 import LanesTests.PostgresPool
 import LanesTests.Deadline
-import LanesTests.ListenProbe
 import LanesTests.PostgresSettings
 import LanesTests.PostgresLive
-import LanesTests.PostgresListen
 import LanesTests.Migration
 import LanesTests.PostgresMigrations
 import LanesTests.PostgresStore
@@ -135,7 +133,6 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "log" LanesTests.Log.live)
     ++ (← safely "postgres" LanesTests.PostgresLive.live)
     ++ (← safely "redis" LanesTests.Redis.Client.live)
-    ++ (← safely "postgres listen" LanesTests.PostgresListen.live)
     ++ (← safely "postgres tls" LanesTests.PostgresTls.live)
     ++ (← safely "postgres pool" LanesTests.PostgresPool.live)
     ++ (← safely "postgres store" LanesTests.PostgresStore.live)
@@ -215,7 +212,7 @@ def main (args : List String) : IO UInt32 := do
   let impure : IO (List (String × Bool)) := do
     return (← LanesTests.ReadRequest.corpusTests) ++ (← LanesTests.Lint.tests)
       ++ (← LanesTests.New.tests) ++ (← LanesTests.Shelf.tests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
-      ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks) ++ (← LanesTests.ListenProbe.checks)
+      ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks)
       ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests)
   let impure := LanesTests.Live.bounded "impure tests" impure
   match args.filter (· != "--json") with

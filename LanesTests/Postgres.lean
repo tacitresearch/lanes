@@ -330,9 +330,9 @@ def replyTests : List (String × Bool) :=
       let dummySess : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
         cfg := { host := "127.0.0.1", conn := cfg }
         trusted := (), hosts := (), line := dummyLine, connRef := () }
-      let emptyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+      let emptyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
         { loopFd := 1, pipeRead := 2, pipeWrite := 3 }
-      let busyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+      let busyBg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
         { loopFd := 1, pipeRead := 2, pipeWrite := 3
           sessions := Std.HashMap.emptyWithCapacity.insert 1 dummySess }
       emptyBg.canPark && !busyBg.canPark),
@@ -348,7 +348,7 @@ def replyTests : List (String × Bool) :=
         pid := 4, cfg := { host := "127.0.0.1", conn := cfg }, policy := {}, budget := ()
         trusted := (), hosts := (), stateRef := ()
         conns := (Std.HashMap.emptyWithCapacity.insert 10 20).insert 11 21 |>.insert 12 22 }
-      let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+      let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
         { loopFd := 1, pipeRead := 2, pipeWrite := 3
           pools := Std.HashMap.emptyWithCapacity.insert 4 pool
           sessions := (Std.HashMap.emptyWithCapacity.insert 20 (sess true)).insert 21 (sess false) }
@@ -366,7 +366,7 @@ def replyTests : List (String × Bool) :=
         let sess : BgSessionOf Unit Unit Unit Unit Unit Unit Unit := {
           cfg := { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
           trusted := (), hosts := (), line, connRef := (), inflight }
-        let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
+        let bg : BgStateOf Unit Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
           { loopFd := 1, pipeRead := 2, pipeWrite := 3
             sessions := Std.HashMap.emptyWithCapacity.insert 7 sess }
         bg.dueSessionTimeouts now

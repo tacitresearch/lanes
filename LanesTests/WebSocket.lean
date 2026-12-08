@@ -8,24 +8,24 @@ import Lanes.Web.Http.WebSocketSession
 import LanesTests.Live
 
 /-!
-WebSockets: the session alone, the bounded pub/sub hub (`Http.Hub`), and a room of sockets served
-over real sockets by a router `WsEndpoint` (`Http.App.serve`) to a client written here, and
-to Python's `websockets` when its environment is there (`oracles/websockets/live.py`); and that a
-socket's correlated calls are admitted, refused and expired on real sockets as `Loopback` has them.
+WebSockets: the session alone, and sockets served over real sockets by a router `WsEndpoint`
+(`Http.App.serve`) to a client written here, and to Python's `websockets` when its environment is
+there (`oracles/websockets/live.py`); and that a socket's correlated calls are admitted, refused
+and expired on real sockets as `Loopback` has them.
 -/
 
 namespace LanesTests.WebSocket
 
 open Lanes Lanes.Http Lanes.WebSocket Std Std.Async LanesTests.Live
 
-/-! ### The room (a router `WsEndpoint` + `Http.Hub`) -/
+/-! ### The echo endpoint (a router `WsEndpoint`) -/
 
 abbrev RoomQ : Type → Type := fun α => Unit → α
 
 def roomEndpoint (greet : Bool) : Http.Effect.WsEndpoint RoomQ RoomQ Unit where
   origin := .allowAny
   onConnect := fun () => some ()
-  onOpen := fun () => .subscribe "chat" :: (if greet then [.send (.text "here")] else [])
+  onOpen := fun () => if greet then [.send (.text "here")] else []
   onMessage := fun () m =>
     ((), match m with
       | .binary _ => [.close policyViolation "texts only"]
@@ -36,9 +36,7 @@ def roomEndpoint (greet : Bool) : Http.Effect.WsEndpoint RoomQ RoomQ Unit where
         else if text == "flood me" then
           List.replicate 12 (.send (.text (String.ofList (List.replicate 1000000 'b'))))
         else if text == "close me" then [.close 4000 "asked"]
-        else if text.startsWith "others:" then [.publishOthers "chat" (.text text)]
-        else [.publish "chat" (.text text)])
-  onDisconnect := fun () => [.publish "chat" (.text "left")]
+        else [.send (.text text)])
 
 def roomRouter : Http.Effect.Router RoomQ RoomQ :=
   Http.Effect.Router.empty.mount (U := Unit) {
@@ -56,9 +54,8 @@ def roomBackend : Http.Cores.EffectBackend RoomQ RoomQ String where
     query := fun _ _ q onDone => onDone (.ok (q ()))
     txn := fun _ _ c onDone => onDone (.ok (c ())) }
 
-def roomApp (cfg : Session.Config) (hub : Option Http.Hub := none) (hubConfig : Http.Hub.Config := {}) :
-    Http.App :=
-  Http.App.serveBackend roomRouter roomBackend { wsConfig := cfg, hub, hubConfig }
+def roomApp (cfg : Session.Config) : Http.App :=
+  Http.App.serveBackend roomRouter roomBackend { wsConfig := cfg }
 
 /-- What waits to be written to a socket is bounded at 32 MB, above what loopback holds on any
 system the tests run on, so that `flood` is not closed for its size. -/
@@ -67,53 +64,15 @@ def wsConfig : Session.Config := { close_ms := 500, outbox_max := 1 <<< 25 }
 /-- The bound left at its 4 MB, for `deaf`. -/
 def wsSmallConfig : Session.Config := { close_ms := 500 }
 
-/-! ### Bounded Hub and HubFrame unit tests -/
-
-def hubTests : List (String × Bool) :=
-  let cfg : Hub.Config := { topics_max := 2, subs_max := 3, subs_per_topic_max := 2 }
-  let (ok1, s) := (Hub.State.empty : Hub.State Nat).subscribe cfg "a" 1
-  let (okDup, s) := s.subscribe cfg "a" 1
-  let (ok2, s) := s.subscribe cfg "a" 2
-  let (noPerTopic, s) := s.subscribe cfg "a" 3
-  let (ok3, s) := s.subscribe cfg "b" 1
-  let (noTotal, s) := s.subscribe cfg "b" 2
-  let (noTopics, s) := s.subscribe cfg "c" 1
-  let afterLeave := s.leave 1
-  let afterUnsub := afterLeave.unsubscribe "a" 2
-  let textFrame : HubFrame := { origin := "node-1", topic := "room:42", message := .text "hello 🌍" }
-  let binFrame : HubFrame := { origin := "node-2", topic := "bin", message := .binary ⟨#[0, 1, 2, 255]⟩ }
-  let decText := HubFrame.decode (HubFrame.encode textFrame)
-  let decBin := HubFrame.decode (HubFrame.encode binFrame)
-  let tight : Hub.Config := { topics_per_sub_max := 2, topic_bytes_max := 4 }
-  let (t1, st) := (Hub.State.empty : Hub.State Nat).subscribe tight "t1" 1
-  let (t2, st) := st.subscribe tight "t2" 1
-  let (t3, st) := st.subscribe tight "t3" 1
-  let (tooLong, _) := st.subscribe tight "12345" 2
+def crlfTests : List (String × Bool) :=
   let wsHead : Http.Request :=
     { method := .get, path := ["chat"]
       headers := [("host", "x"), ("upgrade", "websocket"), ("connection", "Upgrade"),
         ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13")] }
   let injected := Session.start {} 0 wsHead (WebSocket.accept (some "chat\r\nSet-Cookie: evil=1"))
   let injectedText := (String.fromUTF8? injected.hello).getD ""
-  [ ("hub: enforces topics_max, subs_per_topic_max, and subs_max bounds and stays idempotent",
-      ok1 && okDup && ok2 && !noPerTopic && ok3 && !noTotal && !noTopics
-        && s.topicCount == 2 && s.subscriberCount "a" == 2 && s.subscriberCount "b" == 1
-        && s.total == 3),
-    ("hub: enforces topics_per_sub_max and topic_bytes_max bounds",
-      t1 && t2 && !t3 && !tooLong && st.topicCount == 2),
-    ("hub: leave removes a member from all topics without affecting others, pruning empty topics",
-      !afterLeave.subscribed "a" 1 && !afterLeave.subscribed "b" 1
-        && afterLeave.subscribed "a" 2 && afterLeave.topicCount == 1
-        && afterUnsub.topicCount == 0 && afterUnsub.total == 0),
-    ("websocket: Session.start strips CRLF-injected Sec-WebSocket-Protocol",
-      injectedText.startsWith "HTTP/1.1 101" && !injectedText.contains "Set-Cookie"),
-    ("hub: HubFrame JSON codec round-trips text and binary payloads",
-      (match decText with
-        | some f => f.origin == "node-1" && f.topic == "room:42" && (match f.message with | .text t => t == "hello 🌍" | .binary _ => false)
-        | none => false)
-      && (match decBin with
-        | some f => f.origin == "node-2" && f.topic == "bin" && (match f.message with | .binary b => b == ⟨#[0, 1, 2, 255]⟩ | .text _ => false)
-        | none => false)) ]
+  [ ("websocket: Session.start strips CRLF-injected Sec-WebSocket-Protocol",
+      injectedText.startsWith "HTTP/1.1 101" && !injectedText.contains "Set-Cookie") ]
 
 /-! ### The session alone -/
 
@@ -380,35 +339,58 @@ def Peer.texts (p : Peer) (last : String) (max : Nat) : Async (List String) := d
 
 /-- A peer sends messages and its close and shuts its socket at once: the endpoint is handed every
 message, then told the socket ended. -/
-def burst (port : UInt16) : Async Bool := do
-  let (x, _) ← openPeer port (handshake (path := "/chat?greet=1"))
-  let (y, _) ← openPeer port (handshake "x3JJHMbDL1EzLkh9GBhXDw==" (path := "/chat?greet=1"))
-  let xHere ← x.until (isText "here")
-  let yHere ← y.until (isText "here")
-  let sent := (List.range 50).map (s!"m{·}")
-  let frames := ("hi" :: sent).foldl (fun (acc : ByteArray) m => acc ++ masked .text m.toUTF8) .empty
-  x.socket.send (frames ++ masked .close (closePayload 1000 "bye"))
-  x.socket.shutdown
-  let got ← y.texts "left" 60
-  y.send .close (closePayload 1000)
-  let yEnds ← y.ends
-  return xHere.isSome && yHere.isSome && got == "hi" :: sent ++ ["left"] && yEnds
+def burst : Async Bool := do
+  let seen ← IO.mkRef (#[] : Array String)
+  let ep : Http.Effect.WsEndpoint RoomQ (fun α => String × (Unit → α)) Unit := {
+    origin := .allowAny
+    onConnect := fun () => some ()
+    onOpen := fun () => [.send (.text "here")]
+    onMessage := fun () m =>
+      ((), match m with
+        | .text t => [.txn 1 (t, fun () => ()) fun _ => []]
+        | .binary _ => [])
+    onDisconnect := fun () => [.txn 2 ("left", fun () => ()) fun _ => []] }
+  let router : Http.Effect.Router RoomQ (fun α => String × (Unit → α)) :=
+    Http.Effect.Router.empty.mount (U := Unit) {
+      endpoints := [
+        Http.Effect.Endpoint.eff "burst" (Http.TypedRoute.get (.seg "burst"))
+          (policy := { csrf := false, securityHeaders := false })
+          fun () () _ => Http.Effect.RouteEff.wsUpgrade ep] }
+  let backend : Http.Cores.EffectBackend RoomQ (fun α => String × (Unit → α)) String := {
+    State := Unit
+    openCore := fun _ => pure ()
+    driver := fun () => {
+      query := fun _ _ q onDone => onDone (.ok (q ()))
+      txn := fun _ _ c onDone => do
+        seen.modify (·.push c.1)
+        onDone (.ok (c.2 ())) } }
+  let running ← Http.serve (Http.App.serveBackend router backend { wsConfig }) { port := 0, cores := 2 }
+  try
+    let (x, _) ← openPeer running.port (handshake (path := "/burst"))
+    let xHere ← x.until (isText "here")
+    let sent := (List.range 50).map (s!"m{·}")
+    let frames := ("hi" :: sent).foldl (fun (acc : ByteArray) m => acc ++ masked .text m.toUTF8) .empty
+    x.socket.send (frames ++ masked .close (closePayload 1000 "bye"))
+    x.socket.shutdown
+    let xEnds ← x.ends
+    for _ in [0:100] do
+      if (← seen.get).back? == some "left" then break
+      Async.sleep 10
+    let got := (← seen.get).toList
+    discard <| within 10000 running.stop
+    return xHere.isSome && xEnds && got == "hi" :: sent ++ ["left"]
+  catch e =>
+    discard <| within 10000 running.stop
+    throw e
 
 /-- A peer with five megabytes written to it and not read sends twelve megabytes before it
 reads: the server reads it while what it writes waits. Loopback holds about four megabytes
 each way. -/
 def flood (port : UInt16) : Async Bool := do
   let (e, _) ← openPeer port (handshake (path := "/chat?greet=1"))
-  let (f, _) ← openPeer port (handshake "x3JJHMbDL1EzLkh9GBhXDw==" (path := "/chat?greet=1"))
   let eHere ← e.until (isText "here")
-  let fHere ← f.until (isText "here")
   let loud := ByteArray.mk (Array.replicate 64000 'z'.toUInt8)
-  for _ in [0:80] do f.send .text loud
-  let mut echoed := 0
-  for _ in [0:80] do
-    match ← f.frame with
-    | some g => if g.payload == loud then echoed := echoed + 1
-    | none => break
+  for _ in [0:80] do e.send .text loud
   let quiet := masked .text ("quiet".toUTF8 ++ ByteArray.mk (Array.replicate 63995 'q'.toUInt8))
   let sent ← within 30000 do
     for _ in [0:188] do e.socket.send quiet
@@ -418,13 +400,11 @@ def flood (port : UInt16) : Async Bool := do
       match ← e.frame with
       | some g => if g.payload == loud then got := got + 1
       | none => break
-  f.send .close (closePayload 1000)
-  let fEnds ← f.ends
   e.send .close (closePayload 1000)
   let eEnds ← e.ends
-  return eHere.isSome && fHere.isSome && echoed == 80 && sent.isSome && got == 80 && fEnds && eEnds
+  return eHere.isSome && sent.isSome && got == 80 && eEnds
 
-/-- The room's run on a server at `port` with its stop; `name` names each result. -/
+/-- The echo endpoint's run on a server at `port` with its stop; `name` names each result. -/
 def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
     Async (List (String × Bool)) := do
   let (a, headA) ← openPeer port (handshake (path := "/chat?greet=1"))
@@ -433,11 +413,10 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
   let bHere ← b.until (isText "here")
   a.send .text "hi".toUTF8
   let aHi ← a.until (isText "hi")
-  let bHi ← b.until (isText "hi")
   a.send .ping "p".toUTF8
   let pong ← a.until (·.opcode == .pong)
   let large := String.ofList (List.replicate 200000 'y')
-  a.send .text large.toUTF8
+  b.send .text large.toUTF8
   let mut parts : List Frame := []
   for _ in [0:8] do
     match ← b.frame with
@@ -448,7 +427,6 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
   b.send .close (closePayload 1000 "bye")
   let bClose ← b.until (·.opcode == .close)
   let bEnds ← b.ends
-  let left ← a.until (isText "left")
   a.send .text "close me".toUTF8
   let asked ← a.until (·.opcode == .close)
   a.send .close (closePayload 4000)
@@ -460,7 +438,8 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
     "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n")
   let (_, oldVersion) ← openPeer port (handshake (version := "8"))
   let (_, plain) ← openPeer port "GET /else HTTP/1.1\r\nHost: localhost\r\n\r\n"
-  let burst := (← within 60000 (burst port)) == some true
+  let badUpgrade ← Http.Client.fetch port { method := .get, path := ["chat"] }
+  let burst := (← within 60000 burst) == some true
   let flood := (← within 60000 (flood port)) == some true
   let py ← python port name
   let (d, _) ← openPeer port (handshake)
@@ -477,31 +456,29 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
       headA.startsWith "HTTP/1.1 101" && (headA.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
     (name "websocket live: what the handler sends in the step that accepts a socket reaches it",
       aHere.isSome && bHere.isSome),
-    (name "websocket live: a text goes to every socket in the room, its sender's included",
-      aHi.isSome && bHi.isSome),
+    (name "websocket live: a text is echoed to its socket",
+      aHi.isSome),
     (name "websocket live: a ping is answered by a pong", pong.any (·.payload == "p".toUTF8)),
     (name "websocket live: a long message comes in fragments that make it up",
       parts.length > 1 && (parts.foldl (fun (acc : ByteArray) (f : Frame) => acc ++ f.payload) .empty) == large.toUTF8),
     (name "websocket live: a close is echoed and the server ends the connection",
       bClose.any (closeCode · == 1000) && bEnds),
-    (name "websocket live: the endpoint is told a socket ended", left.isSome),
     (name "websocket live: the handler closes a socket, and the connection ends after the peer's close",
       asked.any (closeCode · == 4000) && aEnds),
     (name "websocket live: the endpoint closes a socket 1008 for a message it refuses",
       slow.any (closeCode · == policyViolation)),
-    (name "websocket live: a handshake without a key is refused 400, another version 426",
-      noKey.startsWith "HTTP/1.1 400" && oldVersion.startsWith "HTTP/1.1 426"),
+    (name "websocket live: a handshake without a key is refused 400, another version 426, non-upgrade 426",
+      noKey.startsWith "HTTP/1.1 400" && oldVersion.startsWith "HTTP/1.1 426" && badUpgrade.status == 426),
     (name "websocket live: requests that do not switch are served as before",
       plain.startsWith "HTTP/1.1 404"),
-    (name "websocket live: a peer that closes and shuts its socket with messages unread: the \
-      endpoint is handed each, then told it ended", burst),
+    (name "websocket live: a peer that closes and shuts its socket with messages unread gets every reply", burst),
     (name "websocket live: a peer that sends before it reads what is written to it is read", flood),
     (name "websocket live: stopping the server closes an open socket 1001",
       dHere.isSome && away.any (closeCode · == goingAway)),
     (name "websocket live: a socket whose peer does not answer its close is ended at close_ms, \
       and stop returns", ended == some true)] ++ py
 
-/-- The room over WebSockets, on a server `start` starts, which gives its port and its stop;
+/-- The echo endpoint over WebSockets, on a server `start` starts, which gives its port and its stop;
 `suffix` names it in each result. A run that throws stops the server and fails. -/
 def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
     Async (List (String × Bool)) := do
@@ -539,73 +516,15 @@ def deaf (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
   Lanes.Loop.close g
   return [(name, sent == bytes.size && stopped.isSome)]
 
-def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests ++ hubTests
+def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests ++ crlfTests
 
 def smallOnLoops : Async (Option UInt16 × Async Unit) := do
   let running ← Http.serve (roomApp wsSmallConfig) { port := 0, cores := 2, write_ms := 1000 }
   return (running.port, running.stop)
 
-/-- On two loops, sockets across cores share `Http.Hub` directly on the event loops. -/
 def onLoops : Async (Option UInt16 × Async Unit) := do
   let running ← Http.serve (roomApp wsConfig) { port := 0, cores := 2 }
   return (running.port, running.stop)
-
-/-- On two loops, an external `Hub.publish` reaches an open socket on any core and is refused
-once the server stops; a request for the room that does not ask to switch opens no socket. -/
-def pushed : Async (List (String × Bool)) := do
-  let hub ← Http.Hub.new
-  let running ← Http.serve (roomApp wsConfig (some hub)) { port := 0, cores := 2 }
-  let name := "websocket live: Hub.publish from outside a request reaches an open socket, and is refused after the stop (on 2 loops)"
-  let port := running.port
-  try
-    let badUpgrade ← Http.Client.fetch port { method := .get, path := ["chat"] }
-    let afterBad ← hub.subscriberCount "chat"
-    let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
-    let here ← a.until (isText "here")
-    let (b, _) ← openPeer port (handshake (path := "/chat?greet=1"))
-    let bHere ← b.until (isText "here")
-    let taken ← hub.publish "chat" (.text "from outside")
-    let got ← a.until (isText "from outside")
-    let bGot ← b.until (isText "from outside")
-    a.send .text "others:skip-me".toUTF8
-    let bOthers ← b.until (isText "others:skip-me")
-    a.send .text "marker".toUTF8
-    let aNext ← a.until fun f => isText "others:skip-me" f || isText "marker" f
-    let skippedSender := match aNext with | some f => isText "marker" f | none => false
-    a.send .close (closePayload 1000 "bye")
-    let _ ← b.until (isText "left")
-    let afterA ← hub.subscriberCount "chat"
-    b.send .close (closePayload 1000 "bye")
-    discard <| within 10000 running.stop
-    let late ← hub.publish "chat" (.text "late")
-    return [
-      (name, here.isSome && bHere.isSome && taken && got.isSome && bGot.isSome && !late),
-      ("websocket live: publishOthers skips its sender, and a close removes the socket from the hub",
-        bOthers.isSome && skippedSender && afterA == 1),
-      ("websocket live: a request for a socket's route that does not ask to switch is answered 426 "
-        ++ "and joins nothing",
-        badUpgrade.status == 426 && afterBad == 0) ]
-  catch e =>
-    discard <| within 10000 running.stop
-    throw e
-
-/-- On two loops whose sockets' mailboxes hold two pushes, 64 pushes in one step pass
-`mailbox_max`, and the socket is broken rather than silently dropping frames. -/
-def lostPush : Async (List (String × Bool)) := do
-  let running ← Http.serve (roomApp wsConfig (hubConfig := { mailbox_max := 2 }))
-      { port := 0, cores := 2 }
-  let name := "websocket live: a push past mailbox_max breaks the socket (on 2 loops)"
-  let port := running.port
-  try
-    let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
-    let here ← a.until (isText "here")
-    a.send .text "spray".toUTF8
-    let ended ← a.ends
-    discard <| within 10000 running.stop
-    return [(name, here.isSome && ended)]
-  catch e =>
-    discard <| within 10000 running.stop
-    throw e
 
 /-- `App.serve` serves typed routes and WebSockets with `.txn` over one in-memory store on one
 port. -/
@@ -631,7 +550,6 @@ def storeWs : Async (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema WsHitDb.schema
     | return [("websocket store: declares schema on in-memory store", false)]
-  let hub ← Http.Hub.new
   let router : Http.Effect.Router (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) :=
     (Http.Effect.Router.empty (Q := Db.QueryM WsHitDb String) (Cmd := Db.TxnM WsHitDb String)).mount
       ({ endpoints := [
@@ -658,7 +576,7 @@ def storeWs : Async (List (String × Bool)) := do
         Http.Effect.SubRouter (Db.QueryM WsHitDb String) (Db.TxnM WsHitDb String) Unit)
   let running ← Http.serve
     (Http.App.serve router (mem.store WsHitDb String) id
-      (opts := { hub := some hub, wsConfig := { close_ms := 500 } }))
+      (opts := { wsConfig := { close_ms := 500 } }))
     { port := 0, cores := 8 }
   let name := "websocket store: HTTP and WebSocket .txn share one DbM store across 8 cores"
   let port := running.port
@@ -688,20 +606,16 @@ def hardRouter (origin : OriginPolicy) : Http.Effect.Router RoomQ RoomQ :=
           let ep : Http.Effect.WsEndpoint RoomQ RoomQ Unit := {
             origin
             onConnect := fun () => some ()
-            onOpen := fun () => [.subscribe "room"]
-            onMessage := fun () m => ((), [.send m])
-            onDisconnect := fun () => [.subscribe "leaked"] }
+            onMessage := fun () m => ((), [.send m]) }
           if ep.checkOrigin ctx.routerOrigin ctx.request then Http.Effect.RouteEff.wsUpgrade ep
           else .pure (Http.formatError ctx.request 403 "websocket origin forbidden")] }
 
-/-- Live hardening checks: CSWSH Origin enforcement, `onDisconnect` running before `hub.leave`, and
-startup failure stopping Hub cleanly without FD leaks. -/
+/-- Live hardening checks: CSWSH Origin enforcement and startup failure without FD leaks. -/
 def hardeningLive : Async (List (String × Bool)) := do
-  let hub ← Http.Hub.new
-  let app (hub : Http.Hub) : Http.App :=
+  let app : Http.App :=
     Http.App.serveBackend (hardRouter (.exact "https://app.example")) roomBackend
-      { hub := some hub, wsConfig := { close_ms := 500 } }
-  let running ← Http.serve (app hub) { port := 0, cores := 2 }
+      { wsConfig := { close_ms := 500 } }
+  let running ← Http.serve app { port := 0, cores := 2 }
   let port := running.port
   try
     -- Missing, mismatched, or duplicate Origin must be refused with 403.
@@ -716,7 +630,7 @@ def hardeningLive : Async (List (String × Bool)) := do
         ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         ++ "Origin: https://app.example\r\nOrigin: https://evil.example\r\n\r\n"
     let (_, dupOrigHead) ← openPeer port dupOrigHandshake
-    -- Matching Origin succeeds; what onDisconnect subscribes to does not outlive the socket.
+    -- Matching Origin succeeds.
     let okHandshake :=
       "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
@@ -724,41 +638,33 @@ def hardeningLive : Async (List (String × Bool)) := do
     let (p, okHead) ← openPeer port okHandshake
     p.send .text "echo".toUTF8
     let echoed ← p.until (isText "echo")
-    let joined ← hub.subscriberCount "room"
     p.send .close (closePayload 1000 "ack")
     let closed ← p.until (·.opcode == .close)
-    Std.Async.sleep (.ofNat 100)
-    let leakedSubs ← hub.subscriberCount "leaked"
-    let roomSubs ← hub.subscriberCount "room"
     -- An endpoint whose origin is `.inherit` under a router with no origin fails closed with 403.
     let defServer ← Http.serve (Http.App.serveBackend (hardRouter .inherit) roomBackend)
       { port := 0, cores := 1 }
     let (_, defHead) ← openPeer defServer.port okHandshake
     discard <| within 10000 defServer.stop
-    -- Startup failure on an already-bound port must stop its Hub cleanly and leak zero FDs.
+    -- Startup failure on an already-bound port leaks zero FDs.
     let fdCount : IO Nat := do
       if System.Platform.isOSX || System.Platform.isWindows then return 0
       return (← System.FilePath.readDir "/proc/self/fd").size
     let fdsBefore ← fdCount
-    let failHub ← Http.Hub.new
     let failed ← try
-      let dup ← Http.serve (app failHub) { port, cores := 2 }
+      let dup ← Http.serve app { port, cores := 2 }
       dup.stop
       pure false
     catch _ =>
       pure true
-    let pubAfterFail ← failHub.publish "room" (.text "after-fail")
     let fdsAfter ← fdCount
     discard <| within 10000 running.stop
     return [
       ("websocket: Origin policy refuses missing/cross-origin/duplicate upgrades and an inherited origin that is unset fails closed",
         noOrigHead.startsWith "HTTP/1.1 403" && badOrigHead.startsWith "HTTP/1.1 403"
           && dupOrigHead.startsWith "HTTP/1.1 403" && defHead.startsWith "HTTP/1.1 403"
-          && okHead.startsWith "HTTP/1.1 101"),
-      ("websocket: onDisconnect runs before hub.leave, so what it subscribes to does not outlive the socket",
-        echoed.isSome && joined == 1 && closed.isSome && leakedSubs == 0 && roomSubs == 0),
-      ("websocket: startup failure stops Hub safely without FD leak",
-        failed && !pubAfterFail && fdsAfter ≤ fdsBefore + 2)
+          && okHead.startsWith "HTTP/1.1 101" && echoed.isSome && closed.isSome),
+      ("websocket: startup failure on already-bound port leaks zero FDs",
+        failed && fdsAfter ≤ fdsBefore + 2)
     ]
   catch e =>
     discard <| within 10000 running.stop
@@ -962,98 +868,8 @@ def routerWsLive : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-/-- Per-core sharded `Http.Hub`: bounded per-socket `Hub.Mailboxes` isolate a slow consumer from
-innocent neighbors on the same topic, `message_bytes_max` and `Hub.Bridge.payload_max` surface
-explicitly, and the ordered bridge queue bounds queued publishes with `bridge_queue_max` and
-surfaces `bridgeDropped` / `bridgeGap` events. -/
-def hubIsolationAndBounds : Async (List (String × Bool)) := do
-  let events ← IO.mkRef (#[] : Array Http.Hub.Event)
-  let bridgeGate ← IO.Promise.new
-  let bridgeStarted ← IO.Promise.new
-  let bridgeDrained ← IO.Promise.new
-  let bridged ← IO.mkRef (#[] : Array (String × Message))
-  let gapTrigger ← IO.mkRef (fun (_ : Option String) => (pure () : BaseIO Unit))
-  let peerTrigger ← IO.mkRef (fun (_ : String) (_ : Message) => (pure () : BaseIO Unit))
-  let firstCall ← IO.mkRef true
-  let bridge : Http.Hub.Bridge := {
-    payload_max := some 24
-    publish := fun topic m => do
-      if ← firstCall.modifyGet fun f => (f, false) then
-        bridgeStarted.resolve ()
-        discard <| IO.wait bridgeGate.result?
-      let n ← bridged.modifyGet fun a => let a' := a.push (topic, m); (a'.size, a')
-      if n ≥ 2 then bridgeDrained.resolve ()
-      return true
-    listen := fun deliver onGap => do
-      peerTrigger.set deliver
-      gapTrigger.set onGap
-      return pure () }
-  let cfg : Http.Hub.Config := {
-    mailbox_max := 2
-    message_bytes_max := 32
-    bridge_queue_max := 2 }
-  let hub ← Http.Hub.new cfg (some bridge) (fun ev => events.modify (·.push ev))
-  -- Two sockets on two different cores (core 0 = slow, core 1 = fast).
-  let slowId : Http.ReqId := 1
-  let fastId : Http.ReqId := Http.Cores.idSpan + 1
-  let slowMb ← IO.mkRef (Http.Hub.Mailboxes.empty : Http.Hub.Mailboxes Http.ReqId Http.Upgrade.Push)
-  let fastReceived ← IO.mkRef (#[] : Array Http.Upgrade.Push)
-  hub.attach 2 fun id payload => do
-    if id == slowId then
-      slowMb.modifyGet fun m => m.push cfg.mailbox_max id payload
-    else
-      fastReceived.modify (·.push payload)
-      return .enqueued
-  let subSlow ← hub.subscribe "room" slowId
-  let subFast ← hub.subscribe "room" fastId
-  -- 1. Slow-consumer isolation + ordered FIFO bridge queue + bridge_queue_max drop surfacing.
-  let o1 ← hub.publishDetailed "room" (.text "m1")
-  discard <| await bridgeStarted.result?
-  let o2 ← hub.publishDetailed "room" (.text "m2")
-  let o3 ← hub.publishDetailed "room" (.text "m3")
-  let o4 ← hub.publishDetailed "room" (.text "m4")
-  let o5 ← hub.publishDetailed "room" (.text "m5")
-  -- 2. Message size limit (`message_bytes_max = 32`).
-  let bigStr := String.ofList (List.replicate 40 'z')
-  let oTooBig ← hub.publishDetailed "room" (.text bigStr)
-  -- 3. Bridge payload_max (24) < message_bytes_max (32): delivers locally, drops bridge with event.
-  let medStr := String.ofList (List.replicate 28 'y')
-  let oBridgeTooBig ← hub.publishDetailed "room" (.text medStr)
-  -- 4. Peer gap notice surfaces as Hub.Event.bridgeGap; peer delivery reaches fast neighbor.
-  (← gapTrigger.get) (some "room")
-  (← peerTrigger.get) "room" (.text "from-peer")
-  bridgeGate.resolve ()
-  discard <| await bridgeDrained.result?
-  hub.stop
-  let evs ← events.get
-  let fastMsgs ← fastReceived.get
-  let (_, slowOverflowed, _) := (← slowMb.get).drain
-  let bridgedMsgs ← bridged.get
-  let hasMailboxFull := evs.any fun e => match e with | .mailboxFull id _ => id == slowId | _ => false
-  let hasTooLarge := evs.any fun e => match e with | .messageTooLarge _ _ _ => true | _ => false
-  let hasBridgeDrop := evs.any fun e => match e with | .bridgeDropped "room" => true | _ => false
-  let hasBridgeGap := evs.any fun e => match e with | .bridgeGap (some "room") => true | _ => false
-  let fastGotAll :=
-    fastMsgs.contains (.text "m1") && fastMsgs.contains (.text "m2")
-      && fastMsgs.contains (.text "m3") && fastMsgs.contains (.text "m4")
-      && fastMsgs.contains (.text "m5") && fastMsgs.contains (.text medStr)
-      && fastMsgs.contains (.text "from-peer")
-  let bridgeOrderOk :=
-    bridgedMsgs.size ≥ 2
-      && (match bridgedMsgs[0]? with | some ("room", Message.text "m1") => true | _ => false)
-      && (match bridgedMsgs[1]? with | some ("room", Message.text "m2") => true | _ => false)
-  let oTooBigOk := match oTooBig with | .messageTooLarge 40 32 => true | _ => false
-  return [
-    ("hub: slow consumer hits mailbox_max and triggers mailboxFull while neighbor receives every message",
-      subSlow && subFast && slowOverflowed == [slowId] && hasMailboxFull && fastGotAll
-        && o1.succeeded && o2.succeeded && o3.succeeded && o4.succeeded && o5.succeeded),
-    ("hub: message_bytes_max, Hub.Bridge.payload_max, bridge_queue_max drops, bridgeGap, and FIFO bridge ordering",
-      oTooBigOk && oBridgeTooBig.succeeded
-        && hasTooLarge && hasBridgeDrop && hasBridgeGap && bridgeOrderOk) ]
-
 def live : Async (List (String × Bool)) := do
-  return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
-    ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive) ++ (← callsLive) ++ (← routerWsLive)
-    ++ (← hubIsolationAndBounds)
+  return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops)
+    ++ (← storeWs) ++ (← hardeningLive) ++ (← callsLive) ++ (← routerWsLive)
 
 end LanesTests.WebSocket

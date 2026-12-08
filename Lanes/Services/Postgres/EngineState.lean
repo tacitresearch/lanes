@@ -10,13 +10,11 @@ public import Lanes.Lib.Net.Dial
 public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Pool
 public import Lanes.Services.Postgres.Conn
-public import Lanes.Services.Postgres.Probe
 public import Lanes.Services.Postgres.Settings
 
 /-! Pure state machines and helpers for the unified `Loop`-backed PostgreSQL engine
 (`Lanes/Services/Postgres/IO/Engine.lean`): process-wide `BudgetState`, refcounted `ResolverMap`,
-`Wire` line/failover/handshake transitions, and `BgLoop` session/pool/listener/timeout/parking
-decisions. -/
+`Wire` line/failover/handshake transitions, and `BgLoop` session/pool/timeout/parking decisions. -/
 
 @[expose] public section
 
@@ -265,7 +263,6 @@ end Wire
 inductive BgOwner where
   | session (sid : Nat)
   | poolConn (pid connId : Nat)
-  | listener (lid : Nat)
   | cancel (cid : Nat)
 
 structure BgSessionOf (S ConnRef PConn PReply PNotify Trust Hosts : Type) where
@@ -296,28 +293,7 @@ structure BgPoolOf (PCheck BudgetH Trust Hosts PoolRef : Type) where
   /-- Connections deferred because global `Budget` was full (waiting for idle shed). -/
   deferredOpens : Nat := 0
 
-inductive BgListenPhaseOf (S : Type) where
-  | idle (retryAt_ms : Nat)
-  | connecting (line : Wire.LineOf S)
-  | subscribing (line : Wire.LineOf S) (reqId : Nat)
-  | active (line : Wire.LineOf S) (probe : Listen.Probe) (probeReq : Option Nat)
-
-def BgListenPhaseOf.withLine {S : Type} (phase : BgListenPhaseOf S) (line : Wire.LineOf S) :
-    BgListenPhaseOf S :=
-  match phase with
-  | .connecting _ => .connecting line
-  | .subscribing _ reqId => .subscribing line reqId
-  | .active _ pr probeReq => .active line pr probeReq
-  | .idle t => .idle t
-
-structure BgListenerOf (S LSpec Trust Hosts : Type) where
-  lid : Nat
-  spec : LSpec
-  trusted : Trust
-  hosts : Hosts
-  phase : BgListenPhaseOf S
-
-structure BgStateOf (S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts PoolRef LSpec : Type) where
+structure BgStateOf (S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts PoolRef : Type) where
   loopFd : UInt32
   pipeRead : UInt32
   pipeWrite : UInt32
@@ -325,7 +301,6 @@ structure BgStateOf (S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts P
   sockets : Std.HashMap UInt32 BgOwner := {}
   sessions : Std.HashMap Nat (BgSessionOf S ConnRef PConn PReply PNotify Trust Hosts) := {}
   pools : Std.HashMap Nat (BgPoolOf PCheck BudgetH Trust Hosts PoolRef) := {}
-  listeners : Std.HashMap Nat (BgListenerOf S LSpec Trust Hosts) := {}
   cancels : Std.HashMap Nat Wire.Cancel := {}
   moreReadable : Array (UInt32 × UInt64) := #[]
   stopping : Bool := false
@@ -356,70 +331,6 @@ structure SessionTimeout where
   hasInflight : Bool
   deriving DecidableEq, Repr
 
-inductive ListenReplyOutcome (S : Type) where
-  | subscribed (phase : BgListenPhaseOf S)
-  | activeUpdated (phase : BgListenPhaseOf S)
-  | failed (msg : String)
-  | ignored
-
-def BgListenPhaseOf.onReply {S : Type} (phase : BgListenPhaseOf S) (line : Wire.LineOf S)
-    (replied : Nat) (reply : Reply) (now : Nat) : ListenReplyOutcome S :=
-  match phase with
-  | .subscribing _ reqId =>
-    if replied == reqId then
-      match reply with
-      | .rows _ => .subscribed (.active line (Listen.Probe.quiet now) none)
-      | .error fields => .failed s!"LISTEN refused: {repr fields}"
-      | .batchRows _ | .committed | .rolledBack | .tooLarge | .refused _ | .stale _ | .unknown =>
-        .failed s!"LISTEN failed: {repr reply}"
-    else .ignored
-  | .active _ pr probeReq =>
-    let pr' := pr.heard now
-    let nextReq := if probeReq == some replied then none else probeReq
-    .activeUpdated (.active line pr' nextReq)
-  | .connecting _ | .idle _ => .ignored
-
-def BgListenPhaseOf.onNotified {S : Type} (phase : BgListenPhaseOf S) (line : Wire.LineOf S)
-    (now : Nat) : BgListenPhaseOf S :=
-  match phase with
-  | .active _ pr probeReq => .active line (pr.heard now) probeReq
-  | .connecting _ | .subscribing _ _ | .idle _ => phase
-
-inductive ListenerTickAction (S : Type) where
-  | noop
-  | dial
-  | breakLine (line : Wire.LineOf S)
-  | probeDead (line : Wire.LineOf S) (retryAt : Nat)
-  | probeAsk (line : Wire.LineOf S) (probe : Listen.Probe)
-  | probeSleep (phase : BgListenPhaseOf S)
-
-/-- Pure per-tick decision for a `BgListenerOf` (reconnect, connect/subscribe timeout, or liveness probe). -/
-def BgListenPhaseOf.tick {S : Type} (phase : BgListenPhaseOf S) (client : Client.Config)
-    (retry_ms quiet_ms answer_ms now : Nat) : ListenerTickAction S :=
-  match phase with
-  | .idle retryAt => if retryAt ≤ now then .dial else .noop
-  | .connecting line =>
-    if !line.closed && line.since_ms + Wire.allowedTimeoutMs client false ≤ now then .breakLine line
-    else .noop
-  | .subscribing line _ =>
-    if !line.closed && line.since_ms + client.timeout_ms ≤ now then .breakLine line
-    else .noop
-  | .active line pr probeReq =>
-    let (pr', decided) := pr.wake quiet_ms answer_ms now
-    match decided with
-    | .dead => .probeDead line (now + retry_ms)
-    | .ask => .probeAsk line pr'
-    | .sleep _ => .probeSleep (.active line pr' probeReq)
-
-/-- Extract `(payloads, lostMsg?)` from signals emitted right after `Wire.submit` of `LISTEN`. -/
-def classifyListenSubmitSigs (sigs : Array Wire.Signal) : Array String × Option String :=
-  sigs.foldl (init := (#[], none)) fun (payloads, lost) sig =>
-    match sig with
-    | .notified _ payload => (payloads.push payload, lost)
-    | .closed why => (payloads, some s!"closed: {repr why}")
-    | .failed why => (payloads, some s!"no session: {repr why}")
-    | .redialed .. | .opened | .reply .. => (payloads, lost)
-
 structure PoolSignalStep (S ConnRef PConn PReply PNotify Trust Hosts BudgetH : Type) where
   replies : Array (ConnRef × PReply × Reply) := #[]
   died : Bool := false
@@ -437,19 +348,19 @@ structure StandaloneSignalStep (S ConnRef PConn PReply PNotify Trust Hosts : Typ
 
 namespace BgStateOf
 
-variable {S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts PoolRef LSpec : Type}
+variable {S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts PoolRef : Type}
 
-abbrev St := BgStateOf S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts PoolRef LSpec
+abbrev St := BgStateOf S ConnRef PConn PReply PNotify PCheck BudgetH Trust Hosts PoolRef
 
 /-- Pure fold of `Wire.Signal`s for a pooled session against `BgStateOf`. -/
 def applyPoolSignals (pid connId sid : Nat) (line : Wire.LineOf S) (sigs : Array Wire.Signal)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     PoolSignalStep S ConnRef PConn PReply PNotify Trust Hosts BudgetH ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) := Id.run do
+        (Hosts := Hosts) (PoolRef := PoolRef) := Id.run do
   let mut st := st
   let mut replies : Array (ConnRef × PReply × Reply) := #[]
   let mut died := false
@@ -492,11 +403,11 @@ def applyPoolSignals (pid connId sid : Nat) (line : Wire.LineOf S) (sigs : Array
 @[no_expose] def applyStandaloneSignals (sid : Nat) (line : Wire.LineOf S) (sigs : Array Wire.Signal)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     StandaloneSignalStep S ConnRef PConn PReply PNotify Trust Hosts ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) := Id.run do
+        (Hosts := Hosts) (PoolRef := PoolRef) := Id.run do
   let mut st := st
   let mut openedConnect : Option (ConnRef × PConn) := none
   let mut replies : Array (ConnRef × PReply × Reply) := #[]
@@ -551,11 +462,11 @@ def applyPoolSignals (pid connId sid : Nat) (line : Wire.LineOf S) (sigs : Array
 def takePoolWaiter (pid client connId : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     Option (PCheck × Option Nat) ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+        (Hosts := Hosts) (PoolRef := PoolRef) :=
   match st.pools[pid]? with
   | some p =>
     match p.waiters[client]? with
@@ -568,11 +479,11 @@ def takePoolWaiter (pid client connId : Nat)
 def takeRefusedWaiter (pid client : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     Option PCheck ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+        (Hosts := Hosts) (PoolRef := PoolRef) :=
   match st.pools[pid]? with
   | some p =>
     match p.waiters[client]? with
@@ -584,11 +495,11 @@ def takeRefusedWaiter (pid client : Nat)
 def takePoolConn (pid connId : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     Option (BudgetH × Nat × Option (BgSessionOf S ConnRef PConn PReply PNotify Trust Hosts)) ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+        (Hosts := Hosts) (PoolRef := PoolRef) :=
   match st.pools[pid]? with
   | some p =>
     match p.conns[connId]? with
@@ -602,11 +513,11 @@ def takePoolConn (pid connId : Nat)
 def popNotification (sid : Nat) (prom : PNotify)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     Option (Option (String × String)) ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+        (Hosts := Hosts) (PoolRef := PoolRef) :=
   match st.sessions[sid]? with
   | some bs =>
     if h : 0 < bs.notifications.size then
@@ -622,11 +533,11 @@ def popNotification (sid : Nat) (prom : PNotify)
 def takeDeferredOpens (pid : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     Nat ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+        (Hosts := Hosts) (PoolRef := PoolRef) :=
   match st.pools[pid]? with
   | some p =>
     if p.deferredOpens > 0 then
@@ -637,10 +548,10 @@ def takeDeferredOpens (pid : Nat)
 def deferPoolOpen (pid : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+      (Hosts := Hosts) (PoolRef := PoolRef) :=
   match st.pools[pid]? with
   | some p => { st with pools := st.pools.insert pid { p with deferredOpens := p.deferredOpens + 1 } }
   | none => st
@@ -649,7 +560,7 @@ def deferPoolOpen (pid : Nat)
 def openingPoolConns (pid : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) : List Nat :=
+      (Hosts := Hosts) (PoolRef := PoolRef)) : List Nat :=
   match st.pools[pid]? with
   | some p =>
     p.conns.toList.filterMap fun (connId, sid) =>
@@ -659,11 +570,11 @@ def openingPoolConns (pid : Nat)
 def dueCancels (now : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     List (Nat × UInt32) ×
       St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
         (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-        (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec) :=
+        (Hosts := Hosts) (PoolRef := PoolRef) :=
   let expired := st.cancels.fold (init := ([] : List (Nat × UInt32))) fun acc cid c =>
     if c.timedOut now then (cid, c.socket) :: acc else acc
   let cancels := expired.foldl (fun m (cid, _) => m.erase cid) st.cancels
@@ -677,7 +588,7 @@ def duePoolWaiters (pool : BgPoolOf PCheck BudgetH Trust Hosts PoolRef) (now : N
 def dueSessionTimeouts (now : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) :
+      (Hosts := Hosts) (PoolRef := PoolRef)) :
     List SessionTimeout :=
   st.sessions.toList.filterMap fun (sid, bs) =>
     let allowed := Wire.allowedTimeoutMs bs.cfg bs.line.opened
@@ -686,11 +597,11 @@ def dueSessionTimeouts (now : Nat)
       some ⟨sid, bs.poolOwner, bs.inflight.isSome⟩
     else none
 
-/-- Pure `Loop.wait` timeout computation across pools, sessions, listeners, and `moreReadable`. -/
-def nextTimeoutMs (listenerTiming : LSpec → Client.Config × Nat × Nat) (now : Nat)
+/-- Pure `Loop.wait` timeout computation across pools, sessions, and `moreReadable`. -/
+def nextTimeoutMs (now : Nat)
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) : UInt32 := Id.run do
+      (Hosts := Hosts) (PoolRef := PoolRef)) : UInt32 := Id.run do
   if !st.moreReadable.isEmpty then return 0
   let mut best : Nat := 100
   let bump := fun (target : Nat) (cur : Nat) =>
@@ -701,17 +612,6 @@ def nextTimeoutMs (listenerTiming : LSpec → Client.Config × Nat × Nat) (now 
     let allowed := Wire.allowedTimeoutMs bs.cfg bs.line.opened
     if !bs.line.closed && (!bs.line.opened || bs.inflight.isSome) then
       best := bump (bs.line.since_ms + allowed) best
-  for (_, ls) in st.listeners.toList do
-    let (client, quiet_ms, answer_ms) := listenerTiming ls.spec
-    match ls.phase with
-    | .idle retryAt => best := bump retryAt best
-    | .connecting line =>
-      best := bump (line.since_ms + Wire.allowedTimeoutMs client false) best
-    | .subscribing line _ => best := bump (line.since_ms + client.timeout_ms) best
-    | .active _ pr _ =>
-      match (pr.wake quiet_ms answer_ms now).2 with
-      | .dead | .ask => best := 0
-      | .sleep ms => best := min best ms
   return clampWaitMs best
 
 /-- Whether `BgLoop` has no active work, open sessions, or pending timers and may park its worker
@@ -720,9 +620,8 @@ pressure and detect server disconnects promptly. -/
 def canPark
     (st : St (S := S) (ConnRef := ConnRef) (PConn := PConn) (PReply := PReply)
       (PNotify := PNotify) (PCheck := PCheck) (BudgetH := BudgetH) (Trust := Trust)
-      (Hosts := Hosts) (PoolRef := PoolRef) (LSpec := LSpec)) : Bool :=
+      (Hosts := Hosts) (PoolRef := PoolRef)) : Bool :=
   st.cancels.isEmpty
-    && st.listeners.isEmpty
     && st.moreReadable.isEmpty
     && st.sessions.isEmpty
     && st.pools.toList.all (fun (_, p) => p.waiters.isEmpty && p.deferredOpens == 0)
