@@ -301,7 +301,13 @@ def logInTxn (at_s : Int64) (n : String) (checked : Checked) : TxnM RookeryDb Ro
       return .loggedIn sid at_s
 
 def sessionTxn (at_s : Int64) (n : String) (sid : Int64) : TxnM RookeryDb RookeryError Bool := do
-  return (← Auth.Rows.Sessions.acceptsM config.sessions RookeryDb.sessionsRef sid at_s) == some n
+  match ← RookeryDb.sessionsRef.get sid with
+  | some r =>
+    if r.user = n then
+      return (← Auth.Rows.Sessions.acceptsM config.sessions RookeryDb.sessionsRef sid at_s) == some n
+    else
+      return false
+  | none => return false
 
 def logOutTxn (at_s : Int64) (n : String) (sid : Int64) : TxnM RookeryDb RookeryError Bool := do
   if ← sessionTxn config at_s n sid then
@@ -451,17 +457,25 @@ def FollowsForeignKey (db : RookeryDb) : Prop :=
 def MembersKeyed (db : RookeryDb) : Prop :=
   ∀ k m, db.members.get k = some m → m.name = k
 
+/-- Every session row is stored under its own `id`. -/
+def SessionsKeyed (db : RookeryDb) : Prop :=
+  ∀ k s, db.sessions.get k = some s → s.id = k
+
 /-- Combined rate-limit and failed-login bounds. -/
 def Bounded (db : RookeryDb) : Prop :=
   WindowsWithin config db ∧ FailuresBounded config db
 
-/-- Full domain invariant: bounds, `posts` and `follows` foreign keys, and keyed `members`. -/
+/-- Full domain invariant: bounds, `posts` and `follows` foreign keys, and keyed `members` and `sessions`. -/
 def Valid (db : RookeryDb) : Prop :=
-  Bounded config db ∧ PostsForeignKey db ∧ FollowsForeignKey db ∧ MembersKeyed db
+  Bounded config db ∧ PostsForeignKey db ∧ FollowsForeignKey db ∧ MembersKeyed db ∧ SessionsKeyed db
 
 instance : DecidablePred MembersKeyed := fun db =>
   decidable_of_iff (db.members.EveryEntry fun k m => m.name = k)
     (TableMap.everyEntry_iff_get (fun k (m : Member) => m.name = k) db.members)
+
+instance : DecidablePred SessionsKeyed := fun db =>
+  decidable_of_iff (db.sessions.EveryEntry fun k s => s.id = k)
+    (TableMap.everyEntry_iff_get (fun k (s : Auth.Rows.SessionRow) => s.id = k) db.sessions)
 
 instance : DecidablePred (WindowsWithin config) := fun db =>
   decidable_of_iff (db.windows.Every (Window.Within config))
@@ -497,6 +511,7 @@ def invariants : List (Invariant RookeryDb) :=
     { name := "no account has more than maxFailures failed log-ins", holds := FailuresBounded config },
     { name := "every post's author exists in members", holds := PostsForeignKey },
     { name := "both endpoints of every follow exist in members", holds := FollowsForeignKey },
-    { name := "every member is stored under its own name", holds := MembersKeyed } ]
+    { name := "every member is stored under its own name", holds := MembersKeyed },
+    { name := "every session is stored under its own id", holds := SessionsKeyed } ]
 
 end Rookery

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Testing
+import Lanes.Proofs
 
 /-!
 Tests of the route-centric typed web layer (`Lanes/Web/Http/Router.lean`,
@@ -272,6 +273,353 @@ def lbPostForm (lb : NotesLoopback) (r : TypedRoute α Unit) (a : α)
     body := (encodeForm fields).toUTF8 }
 
 def bodyText (r : Response) : String := (String.fromUTF8? r.body).getD ""
+
+/-! ## Proof-kit theorem checks (`decide_enforces_authz_checkDb`, `commands_allowed`,
+`Loopback.runProgram_read_congr`, `Check.Service.ofApp_invariant`) -/
+
+inductive CheckDbStore where
+  | active (user : String) (isAdmin : Bool)
+  | noneSession
+  | abortSession
+  deriving DecidableEq, Repr
+
+local instance : Db.Tables CheckDbStore := .unstored CheckDbStore
+
+private def checkDbQuery :
+    (String × Bool) → String → QueryM CheckDbStore String (Option (String × Bool)) :=
+  fun _ _ => do
+    match ← unstoredRead (S := CheckDbStore) (E := String) id with
+    | .active u adm => return some (u, adm)
+    | .noneSession => return none
+    | .abortSession => DbM.abort "revoked"
+
+private def checkDbAdminRoute : TypedRoute Unit Unit := .get (.seg "db-admin")
+
+private def checkDbAuth : AuthScheme CheckDbStore (String × Bool) where
+  verify _ req :=
+    if req.headers.any (· == ("authorization", "Bearer s1")) then
+      some (("bob", false), "s1", false)
+    else none
+  checkDb := some checkDbQuery
+
+private def checkDbSub : SubRouter CheckDbStore Db.NoCmd (String × Bool) where
+  auth := checkDbAuth
+  endpoints := [
+    Endpoint.read "db-admin" checkDbAdminRoute
+      (.role fun (u, adm) => if adm then some u else none)
+      RoutePolicy.api
+      fun () () _ adm => .done (Response.text s!"admin:{adm.user}")
+  ]
+
+private def checkDbRouter : Router CheckDbStore Db.NoCmd :=
+  Router.of checkDbSub.mount
+
+private def checkDbEp : MountedEndpoint CheckDbStore Db.NoCmd :=
+  checkDbSub.mount.head (by decide)
+
+private def checkDbReq : Request :=
+  { method := .get, path := ["db-admin"], headers := [("authorization", "Bearer s1")] }
+
+theorem checkDbRouter_enforces_authz_checkDb :
+    ∃ (β : Type) (q : Db.QueryM CheckDbStore String β)
+      (k : Db.Outcome String β →
+        RouteProgram.Of CheckDbStore Db.NoCmd String Empty Empty (RouteResult Empty Empty)),
+      checkDbRouter.decide checkDbReq = .query q k ∧
+      (∀ m, match q.runQuery m (.active "bob" false) with
+        | .ok b =>
+          k (.ok b) = .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onForbidden checkDbReq)))
+        | .error e =>
+          k (.aborted e) = .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onForbidden checkDbReq)))) ∧
+      (∀ m, match q.runQuery m .noneSession with
+        | .ok b =>
+          k (.ok b) = .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onUnauthenticated checkDbReq)))
+        | .error e =>
+          k (.aborted e) = .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onUnauthenticated checkDbReq)))) ∧
+      (∀ m, match q.runQuery m .abortSession with
+        | .ok b =>
+          k (.ok b) = .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onUnauthenticated checkDbReq)))
+        | .error e =>
+          k (.aborted e) = .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onUnauthenticated checkDbReq)))) ∧
+      (∀ why, k (.failed why) =
+        .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onDbFailed checkDbReq)))) ∧
+      (∀ why, k (.unknown why) =
+        .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onDbUnknown checkDbReq)))) := by
+  have hauth : checkDbAuth.authenticate checkDbReq = some ⟨("bob", false), "s1", "", false⟩ := by
+    decide
+  have hhit : ∃ eff, checkDbRouter.findEndpoint checkDbReq = some (checkDbEp, eff) ∧
+      checkDbEp.run checkDbRouter.proxy (checkDbRouter.normalizeReq checkDbReq) = some eff :=
+    ⟨_, rfl, rfl⟩
+  obtain ⟨eff, hf, hdirect⟩ := hhit
+  have hv : checkDbEp.verifyOk (checkDbRouter.normalizeReq checkDbReq) = true := by
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head,
+      checkDbRouter, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
+    rw [hauth]
+    rfl
+  obtain ⟨β, q, k, hdec, hforb, hrev, hfail, hunk⟩ :=
+    Router.decide_enforces_authz_checkDb checkDbRouter checkDbReq hf hdirect rfl hv
+      (fun _ h => nomatch h) (fun _ h => nomatch h)
+  have hvForb : ∀ m, checkDbEp.checkDbVerdict (.active "bob" false) m checkDbReq = .forbidden := by
+    intro m
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head]
+    rw [hauth]
+    rfl
+  have hvNone : ∀ m, checkDbEp.checkDbVerdict .noneSession m checkDbReq = .revoked := by
+    intro m
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head]
+    rw [hauth]
+    rfl
+  have hvAbort : ∀ m, checkDbEp.checkDbVerdict .abortSession m checkDbReq = .revoked := by
+    intro m
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head]
+    rw [hauth]
+    rfl
+  have hcors : checkDbRouter.cors = none := rfl
+  have hnorm : checkDbRouter.normalizeReq checkDbReq = checkDbReq := rfl
+  simp only [hcors, hnorm, Cors.applyOpt] at hforb hrev hfail hunk
+  refine ⟨β, q, k, hdec, ?_, ?_, ?_, hfail, hunk⟩
+  · intro m
+    have h := hforb (.active "bob" false) m (hvForb m)
+    cases hq : q.runQuery m (.active "bob" false) <;> simpa [hq] using h
+  · intro m
+    have h := hrev .noneSession m rfl (hvNone m)
+    cases hq : q.runQuery m .noneSession <;> simpa [hq] using h
+  · intro m
+    have h := hrev .abortSession m rfl (hvAbort m)
+    cases hq : q.runQuery m .abortSession <;> simpa [hq] using h
+
+lanes_data inductive OwnedCmd : Type → Type where
+  | addNote (author body : String) : OwnedCmd Note
+  deriving CmdKind
+
+def OwnedBy (caller : Option String) : ∀ {β : Type}, OwnedCmd β → Prop
+  | _, .addNote author _ => caller = some author
+
+private def ownedAuth : AuthScheme NotesDb String where
+  verify _ req := (req.header? "x-caller").map fun u => (u, u, false)
+
+private def ownedSub : SubRouter NotesDb OwnedCmd String where
+  auth := ownedAuth
+  endpoints := [
+    Endpoint.static "css" [cssAsset],
+    Endpoint.read "home" Routes.home .anon {} fun () () _ () => do
+      let _ ← RouteProgram.runQuery listQuery
+      return Response.text "home",
+    Endpoint.write "create" Routes.create .required RoutePolicy.api fun () () ctx me => do
+      let _ ← RouteProgram.runTxn (.addNote me.user (ctx.request.text?.getD ""))
+      return Response.text "ok" 201
+  ]
+
+private def ownedRouter : Router NotesDb OwnedCmd :=
+  Router.of ownedSub.mount
+
+theorem ownedRouter_commands_allowed (req : Request) :
+    RouteProgram.CommandsHold
+      (OwnedBy ((ownedAuth.authenticate req).map (·.user)))
+      (ownedRouter.decide req) := by
+  refine Router.commands_allowed ownedRouter req _ ?_
+  have hnorm : ownedRouter.normalizeReq req = req := by cases req; rfl
+  have hstrip : ∀ (x : Request),
+      (Endpoint.stripPrefix ([] : List String) x.path).map (fun rest => { x with path := rest }) = some x :=
+    fun x => by cases x; rfl
+  intro ep hmem eff hrun
+  rw [hnorm] at hrun
+  simp only [ownedRouter, Router.of, ownedSub, SubRouter.mount,
+    List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rcases hmem with rfl | rfl | rfl
+  · rcases hrun with hd | ⟨_, hd⟩
+    · dsimp only at hd
+      rw [hstrip req] at hd
+      simp only [Option.bind_some, Option.map_eq_some_iff] at hd
+      obtain ⟨fn, hm, rfl⟩ := hd
+      exact RouteProgram.CommandsHold.mapResponse _
+        (guard_commandsHold _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+          Endpoint.static_commandsHold "css" [cssAsset] _ hm _ auth')
+    · dsimp only at hd
+      rw [hstrip { req with method := .get }] at hd
+      simp only [Option.bind_some, Option.map_eq_some_iff] at hd
+      obtain ⟨fn, hm, rfl⟩ := hd
+      exact RouteProgram.CommandsHold.mapResponse _
+        (guard_commandsHold _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+          Endpoint.static_commandsHold "css" [cssAsset] _ hm _ auth')
+  · rcases hrun with hd | ⟨_, hd⟩
+    · dsimp only at hd
+      rw [hstrip req] at hd
+      simp only [Option.bind_some, Option.map_eq_some_iff] at hd
+      obtain ⟨fn, hm, rfl⟩ := hd
+      exact RouteProgram.CommandsHold.mapResponse _
+        (guard_commandsHold _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+          Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ auth')
+    · dsimp only at hd
+      rw [hstrip { req with method := .get }] at hd
+      simp only [Option.bind_some, Option.map_eq_some_iff] at hd
+      obtain ⟨fn, hm, rfl⟩ := hd
+      exact RouteProgram.CommandsHold.mapResponse _
+        (guard_commandsHold _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+          Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ auth')
+  · rcases hrun with hd | ⟨_, hget⟩
+    · dsimp only at hd
+      rw [hstrip req] at hd
+      simp only [Option.bind_some, Option.map_eq_some_iff] at hd
+      obtain ⟨fn, hm, rfl⟩ := hd
+      refine RouteProgram.CommandsHold.mapResponse _
+        (guard_commandsHold _ _ _ _ _ _ _ _ fun auth' hnoDb hreq _ => ?_)
+      have hauthEq : auth' = ownedAuth.authenticate req := hnoDb rfl
+      obtain ⟨a, ha, _⟩ := hreq rfl
+      have hreqAuth : ownedAuth.authenticate req = some a := hauthEq.symm.trans ha
+      subst ha
+      rw [hreqAuth]
+      simp only [Endpoint.write, Option.map_eq_some_iff] at hm
+      obtain ⟨⟨_, eb⟩, _, rfl⟩ := hm
+      cases eb with
+      | error _ => trivial
+      | ok _ => exact ⟨rfl, fun _ => trivial⟩
+    · dsimp only at hget
+      rw [hstrip { req with method := .get }] at hget
+      simp only [Option.bind_some, Option.map_eq_some_iff] at hget
+      obtain ⟨_, hm, _⟩ := hget
+      simp [Endpoint.write, TypedRoute.match?, Routes.create, TypedRoute.post] at hm
+
+def viewerNotesProg (viewer : String) : ReadProgram NotesDb String Response := do
+  let rnd ← RouteProgram.randomBytes 8
+  match ← RouteProgram.runQuery
+      (NotesDb.notesRef.scanWhere (ColOf.eq notes.col.author viewer) (limit := 20)) with
+  | .ok ns => return Response.text s!"{viewer}:{ns.length}:{Bytes.hex rnd.val}"
+  | .aborted e | .unknown e => return Response.text e 500
+  | .failed e => return Response.text e.describe 503
+
+def viewerNotesLb (db : NotesDb) (commits : Nat) (nextId : Int64) (now_ms : Nat := 5_000) :
+    Loopback NotesDb (TxnM NotesDb String) :=
+  { Loopback.ofSchema Router.empty id db with commits, nextId, now_ms }
+
+theorem viewerNotesProg_read_congr (viewer : String) (db₁ db₂ : NotesDb)
+    (c₁ c₂ : Nat) (id₁ id₂ : Int64) (now_ms : Nat)
+    (hvis : db₁.notes.filter (fun n => n.author == viewer) =
+            db₂.notes.filter (fun n => n.author == viewer)) :
+    ((viewerNotesLb db₁ c₁ id₁ now_ms).runProgram ((viewerNotesProg viewer).mapCmd fun c => nomatch c)).2 =
+      ((viewerNotesLb db₂ c₂ id₂ now_ms).runProgram ((viewerNotesProg viewer).mapCmd fun c => nomatch c)).2 :=
+  Loopback.runProgram_read_congr
+    (viewerNotesLb db₁ c₁ id₁ now_ms) (viewerNotesLb db₂ c₂ id₂ now_ms)
+    rfl rfl rfl rfl rfl (viewerNotesProg viewer)
+    (fun _ o => by cases o <;> trivial)
+    (fun _ => ⟨congrArg Outcome.ok
+      (TableMap.scanInOrder_eq_of_filter_eq (OrderBy.pk (t := notes)).before 20 hvis), trivial⟩)
+
+def OfAppInv (s : NotesDb) : Prop :=
+  s.notes.Every fun n => n.body.length ≤ 40
+
+instance : DecidablePred OfAppInv :=
+  fun s => inferInstanceAs (Decidable (s.notes.Every _))
+
+lanes_data inductive OfAppCmd : Type → Type where
+  | addTagged (tag body : String) : OfAppCmd Note
+  deriving CmdKind
+
+def runOfAppCmd : ∀ {R : Type}, OfAppCmd R → TxnM NotesDb String R
+  | _, .addTagged tag body =>
+    let full := tag ++ ":" ++ body
+    if full.length ≤ 40 then addTxn "svc" full
+    else DbM.abort "too long"
+
+def ofAppSpec : App.Spec NotesDb String OfAppCmd where
+  handler := { run := runOfAppCmd }
+
+theorem ofAppSpec_keeps : ofAppSpec.Keeps OfAppInv := by
+  refine App.Spec.Keeps.of_commands rfl rfl ?_
+  intro _ cmd m db hinv
+  cases cmd with
+  | addTagged tag body =>
+    unfold ofAppSpec runOfAppCmd addTxn
+    db_wp [NotesDb.notesRef_setMap, NotesDb.notesRef_getMap]
+    intro hlen id
+    exact TableMap.every_upsert hinv hlen
+
+private def ofAppSub : SubRouter NotesDb OfAppCmd Unit String Unit String String where
+  endpoints := [
+    Endpoint.read "count" (.get (.seg "count")) .anon RoutePolicy.api fun () () _ () => do
+      match ← RouteProgram.runQuery (NotesDb.notesRef.countWhere .true_) with
+      | .ok n => return Response.text s!"{n}"
+      | _ => return Response.text "err" 500,
+    Endpoint.write "tagged" (.post (.seg "tagged")) .anon RoutePolicy.api fun () () ctx () => do
+      let tag ← match ← RouteProgram.runCall "tag?" 500 with
+        | .answer t => pure t
+        | .unknown => pure "fallback"
+      match ← RouteProgram.runTxn (.addTagged tag (ctx.request.text?.getD "")) with
+      | .ok _ => return Response.text "saved" 201
+      | .aborted msg => return Response.text msg 422
+      | .failed _ => return Response.text "busy" 503
+      | .unknown _ => return Response.text "unknown" 504
+  ]
+
+private def ofAppRouter : Router NotesDb OfAppCmd String String String :=
+  Router.of ofAppSub.mount
+
+def ofAppSetup (requests : List Request) (faults : Check.Service.Faults := {}) :=
+  let C := String
+  let A := String
+  Check.Service.ofApp (C := C) (A := A) ofAppSpec ofAppRouter NotesDb.empty requests (·.status)
+    (faults := faults) (answers := fun _ _ => ["v1"])
+
+theorem ofAppSetup_invariant (requests : List Request) (faults : Check.Service.Faults) :
+    (Check.Service.model (ofAppSetup requests faults)).toSpec.Invariant (fun s => OfAppInv s.db) :=
+  Check.Service.ofApp_invariant ofAppSpec ofAppRouter NotesDb.empty requests (·.status)
+    (fun _ => []) faults (Model.Rpc.Server.any _ _) (fun _ _ => ["v1"]) (fun _ _ => []) 0
+    (TableMap.every_empty _) ofAppSpec_keeps
+
+abbrev OfAppState := Check.Service.State Request NotesDb String Nat Unit
+local instance : BEq OfAppState := instBEqOfDecidableEq
+
+def checkDbProofKitOk : Bool :=
+  let mkLb (mode : CheckDbStore) : Loopback CheckDbStore Db.NoCmd := {
+    router := checkDbRouter
+    db := mode
+    runQuery := fun m db q =>
+      match q.runQuery m db with
+      | .ok a => .ok a
+      | .error e => .aborted e
+    runCmd := fun _ _ _ c => nomatch c }
+  let (_, rAllowed) := (mkLb (.active "bob" true)).send checkDbReq
+  let (_, rForbid) := (mkLb (.active "bob" false)).send checkDbReq
+  let (_, rNone) := (mkLb .noneSession).send checkDbReq
+  let (_, rAbort) := (mkLb .abortSession).send checkDbReq
+  let lbFail : Loopback CheckDbStore Db.NoCmd := {
+    mkLb (.active "bob" true) with
+    runQuery := fun _ _ _ => .failed .unavailable }
+  let lbUnk : Loopback CheckDbStore Db.NoCmd := {
+    mkLb (.active "bob" true) with
+    runQuery := fun _ _ _ => .unknown "timeout" }
+  let (_, rFail) := lbFail.send checkDbReq
+  let (_, rUnk) := lbUnk.send checkDbReq
+  rAllowed.status == 200 && bodyText rAllowed == "admin:bob"
+    && rForbid.status == 403
+    && rNone.status == 401
+    && rAbort.status == 401
+    && rFail.status == 503
+    && rUnk.status == 504
+
+def readCongrProofKitOk : Bool :=
+  let adaNote : Note := { id := 1, author := "ada", body := "visible" }
+  let bobSecret : Note := { id := 99, author := "bob", body := "invisible-secret" }
+  let db1 : NotesDb := { notes := TableMap.ofList [(1, adaNote)] }
+  let db2 : NotesDb := { notes := TableMap.ofList [(99, bobSecret), (1, adaNote)] }
+  let (_, resp1) := (viewerNotesLb db1 1 2).runProgram ((viewerNotesProg "ada").mapCmd fun c => nomatch c)
+  let (_, resp2) := (viewerNotesLb db2 77 900).runProgram ((viewerNotesProg "ada").mapCmd fun c => nomatch c)
+  resp1 == resp2 && resp1.status == 200 && (bodyText resp1).startsWith "ada:1:"
+
+def ofAppProofKitOk : Bool :=
+  let reqs : List Request := [
+    { method := .post, path := ["tagged"], body := "ok".toUTF8 },
+    { method := .post, path := ["tagged"], body := (String.ofList (List.replicate 50 'x')).toUTF8 }
+  ]
+  let setup := ofAppSetup reqs { storeFails := 1, callUnknowns := 1 }
+  let props : List (Check.Property OfAppState) := [
+    .always "every stored note body is ≤ 40 chars" (fun s => decide (OfAppInv s.db)),
+    .sometimes "tagged write commits with 201" (fun s => s.results.any (·.2 == 201)),
+    .sometimes "oversized tagged write aborts with 422" (fun s => s.results.any (·.2 == 422)),
+    .sometimes "store failure returns 503" (fun s => s.results.any (·.2 == 503)),
+    .sometimes "callUnknown fallback commits" (fun s => s.db.notes.entries.any (·.2.body == "fallback:ok"))
+  ]
+  let report := Check.search (Check.Service.model setup) props {} Check.Service.Label.kind
+  report.ok
 
 def tests : List (String × Bool) :=
   let lb0 := startNotesLb appRouter (now_ms := 200_000)
@@ -1289,31 +1637,37 @@ where
         unitOk && c1.status == 201 && bodyText c1 == "id=1"
           && c2.status == 200 && bodyText c2 == "cleared"
           && lbCmd2.db.notes.rows.length == 1),
-    ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.write (allowGet := true) with 405 without mutating DB",
-      let headSub : SubRouter NotesDb ParentCmd Unit := {
-        endpoints := [
-          Endpoint.read "read-get" (.get (.seg "read-get")) .anon RoutePolicy.api fun () () _ () =>
-            return Response.text "ok",
-          Endpoint.write "write-get" (.get (.seg "write-get")) .anon RoutePolicy.api
-            (fun () () _ () => do
-              match ← RouteProgram.runTxn .bump with
-              | .ok n => return Response.text s!"wrote={n.toInt}"
-              | _ => return Response.text "err" 500)
-            (allowGet := true)
-        ] }
-      let runParentCmd : ∀ {β : Type}, ParentCmd β → TxnM NotesDb String β
-        | _, .bump => do
-          let n ← addTxn "cb" "once"
-          return n.id
-        | _, .clear => pure ()
-      let lb0 := Loopback.ofSchema (Router.empty.mount headSub) runParentCmd NotesDb.empty
-      let (lb1, rHeadRead) := lb0.send { method := .head, path := ["read-get"] }
-      let (lb2, rHeadWrite) := lb1.send { method := .head, path := ["write-get"] }
-      let (lb3, rGetWrite) := lb2.send { method := .get, path := ["write-get"] }
-      rHeadRead.status == 200
-        && rHeadWrite.status == 405 && rHeadWrite.header? "allow" == some "GET"
-        && lb2.db.notes.rows.isEmpty && lb2.commits == 0
-        && rGetWrite.status == 200 && lb3.db.notes.rows.length == 1) ]
+      ("proof kit: DB-backed AuthScheme.checkDb enforces 403 on .forbidden, 401 on .revoked (none/abort), and 503/504 on store faults",
+        checkDbProofKitOk),
+      ("proof kit: Loopback.runProgram_read_congr yields identical Response across different commits and invisible rows",
+        readCongrProofKitOk),
+      ("proof kit: Check.Service.ofApp model-checks App.Spec + Router with default Model.Rpc.Server.any and faults",
+        ofAppProofKitOk),
+      ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.write (allowGet := true) with 405 without mutating DB",
+        let headSub : SubRouter NotesDb ParentCmd Unit := {
+          endpoints := [
+            Endpoint.read "read-get" (.get (.seg "read-get")) .anon RoutePolicy.api fun () () _ () =>
+              return Response.text "ok",
+            Endpoint.write "write-get" (.get (.seg "write-get")) .anon RoutePolicy.api
+              (fun () () _ () => do
+                match ← RouteProgram.runTxn .bump with
+                | .ok n => return Response.text s!"wrote={n.toInt}"
+                | _ => return Response.text "err" 500)
+              (allowGet := true)
+          ] }
+        let runParentCmd : ∀ {β : Type}, ParentCmd β → TxnM NotesDb String β
+          | _, .bump => do
+            let n ← addTxn "cb" "once"
+            return n.id
+          | _, .clear => pure ()
+        let lb0 := Loopback.ofSchema (Router.empty.mount headSub) runParentCmd NotesDb.empty
+        let (lb1, rHeadRead) := lb0.send { method := .head, path := ["read-get"] }
+        let (lb2, rHeadWrite) := lb1.send { method := .head, path := ["write-get"] }
+        let (lb3, rGetWrite) := lb2.send { method := .get, path := ["write-get"] }
+        rHeadRead.status == 200
+          && rHeadWrite.status == 405 && rHeadWrite.header? "allow" == some "GET"
+          && lb2.db.notes.rows.isEmpty && lb2.commits == 0
+          && rGetWrite.status == 200 && lb3.db.notes.rows.length == 1) ]
 
 def performRouterCall (edgeHits : IO.Ref Nat) (signIn? : Option OAuth.SignIn)
     (req : RouterCall) (deadline_ms : Nat) : IO (Rpc.Reply RouterReply) := do

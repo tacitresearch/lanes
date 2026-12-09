@@ -30,6 +30,14 @@ def Server.read {S Q A E R : Type} (server : Server S Q A E) (read : R → Reply
     | .unknown => some s
   event := server.event
 
+/-- Permissive stateless remote service model: accepts every call and allows any answer `a : A`
+(as well as `.unknown` timeouts/losses in `Server.step`) with no unsolicited events. -/
+def Server.any (Q A : Type) : Server Unit Q A Empty where
+  init := ()
+  receive _ _ := ()
+  answer _ _ _ := some ()
+  event _ e := nomatch e
+
 /-- Pending call ids together with the server's internal state. -/
 structure State (S : Type) where
   pending : List Nat

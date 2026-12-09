@@ -58,8 +58,8 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 
 | Claim | Theorem |
 | --- | --- |
-| A command that commits changes only its account's rows | `others_kept` |
-| `Valid` (windows and failed log-ins within bounds, posts and follows name members) in every state `Check.Service.model` reaches of requests through `Web.router` | `valid_service` |
+| A command that commits changes only its account's rows across all seven tables (including `sessions`) | `others_kept` |
+| `Valid` (windows and failed log-ins within bounds, posts and follows name members, keyed `members` and `sessions`) in every state `Check.Service.model` reaches of requests through `Web.router` (including via `Check.Service.ofApp`) | `valid_service`, `valid_ofApp` |
 | `Valid` in every run of the store (`DbM.Store.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
 | `Valid` in every database the store holds running `spec` as SQL (`App.Spec.invariant_sql`) | `social_invariant_sql` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
@@ -67,6 +67,8 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | An `apiChangeTxn` retried with its `(n, seq)` and action is answered as recorded and writes nothing; another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
 | The router requires a logged-in user on exactly the endpoints named in `router_protected`, and a request not logged in that only those match is answered before the database or the password work | `router_protected`, `router_protected_requires_auth`, `router_requires_auth` |
 | A browser `POST` failing CSRF — cross-origin (`Request.sameOrigin`) on anonymous `/signup` and `/login`, or cross-origin or missing its per-session form token (`Auth.checkForm`) when logged in — is answered before the database or the password work | `router_enforces_csrf` |
+| Every write command `.txn c` reachable in `((Web.router config s).decide req)` for a `/api` request authenticated as `a` (`Web.apiAuthScheme`) acts strictly as `a.user.name` (`RouteProgram.CommandsHold`) | `api_commands_as_caller` |
+| `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on `slug`'s member row and `slug`'s posts — even when `commits`, `sessions`, `failures`, `apiKeys`, `follows`, `windows`, and other accounts' `members` and `posts` differ — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
 
 ## What is checked
 

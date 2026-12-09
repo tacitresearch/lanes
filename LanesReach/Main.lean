@@ -410,7 +410,13 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && libraryProduction `Lanes.Web.IO.App
         && libraryProduction `Lanes.Db.Jobs
         && !libraryProduction `Lanes.Db.JobsSound
-        && !libraryProduction `Lanes.Testing)]
+        && !libraryProduction `Lanes.Testing),
+    ("write-set allow-list gate flags a guarded store/serving bypass in an `App.Spec`-gated app "
+      ++ "and passes when only allow-listed entrypoints are called",
+      siteFacts.writeBypasses site.gated (specPrefix := ns ++ `page) (guarded := [ns ++ `client])
+        == #[⟨ns ++ `page, ns ++ `client⟩]
+        && (siteFacts.writeBypasses site.gated (specPrefix := ns ++ `page) (guarded := [ns ++ `step])).isEmpty
+        && (siteFacts.writeBypasses site.gated (guarded := [ns ++ `client])).isEmpty)]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0)]
     ++ twinsFixture ++ (← lintFixture) ++ Names.fixture
   for (name, ok) in results do
@@ -440,6 +446,10 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   for t in package.gated do
     unless facts.env.contains t do
       findings := findings ++ [⟨"Axioms", s!"the gated `{t}` is in no module that was read"⟩]
+  for b in facts.writeBypasses package.gated do
+    let file := ((moduleOf facts.env b.caller).map fun m => s!"{dir}/{modulePath m}").getD dir
+    findings := findings ++ [⟨file, s!"write-set bypass: `{b.caller}` directly references `{b.target}` "
+      ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Spec`"⟩]
   let unrun := analysis.unrun.toList
   let listed := fun (name : String) => entries.any fun e => e.package == package.name && e.name == name
   let open_ := unrun.filter fun v => !listed v.definition.toString

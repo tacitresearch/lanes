@@ -19,6 +19,15 @@ import Lanes.Semantics
 /-- info: 'Lanes.Model.Refines.preserves_invariant' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Model.Refines.preserves_invariant
 
+/-- info: 'Lanes.Model.Spec.StepInvariant.of_under' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Model.Spec.StepInvariant.of_under
+
+/-- info: 'Lanes.Model.Spec.StepInvariant.mtr' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Model.Spec.StepInvariant.mtr
+
+/-- info: 'Lanes.Model.Refines.preserves_stepInvariant' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Model.Refines.preserves_stepInvariant
+
 /-- info: 'Lanes.Model.LeadsTo.trans' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Model.LeadsTo.trans
 

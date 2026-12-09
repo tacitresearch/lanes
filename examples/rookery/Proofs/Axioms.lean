@@ -57,3 +57,12 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Rookery.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.router_enforces_csrf
+
+/-- info: 'Rookery.valid_ofApp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.valid_ofApp
+
+/-- info: 'Rookery.api_commands_as_caller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_commands_as_caller
+
+/-- info: 'Rookery.profile_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.profile_confidential

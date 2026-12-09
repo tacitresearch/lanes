@@ -140,6 +140,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.Service.Routes.serving_mint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Routes.serving_mint
 
+/-- info: 'Lanes.Check.Service.ofApp_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.ofApp_invariant
+
 -- Lanes.Check.ServiceStoreSound
 /-- info: 'Lanes.Check.Service.refines_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.refines_store

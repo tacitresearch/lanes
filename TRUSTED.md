@@ -824,6 +824,21 @@ the store `main` chooses.
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
 
+### SQL compilation
+
+`Lanes/Services/Postgres/Sql.lean`, 828 lines\
+`Lanes/Services/Sqlite/Sql.lean`, 513 lines
+
+- **Does:** Compiles typed `Db.SqlOp` table operations, `WhereClause` predicates, `SetClause`
+  assignments, DDL, and `Db.MigrationOp` schema migrations into backend SQL text and positional
+  parameter arrays for PostgreSQL (`Postgres.Sql.sqlOpSql`) and SQLite (`Sqlite.Sql.sqlOpSql`).
+- **Trusted:** `DbM.runViaSql_eq_run` proves every `TableRef` operation against the pure relational
+  evaluator `SqlOp.exec`. That the emitted SQL strings and parameter bindings evaluate on
+  PostgreSQL and SQLite identically to `SqlOp.exec` (including `NOT EXISTS` unique-clash guards,
+  three-valued `NOT`, and `LIKE` escaping) is trusted and checked against live PostgreSQL 16/17/18
+  and SQLite 3.52.0 in the oracle and parity suites (`LanesTests/Oracle/Service/Db.lean`,
+  `LanesTests/Oracle/Service/Edges.lean`, `LanesTests/Sqlite/Sql.lean`, `LanesTests/StoreParity.lean`).
+
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\

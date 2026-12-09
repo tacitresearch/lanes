@@ -19,6 +19,7 @@ public import Lanes.Outside.Events
 public import Lanes.Outside.Idempotent
 public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.PubSub
+public import Lanes.Proof.DbSimp
 public import Lanes.Proof.List
 public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound

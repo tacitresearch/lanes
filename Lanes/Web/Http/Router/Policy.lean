@@ -491,4 +491,242 @@ theorem guard_authz {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A :
     have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr (hbody limit hm)
     simp [hnot, hc]
 
+/-- Verdict of evaluating `AuthScheme.checkDb` on `(db, m)` for a request: `.allowed` (active session
+passing `authz`), `.forbidden` (active session failing `authz`), or `.revoked` (revoked/expired/aborted
+session). -/
+inductive CheckDbVerdict where
+  | allowed
+  | forbidden
+  | revoked
+  deriving DecidableEq, Repr
+
+/-- **DB-backed AuthZ & session-revocation guard theorem (`guard_authz_checkDb`).**
+When `scheme.checkDb = some q` and `auth = some a` (passing body-size and CSRF checks), `guard`
+issues only the read-only query `q a.user a.sessionKey`, and its continuation immediately returns
+`onForbidden` (`403`) whenever `q` yields `some u` with `authz u = false`, `onUnauthenticated` (`401`)
+whenever `q` yields `none` or `.aborted _` under `policy.auth = .required`, and `503`/`504` on
+`.failed`/`.unknown`, never invoking `run` or any write transaction. -/
+theorem guard_authz_checkDb {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A))
+    {q : U → String → QueryM S E (Option U)} {a : AuthenticatedAs U}
+    (hdb : scheme.checkDb = some q)
+    (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
+    (hcsrf : policy.csrf = true → ctx.request.method.isMutating = true →
+      scheme.checkCsrf ctx.request (some a) = true) :
+    guard scheme policy authz formatErr ctx (some a) run =
+      .query (q a.user a.sessionKey) (guard.afterDbCheck scheme policy authz formatErr ctx run a) ∧
+    (∀ u, authz u = false →
+      guard.afterDbCheck scheme policy authz formatErr ctx run a (.ok (some u)) =
+        .done (.response (scheme.onForbidden ctx.request))) ∧
+    (policy.auth = .required →
+      guard.afterDbCheck scheme policy authz formatErr ctx run a (.ok none) =
+        .done (.response (scheme.onUnauthenticated ctx.request)) ∧
+      ∀ e, guard.afterDbCheck scheme policy authz formatErr ctx run a (.aborted e) =
+        .done (.response (scheme.onUnauthenticated ctx.request))) ∧
+    (∀ why, guard.afterDbCheck scheme policy authz formatErr ctx run a (.failed why) =
+      .done (.response (formatErr ctx.request 503 "temporary error, please try again"))) ∧
+    (∀ why, guard.afterDbCheck scheme policy authz formatErr ctx run a (.unknown why) =
+      .done (.response (formatErr ctx.request 504 "request outcome unknown"))) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx (some a) run =
+      .query (q a.user a.sessionKey) (guard.afterDbCheck scheme policy authz formatErr ctx run a) := by
+    unfold guard.checkAuth
+    have hcond : (policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request (some a)) = false := by
+      cases hcp : policy.csrf with
+      | false => simp
+      | true =>
+        cases hmp : ctx.request.method.isMutating with
+        | false => simp
+        | true => simp [hcsrf hcp hmp]
+    cases hp : policy.auth <;> simp [hcond, hdb]
+  have hg : guard scheme policy authz formatErr ctx (some a) run =
+      .query (q a.user a.sessionKey) (guard.afterDbCheck scheme policy authz formatErr ctx run a) := by
+    unfold guard
+    cases hm : policy.maxBodyBytes with
+    | none => exact hc
+    | some limit =>
+      have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr (hbody limit hm)
+      simp [hnot, hc]
+  refine ⟨hg, ?_, ?_, fun _ => rfl, fun _ => rfl⟩
+  · intro u hdeny
+    simp [guard.afterDbCheck, hdeny]
+  · intro hreq
+    simp [guard.afterDbCheck, hreq]
+
+/-! ### Principal → command write authorization (`RouteProgram.CommandsHold`) -/
+
+namespace RouteProgram
+
+universe w
+
+/-- Every write command `.txn c` reachable in `p` (across all query, watch, transaction, outside
+call, and offload outcomes) satisfies `Allowed c`. -/
+def CommandsHold {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) {α : Type w} :
+    RouteProgram.Of S Cmd E C A α → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, CommandsHold Allowed (k o)
+  | .watch _ k => ∀ o, CommandsHold Allowed (k o)
+  | .txn c k => Allowed c ∧ ∀ o, CommandsHold Allowed (k o)
+  | .call _ _ k => ∀ r, CommandsHold Allowed (k r)
+  | .offload _ k => ∀ b, CommandsHold Allowed (k b)
+
+theorem CommandsHold.map {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α α' : Type w} (f : α → α') :
+    ∀ {p : RouteProgram.Of S Cmd E C A α}, CommandsHold Allowed p → CommandsHold Allowed (p.map f)
+  | .done _, _ => trivial
+  | .query _ _, h => fun o => CommandsHold.map f (h o)
+  | .watch _ _, h => fun o => CommandsHold.map f (h o)
+  | .txn _ _, h => ⟨h.1, fun o => CommandsHold.map f (h.2 o)⟩
+  | .call _ _ _, h => fun r => CommandsHold.map f (h r)
+  | .offload _ _, h => fun b => CommandsHold.map f (h b)
+
+theorem CommandsHold.mapResponse {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Response → Response)
+    {p : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+    (h : CommandsHold Allowed p) : CommandsHold Allowed (p.mapResponse f) :=
+  CommandsHold.map (RouteResult.mapResponse f) h
+
+theorem CommandsHold.bind {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α α' : Type w}
+    {p : RouteProgram.Of S Cmd E C A α} {k : α → RouteProgram.Of S Cmd E C A α'}
+    (hp : CommandsHold Allowed p) (hk : ∀ a, CommandsHold Allowed (k a)) :
+    CommandsHold Allowed (p.bind k) := by
+  induction p with
+  | done a => exact hk a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ ih => exact fun o => ih o (hp o)
+  | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
+/-- Every read-only `ReadProgram.Of` (`Cmd = Db.NoCmd`) lifted to `Cmd` vacuously satisfies
+`CommandsHold Allowed` for every predicate `Allowed`. -/
+theorem CommandsHold.ofRead {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) {α : Type w}
+    (f : ∀ {β : Type}, Db.NoCmd β → Cmd β := fun c => nomatch c) :
+    ∀ p : ReadProgram.Of S E C A α, CommandsHold Allowed (p.mapCmd f)
+  | .done _ => trivial
+  | .query _ k => fun o => CommandsHold.ofRead Allowed f (k o)
+  | .watch _ k => fun o => CommandsHold.ofRead Allowed f (k o)
+  | .txn c _ => nomatch c
+  | .call _ _ k => fun r => CommandsHold.ofRead Allowed f (k r)
+  | .offload _ k => fun b => CommandsHold.ofRead Allowed f (k b)
+
+end RouteProgram
+
+/-- `guard` preserves `RouteProgram.CommandsHold`: when `checkDb = none`, `run` is only called on
+`auth` passing `authz` (or `none` when `policy.auth = .any`); when `checkDb = some _`, `run` is
+called on `some a'` with `authz a'.user = true` (or `none` when `policy.auth = .any`). -/
+theorem guard_commandsHold {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (auth : Option (AuthenticatedAs U))
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A))
+    (Allowed : ∀ {β : Type}, Cmd β → Prop)
+    (hrun : ∀ auth',
+      (scheme.checkDb = none → auth' = auth) →
+      (policy.auth = .required → ∃ a, auth' = some a ∧ authz a.user = true) →
+      (∀ a, auth' = some a → authz a.user = true) →
+      RouteProgram.CommandsHold Allowed (run auth')) :
+    RouteProgram.CommandsHold Allowed (guard scheme policy authz formatErr ctx auth run) := by
+  have hcheck : RouteProgram.CommandsHold Allowed
+      (guard.checkAuth scheme policy authz formatErr ctx auth run) := by
+    unfold guard.checkAuth
+    cases hp : policy.auth with
+    | required =>
+      cases ha : auth with
+      | none => trivial
+      | some a =>
+        dsimp only
+        split
+        · trivial
+        · cases hdb : scheme.checkDb with
+          | none =>
+            dsimp only
+            by_cases hz : authz a.user = true
+            · simp only [hz, ↓reduceIte, guard.finalize]
+              exact RouteProgram.CommandsHold.mapResponse _ (hrun (some a) (fun _ => ha.symm)
+                (fun _ => ⟨a, rfl, hz⟩) (fun _ h => by cases h; exact hz))
+            · have hzf : authz a.user = false := Bool.eq_false_iff.mpr hz
+              simp only [hzf]; trivial
+          | some q =>
+            dsimp only [RouteProgram.CommandsHold]
+            intro o
+            cases o with
+            | ok val =>
+              cases val with
+              | none => simp only [guard.afterDbCheck, hp]; trivial
+              | some u =>
+                simp only [guard.afterDbCheck]
+                by_cases hz : authz u = true
+                · simp only [hz, ↓reduceIte, guard.finalize]
+                  exact RouteProgram.CommandsHold.mapResponse _
+                    (hrun (some { a with user := u }) (fun h => by simp [hdb] at h)
+                      (fun _ => ⟨_, rfl, hz⟩) (fun _ h => by cases h; exact hz))
+                · have hzf : authz u = false := Bool.eq_false_iff.mpr hz
+                  simp only [hzf]; trivial
+            | aborted _ => simp only [guard.afterDbCheck, hp]; trivial
+            | failed _ => trivial
+            | unknown _ => trivial
+    | any =>
+      dsimp only
+      split
+      · trivial
+      · cases hdb : scheme.checkDb with
+        | none =>
+          cases ha : auth with
+          | none =>
+            dsimp only [guard.finalize]
+            exact RouteProgram.CommandsHold.mapResponse _ (hrun none (fun _ => ha.symm)
+              (fun h => by simp [hp] at h) (fun _ h => by cases h))
+          | some a =>
+            dsimp only
+            by_cases hz : authz a.user = true
+            · simp only [hz, ↓reduceIte, guard.finalize]
+              exact RouteProgram.CommandsHold.mapResponse _ (hrun (some a) (fun _ => ha.symm)
+                (fun h => by simp [hp] at h) (fun _ h => by cases h; exact hz))
+            · have hzf : authz a.user = false := Bool.eq_false_iff.mpr hz
+              simp only [hzf]; trivial
+        | some q =>
+          cases ha : auth with
+          | none =>
+            dsimp only [guard.finalize]
+            exact RouteProgram.CommandsHold.mapResponse _ (hrun none (fun h => by simp [hdb] at h)
+              (fun h => by simp [hp] at h) (fun _ h => by cases h))
+          | some a =>
+            dsimp only [RouteProgram.CommandsHold]
+            intro o
+            cases o with
+            | ok val =>
+              cases val with
+              | none =>
+                simp only [guard.afterDbCheck, hp, guard.finalize]
+                exact RouteProgram.CommandsHold.mapResponse _ (hrun none (fun h => by simp [hdb] at h)
+                  (fun h => by simp [hp] at h) (fun _ h => by cases h))
+              | some u =>
+                simp only [guard.afterDbCheck]
+                by_cases hz : authz u = true
+                · simp only [hz, ↓reduceIte, guard.finalize]
+                  exact RouteProgram.CommandsHold.mapResponse _
+                    (hrun (some { a with user := u }) (fun h => by simp [hdb] at h)
+                      (fun h => by simp [hp] at h) (fun _ h => by cases h; exact hz))
+                · have hzf : authz u = false := Bool.eq_false_iff.mpr hz
+                  simp only [hzf]; trivial
+            | aborted _ =>
+              simp only [guard.afterDbCheck, hp, guard.finalize]
+              exact RouteProgram.CommandsHold.mapResponse _ (hrun none (fun h => by simp [hdb] at h)
+                (fun h => by simp [hp] at h) (fun _ h => by cases h))
+            | failed _ => trivial
+            | unknown _ => trivial
+  unfold guard
+  cases hmb : policy.maxBodyBytes with
+  | none => exact hcheck
+  | some limit =>
+    dsimp only
+    by_cases hsz : limit < ctx.request.body.size
+    · simp only [hsz, ↓reduceIte]; trivial
+    · simp only [hsz, ↓reduceIte]; exact hcheck
+
 end Lanes.Http

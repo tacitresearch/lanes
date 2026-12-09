@@ -6,13 +6,14 @@ module
 
 public import Lanes.Check.Dst
 public import Lanes.Check.Lasso
+public import Lanes.Db.AppSpec
 public import Lanes.Db.Memory
 public import Lanes.Db.Program
 public import Lanes.Model.Rpc
 public import Lanes.Web.LiveState
 public import Lanes.Web.Http.Router
 
-/-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails. -/
+/-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails (`Check.Service.ofApp`). -/
 
 @[expose] public section
 
@@ -488,6 +489,36 @@ def Routes.decide {Cmd : Type → Type v} {S E OQ OA C A R : Type}
     (request : Request) : Program S E OQ OA R :=
   let request := Router.prepareRequest request
   rt.task observe (router.decide request)
+
+/-- Build a `Service.Setup` for HTTP requests through `router` against `spec.handler`, defaulting
+`outside` to permissive `Model.Rpc.Server.any` so route-level `.call`s model-check and verify via
+`Service.ofApp_invariant` with zero boilerplate. (`App.Worker.call` is an `Async` IO closure, so
+multi-worker checks compose `Worker.program` with a vendor `Rpc.Server`, while `App.Spec.invariant_sql`
+covers routes, workers, and prunes together.) -/
+def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
+    (spec : App.Spec S E Cmd) (router : Router S Cmd E C A)
+    (initDb : S) (requests : List Request)
+    (observe : Response → R)
+    (draws : Request → List ByteArray := fun _ => [])
+    (faults : Faults := {})
+    {D : Type} {OE : Type}
+    (outside : Model.Rpc.Server D C A OE := by exact Model.Rpc.Server.any _ _)
+    (answers : D → Nat → List A := fun _ _ => [])
+    (clock : S → Nat → List Nat := fun _ _ => [])
+    (now_ms : Nat := 0) :
+    Setup Request S E C A R D OE where
+  task req :=
+    ({ cmd := fun c => spec.handler.run c
+       liftCall := id
+       projectReply := id
+       draws := draws req } : Routes Cmd S E C A C A).decide router observe req
+  db := initDb
+  todo := requests
+  outside := outside
+  answers := answers
+  clock := clock
+  now_ms := now_ms
+  faults := faults
 
 end Routes
 

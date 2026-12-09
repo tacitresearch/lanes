@@ -259,6 +259,63 @@ def Facts.uses (f : Facts) : Array Name := Id.run do
         if f.production d && !f.judged d then found := found.insert d
   return found.toArray.qsort (·.toString < ·.toString)
 
+/-- Guarded store, driver, worker, pruner, and serving namespaces that an `App.Spec`-gated
+application's production code may never call directly: every store write, worker, pruner, and server
+must enter through the allow-listed `Lanes.App.{run, withStore}` (and `<Service>.App.backend`)
+surface so `App.Spec.alphabet` covers every write. -/
+def storeAndServeGuarded : List Name :=
+  [`Lanes.Db.Store, `Lanes.Db.Driver, `Lanes.Db.Memory.Database,
+   `Lanes.Db.Worker, `Lanes.Db.Pruner,
+   `Lanes.Http.Site, `Lanes.Http.serve, `Lanes.Http.Cores,
+   `Lanes.Postgres.Database, `Lanes.Postgres.Pool, `Lanes.Postgres.Typed,
+   `Lanes.Sqlite.Database, `Lanes.Sqlite.Session,
+   `Lanes.App.StoreBackend.mk, `Lanes.App.StoreBackend.withOpened,
+   `Lanes.App.start]
+
+/-- A direct reference from an `App.Spec`-gated application's production code into a guarded store,
+worker, or serving declaration outside the allow-listed `App.run` / `App.withStore` surface. -/
+structure WriteBypass where
+  caller : Name
+  target : Name
+  deriving BEq, Repr
+
+/-- Whether `theorem_`'s statement (looking through non-executable definitions and `Prop`s) names a
+constant under `pre`. -/
+def Facts.mentionsPrefix (f : Facts) (pre : Name) (theorem_ : Name) : Bool := Id.run do
+  let some info := f.env.find? theorem_ | return false
+  let mut seen : Std.HashSet Name := {}
+  let mut work := info.type.getUsedConstants
+  while !work.isEmpty do
+    let c := work.back!
+    work := work.pop
+    if seen.contains c then continue
+    seen := seen.insert c
+    if pre == c || pre.isPrefixOf c then return true
+    if !f.executable c then work := work ++ f.through c
+  return false
+
+/-- Allow-list write-set closure gate: when any theorem in `gated` mentions `specPrefix`
+(`Lanes.App.Spec`), every production constant of the application (`f.judged c`) is checked so that
+none directly references any declaration in `guarded`. -/
+def Facts.writeBypasses (f : Facts) (gated : List Name)
+    (specPrefix : Name := `Lanes.App.Spec)
+    (guarded : List Name := storeAndServeGuarded) : Array WriteBypass := Id.run do
+  unless gated.any (f.mentionsPrefix specPrefix) do return #[]
+  let replaced := csimpReplacements f.env
+  let isGuarded (d : Name) : Bool :=
+    guarded.any fun g => g == d || g.isPrefixOf d
+  let mut seen : Std.HashSet (Name × Name) := {}
+  let mut found : Array WriteBypass := #[]
+  for (c, _) in f.env.constants.map₁ do
+    if f.judged c then
+      for d in refs f.env replaced c do
+        if !f.judged d && isGuarded d && !seen.contains (c, d) then
+          seen := seen.insert (c, d)
+          found := found.push ⟨c, d⟩
+  return found.qsort fun x y =>
+    if x.caller.toString != y.caller.toString then x.caller.toString < y.caller.toString
+    else x.target.toString < y.target.toString
+
 /-- The production declarations of the judged modules that an importer can name: Lean gives a
 declaration outside a `public section`, or marked `private`, a private name. -/
 def Facts.publicRoots (f : Facts) : Array Name := Id.run do
