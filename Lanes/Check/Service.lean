@@ -490,9 +490,11 @@ def Routes.decide {Cmd : Type → Type v} {S E OQ OA C A R : Type}
   let request := Router.prepareRequest request
   rt.task observe (router.decide request)
 
-/-- Build a `Service.Setup` directly from an `App.Spec S E Cmd` and `Http.Router S Cmd E C A`,
-defaulting `outside` to permissive `Model.Rpc.Server.any C A` so applications with or without
-route-level `.call`s model-check and verify via `Service.ofApp_invariant` with zero boilerplate. -/
+/-- Build a `Service.Setup` for HTTP requests through `router` against `spec.handler`, defaulting
+`outside` to permissive `Model.Rpc.Server.any` so route-level `.call`s model-check and verify via
+`Service.ofApp_invariant` with zero boilerplate. (`App.Worker.call` is an `Async` IO closure, so
+multi-worker checks compose `Worker.program` with a vendor `Rpc.Server`, while `App.Spec.invariant_sql`
+covers routes, workers, and prunes together.) -/
 def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
     (spec : App.Spec S E Cmd) (router : Router S Cmd E C A)
     (initDb : S) (requests : List Request)

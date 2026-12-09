@@ -1642,10 +1642,35 @@ where
       ("proof kit: Loopback.runProgram_read_congr yields identical Response across different commits and invisible rows",
         readCongrProofKitOk),
       ("proof kit: Check.Service.ofApp model-checks App.Spec + Router with default Model.Rpc.Server.any and faults",
-        ofAppProofKitOk) ]
+        ofAppProofKitOk),
+      ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.write (allowGet := true) with 405 without mutating DB",
+        let headSub : SubRouter NotesDb ParentCmd Unit := {
+          endpoints := [
+            Endpoint.read "read-get" (.get (.seg "read-get")) .anon RoutePolicy.api fun () () _ () =>
+              return Response.text "ok",
+            Endpoint.write "write-get" (.get (.seg "write-get")) .anon RoutePolicy.api
+              (fun () () _ () => do
+                match ← RouteProgram.runTxn .bump with
+                | .ok n => return Response.text s!"wrote={n.toInt}"
+                | _ => return Response.text "err" 500)
+              (allowGet := true)
+          ] }
+        let runParentCmd : ∀ {β : Type}, ParentCmd β → TxnM NotesDb String β
+          | _, .bump => do
+            let n ← addTxn "cb" "once"
+            return n.id
+          | _, .clear => pure ()
+        let lb0 := Loopback.ofSchema (Router.empty.mount headSub) runParentCmd NotesDb.empty
+        let (lb1, rHeadRead) := lb0.send { method := .head, path := ["read-get"] }
+        let (lb2, rHeadWrite) := lb1.send { method := .head, path := ["write-get"] }
+        let (lb3, rGetWrite) := lb2.send { method := .get, path := ["write-get"] }
+        rHeadRead.status == 200
+          && rHeadWrite.status == 405 && rHeadWrite.header? "allow" == some "GET"
+          && lb2.db.notes.rows.isEmpty && lb2.commits == 0
+          && rGetWrite.status == 200 && lb3.db.notes.rows.length == 1) ]
 
 def performRouterCall (edgeHits : IO.Ref Nat) (signIn? : Option OAuth.SignIn)
-    (callId : Nat) (req : RouterCall) (deadline_ms : Nat) : IO (Rpc.Reply RouterReply) := do
+    (req : RouterCall) (deadline_ms : Nat) : IO (Rpc.Reply RouterReply) := do
   match req with
   | .edgeCompute =>
     edgeHits.modify (· + 1)
@@ -1653,7 +1678,7 @@ def performRouterCall (edgeHits : IO.Ref Nat) (signIn? : Option OAuth.SignIn)
   | .oauth c =>
     match signIn? with
     | some signIn =>
-      match ← signIn.performCall callId c deadline_ms with
+      match ← signIn.performCall c deadline_ms with
       | .answer r => return .answer (.oauth r)
       | .unknown => return .unknown
     | none => return .answer (.oauth (.error .unknownProvider))

@@ -237,12 +237,12 @@ def head (s : Settings) (file : Nat) : IO (Option Nat) := do
   | some (.found info) => return some info.size
   | _ => return none
 
-def performCall (s : Settings) (signIn : OAuth.SignIn) (callId : Nat)
+def performCall (s : Settings) (signIn : OAuth.SignIn)
     (req : ShelfCall) (deadline_ms : Nat) : IO (Rpc.Reply ShelfReply) := do
   match req with
   | .headObject file => return .answer (.headObject (← head s file))
   | .oauth c =>
-    match ← signIn.performCall callId c deadline_ms with
+    match ← signIn.performCall c deadline_ms with
     | .answer r => return .answer (.oauth r)
     | .unknown => return .unknown
 

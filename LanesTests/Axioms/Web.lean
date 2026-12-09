@@ -1210,6 +1210,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.forall_routes_auth_pure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.forall_routes_auth_pure
 
+/-- info: 'Lanes.Http.Router.findEndpoint_head_allowHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_head_allowHead
+
 -- Lanes.Web.Http.Router.Policy
 /-- info: 'Lanes.Http.guard_authz_checkDb' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.guard_authz_checkDb

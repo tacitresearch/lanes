@@ -326,7 +326,7 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 242 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 233 lines\
 `Lanes/Web/IO/App.lean`, 243 lines
 
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
@@ -442,7 +442,7 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 233 lines
+`Lanes/Web/IO/SignIn.lean`, 235 lines
 
 - **Trusted:**
   - It prints no secrets.

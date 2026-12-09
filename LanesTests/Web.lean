@@ -288,7 +288,7 @@ own: one more is answered `503` before its work begins, and once one is done the
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
-  let opts : ServeOptions Unit Unit := { call := fun _ () _ => do
+  let opts : ServeOptions Unit Unit := { call := fun () _ => do
     entered.resolve ()
     discard <| IO.wait release.result?
     return .answer () }
