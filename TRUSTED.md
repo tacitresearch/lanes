@@ -325,14 +325,14 @@ Trusted of every C file (`native/`):
 `Lanes/Runtime/IO/Runner.lean`, 223 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router/Run.lean`, 57 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 229 lines\
-`Lanes/Web/IO/App.lean`, 207 lines
+`Lanes/Web/IO/Router/Run.lean`, 65 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 242 lines\
+`Lanes/Web/IO/App.lean`, 243 lines
 
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
-  core's `Db.Driver`, a live token minted inline, and the other offloaded operations
-  (`OffloadOp.ext` effects) plus `.ext`-bearing streaming pulls via
+  core's `Db.Driver`, a live token minted inline, `OffloadOp.randomBytes`, and the offloaded operations
+  (`OffloadOp.compute` and modelled `.call`s via `ServeOptions.call`) plus streaming pulls via
   `Cores.Place.offloadCancellable`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
@@ -442,7 +442,7 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 225 lines
+`Lanes/Web/IO/SignIn.lean`, 233 lines
 
 - **Trusted:**
   - It prints no secrets.
@@ -453,7 +453,7 @@ Trusted of every C file (`native/`):
   - It calls the URLs of the provider it was configured with.
   - `OAuth.subRouter` validates the callback purely (`Callback.validate`) and claims `ticket.state`
     in the application's store via its `TxnM` command (`OAuthStates.claimM`) *before* handing the
-    code exchange off the core to `SignIn.runExt` (`SignIn.exchange`), which answers a verified
+    code exchange off the core to `SignIn.performCall` (`SignIn.exchange`), which answers a verified
     `OAuth.Identity` or a `Refusal`; no authorization code, token or client secret enters the
     system.
   - `SignIn.exchange` gives each stage of `Lanes/Web/Auth/Callback.lean` what `Callback.validate`
@@ -541,7 +541,7 @@ Trusted of every C file (`native/`):
 ### Wall clock and randomness
 
 `Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
-`Lanes/Lib/Crypto/Random.lean`, 34 lines
+`Lanes/Lib/Crypto/Random.lean`, 41 lines
 
 - **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
   when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for

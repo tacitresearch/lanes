@@ -38,9 +38,8 @@ def service {F R : Type} (config : Config)
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
-    Service.Routes ShopCmd Http.NoExt ShopDb ShopError (Lease.Call Charge) Stripe.Answer where
+    Service.Routes ShopCmd ShopDb ShopError (Lease.Call Charge) Stripe.Answer where
   cmd c := cmdHandler.run c
-  ext op := nomatch op
 
 /-- A request to the shop as a task: the router's own decision. -/
 def route {R : Type} (config : Config) (settings : Web.Settings) (observe : Http.Response → R)

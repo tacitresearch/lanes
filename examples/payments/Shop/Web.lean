@@ -69,19 +69,19 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except
   else .error (.text "the signature does not verify\n" 400)
 
 abbrev Router :=
-  Http.Router ShopDb ShopCmd Http.NoExt ShopError
+  Http.Router ShopDb ShopCmd ShopError
 
 def subRouter (config : Config) (s : Settings) :
-    Http.SubRouter ShopDb ShopCmd Unit Http.NoExt ShopError where
+    Http.SubRouter ShopDb ShopCmd Unit ShopError where
   endpoints := [
-    .on "placeOrder" Routes.placeOrder RoutePolicy.api fun ctx => do
+    .write "placeOrder" Routes.placeOrder .anon RoutePolicy.api fun () () ctx () => do
       match placeParams ctx.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
         return onOutcome (← Http.RouteProgram.runTxn (ShopCmd.place key order amount)),
-    .eff "orderStatus" Routes.orderStatus RoutePolicy.api fun order () _ => do
+    .read "orderStatus" Routes.orderStatus .anon RoutePolicy.api fun order () _ () => do
       return onOutcome (← Http.RouteProgram.runQuery (statusQuery order)),
-    .on "stripeWebhook" Routes.stripeWebhook RoutePolicy.api fun ctx => do
+    .write "stripeWebhook" Routes.stripeWebhook .anon RoutePolicy.api fun () () ctx () => do
       match webhookEvent config s ctx with
       | .error resp => return resp
       | .ok w =>

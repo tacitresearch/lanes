@@ -21,37 +21,36 @@ inductive Arrival where
   | call (commit : Q)
   | answer (response : Response)
 
-inductive Arrive : Type → Type where
-  | arrive (path : List String) : Arrive Arrival
-
 /-- Every route first hands its path off the core, then makes the call or gives the answer. -/
-def arriving : Router Unit CoreCmd Arrive :=
+def arriving : Router Unit CoreCmd String (List String) Arrival :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "arrive"
         method := .get
-        policy := { csrf := false, securityHeaders := false }
+        policy := { auth := .any, csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun r => some fun _ _ => .offload (.ext (.arrive r.path)) fun
-          | .answer response => .done (.response response)
-          | .call commit => .txn (.call commit) fun o => .done (.response (renderResult o)) }] }
+        match? := fun r => some fun _ _ => .call r.path 5000 fun
+          | .unknown => .done (.response Serving.Lost.failed.response)
+          | .answer (.answer response) => .done (.response response)
+          | .answer (.call commit) => .txn (.call commit) fun o => .done (.response (renderResult o)) }] }
 
 /-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
 `throw` throws; `wait` waits for `gate`; any other request calls as `commit` or `abort`.
 `started` counts the calls of `slow` and `wait`. -/
-def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit) :
-    {β : Type} → Arrive β → IO β
-  | _, .arrive ["wait"] => do
+def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit)
+    (_callId : Nat) (path : List String) (_deadline_ms : Nat) : IO (Rpc.Reply Arrival) := do
+  match path with
+  | ["wait"] =>
     started.modify (· + 1)
     discard <| IO.wait gate.result?
-    return .call false
-  | _, .arrive ["slow"] => do
+    return .answer (.call false)
+  | ["slow"] =>
     started.modify (· + 1)
     discard <| IO.wait held.result?
-    return .call false
-  | _, .arrive ["refuse"] => return .answer (.text "no\n" 403)
-  | _, .arrive ["throw"] => throw (IO.userError "the work failed")
-  | _, .arrive path => return .call (path == ["commit"])
+    return .answer (.call false)
+  | ["refuse"] => return .answer (.answer (.text "no\n" 403))
+  | ["throw"] => throw (IO.userError "the work failed")
+  | _ => return .answer (.call (path == ["commit"]))
 
 def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
@@ -59,7 +58,7 @@ def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (gate : Option (IO.Promise Unit) := none) : IO Running := do
   let gate ← gate.getDM IO.Promise.new
   Http.serve (Site.serveBackend arriving (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new))
-      { runExt := arrive held started gate })
+      { call := arrive held started gate })
     { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms } }
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do

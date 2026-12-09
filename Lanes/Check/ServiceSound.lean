@@ -445,65 +445,176 @@ open Lanes.Http
 
 universe v w
 
-/-- A route program folded to a task keeps what every command and query of the application
-preserves, finished by programs that keep it. -/
-theorem Routes.fold_keeps {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA)
-    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
-    (finish : α → Program S E OQ OA R) (hfinish : ∀ a, Keeps I (finish a)) :
-    ∀ p : RouteProgram S Cmd Ext E α, Keeps I (p.fold finish rt.answer) := by
+/-- Every transaction `p` can reach preserves `I`, universally quantifying over every query, watch,
+and transaction outcome, every `.call` reply, every minted live token, AND every `n`-byte
+`randomBytes` draw `∀ (b : { b : ByteArray // b.size = n })`. -/
+def RouteProgram.Keeps {Cmd : Type → Type v} {C A : Type} {α : Type w}
+    (cmd : ∀ {β : Type}, Cmd β → TxnM S E β) (I : S → Prop) :
+    RouteProgram.Of S Cmd E C A α → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, RouteProgram.Keeps cmd I (k o)
+  | .txn c k => (cmd c).Preserves I ∧ ∀ o, RouteProgram.Keeps cmd I (k o)
+  | .watch _ k => ∀ o, RouteProgram.Keeps cmd I (k o)
+  | .call _ _ k => ∀ reply, RouteProgram.Keeps cmd I (k reply)
+  | .offload (.liveToken ..) k => ∀ tok, RouteProgram.Keeps cmd I (k tok)
+  | .offload (.randomBytes n) k => ∀ (b : { b : ByteArray // b.size = n }), RouteProgram.Keeps cmd I (k b)
+  | .offload (.compute f) k => RouteProgram.Keeps cmd I (k (f ()))
+
+/-- When every command of `cmd` preserves `I`, every `RouteProgram` preserves `I` across all
+possible `randomBytes` draws and outside replies. -/
+theorem RouteProgram.keeps_of_cmd {Cmd : Type → Type v} {C A : Type} {α : Type w}
+    {cmd : ∀ {β : Type}, Cmd β → TxnM S E β}
+    (hcmd : ∀ {β : Type} (c : Cmd β), (cmd c).Preserves I) :
+    ∀ p : RouteProgram.Of S Cmd E C A α, RouteProgram.Keeps cmd I p := by
   intro p
   induction p with
-  | done a => exact hfinish a
+  | done _ => trivial
   | query _ _ ih => exact fun o => ih o
   | watch _ _ ih => exact fun o => ih o
   | txn c _ ih => exact ⟨hcmd c, fun o => ih o⟩
-  | call request => exact nomatch request
+  | call _ _ _ ih => exact fun reply => ih reply
   | offload op _ ih =>
     cases op with
-    | liveToken _ _ _ | ext _ => exact ih _
+    | liveToken _ _ _ => exact fun tok => ih tok
+    | randomBytes _ => exact fun b => ih b
+    | compute f => exact ih (f ())
 
-/-- A route's task keeps what every command and query of the application preserves. -/
-theorem Routes.task_keeps {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA) (observe : Response → R)
+private theorem Keeps.map {OQ OA R R' : Type} (f : R → R') :
+    ∀ {p : Program S E OQ OA R}, Keeps I p → Keeps I (p.map f)
+  | .done _, _ => trivial
+  | .query _ _, h => fun o => Keeps.map f (h o)
+  | .txn _ _, h => ⟨h.1, fun o => Keeps.map f (h.2 o)⟩
+  | .watch _ _, h => fun o => Keeps.map f (h o)
+  | .call _ _ _, h => fun reply => Keeps.map f (h reply)
+  | .offload op _, _ => nomatch op
+
+private theorem Routes.evalPull_keeps {Cmd : Type → Type v} {OQ OA C A St : Type}
+    (rt : Routes Cmd S E OQ OA C A)
+    {onYield : ByteArray → St → Program S E OQ OA ByteArray}
+    (hy : ∀ chunk next, Keeps I (onYield chunk next)) (acc : ByteArray) :
+    ∀ ps : PullStep C A St, Keeps I (rt.evalPull onYield acc ps)
+  | .done => trivial
+  | .yield chunk next => hy chunk next
+  | .call _ _ k => fun reply => rt.evalPull_keeps hy acc (k (rt.projectReply reply))
+  | .compute f k => rt.evalPull_keeps hy acc (k (f ()))
+
+private theorem Routes.drainStream_keeps {Cmd : Type → Type v} {OQ OA C A St : Type}
+    (rt : Routes Cmd S E OQ OA C A) (step : St → PullStep C A St) :
+    ∀ (fuel : Nat) (st : St) (acc : ByteArray),
+      Keeps I (rt.drainStream step fuel st acc)
+  | 0, _, _ => trivial
+  | fuel + 1, st, acc =>
+    rt.evalPull_keeps (fun chunk next => rt.drainStream_keeps step fuel next (acc ++ chunk)) acc (step st)
+
+private theorem Routes.finishResult_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes Cmd S E OQ OA C A) (observe : Response → R) :
+    ∀ res : RouteResult C A, Keeps I (rt.finishResult observe res)
+  | .response _ => trivial
+  | .stream .. => trivial
+  | .streamPull _ _ src => Keeps.map _ (rt.drainStream_keeps src.step rt.streamMaxChunks src.init .empty)
+
+/-- A route program satisfying `RouteProgram.Keeps` (quantified over all `randomBytes` draws) folds
+to a `Service` task that keeps `I` for every `draws` sequence. -/
+theorem Routes.fold_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes Cmd S E OQ OA C A)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
+    (finish : α → List ByteArray → Program S E OQ OA R)
+    (hfinish : ∀ a ds, Keeps I (finish a ds)) :
+    ∀ (p : RouteProgram.Of S Cmd E C A α) (ds : List ByteArray),
+      Keeps I (rt.foldGo finish p ds) := by
+  intro p
+  have hp : RouteProgram.Keeps rt.cmd I p := RouteProgram.keeps_of_cmd hcmd p
+  induction p with
+  | done a => intro ds; exact hfinish a ds
+  | query _ _ ih => intro ds; exact fun o => ih o (hp o) ds
+  | watch _ _ ih => intro ds; exact fun o => ih o (hp o) ds
+  | txn _ _ ih => intro ds; exact ⟨hp.1, fun o => ih o (hp.2 o) ds⟩
+  | call _ _ _ ih => intro ds; exact fun reply => ih _ (hp (rt.projectReply reply)) ds
+  | offload op _ ih =>
+    intro ds
+    cases op with
+    | liveToken topic v spans => exact ih _ (hp (rt.mint topic v spans)) ds
+    | randomBytes n =>
+      exact ih (Routes.drawNext n ds).1 (hp (Routes.drawNext n ds).1) (Routes.drawNext n ds).2
+    | compute f => exact ih (f ()) hp ds
+
+/-- A route's task keeps what every command of the application preserves, across all `randomBytes`
+draws and modelled `.call` replies. -/
+theorem Routes.task_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes Cmd S E OQ OA C A) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteProgram S Cmd Ext E (RouteResult Ext), Keeps I (rt.task observe e) := by
+    ∀ e : RouteProgram.Of S Cmd E C A (RouteResult C A), Keeps I (rt.task observe e) := by
   intro e
-  simp only [Routes.task, Program.Of.fold_bind]
-  exact rt.fold_keeps hcmd _ (fun r => rt.fold_keeps hcmd (fun resp => .done (observe resp)) (fun _ => trivial) _) e
+  exact rt.fold_keeps hcmd _ (fun res _ => rt.finishResult_keeps observe res) e rt.draws
 
-/-- A route program folded to a task calls nothing outside, and each of its transactions is a
-command of the application. -/
-theorem Routes.fold_front {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA)
-    {α : Type w} (finish : α → Program S E OQ OA R)
-    (hfinish : ∀ a, Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (finish a)) :
-    ∀ p : RouteProgram S Cmd Ext E α,
-      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (p.fold finish rt.answer) := by
+private theorem Front.map {Txn : ∀ {β : Type}, TxnM S E β → Prop} {OQ OA R R' : Type}
+    (f : R → R') : ∀ {p : Program S E OQ OA R}, Front Txn p → Front Txn (p.map f)
+  | .done _, _ => trivial
+  | .query _ _, h => fun o => Front.map f (h o)
+  | .txn _ _, h => ⟨h.1, fun o => Front.map f (h.2 o)⟩
+  | .watch _ _, h => fun o => Front.map f (h o)
+  | .call .., h => h
+  | .offload op _, _ => nomatch op
+
+private theorem Routes.evalPull_front {Cmd : Type → Type v} {OQ OA A St : Type}
+    (rt : Routes Cmd S E OQ OA Empty A)
+    {Txn : ∀ {β : Type}, TxnM S E β → Prop}
+    {onYield : ByteArray → St → Program S E OQ OA ByteArray}
+    (hy : ∀ chunk next, Front Txn (onYield chunk next)) (acc : ByteArray) :
+    ∀ ps : PullStep Empty A St, Front Txn (rt.evalPull onYield acc ps)
+  | .done => trivial
+  | .yield chunk next => hy chunk next
+  | .call req _ _ => nomatch req
+  | .compute f k => rt.evalPull_front hy acc (k (f ()))
+
+private theorem Routes.drainStream_front {Cmd : Type → Type v} {OQ OA A St : Type}
+    (rt : Routes Cmd S E OQ OA Empty A) (step : St → PullStep Empty A St)
+    (Txn : ∀ {β : Type}, TxnM S E β → Prop) :
+    ∀ (fuel : Nat) (st : St) (acc : ByteArray),
+      Front Txn (rt.drainStream step fuel st acc)
+  | 0, _, _ => trivial
+  | fuel + 1, st, acc =>
+    rt.evalPull_front (fun chunk next => rt.drainStream_front step Txn fuel next (acc ++ chunk)) acc (step st)
+
+/-- A route program with `C = Empty` folded to a task calls nothing outside, and each of its
+transactions is a command of the application. -/
+theorem Routes.fold_front {Cmd : Type → Type v} {OQ OA A : Type}
+    (rt : Routes Cmd S E OQ OA Empty A)
+    {α : Type w} (finish : α → List ByteArray → Program S E OQ OA R)
+    (hfinish : ∀ a ds, Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (finish a ds)) :
+    ∀ (p : RouteProgram.Of S Cmd E Empty A α) (ds : List ByteArray),
+      Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.foldGo finish p ds) := by
   intro p
   induction p with
-  | done a => exact hfinish a
-  | query _ _ ih => exact fun o => ih o
-  | watch _ _ ih => exact fun o => ih o
-  | txn c _ ih => exact ⟨⟨c, rfl⟩, fun o => ih o⟩
+  | done a => intro ds; exact hfinish a ds
+  | query _ _ ih => intro ds; exact fun o => ih o ds
+  | watch _ _ ih => intro ds; exact fun o => ih o ds
+  | txn c _ ih => intro ds; exact ⟨⟨c, rfl⟩, fun o => ih o ds⟩
   | call request => exact nomatch request
   | offload op _ ih =>
+    intro ds
     cases op with
-    | liveToken _ _ _ | ext _ => exact ih _
+    | liveToken _ _ _ => exact ih _ ds
+    | randomBytes _ => exact ih _ _
+    | compute _ => exact ih _ ds
 
-/-- A route's task is the application's own: it calls nothing outside, and each of its
-transactions is a command of the application. -/
-theorem Routes.task_front {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA) (observe : Response → R) :
-    ∀ e : RouteProgram S Cmd Ext E (RouteResult Ext),
+/-- A route's task with `C = Empty` calls nothing outside, and each of its transactions is a command
+of the application. -/
+theorem Routes.task_front {Cmd : Type → Type v} {OQ OA A : Type}
+    (rt : Routes Cmd S E OQ OA Empty A) (observe : Response → R) :
+    ∀ e : RouteProgram.Of S Cmd E Empty A (RouteResult Empty A),
       Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
-  simp only [Routes.task, Program.Of.fold_bind]
-  exact rt.fold_front _ (fun r => rt.fold_front (fun resp => .done (observe resp)) (fun _ => trivial) _) e
+  refine rt.fold_front _ (fun res _ => ?_) e rt.draws
+  cases res with
+  | response _ => trivial
+  | stream _ _ _ => trivial
+  | streamPull _ _ src =>
+    exact Front.map _ (rt.drainStream_front src.step _ rt.streamMaxChunks src.init .empty)
 
 /-- Routes as served mint a live query's token as the server does. -/
-theorem Routes.serving_mint {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
+theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes Cmd S E OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) :
     (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
 

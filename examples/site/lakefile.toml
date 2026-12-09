@@ -1,0 +1,30 @@
+name = "site"
+version = "0.1.0"
+defaultTargets = ["Site", "Proofs", "site"]
+testDriver = "check"
+enableArtifactCache = true
+restoreAllArtifacts = true
+
+[[require]]
+name = "lanes"
+path = "../.."
+
+[[lean_lib]]
+name = "Site"
+globs = ["Site.+"]
+
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[lean_exe]]
+name = "site"
+root = "Main"
+
+[[lean_exe]]
+name = "check"
+root = "Tests.Main"

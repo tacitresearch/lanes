@@ -436,16 +436,15 @@ def claimTests : List (String × Bool) :=
         && !DisplayName.allowed '\x7f' && !DisplayName.allowed '\u202a' && DisplayName.allowed '~'
         && DisplayName.allowed '\u2030') ]
 
-def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb OAuthCmd OAuth.Ext String :=
+def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb OAuthCmd String OAuth.Call OAuth.CallReply :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let rootSub : Http.SubRouter OAuthDummyDb OAuthCmd Unit OAuth.Ext String := {
+  let rootSub : Http.SubRouter OAuthDummyDb OAuthCmd Unit String Unit OAuth.Call OAuth.CallReply := {
     endpoints := [
-      Http.Endpoint.eff "root" (Http.TypedRoute.get .root) openPolicy
-        (fun () () _ => .done (Http.Response.text "who?" 401))
+      Http.Endpoint.read "root" (Http.TypedRoute.get .root) .anon openPolicy
+        (fun () () _ () => .done (Http.Response.text "who?" 401))
     ]
   }
   let authSub := OAuth.subRouter cfg (prefixSegs := ["sign-in"])
-    (liftExt := fun {_} op => op)
     (claimState := OAuthCmd.claimState)
     (onSignedIn := fun _ id _ =>
       .done (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
@@ -680,7 +679,7 @@ def newOAuthMemory : IO Db.Memory.Database := do
 def serveOAuthOn (signIn : SignIn) (store : Db.Store OAuthDummyDb String) : Async Http.Running := do
   Http.serve
     (Http.Site.serve (oauthRouter signIn.config) store oauthCmdHandler.run
-      (opts := { runExt := signIn.runExt }))
+      (opts := { call := signIn.performCall }))
     { port := 0, cores := 1 }
 
 def serveOAuth (signIn : SignIn) : Async Http.Running := do

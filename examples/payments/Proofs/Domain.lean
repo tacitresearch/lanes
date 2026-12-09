@@ -84,7 +84,7 @@ theorem first_keeps :
   refine ⟨by decide, ?_, shopInv_empty⟩
   intro t ht
   simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl <;> decide
+  rcases ht with rfl | rfl | rfl | rfl <;> decide
 
 /-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` returns the
 recorded `Reply` without mutating the database. -/

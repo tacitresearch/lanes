@@ -50,16 +50,17 @@ def failTxn : TxnM StoreSchema String Int64 := do
 def router : Router StoreSchema (TxnM StoreSchema String) :=
   (Router.empty (S := StoreSchema) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
-        Endpoint.eff "add" (TypedRoute.get (.seg "add"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.write "add" (TypedRoute.get (.seg "add")) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun () () _ () => do
             match ← RouteProgram.runTxn addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.eff "read" (TypedRoute.get (.seg "read"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.read "read" (TypedRoute.get (.seg "read")) .anon
+          { csrf := false, securityHeaders := false }
+          (fun () () _ () => do
             match ← RouteProgram.runQuery readQuery with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
@@ -331,8 +332,37 @@ private def dayTwoMigration : IO (List (String × Bool)) := do
       (decl1 matches .ok ()) && ins == .ok true && (decl2 matches .ok ()) && (declFresh matches .ok ())
         && got == .ok (some { id := 1, name := "alpha", note := "default" })) ]
 
+private def storelessUnit : IO (List (String × Bool)) := do
+  let (qOk, qAbort, txRefused) ← Store.withUnit (E := String) fun store => do
+    let m : Moment := { now_ms := 7777 }
+    let ok ← (store.query "q" m (DbM.nowMs : QueryM Unit String Int64)).block
+    let ab ← (store.query "q" m (DbM.abort "boom" : QueryM Unit String Nat)).block
+    let tx ← (store.txn "tx" m (pure () : TxnM Unit String Unit)).block
+    return (ok == .ok 7777, ab == .aborted "boom", tx matches .failed (.refused _))
+  let choiceRef ← IO.mkRef (none : Option Choice)
+  let argsRef ← IO.mkRef ([] : List String)
+  let qClientRef ← IO.mkRef (none : Option (Outcome String Nat))
+  let cfg : App.Config Unit String Db.NoCmd := {
+    name := "storeless-test"
+    spec := App.Spec.unit
+    env := some {
+      host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 10000
+      database := none, liveKey := none } }
+  let exitCode ← App.withStore cfg ["8080"] fun client => do
+    choiceRef.set (some client.choice)
+    argsRef.set client.args
+    qClientRef.set (some (← client.query (pure 42)))
+    return 0
+  return [
+    ("storeless: Store.withUnit evaluates pure queries, preserves aborts, and refuses write txns",
+      qOk && qAbort && txRefused),
+    ("storeless: App.withStore with Spec.unit and zero tables selects Choice.none automatically",
+      exitCode == 0 && (← choiceRef.get) == some .none && (← argsRef.get) == ["8080"]
+        && (← qClientRef.get) == some (.ok 42)) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch) ++ (← pruner) ++ (← dayTwoMigration)
+  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch) ++ (← pruner)
+    ++ (← dayTwoMigration) ++ (← storelessUnit)
 
 def naming : String := "a database"
 
@@ -346,6 +376,12 @@ def tests : List (String × Bool) :=
       match Choice.of ["8080"] "" false naming with
       | .error why => (why.splitOn "--memory").length > 1 && (why.splitOn naming).length > 1
       | .ok _ => false),
+    ("store choice: storeless := true chooses Choice.none when no flag or URL is given, and --memory or sqlite: still overrides",
+      (Choice.of ["8080"] "" false naming (storeless := true) matches .ok (.none, ["8080"]))
+        && (Choice.of ["8080", "--memory"] "" false naming (storeless := true) matches .ok (.memory, ["8080"]))
+        && (Choice.of ["8080"] "sqlite::memory:" false naming (storeless := true) matches .ok (.sqlite ":memory:", ["8080"]))
+        && (Choice.of ["8080"] "" true naming (storeless := true) matches .ok (.database, ["8080"]))
+        && (Choice.of ["--memory"] "" true naming (storeless := true) matches .error _)),
     ("store choice: both is refused",
       Choice.of ["--memory"] "" true naming matches .error _),
     ("store choice: a sqlite: URL is SQLite at its path",
@@ -366,9 +402,11 @@ def tests : List (String × Bool) :=
       match Live.startKey .database true false with
       | .refused why => (why.splitOn "LANES_LIVE_KEY").length > 1
       | .given | .fresh => false),
-    ("live key: keys given are used on every store; the store in memory, SQLite, or the database "
+    ("live key: keys given are used on every store; Choice.none, the store in memory, SQLite, or the database "
       ++ "with nothing watched makes one",
       Live.startKey .database true true == .given && Live.startKey .memory true true == .given
+        && Live.startKey .none false true == .given
+        && Live.startKey .none false false == .fresh
         && Live.startKey .memory true false == .fresh
         && Live.startKey (.sqlite "x.db") true false == .fresh
         && Live.startKey .database false false == .fresh) ]

@@ -60,11 +60,6 @@ private theorem wp_stepOk_bind {config} {n : String} {α β : Type}
   rw [DbM.bind_eq, DbM.wp_bind]
   exact DbM.wp_mono ht fun a db₁ h₁ => DbM.wp_mono (hf a db₁ h₁) fun _ _ h₂ => stepOk_trans h₁ h₂
 
-private theorem wp_stepOk_of_query {config} (n : String) {α : Type} (q : QueryM RookeryDb RookeryError α)
-    {m : Moment} {db : RookeryDb} (h : Valid config db) :
-    (DbM.liftQuery q).wp (fun _ db' => StepOk config n db db') m db := by
-  db_wp; exact QueryM.preserves_all q (StepOk config n db) m db (stepOk_refl n h)
-
 /-! ## Atomic table-write `StepOk` lemmas -/
 
 private theorem members_keyOf (v : Member) : RookeryDb.membersRef.codec.keyOf v = v.name := rfl
@@ -299,7 +294,6 @@ private theorem actTxn_stepOk {config} (at_s : Int64) (n : String) (op : Action)
   | delete pid => exact deleteTxn_stepOk n pid m h
   | follow whom => exact followTxn_stepOk n whom.val m h
   | unfollow whom => exact unfollowTxn_stepOk n whom.val m h
-  | timeline cursor? => unfold actTxn; rw [DbM.wp_map]; exact wp_stepOk_of_query n (timelineQuery config n cursor?) h
 
 private theorem apiChangeTxn_stepOk {config} (at_s : Int64) (n : String) (mem : Member) (hname : mem.name = n)
     (seq : Int64) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid config db) :
@@ -362,28 +356,22 @@ private theorem webActTxn_stepOk {config} (at_s : Int64) (n : String) (sid : Int
 private theorem apiTxn_stepOk {config} (at_s : Int64) (n : String) (token seq : Int64) (op : Action)
     (m : Moment) {db : RookeryDb} (h : Valid config db) :
     (apiTxn config at_s n token seq op).wp (fun _ db' => StepOk config n db db') m db := by
-  unfold apiTxn
-  cases op with
-  | timeline cursor? =>
-    dsimp only; rw [DbM.wp_map]; exact wp_stepOk_of_query n (apiTimelineQuery config n token cursor?) h
-  | post _ | delete _ | follow _ | unfollow _ =>
-    dsimp only
-    unfold bearerQuery
-    db_wp [RookeryDb.membersRef_getMap]
-    cases hg : db.members.get n with
-    | none => trivial
-    | some mem =>
-      have hname : mem.name = n := h.2.2.2 n mem hg
-      dsimp only [Option.filter]
-      split
-      · trivial
-      · rename_i val heq
-        split at heq
-        · simp only [Option.some.injEq] at heq; subst heq
-          split
-          · trivial
-          · exact apiChangeTxn_stepOk at_s n mem hname seq _ m h
-        · cases heq
+  unfold apiTxn bearerQuery
+  db_wp [RookeryDb.membersRef_getMap]
+  cases hg : db.members.get n with
+  | none => trivial
+  | some mem =>
+    have hname : mem.name = n := h.2.2.2 n mem hg
+    dsimp only [Option.filter]
+    split
+    · trivial
+    · rename_i val heq
+      split at heq
+      · simp only [Option.some.injEq] at heq; subst heq
+        split
+        · trivial
+        · exact apiChangeTxn_stepOk at_s n mem hname seq _ m h
+      · cases heq
 
 /-- Every command keeps `Valid`, removes no member, and changes only the rows of its account. -/
 theorem cmd_stepOk {β : Type} (c : Cmd β) (m : Moment) {db : RookeryDb} (h : Valid config db) :

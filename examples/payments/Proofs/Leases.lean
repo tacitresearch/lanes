@@ -146,6 +146,8 @@ theorem request_grew {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t
   cases cmd with
   | place key order amount => exact placeOrder_grew key order amount m db
   | webhook w => exact DbM.wp_mono (webhookTxn_charges w m db) fun _ _ h => .inl h
+  | schedule key work every_ms =>
+    exact DbM.wp_mono (scheduleJob_same key work every_ms m db) fun _ _ h => .inl h.2
 
 namespace Grew
 

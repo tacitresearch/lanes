@@ -9,9 +9,8 @@ open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
 /-- The router's commands as the store runs them. -/
 def routes (config : Config) :
-    Service.Routes Cmd Http.NoExt {{Name}}Db {{Name}}Error Unit Unit where
+    Service.Routes Cmd {{Name}}Db {{Name}}Error Unit Unit where
   cmd c := (cmdHandler config).run c
-  ext op := nomatch op
 
 /-- `{{Name}}` as `Check.Service.model` runs it: each request is a task of what `Web.router`
 decides, answered with the response's status. -/
@@ -98,8 +97,9 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
 open Lanes.Http in
 /-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
 fragment's body is the view of what `readCount` reads from it. -/
-theorem Web.count_shows (config : Config) (origin : String) (db : {{Name}}Db) :
-    let lb := Loopback.ofSchema (Web.router origin) (cmdHandler config).run db
+theorem Web.count_shows (db : {{Name}}Db) :
+    let lb := Loopback.ofSchema (Http.Router.empty : Http.Router {{Name}}Db Db.NoCmd {{Name}}Error)
+      (fun c => nomatch c) db
     (lb.runProgram (Web.serveCount fun view status _ => .html view.render status)).2.body =
       (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
   intro lb
@@ -121,8 +121,8 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl
-  · simp [Endpoint.eff, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.home, TypedRoute.get, hne] at hmatch
-  · simp [Endpoint.eff, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.count, TypedRoute.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.home, TypedRoute.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.count, TypedRoute.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
 
 open Lanes.Http in
@@ -146,7 +146,8 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
       | exact absurd rfl hne
       | simp [req, Http.Router.findEndpoint,
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
-          Web.router, Http.Router.of, Web.subRouter, SubRouter.mount, Endpoint.eff,
+          Web.router, Http.Router.of, Web.subRouter, SubRouter.mount,
+          Endpoint.read, Endpoint.write,
           Endpoint.stripPrefix, TypedRoute.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed

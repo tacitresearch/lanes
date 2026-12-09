@@ -11,13 +11,12 @@ public import Lanes.Web.IO.Client
 
 /-!
 Sign-in with another service, performed: what `Lanes/Web/Auth/OAuth.lean` and
-`Lanes/Web/Auth/Callback.lean` decide, mounted as an `Http.SubRouter` (`OAuth.subRouter`) and
-driven off the core via `RouteProgram.runExt` (`SignIn.runExt`).
-It draws the random bytes for browsers' tickets, validates callbacks purely (`Callback.validate`),
-claims callback states durably in `App.Spec` via `TxnM` (`Auth.Rows.OAuthStates.claimM`) before
-contacting the identity provider, caches providers' JWK Sets, and calls the token endpoint, the
-JWK Set and the user API through the HTTP client. Verified identities are passed directly as typed
-`OAuth.Identity` values; no code, token or secret reaches the system, and nothing here is printed.
+`Lanes/Web/Auth/Callback.lean` decide, mounted as an `Http.SubRouter` (`OAuth.subRouter`) using
+`RouteProgram.randomBytes` for browser-bound tickets, `TxnM` (`Auth.Rows.OAuthStates.claimM`) to
+claim callback states durably in `App.Spec`, and modelled `OAuth.Call` (`.call`) for code exchange
+and JWK Set / user verification (`SignIn.performCall`). Verified identities are passed directly as
+typed `OAuth.Identity` values; no code, token or secret reaches the system, and nothing here is
+printed.
 -/
 
 public section
@@ -167,43 +166,49 @@ def exchangeNamed (s : SignIn) (provider : String) (x : Callback.Exchange) :
   | some (p, c) => s.exchange p c x
   | none => return .error .unknownProvider
 
-/-- Interpret `OAuth.Ext` operations off the core for `ServeOptions.runExt`. -/
-def runExt (s : SignIn) {β : Type} : OAuth.Ext β → IO β
-  | .begin provider now_ms => s.begin provider (some now_ms)
-  | .exchange provider x => s.exchangeNamed provider x
+/-- Single-attempt adapter for `ServeOptions.call` handling `OAuth.Call` requests. -/
+def performCall (s : SignIn) (_callId : Nat) (req : OAuth.Call) (_deadline_ms : Nat) :
+    IO (Lanes.Rpc.Reply CallReply) := do
+  return .answer (← s.exchangeNamed req.provider req.exchange)
 
 end SignIn
 
 /-- Mountable `Http.SubRouter` serving `GET /<pathPrefix>/<provider>` and
-`GET /<pathPrefix>/<provider>/callback`: validates the callback ticket purely
-(`Callback.validate`), claims `ticket.state` in `App.Spec` via `claimState` (`TxnM`)
-*before* exchanging the authorization code via `OAuth.Ext`, clears the binding cookie, and
-delegates session creation / redirect to `onSignedIn` (or refusal rendering to `onRefused`). -/
-def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+`GET /<pathPrefix>/<provider>/callback`: draws random ticket bytes via `RouteProgram.randomBytes`,
+validates the callback ticket purely (`Callback.validate`), claims `ticket.state` in `App.Spec` via
+`claimState` (`TxnM`) *before* exchanging the authorization code via modelled `OAuth.Call`
+(`RouteProgram.call`), clears the binding cookie, and delegates session creation / redirect to
+`onSignedIn` (or refusal rendering to `onRefused`). Compose into a wider call algebra with
+`SubRouter.mapCall`. -/
+def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E : Type}
     (cfg : SignIn.Config)
     (prefixSegs : List String := ["sign-in"])
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
-    (liftExt : ∀ {β : Type}, OAuth.Ext β → Ext β)
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
-    (onSignedIn : String → Identity → Http.Ctx Unit Unit →
-      Http.RouteProgram S Cmd Ext E Http.Response)
-    (onRefused : String → Refusal → Http.Ctx Unit Unit → Http.Response :=
+    (onSignedIn : String → Identity → Http.Ctx Unit →
+      Http.RouteProgram S Cmd E Http.Response)
+    (onRefused : String → Refusal → Http.Ctx Unit → Http.Response :=
       fun _ why _ => refusedResponse why) :
-    Http.SubRouter S Cmd Unit Ext E Unit :=
+    Http.SubRouter S Cmd Unit E Unit Call CallReply :=
   let baseName := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs
   let policy : Http.RoutePolicy := { auth := .any, csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
   { prefixSegs
     prefixClean
     endpoints := [
-      Http.Endpoint.eff s!"{baseName}.begin" (Http.TypedRoute.get .slug) policy fun slug () ctx =>
-        match cfg.providers.find? (·.1.name == slug.text) with
-        | none => .done (Http.Response.text "not found\n" 404)
-        | some _ => Http.RouteProgram.runExt (liftExt (.begin slug.text ctx.request.arrived_ms)),
-      Http.Endpoint.eff s!"{baseName}.callback"
-        (Http.TypedRoute.get (Http.Path.post .slug "callback")) policy
-        fun slug () ctx =>
+      Http.Endpoint.read s!"{baseName}.begin" (Http.TypedRoute.get .slug) .anon policy
+        fun slug () ctx () =>
+          match cfg.providers.find? (·.1.name == slug.text) with
+          | none => .done (Http.Response.text "not found\n" 404)
+          | some (p, c) => do
+            let seed ← Http.RouteProgram.randomBytes 32
+            let (url, ticket) := OAuth.begin cfg.settings cfg.key p c ctx.request.arrived_ms seed.val
+            return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
+      Http.Endpoint.write s!"{baseName}.callback"
+        (Http.TypedRoute.get (Http.Path.post .slug "callback")) .anon policy
+        (allowGet := true)
+        fun slug () ctx () =>
           match cfg.providers.find? (·.1.name == slug.text) with
           | none => .done (Http.Response.text "not found\n" 404)
           | some (p, c) =>
@@ -217,9 +222,12 @@ def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → T
                 | .error e => .done (onAbort e)
                 | .ok false => .done (clear (onRefused p.name .used ctx))
                 | .ok true => do
-                  match ← Http.RouteProgram.runExt (liftExt (.exchange p.name x)) with
-                  | .error why => return clear (onRefused p.name why ctx)
-                  | .ok id => return clear (← onSignedIn p.name id ctx)
+                  match ← Http.RouteProgram.runCall ⟨p.name, x⟩ cfg.http.timeout_ms with
+                  | .unknown => return clear (Http.Response.text "sign-in outcome unknown\n" 504)
+                  | .answer (.error why) => return clear (onRefused p.name why ctx)
+                  | .answer (.ok id) =>
+                    let resp ← (onSignedIn p.name id ctx).mapCall Empty.elim (fun _ => .unknown)
+                    return clear resp
     ] }
 
 end Lanes.OAuth

@@ -30,7 +30,7 @@ def answering : Router Unit CoreCmd :=
     endpoints := [
       { name := "stream"
         method := .get
-        policy := { csrf := false, securityHeaders := false }
+        policy := { auth := .any, csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
@@ -45,7 +45,7 @@ def answering : Router Unit CoreCmd :=
     endpoints := [
       { name := "sink"
         method := .post
-        policy := { csrf := false, securityHeaders := false }
+        policy := { auth := .any, csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ => .done (.response (.text "sunk\n")) }] }
 
@@ -105,13 +105,13 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
   return got
 
 /-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
-whose work waits off the core (`Hold.wait`), then `end`. -/
-def queried : Router Unit CoreCmd Hold :=
+whose work waits off the core (`.call`), then `end`. -/
+def queried : Router Unit CoreCmd String Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "queried"
         method := .get
-        policy := { csrf := false, securityHeaders := false }
+        policy := { auth := .any, csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
@@ -120,7 +120,7 @@ def queried : Router Unit CoreCmd Hold :=
               State := Nat, init := 0
               step := fun
                 | 0 => .yield (renderResult o).body 1
-                | 1 => .ext .wait fun () => .yield "end".toUTF8 2
+                | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
                 | _ => .done })
           | _ => none }] }
 
@@ -130,7 +130,9 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let release ← IO.Promise.new
-  let opts : ServeOptions Hold := { runExt := fun | .wait => IO.wait release.result? *> pure () }
+  let opts : ServeOptions Unit Unit := { call := fun _ () _ => do
+    discard <| IO.wait release.result?
+    return .answer () }
   let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20, offload_max := 1 }
   stopOnThrow server (release := release.resolve ()) do
@@ -153,7 +155,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
 def pullFails : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
-  let opts : ServeOptions Hold := { runExt := fun | .wait => throw (IO.userError "lost") }
+  let opts : ServeOptions Unit Unit := { call := fun _ () _ => throw (IO.userError "lost") }
   let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20 }
   stopOnThrow server do

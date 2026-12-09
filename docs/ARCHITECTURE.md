@@ -281,9 +281,12 @@ the order to read them in).
 
 - **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
   `examples/counter`. Gate: `examples/counter/Proofs/Axioms.lean`.
-- **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
-  proved against the payment model. `examples/payments`. Gate:
-  `examples/payments/Proofs/Axioms.lean`.
+- **Site**: a store-less site (`App.Spec.unit`, `Db.Choice.none`) with AEAD encrypted session
+  cookies, static assets, and `--export` static HTML export. `examples/site`. Gate:
+  `examples/site/Proofs/Axioms.lean`.
+- **Payments**: a shop that charges each order at most once at Stripe, from an outbox (with
+  scheduled work, `--worker-only`, and sealed `App.withStore` `cli` modes), and is proved against
+  the payment model. `examples/payments`. Gate: `examples/payments/Proofs/Axioms.lean`.
 - **Chat**: a live-updating chat room with immediate read-your-writes `DbM` transactions, keyset
   pagination, and stateless `/_lanes/live` SSE updates. `examples/chat`. Gate:
   `examples/chat/Proofs/Axioms.lean`.

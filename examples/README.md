@@ -23,36 +23,43 @@ test` runs them beside a PostgreSQL made for the run).
    `Http.Loopback` tests, the store's calls counted by kind on the metrics page, and a
    production `Dockerfile`. At the start it runs its migrations and refuses to start on tables
    other than the declared ones. `lake test` fails if it and the template differ.
-2. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
+2. `site`: a store-less site (`App.Spec.unit`, `Db.Choice.none`) that needs no `--memory` and no
+   `DATABASE_URL`: typed `Http.Router` endpoints (`Endpoint.read`, `Endpoint.write`,
+   `Endpoint.static`), `Lanes.Html` templates, AEAD encrypted session-cookie preferences
+   (`Auth.box` / `Auth.unbox?`), pure `Http.Loopback.ofUnit` tests and proofs, and `--export <dir>`
+   static HTML generation.
+3. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
    (`Keys.onceM` with payload-mismatch detection) with its charge in an outbox, charged by the
    worker at Stripe (`examples/payments/Shop/Services/Stripe.lean`), whose answers may be late,
-   lost or `unknown` and whose webhooks come late and out of order. An order is charged at most
-   once in every run the payment model allows, restarts included (proved), and an order paid has a
-   payment that succeeded (checked). It runs as a program, and its tests serve it on PostgreSQL
-   with a fake Stripe.
-3. `chat`: a chat room whose page stays current on a live route (`docs/LIVE.md`): each message
+   lost or `unknown` and whose webhooks come late and out of order, plus scheduled recurring work,
+   `--worker-only` execution (`Http.Router.empty`), and a sealed `App.withStore` `cli` subcommand.
+   An order is charged at most once in every run the payment model allows, restarts included
+   (proved), and an order paid has a payment that succeeded (checked). It runs as a program, and
+   its tests serve it on PostgreSQL with a fake Stripe.
+4. `chat`: a chat room whose page stays current on a live route (`docs/LIVE.md`): each message
    written in a typed `DbM` transaction (`lanes_data schema`, immediate read-your-writes and
    keyset cursor pagination), rendered with `Lanes.Html` and full-SSR live hydration, and updated
    whenever a commit lands across multiple instances via stateless signed `/_lanes/live`
    subscriptions. Every line stored is valid whatever is asked through its router,
    crashes and store faults included (proved over `Check.Service.model`).
-4. `rookery`: the serious system below.
+5. `rookery`: the serious system below.
 
 | Feature | Where to see it |
 | --- | --- |
+| A store-less site, AEAD cookie session state (`Auth.box`), static assets, and `--export` static HTML (`App.Spec.unit`, `Db.Choice.none`) | `site` |
 | A stateless app with a store: a `lanes_data schema`, migrations, `DbM` transactions, startup schema verification | `counter`, `rookery` |
 | A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL | `counter`, `payments` |
 | `lanes_data`, with JSON (`ToJson, FromJson`), `Scalar`, and `table` / `schema` | `counter`, `chat`, `payments`, `rookery` |
 | Invariants per transaction lifted across all SQL runs of an application's `App.Spec` (`DbM.Preserves`, `App.Spec.invariant_sql`) | `counter`, `chat`, `payments`, `rookery` |
-| Read-only queries run `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`) | `counter`, `chat`, `payments`, `rookery` |
+| Read-only queries run `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
-| Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Lease`) | `payments` |
+| Work due later, scheduled work, an outbox retried with backoff, worker-only mode (`--worker-only`), and a sealed CLI (`App.withStore`) | `payments` |
 | Acting once across restarts with payload-mismatch detection (`Lanes.Db.Keys.onceM`) | `payments`, `rookery` |
 | Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
-| Typed `Http.Router`, mounted `Http.SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
+| Typed `Http.Router`, mounted `Http.SubRouter`s, HTML templates, full-SSR, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
 | Sessions and failed log-ins as rows (`Auth.Rows`), Argon2id passwords, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |

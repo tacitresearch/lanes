@@ -196,11 +196,12 @@ end Lanes.OAuth.Callback
 
 namespace Lanes.OAuth
 
-/-- OAuth sign-in IO operations performed off the core via `RouteProgram.runExt`:
-minting a random browser-bound authorization redirect (`begin`) and exchanging a validated,
-already-claimed callback with the identity provider (`exchange`). -/
-inductive Ext : Type → Type where
-  | begin (provider : String) (now_ms : Nat) : Ext Http.Response
-  | exchange (provider : String) (exchange : Callback.Exchange) : Ext (Except Refusal Identity)
+/-- Modelled outside call issued by `OAuth.subRouter` after durably claiming `exchange.ticket.state`
+in `App.Spec`: exchanges the authorization code and verifies the provider's identity response. -/
+structure Call where
+  provider : String
+  exchange : Callback.Exchange
+
+abbrev CallReply := Except Refusal Identity
 
 end Lanes.OAuth

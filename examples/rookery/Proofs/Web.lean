@@ -48,7 +48,7 @@ theorem router_protected (config : Config) (s : Web.Settings) :
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hep <;>
     rcases hep with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl <;>
-    simp [Endpoint.static, Endpoint.eff, Endpoint.effAuth, Web.browserActionEndpoint,
+    simp [Endpoint.static, Endpoint.read, Endpoint.write, Access.authMode, Web.browserActionEndpoint,
       Web.apiMutationEndpoint, Web.browserPolicy, RoutePolicy.api]
 
 /-- **A request not logged in, matched only by Rookery's protected endpoints, is answered before
@@ -90,12 +90,7 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
     rcases hep' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     · exfalso
       simp [Endpoint.stripPrefix, Endpoint.static, Static.serve, hne] at hmatch
-    all_goals first
-      | exact .inr ⟨rfl, hfail⟩
-      | (exfalso; simp [Endpoint.stripPrefix, Endpoint.eff, Endpoint.effAuth, TypedRoute.match?,
-          TypedRoute.withQuery, Web.Routes.home, Web.Routes.login, Web.Routes.timeline,
-          Web.Routes.timelineLive, Web.Routes.profile, Web.Routes.profilePosts,
-          TypedRoute.get, hne] at hmatch)
+    all_goals exact .inr ⟨rfl, hfail⟩
   · exfalso
     simp [hnotApi] at hmatch
 

@@ -56,9 +56,9 @@ def uploadRoute : TypedRoute Unit := TypedRoute.post (.seg "upload")
 def formRouter : Http.Router Unit (Db.TxnM Unit String) :=
   (Http.Router.empty (S := Unit) (Cmd := Db.TxnM Unit String)).mount
     ({ endpoints := [
-        Http.Endpoint.eff "upload" uploadRoute
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () ctx =>
+        Http.Endpoint.write "upload" uploadRoute .anon
+          { csrf := false, securityHeaders := false }
+          (fun () () ctx () =>
             let file := (ctx.request.file? "upload").map fun p =>
               s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
             .done (.text s!"{ctx.request.form} {file}"))] } :

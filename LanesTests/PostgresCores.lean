@@ -30,30 +30,32 @@ local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
   (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
-        Endpoint.eff "add" (TypedRoute.get (.seg "add"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.write "add" (TypedRoute.get (.seg "add")) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun () () _ () => do
             match ← RouteProgram.runTxn addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.eff "count" (TypedRoute.get (.seg "count"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.read "count" (TypedRoute.get (.seg "count")) .anon
+          { csrf := false, securityHeaders := false }
+          (fun () () _ () => do
             match ← RouteProgram.runQuery countQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.eff "mode" (TypedRoute.get (.seg "mode"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.read "mode" (TypedRoute.get (.seg "mode")) .anon
+          { csrf := false, securityHeaders := false }
+          (fun () () _ () => do
             match ← RouteProgram.runQuery modeQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.eff "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.write "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction")) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun () () _ () => do
             match ← RouteProgram.runTxn modeTxn with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
@@ -63,16 +65,18 @@ def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
 def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb (TxnM PgStoreDb String) :=
   (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
-        Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.write "ids" (TypedRoute.get (.seg "ids")) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun () () _ () => do
             match ← RouteProgram.runTxn txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.eff "none" (TypedRoute.get (.seg "none"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () _ => do
+        Endpoint.write "none" (TypedRoute.get (.seg "none")) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun () () _ () => do
             match ← RouteProgram.runTxn txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500

@@ -12,11 +12,13 @@ lake build            # the application, the proofs and the tests
 lake test             # the model check and the shop over HTTP in memory; with
                       # LANES_POSTGRES=host:port, the shop served on it with a fake Stripe too
 STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop 8080
+STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop --worker-only 8081
+STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli status 1
 ```
 
 `../../scripts/with-postgres lake test` makes a PostgreSQL for the run.
 
-## Over HTTP
+## Over HTTP and CLI
 
 - `POST /orders`, a form of `order` and `amount` with an `Idempotency-Key`, places an order.
   The same key again places nothing new. Another key for an order already placed is answered
@@ -27,6 +29,12 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop 8080
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
   with the endpoint's secret, or signed more than five minutes before it arrived, is answered
   `400`.
+- `shop --worker-only [port]` starts the same `App.Spec` (`Serve.spec`: charge outbox worker,
+  recurring schedule worker, and pruners) and `/healthz`, `/readyz`, `/metrics` with
+  `Http.Router.empty`, exposing zero public HTTP routes.
+- `shop cli (status <order> | place <key> <order> <amount> | schedule <key> <every_ms>)` opens the
+  store through `App.withStore`, exposing only read-only `QueryM` queries and proved `ShopCmd`
+  commands (`ShopInv` holds by type).
 
 ## The environment
 
@@ -60,12 +68,14 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), pinned Day-1
-  migration (`Shop.migrations` via `Db.Migration.ofOps`), `Keys.onceM` with `requestHash`
-  payload-mismatch rejection, and pure `DbM` transactions.
-- `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`), how it reads Stripe's answers (`classify`),
-  `onChargeFinished` (saving the charge's key on its order in the transaction that records the
-  charge done), and `ShopCmd`: every transaction the router commits, run by `cmdHandler`. `Config.create` is the
+- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`, `schedules`),
+  pinned Day-1 migration (`Shop.migrations` via `Db.Migration.ofOps`), `Keys.onceM` with
+  `requestHash` payload-mismatch rejection, recurring schedules (`Shop.scheduleJob`), and pure
+  `DbM` transactions.
+- `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,
+  `Config.scheduleLease`), how it reads Stripe's answers (`classify`), `onChargeFinished` (saving
+  the charge's key on its order in the transaction that records the charge done), and `ShopCmd`:
+  every transaction the router or CLI commits, run by `cmdHandler`. `Config.create` is the
   PaymentIntent of a charge, with the shop's name, the order and when it was placed in its metadata.
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
@@ -73,9 +83,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), validating orders with `Form.Parser` and
   mapping 4-way `Db.Outcome` (including `409` on `Idempotency-Key` payload mismatch). A webhook is
   verified (`Stripe.verified`) against the time the server stamped on the request.
-- `Shop/Serve.lean`: `Serve.spec`, everything the shop writes with (`App.Spec`): `cmdHandler`, the
-  charge worker with its calls to Stripe, and the pruner's tasks. It decides nothing.
-- `Main.lean` reads the environment and runs `Serve.spec` and `Web.router` (`App.run`).
+- `Shop/Serve.lean`: `Serve.spec` (`App.Spec`: `cmdHandler`, the Stripe charge worker, the
+  recurring schedule worker, and the pruner's tasks), `Serve.runCli` (`App.withStore`), and
+  `Serve.run` (`--worker-only` and normal serving). It decides nothing.
+- `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`.
 
 ## The claims
 

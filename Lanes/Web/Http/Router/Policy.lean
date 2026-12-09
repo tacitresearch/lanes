@@ -6,15 +6,15 @@ module
 
 public import Lanes.Web.Http.Router.Program
 
-/-! Route policy: authentication capabilities, `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`, `Ctx`, `AuthScheme`, and `guard` with its theorems. -/
+/-! Route policy: authentication capabilities (`AuthenticatedAs`, `Access`), `AnonCsrf`, fail-closed `RoutePolicy`, `RateLimitPolicy`, `Ctx` (carrying no auth field), `AuthScheme`, and `guard` with its theorems. -/
 
 @[expose] public section
 
 namespace Lanes.Http
 
 /-- Verified authentication capability minted by `AuthScheme.authenticate` when a request's
-credentials verify. Handlers taking `AuthenticatedAs U` are invoked only after `AuthMode.required`
-succeeds (`Router.decide_requires_auth`). -/
+credentials verify. Handlers receive `AuthenticatedAs` exclusively through `Access` (`Ctx` carries
+no authentication capability). -/
 structure AuthenticatedAs (U : Type) where
   user : U
   /-- Session identifier that CSRF form tokens are bound to. -/
@@ -43,7 +43,7 @@ def cookieName (cfg : Config) : String :=
   hostCookie cfg.cookie cfg.secure
 
 /-- Issue a signed anonymous CSRF cookie and its matching form token. Pass a fresh random `nonce`
-(for example `Bytes.hex (← Random.randomBytes 16)`). -/
+(for example `Bytes.hex (← RouteProgram.randomBytes 16).val`). -/
 def issue (keys : Auth.Keys) (cfg : Config) (now_s : Nat) (nonce : String)
     (response : Response) : String × Response :=
   let cookieVal := Auth.sign keys purpose (now_s + cfg.ttl_s) nonce
@@ -75,9 +75,60 @@ inductive AuthMode where
   | required
   deriving DecidableEq, Repr
 
-/-- Per-route security and limit policy enforced by the router before invoking the handler. -/
+/-- Narrow an `AuthenticatedAs U` capability into `AuthenticatedAs Role` via `narrow : U → Option Role`. -/
+def AuthenticatedAs.narrow {U Role : Type} (a : AuthenticatedAs U) (f : U → Option Role) :
+    Option (AuthenticatedAs Role) :=
+  (f a.user).map fun role => { a with user := role }
+
+/-- Compile-time access policy for an `Endpoint`, computing the capability type `access.Cap`
+delivered to the handler. Defaults to `.required` (fail-closed). -/
+inductive Access (U : Type) : Type 1 where
+  /-- Authenticated route (default): handler receives `AuthenticatedAs U`. -/
+  | required : Access U
+  /-- Role-narrowed authenticated route: `narrow u = none` answers `403`, handler receives
+  `AuthenticatedAs Role`. -/
+  | role {Role : Type} (narrow : U → Option Role) : Access U
+  /-- Optional-auth public route (e.g. home or profile page): handler receives
+  `Option (AuthenticatedAs U)`. -/
+  | optional : Access U
+  /-- Anonymous public route: handler receives `Unit` (`()`), so it cannot access credentials. -/
+  | anon : Access U
+
+namespace Access
+
+@[reducible] def Cap {U : Type} : Access U → Type
+  | .required => AuthenticatedAs U
+  | @Access.role _ Role _ => AuthenticatedAs Role
+  | .optional => Option (AuthenticatedAs U)
+  | .anon => Unit
+
+def authMode {U : Type} : Access U → AuthMode
+  | .required | .role _ => .required
+  | .optional | .anon => .any
+
+def authz {U : Type} : Access U → U → Bool
+  | .role narrow => fun u => (narrow u).isSome
+  | .required | .optional | .anon => fun _ => true
+
+def resolve {U : Type} (acc : Access U) (auth : Option (AuthenticatedAs U)) :
+    Except (Nat × String) acc.Cap :=
+  match acc, auth with
+  | .required, some me => .ok me
+  | .required, none => .error (401, "unauthorized")
+  | .role narrow, some me =>
+    match me.narrow narrow with
+    | some roleMe => .ok roleMe
+    | none => .error (403, "forbidden")
+  | .role _, none => .error (401, "unauthorized")
+  | .optional, auth => .ok auth
+  | .anon, _ => .ok ()
+
+end Access
+
+/-- Per-route security and limit policy enforced by the router before invoking the handler.
+`auth` defaults to `.required` (fail-closed) and is synchronized with the endpoint's `Access`. -/
 structure RoutePolicy where
-  auth : AuthMode := .any
+  auth : AuthMode := .required
   /-- Enforce same-origin + CSRF token checks on non-GET requests (opt out with `false` for
   external webhooks or stateless Bearer APIs). -/
   csrf : Bool := true
@@ -90,8 +141,9 @@ structure RoutePolicy where
   flash : Bool := true
   deriving DecidableEq, Repr
 
-/-- Policy preset for JSON/Bearer APIs and webhooks (no browser CSRF, no HTML framing headers). -/
-def RoutePolicy.api (auth : AuthMode := .any) (maxBodyBytes : Option Nat := none) : RoutePolicy :=
+/-- Policy preset for JSON/Bearer APIs and webhooks (no browser CSRF, no HTML framing headers;
+`auth` defaults to `.required`). -/
+def RoutePolicy.api (auth : AuthMode := .required) (maxBodyBytes : Option Nat := none) : RoutePolicy :=
   { auth, csrf := false, maxBodyBytes, securityHeaders := false, flash := false }
 
 /-- Whether a method may mutate state and is subject to CSRF protection. -/
@@ -158,40 +210,34 @@ open Lanes.Db
 
 universe v
 
-/-! ## Request context, DB-backed `AuthScheme`, finalizer, and AuthZ narrowing -/
+/-! ## Request context, DB-backed `AuthScheme`, and finalizer -/
 
-/-- Typed metadata attached to a request before a route runs inside `Router`. -/
-structure Ctx (U : Type) (Env : Type := Unit) where
+/-- Typed metadata attached to a request before a route runs inside `Router`. Carries no `auth`
+field: authentication capabilities arrive exclusively via `Access`. -/
+structure Ctx (Env : Type := Unit) where
   request : Request
   client : ClientInfo
   arrived_ms : Nat
-  auth : Option (AuthenticatedAs U)
   flash : Option String := none
   routerOrigin : Option String := none
-  env : Env
+  env : Env := by exact ()
 
 namespace Ctx
 
-def arrived_s {U Env : Type} (c : Ctx U Env) : Nat := c.arrived_ms / 1000
-def now_s {U Env : Type} (c : Ctx U Env) : Int64 := Int64.ofNat (c.arrived_ms / 1000)
-def user? {U Env : Type} (c : Ctx U Env) : Option U := c.auth.map (·.user)
-def csrf? {U Env : Type} (c : Ctx U Env) : Option String := c.auth.map (·.csrfToken)
-def isHtmx {U Env : Type} (c : Ctx U Env) : Bool := c.request.isHtmx
+def arrived_s {Env : Type} (c : Ctx Env) : Nat := c.arrived_ms / 1000
+def now_s {Env : Type} (c : Ctx Env) : Int64 := Int64.ofNat (c.arrived_ms / 1000)
+def isHtmx {Env : Type} (c : Ctx Env) : Bool := c.request.isHtmx
 
 /-- Validated `X-Request-Id` carried by the incoming request, if present and well formed. -/
-def requestId? {U Env : Type} (c : Ctx U Env) (max : Nat := 64) : Option String :=
+def requestId? {Env : Type} (c : Ctx Env) (max : Nat := 64) : Option String :=
   (c.request.header? "x-request-id").bind (Ops.RequestId.accept? max)
 
 /-- Validated W3C `traceparent` carried by the incoming request, if present and well formed. -/
-def traceparent? {U Env : Type} (c : Ctx U Env) : Option String :=
+def traceparent? {Env : Type} (c : Ctx Env) (max : Unit := ()) : Option String :=
+  let _ := max
   (c.request.header? "traceparent").bind Ops.TraceParent.accept?
 
 end Ctx
-
-/-- Narrow an `AuthenticatedAs U` capability into `AuthenticatedAs Role` via `narrow : U → Option Role`. -/
-def _root_.Lanes.Http.AuthenticatedAs.narrow {U Role : Type} (a : AuthenticatedAs U) (f : U → Option Role) :
-    Option (AuthenticatedAs Role) :=
-  (f a.user).map fun role => { a with user := role }
 
 /-- Default fail-closed CSRF verification using signing `keys`, `origin`, and optional `anonCsrf`. -/
 def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option String)
@@ -233,7 +279,7 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
 DB-backed session revocation (`checkDb`). -/
 structure AuthScheme (S : Type) [Tables S] (U : Type) (E : Type := String) : Type 1 where
   verify : (now_s : Nat) → Request → Option (U × String × Bool) := fun _ _ => none
-  /-- Optional DB query run after pure `verify` to reject revoked sessions or refresh user roles. -/
+  /-- Optional read-only DB query run after pure `verify` to reject revoked sessions or refresh user roles. -/
   checkDb : Option (U → String → QueryM S E (Option U)) := none
   keys : Option Auth.Keys := none
   origin : Option String := none
@@ -275,16 +321,14 @@ def authenticate {S : Type} [Tables S] {U E : Type} (scheme : AuthScheme S U E) 
     ⟨user, sessionKey, csrfToken, viaCookie⟩
 
 def context {S : Type} [Tables S] {U E Env : Type} (scheme : AuthScheme S U E)
-    (proxy : TrustedProxyConfig) (req : Request) (env : Env) : Ctx U Env :=
+    (proxy : TrustedProxyConfig) (req : Request) (env : Env) : Ctx Env :=
   let now_s := req.arrived_ms / 1000
-  let auth := scheme.authenticate req
   let flash := match scheme.keys, scheme.flash with
     | some keys, some cfg => Flash.read keys cfg now_s req
     | _, _ => none
   { request := req
     client := req.resolveClient proxy
     arrived_ms := req.arrived_ms
-    auth
     flash
     routerOrigin := scheme.origin
     env }
@@ -295,7 +339,7 @@ end AuthScheme
 default HTML security headers (`noSniff`, `sameOriginReferrer`, `noFraming`) and clears consumed
 flash cookies on 2xx HTML responses. -/
 def finalizeResponse {S : Type} [Tables S] {U E Env : Type} (scheme : AuthScheme S U E)
-    (policy : RoutePolicy) (ctx : Ctx U Env) (response : Response) : Response :=
+    (policy : RoutePolicy) (ctx : Ctx Env) (response : Response) : Response :=
   let isHtml := (response.header? "content-type").any (·.toLower.startsWith "text/html")
   let response :=
     if policy.securityHeaders && isHtml then
@@ -311,16 +355,15 @@ def finalizeResponse {S : Type} [Tables S] {U E Env : Type} (scheme : AuthScheme
     else response
   | _, _ => response
 
-/-- Enforce `maxBodyBytes`, pure `AuthScheme.verify`, CSRF, optional DB-backed `touchDb`/`checkDb`
-session verification (read-only query or sliding-session transaction), and composable AuthZ
-predicate `authz : U → Bool` before invoking `run` (whose response is finalized via
-`finalizeResponse`). -/
-def guard {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+/-- Enforce `maxBodyBytes`, pure `AuthScheme.verify`, CSRF, optional read-only DB-backed `checkDb`
+session verification, and composable AuthZ predicate `authz : U → Bool` before invoking `run`
+(whose response is finalized via `finalizeResponse`). -/
+def guard {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
     (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
-    (touchDb : Option (U → String → Cmd (Option U)) := none) :
-    RouteProgram S Cmd Ext E (RouteResult Ext) :=
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (auth : Option (AuthenticatedAs U))
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A)) :
+    RouteProgram.Of S Cmd E C A (RouteResult C A) :=
   match policy.maxBodyBytes with
   | some limit =>
     if limit < ctx.request.body.size then
@@ -328,11 +371,11 @@ def guard {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E
     else checkAuth
   | none => checkAuth
 where
-  finalize (e : RouteProgram S Cmd Ext E (RouteResult Ext)) :
-      RouteProgram S Cmd Ext E (RouteResult Ext) :=
+  finalize (e : RouteProgram.Of S Cmd E C A (RouteResult C A)) :
+      RouteProgram.Of S Cmd E C A (RouteResult C A) :=
     e.mapResponse (finalizeResponse scheme policy ctx)
   afterDbCheck (a : AuthenticatedAs U) : Db.Outcome E (Option U) →
-      RouteProgram S Cmd Ext E (RouteResult Ext)
+      RouteProgram.Of S Cmd E C A (RouteResult C A)
     | .ok (some verifiedUser) =>
       if authz verifiedUser then finalize (run (some { a with user := verifiedUser }))
       else .done (.response (scheme.onForbidden ctx.request))
@@ -342,45 +385,44 @@ where
       | .any => finalize (run none)
     | .failed _ => .done (.response (formatErr ctx.request 503 "temporary error, please try again"))
     | .unknown _ => .done (.response (formatErr ctx.request 504 "request outcome unknown"))
-  checkAuth : RouteProgram S Cmd Ext E (RouteResult Ext) :=
-    match policy.auth, ctx.auth with
+  checkAuth : RouteProgram.Of S Cmd E C A (RouteResult C A) :=
+    match policy.auth, auth with
     | .required, none => .done (.response (scheme.onUnauthenticated ctx.request))
-    | _, auth =>
-      if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request auth then
+    | _, auth' =>
+      if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request auth' then
         .done (.response (scheme.onForbidden ctx.request))
       else
-        match touchDb, scheme.checkDb, auth with
-        | some t, _, some a => .txn (t a.user a.sessionKey) (afterDbCheck a)
-        | none, some q, some a => .query (q a.user a.sessionKey) (afterDbCheck a)
-        | none, none, some a =>
+        match scheme.checkDb, auth' with
+        | some q, some a => .query (q a.user a.sessionKey) (afterDbCheck a)
+        | none, some a =>
           if authz a.user then finalize (run (some a))
           else .done (.response (scheme.onForbidden ctx.request))
-        | _, _, none => finalize (run none)
+        | _, none => finalize (run none)
 
 /-! ### Guard lemmas needed for `SubRouter.mount` -/
 
 /-- When `policy.maxBodyBytes = some limit` is exceeded, `guard` immediately returns `413`
-without invoking DB, crypto, HTTP, or extension effects. -/
-theorem guard_maxBody {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+without invoking DB, crypto, HTTP, or outside calls. -/
+theorem guard_maxBody {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
     (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
-    (touchDb : Option (U → String → Cmd (Option U)) := none)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (auth : Option (AuthenticatedAs U))
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A))
     {limit : Nat} (hlim : policy.maxBodyBytes = some limit) (hbig : limit < ctx.request.body.size) :
-    guard scheme policy authz formatErr ctx run touchDb =
+    guard scheme policy authz formatErr ctx auth run =
       .done (.response (formatErr ctx.request 413 "request body too large")) := by
   simp [guard, hlim, hbig]
 
-/-- When `policy.auth = .required` and `ctx.auth = none` (within body limit), `guard` immediately
-returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, or extensions. -/
-theorem guard_auth {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+/-- When `policy.auth = .required` and `auth = none` (within body limit), `guard` immediately
+returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, or outside calls. -/
+theorem guard_auth {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
     (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
-    (touchDb : Option (U → String → Cmd (Option U)) := none)
-    (hauth : policy.auth = .required) (hnone : ctx.auth = none)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (auth : Option (AuthenticatedAs U))
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A))
+    (hauth : policy.auth = .required) (hnone : auth = none)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit) :
-    guard scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onUnauthenticated ctx.request)) := by
+    guard scheme policy authz formatErr ctx auth run = .done (.response (scheme.onUnauthenticated ctx.request)) := by
   unfold guard
   cases hm : policy.maxBodyBytes with
   | none => simp [guard.checkAuth, hauth, hnone]
@@ -390,23 +432,23 @@ theorem guard_auth {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type →
 
 /-- When `policy.csrf = true` on a mutating request and `checkCsrf` fails (within body limit and
 after auth check), `guard` immediately returns `scheme.onForbidden`. -/
-theorem guard_csrf {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+theorem guard_csrf {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
     (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
-    (touchDb : Option (U → String → Cmd (Option U)) := none)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (auth : Option (AuthenticatedAs U))
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A))
     (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
-    (hfail : scheme.checkCsrf ctx.request ctx.auth = false)
+    (hfail : scheme.checkCsrf ctx.request auth = false)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
-    (hauth : policy.auth = .required → ctx.auth.isSome = true) :
-    guard scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
-  have hc : guard.checkAuth scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
+    (hauth : policy.auth = .required → auth.isSome = true) :
+    guard scheme policy authz formatErr ctx auth run = .done (.response (scheme.onForbidden ctx.request)) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx auth run = .done (.response (scheme.onForbidden ctx.request)) := by
     unfold guard.checkAuth
     cases hp : policy.auth with
     | any => simp [hcsrf, hmut, hfail]
     | required =>
       have hs := hauth hp
-      cases ha : ctx.auth with
+      cases ha : auth with
       | none => simp [ha] at hs
       | some a => simp [ha] at hfail ⊢; simp [hcsrf, hmut, hfail]
   unfold guard
@@ -416,21 +458,20 @@ theorem guard_csrf {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type →
     have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr (hbody limit hm)
     simp [hnot, hc]
 
-/-- When `authz` rejects the authenticated user (with pure `checkDb = none` and `touchDb = none`,
-passing body and CSRF checks), `guard` immediately returns `scheme.onForbidden` without invoking
-the handler. -/
-theorem guard_authz {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+/-- When `authz` rejects the authenticated user (with pure `checkDb = none`, passing body and CSRF
+checks), `guard` immediately returns `scheme.onForbidden` without invoking the handler. -/
+theorem guard_authz {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
     (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
-    (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
-    (touchDb : Option (U → String → Cmd (Option U)) := none)
-    {a : AuthenticatedAs U} (htouch : touchDb = none) (hdb : scheme.checkDb = none) (ha : ctx.auth = some a)
+    (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
+    (auth : Option (AuthenticatedAs U))
+    (run : Option (AuthenticatedAs U) → RouteProgram.Of S Cmd E C A (RouteResult C A))
+    {a : AuthenticatedAs U} (hdb : scheme.checkDb = none) (ha : auth = some a)
     (hdeny : authz a.user = false)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
     (hcsrf : policy.csrf = true → ctx.request.method.isMutating = true →
-      scheme.checkCsrf ctx.request ctx.auth = true) :
-    guard scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
-  have hc : guard.checkAuth scheme policy authz formatErr ctx run touchDb = .done (.response (scheme.onForbidden ctx.request)) := by
+      scheme.checkCsrf ctx.request auth = true) :
+    guard scheme policy authz formatErr ctx auth run = .done (.response (scheme.onForbidden ctx.request)) := by
+  have hc : guard.checkAuth scheme policy authz formatErr ctx auth run = .done (.response (scheme.onForbidden ctx.request)) := by
     unfold guard.checkAuth
     have hcond : (policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request (some a)) = false := by
       cases hcp : policy.csrf with
@@ -442,7 +483,7 @@ theorem guard_authz {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type �
           have hok := hcsrf hcp hmp
           rw [ha] at hok
           simp [hok]
-    cases hp : policy.auth <;> simp [ha, hcond, htouch, hdb, hdeny]
+    cases hp : policy.auth <;> simp [ha, hcond, hdb, hdeny]
   unfold guard
   cases hm : policy.maxBodyBytes with
   | none => exact hc

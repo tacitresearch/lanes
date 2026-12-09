@@ -46,7 +46,8 @@ than the last acted on is refused (`409`).
   `/signup` and `/login` (`anonCsrf = none`), `Request.sameOrigin` plus per-session
   `Auth.checkForm` CSRF tokens when logged in, `Form.Parser` validation, `Flash` notices, and the
   live timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
-  `Cmd`s. Passwords are hashed and checked off the loop (`PasswordExt`).
+  `Cmd`s. Passwords are salted, hashed, and checked off the loop (`RouteProgram.randomBytes`,
+  `RouteProgram.compute`).
 - `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops (`App.run`) over
   PostgreSQL, SQLite, or memory, each running `spec`, whose writes are `cmdHandler`'s.
 

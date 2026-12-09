@@ -97,11 +97,11 @@ def sessionTests : List (String × Bool) :=
   let (_, said) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "hi".toUTF8))]
   let (s, again) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "a".toUTF8 ++ masked .text "b".toUTF8)),
     (3, .answered 0 busy), (4, .tick), (1005, .tick)]
-  let (_, next) := run {} s [(1006, .answered 0 .taken)]
+  let (_, next) := run {} s [(1006, .answered 0 taken)]
   let (_, ponged) := run {} (opened).1 [(1, .sent), (2, .received (masked .ping "p".toUTF8))]
   let (closedS, closing) := run {} (opened).1 [(1, .sent),
     (2, .received (masked .text "last".toUTF8 ++ masked .close (closePayload 1000 "bye")))]
-  let (closedS, _) := run {} closedS [(3, .answered 0 .taken), (4, .answered 1 .taken)]
+  let (closedS, _) := run {} closedS [(3, .answered 0 taken), (4, .answered 1 taken)]
   let small : Session.Config := { frame_max := 200 }
   let (_, long) := run small (opened small).1 [(1, .sent), (2, .push (.text (String.ofList (List.replicate 500 'x'))))]
   let tight : Session.Config := { outbox_max := 100 }

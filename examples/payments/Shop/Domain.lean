@@ -56,8 +56,9 @@ lanes_data schema ShopDb where
   orders : Rows orders
   charges : Rows (Jobs.JobRow.tableCodec "charges")
   placed : Rows (Keys.KeyEntry.tableCodec "placed")
+  schedules : Rows (Jobs.JobRow.tableCodec "schedules")
 
-/-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, and `placed` tables. -/
+/-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, `placed`, and `schedules` tables. -/
 def migrations : List Db.Migration := [
   Db.Migration.ofOps "0001_initial" [
     .createSequence,
@@ -92,7 +93,24 @@ def migrations : List Db.Migration := [
         { name := "request_hash", ty := .text },
         { name := "answer", ty := .text },
         { name := "created_at_ms", ty := .int } ],
-      indexes := [{ name := "by_created", columns := [3] }] }
+      indexes := [{ name := "by_created", columns := [3] }] },
+    .createTable {
+      name := "schedules", key := 1,
+      columns := [
+        { name := "id", ty := .int },
+        { name := "key", ty := .text },
+        { name := "work", ty := .text },
+        { name := "due_ms", ty := .int },
+        { name := "status", ty := .int },
+        { name := "attempts", ty := .int },
+        { name := "lease", ty := .int },
+        { name := "every_ms", ty := .int },
+        { name := "note", ty := .text },
+        { name := "created_at_ms", ty := .int },
+        { name := "runs", ty := .int } ],
+      indexes := [
+        { name := "by_key", columns := [1], unique := true },
+        { name := "by_due", columns := [4, 3, 0] } ] }
   ]
 ]
 
@@ -105,6 +123,11 @@ def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := char
 def placed : Keys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.bool }
 
 @[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
+
+/-- Recurring scheduled jobs (`every_ms > 0`). -/
+def schedules : Queue ShopDb String := { ref := ShopDb.schedulesRef, payload := Payload.text }
+
+@[simp] theorem schedules_ref : schedules.ref = ShopDb.schedulesRef := rfl
 
 abbrev Webhook := Payments.Webhook IntentId Charge
 
@@ -175,6 +198,20 @@ def statusQuery (order : Int64) : QueryM ShopDb ShopError Reply := do
 
 def orderQuery (order : Int64) : QueryM ShopDb ShopError (Option Order) :=
   ShopDb.ordersRef.get order
+
+/-- Enqueue a recurring scheduled job (`every_ms > 0`) under `key` (deduplicated on `key`). -/
+def scheduleJob (key work : String) (every_ms : Int64) : TxnM ShopDb ShopError Reply := do
+  if every_ms ≤ 0 then DbM.abort (.jobError "every_ms must be positive")
+  else
+    let id ← DbM.freshId
+    let now_ms ← DbM.nowMs
+    let _ ← schedules.enqueueWithIdM
+      { id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }
+      ShopError.jobError
+    return .noted
+
+def scheduleQuery (key : String) : QueryM ShopDb ShopError (Option (Job String)) :=
+  schedules.findM key
 
 /-- The job is under its order's key, and runs once. -/
 def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
