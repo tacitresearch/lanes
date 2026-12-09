@@ -13,8 +13,9 @@ Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnM`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
-- **The charge worker** (`Shop/Jobs.lean`) records a charge done and saves its key on the order
-  in one transaction (`onChargeFinished`).
+- **The charge worker** (`Shop/Jobs.lean`) records a charge done and saves Stripe's PaymentIntent
+  id (with its idempotency key as fallback) on the order in one lease-fenced transaction
+  (`onChargeFinished`, `onChargeAnswered`).
 - **Webhooks** (`webhookTxn`) settle orders matching the shop's name and amount; `paid` is terminal.
 - **Migrations** (`migrations`) pin the Day-1 schema and `lanes_ids` sequence via
   `Db.Migration.ofOps`.

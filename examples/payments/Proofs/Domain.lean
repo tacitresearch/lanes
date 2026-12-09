@@ -152,4 +152,21 @@ theorem onChargeFinished_atomic (config : Config) (id lease now_ms : Int64) (v :
   charges.finishWithM_abort config.jobs (onChargeFinished config)
     id lease now_ms v m ids i db hget hdec hmatch hid hadmit hclash hend habort
 
+/-- Lease-fencing of `onChargeAnswered`: when `charges.finishWithM` returns `false` (for example on
+a stale lease), `Lease.finishM` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying
+`orders` (`db₁.orders = db.orders`). -/
+theorem onChargeAnswered_fenced (config : Config) (job : Job Charge) (verdict : Verdict)
+    (intent : String) (st : Payments.Status)
+    {m : Moment} {ids : Nat → Int64} {i i₁ : Nat} {db db₁ : ShopDb}
+    (hfalse : (charges.finishWithM config.jobs (onChargeFinished config) job.id job.lease
+      (Int64.ofNat m.now_ms) verdict).run m ids i db = .ok (false, db₁, i₁)) :
+    (Lease.finishM charges config.jobs (onChargeFinished config) job verdict
+      (some (.made intent st)) onChargeAnswered).run m ids i db = .ok (false, db₁, i₁) ∧
+      db₁.orders = db.orders := by
+  refine ⟨Lease.finishM_uncounted charges config.jobs (onChargeFinished config) job verdict
+    (some (.made intent st)) onChargeAnswered hfalse, ?_⟩
+  rcases charges.finishWithM_run hfalse with ⟨-, rfl, -⟩ | ⟨_, _, _, _, _, _, _, _, _, htrue⟩
+  · rfl
+  · cases htrue
+
 end Shop

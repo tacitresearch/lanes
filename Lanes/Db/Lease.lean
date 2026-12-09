@@ -59,20 +59,30 @@ def claimDueM (limit : Nat) : TxnM Db E (List (Job W)) := do
   let ids ← q.listDueM now_ms (min limit cfg.batch_max)
   claimEachM q cfg onEnd now_ms ids
 
-/-- Record `verdict` for the attempt `lease` of job `id` at the transaction's moment. -/
-def finishM (id lease : Int64) (verdict : Verdict) : TxnM Db E Bool := do
-  q.finishWithM cfg onEnd id lease (← DbM.nowMs) verdict
+/-- Record `verdict` for the attempt `job.lease` of `job.id` at the transaction's moment, and when
+counted (`true`) with `answer = some a`, run `onAnswer job a verdict` in the same transaction. -/
+def finishM {A : Type} (job : Job W) (verdict : Verdict) (answer : Option A := none)
+    (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) : TxnM Db E Bool := do
+  let counted ← q.finishWithM cfg onEnd job.id job.lease (← DbM.nowMs) verdict
+  match counted, answer with
+  | true, some a =>
+    onAnswer job a verdict
+    return true
+  | _, _ =>
+    return counted
 
 /-- The worker transactions issued by a `Lease.program`: claiming due jobs and recording finishes. -/
-inductive Cmd (W : Type) : Type → Type where
-  | claim (limit : Nat) : Cmd W (List (Job W))
-  | finish (id lease : Int64) (verdict : Verdict) : Cmd W Bool
+inductive Cmd (W : Type) (A : Type := Unit) : Type → Type where
+  | claim (limit : Nat) : Cmd W A (List (Job W))
+  | finish (job : Job W) (verdict : Verdict) (answer : Option A := none) : Cmd W A Bool
 
 /-- The `CmdHandler` for a `Lease.program`'s worker transactions. -/
-def cmdHandler : CmdHandler Db E (Cmd W) where
+def cmdHandler {A : Type}
+    (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
+    CmdHandler Db E (Cmd W A) where
   run
     | .claim limit => claimDueM q cfg onEnd limit
-    | .finish id lease verdict => finishM q cfg onEnd id lease verdict
+    | .finish job verdict answer => finishM q cfg onEnd job verdict answer onAnswer
 
 end Transactions
 
@@ -93,27 +103,35 @@ def again {E W : Type} : Outcome E Bool → Option (Result W)
 variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
   (onEnd : Ending W → TxnM Db E Unit)
 
-def record (job : Job W) (verdict : Verdict) : Nat → Program Db E (Call W) A (Result W)
+def record (job : Job W) (verdict : Verdict) (tries : Nat) (answer : Option A := none)
+    (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
+    Program Db E (Call W) A (Result W) :=
+  match tries with
   | 0 => .done .abandoned
   | tries + 1 =>
-    .txn (finishM q cfg.jobs onEnd job.id job.lease verdict) fun o =>
+    .txn (finishM q cfg.jobs onEnd job verdict answer onAnswer) fun o =>
       match again o with
       | some result => .done result
-      | none => record job verdict tries
+      | none => record job verdict tries answer onAnswer
 
-def attempt (job : Job W) : Program Db E (Call W) A (Result W) :=
+def attempt (job : Job W)
+    (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
+    Program Db E (Call W) A (Result W) :=
   .call ⟨job.run, job.work⟩ cfg.attempt_ms fun
-    | .answer a => record q cfg onEnd job (cfg.classify a) (cfg.finish_retries_max + 1)
+    | .answer a =>
+      record q cfg onEnd job (cfg.classify a) (cfg.finish_retries_max + 1) (some a) onAnswer
     | .unknown =>
-      record q cfg onEnd job (.retry "no answer") (cfg.finish_retries_max + 1)
+      record q cfg onEnd job (.retry "no answer") (cfg.finish_retries_max + 1) none onAnswer
 
-def program (start : Start W) : Program Db E (Call W) A (Result W) :=
+def program (start : Start W)
+    (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
+    Program Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>
     .txn (claimDueM q cfg.jobs onEnd limit) fun
       | .ok jobs => .done (.claimed jobs)
       | .aborted _ | .failed _ | .unknown _ => .done (.claimed [])
-  | .attempt job => attempt q cfg onEnd job
+  | .attempt job => attempt q cfg onEnd job onAnswer
 
 end Programs
 

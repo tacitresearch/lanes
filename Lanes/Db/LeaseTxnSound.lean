@@ -21,23 +21,25 @@ variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
   (onEnd : Ending W → TxnM Db E Unit) {I : Db → Prop}
 
 theorem record_keeps
-    (hfinish : ∀ id lease verdict, (finishM q cfg.jobs onEnd id lease verdict).Preserves I)
-    (job : Job W) (verdict : Verdict) :
-    ∀ tries, Service.Keeps I (record (A := A) q cfg onEnd job verdict tries)
+    {onAnswer : Job W → A → Verdict → TxnM Db E Unit}
+    (hfinish : ∀ job verdict answer, (finishM q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
+    (job : Job W) (verdict : Verdict) (answer : Option A) :
+    ∀ tries, Service.Keeps I (record (A := A) q cfg onEnd job verdict tries answer onAnswer)
   | 0 => trivial
   | tries + 1 => by
     refine ⟨hfinish _ _ _, fun o => ?_⟩
     simp only
     split
     · trivial
-    · exact record_keeps hfinish job verdict tries
+    · exact record_keeps hfinish job verdict answer tries
 
 /-- A worker's task keeps what its claim and its finish preserve (`Service.invariant`). -/
 theorem program_keeps (start : Start W)
+    (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ())
     (hclaim : ∀ limit, (claimDueM q cfg.jobs onEnd limit).Preserves I)
-    (hfinish : ∀ id lease verdict, (finishM q cfg.jobs onEnd id lease verdict).Preserves I) :
+    (hfinish : ∀ job verdict answer, (finishM q cfg.jobs onEnd job verdict answer onAnswer).Preserves I) :
     Service.Keeps I
-      (program q cfg onEnd start) := by
+      (program q cfg onEnd start onAnswer) := by
   cases start with
   | round limit =>
     refine ⟨hclaim limit, fun o => ?_⟩
@@ -45,8 +47,23 @@ theorem program_keeps (start : Start W)
   | attempt job =>
     intro reply
     cases reply
-    · exact record_keeps q cfg onEnd hfinish job _ _
-    · exact record_keeps q cfg onEnd hfinish job _ _
+    · exact record_keeps q cfg onEnd hfinish job _ _ _
+    · exact record_keeps q cfg onEnd hfinish job _ _ _
+
+/-- **Lease-fencing of `onAnswer`**: when `finishWithM` returns `false` (for example on a stale
+lease), `finishM` commits `(false, db₁, i₁)` without executing `onAnswer`. -/
+theorem finishM_uncounted {W S E A : Type} [Tables S] (q : Queue S W) (cfg : Jobs.Config)
+    (onEnd : Ending W → TxnM S E Unit) (job : Job W) (verdict : Verdict) (answer : Option A)
+    (onAnswer : Job W → A → Verdict → TxnM S E Unit)
+    {m : Moment} {ids : Nat → Int64} {i i₁ : Nat} {db db₁ : S}
+    (hfalse : (q.finishWithM cfg onEnd job.id job.lease (Int64.ofNat m.now_ms) verdict).run
+      m ids i db = .ok (false, db₁, i₁)) :
+    (finishM q cfg onEnd job verdict answer onAnswer).run m ids i db = .ok (false, db₁, i₁) := by
+  unfold finishM
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp only [DbM.nowMs, DbM.run]
+  rw [DbM.bind_eq, DbM.run_bind, hfalse]
+  cases answer <;> rfl
 
 /-! ## What a claim and a finish keep -/
 
@@ -142,10 +159,19 @@ theorem claimDueM_has (honEnd : ∀ e, q.KeepsM (onEnd e)) (limit : Nat) {m : Mo
       (q.listDueM_keeps _ _ m fresh i db ids db₁ i₁
         hwell hlist).1 hrun
 
-theorem finishM_keeps (honEnd : ∀ e, q.KeepsM (onEnd e)) (id lease : Int64) (verdict : Verdict) :
-    q.KeepsM (finishM q cfg onEnd id lease verdict) :=
-  Queue.KeepsM.bind q (nowMs_keeps q) fun now_ms =>
-    q.finishWithM_keeps cfg onEnd honEnd id lease now_ms verdict
+theorem finishM_keeps {A : Type} (honEnd : ∀ e, q.KeepsM (onEnd e))
+    (job : Job W) (verdict : Verdict) (answer : Option A := none)
+    (onAnswer : Job W → A → Verdict → TxnM S E Unit := fun _ _ _ => pure ())
+    (honAnswer : ∀ j a v, q.KeepsM (onAnswer j a v) := by
+      intro _ _ _; exact Queue.KeepsM.pure _ ()) :
+    q.KeepsM (finishM q cfg onEnd job verdict answer onAnswer) := by
+  refine Queue.KeepsM.bind q (nowMs_keeps q) fun now_ms => ?_
+  refine Queue.KeepsM.bind q
+    (q.finishWithM_keeps cfg onEnd honEnd job.id job.lease now_ms verdict) fun counted => ?_
+  cases counted <;> cases answer <;>
+    first
+    | exact Queue.KeepsM.pure q _
+    | exact Queue.KeepsM.bind q (honAnswer job _ verdict) fun _ => Queue.KeepsM.pure q true
 
 end Keeps
 
@@ -301,16 +327,50 @@ theorem claimDueM_leases (honEnd : ∀ e, q.LeaseKeepsM (onEnd e))
   exact ⟨hwell', hnc', fun id raw hget => (hlb' id raw hget).1, hmono, hjobs, hpair⟩
 
 include hclash_same in
-/-- A finish keeps the leases from going back, when its hook does. -/
-theorem finishM_leaseSafe (honEnd : ∀ e, q.LeaseKeepsM (onEnd e)) (id lease : Int64) (verdict : Verdict) :
-    LeaseSafe q (finishM q cfg onEnd id lease verdict) := by
-  intro m ids i db a db' i' hwell hnc hlb hrun
+/-- A finish keeps the leases from going back, when its hooks do. -/
+theorem finishM_leaseSafe {A : Type} (honEnd : ∀ e, q.LeaseKeepsM (onEnd e))
+    (job : Job W) (verdict : Verdict) (answer : Option A := none)
+    (onAnswer : Job W → A → Verdict → TxnM S E Unit := fun _ _ _ => pure ())
+    (honAnswer : ∀ j a v, q.LeaseKeepsM (onAnswer j a v) := by
+      intro _ _ _; exact Queue.LeaseKeepsM.pure _ ()) :
+    LeaseSafe q (finishM q cfg onEnd job verdict answer onAnswer) := by
+  intro m ids i db b db' i' hwell hnc hlb hrun
   unfold finishM at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
-  have hroom := lease_max_room
-  exact q.finishWithM_lease_step hclash_same cfg onEnd honEnd id lease _ verdict m ids i
-    hwell hnc hlb (by omega) hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  cases hfin : (q.finishWithM cfg onEnd job.id job.lease (Int64.ofNat m.now_ms) verdict).run m ids i db with
+  | error e => rw [hfin] at hrun; cases hrun
+  | ok res =>
+    obtain ⟨counted, db₁, i₁⟩ := res
+    rw [hfin] at hrun
+    have hroom := lease_max_room
+    obtain ⟨hwell₁, hnc₁, hnn₁, hmono₁⟩ :=
+      q.finishWithM_lease_step hclash_same cfg onEnd honEnd job.id job.lease _ verdict m ids i
+        hwell hnc hlb (by omega) hfin
+    cases counted <;> cases answer
+    · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+      obtain ⟨-, rfl, -⟩ := hrun
+      exact ⟨hwell₁, hnc₁, hnn₁, hmono₁⟩
+    · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+      obtain ⟨-, rfl, -⟩ := hrun
+      exact ⟨hwell₁, hnc₁, hnn₁, hmono₁⟩
+    · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+      obtain ⟨-, rfl, -⟩ := hrun
+      exact ⟨hwell₁, hnc₁, hnn₁, hmono₁⟩
+    · rename_i ans
+      simp only [] at hrun
+      rw [DbM.bind_eq, DbM.run_bind] at hrun
+      cases hans : (onAnswer job ans verdict).run m ids i₁ db₁ with
+      | error e => rw [hans] at hrun; cases hrun
+      | ok res₂ =>
+        obtain ⟨_, db₂, i₂⟩ := res₂
+        rw [hans] at hrun
+        simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨-, rfl, -⟩ := hrun
+        obtain ⟨hwell₂, hnc₂, hnn₂, hmono₂⟩ :=
+          honAnswer job ans verdict m ids i₁ db₁ _ db₂ i₂ hwell₁ hnc₁ hnn₁ hans
+        exact ⟨hwell₂, hnc₂, hnn₂, Queue.LeaseMonoM.trans q hmono₁ hmono₂⟩
 
 end Leases
 
@@ -348,24 +408,54 @@ theorem claimDueM_keepsDone (hhook : ∀ e, q.KeepsDoneM (onEnd e)) (limit : Nat
 /-- **A finish records a job done only on verdict `ok`, under the attempt's run.** A job done
 after the finish of an attempt whose job the table holds under its run was done before it, or
 is under the attempt's run and the verdict was `ok`. -/
-theorem finishM_done (honEnd : ∀ e, q.KeepsDoneM (onEnd e)) (job : Job W) (verdict : Verdict)
+theorem finishM_done {A : Type} (honEnd : ∀ e, q.KeepsDoneM (onEnd e)) (job : Job W)
+    (verdict : Verdict) (answer : Option A := none)
+    (onAnswer : Job W → A → Verdict → TxnM S E Unit := fun _ _ _ => pure ())
+    (honAnswer : ∀ j a v, q.KeepsDoneM (onAnswer j a v) := by
+      intro _ _ _; exact Queue.KeepsDoneM.pure _ ())
     {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {counted : Bool} {i' : Nat}
     (hhas : q.HasM db job.run job.work)
-    (hrun : (finishM q cfg onEnd job.id job.lease verdict).run m ids i db =
+    (hrun : (finishM q cfg onEnd job verdict answer onAnswer).run m ids i db =
       .ok (counted, db', i'))
     {j' : Job W} (hj' : q.DoneM db' j') :
     (∃ j₀, q.DoneM db j₀ ∧ j₀.run = j'.run) ∨ (verdict = .ok ∧ job.run = j'.run) := by
   unfold finishM at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [DbM.nowMs, DbM.run] at hrun
-  refine (q.finishWithM_done cfg onEnd honEnd _ _ _ verdict hrun hj').imp (fun h => h) ?_
-  rintro ⟨hv, raw, j, hget, hdec, hevery, hjrun⟩
-  obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, -, -, hruns₀⟩ := hhas
-  rw [show job.run.job = job.id from rfl, hget, Option.some.injEq] at hget₀
-  subst hget₀
-  rw [hdec, Option.some.injEq] at hdec₀
-  subst hdec₀
-  exact ⟨hv, hjrun ▸ Run.ext hid₀.symm (hruns₀ hevery).symm⟩
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  cases hfin : (q.finishWithM cfg onEnd job.id job.lease (Int64.ofNat m.now_ms) verdict).run m ids i db with
+  | error e => rw [hfin] at hrun; cases hrun
+  | ok res =>
+    obtain ⟨c, db₁, i₁⟩ := res
+    rw [hfin] at hrun
+    have ⟨j₁, hj₁, heq₁⟩ : ∃ j₁, q.DoneM db₁ j₁ ∧ j₁.run = j'.run := by
+      cases c <;> cases answer
+      · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨-, rfl, -⟩ := hrun; exact ⟨j', hj', rfl⟩
+      · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨-, rfl, -⟩ := hrun; exact ⟨j', hj', rfl⟩
+      · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨-, rfl, -⟩ := hrun; exact ⟨j', hj', rfl⟩
+      · rename_i ans
+        simp only [] at hrun
+        rw [DbM.bind_eq, DbM.run_bind] at hrun
+        cases hans : (onAnswer job ans verdict).run m ids i₁ db₁ with
+        | error e => rw [hans] at hrun; cases hrun
+        | ok res₂ =>
+          obtain ⟨_, db₂, i₂⟩ := res₂
+          rw [hans] at hrun
+          simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+          obtain ⟨-, rfl, -⟩ := hrun
+          exact honAnswer job ans verdict m ids i₁ db₁ _ db₂ i₂ hans j' hj'
+    refine (q.finishWithM_done cfg onEnd honEnd _ _ _ verdict hfin hj₁).imp
+      (fun ⟨j₀, hj₀, h₀⟩ => ⟨j₀, hj₀, h₀.trans heq₁⟩) ?_
+    rintro ⟨hv, raw, j, hget, hdec, hevery, hjrun⟩
+    obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, -, -, hruns₀⟩ := hhas
+    rw [show job.run.job = job.id from rfl, hget, Option.some.injEq] at hget₀
+    subst hget₀
+    rw [hdec, Option.some.injEq] at hdec₀
+    subst hdec₀
+    exact ⟨hv, (hjrun.trans heq₁) ▸ Run.ext hid₀.symm (hruns₀ hevery).symm⟩
 
 end Done
 

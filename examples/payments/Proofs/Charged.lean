@@ -116,6 +116,28 @@ private theorem onChargeFinished_preserves_all (config : Config) (e : Ending Cha
         exact ⟨hK, fun id o' hg => let ⟨o₀, ho₀⟩ := hsub id o' hg; hC id o₀ ho₀, fun _ _ h => h⟩
       · db_wp; exact ⟨hK, hC, fun _ _ h => h⟩
 
+private theorem onChargeAnswered_preserves_all (j : Job Charge) (a : Stripe.Answer) (v : Verdict)
+    (m : Moment) (db : ShopDb) (hK : AllKeyed db) (hC : Charged db) :
+    (onChargeAnswered j a v).wp
+      (fun _ db' => AllKeyed db' ∧ Charged db' ∧
+        (∀ run work, HasCharge run work db → HasCharge run work db')) m db := by
+  cases a with
+  | refused _ _ | rejected _ _ | uncertain _ _ =>
+    unfold onChargeAnswered
+    db_wp
+    exact ⟨hK, hC, fun _ _ h => h⟩
+  | made intent _ =>
+    unfold onChargeAnswered
+    dsimp only
+    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
+    cases hget : db.orders.get j.work.order with
+    | none =>
+      dsimp only; db_wp; exact ⟨hK, hC, fun _ _ h => h⟩
+    | some o =>
+      dsimp only
+      refine replace_orders_wp fun m' hsub => ?_
+      exact ⟨hK, fun id o' hg => let ⟨o₀, ho₀⟩ := hsub id o' hg; hC id o₀ ho₀, fun _ _ h => h⟩
+
 /-- Whatever ending `onChargeFinished` is told of, it keeps what held after the write. -/
 private theorem told_preserves (config : Config) (out : Option (Job Charge))
     (r : JobRow) (m : Moment) (db db₁ : ShopDb) (hK₁ : AllKeyed db₁) (hC₁ : Charged db₁)
@@ -381,10 +403,11 @@ theorem cmdHandler_preserves_all {R : Type} (cmd : ShopCmd R) (m : Moment)
     exact DbM.wp_mono (scheduleJob_same key work every_ms m db) fun _ _ ⟨ho, hc⟩ =>
       same_preserves_all ho hc hK hC
 
-/-- **Every worker command (`Lease.Cmd Charge`) keeps the shop's invariant and every charge.** -/
-theorem workerHandler_preserves_all (config : Config) {R : Type} (cmd : Lease.Cmd Charge R) (m : Moment)
+/-- **Every worker command (`Lease.Cmd Charge Stripe.Answer`) keeps the shop's invariant and every charge.** -/
+theorem workerHandler_preserves_all (config : Config) {R : Type}
+    (cmd : Lease.Cmd Charge Stripe.Answer R) (m : Moment)
     (db : ShopDb) (hK : AllKeyed db) (hC : Charged db) :
-    ((Lease.cmdHandler charges config.jobs (onChargeFinished config)).run cmd).wp
+    ((Lease.cmdHandler charges config.jobs (onChargeFinished config) onChargeAnswered).run cmd).wp
       (fun _ db' => AllKeyed db' ∧ Charged db' ∧
         (∀ run work, HasCharge run work db → HasCharge run work db')) m db := by
   cases cmd with
@@ -397,17 +420,32 @@ theorem workerHandler_preserves_all (config : Config) {R : Type} (cmd : Lease.Cm
     unfold Queue.listDueM
     db_wp
     exact claimEachM_preserves_all config _ _ m db hK hC
-  | finish id lease verdict =>
-    show (Lease.finishM charges config.jobs (onChargeFinished config) id lease
-      verdict).wp _ m db
+  | finish job verdict answer =>
+    show (Lease.finishM charges config.jobs (onChargeFinished config) job verdict answer
+      onChargeAnswered).wp _ m db
     unfold Lease.finishM
     rw [DbM.bind_eq, DbM.wp_bind]
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
-    exact finishWithM_preserves_all config id lease _ verdict m db hK hC
+    rw [DbM.bind_eq, DbM.wp_bind]
+    refine DbM.wp_mono (finishWithM_preserves_all config job.id job.lease _ verdict m db hK hC)
+      fun counted db₁ ⟨hK₁, hC₁, hH₁⟩ => ?_
+    cases counted <;> cases answer
+    · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨hK₁, hC₁, hH₁⟩
+    · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨hK₁, hC₁, hH₁⟩
+    · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨hK₁, hC₁, hH₁⟩
+    · rename_i ans
+      dsimp only
+      rw [DbM.bind_eq, DbM.wp_bind]
+      refine DbM.wp_mono (onChargeAnswered_preserves_all job ans verdict m db₁ hK₁ hC₁)
+        fun _ db₂ ⟨hK₂, hC₂, hH₂⟩ => ?_
+      rw [DbM.pure_eq, DbM.wp_pure]
+      exact ⟨hK₂, hC₂, fun run work hh => hH₂ run work (hH₁ run work hh)⟩
 
 /-- Every worker command preserves `ShopInv`. -/
 theorem workerHandler_preserves (config : Config) :
-    DbM.CmdPreserves (Lease.cmdHandler charges config.jobs (onChargeFinished config)).run ShopInv :=
+    DbM.CmdPreserves
+      (Lease.cmdHandler charges config.jobs (onChargeFinished config) onChargeAnswered).run
+      ShopInv :=
   fun cmd m db ⟨hK, hC⟩ =>
     DbM.wp_mono (workerHandler_preserves_all config cmd m db hK hC) fun _ _ h => ⟨h.1, h.2.1⟩
 
@@ -447,10 +485,11 @@ private theorem scheduleFinishWithM_same (config : Config) (id lease now_ms : In
 
 /-- Every recurring schedule worker command preserves `ShopInv`. -/
 theorem scheduleWorker_preserves (config : Config) :
-    DbM.CmdPreserves (Lease.cmdHandler (E := ShopError) schedules config.jobs (fun _ => Pure.pure ())).run
+    DbM.CmdPreserves
+      (Lease.cmdHandler (E := ShopError) (A := Unit) schedules config.jobs (fun _ => Pure.pure ())).run
       ShopInv := by
   intro R cmd m db ⟨hK, hC⟩
-  have hsame : ((Lease.cmdHandler (E := ShopError) schedules config.jobs (fun _ => Pure.pure ())).run cmd).wp
+  have hsame : ((Lease.cmdHandler (E := ShopError) (A := Unit) schedules config.jobs (fun _ => Pure.pure ())).run cmd).wp
       (fun _ db' => db'.orders = db.orders ∧ db'.charges = db.charges) m db := by
     cases cmd with
     | claim limit =>
@@ -462,12 +501,16 @@ theorem scheduleWorker_preserves (config : Config) :
       unfold Queue.listDueM
       db_wp
       exact scheduleClaimEachM_same config _ _ m db
-    | finish id lease verdict =>
-      show (Lease.finishM schedules config.jobs (fun _ => Pure.pure ()) id lease verdict).wp _ m db
+    | finish job verdict answer =>
+      show (Lease.finishM (A := Unit) schedules config.jobs (fun _ => Pure.pure ()) job verdict answer).wp _ m db
       unfold Lease.finishM
       rw [DbM.bind_eq, DbM.wp_bind]
       simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
-      exact scheduleFinishWithM_same config id lease _ verdict m db
+      rw [DbM.bind_eq, DbM.wp_bind]
+      refine DbM.wp_mono (scheduleFinishWithM_same config job.id job.lease _ verdict m db)
+        fun counted db₁ ⟨ho₁, hc₁⟩ => ?_
+      cases counted <;> cases answer <;>
+        simp [DbM.bind_eq, DbM.wp_bind, DbM.pure_eq, DbM.wp_pure, ho₁, hc₁]
   exact DbM.wp_mono hsame fun _ _ ⟨ho, hc⟩ =>
     let ⟨hK', hC', _⟩ := same_preserves_all ho hc hK hC
     ⟨hK', hC'⟩
@@ -535,6 +578,34 @@ theorem onChargeFinished_keeps (config : Config) (e : Ending Charge) :
   intro m ids i db a db' i' hwell hrun
   have hsame : db'.charges = db.charges :=
     DbM.wp_sound _ _ m db (onChargeFinished_charges config e m db) ids i a db' i' hrun
+  simp only [Queue.IdWell, Queue.HasM, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
+  exact ⟨hwell, fun _ _ h => h⟩
+
+theorem onChargeAnswered_charges (j : Job Charge) (a : Stripe.Answer) (v : Verdict)
+    (m : Moment) (db : ShopDb) :
+    (onChargeAnswered j a v).wp (fun _ db' => db'.charges = db.charges) m db := by
+  cases a with
+  | refused _ _ | rejected _ _ | uncertain _ _ =>
+    unfold onChargeAnswered
+    rw [DbM.pure_eq, DbM.wp_pure]
+  | made intent _ =>
+    unfold onChargeAnswered
+    dsimp only
+    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
+    cases hget : db.orders.get j.work.order with
+    | none =>
+      dsimp only
+      rw [DbM.pure_eq, DbM.wp_pure]
+    | some o =>
+      dsimp only
+      exact replace_orders_wp fun _ _ => rfl
+
+/-- Recording Stripe's answer on the order leaves the charges table as it was. -/
+theorem onChargeAnswered_keeps (j : Job Charge) (a : Stripe.Answer) (v : Verdict) :
+    charges.KeepsM (onChargeAnswered j a v) := by
+  intro m ids i db res db' i' hwell hrun
+  have hsame : db'.charges = db.charges :=
+    DbM.wp_sound _ _ m db (onChargeAnswered_charges j a v m db) ids i res db' i' hrun
   simp only [Queue.IdWell, Queue.HasM, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
   exact ⟨hwell, fun _ _ h => h⟩
 

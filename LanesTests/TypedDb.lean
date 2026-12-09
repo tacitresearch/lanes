@@ -184,7 +184,7 @@ def live : IO (List (String × Bool)) := do
     let call (call : Lease.Call Int64) (_ : Nat) : Async (Rpc.Reply Bool) := do
       ranRef.modify (· ++ [call.work])
       return .answer true
-    let worker ← Worker.start wcfg.jobs (Lease.program queue wcfg fun _ => pure ())
+    let worker ← Worker.start wcfg.jobs (Lease.program queue wcfg (fun _ => pure ()) ·)
       (store.store _ String) call (poll_ms := 20)
     let .ok (.added _) ← (store.store _ _).txn "enq" (← Moment.read) (queue.enqueueM "k-77" 77 0)
       | worker.stop; return false

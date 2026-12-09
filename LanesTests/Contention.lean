@@ -70,7 +70,7 @@ def measure (store : Store CDb String) (counts : Counts) (r : Run) : IO Measured
   let finish (j : Job String) : IO Unit := do
     repeat
       if ← late then break
-      match ← (store.txn "finish" (← Moment.read) (Lease.finishM queue cfg quiet j.id j.lease .ok)).block with
+      match ← (store.txn "finish" (← Moment.read) (Lease.finishM (A := Unit) queue cfg quiet j .ok)).block with
       | .ok true => done.modify (· + 1); break
       | .ok false => break
       | .aborted _ | .failed _ | .unknown _ => pure ()

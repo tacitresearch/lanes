@@ -24,6 +24,7 @@ structure Worker (S E : Type) [Tables S] where
   queue : Jobs.Queue S W
   lease : Lease.Config A
   onEnd : Jobs.Ending W → TxnM S E Unit := fun _ => pure ()
+  onAnswer : Jobs.Job W → A → Jobs.Verdict → TxnM S E Unit := fun _ _ _ => pure ()
   call : Lease.Call W → Nat → Async (Rpc.Reply A)
   poll_ms : Nat := 1000
 
@@ -31,12 +32,12 @@ namespace Worker
 
 variable {S E : Type} [Tables S]
 
-def handler (w : Worker S E) : CmdHandler S E (Lease.Cmd w.W) :=
-  Lease.cmdHandler w.queue w.lease.jobs w.onEnd
+def handler (w : Worker S E) : CmdHandler S E (Lease.Cmd w.W w.A) :=
+  Lease.cmdHandler w.queue w.lease.jobs w.onEnd w.onAnswer
 
 def program (w : Worker S E) (start : Lease.Start w.W) :
     Program S E (Lease.Call w.W) w.A (Lease.Result w.W) :=
-  Lease.program w.queue w.lease w.onEnd start
+  Lease.program w.queue w.lease w.onEnd start w.onAnswer
 
 end Worker
 
@@ -51,8 +52,8 @@ structure Spec (S E : Type) [Tables S] (Cmd : Type → Type) where
 inductive Spec.Txn {S E : Type} [Tables S] {Cmd : Type → Type} (spec : Spec S E Cmd) :
     Type → Type where
   | command {R : Type} (c : Cmd R) : Spec.Txn spec R
-  | worker {R : Type} (i : Fin spec.workers.length) (c : Lease.Cmd spec.workers[i].W R) :
-    Spec.Txn spec R
+  | worker {R : Type} (i : Fin spec.workers.length)
+    (c : Lease.Cmd spec.workers[i].W spec.workers[i].A R) : Spec.Txn spec R
   /-- Answers the rows it deleted (`R = Nat`, as an equation since every index is `R`). -/
   | prune {R : Type} (i : Fin spec.prunes.length) (cutoff_ms : Int64) (deleted : Nat = R) :
     Spec.Txn spec R

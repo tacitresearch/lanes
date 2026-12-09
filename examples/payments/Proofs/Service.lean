@@ -35,6 +35,7 @@ def service {F R : Type} (config : Config)
       (R ⊕ Lease.Result Charge) Held Event :=
   Lease.beside charges front workers config.lease (onChargeFinished config)
     ShopDb.empty (stripe maxDeliveries) answers todo events faults idleRounds tasks_max
+    onChargeAnswered
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
@@ -76,8 +77,8 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
       ((Idempotent.slotted _ _).read _)
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
       (fun limit => workerHandler_preserves config (.claim limit))
-      (fun id lease verdict => workerHandler_preserves config (.finish id lease verdict))
-      (onChargeFinished_keeps config) s hs
+      (fun job verdict answer => workerHandler_preserves config (.finish job verdict answer))
+      (onChargeFinished_keeps config) onChargeAnswered_keeps s hs
   by_cases hsome : ∃ slot ∈ s.outside.slots, slot.request.order = order
   · obtain ⟨slot₀, hmem₀, horder₀⟩ := hsome
     have hgood₀ := hholds.2 (slot₀.key, slot₀.request) (List.mem_map.mpr ⟨slot₀, hmem₀, rfl⟩)
