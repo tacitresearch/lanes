@@ -288,6 +288,28 @@ theorem onChargeFinished_leases (config : Config) (e : Ending Charge) :
   · have h := hsame m ids i db a db' i' hrun
     simpa only [Queue.LeaseBoundM, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
 
+/-- Recording Stripe's answer on the order keeps every lease and its bound, and records no job done. -/
+theorem onChargeAnswered_leases (j : Job Charge) (a : Stripe.Answer) (v : Jobs.Verdict) :
+    Queue.LeaseKeepsM charges (onChargeAnswered j a v) ∧
+      charges.KeepsDoneM (onChargeAnswered j a v) ∧
+      charges.BoundKeepsM (onChargeAnswered j a v) := by
+  have hsame : ∀ m ids i db res db' i',
+      (onChargeAnswered j a v).run m ids i db = .ok (res, db', i') → db'.charges = db.charges :=
+    fun m ids i db res db' i' hrun =>
+      DbM.wp_sound _ _ m db (onChargeAnswered_charges j a v m db) ids i res db' i' hrun
+  refine ⟨fun m ids i db res db' i' hwell hnc hnn hrun =>
+    (show Grew db db' from .inl (hsame m ids i db res db' i' hrun)).leases hwell hnc hnn,
+    fun m ids i db res db' i' hrun j' hj' => ?_, fun m ids i db res db' i' B hlb hrun => ?_⟩
+  · have h := hsame m ids i db res db' i' hrun
+    simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
+    exact ⟨j', hj', rfl⟩
+  · have h := hsame m ids i db res db' i' hrun
+    simpa only [Queue.LeaseBoundM, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
+
+theorem onChargeAnswered_keepsDone (j : Job Charge) (a : Stripe.Answer) (v : Jobs.Verdict) :
+    charges.KeepsDoneM (onChargeAnswered j a v) :=
+  (onChargeAnswered_leases j a v).2.1
+
 theorem charges_empty (id : Int64) : (charges.ref.getMap ShopDb.empty).get id = none := by
   simp [charges_ref, ShopDb.chargesRef_getMap, ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty]
 
@@ -329,7 +351,9 @@ theorem charges_oneLease :
     (fun id raw _ h => by rw [charges_empty] at h; cases h)
     (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun f => (hfront f).imp fun _ h => request_leaseKeeps h)
-    (fun e => (onChargeFinished_leases config e).1) fun e => (onChargeFinished_leases config e).2.2
+    (fun e => (onChargeFinished_leases config e).1)
+    (fun e => (onChargeFinished_leases config e).2.2)
+    fun j a v => (onChargeAnswered_leases j a v).1
 
 include hfront in
 /-- **A charge recorded done had the call of its run answered.** In every state
@@ -344,7 +368,8 @@ theorem charges_doneAnswered :
     (fun j ⟨id, raw, h, _⟩ => by rw [charges_empty] at h; cases h)
     (stripe_records config maxDeliveries)
     (fun f => (hfront f).imp fun _ h => request_keeps h) (onChargeFinished_keeps config)
-    fun e => (onChargeFinished_leases config e).2.1
+    (fun e => (onChargeFinished_leases config e).2.1)
+    onChargeAnswered_keeps onChargeAnswered_keepsDone
 
 end Workers
 

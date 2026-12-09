@@ -79,6 +79,17 @@ def onChargeFinished (config : Config) : Ending Charge → TxnM ShopDb ShopError
     | none => pure ()
   | .failed _ | .cancelled _ | .unreadable _ => pure ()
 
+/-- Saves Stripe's PaymentIntent id on its order, in the lease-fenced transaction that records
+the attempt's answer. -/
+def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
+    TxnM ShopDb ShopError Unit :=
+  match a with
+  | .made intent _ => do
+    match ← ShopDb.ordersRef.get j.work.order with
+    | some o => ShopDb.ordersRef.replace_ { o with stripeChargeId := some intent }
+    | none => pure ()
+  | .refused _ _ | .rejected _ _ | .uncertain _ _ => pure ()
+
 /-- Every transaction the shop's HTTP router or CLI commits: placing an order, handling a Stripe
 webhook, or enqueuing a recurring schedule. Worker transactions (`claim`/`finish`) live in
 `Lease.Cmd`. -/

@@ -233,11 +233,10 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let again ← place "k1" 1 500
   let mismatch ← place "k1" 1 999
   let charged1 ← once 1 500
-  -- Atomic `onChargeFinished` saga hook persists `stripe_charge_id` on `orders` before any webhook arrives.
-  let expectedKey := Stripe.jobKey d.config.name ⟨1, 0⟩
+  -- Lease-fenced `onChargeAnswered` persists Stripe's actual `pi_1` id on `orders` before any webhook arrives.
   let chargeRecorded ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
     match ← first.getOrder 1 with
-    | some o => return o.stripeChargeId == some expectedKey
+    | some o => return o.stripeChargeId == some "pi_1"
     | none => return false
   let waiting ← status 1
   let told ← tell "pi_1" .succeeded

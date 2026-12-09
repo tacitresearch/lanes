@@ -41,9 +41,10 @@ variable (q : Queue S W) (front : F → Program S E (Call W) A R)
   (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
+  (onAnswer : Job W → A → Verdict → TxnM S E Unit)
 
 local notation "theApp" =>
-  beside q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max
+  beside q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max onAnswer
 
 /-- A proof about the workers and the application: `World` of the database and the outside,
 `Claimed` of each job a task holds, `Pair` of each two held, `Sent` of the call an attempt waits
@@ -66,9 +67,9 @@ structure Proof where
   commit : ∀ {db d n β} {t : TxnM S E β} {moment firstId a db' used}, Txn t → World db d n →
     t.run moment (Service.ids firstId) 0 db = .ok (a, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
-  finish : ∀ {db d n job verdict moment firstId counted db' used}, May db d job verdict →
+  finish : ∀ {db d n job verdict answer moment firstId counted db' used}, May db d job verdict →
     World db d n →
-    (finishM q cfg.jobs onEnd job.id job.lease verdict).run moment (Service.ids firstId) 0 db =
+    (finishM q cfg.jobs onEnd job verdict answer onAnswer).run moment (Service.ids firstId) 0 db =
       .ok (counted, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   claim : ∀ {db d n limit moment firstId jobs db' used}, World db d n →
@@ -86,18 +87,18 @@ structure Proof where
   event : ∀ {db d n e d'}, World db d n → outside.event d e = some d' →
     World db d' n ∧ Later Claimed Sent May db d d'
 
-variable {q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max}
+variable {q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max onAnswer}
 
 namespace Proof
 
-variable (P : Proof q front cfg onEnd db outside)
+variable (P : Proof q front cfg onEnd db outside onAnswer)
 
 /-- A transaction that may commit, now or late: one `Txn` admits, or the finish of a verdict
 that may be recorded. -/
 inductive Late (db : S) (d : Held W M D) : ∀ {β : Type}, TxnM S E β → Prop
   | txn {β : Type} {t : TxnM S E β} : P.Txn t → Late db d t
-  | finish {job : Job W} {verdict : Verdict} : P.May db d job verdict →
-    Late db d (finishM q cfg.jobs onEnd job.id job.lease verdict)
+  | finish {job : Job W} {verdict : Verdict} {answer : Option A} : P.May db d job verdict →
+    Late db d (finishM q cfg.jobs onEnd job verdict answer onAnswer)
 
 variable {P} in
 theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnM S E β}
@@ -113,11 +114,11 @@ def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   match seat.start with
   | .inl _ => ∃ p, Service.Front (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
   | .inr (_, .round limit) =>
-    seat.left = (program q cfg onEnd (.round limit)).map .inr
+    seat.left = (program q cfg onEnd (.round limit) onAnswer).map .inr
     ∨ ∃ jobs, seat.left = .done (.inr (.claimed jobs)) ∧ jobs.Pairwise P.Pair
   | .inr (_, .attempt job) =>
-    (seat.left = (attempt q cfg onEnd job).map .inr ∧ ∀ id, seat.call = some id → P.Sent d id job)
-    ∨ (∃ verdict tries, seat.left = (record q cfg onEnd job verdict tries).map .inr ∧
+    (seat.left = (attempt q cfg onEnd job onAnswer).map .inr ∧ ∀ id, seat.call = some id → P.Sent d id job)
+    ∨ (∃ verdict answer tries, seat.left = (record q cfg onEnd job verdict tries answer onAnswer).map .inr ∧
       P.May db d job verdict)
     ∨ ∃ result, seat.left = .done (.inr result) ∧ follow result = []
 
@@ -133,9 +134,9 @@ theorem Task.mono {db db' : S} {d d' : Held W M D} {seat : Seat F W S E A R}
   rcases start with f | ⟨worker, limit | job⟩
   · exact hshape
   · exact hshape
-  · rcases hshape with ⟨hleft, hcall⟩ | ⟨verdict, tries, hleft, hverdict⟩ | hdone
+  · rcases hshape with ⟨hleft, hcall⟩ | ⟨verdict, answer, tries, hleft, hverdict⟩ | hdone
     · exact .inl ⟨hleft, fun id hid => hsent id job (hcall id hid)⟩
-    · exact .inr (.inl ⟨verdict, tries, hleft, hmay job verdict hverdict⟩)
+    · exact .inr (.inl ⟨verdict, answer, tries, hleft, hmay job verdict hverdict⟩)
     · exact .inr (.inr hdone)
 
 def Apart (a b : Seat F W S E A R) : Prop := ∀ j ∈ held a, ∀ j' ∈ held b, P.Pair j j'
@@ -191,7 +192,7 @@ theorem task_done {db : S} {d : Held W M D} {x : F ⊕ Of W} {c : Option Nat} {r
         obtain rfl := List.mem_singleton.mp hj'
         exact hab
   · have hnone : (theApp).follow (.inr (worker, .attempt job)) result = [] := by
-      rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, hfollow⟩
+      rcases hshape with ⟨hshape, -⟩ | ⟨verdict, answer, tries, hshape, -⟩ | ⟨res, hshape, hfollow⟩
       · cases hshape
       · cases tries with
         | zero => cases hshape; rfl
@@ -238,7 +239,7 @@ theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Optio
           fun z hz _ j hj j' hj' => (hjobs j hj).2 j' (hz.1 j' hj')⟩
     · cases hshape
   · have hjob : P.Claimed db d job := hheld job (List.mem_singleton.mpr rfl)
-    rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, hmay⟩ | ⟨res, hshape, -⟩
+    rcases hshape with ⟨hshape, -⟩ | ⟨verdict, answer, tries, hshape, hmay⟩ | ⟨res, hshape, -⟩
     · cases hshape
     · cases tries with
       | zero => cases hshape
@@ -249,7 +250,7 @@ theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Optio
             P.Task db₁ d (⟨.inr (worker, .attempt job), c',
               (match again o with
                 | some result => (.done result : Program S E (Call W) A (Result W))
-                | none => record q cfg onEnd job verdict tries).map .inr⟩ :
+                | none => record q cfg onEnd job verdict tries answer onAnswer).map .inr⟩ :
               Seat F W S E A R) := by
           intro db₁ o hjob₁ hmay₁ c'
           refine ⟨fun j hj => ?_, ?_⟩
@@ -262,7 +263,7 @@ theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Optio
               | aborted _ => cases hag; rfl
               | failed why => cases why <;> cases hag <;> rfl
               | unknown _ => cases hag
-            | none => exact .inr (.inl ⟨verdict, tries, rfl, hmay₁⟩)
+            | none => exact .inr (.inl ⟨verdict, answer, tries, rfl, hmay₁⟩)
         refine ⟨.finish hmay, fun o _ => ⟨hnext db o hjob hmay c, fun z hz => hz⟩,
           fun moment firstId a db' used hrun hfits => ⟨?_, fun z _ hz => hz⟩⟩
         obtain ⟨-, hclaimed, hmay'⟩ := P.finish hmay hworld hrun hfits
@@ -294,7 +295,7 @@ def tasks : Service.Tasks (theApp) where
         exact ⟨⟨(fun _ hj => nomatch hj), k' o, hfront o, rfl⟩, fun z _ _ hj => nomatch hj⟩
       | _ => cases hshape
     · rcases hshape with hshape | ⟨jobs, hshape, -⟩ <;> cases hshape
-    · rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, -⟩
+    · rcases hshape with ⟨hshape, -⟩ | ⟨verdict, answer, tries, hshape, -⟩ | ⟨res, hshape, -⟩
       · cases hshape
       · cases tries <;> cases hshape
       · cases hshape
@@ -308,7 +309,7 @@ def tasks : Service.Tasks (theApp) where
         exact ⟨⟨(fun _ hj => nomatch hj), k' o, hfront o, rfl⟩, fun z _ _ hj => nomatch hj⟩
       | _ => cases hshape
     · rcases hshape with hshape | ⟨jobs, hshape, -⟩ <;> cases hshape
-    · rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, -⟩
+    · rcases hshape with ⟨hshape, -⟩ | ⟨verdict, answer, tries, hshape, -⟩ | ⟨res, hshape, -⟩
       · cases hshape
       · cases tries <;> cases hshape
       · cases hshape
@@ -331,7 +332,7 @@ def tasks : Service.Tasks (theApp) where
       | _ => cases hshape
     · rcases hshape with hshape | ⟨jobs, hshape, -⟩ <;> cases hshape
     · have hjob : P.Claimed db d job := hheld job (List.mem_singleton.mpr rfl)
-      rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, -⟩
+      rcases hshape with ⟨hshape, -⟩ | ⟨verdict, answer, tries, hshape, -⟩ | ⟨res, hshape, -⟩
       · cases hshape
         obtain ⟨hworld', hsent, hlater⟩ := P.send (deadline_ms := cfg.attempt_ms) hworld hjob
         refine ⟨hworld', ⟨fun j hj => ?_, .inl ⟨rfl, fun id hid => ?_⟩⟩,
@@ -352,10 +353,10 @@ def tasks : Service.Tasks (theApp) where
       | _ => cases hshape
     · rcases hshape with hshape | ⟨jobs, hshape, -⟩ <;> cases hshape
     · have hjob : P.Claimed db d job := hheld job (List.mem_singleton.mpr rfl)
-      rcases hshape with ⟨hshape, hsent⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, -⟩
+      rcases hshape with ⟨hshape, hsent⟩ | ⟨verdict, answer, tries, hshape, -⟩ | ⟨res, hshape, -⟩
       · cases hshape
         obtain ⟨hworld', hmay, hlater⟩ := P.answer hworld hjob (hsent id rfl) hanswer
-        refine ⟨hworld', ⟨fun j hj => ?_, .inr (.inl ⟨_, _, rfl, hmay⟩)⟩,
+        refine ⟨hworld', ⟨fun j hj => ?_, .inr (.inl ⟨_, _, _, rfl, hmay⟩)⟩,
           fun z hz => hz.mono hlater.1 hlater.2.1 hlater.2.2, fun z hz => hz,
           fun _ ht => ht.mono hlater.2.2⟩
         obtain rfl := List.mem_singleton.mp hj
@@ -371,9 +372,9 @@ def tasks : Service.Tasks (theApp) where
       | _ => cases hshape
     · rcases hshape with hshape | ⟨jobs, hshape, -⟩ <;> cases hshape
     · have hjob : P.Claimed db d job := hheld job (List.mem_singleton.mpr rfl)
-      rcases hshape with ⟨hshape, -⟩ | ⟨verdict, tries, hshape, -⟩ | ⟨res, hshape, -⟩
+      rcases hshape with ⟨hshape, -⟩ | ⟨verdict, answer, tries, hshape, -⟩ | ⟨res, hshape, -⟩
       · cases hshape
-        exact ⟨⟨hheld, .inr (.inl ⟨_, _, rfl, P.unanswered hworld hjob⟩)⟩, fun z hz => hz⟩
+        exact ⟨⟨hheld, .inr (.inl ⟨_, _, _, rfl, P.unanswered hworld hjob⟩)⟩, fun z hz => hz⟩
       · cases tries <;> cases hshape
       · cases hshape
   event := by

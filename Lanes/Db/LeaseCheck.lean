@@ -69,12 +69,13 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
     (answers : Held W M D → Nat → List A) (todo : List F := [])
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
-    (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1)) :
+    (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1))
+    (onAnswer : Job W → A → Jobs.Verdict → TxnM S E Unit := fun _ _ _ => pure ()) :
     Service.Setup (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
   task
     | .inl f => (front f).map .inl
     | .inr x =>
-      (program q cfg onEnd x.2).map .inr
+      (program q cfg onEnd x.2 onAnswer).map .inr
   follow
     | .inr x, .inr result => (follow result).map fun start => .inr (x.1, start)
     | .inr _, .inl _ | .inl _, _ => []

@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Shop.Serve
 import Proofs.Charged
 
-/-! Everything the shop writes with keeps every order with its charge: its router's commands, its charge worker's claims and finishes with `onChargeFinished`, and its pruner's tasks, in every database the store may hold. -/
+/-! Everything the shop writes with keeps every order with its charge: its router's commands, its charge worker's claims and finishes with `onChargeFinished` and `onChargeAnswered`, and its pruner's tasks, in every database the store may hold. -/
 
 namespace Shop
 

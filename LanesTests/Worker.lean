@@ -400,7 +400,7 @@ def onPostgres : IO (List (String × Bool)) := do
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == call.work)), l ++ [(call.run, call.work)])
     return .answer (call.work != "flaky" || seen ≥ 1)
   let worker ← (Db.Worker.start liveConfig.jobs
-    (Lease.program liveQueue liveConfig fun _ => pure ()) (db.store LiveDb String) perform
+    (Lease.program liveQueue liveConfig (fun _ => pure ()) ·) (db.store LiveDb String) perform
     (poll_ms := 50)).block
   let mut jobs : List (Job String) := []
   for _ in [0:100] do
@@ -451,7 +451,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
       Std.Async.sleep 10
     return .answer true
   let worker ← (Db.Worker.start liveConfig.jobs
-    (Lease.program liveQueue liveConfig fun _ => pure ()) (onMemory mem) perform
+    (Lease.program liveQueue liveConfig (fun _ => pure ()) ·) (onMemory mem) perform
     (poll_ms := 60000)).block
   for _ in [0:250] do
     if ← started.isResolved then break
@@ -491,7 +491,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let finishes ← IO.mkRef 0
   let failFirst (kind : String) : BaseIO Bool :=
     if kind == "jobs.finish" then finishes.modifyGet fun n => (n == 0, n + 1) else pure false
-  let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg fun _ => pure ())
+  let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg (fun _ => pure ()) ·)
     (onMemory mem failFirst) perform (poll_ms := 20)).block
   let status : IO (Option Status) := do
     match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.findM (E := String) "kept")).block with
@@ -561,7 +561,7 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     ranCount.modify (· + 1)
     return .answer true
-  let worker ← (Db.Worker.start liveConfig.jobs (Lease.program sagaQueue liveConfig onEnd)
+  let worker ← (Db.Worker.start liveConfig.jobs (Lease.program sagaQueue liveConfig onEnd ·)
     (onMemory mem) perform (poll_ms := 30)).block
   for _ in [0:100] do
     if (← ranCount.get) ≥ 2 then break
@@ -582,7 +582,55 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
     ("jobs worker: atomic onEnd commits domain update with job .done and rolls back job on abort",
       atomicOk) ]
 
+def onAnswerFencedSaga : IO (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema [liveQueue.table, saga_orders.table]
+    | return [("jobs worker onAnswer: declares schema", false)]
+  let store := onMemory mem
+  let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
+    discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
+    discard <| sagaQueue.enqueueM orderId work 0
+  discard <| (store.txn "txn" { now_ms := 100 } (enqueueOrder "ord-1" "charge-1")).block
+  let answerCfg : Lease.Config String :=
+    { jobs := { lease_ms := 100 }, attempt_ms := 40, classify := fun _ => .ok }
+  let onAnswer (job : Job String) (receipt : String) (_ : Verdict) : TxnM SagaDb String Unit :=
+    if receipt == "abort" then DbM.abort "onAnswer rollback"
+    else discard <| sagaOrdersRef.upsert { id := job.key, state := s!"receipt:{receipt}" }
+  let .ok [claimed1] ← (store.txn "claim1" { now_ms := 100 }
+      (Lease.claimDueM sagaQueue answerCfg.jobs (fun _ => pure ()) 1)).block
+    | return [("jobs worker onAnswer: claims first lease", false)]
+  -- Lease expires at t=200; a second worker reclaims under lease 2.
+  let .ok [claimed2] ← (store.txn "claim2" { now_ms := 250 }
+      (Lease.claimDueM sagaQueue answerCfg.jobs (fun _ => pure ()) 1)).block
+    | return [("jobs worker onAnswer: reclaims expired lease", false)]
+  -- Stale worker 1 finishes late with "pi_stale": counted = false, so onAnswer is fenced out.
+  let staleFin ← (store.txn "stale" { now_ms := 260 }
+    (Lease.finishM sagaQueue answerCfg.jobs (fun _ => pure ()) claimed1 .ok (some "pi_stale") onAnswer)).block
+  let afterStale ← (store.query "q" { now_ms := 260 } (sagaOrdersRef.get (E := String) "ord-1")).block
+  -- Active worker 2 aborts inside onAnswer: job stays pending and order stays "charging".
+  let abortFin ← (store.txn "abort" { now_ms := 265 }
+    (Lease.finishM sagaQueue answerCfg.jobs (fun _ => pure ()) claimed2 .ok (some "abort") onAnswer)).block
+  let afterAbort ← (store.query "q" { now_ms := 265 } (show QueryM SagaDb String _ from do
+    return (← sagaQueue.findM "ord-1", ← sagaOrdersRef.get "ord-1"))).block
+  -- Active worker 2 finishes cleanly with "pi_live": job is .done and order records "receipt:pi_live".
+  let liveFin ← (store.txn "live" { now_ms := 270 }
+    (Lease.finishM sagaQueue answerCfg.jobs (fun _ => pure ()) claimed2 .ok (some "pi_live") onAnswer)).block
+  let afterLive ← (store.query "q" { now_ms := 270 } (show QueryM SagaDb String _ from do
+    return (← sagaQueue.findM "ord-1", ← sagaOrdersRef.get "ord-1"))).block
+  let fencedOk := staleFin == .ok false && afterStale == .ok (some { id := "ord-1", state := "charging" })
+  let rollbackOk := match abortFin, afterAbort with
+    | .aborted "onAnswer rollback", .ok (some j, some o) => j.status == .pending && o.state == "charging"
+    | _, _ => false
+  let persistedOk := match liveFin, afterLive with
+    | .ok true, .ok (some j, some o) => j.status == .done && o.state == "receipt:pi_live"
+    | _, _ => false
+  return [
+    ("jobs worker: stale lease finishM returns false without running onAnswer", fencedOk),
+    ("jobs worker: onAnswer abort rolls back job finish atomically", rollbackOk),
+    ("jobs worker: counted finishM persists typed answer via onAnswer", persistedOk) ]
+
 def live : IO (List (String × Bool)) := do
-  return (← overHttp.block) ++ (← stopLeavesAttempts) ++ (← finishConflictRetried) ++ (← onEndAtomicSaga) ++ (← onPostgres)
+  return (← overHttp.block) ++ (← stopLeavesAttempts) ++ (← finishConflictRetried) ++
+    (← onEndAtomicSaga) ++ (← onAnswerFencedSaga) ++ (← onPostgres)
 
 end LanesTests.Worker

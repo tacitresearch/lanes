@@ -440,6 +440,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Lease.finishM_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.finishM_keeps
 
+/-- info: 'Lanes.Db.Lease.finishM_uncounted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.finishM_uncounted
+
 /-- info: 'Lanes.Db.Lease.claimEachM_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.claimEachM_leases
 

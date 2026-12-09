@@ -53,7 +53,8 @@ def spec (config : Config) (stripe : Stripe.Account) (http : Client.Config := {}
   handler := cmdHandler
   workers := [
     { W := Charge, A := Stripe.Answer, queue := charges, lease := config.lease
-      onEnd := onChargeFinished config, call := stripePerform config stripe http, poll_ms },
+      onEnd := onChargeFinished config, onAnswer := onChargeAnswered
+      call := stripePerform config stripe http, poll_ms },
     { W := String, A := Unit, queue := schedules, lease := config.scheduleLease
       call := schedulePerform onSchedule, poll_ms } ]
   prunes := pruneTasks config

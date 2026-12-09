@@ -973,7 +973,7 @@ def live : IO (List (String × Bool)) := do
     return .answer true
   let t0 ← IO.monoMsNow
   let .ok worker ← IO.wait (← (Db.Worker.start cfg.jobs
-      (Db.Lease.program mailQueue cfg fun _ => return ()) (mem.store _ String) perform
+      (Db.Lease.program mailQueue cfg (fun _ => return ()) ·) (mem.store _ String) perform
       (poll_ms := 1000)).asTask)
     | return [("jobs worker DbM: starts worker", false)]
   let finishedInTime ← do
