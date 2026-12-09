@@ -87,21 +87,21 @@ def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router (live : Bool) : Http.Router BenchDb BenchCmd Http.NoExt String :=
+def router (live : Bool) : Http.Router BenchDb BenchCmd String :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.SubRouter BenchDb BenchCmd Unit Http.NoExt String := {
+  let sub : Http.SubRouter BenchDb BenchCmd Unit String := {
     endpoints := [
-      .eff "hello" helloRoute p fun () () _ => do
-        return renderOutcome (← Http.RouteProgram.runTxn .hello),
+      .write "hello" helloRoute .anon p (fun () () _ () => do
+        return renderOutcome (← Http.RouteProgram.runTxn .hello)) (allowGet := true),
       if live then
-        .eff "read" readRoute p fun connection () _ => do
+        .read "read" readRoute .anon p fun connection () _ () => do
           let (res, tok?) ← Http.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
           return withLiveHeaders (renderOutcome res) tok?
       else
-        .eff "read" readRoute p fun connection () _ => do
+        .read "read" readRoute .anon p fun connection () _ () => do
           return renderOutcome (← Http.RouteProgram.runQuery (readQ connection)),
-      .eff "write" writeRoute p fun connection () _ => do
-        return renderOutcome (← Http.RouteProgram.runTxn (.write connection))
+      .write "write" writeRoute .anon p (fun connection () _ () => do
+        return renderOutcome (← Http.RouteProgram.runTxn (.write connection))) (allowGet := true)
     ]
   }
   Http.Router.empty.mount sub

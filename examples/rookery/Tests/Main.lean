@@ -44,13 +44,11 @@ def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
     ask "ann posts hi" ann (.web 0 1 (.post hi)), ask "ann deletes 1" ann (.web 0 1 (.delete 1)),
     ask "ann follows bob" ann (.web 0 1 (.follow bob)),
     ask "ann unfollows bob" ann (.web 0 1 (.unfollow bob)),
-    ask "ann reads her timeline" ann (.web 0 1 (.timeline none)),
     ask "bob posts hi, seq 1" bob (.api 0 1 1 (.post hi)),
     ask "bob posts yo, seq 2" bob (.api 0 1 2 (.post yo)),
     ask "bob deletes 1, seq 2" bob (.api 0 1 2 (.delete 1)),
     ask "bob follows ann, seq 2" bob (.api 0 1 2 (.follow ann)),
-    ask "bob unfollows ann, seq 2" bob (.api 0 1 2 (.unfollow ann)),
-    ask "bob reads his timeline" bob (.api 0 1 2 (.timeline none)) ]
+    ask "bob unfollows ann, seq 2" bob (.api 0 1 2 (.unfollow ann)) ]
 
 abbrev Asked := Fin asks.length
 
@@ -88,8 +86,8 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
       { members, posts, follows, windows, apiKeys, failures, sessions }
   let allKinds : List String :=
     [ "signUp", "logIn", "logOut", "newToken",
-      "web.post", "web.delete", "web.follow", "web.unfollow", "web.timeline",
-      "api.post", "api.delete", "api.follow", "api.unfollow", "api.timeline" ]
+      "web.post", "web.delete", "web.follow", "web.unfollow",
+      "api.post", "api.delete", "api.follow", "api.unfollow" ]
   { handler := fun _ i => asks[i].2.2
     invariants := invariants cfg ++
       [{ name := "every remembered API key is its member's last", holds := fun db => lastKey db = true }]
@@ -99,7 +97,7 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
     idStreams := [[2, 3]]
     kinds := allKinds
     kind := fun i => asks[i].2.1
-    isQuery := fun i => asks[i].2.1 == "web.timeline" || asks[i].2.1 == "api.timeline"
+    isQuery := fun _ => false
     work_max := 200000 }
 
 def searches : List Find.Search :=

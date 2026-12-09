@@ -17,22 +17,14 @@ def settings : Settings :=
     password := { cost := { ops := 1, mem_kib := 8 }, pepper := "pepper".toUTF8 }
     origin := "http://127.0.0.1:8080", secure := false }
 
-def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
+def salt : ByteArray := (OffloadOp.seededBytes 1 16).val
+
+theorem salt_size : salt.size = 16 := (OffloadOp.seededBytes 1 16).property
 
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
     (s : Settings := settings) (cfg : Config := Rookery.Check.config) :
-    Loopback RookeryDb Cmd PasswordExt RookeryError :=
-  { router := Web.router cfg s
-    runQuery := fun m d q =>
-      match q.run m (fun i => Int64.ofNat i) 0 d with
-      | .ok (v, _, _) => .ok v
-      | .error e => .aborted e
-    runCmd := fun m ids d c =>
-      match ((cmdHandler cfg).run c).run m ids 0 d with
-      | .ok r => .ok r
-      | .error e => .aborted e
-    runExt := runPasswordExt s salt rfl
-    db, now_ms }
+    Loopback RookeryDb Cmd RookeryError :=
+  { Loopback.ofSchema (Web.router cfg s) (cmdHandler cfg).run db with now_ms }
 
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) : String :=
   sessionToken settings name session at_s
@@ -73,7 +65,7 @@ def setCookieRaw (resp : Http.Response) (name : String) : Option String :=
 /-- Pre-seeded DB with member `ann` and session 7 opened at 1000s. -/
 def seededDb : RookeryDb :=
   let db0 : RookeryDb := RookeryDb.empty
-  let stored := ((settings.password.hash salt rfl "longenough").map Auth.Phc.encode).getD ""
+  let stored := ((settings.password.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
   let db1 := match (signUpTxn Rookery.Check.config "ann" stored false).run {} (fun i => Int64.ofNat i) 0 db0 with
     | .ok (_, d, _) => d
     | .error _ => db0
@@ -83,9 +75,9 @@ def seededDb : RookeryDb :=
     | .error _ => db1
   db2
 
-def stored : String := ((settings.password.hash salt rfl "longenough").map Auth.Phc.encode).getD ""
+def stored : String := ((settings.password.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
 def storedOther : String :=
-  (({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt rfl "longenough").map Auth.Phc.encode).getD ""
+  (({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
 
 def liveAt (at_ms : Nat) : Http.Request :=
   request .get ["timeline", "live"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] "" [] at_ms
@@ -106,7 +98,9 @@ def tests : List (String × Bool) :=
     (request .get [] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")])
   let (_, htmxPosted) := lb4.send
     (webPost "post" [("body", "htmx post"), ("csrf", csrf)] (some (cookieOf ann 7)) [("hx-request", "true")])
-  -- Live timeline route: read-only, emits lanes-version, leaves DB untouched
+  -- Timeline and live timeline routes: read-only, leave DB untouched
+  let (lbTl, tlResp) := lb4.send
+    (request .get ["timeline"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")])
   let (lbLive, liveResp) := lb4.send (liveAt (1500 * 1000))
   -- Expiry & idle checks on live timeline
   let shortSettings : Settings := { settings with session_s := 100 }
@@ -189,8 +183,10 @@ def tests : List (String × Bool) :=
         && !contains homeNoFlash.body "class=\"flash\""),
     ("loopback: HTMX POST /post still returns an HTML fragment",
       htmxPosted.status == 200 && contains htmxPosted.body "Posted #"),
-    ("loopback: GET /timeline/live runs a read-only liveQuery and leaves the DB untouched",
-      liveResp.status == 200 && lbLive.commits == lb4.commits
+    ("loopback: GET /timeline and GET /timeline/live are read-only and leave the DB untouched",
+      tlResp.status == 200 && lbTl.commits == lb4.commits
+        && contains tlResp.body "hello" && lbTl.db == lb4.db
+        && liveResp.status == 200 && lbLive.commits == lb4.commits
         && contains liveResp.body "hello" && lbLive.db == lb4.db),
     ("loopback: live timeline refuses at token expiry (303) and accepts 1 ms before",
       liveBeforeExp.status == 200 && liveAtExp.status == 303),
@@ -224,10 +220,10 @@ def tests : List (String × Bool) :=
       (Form.runFirst deleteForm (webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7)))).toOption.isNone
         && apiBigDel.status == 400),
     ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
-      check settings salt rfl "longenough" (some stored) == .right stored none
-        && check settings salt rfl "wrong one" (some stored) == .wrong (some stored)
-        && check settings salt rfl "longenough" none == .wrong none
-        && check settings salt rfl "longenough" (some storedOther) == .right storedOther (some stored)) ]
+      check settings salt salt_size "longenough" (some stored) == .right stored none
+        && check settings salt salt_size "wrong one" (some stored) == .wrong (some stored)
+        && check settings salt salt_size "longenough" none == .wrong none
+        && check settings salt salt_size "longenough" (some storedOther) == .right storedOther (some stored)) ]
 
 end RouterTests
 

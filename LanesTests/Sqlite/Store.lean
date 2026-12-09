@@ -590,20 +590,38 @@ def freshIdAcrossRetries : IO (List (String × Bool)) := do
         && gotRetried == .ok (some { id := 1, v := "retried" })
         && (match nextAfter with | some (.rows rows) => rows == #[#[Sqlite.Value.int 5]] | _ => false)) ]
 
+lanes_data inductive DayOneCmd : Type → Type where
+  | insert (item : MemoryStore.DayOne.Item) : DayOneCmd Bool
+  deriving CmdKind
+
 def dayTwoColumnAddition : IO (List (String × Bool)) := do
   let path ← tempFile "day2_add_column.db"
   let conninfo := s!"sqlite:{path}"
+  let env : App.EnvConfig := {
+    host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 10000
+    database := some ⟨conninfo⟩, liveKey := none }
   let insertedRef ← IO.mkRef false
-  let exit1 ← App.withStore "day-test" MemoryStore.DayOne.ItemDb.schema [MemoryStore.DayOne.m1] [] conninfo
-      [Sqlite.App.backend (E := String)] [] 1 fun _ _ store _ _ => do
-    let res ← (store.txn "ins" (← Moment.read)
-      (MemoryStore.DayOne.ItemDb.itemsRef.insert { id := 1, name := "alpha" })).block
+  let cfg1 : App.Config MemoryStore.DayOne.ItemDb String DayOneCmd := {
+    name := "day-test"
+    migrations := [MemoryStore.DayOne.m1]
+    spec := { handler := { run := fun | .insert item => MemoryStore.DayOne.ItemDb.itemsRef.insert item } }
+    stores := [Sqlite.App.backend]
+    liveTables := []
+    env := some env }
+  let exit1 ← App.withStore cfg1 [] fun client => do
+    let res ← client.command (.insert { id := 1, name := "alpha" })
     insertedRef.set (res == .ok true)
     return 0
   let gotRef ← IO.mkRef (none : Option (Outcome String (Option MemoryStore.DayTwo.Item)))
-  let exit2 ← App.withStore "day-test" MemoryStore.DayTwo.ItemDb.schema [MemoryStore.DayOne.m1, MemoryStore.DayTwo.m2] [] conninfo
-      [Sqlite.App.backend (E := String)] [] 1 fun _ _ store _ _ => do
-    let res ← (store.query "get" (← Moment.read) (MemoryStore.DayTwo.ItemDb.itemsRef.get 1)).block
+  let cfg2 : App.Config MemoryStore.DayTwo.ItemDb String Db.NoCmd := {
+    name := "day-test"
+    migrations := [MemoryStore.DayOne.m1, MemoryStore.DayTwo.m2]
+    spec := App.Spec.unit
+    stores := [Sqlite.App.backend]
+    liveTables := []
+    env := some env }
+  let exit2 ← App.withStore cfg2 [] fun client => do
+    let res ← client.query (MemoryStore.DayTwo.ItemDb.itemsRef.get 1) "get"
     gotRef.set (some res)
     return 0
   return [

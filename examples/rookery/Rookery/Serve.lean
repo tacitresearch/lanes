@@ -1,22 +1,14 @@
 import Rookery.Web
 
-/-! # Serving rookery: `Web.router` on per-core loops, its password work off them -/
+/-! # Serving rookery: `Web.router` on per-core loops -/
 
 namespace Rookery.Serve
 
 open Lanes Lanes.Http Lanes.Db
 
-def runPasswordExtIO (s : Web.Settings) {β : Type} (op : Web.PasswordExt β) : IO β := do
-  let salt ← Random.randomBytes 16
-  if h : salt.size = 16 then
-    return Web.runPasswordExt s salt h op
-  else
-    return op.refused
-
-def effectOptions (s : Web.Settings) (base : Http.ServeOptions Web.PasswordExt := {}) :
-    Http.ServeOptions Web.PasswordExt :=
+def effectOptions (s : Web.Settings) (base : Http.ServeOptions := {}) :
+    Http.ServeOptions :=
   { base with
-    runExt := runPasswordExtIO s
     live :=
       { base.live with
         keys := if base.live.keys.isEmpty then s.keys.current :: s.keys.previous else base.live.keys

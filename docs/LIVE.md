@@ -65,8 +65,8 @@ At each limit and fault:
 -- In Domain.lean: declare which tables announce commits
 def liveTables : List String := [counts.table.name]
 
--- In Web.lean: run a live query inside an `Http.Router` endpoint
-.eff "count" Routes.count { csrf := false } fun () () _ =>
+-- In Web.lean: run a live query inside a read-only `Http.Router` endpoint
+.read "count" Routes.count .anon {} fun () () _ () =>
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
 -- In a main of its own (App.run does this): pass live keys and store announcements

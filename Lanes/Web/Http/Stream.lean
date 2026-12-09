@@ -82,9 +82,6 @@ def nothing : Response := {}
 /-- An answer to a pull: the response ends. -/
 def finished : Response := { status := 204 }
 
-/-- Ack value (`204`) for a message handed to the standalone `WebSocket` session machine (not run by `Http.serve` in v0.1). -/
-def taken : Response := { status := 204 }
-
 end Response
 
 end Lanes.Http

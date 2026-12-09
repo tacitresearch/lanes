@@ -48,20 +48,58 @@ my-app/
 └── TRUSTED.md
 ```
 
-## Three common shapes
+## Four axes and common shapes
 
-Because every slot inside `MyApp/` is optional, the same convention covers backend services, APIs,
-and full-stack web apps without empty folders or web-framework boilerplate:
+Every Lanes application is one combination of four independent choices, served through the same
+`App.Config`, `Http.Router`, and `Db.Program.Of` task algebra with zero separate "stateless" or
+"worker" framework forks:
 
-- **Backend worker / cron service** — keep `MyApp/Schema.lean`, `MyApp/Domain.lean` (or `Domain/`),
-  `MyApp/Jobs.lean`, `MyApp/Services/`, `MyApp/Serve.lean`, `Main.lean`, and `migrations/`. Omit
-  `MyApp/Web/` and `assets/`.
-- **JSON API microservice** — keep `MyApp/Schema.lean`, `MyApp/Domain/`, `MyApp/Services/`,
-  `MyApp/Web/{Auth,Api,Router}.lean`, `MyApp/Serve.lean`, `Main.lean`, and `migrations/`. Omit
-  HTML views and `assets/` (see `examples/payments`).
-- **Full-stack web application** — keep `MyApp/Schema.lean`, `MyApp/Domain/`, `MyApp/Web/`
-  (HTML views, live routes, API routes), `MyApp/Serve.lean`, `Main.lean`, `migrations/`, and
-  `assets/` (see `examples/rookery` and `examples/chat`).
+| Axis | Options |
+| --- | --- |
+| **Durable state** | `none` (`Unit` / `Db.Choice.none`) · encrypted/signed client cookie (`Auth.box` / `Auth.sign`) · in-memory (`--memory`) · SQLite (`sqlite:PATH`) · PostgreSQL (`DATABASE_URL`) |
+| **Interface** | HTML (`Lanes.Html`) · JSON (`ToJson` / `FromJson`) · SSE live (`RouteProgram.withLiveQuery` + `/_lanes/live`) · static assets (`Http.Endpoint.static`) · none (`Http.Router.empty`) |
+| **Outside services** | none · S3 · Redis · vendor HTTP behind a durable outbox (`Db.Jobs` + `Db.Lease`) · request-time modelled call (`Http.RouteProgram.runCall`, `OAuth.subRouter`) |
+| **Process kind** | HTTP server (`App.run`) · worker-only (`App.run` with `router := fun _ => Http.Router.empty`) · CLI / batch (`App.withStore`) · build-time static export · pure library (`Lanes.Check`, codecs, crypto) |
+
+Because every slot inside `MyApp/` is optional, one layout covers every shape without empty
+folders or ceremony:
+
+- **Full-stack web application** (`PostgreSQL`/`SQLite` × HTML + live SSE + JSON × server) — keep
+  `MyApp/Schema.lean`, `MyApp/Domain/`, `MyApp/Web/` (`Http.Endpoint.read`, `Http.Endpoint.write`,
+  `Http.Endpoint.static`), `MyApp/Serve.lean`, `Main.lean`, `migrations/`, and `assets/`
+  (see `examples/rookery`, `examples/chat`, and `examples/counter`).
+- **JSON API & transactional outbox microservice** (`PostgreSQL` × JSON × outbox HTTP × server) —
+  keep `MyApp/Schema.lean`, `MyApp/Domain/`, `MyApp/Jobs.lean`, `MyApp/Services/`,
+  `MyApp/Web/`, `Main.lean`, and `migrations/`; omit HTML views and `assets/`
+  (see `examples/payments`).
+- **Backend worker / scheduled service** (`PostgreSQL` × no public routes × outbox/prunes ×
+  worker-only) — run `App.run` with `router := fun _ => Http.Router.empty` (default), keeping
+  schema verification, `Db.Jobs` workers, `Db.PruneTask` loops, and `/healthz` + `/readyz` +
+  `/metrics` while answering `404` on public paths (see `examples/payments` `--worker-only`).
+- **CLI / batch / admin tool** (`PostgreSQL`/`SQLite` × CLI) — open the configured store through
+  `App.withStore`, receiving a sealed `App.Client` that runs `QueryM` reads and only `App.Spec`'s
+  proved command alphabet so `App.Spec.invariant_sql` continues to hold across CLI writes
+  (see `examples/payments` `cli`).
+- **Store-less site, session-cookie app, or static generator** (`none` / cookie × HTML + assets ×
+  server or build-time export) — pass `spec := App.Spec.unit` with `schema := []`,
+  `migrations := []`, and `stores := []`; `App.run` selects `Db.Choice.none` automatically without
+  `--memory` or `DATABASE_URL`, keeping `Http.Router` guards, `Http.Access`, `Lanes.Html`,
+  `Auth.box` session cookies, and `Http.Loopback.ofUnit` (see `examples/site`).
+
+### What each shape verifies
+
+Using the evidence terms of `docs/CLAIMS.md` (`proved` by Lean's kernel, `checked` by bounded model
+checking, `tested` by unit/oracle/live runs):
+
+| Property | Evidence | Scope & premises |
+| --- | --- | --- |
+| HTML tokenization & foreign-content safety (`Html.lex_render`) | `proved` | Every shape rendering `Lanes.Html` (raw `<script>`/`<style>` escape closing tags and `<!--`, and `.raw` is omitted inside `<svg>`/`<math>`) |
+| Typed route link round-trip (`Http.TypedRoute.match?_link`) | `proved` | A link printed by `route.link` matches *that* `TypedRoute` (does not by itself prove `route` is mounted in a `Router`) |
+| Body limits, fail-closed auth/role, CSRF, CORS, read-only `GET` (`Http.Router.decide_requires_auth`, `Http.Router.decide_enforces_csrf`) | `proved` | Every HTTP shape using `Http.Router` (`Endpoint.read` forbids DB writes by `Db.NoCmd`; `Access.required` is the default) |
+| Signed & AEAD cookie integrity / expiry (`Auth.verify_eq_some`, `Auth.unbox?_box`) | `proved` | Session-cookie and store-backed web shapes (trusting HMAC-SHA-256 and ChaCha20-Poly1305 C bindings) |
+| Database invariants across concurrent `SERIALIZABLE` SQL runs & crashes (`App.Spec.invariant_sql`) | `proved` | Every store-backed server, worker-only process, and `App.withStore` CLI running `App.Spec` (trusting SQL text generation and PostgreSQL `SERIALIZABLE`) |
+| At-most-once outbox execution & lease fencing (`Db.Keys.onceM_replay`, `Db.Lease.oneLease`) | `proved` | Outbox & webhook shapes (`examples/payments`) |
+| Crash, retry, lost-`COMMIT`, and live-watch catch-up (`Check.Service.model`, `Check.Service.Live.model`) | `checked` | Model-checked on small bounded instances (liveness holds on those instances under stated fairness assumptions) |
 
 ## Where every change goes
 

@@ -216,7 +216,7 @@ def inMemory : IO (List (String × Bool)) := do
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
-  let app : App.Config CounterDb CounterError Cmd Http.NoExt :=
+  let app : App.Config CounterDb CounterError Cmd :=
     { name := "counter", migrations, spec := spec config, router := Web.router
       env := some (baseEnv none) }
   let memExit ← App.run

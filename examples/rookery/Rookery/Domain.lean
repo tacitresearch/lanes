@@ -174,7 +174,6 @@ lanes_data inductive Action where
   | delete (post : Int64)
   | follow (whom : { s : String // Name.valid s })
   | unfollow (whom : { s : String // Name.valid s })
-  | timeline (cursor? : Option TimelineCursor := none)
   deriving DecidableEq, Repr, Hashable, TagName
 
 def Action.text : Action → String
@@ -182,7 +181,6 @@ def Action.text : Action → String
   | .delete id => "delete " ++ toString id.toInt
   | .follow whom => "follow " ++ whom.val
   | .unfollow whom => "unfollow " ++ whom.val
-  | .timeline _ => "timeline"
 
 lanes_data inductive Checked where
   | wrong (stored : Option String)
@@ -206,7 +204,6 @@ lanes_data inductive ActReply where
   | followed
   | unfollowed
   | noSuchAccount
-  | feed (posts : List Post)
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
 
 def apiKeysCodec : Keys RookeryDb ActReply :=
@@ -363,7 +360,6 @@ def actTxn (at_s : Int64) (n : String) : Action → TxnM RookeryDb RookeryError 
   | .delete postId => deleteTxn n postId
   | .follow whom => followTxn n whom.val
   | .unfollow whom => unfollowTxn n whom.val
-  | .timeline cursor? => ActReply.feed <$> DbM.liftQuery (timelineQuery config n cursor?)
 
 def webActTxn (at_s : Int64) (n : String) (sid : Int64) (op : Action) :
     TxnM RookeryDb RookeryError (Option ActReply) := do
@@ -383,15 +379,12 @@ def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Ac
       RookeryDb.membersRef.replace_ { m with lastSeq := seq }
     return reply) .reusedSeq
 
-def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : TxnM RookeryDb RookeryError ActReply :=
-  match op with
-  | .timeline cursor? => ActReply.feed <$> DbM.liftQuery (apiTimelineQuery config n token cursor?)
-  | _ => do
-    match ← bearerQuery n token with
-    | none => DbM.abort .badToken
-    | some m =>
-      if seq < m.lastSeq then DbM.abort .staleSeq
-      else apiChangeTxn config at_s n m seq op
+def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : TxnM RookeryDb RookeryError ActReply := do
+  match ← bearerQuery n token with
+  | none => DbM.abort .badToken
+  | some m =>
+    if seq < m.lastSeq then DbM.abort .staleSeq
+    else apiChangeTxn config at_s n m seq op
 
 /-! ## Commands -/
 

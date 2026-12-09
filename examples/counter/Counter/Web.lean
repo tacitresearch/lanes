@@ -49,23 +49,23 @@ def renderResult : Except CounterError Count → Html × Nat
     (CounterView cur (some s!"The counter is at its limit ({lim})."), 422)
 
 def serveCount (render : Html → Nat → Option Http.LiveToken → Http.Response) :
-    Http.RouteProgram CounterDb Cmd Http.NoExt CounterError Http.Response :=
+    Http.ReadProgram CounterDb CounterError Http.Response :=
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) fun res tok? =>
     let (view, status) := renderResult res
     return render view status tok?
 
 abbrev Router :=
-  Http.Router CounterDb Cmd Http.NoExt CounterError
+  Http.Router CounterDb Cmd CounterError
 
 def subRouter (origin : String) :
-    Http.SubRouter CounterDb Cmd Unit Http.NoExt CounterError where
+    Http.SubRouter CounterDb Cmd Unit CounterError where
   auth := { origin := some origin }
   endpoints := [
-    .on "home" Routes.home {} fun _ =>
+    .read "home" Routes.home .anon {} fun () () _ () =>
       serveCount fun view status tok? => .html (Page view tok?).document status,
-    .on "count" Routes.count {} fun _ =>
+    .read "count" Routes.count .anon {} fun () () _ () =>
       serveCount fun view status _ => .html view.render status,
-    .on "increment" Routes.increment {} fun ctx =>
+    .write "increment" Routes.increment .anon {} fun () () ctx () =>
       Http.RouteProgram.withTxn Cmd.increment fun res =>
         let (view, status) := renderResult res
         return Http.Response.view ctx.request (Page ·) view status

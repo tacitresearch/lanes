@@ -11,17 +11,17 @@ public import Lanes.Web.Http.Router.Loopback
 
 /-!
 Unified HTTP router (`Lanes.Http`):
-- Capability-typed authentication (`AuthenticatedAs`), `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`,
-  request context (`Ctx`), `AuthScheme`, `guard`, and `finalizeResponse`,
-- `RouteProgram S Cmd Ext E α`, a `Db.Program.Of` (`query`, `watch`, `txn`, and offloaded
-  `liveToken`, `ext`) ending in a terminal
-  `RouteResult` (`response`/`stream`/`streamPull`) over typed `QueryM S E` queries and
-  `Cmd : Type → Type v`, preserving all 4 `Db.Outcome E β` outcomes
-  (`.ok`, `.aborted e`, `.failed why` [503], `.unknown why` [504]),
-- Mounted `SubRouter`s each owning their own `AuthScheme` (with optional DB-backed session
-  revocation `checkDb` and composable AuthZ narrowing `U → Option Role`), `Cors`, `RateLimit`,
-  security headers + flash clearing (`finalizeResponse`), middleware, and error formatter, while
-  preserving typed `TypedRoute.link` prefixes,
+- Capability-typed authentication (`AuthenticatedAs`, `Access`), `AnonCsrf`, fail-closed
+  `RoutePolicy`, `RateLimitPolicy`, auth-free request context (`Ctx`), `AuthScheme`, `guard`, and
+  `finalizeResponse`,
+- `RouteProgram S Cmd E` / `RouteProgram.Of S Cmd E C A` (`ReadProgram` / `ReadProgram.Of` when
+  `Cmd = Db.NoCmd`), a `Db.Program.Of`
+  (`query`, `watch`, `txn`, modelled `.call`s, and parameterless `liveToken`, `randomBytes`,
+  `compute` offloads) ending in a terminal `RouteResult` (`response`/`stream`/`streamPull`) over
+  typed `QueryM S E` queries and `Cmd : Type → Type v`, preserving all 4 `Db.Outcome E β` outcomes,
+- 3-constructor `Endpoint` (`read`, `write`, `static`) and mounted `SubRouter`s (`mapCmd`,
+  `mapCall`), each owning their own `AuthScheme`, `Cors`, `RateLimit`, security headers + flash
+  clearing (`finalizeResponse`), middleware, and error formatter,
 - Automatic `405 Method Not Allowed` (`Allow`), `TrailingSlashPolicy` (`strict | strip | redirect`),
   `Accept` negotiation, trusted-proxy client resolution, single-pass multipart parsing, plain HTML
   `Form.overrideMethod`, and

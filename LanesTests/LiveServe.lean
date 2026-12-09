@@ -67,9 +67,9 @@ local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
   (Router.empty (S := LiveNotesDb) (Cmd := TxnM LiveNotesDb String)).mount
     ({ endpoints := [
-        Endpoint.eff "note" (TypedRoute.get ("notes" /> .slug))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun n () ctx =>
+        Endpoint.read "note" (TypedRoute.get ("notes" /> .slug)) .anon
+          { csrf := false, securityHeaders := false }
+          (fun n () ctx () =>
             match n.text.toInt? with
             | some i => do
               let (res, tok?) ← RouteProgram.runLiveQuery (readQ (Int64.ofInt i)) (Live.Shell.route ctx.request)
@@ -78,9 +78,9 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
-        Endpoint.eff "span" (TypedRoute.get ("span" /> .slug))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun n () ctx =>
+        Endpoint.read "span" (TypedRoute.get ("span" /> .slug)) .anon
+          { csrf := false, securityHeaders := false }
+          (fun n () ctx () =>
             match n.text.toNat? with
             | some k => do
               let (res, tok?) ← RouteProgram.runLiveQuery (spanQ k) (Live.Shell.route ctx.request)
@@ -89,9 +89,10 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
-        Endpoint.eff "write" (TypedRoute.get ("write" /> (.append .slug .slug)))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun (n, body) () _ =>
+        Endpoint.write "write" (TypedRoute.get ("write" /> (.append .slug .slug))) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun (n, body) () _ () =>
             match n.text.toInt? with
             | some i => do
               match ← RouteProgram.runTxn (writeTxn (Int64.ofInt i) body.text) with

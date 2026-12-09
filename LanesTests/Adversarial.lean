@@ -203,8 +203,8 @@ private def rfcHeadSseDefaultsTest : Bool :=
   let router : Http.Router Unit (Db.TxnM Unit String) :=
     ({ Http.Router.empty (S := Unit) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
-          Http.Endpoint.eff "items" getRoute (policy := { csrf := false })
-            (fun () () _ => .done (Response.text "hello")),
+          Http.Endpoint.read "items" getRoute .anon { csrf := false }
+            (fun () () _ () => .done (Response.text "hello")),
           Http.Endpoint.static "static"
             [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
         Http.SubRouter Unit (Db.TxnM Unit String) Unit)

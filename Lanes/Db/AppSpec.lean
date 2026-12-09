@@ -65,4 +65,8 @@ def Spec.alphabet {S E : Type} [Tables S] {Cmd : Type → Type} (spec : Spec S E
     | .worker i c => spec.workers[i].handler.run c
     | .prune i cutoff_ms deleted => deleted ▸ spec.prunes[i].run cutoff_ms
 
+/-- Empty write specification (`Db.NoCmd`) for store-less or read-only applications. -/
+def Spec.unit {S E : Type} [Tables S] : Spec S E Db.NoCmd where
+  handler := { run := fun c => nomatch c }
+
 end Lanes.App

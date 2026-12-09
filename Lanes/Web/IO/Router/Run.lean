@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Data.Declare
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Environment
 public import Lanes.Web.Http.Router
 public import Lanes.Web.IO.Live
@@ -12,7 +13,7 @@ public import Lanes.Db.IO.Counts
 public import Lanes.Db.IO.Backend
 public import Lanes.Db.IO.Memory
 
-/-! Running route effects on a core: offload IO, a stream's work off the core, and live-token minting. -/
+/-! Running route effects on a core: offload IO (`liveToken`, `randomBytes`, `compute`), outside `.call` execution, and stream work off the core. -/
 
 public section
 
@@ -20,11 +21,13 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-/-- Runtime options for serving a `Router S Cmd Ext E` on per-core event loops.
-DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero
-offload hop); only `.ext` and `.ext`-bearing `StreamSource` pulls offload off the core thread. -/
-structure ServeOptions (Ext : Type → Type := NoExt) where
-  runExt : ∀ {β : Type}, Ext β → IO β := fun _ => throw (IO.userError "unhandled external effect")
+/-- Runtime options for serving a `Router S Cmd E C A` on per-core event loops.
+DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
+`.call` and `.compute` offload off the core thread. -/
+structure ServeOptions (C : Type := Empty) (A : Type := Empty) where
+  /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps; any durable
+  idempotency key belongs inside `C`. -/
+  call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := fun _ _ => pure .unknown
   /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
   live : Live.Options := {}
   /-- Store commit announcements feeding `/_lanes/live` when `live.keys` is non-empty. -/
@@ -32,19 +35,24 @@ structure ServeOptions (Ext : Type → Type := NoExt) where
   /-- Additional metrics families reported on `/metrics`. -/
   metrics : BaseIO (List Metrics.Family) := pure []
 
-def execOffloadIO {Ext : Type → Type} {β : Type} (opts : ServeOptions Ext)
-    (mint : String → Db.Version → List Db.Span → IO LiveToken) :
-    OffloadOp Ext β → IO β
+def execOffloadIO {β : Type} (mint : String → Db.Version → List Db.Span → IO LiveToken) :
+    OffloadOp β → IO β
   | .liveToken topic v spans => mint topic v spans
-  | .ext op => opts.runExt op
+  | .randomBytes n => Random.randomBytesExact n
+  | .compute f => do
+    let () ← pure ()
+    return f ()
 
-partial def evalPullStepIO {Ext : Type → Type} {S : Type}
-    (runExt : ∀ {β : Type}, Ext β → IO β) : PullStep Ext S → IO (Option (ByteArray × S))
+partial def evalPullStepIO {C A S : Type}
+    (runCall : C → Nat → IO (Lanes.Rpc.Reply A)) : PullStep C A S → IO (Option (ByteArray × S))
   | .done => return none
   | .yield chunk next => return some (chunk, next)
-  | .ext op k => do
-    let r ← runExt op
-    evalPullStepIO runExt (k r)
+  | .call req deadline_ms k => do
+    let reply ← runCall req deadline_ms
+    evalPullStepIO runCall (k reply)
+  | .compute f k => do
+    let () ← pure ()
+    evalPullStepIO runCall (k (f ()))
 
 def mintLiveToken (liveRunner : Option Live.Shell) (req : Request) (topic : String)
     (v : Db.Version) (spans : List Db.Span) : IO LiveToken := do

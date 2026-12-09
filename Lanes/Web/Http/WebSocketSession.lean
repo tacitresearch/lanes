@@ -18,8 +18,9 @@ A request that opens a socket has its head handed to the system, and the system 
 (`check`) when it starts. From then on the socket is known by the id its head entered with:
 
 - each message received is delivered to the system (`Session.Action.deliver`); the system answers
-  it `Response.taken` once it has taken it, and the next is delivered only then. `503` offers it
-  again later; any other refusal closes the socket.
+  it `WebSocket.taken` once it has taken it, and the next is delivered only then. `503` offers it
+  again later; any other refusal closes the socket. This standalone session delivery protocol is
+  kept outside `Lanes.lean` until WebSocket routes unify with `RouteProgram`.
 - the system sends with typed pushes to the socket's id (`Session.Input.push`).
 - when the socket ends, however it ends, the system is told once (`Session.Incoming.closed`), and
   answers it as it answers a message.
@@ -47,6 +48,10 @@ inductive Ask where
 /-- The answer to the head that opens a socket, with the subprotocol chosen, if any. -/
 def accept (protocol : Option String := none) : Response :=
   { status := 101, headers := (protocol.map fun p => [("sec-websocket-protocol", p)]).getD [] }
+
+/-- Ack response (`204`) telling the standalone `WebSocket.Session` machine that a delivered
+message was accepted. -/
+def taken : Response := { status := 204 }
 
 /-! ### A socket's side of the server -/
 

@@ -21,7 +21,7 @@ namespace Lanes.Db
 
 open Std.Async Lanes.Runtime
 
-/-- Per-core non-blocking store driver for `Router S Cmd Ext E`.
+/-- Per-core non-blocking store driver for `Router S Cmd E C A`.
 Made on the core's thread and used by no other. DB `.query`, `.watch`, and `.txn` steps run
 directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
 in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
@@ -111,6 +111,41 @@ def watch {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q :
   match store.onRunner.watchQuery with
   | some w => store.runner.submit (.failed .unavailable) fun id => w id kind moment q
   | none => pure (.failed (.refused "this store watches no query"))
+
+/-- Pure zero-table driver over `[Tables S]` (`Db.Choice.none`), evaluating pure queries against an
+empty `Db` and refusing writes. -/
+def emptyDriver (S E : Type) [Tables S] : Driver S (fun R => String × TxnM S E R) E where
+  query := fun _ _ moment q onDone =>
+    let out : Outcome E _ := match q.runViaSql moment (fun n => Int64.ofNat (n + 1)) 0 {} with
+      | .ok (a, _, _) => .ok a
+      | .error (.aborted e) => .aborted e
+      | .error (.sql msg) => .failed (.refused msg)
+    onDone out
+  txn := fun _ _ _ onDone =>
+    onDone (.failed (.refused "store-less application (Choice.none) has no database"))
+
+/-- Pure zero-table per-core backend over `[Tables S]`. -/
+def emptyBackend (S E : Type) [Tables S] : Backend S (fun R => String × TxnM S E R) E where
+  State := Unit
+  openCore := fun _ => pure ()
+  driver := fun () => emptyDriver S E
+
+/-- Run `body` with a store-less `Store S E` (`Db.Choice.none`), always stopping its runner on exit. -/
+def withEmpty {S E α : Type} [Tables S] (body : Store S E → IO α) : IO α := do
+  let (runner, ()) ← Runtime.Runner.start {} (fun _ => pure ()) (fun _ => {})
+  let store : Store S E := {
+    backend := emptyBackend S E
+    runner
+    onRunner := emptyDriver S E }
+  try
+    body store
+  finally
+    runner.stop
+
+/-- Run `body` with a zero-table `Store Unit E` (`Db.Choice.none`), always stopping its runner on
+exit. -/
+def withUnit {E α : Type} (body : Store Unit E → IO α) : IO α :=
+  withEmpty body
 
 end Store
 

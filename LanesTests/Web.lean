@@ -51,7 +51,7 @@ def counterRouter : Router WebCounterDb (TxnM WebCounterDb String) :=
     ({ endpoints := [
         { name := "counter"
           method := .get
-          policy := { csrf := false, securityHeaders := false }
+          policy := { auth := .any, csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun r => some fun _ _ =>
             Db.Program.Of.map .response <|
@@ -118,7 +118,7 @@ def slugRouter : Router Unit (TxnM Unit String) :=
     ({ endpoints := [
         { name := "slug-or-hang"
           method := .get
-          policy := { csrf := false, securityHeaders := false }
+          policy := { auth := .any, csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun request => some fun _ _ =>
             Db.Program.Of.map .response <|
@@ -199,9 +199,10 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
 def bankRouter : Router BankDb (TxnM BankDb String) :=
   (Router.empty (S := BankDb) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
-        Endpoint.eff "account" (TypedRoute.get ("accounts" /> .slug))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun k () _ =>
+        Endpoint.write "account" (TypedRoute.get ("accounts" /> .slug)) .anon
+          { csrf := false, securityHeaders := false }
+          (allowGet := true)
+          (fun k () _ () =>
             match k.text.toNat? with
             | some n => do
               match ← RouteProgram.runTxn (getBalTxn n) with
@@ -209,9 +210,9 @@ def bankRouter : Router BankDb (TxnM BankDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "bad" 400)),
-        Endpoint.eff "transfer" (TypedRoute.post (.seg "transfer"))
-          (policy := { csrf := false, securityHeaders := false })
-          (fun () () ctx =>
+        Endpoint.write "transfer" (TypedRoute.post (.seg "transfer")) .anon
+          { csrf := false, securityHeaders := false }
+          (fun () () ctx () =>
             match (ctx.request.field? "src").bind String.toNat?,
                   (ctx.request.field? "dst").bind String.toNat?,
                   (ctx.request.field? "amount").bind String.toNat? with
@@ -271,29 +272,26 @@ def prepareTest : Async (List (String × Bool)) := do
       secret.startsWith "HTTP/1.1 200" && secret.endsWith "checked"
         && plain.startsWith "HTTP/1.1 200" && plain.endsWith "ok") ]
 
-/-- Work a route hands off its core. -/
-inductive Work : Type → Type where
-  | wait : Work Unit
-
-/-- Every request's route waits off the core (`Work.wait`), then answers `worked`. -/
-def workRouter : Router Unit (TxnM Unit String) Work :=
+/-- Every request's route waits off the core (`.call`), then answers `worked`. -/
+def workRouter : Router Unit (TxnM Unit String) String Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "work"
         method := .get
-        policy := { csrf := false, securityHeaders := false }
+        policy := { auth := .any, csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ =>
-          .offload (.ext .wait) fun () => .done (.response (.text "worked")) }] }
+          .call () 5000 fun _ => .done (.response (.text "worked")) }] }
 
 /-- A route's work in IO runs for at most `offload_max` requests at once, each on a thread of its
 own: one more is answered `503` before its work begins, and once one is done the next is taken. -/
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
-  let opts : ServeOptions Work := { runExt := fun | .wait => do
+  let opts : ServeOptions Unit Unit := { call := fun () _ => do
     entered.resolve ()
-    discard <| IO.wait release.result? }
+    discard <| IO.wait release.result?
+    return .answer () }
   let server ← Http.serve (Site.serveBackend workRouter muteBackend opts)
       { port := 0, offload_max := 1 }
   let port := server.port

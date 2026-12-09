@@ -7,9 +7,8 @@ namespace Chat
 open Lanes Lanes.Db Lanes.Check
 
 /-- The room's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes : Service.Routes ChatCmd Http.NoExt ChatDb ChatError Unit Unit where
+def routes : Service.Routes ChatCmd ChatDb ChatError Unit Unit where
   cmd c := cmdHandler.run c
-  ext op := nomatch op
 
 /-- A request to the room as a task: the router's own decision. With keys, its live queries are
 given the token a server with those keys mints. -/

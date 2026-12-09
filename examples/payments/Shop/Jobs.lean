@@ -43,6 +43,10 @@ def Config.lease (config : Config) : Lease.Config Stripe.Answer :=
   { jobs := config.jobs, attempt_ms := config.attempt_ms, attempt_lt_lease := config.attempt_lt_lease
     classify }
 
+def Config.scheduleLease (config : Config) : Lease.Config Unit :=
+  { jobs := config.jobs, attempt_ms := config.attempt_ms, attempt_lt_lease := config.attempt_lt_lease
+    classify := fun () => .ok }
+
 /-- The payment Stripe is asked to make for a charge. Its metadata names the shop, the order
 and when it was placed. -/
 def Config.create (config : Config) (c : Charge) : Stripe.Create :=
@@ -75,16 +79,19 @@ def onChargeFinished (config : Config) : Ending Charge → TxnM ShopDb ShopError
     | none => pure ()
   | .failed _ | .cancelled _ | .unreadable _ => pure ()
 
-/-- Every transaction the shop's HTTP router commits: placing an order or handling a Stripe webhook.
-Worker transactions (`claim`/`finish`) live in the library's `Lease.Cmd`. -/
+/-- Every transaction the shop's HTTP router or CLI commits: placing an order, handling a Stripe
+webhook, or enqueuing a recurring schedule. Worker transactions (`claim`/`finish`) live in
+`Lease.Cmd`. -/
 lanes_data inductive ShopCmd : Type → Type where
   | place (key : String) (order amount : Int64) : ShopCmd Reply
   | webhook (w : Webhook) : ShopCmd Reply
+  | schedule (key work : String) (every_ms : Int64) : ShopCmd Reply
   deriving CmdKind
 
 def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
   run
     | .place key order amount => placeOrder key order amount
     | .webhook w => webhookTxn w
+    | .schedule key work every_ms => scheduleJob key work every_ms
 
 end Shop

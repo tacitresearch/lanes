@@ -8,10 +8,10 @@ open Lanes Lanes.Db Lanes.Http
 open scoped Lanes.Html
 
 abbrev Router :=
-  Http.Router RookeryDb Cmd PasswordExt RookeryError
+  Http.Router RookeryDb Cmd RookeryError
 
 abbrev Eff :=
-  Http.RouteProgram RookeryDb Cmd PasswordExt RookeryError Http.Response
+  Http.RouteProgram RookeryDb Cmd RookeryError Http.Response
 
 /-- Application config and deployment settings carried by the router and read from `ctx.env`. -/
 structure AppEnv where
@@ -59,7 +59,7 @@ def parseApiChange (r : Http.Request) (op : Change → Option Action) :
 
 /-! ## PRG + Flash and JSON rendering (handling all 4 `Db.Outcome` cases) -/
 
-def prgNotice (ctx : Ctx BrowserUser AppEnv) (target : String) (msg : String)
+def prgNotice (ctx : Ctx AppEnv) (target : String) (msg : String)
     (isError : Bool := false) : Http.Response :=
   let s := ctx.env.settings
   if ctx.request.isHtmx then
@@ -70,7 +70,7 @@ def prgNotice (ctx : Ctx BrowserUser AppEnv) (target : String) (msg : String)
 def unavailable : Http.Response :=
   Http.Response.text "rookery is not available; try again.\n" 503
 
-def encodeActPrg (ctx : Ctx BrowserUser AppEnv) : ActReply → Http.Response
+def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .posted id => prgNotice ctx (Routes.home.link ()) s!"Posted #{id.toInt}."
   | .rateLimited => prgNotice ctx (Routes.home.link ()) "Too many posts for now. Wait a minute." true
   | .deleted => prgNotice ctx (Routes.home.link ()) "Deleted."
@@ -78,7 +78,12 @@ def encodeActPrg (ctx : Ctx BrowserUser AppEnv) : ActReply → Http.Response
   | .followed => prgNotice ctx (Routes.home.link ()) "Following."
   | .unfollowed => prgNotice ctx (Routes.home.link ()) "Not following."
   | .noSuchAccount => prgNotice ctx (Routes.home.link ()) "No such account." true
-  | .feed posts => fragment (Feed posts)
+
+def renderTimelineFragment (s : Settings) :
+    Except RookeryError (Option (List Post)) → Http.Response
+  | .ok (some posts) => fragment (Feed posts)
+  | .ok none => notLoggedIn.clearCookie (cookie s "")
+  | .error _ => unavailable
 
 def postJson (q : Post) : Json :=
   Json.mkObj [
@@ -104,7 +109,6 @@ def encodeActJson : ActReply → Http.Response
   | .deleted => jsonOk [("deleted", toJson true)]
   | .followed => jsonOk [("following", toJson true)]
   | .unfollowed => jsonOk [("following", toJson false)]
-  | .feed posts => feedJson posts
   | .rateLimited => jsonError "too many posts in this window; wait and try again" 429
   | .noSuchAccount => jsonError "no such account" 404
   | .notYours => jsonError "the account has no post with that id" 404
@@ -127,12 +131,12 @@ def onApiOutcome {α : Type} (render : α → Http.Response) :
 
 /-! ## Route policies -/
 
-def browserPolicy (s : Settings) (auth : AuthMode := .required) (csrf : Bool := false) : RoutePolicy :=
-  { auth, csrf, maxBodyBytes := some s.maxBody_bytes }
+def browserPolicy (s : Settings) : RoutePolicy :=
+  { maxBodyBytes := some s.maxBody_bytes }
 
 /-! ## Sign-up and log-in -/
 
-def signedUp (ctx : Ctx BrowserUser AppEnv) (csrf : Option String) :
+def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
     Except RookeryError Unit → Http.Response
   | .ok () =>
     let s := ctx.env.settings
@@ -143,18 +147,20 @@ def signedUp (ctx : Ctx BrowserUser AppEnv) (csrf : Option String) :
     page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
   | .error _ => unavailable
 
-def signUp (ctx : Ctx BrowserUser AppEnv) : Eff :=
-  let csrf := ctx.auth.map (·.csrfToken)
+def signUp (ctx : Ctx AppEnv) (csrf : Option String) : Eff :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
-  | .ok (name, password) =>
-    .offload (.ext (.hash password)) fun
-      | none => .done unavailable
-      | some hash =>
-        RouteProgram.withTxn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
-          .done (signedUp ctx csrf res)
+  | .ok (name, password) => do
+    let salt ← RouteProgram.randomBytes 16
+    let hash? ← RouteProgram.compute fun () =>
+      (ctx.env.settings.password.hash salt.val salt.property password).map Auth.Phc.encode
+    match hash? with
+    | none => return unavailable
+    | some hash =>
+      RouteProgram.withTxn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
+        return signedUp ctx csrf res
 
-def loggedIn (ctx : Ctx BrowserUser AppEnv) (name : Name) (csrf : Option String) :
+def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
     Except RookeryError LogInResult → Http.Response
   | .ok (.loggedIn sid t) =>
     let s := ctx.env.settings
@@ -166,45 +172,47 @@ def loggedIn (ctx : Ctx BrowserUser AppEnv) (name : Name) (csrf : Option String)
   | .error _ => unavailable
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
-def logInAgainst (ctx : Ctx BrowserUser AppEnv) (name : Name) (password : String)
-    (stored : Option String) : Eff :=
-  .offload (.ext (.check password stored)) fun checked =>
-    RouteProgram.withTxn ⟨name, .logIn ctx.now_s checked⟩ fun res =>
-      .done (loggedIn ctx name (ctx.auth.map (·.csrfToken)) res)
+def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (password : String)
+    (stored : Option String) : Eff := do
+  let salt ← RouteProgram.randomBytes 16
+  let checked ← RouteProgram.compute fun () =>
+    check ctx.env.settings salt.val salt.property password stored
+  RouteProgram.withTxn ⟨name, .logIn ctx.now_s checked⟩ fun res =>
+    return loggedIn ctx name csrf res
 
-def logIn (ctx : Ctx BrowserUser AppEnv) : Eff :=
-  let csrf := ctx.auth.map (·.csrfToken)
+def logIn (ctx : Ctx AppEnv) (csrf : Option String) : Eff :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
     RouteProgram.withQuery (storedHashQuery name.val) fun
-      | .ok stored => logInAgainst ctx name password stored
+      | .ok stored => logInAgainst ctx csrf name password stored
       | .error _ => .done unavailable
 
 /-! ## Browser and API sub-routers -/
 
 def browserActionEndpoint (policy : RoutePolicy) (name : String)
-    (route : TypedRoute Unit Unit) (form : Form.Parser Action) :
-    Endpoint RookeryDb Cmd BrowserUser PasswordExt RookeryError AppEnv :=
-  .onAuth name route policy fun ctx me => do
+    (route : TypedRoute Unit Unit) (form : Form.Parser Action)
+    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
+    Endpoint RookeryDb Cmd BrowserUser RookeryError AppEnv :=
+  .write name route .required policy (fun () () ctx me => do
     match Form.runFirst form ctx.request with
     | .error msg => return prgNotice ctx (Routes.home.link ()) msg true
     | .ok op =>
       RouteProgram.withTxn ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
         | .ok (some r) => return encodeActPrg ctx r
         | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
-        | .error _ => return unavailable
+        | .error _ => return unavailable) false (.inr _hmethod)
 
 def browserSubRouter (config : Config) (s : Settings) :
-    Http.SubRouter RookeryDb Cmd BrowserUser PasswordExt RookeryError AppEnv :=
-  let policy (auth : AuthMode := .required) (csrf : Bool := false) := browserPolicy s auth csrf
+    Http.SubRouter RookeryDb Cmd BrowserUser RookeryError AppEnv :=
+  let pol := browserPolicy s
   { prefixSegs := []
     auth := browserAuth s
     env := { config, settings := s }
     endpoints := [
       Endpoint.static "assets" assets,
-      .eff "home" Routes.home (policy .any) fun () cursor? ctx => do
-        match ctx.auth with
+      .read "home" Routes.home .optional pol fun () cursor? ctx auth => do
+        match auth with
         | none => return page (LoginPage (ctx.flash.map fun m => <span>{m}</span>))
         | some me =>
           RouteProgram.withLiveQuery
@@ -217,11 +225,13 @@ def browserSubRouter (config : Config) (s : Settings) :
               return (page (LoginPage (ctx.flash.map fun m => <span>{m}</span>))).clearCookie
                 (cookie ctx.env.settings "")
             | .error _ => return unavailable,
-      .on "login-page" Routes.login (policy .any) fun ctx =>
-        return page (LoginPage (ctx.flash.map fun m => <span>{m}</span>) (ctx.auth.map (·.csrfToken))),
-      .on "signup" Routes.signUp (policy .any (csrf := true)) signUp,
-      .on "login" Routes.logIn (policy .any (csrf := true)) logIn,
-      .onAuth "logout" Routes.logOut (policy (csrf := true)) fun ctx me => do
+      .read "login-page" Routes.login .optional pol fun () () ctx auth =>
+        return page (LoginPage (ctx.flash.map fun m => <span>{m}</span>) (auth.map (·.csrfToken))),
+      .write "signup" Routes.signUp .optional pol fun () () ctx auth =>
+        signUp ctx (auth.map (·.csrfToken)),
+      .write "login" Routes.logIn .optional pol fun () () ctx auth =>
+        logIn ctx (auth.map (·.csrfToken)),
+      .write "logout" Routes.logOut .required pol fun () () ctx me => do
         let s := ctx.env.settings
         RouteProgram.withTxn ⟨me.user.name, .logOut ctx.now_s me.user.session⟩ fun
           | .ok true =>
@@ -229,7 +239,7 @@ def browserSubRouter (config : Config) (s : Settings) :
               ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
           | .ok false => return notLoggedIn.clearCookie (cookie s "")
           | .error _ => return unavailable,
-      .onAuth "token" Routes.token (policy (csrf := true)) fun ctx me => do
+      .write "token" Routes.token .required pol fun () () ctx me => do
         let s := ctx.env.settings
         RouteProgram.withTxn ⟨me.user.name, .newToken ctx.now_s me.user.session⟩ fun
           | .ok (some gen) =>
@@ -237,31 +247,27 @@ def browserSubRouter (config : Config) (s : Settings) :
             return prgNotice ctx (Routes.home.link ()) s!"Authorization: Bearer {tok}"
           | .ok none => return notLoggedIn.clearCookie (cookie s "")
           | .error _ => return unavailable,
-      .effAuth "timeline" Routes.timeline (policy) fun () cursor? ctx me => do
-        RouteProgram.withTxn ⟨me.user.name, .web ctx.now_s me.user.session (.timeline cursor?)⟩ fun
-          | .ok (some r) => return encodeActPrg ctx r
-          | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
-          | .error _ => return unavailable,
-      .effAuth "timeline-live" Routes.timelineLive (policy) fun () cursor? ctx me => do
+      .read "timeline" Routes.timeline .required pol fun () cursor? ctx me =>
+        RouteProgram.withQuery
+          (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
+          fun res => return renderTimelineFragment ctx.env.settings res,
+      .read "timeline-live" Routes.timelineLive .required pol fun () cursor? ctx me =>
         RouteProgram.withLiveQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
-          (Routes.timelineLive.link ()) fun res _ =>
-          match res with
-          | .ok (some posts) => return fragment (Feed posts)
-          | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
-          | .error _ => return unavailable,
-      browserActionEndpoint (policy (csrf := true)) "post" Routes.post bodyForm,
-      browserActionEndpoint (policy (csrf := true)) "delete" Routes.delete deleteForm,
-      browserActionEndpoint (policy (csrf := true)) "follow" Routes.follow (nameForm .follow),
-      browserActionEndpoint (policy (csrf := true)) "unfollow" Routes.unfollow (nameForm .unfollow),
-      .eff "profile" Routes.profile (policy .any) fun whom cursor? ctx => do
+          (Routes.timelineLive.link ())
+          fun res _ => return renderTimelineFragment ctx.env.settings res,
+      browserActionEndpoint pol "post" Routes.post bodyForm,
+      browserActionEndpoint pol "delete" Routes.delete deleteForm,
+      browserActionEndpoint pol "follow" Routes.follow (nameForm .follow),
+      browserActionEndpoint pol "unfollow" Routes.unfollow (nameForm .unfollow),
+      .read "profile" Routes.profile .anon pol fun whom cursor? ctx () => do
         match Name.ofString? whom.text with
         | none => return page (ProfilePage whom []) 404
         | some name =>
           RouteProgram.withQuery (profileQuery ctx.env.config name.val cursor?) fun
             | .ok (_, posts) => return page (ProfilePage whom posts)
             | .error _ => return unavailable,
-      .eff "profile-posts" Routes.profilePosts (policy .any) fun whom cursor? ctx => do
+      .read "profile-posts" Routes.profilePosts .anon pol fun whom cursor? ctx () => do
         match Name.ofString? whom.text with
         | none => return fragment <p>"No such account."</p>
         | some name =>
@@ -271,34 +277,36 @@ def browserSubRouter (config : Config) (s : Settings) :
     ] }
 
 def apiMutationEndpoint (policy : RoutePolicy) (name : String)
-    (route : TypedRoute Unit Unit) (op : Change → Option Action) :
-    Endpoint RookeryDb Cmd BotUser PasswordExt RookeryError AppEnv :=
-  .onAuth name route policy fun ctx me => do
+    (route : TypedRoute Unit Unit) (op : Change → Option Action)
+    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
+    Endpoint RookeryDb Cmd BotUser RookeryError AppEnv :=
+  .write name route .required policy (fun () () ctx me => do
     match parseApiChange ctx.request op with
     | .error resp => return resp
     | .ok (seq, act) =>
       let out ← RouteProgram.runTxn ⟨me.user.name, .api ctx.now_s me.user.generation seq act⟩
-      return onApiOutcome encodeActJson out
+      return onApiOutcome encodeActJson out) false (.inr _hmethod)
 
 def apiSubRouter (config : Config) (s : Settings) :
-    Http.SubRouter RookeryDb Cmd BotUser PasswordExt RookeryError AppEnv :=
-  let apiPol := fun (auth : AuthMode) => RoutePolicy.api (auth := auth) (maxBodyBytes := some s.maxBody_bytes)
+    Http.SubRouter RookeryDb Cmd BotUser RookeryError AppEnv :=
+  let apiPol := RoutePolicy.api (maxBodyBytes := some s.maxBody_bytes)
   { prefixSegs := ["api"]
     auth := apiAuthScheme s
     formatError := fun _ st msg => jsonError msg st
     env := { config, settings := s }
     endpoints := [
-      .effAuth "api-timeline" Routes.apiTimeline (apiPol .required)
+      .read "api-timeline" Routes.apiTimeline .required apiPol
         fun () cursor? ctx me => do
-          let out ← RouteProgram.runQuery (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
+          let out ← RouteProgram.runQuery
+            (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
           return onApiOutcome feedJson out,
-      apiMutationEndpoint (apiPol .required) "api-post" Routes.apiPost (fun c => c.text.map .post),
-      apiMutationEndpoint (apiPol .required) "api-delete" Routes.apiDelete (fun c =>
+      apiMutationEndpoint apiPol "api-post" Routes.apiPost (fun c => c.text.map .post),
+      apiMutationEndpoint apiPol "api-delete" Routes.apiDelete (fun c =>
         c.id.bind fun id => if 0 ≤ id then some (.delete id) else none),
-      apiMutationEndpoint (apiPol .required) "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
-      apiMutationEndpoint (apiPol .required) "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
-      .eff "api-profile" Routes.apiProfile (apiPol .any)
-        fun whom cursor? ctx => do
+      apiMutationEndpoint apiPol "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
+      apiMutationEndpoint apiPol "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
+      .read "api-profile" Routes.apiProfile .anon apiPol
+        fun whom cursor? ctx () => do
           match Name.ofString? whom.text with
           | none => return jsonError "no such account" 404
           | some name =>

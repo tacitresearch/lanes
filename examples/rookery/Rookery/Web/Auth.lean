@@ -72,16 +72,6 @@ structure BotUser where
   generation : Int64
   deriving DecidableEq, Repr
 
-/-- Password work, run off the loop: Argon2id is slow by design. -/
-inductive PasswordExt : Type → Type where
-  | hash (password : String) : PasswordExt (Option String)
-  | check (password : String) (stored : Option String) : PasswordExt Checked
-
-/-- The answer when no salt could be drawn. -/
-def PasswordExt.refused : {β : Type} → PasswordExt β → β
-  | _, .hash _ => none
-  | _, .check _ stored => .wrong stored
-
 /-- Session cookie payload and CSRF binding scope. -/
 def sessionOf (name : Name) (session : Int64) : String :=
   s!"{session.toInt}.{name.val}"
@@ -144,10 +134,5 @@ def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (password : Str
     | .ok => .right hash none
     | .rehash => .right hash ((s.password.hash salt h password).map Auth.Phc.encode)
   | _, _ => .wrong stored
-
-def runPasswordExt (s : Settings) (salt : ByteArray) (h : salt.size = 16) :
-    {β : Type} → PasswordExt β → β
-  | _, .hash password => (s.password.hash salt h password).map Auth.Phc.encode
-  | _, .check password stored => check s salt h password stored
 
 end Rookery.Web

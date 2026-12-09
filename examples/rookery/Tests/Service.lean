@@ -34,7 +34,7 @@ instance : BEq St := instBEqOfDecidableEq
 def app (db : RookeryDb) (now_ms : Nat) (requests : List Http.Request) (faults : Service.Faults) :
     Service.Closed Nat RookeryDb RookeryError Nat where
   task i := match requests[i]? with
-    | some request => route config settings (runPasswordExt settings salt rfl) (·.status) request
+    | some request => route config settings (·.status) request [salt]
     | none => .done 0
   db
   todo := List.range requests.length

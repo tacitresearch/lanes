@@ -273,10 +273,11 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `App.Spec.invariant_sql` proof, `DbRouter` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `App.Spec.invariant_sql` proof, `Http.Router` HTML edge with live updates |
+| `examples/site` | Store-less site (`App.Spec.unit`, `Db.Choice.none`): typed routes, `Lanes.Html`, static CSS, AEAD encrypted session-cookie preferences (`Auth.box`), and `--export` static HTML export with zero database |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
-| `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onEnd` hook), proved against a payment model |
-| `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `DbSubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
+| `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onEnd` hook, scheduled jobs, `--worker-only` & sealed `App.withStore` `cli` modes), proved against a payment model |
+| `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `Http.SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
 
 Run any example with `lake build && lake test` (or `../../scripts/with-postgres lake test` from
 inside its directory to run its live PostgreSQL tests).

@@ -37,12 +37,14 @@ def renderResult : Db.Outcome String A → Response
 def router : Router Unit CoreCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      Endpoint.eff "commit" (TypedRoute.get (.seg "commit"))
-        (policy := { csrf := false, securityHeaders := false })
-        (fun _ _ _ => .txn (.call true) fun o => .done (renderResult o)),
-      Endpoint.eff "abort" (TypedRoute.get (.seg "abort"))
-        (policy := { csrf := false, securityHeaders := false })
-        (fun _ _ _ => .txn (.call false) fun o => .done (renderResult o))] }
+      Endpoint.write "commit" (TypedRoute.get (.seg "commit")) .anon
+        { csrf := false, securityHeaders := false }
+        (allowGet := true)
+        (fun _ _ _ () => .txn (.call true) fun o => .done (renderResult o)),
+      Endpoint.write "abort" (TypedRoute.get (.seg "abort")) .anon
+        { csrf := false, securityHeaders := false }
+        (allowGet := true)
+        (fun _ _ _ () => .txn (.call false) fun o => .done (renderResult o))] }
 
 /-- What a core serves that answers nothing itself: `enter` takes each request, and a pull is
 given an empty part. -/
@@ -62,19 +64,15 @@ def served (enter : ReqId → Request → BaseIO Unit) (cancel : ReqId → BaseI
 def appOf (make : Cores.Place → IO Cores.Served) : Site where
   start _ _ := return { core := make }
 
-/-- Work a route hands off its core. -/
-inductive Hold : Type → Type where
-  | wait : Hold Unit
-
-/-- Every request's route waits off the core (`Hold.wait`), then answers `ok`. -/
-def holdRouter : Router Unit CoreCmd Hold :=
+/-- Every request's route waits off the core (`.call`), then answers `ok`. -/
+def holdRouter : Router Unit CoreCmd String Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "hold"
         method := .get
-        policy := { csrf := false, securityHeaders := false }
+        policy := { auth := .any, csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ => .offload (.ext .wait) fun () => .done (.response (.text "ok\n")) }] }
+        match? := fun _ => some fun _ _ => .call () 5000 fun _ => .done (.response (.text "ok\n")) }] }
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
@@ -659,9 +657,10 @@ tells `Served.closed` before `Served.stop`. -/
 def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef false
-  let opts : ServeOptions Hold := { runExt := fun | .wait => do
+  let opts : ServeOptions Unit Unit := { call := fun () _ => do
     started.set true
-    discard <| IO.wait held.result? }
+    discard <| IO.wait held.result?
+    return .answer () }
   let srvOff ← Http.serve (Site.serveBackend holdRouter (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, tick_ms := 20, offload_max := 2 }
   let offInFlightOk ← stopOnThrow srvOff (release := held.resolve ()) do
@@ -820,41 +819,45 @@ def ownListenersBound : IO (List (String × Bool)) := do
       ("cores: a connection that closes leaves room on the cores' own listeners, which the next fills",
         left && refilled && closed) ]
 
-/-- `Site.serve` serves pure, `.query`, custom `Ext`,
+/-- `Site.serve` serves pure, `.query`, modelled `.call`,
 chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS/security headers
 uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
-  let sub : SubRouter Unit (fun α => Unit → α) Unit (fun α => IO α) := {
+  let sub : SubRouter Unit (fun α => Unit → α) Unit String Unit String String := {
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
     cors := some { origins := .allowList ["https://eff.example"] }
     endpoints := [
-      Endpoint.eff "ping" (.get (.seg "ping")) { csrf := false, securityHeaders := false }
-        fun () () _ => .done (.text "pong\n"),
-      Endpoint.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
-        fun () () _ => do
+      Endpoint.read "ping" (.get (.seg "ping")) .anon { csrf := false, securityHeaders := false }
+        fun () () _ () => .done (.text "pong\n"),
+      Endpoint.read "item" (.get (.seg "item")) .anon { csrf := false, securityHeaders := false }
+        fun () () _ () => do
           let r ← RouteProgram.runQuery (pure "from-query")
           return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
-      Endpoint.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
-        fun () () _ => do
-          let v ← RouteProgram.runExt (pure "from-ext\n")
+      Endpoint.read "ext" (.get (.seg "ext")) .anon { csrf := false, securityHeaders := false }
+        fun () () _ () => do
+          let v ← match ← RouteProgram.runCall "from-ext\n" 5000 with
+            | .answer s => pure s
+            | .unknown => pure "err\n"
           return .text v,
-      Endpoint.eff "stream" (.get (.seg "stream")) { csrf := false, securityHeaders := true }
-        fun () () _ =>
+      Endpoint.read "stream" (.get (.seg "stream")) .anon { csrf := false, securityHeaders := true }
+        fun () () _ () =>
           RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Endpoint.eff "pull" (.get (.seg "pull")) { csrf := false, securityHeaders := true }
-        fun () () _ =>
+      Endpoint.read "pull" (.get (.seg "pull")) .anon { csrf := false, securityHeaders := true }
+        fun () () _ () =>
           RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
             init := 0
             step := fun n =>
               if n < 3 then
-                .ext (pure s!"c{n}-") fun s => .yield s.toUTF8 (n + 1)
+                .call s!"c{n}-" 5000 fun
+                  | .answer s => .yield s.toUTF8 (n + 1)
+                  | .unknown => .done
               else .done } ]
   }
-  let effRouter : Router Unit (fun α => Unit → α) (fun α => IO α) :=
+  let effRouter : Router Unit (fun α => Unit → α) String String String :=
     { endpoints := sub.mount }
   let backend : Cores.Backend Unit (fun α => Unit → α) String := {
     State := Unit
@@ -866,7 +869,7 @@ def appServeLive : IO (List (String × Bool)) := do
         | .error e => onDone (.aborted e)
       txn := fun _ _ c onDone => onDone (.ok (c ())) } }
   let server ← Http.serve (.serveBackend effRouter backend
-      { runExt := fun op => op }) {
+      { call := fun s _ => pure (.answer s) }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
              accessLog := .call fun line => logged.modify (·.push line) } }
@@ -883,7 +886,7 @@ def appServeLive : IO (List (String × Bool)) := do
     let hasStreamLog := ls.any fun l => (l.splitOn "/stream").length > 1
     let mBody := (String.fromUTF8? m.body).getD ""
     return [
-      ("Site.serve: serves pure, query, Ext, chunked & O(1)-RAM pull stream",
+      ("Site.serve: serves pure, query, call, chunked & O(1)-RAM pull stream",
         rPing.status == 200 && String.fromUTF8? rPing.body == some "pong\n"
           && rItem.status == 200 && String.fromUTF8? rItem.body == some "from-query\n"
           && rExt.status == 200 && String.fromUTF8? rExt.body == some "from-ext\n"
@@ -918,8 +921,8 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, maxKeys := 16, sweep_ms := 60000 }
       keyOf := fun info _ => info.clientIp.map Ip.print }
     endpoints := [
-      Endpoint.eff "peer" (.get (.seg "peer")) { csrf := false, securityHeaders := false }
-        fun () () ctx =>
+      Endpoint.read "peer" (.get (.seg "peer")) .anon { csrf := false, securityHeaders := false }
+        fun () () ctx () =>
           .done (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
     ]
   }
@@ -944,13 +947,13 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
       eval := fun _ => none }) .pure
   let dbSub : SubRouter Db.Schema (Db.TxnM Db.Schema String) Unit := {
     endpoints := [
-      Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
-        fun k () ctx => do
+      Endpoint.write "put" (.post ("kv" /> .int64)) .anon { csrf := false, securityHeaders := false }
+        fun k () ctx () => do
           let body := ctx.request.text?.getD ""
           let res ← RouteProgram.runTxn (putKv k body)
           return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
-      Endpoint.eff "get" (.get ("kv" /> .int64)) { csrf := false, securityHeaders := false }
-        fun k () _ => do
+      Endpoint.read "get" (.get ("kv" /> .int64)) .anon { csrf := false, securityHeaders := false }
+        fun k () _ () => do
           let res ← RouteProgram.runQuery (getKv k)
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]

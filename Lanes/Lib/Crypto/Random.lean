@@ -27,6 +27,13 @@ def uint64OfBytes (bytes : ByteArray) : UInt64 :=
 def randomNat (bytes : USize) : IO Nat :=
   return natOfBytes (← randomBytes bytes)
 
+/-- Read `n` bytes from the operating system's cryptographic random source, failing closed if the
+OS returns a different byte count. -/
+def randomBytesExact (n : Nat) : IO { b : ByteArray // b.size = n } := do
+  let b ← IO.getRandomBytes n.toUSize
+  if h : b.size = n then return ⟨b, h⟩
+  else throw (IO.userError s!"Random.randomBytesExact: requested {n} bytes, got {b.size}")
+
 /-- Read 8 random bytes and decode them as a `UInt64`. -/
 def randomUInt64 : IO UInt64 :=
   return uint64OfBytes (← randomBytes 8)

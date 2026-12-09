@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Declare
 public import Lanes.Data.Rpc
 public import Lanes.Db.DbM
 public import Lanes.Db.Version
@@ -14,7 +15,14 @@ public import Lanes.Db.Version
 
 namespace Lanes.Db
 
-universe u v w r r' r'' x
+universe u v v' w r r' r'' x
+
+/-- Uninhabited command family for read-only route programs (`Http.Endpoint.read`) and store-less
+or read-only applications (`App.Spec.unit`). -/
+inductive NoCmd : Type → Type where
+
+instance : Lanes.CmdKind NoCmd where
+  cmdKind c := nomatch c
 
 /-- A program over queries `Q`, commands `Cmd` and offloaded operations `Op`: its outside calls ask
 `C` and are answered `A`, and it ends with `R`. What it holds between steps is process memory,
@@ -124,6 +132,37 @@ theorem map_eq_bind {R : Type r} {R' : Type r'} (f : R → R') (p : Of Q Cmd Op 
   | done => rfl
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
     simp only [map, bind]; congr; funext a; exact ih a
+
+/-- Map every command in `p` through `f`. -/
+def mapCmd {Cmd' : Type → Type v'} (f : ∀ {β : Type}, Cmd β → Cmd' β) {R : Type r} :
+    Of Q Cmd Op E C A R → Of Q Cmd' Op E C A R
+  | .done result => .done result
+  | .query q k => .query q fun o => (k o).mapCmd f
+  | .txn c k => .txn (f c) fun o => (k o).mapCmd f
+  | .watch q k => .watch q fun o => (k o).mapCmd f
+  | .call request deadline_ms k => .call request deadline_ms fun reply => (k reply).mapCmd f
+  | .offload op k => .offload op fun b => (k b).mapCmd f
+
+/-- Map every outside call and reply in `p` through `toCall` and `fromReply`. -/
+def mapCall {C' A' : Type} (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) {R : Type r} :
+    Of Q Cmd Op E C A R → Of Q Cmd Op E C' A' R
+  | .done result => .done result
+  | .query q k => .query q fun o => (k o).mapCall toCall fromReply
+  | .txn c k => .txn c fun o => (k o).mapCall toCall fromReply
+  | .watch q k => .watch q fun o => (k o).mapCall toCall fromReply
+  | .call request deadline_ms k =>
+    .call (toCall request) deadline_ms fun reply => (k (fromReply reply)).mapCall toCall fromReply
+  | .offload op k => .offload op fun b => (k b).mapCall toCall fromReply
+
+@[simp] theorem mapCmd_isDone {Cmd' : Type → Type v'}
+    (f : ∀ {β : Type}, Cmd β → Cmd' β) {R : Type r} (p : Of Q Cmd Op E C A R) :
+    (p.mapCmd f).isDone = p.isDone := by
+  cases p <;> rfl
+
+@[simp] theorem mapCall_isDone {C' A' : Type} (toCall : C → C')
+    (fromReply : Rpc.Reply A' → Rpc.Reply A) {R : Type r} (p : Of Q Cmd Op E C A R) :
+    (p.mapCall toCall fromReply).isDone = p.isDone := by
+  cases p <;> rfl
 
 /-- Folding a program bound to `f` folds the program, finishing with the fold of what `f` makes of
 its result. -/

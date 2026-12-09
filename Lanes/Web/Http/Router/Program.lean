@@ -23,7 +23,7 @@ public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
 
-/-! Route programs (`RouteProgram`), their terminal results, offload operations, and live tokens. -/
+/-! Route programs (`RouteProgram`, `ReadProgram`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), and pull streams. -/
 
 @[expose] public section
 
@@ -85,96 +85,130 @@ instance {α β : Type} : ToAttr (TypedRoute α β × α × Option LiveToken) wh
   toAttr _ triple :=
     Hx.liveRegion triple.1 triple.2.1 (triple.2.2.bind (·.token)) (triple.2.2.bind (·.versionHeader))
 
-/-- Empty extension functor (`fun _ => Empty`) used by default in `RouteProgram` / `Router`. -/
-abbrev NoExt : Type → Type := fun _ => Empty
-
-/-- One step of a pull-based stream producer (`O(1)` RAM streaming). Supports both pure generators
-and effectful pulls via `Ext` (e.g. S3 chunks, LLM tokens, progress feeds). -/
-inductive PullStep (Ext : Type → Type) (S : Type) : Type 1 where
+/-- One step of a pull-based stream producer (`O(1)` RAM streaming). Supports pure chunk
+generators, CPU-bound `compute` steps off the core, and modelled outside `call`s (e.g. S3 chunks,
+LLM tokens). -/
+inductive PullStep (C : Type := Empty) (A : Type := Empty) (S : Type) : Type 1 where
   | done
   | yield (chunk : ByteArray) (next : S)
-  | ext {β : Type} (op : Ext β) (k : β → PullStep Ext S)
+  | call (request : C) (deadline_ms : Nat) (k : Rpc.Reply A → PullStep C A S)
+  | compute {β : Type} (f : Unit → β) (k : β → PullStep C A S)
+
+def PullStep.mapCall {C A C' A' S : Type} (toCall : C → C')
+    (fromReply : Rpc.Reply A' → Rpc.Reply A) : PullStep C A S → PullStep C' A' S
+  | .done => .done
+  | .yield chunk next => .yield chunk next
+  | .call request deadline_ms k =>
+    .call (toCall request) deadline_ms fun reply => (k (fromReply reply)).mapCall toCall fromReply
+  | .compute f k => .compute f fun b => (k b).mapCall toCall fromReply
 
 /-- Pull-based chunk producer (`O(1)` RAM): keeps only its state `State` and produces one chunk at
 a time when pulled by `Cores` or `Loopback`. -/
-structure StreamSource (Ext : Type → Type := NoExt) : Type 1 where
+structure StreamSource (C : Type := Empty) (A : Type := Empty) : Type 1 where
   State : Type
   init : State
-  step : State → PullStep Ext State
+  step : State → PullStep C A State
 
 namespace StreamSource
 
 /-- Build a pure `O(1)`-RAM pull-based stream source from an initial state and step function. -/
-def pure {Ext : Type → Type} (S : Type) (init : S) (next : S → Option (ByteArray × S)) :
-    StreamSource Ext where
+def pure {C A : Type} (S : Type) (init : S) (next : S → Option (ByteArray × S)) :
+    StreamSource C A where
   State := S
   init := init
   step s := match next s with | some (chunk, s') => .yield chunk s' | none => .done
 
 /-- Wrap a pre-materialized `List ByteArray` as a pull-based `StreamSource`. -/
-def ofList {Ext : Type → Type} (chunks : List ByteArray) : StreamSource Ext :=
+def ofList {C A : Type} (chunks : List ByteArray) : StreamSource C A :=
   StreamSource.pure (List ByteArray) chunks fun
     | [] => none
     | c :: rest => some (c, rest)
 
-/-- Interpret one `PullStep` purely using `runExt`. -/
-def evalStep {Ext : Type → Type} {S : Type} (runExt : ∀ {β : Type}, Ext β → β) :
-    PullStep Ext S → Option (ByteArray × S)
+def mapCall {C A C' A' : Type} (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
+    (src : StreamSource C A) : StreamSource C' A' where
+  State := src.State
+  init := src.init
+  step s := (src.step s).mapCall toCall fromReply
+
+/-- Interpret one `PullStep` purely using `evalCall`. -/
+def evalStep {C A S : Type} (evalCall : C → Nat → Rpc.Reply A) :
+    PullStep C A S → Option (ByteArray × S)
   | .done => none
   | .yield chunk next => some (chunk, next)
-  | .ext op k => evalStep runExt (k (runExt op))
+  | .call req deadline_ms k => evalStep evalCall (k (evalCall req deadline_ms))
+  | .compute f k => evalStep evalCall (k (f ()))
 
-def drainGo {Ext : Type → Type} {S : Type} (runExt : ∀ {β : Type}, Ext β → β)
-    (step : S → PullStep Ext S) : Nat → S → ByteArray → ByteArray
+def drainGo {C A S : Type} (evalCall : C → Nat → Rpc.Reply A)
+    (step : S → PullStep C A S) : Nat → S → ByteArray → ByteArray
   | 0, _, acc => acc
   | n + 1, s, acc =>
-    match evalStep runExt (step s) with
+    match evalStep evalCall (step s) with
     | none => acc
-    | some (chunk, s') => drainGo runExt step n s' (acc ++ chunk)
+    | some (chunk, s') => drainGo evalCall step n s' (acc ++ chunk)
 
 /-- Drain a `StreamSource` purely up to `maxChunks` chunks (used by `Loopback`). -/
-def drain {Ext : Type → Type} (runExt : ∀ {β : Type}, Ext β → β) (src : StreamSource Ext)
+def drain {C A : Type} (evalCall : C → Nat → Rpc.Reply A) (src : StreamSource C A)
     (maxChunks : Nat := 100000) : ByteArray :=
-  drainGo runExt src.step maxChunks src.init ByteArray.empty
+  drainGo evalCall src.step maxChunks src.init ByteArray.empty
 
 end StreamSource
 
-/-! ## Offload operations, terminal `RouteResult`, and route programs -/
+/-! ## Parameterless offload operations, terminal `RouteResult`, and route programs -/
 
-/-- Operations a route hands to the world beside its database: live tokens, or application-defined
-`Ext` effects. -/
-inductive OffloadOp (Ext : Type → Type := NoExt) : Type → Type 1 where
-  /-- The token of a live query that read `version` and `spans`: minted by the server's live keys
-  and clock, on the core's own thread. -/
-  | liveToken (topic : String) (version : Version) (spans : List Span) : OffloadOp Ext LiveToken
-  | ext {β : Type} (op : Ext β) : OffloadOp Ext β
+/-- Parameterless non-DB local operations a route program may run:
+- `liveToken`: mints a live subscription token on the core's thread,
+- `randomBytes n`: draws `n` cryptographic random bytes (`{ b : ByteArray // b.size = n }`),
+- `compute f`: evaluates a pure CPU-bound function `f ()` off the core on the bounded offload pool
+  (answering `500`/`503`/`504` at the gate via `Serving.Lost` if refused, timed out, or failed). -/
+inductive OffloadOp : Type → Type 1 where
+  | liveToken (topic : String) (version : Version) (spans : List Span) : OffloadOp LiveToken
+  | randomBytes (n : Nat) : OffloadOp { b : ByteArray // b.size = n }
+  | compute {β : Type} (f : Unit → β) : OffloadOp β
+
+namespace OffloadOp
+
+/-- Zero-filled `n`-byte array. -/
+def zeroBytes (n : Nat) : { b : ByteArray // b.size = n } :=
+  let arr := Array.replicate n (0 : UInt8)
+  ⟨ByteArray.mk arr, by change arr.size = n; simp [arr]⟩
+
+/-- Deterministic `n`-byte array derived from `seed` (used by `Loopback`). -/
+def seededBytes (seed : Nat) (n : Nat) : { b : ByteArray // b.size = n } :=
+  let arr := (Array.range n).map fun i =>
+    UInt8.ofNat (((seed * 6364136223846793005 + 1442695040888963407 + i * 131) / 256) % 256)
+  ⟨ByteArray.mk arr, by change arr.size = n; simp [arr]⟩
+
+/-- Resize `raw` to exact length `n` (truncating or zero-padding). -/
+def sliceOrPad (raw : ByteArray) (n : Nat) : { b : ByteArray // b.size = n } :=
+  let arr := (Array.range n).map fun i => if h : i < raw.size then raw[i] else 0
+  ⟨ByteArray.mk arr, by change arr.size = n; simp [arr]⟩
+
+end OffloadOp
 
 /-- Terminal result of an HTTP route handler. -/
-inductive RouteResult (Ext : Type → Type := NoExt) : Type 1 where
+inductive RouteResult (C : Type := Empty) (A : Type := Empty) : Type 1 where
   | response (resp : Response)
   | stream (status : Nat) (headers : List (String × String)) (chunks : List ByteArray)
-  | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource Ext)
+  | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource C A)
 
-instance {Ext : Type → Type} : Coe Response (RouteResult Ext) where
+instance {C A : Type} : Coe Response (RouteResult C A) where
   coe := .response
 
-/-- What a route handler may finish with: a `Response` or a `RouteResult`. A class rather than the
-coercion because `RouteResult` lives in `Type 1`, and a `do` block binding `Type` results cannot
-end in it. -/
-class RouteEnd (Ext : Type → Type) (R : Type r) where
-  toResult : R → RouteResult Ext
+/-- What a route handler may finish with: a `Response` or a `RouteResult`. -/
+class RouteEnd (C : Type) (A : Type) (R : Type r) where
+  toResult : R → RouteResult C A
 
 @[default_instance]
-instance {Ext : Type → Type} : RouteEnd Ext Response where
+instance {C A : Type} : RouteEnd C A Response where
   toResult := .response
 
-instance {Ext : Type → Type} : RouteEnd Ext (RouteResult Ext) where
+instance {C A : Type} : RouteEnd C A (RouteResult C A) where
   toResult r := r
 
 /-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
 uniformly across `.response`, `.stream`, and `.streamPull`. -/
-def RouteResult.mapResponse {Ext : Type → Type} (f : Response → Response) :
-    RouteResult Ext → RouteResult Ext
+def RouteResult.mapResponse {C A : Type} (f : Response → Response) :
+    RouteResult C A → RouteResult C A
   | .response r => .response (f r)
   | .stream s hs cs =>
     let r := f { status := s, headers := hs, body := ByteArray.empty }
@@ -183,46 +217,78 @@ def RouteResult.mapResponse {Ext : Type → Type} (f : Response → Response) :
     let r := f { status := s, headers := hs, body := ByteArray.empty }
     .streamPull r.status r.headers src
 
-/-- What a route handler does: a `Db.Program.Of` over typed `QueryM S E` queries and commands `Cmd`,
-whose offloaded operations are `OffloadOp Ext`, and which calls nothing outside. -/
-abbrev RouteProgram (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type := NoExt)
-    (E : Type := String) :=
-  Db.Program.Of (QueryM S E) Cmd (OffloadOp Ext) E Empty Empty
+def RouteResult.mapCall {C A C' A' : Type} (toCall : C → C')
+    (fromReply : Rpc.Reply A' → Rpc.Reply A) : RouteResult C A → RouteResult C' A'
+  | .response r => .response r
+  | .stream s hs cs => .stream s hs cs
+  | .streamPull s hs src => .streamPull s hs (src.mapCall toCall fromReply)
+
+/-- What a route handler with modelled outside calls `(C, A)` does: a `Db.Program.Of` over typed
+`QueryM S E` queries, commands `Cmd`, parameterless `OffloadOp`s (`liveToken`, `randomBytes`,
+`compute`), and outside calls `(C, A)`. -/
+abbrev RouteProgram.Of (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type) (C A : Type) :=
+  Db.Program.Of (QueryM S E) Cmd OffloadOp E C A
+
+/-- What a route handler does when it makes no outside calls (`C = Empty, A = Empty`). -/
+abbrev RouteProgram (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type := String) :=
+  RouteProgram.Of S Cmd E Empty Empty
+
+/-- Read-only route program (`Cmd = Db.NoCmd`) with modelled outside calls `(C, A)`. -/
+abbrev ReadProgram.Of (S : Type) [Tables S] (E : Type) (C A : Type) :=
+  RouteProgram.Of S Db.NoCmd E C A
+
+/-- Read-only route program (`Cmd = Db.NoCmd`) required by `Endpoint.read`: can query, watch, and
+offload, and cannot issue any database write transaction by type. -/
+abbrev ReadProgram (S : Type) [Tables S] (E : Type := String) :=
+  RouteProgram S Db.NoCmd E
 
 namespace RouteProgram
 
-variable {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+variable {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
 
 /-- Apply response post-processing `f` to every terminal `RouteResult` the program produces. -/
-def mapResponse (f : Response → Response) (p : RouteProgram S Cmd Ext E (RouteResult Ext)) :
-    RouteProgram S Cmd Ext E (RouteResult Ext) :=
+def mapResponse (f : Response → Response) (p : RouteProgram.Of S Cmd E C A (RouteResult C A)) :
+    RouteProgram.Of S Cmd E C A (RouteResult C A) :=
   p.map (·.mapResponse f)
 
-def runQuery {β : Type} (q : QueryM S E β) : RouteProgram S Cmd Ext E (Db.Outcome E β) :=
+abbrev Of.mapResponse (f : Response → Response) (p : RouteProgram.Of S Cmd E C A (RouteResult C A)) :
+    RouteProgram.Of S Cmd E C A (RouteResult C A) :=
+  RouteProgram.mapResponse f p
+
+def runQuery {β : Type} (q : QueryM S E β) : RouteProgram.Of S Cmd E C A (Db.Outcome E β) :=
   .query q .done
 
 /-- Run `q` as a live query: its outcome, with the token minted from the version and spans it
 read (`OffloadOp.liveToken`) when it ran. -/
 def runLiveQuery {β : Type} (q : QueryM S E β) (topic : String) :
-    RouteProgram S Cmd Ext E (Db.Outcome E β × Option LiveToken) :=
+    RouteProgram.Of S Cmd E C A (Db.Outcome E β × Option LiveToken) :=
   .watch q fun
     | .ok (a, v, spans) => .offload (.liveToken topic v spans) fun tok => .done (.ok a, some tok)
     | .aborted e => .done (.aborted e, none)
     | .failed why => .done (.failed why, none)
     | .unknown why => .done (.unknown why, none)
 
-def runTxn {R : Type} (c : Cmd R) : RouteProgram S Cmd Ext E (Db.Outcome E R) :=
+def runTxn {R : Type} (c : Cmd R) : RouteProgram.Of S Cmd E C A (Db.Outcome E R) :=
   .txn c .done
 
-def runExt {β : Type} (op : Ext β) : RouteProgram S Cmd Ext E β :=
-  .offload (.ext op) .done
+/-- Make a single-attempt modelled outside call `request` with explicit `deadline_ms`. -/
+def runCall (request : C) (deadline_ms : Nat) : RouteProgram.Of S Cmd E C A (Rpc.Reply A) :=
+  .call request deadline_ms .done
+
+/-- Draw `n` cryptographic random bytes (`{ b : ByteArray // b.size = n }`). -/
+def randomBytes (n : Nat) : RouteProgram.Of S Cmd E C A { b : ByteArray // b.size = n } :=
+  .offload (.randomBytes n) .done
+
+/-- Evaluate a pure CPU-bound computation `f ()` off the core on the bounded offload pool. -/
+def compute {β : Type} (f : Unit → β) : RouteProgram.Of S Cmd E C A β :=
+  .offload (.compute f) .done
 
 def streamResp (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    RouteProgram S Cmd Ext E (RouteResult Ext) :=
+    RouteProgram.Of S Cmd E C A (RouteResult C A) :=
   .done (.stream status headers chunks)
 
-def streamPullResp (status : Nat) (headers : List (String × String)) (source : StreamSource Ext) :
-    RouteProgram S Cmd Ext E (RouteResult Ext) :=
+def streamPullResp (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
+    RouteProgram.Of S Cmd E C A (RouteResult C A) :=
   .done (.streamPull status headers source)
 
 /-- Default `503` / `504` response for infrastructure failures. -/
@@ -231,8 +297,8 @@ def defaultUnknownResponse : Response := Response.text "request outcome unknown\
 
 /-- Run a query, answering `503` on `.failed` and `504` on `.unknown` automatically, passing
 only `Except E β` (`.ok` or `.aborted`) to `k`. -/
-def withQuery {β : Type} (q : QueryM S E β) (k : Except E β → RouteProgram S Cmd Ext E Response) :
-    RouteProgram S Cmd Ext E Response :=
+def withQuery {β : Type} (q : QueryM S E β) (k : Except E β → RouteProgram.Of S Cmd E C A Response) :
+    RouteProgram.Of S Cmd E C A Response :=
   .query q fun
     | .ok a => k (.ok a)
     | .aborted e => k (.error e)
@@ -242,8 +308,8 @@ def withQuery {β : Type} (q : QueryM S E β) (k : Except E β → RouteProgram 
 /-- Run a live query, answering `503` on `.failed` and `504` on `.unknown` automatically; the
 response carries the minted token's headers (`LiveToken.applyHeaders`). -/
 def withLiveQuery {β : Type} (q : QueryM S E β) (topic : String)
-    (k : Except E β → Option LiveToken → RouteProgram S Cmd Ext E Response) :
-    RouteProgram S Cmd Ext E Response :=
+    (k : Except E β → Option LiveToken → RouteProgram.Of S Cmd E C A Response) :
+    RouteProgram.Of S Cmd E C A Response :=
   .watch q fun
     | .ok (a, v, spans) =>
       .offload (.liveToken topic v spans) fun tok => (k (.ok a) (some tok)).map tok.applyHeaders
@@ -253,8 +319,8 @@ def withLiveQuery {β : Type} (q : QueryM S E β) (topic : String)
 
 /-- Run a transaction, answering `503` on `.failed` and `504` on `.unknown` automatically,
 passing only `Except E R` (`.ok` or `.aborted`) to `k`. -/
-def withTxn {R : Type} (c : Cmd R) (k : Except E R → RouteProgram S Cmd Ext E Response) :
-    RouteProgram S Cmd Ext E Response :=
+def withTxn {R : Type} (c : Cmd R) (k : Except E R → RouteProgram.Of S Cmd E C A Response) :
+    RouteProgram.Of S Cmd E C A Response :=
   .txn c fun
     | .ok a => k (.ok a)
     | .aborted e => k (.error e)
@@ -263,8 +329,8 @@ def withTxn {R : Type} (c : Cmd R) (k : Except E R → RouteProgram S Cmd Ext E 
 
 /-- Run an abort-free query (`E = Empty`), answering `503`/`504` automatically and passing `β`
 directly to `k`. -/
-def withRead {β : Type} (q : QueryM S Empty β) (k : β → RouteProgram S Cmd Ext Empty Response) :
-    RouteProgram S Cmd Ext Empty Response :=
+def withRead {β : Type} (q : QueryM S Empty β) (k : β → RouteProgram.Of S Cmd Empty C A Response) :
+    RouteProgram.Of S Cmd Empty C A Response :=
   .query q fun
     | .ok a => k a
     | .aborted e => Empty.elim e

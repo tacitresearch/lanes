@@ -393,47 +393,98 @@ section Routes
 
 open Lanes.Http
 
-universe v
+universe v w
 
-/-- How the model answers what a route asks besides its queries, as `Loopback` does. -/
-structure Routes (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
-    (E OQ OA : Type) where
+/-- Pop the next `n`-byte draw from `draws` (slicing or padding to exact size `n`, or zero-filling
+when `draws` is exhausted). -/
+def Routes.drawNext (n : Nat) : List ByteArray → { b : ByteArray // b.size = n } × List ByteArray
+  | [] => (OffloadOp.zeroBytes n, [])
+  | raw :: rest => (OffloadOp.sliceOrPad raw n, rest)
+
+/-- How `Service.model` interprets a route program into a `Program S E OQ OA R`: maps commands `Cmd`
+to `TxnM S E`, lifts modelled route calls `(C, A)` into the service's outside `(OQ, OA)`, evaluates
+`compute` purely, mints live tokens, and draws `randomBytes` from `draws`. -/
+structure Routes (Cmd : Type → Type v) (S : Type) [Tables S]
+    (E OQ OA : Type) (C : Type := Empty) (A : Type := Empty) where
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
-  ext : ∀ {β : Type}, Ext β → β := by intro β op; exact Empty.elim op
+  liftCall : C → OQ := by intro c; exact Empty.elim c
+  projectReply : Model.Rpc.Reply OA → Model.Rpc.Reply A := fun _ => .unknown
+  /-- Byte arrays consumed in order by `OffloadOp.randomBytes n` steps (zero-filled once empty). -/
+  draws : List ByteArray := []
   streamMaxChunks : Nat := 100000
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Shell.mint`). -/
-def Routes.serving {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA : Type}
-    [Tables S] (rt : Routes Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
-    (now_s : Nat) (request : Request) : Routes Cmd Ext S E OQ OA :=
+def Routes.serving {Cmd : Type → Type v} {S E OQ OA C A : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) : Routes Cmd S E OQ OA C A :=
   { rt with mint := Live.Shell.mint opts keys now_s request }
 
-/-- The model's answer to what a route program asks, as a step of a task's program. -/
-def Routes.answer {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R γ : Type}
-    [Tables S] (rt : Routes Cmd Ext S E OQ OA) :
-    Program.Ask (QueryM S E) Cmd (OffloadOp Ext) E Empty Empty γ →
-    (γ → Program S E OQ OA R) → Program S E OQ OA R
-  | .query q, k => .query q k
-  | .txn c, k => .txn (rt.cmd c) k
-  | .watch q, k => .watch q k
-  | .call request _, _ => nomatch request
-  | .offload (.liveToken topic v spans), k => k (rt.mint topic v spans)
-  | .offload (.ext op), k => k (rt.ext op)
+/-- Override the random-byte draws consumed by `Routes.task` / `Routes.decide` for a request. -/
+def Routes.withDraws {Cmd : Type → Type v} {S E OQ OA C A : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A) (draws : List ByteArray) :
+    Routes Cmd S E OQ OA C A :=
+  { rt with draws }
 
-/-- A route's program as a task: the fold of its steps and of what its terminal result answers
-(`RouteResult.answer`), each answered by `Routes.answer`. -/
-def Routes.task {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S] (rt : Routes Cmd Ext S E OQ OA) (observe : Response → R)
-    (p : RouteProgram S Cmd Ext E (RouteResult Ext)) :
+/-- Fold a `RouteProgram` into a `Program S E OQ OA R`, threading remaining random `draws`. -/
+def Routes.foldGo {Cmd : Type → Type v} {S E OQ OA C A R : Type} {α : Type w}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A)
+    (finish : α → List ByteArray → Program S E OQ OA R) :
+    RouteProgram.Of S Cmd E C A α → List ByteArray → Program S E OQ OA R
+  | .done a, ds => finish a ds
+  | .query q k, ds => .query q fun o => rt.foldGo finish (k o) ds
+  | .txn c k, ds => .txn (rt.cmd c) fun o => rt.foldGo finish (k o) ds
+  | .watch q k, ds => .watch q fun o => rt.foldGo finish (k o) ds
+  | .call req deadline_ms k, ds =>
+    .call (rt.liftCall req) deadline_ms fun reply => rt.foldGo finish (k (rt.projectReply reply)) ds
+  | .offload (.liveToken topic v spans) k, ds => rt.foldGo finish (k (rt.mint topic v spans)) ds
+  | .offload (.randomBytes n) k, ds =>
+    let (b, ds') := Routes.drawNext n ds
+    rt.foldGo finish (k b) ds'
+  | .offload (.compute f) k, ds => rt.foldGo finish (k (f ())) ds
+
+/-- Interpret one `PullStep` inside `Program S E OQ OA ByteArray`. -/
+def Routes.evalPull {Cmd : Type → Type v} {S E OQ OA C A St : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A)
+    (onYield : ByteArray → St → Program S E OQ OA ByteArray) (acc : ByteArray) :
+    PullStep C A St → Program S E OQ OA ByteArray
+  | .done => .done acc
+  | .yield chunk next => onYield chunk next
+  | .call req deadline_ms k =>
+    .call (rt.liftCall req) deadline_ms fun reply => rt.evalPull onYield acc (k (rt.projectReply reply))
+  | .compute f k => rt.evalPull onYield acc (k (f ()))
+
+/-- Drain a `StreamSource C A` inside `Program S E OQ OA R` up to `fuel` chunks so outside `.call`s
+inside streams are also executed against the service model. -/
+def Routes.drainStream {Cmd : Type → Type v} {S E OQ OA C A : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A) {St : Type}
+    (step : St → PullStep C A St) : Nat → St → ByteArray → Program S E OQ OA ByteArray
+  | 0, _, acc => .done acc
+  | fuel + 1, st, acc =>
+    rt.evalPull (fun chunk next => rt.drainStream step fuel next (acc ++ chunk)) acc (step st)
+
+/-- Finish a terminal `RouteResult C A` inside `Program S E OQ OA R`. -/
+def Routes.finishResult {Cmd : Type → Type v} {S E OQ OA C A R : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A) (observe : Response → R) :
+    RouteResult C A → Program S E OQ OA R
+  | .response resp => .done (observe resp)
+  | .stream status headers chunks =>
+    .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
+  | .streamPull status headers src =>
+    (rt.drainStream src.step rt.streamMaxChunks src.init .empty).map fun body =>
+      observe { status, headers, body }
+
+/-- A route's program as a task of `Service.model`. -/
+def Routes.task {Cmd : Type → Type v} {S E OQ OA C A R : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A) (observe : Response → R)
+    (p : RouteProgram.Of S Cmd E C A (RouteResult C A)) :
     Program S E OQ OA R :=
-  (p.bind (RouteResult.answer rt.ext rt.streamMaxChunks)).fold (fun resp => .done (observe resp))
-    rt.answer
+  rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws
 
-def Routes.decide {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S] (rt : Routes Cmd Ext S E OQ OA) (router : Router S Cmd Ext E) (observe : Response → R)
+def Routes.decide {Cmd : Type → Type v} {S E OQ OA C A R : Type}
+    [Tables S] (rt : Routes Cmd S E OQ OA C A) (router : Router S Cmd E C A) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
   let request := Router.prepareRequest request
   rt.task observe (router.decide request)

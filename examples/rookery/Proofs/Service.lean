@@ -9,33 +9,33 @@ namespace Rookery
 open Lanes Lanes.Db Lanes.Check
 
 /-- Rookery's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes (config : Config) (ext : ∀ {β : Type}, Web.PasswordExt β → β) :
-    Service.Routes Cmd Web.PasswordExt RookeryDb RookeryError Unit Unit where
+def routes (config : Config) (draws : List ByteArray := []) :
+    Service.Routes Cmd RookeryDb RookeryError Unit Unit where
   cmd c := (cmdHandler config).run c
-  ext := ext
+  draws := draws
 
 /-- A request to rookery as a task: the router's own decision. -/
 def route {R : Type} (config : Config) (settings : Web.Settings)
-    (ext : ∀ {β : Type}, Web.PasswordExt β → β) (observe : Http.Response → R)
-    (request : Http.Request) : Program RookeryDb RookeryError Unit Unit R :=
-  (routes config ext).decide (Web.router config settings) observe request
+    (observe : Http.Response → R) (request : Http.Request) (draws : List ByteArray := []) :
+    Program RookeryDb RookeryError Unit Unit R :=
+  (routes config draws).decide (Web.router config settings) observe request
 
 /-- **`Valid` holds of the service.** In every state `Check.Service.model` reaches of tasks that
-are requests through `Web.router`, whatever the requests and however the password work answers:
+are requests through `Web.router`, whatever the requests and whatever salts `randomBytes` draws:
 no window holds more than `maxPerWindow` posts, no account more than `maxFailures` failed
 log-ins, and every post and follow names members. Every interleaving of the tasks' steps is a
 run, with crashes, store calls failed or not answered that commit late or never, and moves of
 the clock. -/
 theorem valid_service {X R D OE : Type} [BEq X]
     (app : Service.Setup X RookeryDb RookeryError Unit Unit R D OE) (config : Config)
-    (settings : Web.Settings) (ext : ∀ {β : Type}, Web.PasswordExt β → β)
+    (settings : Web.Settings)
     (hdb : Valid config app.db)
-    (htask : ∀ x, ∃ observe request, app.task x = route config settings ext observe request) :
+    (htask : ∀ x, ∃ observe request draws, app.task x = route config settings observe request draws) :
     (Service.model app).toSpec.Invariant fun s => Valid config s.db :=
   Service.invariant app hdb fun x => by
-    obtain ⟨observe, request, h⟩ := htask x
+    obtain ⟨observe, request, draws, h⟩ := htask x
     rw [h]
-    exact (routes config ext).task_keeps observe (cmdHandler_preserves_valid config) _
+    exact (routes config draws).task_keeps observe (cmdHandler_preserves_valid config) _
 
 /-- What the check says of a password is about the hash it was given, and a hash it says to store
 is the password's Argon2id encoding. -/
@@ -89,25 +89,35 @@ private theorem credentialsForm_password {minPassword : Nat} {req : Http.Request
         rw [← Form.Data.lookup_ofRequest, hf, hsome.2]
 
 /-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, each member
-row it adds or changes holds the Argon2id encoding of the request's password. -/
-theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
-    (h : salt.size = 16) (ctx : Http.Ctx Web.BrowserUser Web.AppEnv) (observe : Http.Response → R) :
+row it adds or changes holds the Argon2id encoding of the request's password under the drawn salt. -/
+theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
+    (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (observe : Http.Response → R) :
+    let salt := (Service.Routes.drawNext 16 draws).1
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
           ∃ password phc, ctx.request.field? "password" = some password ∧
-            s.password.hash salt h password = some phc ∧ row.hash = phc.encode)
-      ((routes config (Web.runPasswordExt s salt h)).task observe ((Web.signUp ctx).map .response)) := by
+            ctx.env.settings.password.hash salt.val salt.property password = some phc ∧
+            row.hash = phc.encode)
+      ((routes config draws).task observe ((Web.signUp ctx csrf).map .response)) := by
+  intro salt
   unfold Web.signUp
-  dsimp only
   cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
-  | error msg => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Http.RouteResult.answer, Service.Front]
+  | error msg =>
+    simp only [Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo,
+      Service.Routes.finishResult, Service.Front]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
-    cases hh : s.password.hash salt h password with
-    | none => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, Http.RouteResult.answer, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
+    simp only [Bind.bind, Pure.pure, Http.RouteProgram.randomBytes, Http.RouteProgram.compute,
+      Db.Program.Of.bind, Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo, routes]
+    cases hh : ctx.env.settings.password.hash (Service.Routes.drawNext 16 draws).1.val
+        (Service.Routes.drawNext 16 draws).1.property password with
+    | none =>
+      simp only [Option.map_none, Db.Program.Of.map, Service.Routes.foldGo,
+        Service.Routes.finishResult, Service.Front]
     | some phc =>
-      simp only [Http.RouteProgram.withTxn, Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, routes, Web.runPasswordExt, hh, Option.map_some, Service.Front]
+      simp only [Option.map_some, Http.RouteProgram.withTxn, Db.Program.Of.map,
+        Service.Routes.foldGo, Service.Front]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -115,15 +125,19 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
 stored hash, it commits on a database where the member's hash is still the one read: the one
 the password was checked against. -/
-theorem logInAgainst_current {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
-    (h : salt.size = 16) (ctx : Http.Ctx Web.BrowserUser Web.AppEnv) (name : Name) (password : String)
+theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArray)
+    (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (name : Name) (password : String)
     (stored : Option String) (observe : Http.Response → R) :
     Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         (db.members.get name.val).map (·.hash) = stored)
-      ((routes config (Web.runPasswordExt s salt h)).task observe
-        ((Web.logInAgainst ctx name password stored).map .response)) := by
+      ((routes config draws).task observe
+        ((Web.logInAgainst ctx csrf name password stored).map .response)) := by
+  let salt := (Service.Routes.drawNext 16 draws).1
+  simp only [Web.logInAgainst, Bind.bind, Pure.pure, Http.RouteProgram.randomBytes,
+    Http.RouteProgram.compute, Http.RouteProgram.withTxn, Db.Program.Of.bind, Db.Program.Of.map,
+    Service.Routes.task, Service.Routes.foldGo, routes, Service.Front]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
-  exact hread.trans (check_stored s salt h password stored).1
+  exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1
 
 end Rookery

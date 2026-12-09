@@ -110,6 +110,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.Service.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.invariant
 
+/-- info: 'Lanes.Check.Service.RouteProgram.keeps_of_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.RouteProgram.keeps_of_cmd
+
 /-- info: 'Lanes.Check.Service.Routes.task_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Routes.task_keeps
 
