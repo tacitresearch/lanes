@@ -160,8 +160,8 @@ def servedInMemory : IO (List (String × Bool)) := do
         && shows (text afterFirst) ">again</li>" && !shows (text afterFirst) ">hi</li>")]
 
 def onSqlite : IO (List (String × Bool)) := do
-  let suffix ← Random.randomUInt64
-  let path := s!"/tmp/chat_sqlite_{suffix}.db"
+  let dir ← IO.FS.createTempDir
+  let path := (dir / "chat_sqlite.db").toString
   let cleanup : IO Unit := do
     for p in [path, path ++ "-wal", path ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p

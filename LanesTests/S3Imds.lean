@@ -363,7 +363,7 @@ def containerEndpoint : Async (List (String × Bool)) := do
   let refused ← q.read
   p.close; q.close
   -- Token file takes precedence over env var and is re-read on refresh.
-  let tokPath : System.FilePath := s!"/tmp/lanes-s3-tok-{← IO.monoMsNow}.txt"
+  let tokPath : System.FilePath := (← IO.FS.createTempDir) / "lanes-s3-tok.txt"
   IO.FS.writeFile tokPath "Bearer-ish tok\n"
   let (fileOrig, filePath) ← Credentials.originFrom (env [
       ("AWS_CONTAINER_CREDENTIALS_FULL_URI", url),

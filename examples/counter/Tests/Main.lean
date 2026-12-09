@@ -229,8 +229,8 @@ def inMemory : IO (List (String × Bool)) := do
     ["--memory", "0"]
   let appRunNoStore ← App.run app []
   let appRunBadPort ← App.run app ["--memory", "99999"]
-  let sqSuffix ← Random.randomUInt64
-  let sqPath := s!"/tmp/counter_apprun_{sqSuffix}.db"
+  let sqDir ← IO.FS.createTempDir
+  let sqPath := (sqDir / "counter_apprun.db").toString
   let appRunSqOk ← IO.mkRef false
   let sqExit ← try
     App.run
@@ -292,8 +292,8 @@ def parity : IO (List (String × Bool)) := do
 /-! ## Live `Site.serve` on SQLite (with file-backed restart persistence) -/
 
 def onSqlite : IO (List (String × Bool)) := do
-  let suffix ← Random.randomUInt64
-  let path := s!"/tmp/counter_sqlite_{suffix}.db"
+  let dir ← IO.FS.createTempDir
+  let path := (dir / "counter_sqlite.db").toString
   let cleanup : IO Unit := do
     for p in [path, path ++ "-wal", path ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
