@@ -657,7 +657,7 @@ tells `Served.closed` before `Served.stop`. -/
 def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef false
-  let opts : ServeOptions Unit Unit := { call := fun _ () _ => do
+  let opts : ServeOptions Unit Unit := { call := fun () _ => do
     started.set true
     discard <| IO.wait held.result?
     return .answer () }
@@ -869,7 +869,7 @@ def appServeLive : IO (List (String × Bool)) := do
         | .error e => onDone (.aborted e)
       txn := fun _ _ c onDone => onDone (.ok (c ())) } }
   let server ← Http.serve (.serveBackend effRouter backend
-      { call := fun _ s _ => pure (.answer s) }) {
+      { call := fun s _ => pure (.answer s) }) {
     port := 0, cores := 1
     ops := { metricsPath := some "/metrics"
              accessLog := .call fun line => logged.modify (·.push line) } }

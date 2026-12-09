@@ -38,7 +38,7 @@ end RouteProgram
 namespace Router
 
 /-- Every endpoint returned by `Router.findEndpoint` belongs to `router.endpoints` and
-matched either `router.normalizeReq req` or its `HEAD → GET` fallback. -/
+matched either `router.normalizeReq req` or its `HEAD → GET` fallback on an `allowHead` endpoint. -/
 theorem findEndpoint_mem (router : Router S Cmd E C A) (req : Request)
     {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
     (h : router.findEndpoint req = some (ep, eff)) :
@@ -46,30 +46,64 @@ theorem findEndpoint_mem (router : Router S Cmd E C A) (req : Request)
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
         (req.method = .head ∧
           ep.run router.proxy { router.normalizeReq req with method := .get } = some eff)) := by
-  have ofFind : ∀ (r : Request),
-      (router.endpoints.findSome? fun e => (e.run router.proxy r).map (e, ·)) = some (ep, eff) →
-      ep ∈ router.endpoints ∧ ep.run router.proxy r = some eff := by
-    intro r hf
-    rw [List.findSome?_eq_some_iff] at hf
-    obtain ⟨_, ep', _, hsplit, hmap, _⟩ := hf
-    simp only [Option.map_eq_some_iff] at hmap
-    obtain ⟨eff', hrun, heq⟩ := hmap
-    cases heq
-    exact ⟨hsplit ▸ List.mem_append_right _ List.mem_cons_self, hrun⟩
   unfold Router.findEndpoint at h
   cases hf : router.endpoints.findSome? fun e => (e.run router.proxy (router.normalizeReq req)).map (e, ·) with
   | some hit =>
     simp only [hf, Option.some.injEq] at h
     subst h
-    obtain ⟨hm, hr⟩ := ofFind (router.normalizeReq req) hf
-    exact ⟨hm, .inl hr⟩
+    rw [List.findSome?_eq_some_iff] at hf
+    obtain ⟨_, ep', _, hsplit, hmap, _⟩ := hf
+    simp only [Option.map_eq_some_iff] at hmap
+    obtain ⟨eff', hrun, heq⟩ := hmap
+    cases heq
+    exact ⟨hsplit ▸ List.mem_append_right _ List.mem_cons_self, .inl hrun⟩
   | none =>
     simp only [hf] at h
     split at h
     · rename_i hhead
       have hmhead : req.method = .head := by simpa [Router.normalizeReq] using hhead
-      obtain ⟨hm, hr⟩ := ofFind { router.normalizeReq req with method := .get } h
-      exact ⟨hm, .inr ⟨hmhead, hr⟩⟩
+      rw [List.findSome?_eq_some_iff] at h
+      obtain ⟨_, ep', _, hsplit, hmap, _⟩ := h
+      split at hmap
+      · simp only [Option.map_eq_some_iff] at hmap
+        obtain ⟨eff', hrun, heq⟩ := hmap
+        cases heq
+        exact ⟨hsplit ▸ List.mem_append_right _ List.mem_cons_self, .inr ⟨hmhead, hrun⟩⟩
+      · cases hmap
+    · cases h
+
+/-- `HEAD → GET` fallback in `Router.findEndpoint` never runs an endpoint with `allowHead = false`
+(such as `Endpoint.write (allowGet := true)`). -/
+theorem findEndpoint_head_allowHead (router : Router S Cmd E C A) (req : Request)
+    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+    (h : router.findEndpoint req = some (ep, eff))
+    (hnotDirect : ep.run router.proxy (router.normalizeReq req) = none) :
+    req.method = .head ∧ ep.allowHead = true := by
+  unfold Router.findEndpoint at h
+  cases hf : router.endpoints.findSome? fun e => (e.run router.proxy (router.normalizeReq req)).map (e, ·) with
+  | some hit =>
+    simp only [hf, Option.some.injEq] at h
+    subst h
+    rw [List.findSome?_eq_some_iff] at hf
+    obtain ⟨_, ep', _, _, hmap, _⟩ := hf
+    simp only [Option.map_eq_some_iff] at hmap
+    obtain ⟨eff', hrun, heq⟩ := hmap
+    cases heq
+    rw [hnotDirect] at hrun
+    cases hrun
+  | none =>
+    simp only [hf] at h
+    split at h
+    · rename_i hhead
+      have hmhead : req.method = .head := by simpa [Router.normalizeReq] using hhead
+      rw [List.findSome?_eq_some_iff] at h
+      obtain ⟨_, ep', _, _, hmap, _⟩ := h
+      cases hal : ep'.allowHead
+      · simp [hal] at hmap
+      · simp only [hal, ↓reduceIte, Option.map_eq_some_iff] at hmap
+        obtain ⟨_, _, heq⟩ := hmap
+        cases heq
+        exact ⟨hmhead, hal⟩
     · cases h
 
 /-- **Universal route-property combinator (`Router.forall_routes`)**: if `P` holds on every

@@ -166,10 +166,12 @@ def exchangeNamed (s : SignIn) (provider : String) (x : Callback.Exchange) :
   | some (p, c) => s.exchange p c x
   | none => return .error .unknownProvider
 
-/-- Single-attempt adapter for `ServeOptions.call` handling `OAuth.Call` requests. -/
-def performCall (s : SignIn) (_callId : Nat) (req : OAuth.Call) (_deadline_ms : Nat) :
+/-- Single-attempt adapter for `ServeOptions.call` handling `OAuth.Call` requests within `deadline_ms`. -/
+def performCall (s : SignIn) (req : OAuth.Call) (deadline_ms : Nat) :
     IO (Lanes.Rpc.Reply CallReply) := do
-  return .answer (← s.exchangeNamed req.provider req.exchange)
+  let timeout_ms := if deadline_ms == 0 then s.config.http.timeout_ms else min s.config.http.timeout_ms deadline_ms
+  let s' : SignIn := { s with config := { s.config with http := { s.config.http with timeout_ms } } }
+  return .answer (← s'.exchangeNamed req.provider req.exchange)
 
 end SignIn
 

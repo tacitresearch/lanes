@@ -130,7 +130,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let release ← IO.Promise.new
-  let opts : ServeOptions Unit Unit := { call := fun _ () _ => do
+  let opts : ServeOptions Unit Unit := { call := fun () _ => do
     discard <| IO.wait release.result?
     return .answer () }
   let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
@@ -155,7 +155,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
 def pullFails : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
-  let opts : ServeOptions Unit Unit := { call := fun _ () _ => throw (IO.userError "lost") }
+  let opts : ServeOptions Unit Unit := { call := fun () _ => throw (IO.userError "lost") }
   let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20 }
   stopOnThrow server do

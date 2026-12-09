@@ -24,6 +24,9 @@ structure Endpoint (S : Type) [Tables S] (Cmd : Type → Type v) (U : Type)
     Type (max 1 v) where
   name : String
   method : Method
+  /-- Whether `HEAD` requests fall back to this `GET` route (`true` for `Endpoint.read` and
+  `Endpoint.static`, `false` for `Endpoint.write`). -/
+  allowHead : Bool := true
   policy : RoutePolicy := {}
   /-- Authorization predicate enforced after authentication (and after `checkDb` when set). -/
   authz : U → Bool := fun _ => true
@@ -43,6 +46,7 @@ def read {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env α β C A : Type
     Endpoint S Cmd U E Env C A where
   name := name
   method := route.method
+  allowHead := true
   policy := { policy with auth := access.authMode }
   authz := access.authz
   matchPath segs := (route.matchPath? segs).isSome
@@ -53,8 +57,8 @@ def read {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env α β C A : Type
     | .error (st, msg), _ => .done (.response (Http.formatError ctx.request st msg))
 
 /-- Command-issuing route (`POST`, `PUT`, `PATCH`, `DELETE`, or `GET` only when `allowGet := true`
-is explicitly set, e.g. for an OAuth callback): enforces `access` (defaulting to `.required`,
-fail-closed). Malformed typed query parameters return `400` via `formatError`. -/
+is explicitly set, e.g. for an OAuth callback; never matched by `HEAD` fallback): enforces `access`
+(defaulting to `.required`, fail-closed). Malformed typed query parameters return `400` via `formatError`. -/
 def write {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env α β C A : Type}
     {R : Type r} [RouteEnd C A R] (name : String) (route : TypedRoute α β)
     (access : Access U := .required) (policy : RoutePolicy := {})
@@ -64,6 +68,7 @@ def write {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env α β C A : Typ
     Endpoint S Cmd U E Env C A where
   name := name
   method := route.method
+  allowHead := false
   policy := { policy with auth := access.authMode }
   authz := access.authz
   matchPath segs := (route.matchPath? segs).isSome
@@ -145,6 +150,7 @@ structure MountedEndpoint (S : Type) [Tables S] (Cmd : Type → Type v)
   prefixSegs : List String
   mountKey : String := ""
   method : Method
+  allowHead : Bool := true
   policy : RoutePolicy
   cors : Option Cors.Config
   rateLimit : Option RateLimitPolicy
@@ -204,6 +210,7 @@ def SubRouter.mount {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A :
       prefixSegs := sub.prefixSegs
       mountKey := mountKey
       method := ep.method
+      allowHead := ep.allowHead
       policy := ep.policy
       cors := sub.cors
       rateLimit := sub.rateLimit
@@ -335,7 +342,7 @@ def normalizeReq {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
   { req with path := router.trailingSlash.normalize req.path }
 
 /-- First mounted endpoint matching `req` (after trailing-slash normalization, with `HEAD` → `GET`
-fallback). -/
+fallback only onto `allowHead` read-only endpoints). -/
 def findEndpoint {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (router : Router S Cmd E C A) (req : Request) :
     Option (MountedEndpoint S Cmd E C A × RouteProgram.Of S Cmd E C A (RouteResult C A)) :=
@@ -345,7 +352,8 @@ def findEndpoint {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
   | none =>
     if normReq.method == .head then
       let asGet := { normReq with method := .get }
-      router.endpoints.findSome? fun ep => (ep.run router.proxy asGet).map (ep, ·)
+      router.endpoints.findSome? fun ep =>
+        if ep.allowHead then (ep.run router.proxy asGet).map (ep, ·) else none
     else none
 
 /-- Deduplicated HTTP methods allowed on `segs` across all mounted sub-routers. -/
