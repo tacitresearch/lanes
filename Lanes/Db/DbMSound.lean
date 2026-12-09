@@ -5,10 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.DbM
+public import Lanes.Proof.DbSimp
 
 /-!
 Soundness proofs and verification toolkit for `DbM`: partial/total/typed-outcome weakest
-preconditions (`wp`, `wpTotal`, `wpResult`, `commits`), `QueryM.preserves_all`, `db_wp`, and the whole-program SQL simulation
+preconditions (`wp`, `wpTotal`, `wpResult`, `commits`), `StepPreserves`, read-congruence lemmas,
+`QueryM.preserves_all`, extensible `db_wp` / `db_frame` tactics, and the whole-program SQL simulation
 theorem for every `DbM` term (`DbM.refused`, `DbM.runViaSql_eq_run`).
 -/
 
@@ -777,6 +779,117 @@ def CmdPreserves {Db E : Type} [Tables Db] {Cmd : Type → Type}
     (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) : Prop :=
   ∀ {R} (c : Cmd R), (runCmd c).Preserves I
 
+/-- Two-state transition obligation: from any `I`-satisfying pre-state `db`, every committed run of
+`t` ends in a post-state `db'` satisfying `T db db'`. -/
+def StepPreserves {eff : Effect} {Db E α : Type} [Tables Db]
+    (t : DbM eff Db E α) (I : Db → Prop) (T : Db → Db → Prop) : Prop :=
+  ∀ m db, I db → t.wp (fun _ db' => T db db') m db
+
+theorem StepPreserves.run_ok {eff : Effect} {Db E α : Type} [Tables Db]
+    {t : DbM eff Db E α} {I : Db → Prop} {T : Db → Db → Prop}
+    (hp : t.StepPreserves I T) {m : Moment} {ids : Nat → Int64} {i : Nat} {db : Db}
+    (hdb : I db) {a : α} {db' : Db} {i' : Nat} (hrun : t.run m ids i db = .ok (a, db', i')) :
+    T db db' :=
+  wp_sound t (fun _ db' => T db db') m db (hp m db hdb) ids i a db' i' hrun
+
+/-- Every write command in `Cmd` satisfies `StepPreserves I T`. -/
+def CmdStepPreserves {Db E : Type} [Tables Db] {Cmd : Type → Type}
+    (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) (T : Db → Db → Prop) : Prop :=
+  ∀ {R} (c : Cmd R), (runCmd c).StepPreserves I T
+
+/-! ### `QueryM.runQuery` monadic unfolding & congruence -/
+
+theorem query_run_i_eq {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : Moment)
+    (ids : Nat → Int64) (i : Nat) (db : Db) {a : α} {db' : Db} {i' : Nat}
+    (h : q.run m ids i db = .ok (a, db', i')) : i' = i := by
+  induction q generalizing i db db' i' with
+  | pure _ =>
+    simp only [run, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2.2.symm
+  | abort _ => cases h
+  | moment k ih => exact ih m i db h
+  | freshIdK hw _ => cases hw
+  | read op k ih => exact ih (op.eval db) i db h
+  | write hw _ _ => cases hw
+  | bothK _ l r k ihl ihr ihk =>
+    simp only [run] at h
+    cases hl : l.run m ids i db with
+    | error _ => simp [hl] at h
+    | ok r₁ =>
+      rcases r₁ with ⟨a₁, db₁, i₁⟩
+      simp only [hl] at h
+      cases hr : r.run m ids i₁ db₁ with
+      | error _ => simp [hr] at h
+      | ok r₂ =>
+        rcases r₂ with ⟨b₁, db₂, i₂⟩
+        simp only [hr] at h
+        exact (ihk (a₁, b₁) i₂ db₂ h).trans ((ihr i₁ db₁ hr).trans (ihl i db hl))
+
+@[simp] theorem runQuery_pure {Db E α : Type} [Tables Db] (a : α) (m : Moment) (db : Db) :
+    (pure a : QueryM Db E α).runQuery m db = .ok a := rfl
+
+@[simp] theorem runQuery_abort {Db E α : Type} [Tables Db] (e : E) (m : Moment) (db : Db) :
+    (DbM.abort e : QueryM Db E α).runQuery m db = .error e := rfl
+
+@[simp] theorem runQuery_nowMs {Db E : Type} [Tables Db] (m : Moment) (db : Db) :
+    (nowMs : QueryM Db E Int64).runQuery m db = .ok (Int64.ofNat m.now_ms) := rfl
+
+theorem runQuery_bind {Db E α β : Type} [Tables Db] (q : QueryM Db E α)
+    (k : α → QueryM Db E β) (m : Moment) (db : Db) :
+    (q >>= k).runQuery m db =
+      match q.runQuery m db with
+      | .ok a => (k a).runQuery m db
+      | .error e => .error e := by
+  unfold runQuery
+  rw [bind_eq, run_bind]
+  cases hq : q.run m (fun _ => 0) 0 db with
+  | error e => rfl
+  | ok res =>
+    rcases res with ⟨a, db', i'⟩
+    have hdb := query_run_db_eq q m (fun _ => 0) 0 db hq
+    have hi := query_run_i_eq q m (fun _ => 0) 0 db hq
+    subst hdb hi
+    rfl
+
+theorem runQuery_map {Db E α β : Type} [Tables Db] (f : α → β) (q : QueryM Db E α)
+    (m : Moment) (db : Db) :
+    (f <$> q).runQuery m db = (q.runQuery m db).map f := by
+  change (q >>= fun a => pure (f a)).runQuery m db = _
+  rw [runQuery_bind]
+  cases q.runQuery m db <;> rfl
+
+theorem bind_runQuery_congr {Db E α β : Type} [Tables Db]
+    {q₁ q₂ : QueryM Db E α} {k₁ k₂ : α → QueryM Db E β} {m : Moment} {db₁ db₂ : Db}
+    (hq : q₁.runQuery m db₁ = q₂.runQuery m db₂)
+    (hk : ∀ a, q₁.runQuery m db₁ = .ok a → (k₁ a).runQuery m db₁ = (k₂ a).runQuery m db₂) :
+    (q₁ >>= k₁).runQuery m db₁ = (q₂ >>= k₂).runQuery m db₂ := by
+  rw [runQuery_bind, runQuery_bind]
+  cases h : q₁.runQuery m db₁ with
+  | error e => rw [← hq, h]
+  | ok a =>
+    rw [← hq, h]
+    exact hk a h
+
+theorem both_runQuery {Db E α β : Type} [Tables Db] (l : QueryM Db E α) (r : QueryM Db E β)
+    (m : Moment) (db : Db) :
+    (both l r).runQuery m db =
+      match l.runQuery m db with
+      | .error e => .error e
+      | .ok a => (r.runQuery m db).map (a, ·) := by
+  simp only [both, runQuery, DbM.run]
+  cases hl : l.run m (fun _ => 0) 0 db with
+  | error e => rfl
+  | ok res₁ =>
+    rcases res₁ with ⟨a, db₁, i₁⟩
+    have hdb₁ := query_run_db_eq l m (fun _ => 0) 0 db hl
+    have hi₁ := query_run_i_eq l m (fun _ => 0) 0 db hl
+    rw [hdb₁, hi₁]
+    cases hr : r.run m (fun _ => 0) 0 db with
+    | error e => simp [hr, Except.map]
+    | ok res₂ =>
+      rcases res₂ with ⟨b, db₂, i₂⟩
+      simp [hr, Except.map]
+
 end DbM
 
 namespace TableRef
@@ -1188,57 +1301,155 @@ theorem wpTotal_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
     (t.delete_ (E := E) k).wpTotal post m db ↔
       post () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
 
+/-! ### `TableRef` read evaluation & congruence lemmas -/
+
+@[simp] theorem get_runQuery {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (m : Moment) (db : Db) :
+    (t.get (eff := .read) (E := E) k).runQuery m db = .ok ((t.getMap db).get k) := rfl
+
+@[simp] theorem contains_runQuery {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (m : Moment) (db : Db) :
+    (t.contains (eff := .read) (E := E) k).runQuery m db = .ok ((t.getMap db).contains k) := rfl
+
+@[simp] theorem getMany_runQuery {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K)
+    (m : Moment) (db : Db) :
+    (t.getMany (eff := .read) (E := E) ks).runQuery m db = .ok ((t.getMap db).getMany ks) := rfl
+
+@[simp] theorem countWhere_runQuery {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (m : Moment) (db : Db) :
+    (t.countWhere (eff := .read) (E := E) w).runQuery m db =
+      .ok ((t.getMap db).countWhere w.eval) := rfl
+
+@[simp] theorem existsWhere_runQuery {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (m : Moment) (db : Db) :
+    (t.existsWhere (eff := .read) (E := E) w).runQuery m db =
+      .ok ((t.getMap db).existsWhere w.eval) := rfl
+
+@[simp] theorem scanWhere_runQuery {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (limit : Nat) (m : Moment) (db : Db) :
+    (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db =
+      .ok ((t.getMap db).scanInOrder w.eval order.before limit) := rfl
+
+@[simp] theorem scanKeyset_runQuery {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+    (m : Moment) (db : Db) :
+    (t.scanKeyset (eff := .read) (E := E) w order after? limit).runQuery m db =
+      .ok ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) := rfl
+
+theorem get_congr {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (m : Moment) {db₁ db₂ : Db} (h : (t.getMap db₁).get k = (t.getMap db₂).get k) :
+    (t.get (eff := .read) (E := E) k).runQuery m db₁ =
+      (t.get (eff := .read) (E := E) k).runQuery m db₂ := by
+  simp [h]
+
+theorem getMany_congr {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K)
+    (m : Moment) {db₁ db₂ : Db}
+    (h : ∀ k ∈ ks, (t.getMap db₁).get k = (t.getMap db₂).get k) :
+    (t.getMany (eff := .read) (E := E) ks).runQuery m db₁ =
+      (t.getMany (eff := .read) (E := E) ks).runQuery m db₂ := by
+  simp [TableMap.getMany_eq_of_get_eq h]
+
+theorem countWhere_congr {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (m : Moment) {db₁ db₂ : Db}
+    (h : (t.getMap db₁).filter w.eval = (t.getMap db₂).filter w.eval) :
+    (t.countWhere (eff := .read) (E := E) w).runQuery m db₁ =
+      (t.countWhere (eff := .read) (E := E) w).runQuery m db₂ := by
+  simp [TableMap.countWhere_eq_of_filter_eq h]
+
+theorem existsWhere_congr {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (m : Moment) {db₁ db₂ : Db}
+    (h : (t.getMap db₁).filter w.eval = (t.getMap db₂).filter w.eval) :
+    (t.existsWhere (eff := .read) (E := E) w).runQuery m db₁ =
+      (t.existsWhere (eff := .read) (E := E) w).runQuery m db₂ := by
+  simp [TableMap.existsWhere_eq_of_filter_eq h]
+
+theorem scanWhere_congr {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (limit : Nat) (m : Moment) {db₁ db₂ : Db}
+    (h : (t.getMap db₁).filter w.eval = (t.getMap db₂).filter w.eval) :
+    (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₁ =
+      (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₂ := by
+  simp [TableMap.scanInOrder_eq_of_filter_eq _ _ h]
+
 end TableRef
 
-/-! ## `db_wp` tactic: collapses `DbM.wp`, `DbM.wpTotal`, `DbM.wpResult`, and `DbM.commits` directly to `TableMap` goals -/
+/-! ## Extensible `db_wp` and `db_frame` tactics -/
+
+attribute [db_wp_simps]
+  DbM.commits DbM.bind_eq DbM.pure_eq
+  DbM.wp_pure DbM.wp_abort DbM.wp_moment DbM.wp_freshIdK DbM.wp_read
+  DbM.wp_write DbM.wp_bothK DbM.wp_bind DbM.wp_map DbM.wp_seq DbM.wp_seqLeft
+  DbM.wp_discard DbM.wp_ite DbM.wp_mapError DbM.wp_liftQuery DbM.wp_getMoment DbM.wp_nowMs
+  DbM.wp_freshId DbM.wp_both
+  DbM.wpTotal_pure DbM.wpTotal_abort DbM.wpTotal_moment DbM.wpTotal_freshIdK
+  DbM.wpTotal_read DbM.wpTotal_write DbM.wpTotal_bothK
+  DbM.wpTotal_bind DbM.wpTotal_map DbM.wpTotal_seq DbM.wpTotal_seqLeft
+  DbM.wpTotal_discard DbM.wpTotal_ite
+  DbM.wpTotal_mapError DbM.wpTotal_liftQuery DbM.wpTotal_getMoment DbM.wpTotal_nowMs
+  DbM.wpTotal_freshId DbM.wpTotal_both
+  DbM.wpResult_pure DbM.wpResult_abort DbM.wpResult_moment DbM.wpResult_freshIdK
+  DbM.wpResult_read DbM.wpResult_write DbM.wpResult_bothK
+  DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
+  DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_freshId DbM.wpResult_both
+  TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere
+  TableRef.wp_existsWhere TableRef.wp_scanWhere TableRef.wp_scanKeyset
+  TableRef.wp_sumWhere TableRef.wp_minWhere TableRef.wp_maxWhere TableRef.wp_avgWhere
+  TableRef.wp_insert TableRef.wp_insert_ TableRef.wp_upsert TableRef.wp_upsert_
+  TableRef.wp_replace TableRef.wp_replace_ TableRef.wp_replaceReturning
+  TableRef.wp_patch TableRef.wp_patchReturning
+  TableRef.wp_updateWhere TableRef.wp_updateWhereCount
+  TableRef.wp_delete TableRef.wp_delete_ TableRef.wp_deleteReturning
+  TableRef.wp_deleteWhere TableRef.wp_deleteWhereCount
+  TableRef.wpTotal_get TableRef.wpTotal_contains TableRef.wpTotal_getMany
+  TableRef.wpTotal_countWhere TableRef.wpTotal_existsWhere TableRef.wpTotal_scanWhere
+  TableRef.wpTotal_scanKeyset
+  TableRef.wpTotal_sumWhere TableRef.wpTotal_minWhere TableRef.wpTotal_maxWhere
+  TableRef.wpTotal_avgWhere TableRef.wpTotal_insert TableRef.wpTotal_insert_
+  TableRef.wpTotal_upsert TableRef.wpTotal_upsert_
+  TableRef.wpTotal_replace TableRef.wpTotal_replace_ TableRef.wpTotal_replaceReturning
+  TableRef.wpTotal_patch TableRef.wpTotal_patchReturning
+  TableRef.wpTotal_updateWhere TableRef.wpTotal_updateWhereCount
+  TableRef.wpTotal_delete TableRef.wpTotal_delete_ TableRef.wpTotal_deleteReturning
+  TableRef.wpTotal_deleteWhere TableRef.wpTotal_deleteWhereCount
+  TableRef.wpResult_get TableRef.wpResult_insert TableRef.wpResult_upsert
+  TableRef.wpResult_replace TableRef.wpResult_patch TableRef.wpResult_delete
+
+attribute [db_frame_simps]
+  TableRef.get_set TableRef.set_get TableRef.set_set
+  TableMap.get_empty TableMap.contains_empty TableMap.countWhere_empty
+  TableMap.existsWhere_empty TableMap.size_empty
+  TableMap.get_delete TableMap.contains_delete
+  TableMap.get_deleteReturning_fst TableMap.get_deleteReturning_snd TableMap.contains_deleteReturning_snd
+  TableMap.get_upsert TableMap.contains_upsert
+  TableMap.get_insert_snd TableMap.contains_insert_snd
+  TableMap.get_updateReturning_snd TableMap.contains_updateReturning_snd
+  TableMap.get_update_snd TableMap.contains_update_snd
+  TableMap.get_deleteWhere_snd TableMap.get_updateWhere_snd TableMap.contains_updateWhere_snd
 
 syntax (name := dbWp) "db_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 
 macro_rules
   | `(tactic| db_wp [$defs,*]) => `(tactic|
-      (simp only [$defs,*, DbM.commits, DbM.bind_eq, DbM.pure_eq,
+      (simp only [$defs,*, db_wp_simps,
         liftM, MonadLiftT.monadLift, MonadLift.monadLift,
-        DbM.wp_pure, DbM.wp_abort, DbM.wp_moment, DbM.wp_freshIdK, DbM.wp_read,
-        DbM.wp_write, DbM.wp_bothK, DbM.wp_bind, DbM.wp_map, DbM.wp_seq, DbM.wp_seqLeft,
-        DbM.wp_discard, DbM.wp_ite,
-        DbM.wp_mapError, DbM.wp_liftQuery, DbM.wp_getMoment, DbM.wp_nowMs,
-        DbM.wp_freshId, DbM.wp_both,
-        DbM.wpTotal_pure, DbM.wpTotal_abort, DbM.wpTotal_moment, DbM.wpTotal_freshIdK,
-        DbM.wpTotal_read, DbM.wpTotal_write, DbM.wpTotal_bothK,
-        DbM.wpTotal_bind, DbM.wpTotal_map, DbM.wpTotal_seq, DbM.wpTotal_seqLeft,
-        DbM.wpTotal_discard, DbM.wpTotal_ite,
-        DbM.wpTotal_mapError, DbM.wpTotal_liftQuery, DbM.wpTotal_getMoment, DbM.wpTotal_nowMs, DbM.wpTotal_freshId, DbM.wpTotal_both,
-        DbM.wpResult_pure, DbM.wpResult_abort, DbM.wpResult_moment, DbM.wpResult_freshIdK,
-        DbM.wpResult_read, DbM.wpResult_write, DbM.wpResult_bothK,
-        DbM.wpResult_bind, DbM.wpResult_ite, DbM.wpResult_mapError, DbM.wpResult_liftQuery,
-        DbM.wpResult_getMoment, DbM.wpResult_nowMs, DbM.wpResult_freshId,
-        DbM.wpResult_both,
-        TableRef.wp_get, TableRef.wp_contains, TableRef.wp_getMany, TableRef.wp_countWhere,
-        TableRef.wp_existsWhere, TableRef.wp_scanWhere, TableRef.wp_scanKeyset,
-        TableRef.wp_sumWhere, TableRef.wp_minWhere,
-        TableRef.wp_maxWhere, TableRef.wp_avgWhere, TableRef.wp_insert, TableRef.wp_insert_,
-        TableRef.wp_upsert, TableRef.wp_upsert_, TableRef.wp_replace, TableRef.wp_replace_,
-        TableRef.wp_replaceReturning, TableRef.wp_patch,
-        TableRef.wp_patchReturning, TableRef.wp_updateWhere, TableRef.wp_updateWhereCount,
-        TableRef.wp_delete, TableRef.wp_delete_, TableRef.wp_deleteReturning, TableRef.wp_deleteWhere,
-        TableRef.wp_deleteWhereCount,
-        TableRef.wpTotal_get, TableRef.wpTotal_contains, TableRef.wpTotal_getMany,
-        TableRef.wpTotal_countWhere, TableRef.wpTotal_existsWhere, TableRef.wpTotal_scanWhere,
-        TableRef.wpTotal_scanKeyset,
-        TableRef.wpTotal_sumWhere, TableRef.wpTotal_minWhere, TableRef.wpTotal_maxWhere,
-        TableRef.wpTotal_avgWhere, TableRef.wpTotal_insert, TableRef.wpTotal_insert_,
-        TableRef.wpTotal_upsert, TableRef.wpTotal_upsert_, TableRef.wpTotal_replace, TableRef.wpTotal_replace_,
-        TableRef.wpTotal_replaceReturning, TableRef.wpTotal_patch,
-        TableRef.wpTotal_patchReturning, TableRef.wpTotal_updateWhere,
-        TableRef.wpTotal_updateWhereCount, TableRef.wpTotal_delete, TableRef.wpTotal_delete_,
-        TableRef.wpTotal_deleteReturning, TableRef.wpTotal_deleteWhere, TableRef.wpTotal_deleteWhereCount,
-        TableRef.wpResult_get, TableRef.wpResult_insert, TableRef.wpResult_upsert,
-        TableRef.wpResult_replace, TableRef.wpResult_patch, TableRef.wpResult_delete,
         implies_true, and_true, true_and, ite_self];
        try simp (discharger := decide) only [TableRef.clashes_eq_false_of_no_unique,
          TableRef.updateWhereClashes_eq_false_of_no_unique, TableRef.patchMap_of_no_unique,
          Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.not_false, Bool.and_true]))
   | `(tactic| db_wp) => `(tactic| db_wp [DbM.bind_eq])
+
+/-- Simplify `TableRef` and `TableMap` lookup/frame expressions (`@[db_frame_simps]`) together with
+decidable key comparisons (`beq_iff_eq`, `bne_iff_ne`). -/
+syntax (name := dbFrame) "db_frame" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
+
+macro_rules
+  | `(tactic| db_frame [$defs,*]) => `(tactic|
+      simp only [$defs,*, db_frame_simps, beq_self_eq_true, beq_iff_eq, bne_iff_ne, ne_eq,
+        Bool.false_eq_true, ↓reduceIte, Option.map_some, Option.map_none,
+        Option.bind_some, Option.bind_none])
+  | `(tactic| db_frame) => `(tactic|
+      simp only [db_frame_simps, beq_self_eq_true, beq_iff_eq, bne_iff_ne, ne_eq,
+        Bool.false_eq_true, ↓reduceIte, Option.map_some, Option.map_none,
+        Option.bind_some, Option.bind_none])
 
 /-! ## Running as SQL agrees with running in Lean (`DbM.runViaSql_eq_run`) -/
 

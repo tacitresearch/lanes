@@ -103,6 +103,41 @@ theorem mono (hP : spec.Invariant P) (h : ∀ s, P s → Q s) : spec.Invariant Q
 
 end Invariant
 
+/-- `T` relates every transition `s → s'` taken from a reachable state of `spec`. -/
+def StepInvariant (spec : Spec S L) (T : S → S → Prop) : Prop :=
+  ∀ s l s', spec.Reachable s → spec.Tr s l s' → T s s'
+
+namespace StepInvariant
+
+variable {spec : Spec S L} {I : S → Prop} {T U : S → S → Prop}
+
+theorem of_step (h : ∀ s l s', spec.Tr s l s' → T s s') : spec.StepInvariant T :=
+  fun s l s' _ htr => h s l s' htr
+
+theorem of_under (hI : spec.Invariant I)
+    (h : ∀ s l s', I s → spec.Tr s l s' → T s s') : spec.StepInvariant T :=
+  fun s l s' hs htr => h s l s' (hI s hs) htr
+
+theorem and (hT : spec.StepInvariant T) (hU : spec.StepInvariant U) :
+    spec.StepInvariant (fun s s' => T s s' ∧ U s s') :=
+  fun s l s' hs htr => ⟨hT s l s' hs htr, hU s l s' hs htr⟩
+
+theorem mono (hT : spec.StepInvariant T) (h : ∀ s s', T s s' → U s s') :
+    spec.StepInvariant U :=
+  fun s l s' hs htr => h s s' (hT s l s' hs htr)
+
+/-- A reflexive, transitive `StepInvariant` holds across any multi-step run `s →* s'` from a
+reachable state `s` (temporal monotonicity: e.g. once settled, always settled). -/
+theorem mtr (hT : spec.StepInvariant T)
+    (hrefl : ∀ s, spec.Reachable s → T s s)
+    (htrans : ∀ a b c, T a b → T b c → T a c)
+    {s s' : S} {ls : List L} (hs : spec.Reachable s) (hmtr : spec.MTr s ls s') : T s s' := by
+  induction hmtr with
+  | refl => exact hrefl _ hs
+  | step htr _ ih => exact htrans _ _ _ (hT _ _ _ hs htr) (ih (hs.step htr))
+
+end StepInvariant
+
 end Spec
 
 /-! ### Forward simulation refinement -/
@@ -161,6 +196,17 @@ theorem preserves_invariant {impl : Spec S₁ L₁} {spec : Spec S₂ L₂} {R :
   intro s hs
   obtain ⟨t, ht, hR⟩ := h.reachable hs
   exact ⟨t, hR, hQ t ht⟩
+
+theorem preserves_stepInvariant {impl : Spec S₁ L₁} {spec : Spec S₂ L₂} {R : S₁ → S₂ → Prop}
+    (h : Refines impl spec R) {T : S₂ → S₂ → Prop}
+    (hT : spec.StepInvariant T)
+    (hrefl : ∀ t, spec.Reachable t → T t t)
+    (htrans : ∀ a b c, T a b → T b c → T a c) :
+    impl.StepInvariant (fun s s' => ∃ t t', R s t ∧ R s' t' ∧ spec.Reachable t ∧ spec.Reachable t' ∧ T t t') := by
+  intro s l s' hs htr
+  obtain ⟨t, ht, hR⟩ := h.reachable hs
+  obtain ⟨ls', t', hmtr', hR'⟩ := h.step s t l s' hR htr
+  exact ⟨t, t', hR, hR', ht, ht.mtr hmtr', hT.mtr hrefl htrans ht hmtr'⟩
 
 theorem of_map {impl : Spec S₁ L₁} {spec : Spec S₂ L₂} (abs : S₁ → S₂) (inv : S₁ → Prop)
     (init : ∀ s, impl.init s → inv s ∧ spec.init (abs s))

@@ -217,6 +217,87 @@ theorem decide_enforces_authz (router : Router S Cmd E C A) (req : Request)
   simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre, hf]
   cases router.cors <;> rfl
 
+/-- **DB-backed AuthZ & session-revocation enforcement across all mounted sub-routers
+(`Router.decide_enforces_authz_checkDb`).**
+When a matched endpoint uses `checkDb` (`hasCheckDb = true`, `verifyOk = true`, passing body-size
+and CSRF checks), `router.decide req` issues only the single read-only `checkDb` query `q` and its
+continuation immediately returns `onForbidden` (`403`) whenever `checkDbVerdict = .forbidden`,
+`onUnauthenticated` (`401`) whenever `checkDbVerdict = .revoked` under `policy.auth = .required`,
+and `503`/`504` on store `.failed`/`.unknown`, never running the handler or any write command. -/
+theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Request)
+    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+    (hf : router.findEndpoint req = some (ep, eff))
+    (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
+    (hdb : ep.hasCheckDb = true)
+    (hv : ep.verifyOk (router.normalizeReq req) = true)
+    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit)
+    (hcsrf : ep.policy.csrf = true → req.method.isMutating = true →
+      ep.csrfOk (router.normalizeReq req) = true)
+    (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
+    (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
+    (hnotSubPre : router.subPreflight? req = none := by rfl) :
+    ∃ (β : Type) (q : Db.QueryM S E β)
+      (k : Db.Outcome E β → RouteProgram.Of S Cmd E C A (RouteResult C A)),
+      router.decide req = .query q k ∧
+      (∀ db m, ep.checkDbVerdict db m (router.normalizeReq req) = .forbidden →
+        match q.runQuery m db with
+        | .ok b => k (.ok b) = .done (.response (Cors.applyOpt router.cors req
+            (ep.postProcess (router.normalizeReq req) (ep.onForbidden (router.normalizeReq req)))))
+        | .error e => k (.aborted e) = .done (.response (Cors.applyOpt router.cors req
+            (ep.postProcess (router.normalizeReq req) (ep.onForbidden (router.normalizeReq req)))))) ∧
+      (∀ db m, ep.policy.auth = .required →
+        ep.checkDbVerdict db m (router.normalizeReq req) = .revoked →
+        match q.runQuery m db with
+        | .ok b => k (.ok b) = .done (.response (Cors.applyOpt router.cors req
+            (ep.postProcess (router.normalizeReq req) (ep.onUnauthenticated (router.normalizeReq req)))))
+        | .error e => k (.aborted e) = .done (.response (Cors.applyOpt router.cors req
+            (ep.postProcess (router.normalizeReq req) (ep.onUnauthenticated (router.normalizeReq req)))))) ∧
+      (∀ why, k (.failed why) = .done (.response (Cors.applyOpt router.cors req
+        (ep.postProcess (router.normalizeReq req) (ep.onDbFailed (router.normalizeReq req)))))) ∧
+      (∀ why, k (.unknown why) = .done (.response (Cors.applyOpt router.cors req
+        (ep.postProcess (router.normalizeReq req) (ep.onDbUnknown (router.normalizeReq req)))))) := by
+  have hm : ep.matchesReq (router.normalizeReq req) = true := by
+    rw [← ep.run_some_iff router.proxy, hdirect]; rfl
+  obtain ⟨β, q, k₀, hrun, hforb, hrev, hfail, hunk⟩ :=
+    ep.run_enforces_authz_checkDb router.proxy (router.normalizeReq req) hm hdb hv hbody hcsrf
+  rw [hdirect] at hrun
+  cases hrun
+  refine ⟨β, q, fun o => match router.cors with
+      | none => k₀ o
+      | some cfg => (k₀ o).mapResponse (cfg.apply req),
+    ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre, hf]
+    cases router.cors <;> rfl
+  · intro db m hverd
+    have h := hforb db m hverd
+    cases hrun : q.runQuery m db with
+    | ok b => simp only [hrun] at h; dsimp only; rw [h]; cases router.cors <;> rfl
+    | error e => simp only [hrun] at h; dsimp only; rw [h]; cases router.cors <;> rfl
+  · intro db m hreq hverd
+    have h := hrev db m hreq hverd
+    cases hrun : q.runQuery m db with
+    | ok b => simp only [hrun] at h; dsimp only; rw [h]; cases router.cors <;> rfl
+    | error e => simp only [hrun] at h; dsimp only; rw [h]; cases router.cors <;> rfl
+  · intro why
+    dsimp only; rw [hfail why]; cases router.cors <;> rfl
+  · intro why
+    dsimp only; rw [hunk why]; cases router.cors <;> rfl
+
+/-- **Principal → command write authorization across all mounted sub-routers (`Router.commands_allowed`).**
+If every mounted endpoint in `router` produces an effect satisfying `RouteProgram.CommandsHold Allowed`
+(which holds vacuously for every `Endpoint.read` and `Endpoint.static` route), then every write
+command `.txn c` reachable in `router.decide req` satisfies `Allowed c`. -/
+theorem commands_allowed (router : Router S Cmd E C A) (req : Request)
+    (Allowed : ∀ {β : Type}, Cmd β → Prop)
+    (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
+      (ep.run router.proxy (router.normalizeReq req) = some eff ∨
+        (req.method = .head ∧
+          ep.run router.proxy { router.normalizeReq req with method := .get } = some eff)) →
+      RouteProgram.CommandsHold Allowed eff) :
+    RouteProgram.CommandsHold Allowed (router.decide req) :=
+  forall_routes router req (RouteProgram.CommandsHold Allowed)
+    (fun _ => trivial) (fun _ _ h => RouteProgram.CommandsHold.mapResponse _ h) hroutes
+
 /-- **`405 Method Not Allowed` theorem**: whenever no endpoint matches `req`'s method+path (and
 no CORS preflight or trailing-slash redirect applies), if at least one mounted endpoint matches
 the path under another method, `router.decide req` returns `onMethodNotAllowed` with `Allow`. -/

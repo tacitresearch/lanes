@@ -134,6 +134,8 @@ theorem wp_pruneBeforeM {E : Type} (cutoff_ms : Int64)
           ((k.ref.getMap db).deleteWhere ((KeyEntry.colCreatedAt k.layout).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
+attribute [db_wp_simps] wp_checkM wp_recordM wp_pruneBeforeM
+
 /-- **Idempotent replay (`DbM`).** Once `k.onceM key reqHash body onMismatch` commits with
 `(a, db')`, any subsequent `k.onceM key reqHash body' onMismatch'` on `db'` returns `a`
 immediately without running `body'` and without mutating `db'`. -/

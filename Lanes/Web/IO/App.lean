@@ -138,11 +138,11 @@ def serverConfig : ServerConfig :=
   { ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
              metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
 
-/-- Runtime store and origin context passed to `App.Config.options` once the store is opened
-and the public origin is resolved. -/
-structure OptionsContext (S E : Type) [Db.Tables S] where
+/-- Runtime database choice and resolved public origin passed to `App.Config.options` once the store
+is opened and the public origin is resolved. Carries no raw `Db.Store`, keeping all writes sealed to
+`App.Spec`. -/
+structure OptionsContext where
   choice : Db.Choice
-  store : Db.Store S E
   origin : String
 
 /-- Everything `App.run` and `App.withStore` configure a binary with. -/
@@ -161,7 +161,7 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
   /-- Applied to the options `App.run` makes (live keys, origin, cookieSecure, announcements, metrics). -/
-  options : OptionsContext S E → ServeOptions C A → ServeOptions C A := fun _ => id
+  options : OptionsContext → ServeOptions C A → ServeOptions C A := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
@@ -223,7 +223,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C 
     let given : List Auth.Signer := match env.liveKey with
       | some s => [⟨0, Hmac.Key.of s.reveal.toUTF8⟩]
       | none => []
-    let base : ServeOptions C A := cfg.options { choice, store, origin }
+    let base : ServeOptions C A := cfg.options { choice, origin }
       { live := { keys := given, origin := some origin, cookieSecure := origin.startsWith "https://" }
         announcements := some ann
         metrics := counts.metrics }

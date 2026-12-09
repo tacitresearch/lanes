@@ -5,9 +5,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Check.Service
+public import Lanes.Db.AppSpecSound
 public import Lanes.Db.DbMSound
 
-/-! An invariant every transaction of every task preserves holds in every state of `Service.model`. -/
+/-! An invariant every transaction of every task preserves holds in every state of `Service.model` (`Service.ofApp_invariant`). -/
 
 @[expose] public section
 
@@ -617,6 +618,25 @@ theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}
     (rt : Routes Cmd S E OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) :
     (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
+
+/-- **Single-obligation service invariant (`Service.ofApp_invariant`).**
+From `spec.Keeps I` and `I initDb`, `I` holds in every database state `Service.model` reaches
+running `ofApp spec router initDb requests ...` across all interleaved request steps, arbitrary
+`randomBytes` draws, outside `.call` replies, crashes, store failures, and late `COMMIT`s. -/
+theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
+    (spec : App.Spec S E Cmd) (router : Router S Cmd E C A)
+    (initDb : S) (requests : List Request) (observe : Response → R)
+    (draws : Request → List ByteArray := fun _ => [])
+    (faults : Faults := {})
+    (outside : Model.Rpc.Server D C A OE)
+    (answers : D → Nat → List A := fun _ _ => [])
+    (clock : S → Nat → List Nat := fun _ _ => [])
+    (now_ms : Nat := 0)
+    (hinit : I initDb) (hkeeps : spec.Keeps I) :
+    (model (ofApp spec router initDb requests observe draws faults outside answers clock now_ms)).toSpec.Invariant
+      (fun s => I s.db) :=
+  invariant _ hinit fun _ =>
+    Routes.task_keeps _ observe (fun c => hkeeps.commands c) _
 
 end Routes
 

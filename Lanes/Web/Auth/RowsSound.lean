@@ -280,6 +280,11 @@ theorem wp_pruneBeforeM {S E : Type} [Tables S] (ref : TableRef S String OAuthSt
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
+attribute [db_wp_simps]
+  Failures.wp_readRowM Failures.wp_lockedM Failures.wp_failedM Failures.wp_succeededM Failures.wp_unlockM
+  Sessions.wp_openM Sessions.wp_closeM Sessions.wp_holderM Sessions.wp_ofUserM
+  OAuthStates.wp_claimM OAuthStates.wp_pruneBeforeM
+
 /-- Any `claimM` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
 unchanged. -/
 theorem claimM_refuses_of_contains {S E : Type} [Tables S]

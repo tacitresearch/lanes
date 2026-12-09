@@ -624,6 +624,66 @@ theorem everyEntry_iff_get [BEq K] [LawfulBEq K] (P : K → V → Prop) (m : Tab
   ⟨fun h k v hg => h (k, v) ((get_some_iff_mem m k v).mp hg),
    fun h ⟨k, v⟩ hmem => h k v ((get_some_iff_mem m k v).mpr hmem)⟩
 
+/-! ### Read-congruence lemmas over `get` and `filter` -/
+
+theorem getMany_eq_of_get_eq [BEq K] {m₁ m₂ : TableMap K V} {ks : List K}
+    (h : ∀ k ∈ ks, m₁.get k = m₂.get k) : m₁.getMany ks = m₂.getMany ks := by
+  unfold getMany
+  induction ks with
+  | nil => rfl
+  | cons k rest ih =>
+    simp only [List.filterMap_cons, h k List.mem_cons_self]
+    cases m₂.get k <;> simp [ih fun x hx => h x (List.mem_cons_of_mem _ hx)]
+
+theorem countWhere_eq_length_filter (m : TableMap K V) (p : V → Bool) :
+    m.countWhere p = (m.filter p).length := by
+  simp [countWhere, filter]
+
+theorem existsWhere_eq_not_isEmpty_filter (m : TableMap K V) (p : V → Bool) :
+    m.existsWhere p = !(m.filter p).isEmpty := by
+  unfold existsWhere filter
+  induction m.entries with
+  | nil => rfl
+  | cons kv rest ih =>
+    simp only [List.any_cons, List.filter_cons]
+    cases p kv.2 <;> simp [ih]
+
+theorem countWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool}
+    (h : m₁.filter p = m₂.filter p) : m₁.countWhere p = m₂.countWhere p := by
+  rw [countWhere_eq_length_filter, countWhere_eq_length_filter, h]
+
+theorem existsWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool}
+    (h : m₁.filter p = m₂.filter p) : m₁.existsWhere p = m₂.existsWhere p := by
+  rw [existsWhere_eq_not_isEmpty_filter, existsWhere_eq_not_isEmpty_filter, h]
+
+theorem scanInOrder_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool}
+    (cmp : V → V → Bool) (limit : Nat) (h : m₁.filter p = m₂.filter p) :
+    m₁.scanInOrder p cmp limit = m₂.scanInOrder p cmp limit := by
+  simp [scanInOrder, h]
+
+theorem scanKeyset_eq_of_filter_eq {C : Type} {m₁ m₂ : TableMap K V} {p : V → Bool}
+    (cmp : V → V → Bool) (after? : Option C) (past : C → V → Bool) (limit : Nat)
+    (h : m₁.filter (fun v => p v && match after? with | none => true | some c => past c v) =
+         m₂.filter (fun v => p v && match after? with | none => true | some c => past c v)) :
+    m₁.scanKeyset p cmp after? past limit = m₂.scanKeyset p cmp after? past limit := by
+  simp [scanKeyset, scanInOrder, h]
+
+theorem sumWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool} (f : V → Int64)
+    (h : m₁.filter p = m₂.filter p) : m₁.sumWhere p f = m₂.sumWhere p f := by
+  simp [sumWhere, h]
+
+theorem minWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool} (f : V → Int64)
+    (h : m₁.filter p = m₂.filter p) : m₁.minWhere p f = m₂.minWhere p f := by
+  simp [minWhere, h]
+
+theorem maxWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool} (f : V → Int64)
+    (h : m₁.filter p = m₂.filter p) : m₁.maxWhere p f = m₂.maxWhere p f := by
+  simp [maxWhere, h]
+
+theorem avgWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool} (f : V → Int64)
+    (h : m₁.filter p = m₂.filter p) : m₁.avgWhere p f = m₂.avgWhere p f := by
+  simp [avgWhere, h]
+
 end TableMap
 
 end Lanes.Db

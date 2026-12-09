@@ -98,7 +98,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   transactions commit: commands, the charge worker's with `onChargeFinished`, and the pruner's,
   which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_keeps`,
   `Shop.pruneTasks_keep`, `Shop.charged_preserves`, `Shop.charged_store_always`,
-  `Shop.charged_sql_always`). Replaying `placeOrder` with the same key
+  `Shop.charged_sql_always`). Once an order is `paid`, no SQL commit or database crash ever
+  deletes it, changes its `paid` status, or alters its amount (`Shop.spec_stepKeeps_paid`,
+  `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`). Replaying `placeOrder` with the same key
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).

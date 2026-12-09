@@ -102,6 +102,79 @@ theorem invariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
   ((sqlSpec_refines h hrep).preserves_invariant (invariant hinit hpres hcrash)).mono
     fun _ ⟨w, hR, hI⟩ => ⟨w.db, hR, hI⟩
 
+/-- **Store-level transition (`StepInvariant`) theorem (`DbM`).**
+Under reachable invariant `I`, if every command of `h` satisfies `StepPreserves I T` and
+`T s (Tables.clearUnlogged s)` holds across crashes, every store transition `w → w'` from a
+reachable state satisfies `T w.db w'.db`. -/
+theorem stepInvariant {S E : Type} [Tables S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initDb : S} {I : S → Prop} {T : S → S → Prop}
+    (hinit : I initDb) (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
+    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h)
+    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s)) :
+    (Store.spec h initDb).StepInvariant (fun w w' => T w.db w'.db) := by
+  refine Spec.StepInvariant.of_under (invariant hinit hpres hcrashI) fun w ev w' hI htr => ?_
+  cases htr with
+  | commit hexec =>
+    obtain ⟨n, hrun⟩ := leanExec_ok hexec
+    exact (hstep _).run_ok hI hrun
+  | crash => exact hcrashT w.db hI
+
+/-- Every single SQL store transition from `raw` storing `s` (`I s`) advances to a `raw'` storing
+some `s'` satisfying `I s' ∧ T s s'`. -/
+theorem step_sql_rel {S E : Type} [Tables S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initRaw : Db} {I : S → Prop} {T : S → S → Prop}
+    (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
+    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s))
+    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s))
+    {raw raw' : Snapshot Db} {ev : Event Cmd}
+    (htr : (Store.sqlSpec h initRaw).Tr raw ev raw')
+    {s : S} (hR : Tables.Rep s raw.db) (hI : I s) :
+    ∃ s' : S, Tables.Rep s' raw'.db ∧ I s' ∧ T s s' := by
+  cases htr with
+  | commit hexec =>
+    obtain ⟨s', hlean, hR'⟩ := leanExec_of_sqlExec_ok hR hexec
+    obtain ⟨n, hrun⟩ := leanExec_ok hlean
+    exact ⟨s', hR', (hpres _).run_ok hI hrun, (hstep _).run_ok hI hrun⟩
+  | crash =>
+    exact ⟨Tables.clearUnlogged s, Tables.rep_clearUnlogged hR, hcrashI s hI, hcrashT s hI⟩
+
+/-- **End-to-end SQL store-level transition (`StepInvariant`) theorem.**
+Every SQL store step `raw → raw'` from a reachable state relates pre/post typed states `(s, s')`
+satisfying `I s ∧ I s' ∧ T s s'`. -/
+theorem stepInvariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop} {T : S → S → Prop}
+    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb)
+    (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
+    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h)
+    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s)) :
+    (Store.sqlSpec h initRaw).StepInvariant
+      (fun raw raw' => ∃ s s' : S, Tables.Rep s raw.db ∧ Tables.Rep s' raw'.db ∧ I s ∧ I s' ∧ T s s') := by
+  refine Spec.StepInvariant.of_under (invariant_sql hrep hinit hpres hcrashI)
+    fun raw ev raw' ⟨s, hR, hI⟩ htr => ?_
+  obtain ⟨s', hR', hI', hT⟩ := step_sql_rel hpres hstep hcrashI hcrashT htr hR hI
+  exact ⟨s, s', hR, hR', hI, hI', hT⟩
+
+/-- Multi-step SQL store monotonicity: when `T` is reflexive on `I` and transitive, any multi-step
+SQL run `raw →* raw'` from `raw` storing `s` (`I s`) reaches `raw'` storing some `s'` with
+`I s' ∧ T s s'`. -/
+theorem mtr_sql_rel {S E : Type} [Tables S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initRaw : Db} {I : S → Prop} {T : S → S → Prop}
+    (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
+    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s))
+    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s))
+    (hrefl : ∀ s, I s → T s s)
+    (htrans : ∀ a b c, T a b → T b c → T a c)
+    {raw raw' : Snapshot Db} {ls : List (Event Cmd)}
+    (hmtr : (Store.sqlSpec h initRaw).MTr raw ls raw')
+    {s : S} (hR : Tables.Rep s raw.db) (hI : I s) :
+    ∃ s' : S, Tables.Rep s' raw'.db ∧ I s' ∧ T s s' := by
+  induction hmtr generalizing s with
+  | refl => exact ⟨s, hR, hI, hrefl s hI⟩
+  | step htr _ ih =>
+    obtain ⟨s₁, hR₁, hI₁, hT₁⟩ := step_sql_rel hpres hstep hcrashI hcrashT htr hR hI
+    obtain ⟨s₂, hR₂, hI₂, hT₂⟩ := ih hR₁ hI₁
+    exact ⟨s₂, hR₂, hI₂, htrans s s₁ s₂ hT₁ hT₂⟩
+
 end Store
 
 end Lanes.Db.DbM

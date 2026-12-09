@@ -1713,6 +1713,19 @@ theorem wp_cancelM {E : Type} (onEnd : Ending W → TxnM S E Unit) (key : String
       exact hcancel r (by rw [hsc]; exact List.mem_cons_self) hpend note hcl hok
     · exact hfalse
 
+@[db_wp_simps]
+theorem wp_pruneTerminalBeforeM {E : Type} (cutoff_ms : Int64)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (q.pruneTerminalBeforeM (E := E) cutoff_ms).wp post m db ↔
+      post ((q.ref.getMap db).deleteWhere
+        (((JobRow.colStatus q.layout).ne Status.pending.code).and
+          ((JobRow.colDueMs q.layout).lt cutoff_ms)).eval).1.length
+        (q.ref.setMap db
+          ((q.ref.getMap db).deleteWhere
+            (((JobRow.colStatus q.layout).ne Status.pending.code).and
+              ((JobRow.colDueMs q.layout).lt cutoff_ms)).eval).2) :=
+  TableRef.wp_deleteWhereCount _ _ _ _ _
+
 end Queue
 
 end Lanes.Db.Jobs

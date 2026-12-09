@@ -29,6 +29,15 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.spec_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.spec_keeps
 
+/-- info: 'Shop.spec_stepKeeps_paid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.spec_stepKeeps_paid
+
+/-- info: 'Shop.paid_step_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.paid_step_sql
+
+/-- info: 'Shop.paid_monotonic_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.paid_monotonic_sql
+
 /-- info: 'Shop.scheduleWorker_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.scheduleWorker_preserves
 

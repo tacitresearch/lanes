@@ -136,6 +136,185 @@ def migrated : Memory.Held := Memory.Held.migrate [notesFirst, addStars] { state
 
 def migratedBoth : Memory.Held := Memory.Held.migrate [addStars, notesFirst] { state := { db := {}, next := 0 } }
 
+lanes_data structure NoteV1 where
+  id : Int64
+  body : String
+  deriving DecidableEq, Repr, Hashable
+  table notesV1Table "notes" key id
+
+lanes_data schema NotesV1Db where
+  notes : Rows notesV1Table
+
+lanes_data structure NoteV2 where
+  id : Int64
+  body : String
+  stars : Int64
+  deriving DecidableEq, Repr, Hashable
+  table notesV2Table "notes" key id
+
+lanes_data schema NotesV2Db where
+  notes : Rows notesV2Table
+
+theorem notesV1Table_eq : notesV1Table.table = notesV1 := rfl
+theorem notesV2Table_eq : notesV2Table.table = notesV2 := rfl
+
+def InvV1 (s : NotesV1Db) : Prop :=
+  ∀ k n, s.notes.get k = some n → n.id = k ∧ n.body.length ≤ 100
+
+lanes_data inductive CmdV1 : Type → Type where
+  | add (body : String) : CmdV1 NoteV1
+  deriving CmdKind
+
+def runCmdV1 : ∀ {R : Type}, CmdV1 R → TxnM NotesV1Db String R
+  | _, .add body =>
+    if body.length ≤ 100 then do
+      let id ← DbM.freshId
+      let note : NoteV1 := { id, body }
+      NotesV1Db.notesRef.upsert_ note
+      return note
+    else DbM.abort "too long"
+
+def specV1 : App.Spec NotesV1Db String CmdV1 where
+  handler := { run := runCmdV1 }
+
+theorem specV1_keeps : specV1.Keeps InvV1 := by
+  refine App.Spec.Keeps.of_commands rfl rfl ?_
+  intro _ cmd m db hinv
+  cases cmd with
+  | add body =>
+    unfold specV1 runCmdV1
+    db_wp [NotesV1Db.notesRef_setMap, NotesV1Db.notesRef_getMap, NotesV1Db.notesRef_codec,
+      notesV1Table.keyOf_eq]
+    intro hlen id k n hget
+    by_cases heq : k = id
+    · subst heq
+      simp only [TableMap.get_upsert, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
+      subst hget
+      exact ⟨rfl, hlen⟩
+    · simp only [TableMap.get_upsert, beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hget
+      exact hinv k n hget
+
+def InvV2 (s : NotesV2Db) : Prop :=
+  ∀ k n, s.notes.get k = some n → n.id = k ∧ n.body.length ≤ 100 ∧ 0 ≤ n.stars.toInt
+
+lanes_data inductive CmdV2 : Type → Type where
+  | add (body : String) : CmdV2 NoteV2
+  | star (id : Int64) : CmdV2 NoteV2
+  deriving CmdKind
+
+def runCmdV2 : ∀ {R : Type}, CmdV2 R → TxnM NotesV2Db String R
+  | _, .add body =>
+    if body.length ≤ 100 then do
+      let id ← DbM.freshId
+      let note : NoteV2 := { id, body, stars := 0 }
+      NotesV2Db.notesRef.upsert_ note
+      return note
+    else DbM.abort "too long"
+  | _, .star id => do
+    match ← NotesV2Db.notesRef.get id with
+    | none => DbM.abort "missing"
+    | some n =>
+      if n.stars < 1000 then
+        let updated : NoteV2 := { n with stars := n.stars + 1 }
+        NotesV2Db.notesRef.upsert_ updated
+        return updated
+      else DbM.abort "max stars"
+
+def specV2 : App.Spec NotesV2Db String CmdV2 where
+  handler := { run := runCmdV2 }
+
+theorem specV2_keeps : specV2.Keeps InvV2 := by
+  refine App.Spec.Keeps.of_commands rfl rfl ?_
+  intro _ cmd m db hinv
+  cases cmd with
+  | add body =>
+    unfold specV2 runCmdV2
+    db_wp [NotesV2Db.notesRef_setMap, NotesV2Db.notesRef_getMap, NotesV2Db.notesRef_codec,
+      notesV2Table.keyOf_eq]
+    intro hlen id k n hget
+    by_cases heq : k = id
+    · subst heq
+      simp only [TableMap.get_upsert, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
+      subst hget
+      exact ⟨rfl, hlen, Int.le_refl 0⟩
+    · simp only [TableMap.get_upsert, beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hget
+      exact hinv k n hget
+  | star id =>
+    unfold specV2 runCmdV2
+    db_wp [NotesV2Db.notesRef_getMap]
+    cases hg : db.notes.get id with
+    | none => trivial
+    | some cur =>
+      db_wp [NotesV2Db.notesRef_setMap, NotesV2Db.notesRef_getMap, NotesV2Db.notesRef_codec,
+        notesV2Table.keyOf_eq]
+      intro hlt k n hget
+      obtain ⟨hcid, hclen, hcstars⟩ := hinv id cur hg
+      by_cases heq : k = cur.id
+      · subst heq
+        simp only [TableMap.get_upsert, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
+        subst hget
+        have hadd := Int64.toInt_add_one_of_lt hlt
+        exact ⟨rfl, hclen, by dsimp; omega⟩
+      · simp only [TableMap.get_upsert, beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hget
+        exact hinv k n hget
+
+def evolveNote (n : NoteV1) : NoteV2 :=
+  { id := n.id, body := n.body, stars := 0 }
+
+def evolveNotesDb (s₁ : NotesV1Db) : NotesV2Db where
+  notes :=
+    { entries := s₁.notes.entries.map fun (k, n) => (k, evolveNote n)
+      nodup := by
+        rw [List.map_map]
+        exact s₁.notes.nodup }
+
+theorem addStars_typed_keeps :
+    addStars.Keeps
+      (fun raw => ∃ s₁ : NotesV1Db, Tables.Rep s₁ raw ∧ InvV1 s₁)
+      (fun raw => ∃ s₂ : NotesV2Db, Tables.Rep s₂ raw ∧ InvV2 s₂) := by
+  rintro raw ⟨s₁, hrep₁, hinv₁⟩
+  refine ⟨evolveNotesDb s₁, ⟨⟨?_, ?_, ?_⟩⟩, ?_⟩
+  · rw [notesV2Table.table_name, addStars.holds_apply]
+    have htab : ∀ u ∈ ([notesV1] : Schema), raw.holds u.name = true := by
+      intro u hu
+      simp only [List.mem_singleton] at hu
+      subst hu
+      exact hrep₁.notes.holds
+    exact MigrationOp.tabled_applyLayoutAll addStars.ops htab notesV2 (by decide)
+  · intro kv hmem
+    simp only [evolveNotesDb, List.mem_map] at hmem
+    obtain ⟨⟨k, n⟩, hkmem, rfl⟩ := hmem
+    have hk := hrep₁.notes.keysMatch (k, n) hkmem
+    simpa [evolveNote] using hk
+  · rw [notesV2Table.table_name, show "notes" = notesV1.name from rfl, addStars,
+      Migration.rows_addColumn]
+    have hp := hrep₁.notes.rowsPerm.map (· ++ [Value.int 0])
+    have hmap :
+        ((s₁.notes.entries.map fun kv => notesV1Table.toRow kv.2).map (· ++ [Value.int 0])) =
+          ((evolveNotesDb s₁).notes.entries.map fun kv => notesV2Table.toRow kv.2) := by
+      simp only [evolveNotesDb, List.map_map]
+      rfl
+    rw [← hmap]
+    exact hp
+  · intro k n₂ hget₂
+    have hmem₂ := (TableMap.get_some_iff_mem (evolveNotesDb s₁).notes k n₂).mp hget₂
+    simp only [evolveNotesDb, List.mem_map] at hmem₂
+    obtain ⟨⟨k', n₁⟩, hmem₁, heq⟩ := hmem₂
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
+    have hget₁ := (TableMap.get_some_iff_mem s₁.notes k' n₁).mpr hmem₁
+    obtain ⟨hid, hlen⟩ := hinv₁ k' n₁ hget₁
+    exact ⟨hid, hlen, Int.le_refl 0⟩
+
+theorem notesV2_invariant_sql_after_migration {w₀ : DbM.Store.Snapshot Db}
+    (hreach₁ : (DbM.Store.sqlSpec specV1.alphabet (Db.empty NotesV1Db.schema)).Reachable w₀) :
+    (DbM.Store.sqlSpec specV2.alphabet (addStars.apply w₀.db)).Invariant
+      (fun w => ∃ s₂ : NotesV2Db, Tables.Rep s₂ w.db ∧ InvV2 s₂) :=
+  App.Spec.invariant_sql_after_migration
+    NotesV1Db.rep_empty (fun _ _ h => nomatch h) specV1_keeps
+    hreach₁ addStars_typed_keeps specV2_keeps
+    (fun s h => by cases s; exact h)
+    (fun s h => by cases s; exact h)
+
 def tests : List (String × Bool) :=
   [ ("migration search: a migration that keeps the new invariant passes, and reaches a note",
       kept.status == .passed && kept.satisfied > 1),
@@ -183,6 +362,25 @@ def tests : List (String × Bool) :=
       migratedBoth.tables == [notesV2]),
     ("memory store: after the migrations, the table as it was before is refused",
       !(migrated.declare [notesV1]).1.isEmpty),
+    ("memory store: Day-1 NotesV1Db commits, migrates via addStars, and Day-2 NotesV2Db stars the migrated row",
+      let h0 : Memory.Held := Memory.Held.migrate [notesFirst] { state := { db := {}, next := 0 } }
+      let (errs1, h1) := h0.declare NotesV1Db.schema
+      match h1.txn false {} (specV1.handler.run (.add "day-one note")) with
+      | (.committed n1, _, h2) =>
+        let h3 := Memory.Held.migrate [addStars] h2
+        let (errs2, h4) := h3.declare NotesV2Db.schema
+        let (refused1, _) := h4.declare NotesV1Db.schema
+        match h4.txn false {} (specV2.handler.run (.star n1.id)) with
+        | (.committed n2, _, h5) =>
+          let gotOk :=
+            match (NotesV2Db.notesRef.get (E := String) n1.id).runQueryViaSql {} h5.state.db with
+            | .ok (some got) => got == n2
+            | _ => false
+          errs1.isEmpty && errs2.isEmpty && !refused1.isEmpty
+            && n2 == { id := n1.id, body := "day-one note", stars := 1 }
+            && gotOk
+        | _ => false
+      | _ => false),
     ("migration: MigrationOp.createSequence compiles CREATE SEQUENCE for PostgreSQL and empty SQL for SQLite without altering schema or Db",
       let mSeq := Db.Migration.ofOps "0001_seq.sql" [.createSequence, .createSequence "custom_ids" 256]
       let pg := Db.Migration.postgresFiles [mSeq]

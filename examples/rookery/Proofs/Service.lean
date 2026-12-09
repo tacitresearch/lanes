@@ -37,6 +37,23 @@ theorem valid_service {X R D OE : Type} [BEq X]
     rw [h]
     exact (routes config draws).task_keeps observe (cmdHandler_preserves_valid config) _
 
+/-- **`Valid` holds across `Service.ofApp` (`Rookery.valid_ofApp`).** -/
+theorem valid_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
+    (initDb : RookeryDb) (requests : List Http.Request) (observe : Http.Response → R)
+    (draws : Http.Request → List ByteArray := fun _ => [])
+    (faults : Service.Faults := {})
+    (outside : Model.Rpc.Server D Empty Empty OE := by exact Model.Rpc.Server.any Empty Empty)
+    (answers : D → Nat → List Empty := fun _ _ => [])
+    (clock : RookeryDb → Nat → List Nat := fun _ _ => [])
+    (now_ms : Nat := 0)
+    (hinit : Valid config initDb) :
+    (Service.model (Service.ofApp (spec config) (Web.router config settings) initDb requests
+        observe draws faults outside answers clock now_ms)).toSpec.Invariant
+      (fun s => Valid config s.db) :=
+  Service.ofApp_invariant (spec config) (Web.router config settings) initDb requests observe
+    draws faults outside answers clock now_ms hinit
+    (.of_commands rfl rfl (cmdHandler_preserves_valid config))
+
 /-- What the check says of a password is about the hash it was given, and a hash it says to store
 is the password's Argon2id encoding. -/
 theorem check_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16) (password : String)

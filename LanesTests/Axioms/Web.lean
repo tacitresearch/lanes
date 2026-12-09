@@ -1210,6 +1210,24 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.forall_routes_auth_pure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.forall_routes_auth_pure
 
+-- Lanes.Web.Http.Router.Policy
+/-- info: 'Lanes.Http.guard_authz_checkDb' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guard_authz_checkDb
+
+-- Lanes.Web.Http.RouterSound
+/-- info: 'Lanes.Http.Router.decide_enforces_authz_checkDb' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_enforces_authz_checkDb
+
+/-- info: 'Lanes.Http.Router.commands_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.commands_allowed
+
+-- Lanes.Web.Http.Router.LoopbackSound
+/-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr
+
+/-- info: 'Lanes.Http.Loopback.withLiveQuery_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.withLiveQuery_congr
+
 -- Lanes.Web.Http.LiveWireSound
 /-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Live.subCookie_scoped

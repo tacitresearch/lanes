@@ -231,4 +231,14 @@ def Charged (db : ShopDb) : Prop :=
     ∃ r j, db.charges.get id = some r ∧ charges.decodeJobRow r = some j ∧
       j.id = id ∧ j.work.order = id
 
+/-- Every order in `ShopDb.orders` is stored under its own `o.id`. -/
+def OrdersKeyed (db : ShopDb) : Prop :=
+  ∀ id o, db.orders.get id = some o → o.id = id
+
+/-- Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or
+alters its `amount`. -/
+def PaidMonotonic (db db' : ShopDb) : Prop :=
+  ∀ id o, db.orders.get id = some o → o.status = .paid →
+    ∃ o', db'.orders.get id = some o' ∧ o'.status = .paid ∧ o'.amount = o.amount
+
 end Shop
