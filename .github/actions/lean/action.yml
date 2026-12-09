@@ -62,8 +62,16 @@ runs:
         }
         install_elan() {
           if [ "$RUNNER_OS" = Windows ]; then
+            rm -rf /tmp/elan-init /tmp/elan-init.zip
+            mkdir -p /tmp/elan-init
             curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip -o /tmp/elan-init.zip
-            unzip -qo /tmp/elan-init.zip -d /tmp/elan-init
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -qo /tmp/elan-init.zip -d /tmp/elan-init
+            elif command -v 7z >/dev/null 2>&1; then
+              7z x -y -o"$(cygpath -w /tmp/elan-init)" "$(cygpath -w /tmp/elan-init.zip)" >/dev/null
+            else
+              powershell.exe -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(cygpath -w /tmp/elan-init.zip)' -DestinationPath '$(cygpath -w /tmp/elan-init)'"
+            fi
             /tmp/elan-init/elan-init.exe -y --no-modify-path --default-toolchain none
           else
             curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
