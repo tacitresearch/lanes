@@ -25,9 +25,9 @@ open Lanes.Db Std.Async
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
 `.call` and `.compute` offload off the core thread. -/
 structure ServeOptions (C : Type := Empty) (A : Type := Empty) where
-  /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps, given a
-  monotonic runtime `callId : Nat`. -/
-  call : (callId : Nat) → C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := fun _ _ _ => pure .unknown
+  /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps; any durable
+  idempotency key belongs inside `C`. -/
+  call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := fun _ _ => pure .unknown
   /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
   live : Live.Options := {}
   /-- Store commit announcements feeding `/_lanes/live` when `live.keys` is non-empty. -/

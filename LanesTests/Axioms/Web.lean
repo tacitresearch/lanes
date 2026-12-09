@@ -1210,6 +1210,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.forall_routes_auth_pure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.forall_routes_auth_pure
 
+/-- info: 'Lanes.Http.Router.findEndpoint_head_allowHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_head_allowHead
+
 -- Lanes.Web.Http.LiveWireSound
 /-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Live.subCookie_scoped

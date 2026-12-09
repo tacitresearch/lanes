@@ -38,7 +38,7 @@ def arriving : Router Unit CoreCmd String (List String) Arrival :=
 `throw` throws; `wait` waits for `gate`; any other request calls as `commit` or `abort`.
 `started` counts the calls of `slow` and `wait`. -/
 def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit)
-    (_callId : Nat) (path : List String) (_deadline_ms : Nat) : IO (Rpc.Reply Arrival) := do
+    (path : List String) (_deadline_ms : Nat) : IO (Rpc.Reply Arrival) := do
   match path with
   | ["wait"] =>
     started.modify (· + 1)
