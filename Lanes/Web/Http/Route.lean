@@ -537,13 +537,14 @@ def normalize (policy : TrailingSlashPolicy) (segs : List String) : List String 
     | _ => segs
 
 /-- Canonical redirect target (`Location` header) when `policy = .redirect` and `req.path` has a
-trailing slash, preserving query parameters. Returns `none` otherwise. -/
+trailing slash, preserving query parameters and stripping leading empty segments so `Location` is
+never protocol-relative (`//…`). Returns `none` otherwise. -/
 @[no_expose] def redirectTarget? (policy : TrailingSlashPolicy) (req : Request) : Option String :=
   match policy with
   | .redirect =>
     match req.path.reverse with
     | "" :: rest =>
-      let clean := rest.reverse
+      let clean := rest.reverse.dropWhile (· == "")
       some ("/" ++ "/".intercalate (clean.map percentEncode) ++ QuerySpec.encodeQuery req.query)
     | _ => none
   | .strict | .strip => none

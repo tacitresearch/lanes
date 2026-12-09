@@ -112,4 +112,25 @@ theorem percentEncode_plain (s : String) :
   obtain ⟨b, -, hb⟩ := hc
   exact percentEncodeByte_plain b c hb
 
+private theorem percentEncodeByte_nonempty_no_slash :
+    ∀ b : UInt8, percentEncodeByte b ≠ [] ∧ ∀ c ∈ percentEncodeByte b, c ≠ '/' ∧ c ≠ '\\' := by
+  decide
+
+/-- Percent-encoding contains neither `/` nor `\`. -/
+theorem percentEncode_no_slash (s : String) :
+    ∀ c ∈ (percentEncode s).toList, c ≠ '/' ∧ c ≠ '\\' := by
+  intro c hc
+  simp only [percentEncode, String.toList_ofList, List.mem_flatMap] at hc
+  obtain ⟨b, -, hb⟩ := hc
+  exact (percentEncodeByte_nonempty_no_slash b).2 c hb
+
+/-- A non-empty string percent-encodes to a non-empty character list. -/
+theorem percentEncode_toList_ne_nil {s : String} (h : s ≠ "") :
+    (percentEncode s).toList ≠ [] := by
+  intro heq
+  have hempty : percentEncode s = "" := String.ext heq
+  have hdec := percentDecode_percentEncode s false
+  rw [hempty] at hdec
+  exact h (Option.some.inj hdec).symm
+
 end Lanes.Http

@@ -1028,6 +1028,19 @@ where
           && lb429.status == 429 && lb429.header? "access-control-allow-origin" == some "https://sub.example"
           && (servedResp effs1).any (fun x => x.status == 200 && x.header? "access-control-allow-origin" == some "https://sub.example")
           && (servedResp effs2).any (fun x => x.status == 429 && x.header? "access-control-allow-origin" == some "https://sub.example")),
+      ("router: TrailingSlashPolicy.redirect strips leading empty segments so GET //evil.com/ never emits a protocol-relative Location",
+        let sub : SubRouter Unit (TxnM Unit String) Unit := {
+          endpoints := [Endpoint.eff "host" (.get (.seg "evil.com")) RoutePolicy.api fun () () _ => .done (Response.text "ok")] }
+        let r : Router Unit (TxnM Unit String) := (Router.empty (trailingSlash := .redirect)).mount sub
+        let req1 : Request := { method := .get, path := ["", "evil.com", ""] }
+        let req2 : Request := { method := .get, path := ["", "", "a", "b", ""], query := [("k", "v")] }
+        let reqRoot : Request := { method := .get, path := ["", "", ""] }
+        let (_, redir1) := (Loopback.ofSchema r id ()).send req1
+        let (_, redir2) := (Loopback.ofSchema r id ()).send req2
+        TrailingSlashPolicy.redirect.redirectTarget? req1 == some "/evil.com"
+          && TrailingSlashPolicy.redirect.redirectTarget? reqRoot == some "/"
+          && redir1.status == 308 && redir1.header? "location" == some "/evil.com"
+          && redir2.status == 308 && redir2.header? "location" == some "/a/b?k=v"),
       ("router: multiple sub-routers mounted at the same prefixSegs isolate rate-limit buckets via mountKey",
         let rl : RateLimitPolicy := {
           config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, maxKeys := 8, sweep_ms := 60000 }
