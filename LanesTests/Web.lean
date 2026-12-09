@@ -43,8 +43,11 @@ def incCounterTxn : TxnM WebCounterDb String Nat := do
   discard <| WebCounterDb.countersRef.upsert { id := 0, n := next }
   return next.toNatClampNeg
 
-def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb String) :=
-  (Router.empty (Q := QueryM WebCounterDb String) (Cmd := TxnM WebCounterDb String)).mount
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
+
+def counterRouter : Router WebCounterDb (TxnM WebCounterDb String) :=
+  (Router.empty (S := WebCounterDb) (Cmd := TxnM WebCounterDb String)).mount
     ({ endpoints := [
         { name := "counter"
           method := .get
@@ -58,7 +61,7 @@ def counterRouter : Router (QueryM WebCounterDb String) (TxnM WebCounterDb Strin
                 | .ok n => return .text s!"{n}"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
-      SubRouter (QueryM WebCounterDb String) (TxnM WebCounterDb String) Unit)
+      SubRouter WebCounterDb (TxnM WebCounterDb String) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
   let echo := Http.Site.respond fun r =>
@@ -110,8 +113,8 @@ the server's reader, must match the route it came from with the value it was pri
 def echoSlug : TypedRoute Slug Unit := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
-def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
-  (Router.empty (Q := QueryM Unit String) (Cmd := TxnM Unit String)).mount
+def slugRouter : Router Unit (TxnM Unit String) :=
+  (Router.empty (S := Unit) (Cmd := TxnM Unit String)).mount
     ({ endpoints := [
         { name := "slug-or-hang"
           method := .get
@@ -126,13 +129,13 @@ def slugRouter : Router (QueryM Unit String) (TxnM Unit String) :=
                 | .ok () => return .text "ok"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
-      SubRouter (QueryM Unit String) (TxnM Unit String) Unit)
+      SubRouter Unit (TxnM Unit String) Unit)
 
-def muteBackend : Cores.Backend (QueryM Unit String) (TxnM Unit String) where
+def muteBackend : Cores.Backend Unit (TxnM Unit String) where
   State := Unit
   openCore _ := pure ()
   driver _ := {
-    query := fun _ _ _ _ => pure ()
+    query := fun _ _ _ _ _ => pure ()
     txn := fun _ _ _ _ => pure ()
   }
 
@@ -193,8 +196,8 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
   discard <| BankDb.accountsRef.upsert { id := Int64.ofNat dst, balance := Int64.ofNat (db + amount) }
   return .ok (sb - amount)
 
-def bankRouter : Router (QueryM BankDb String) (TxnM BankDb String) :=
-  (Router.empty (Q := QueryM BankDb String) (Cmd := TxnM BankDb String)).mount
+def bankRouter : Router BankDb (TxnM BankDb String) :=
+  (Router.empty (S := BankDb) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
         Endpoint.eff "account" (TypedRoute.get ("accounts" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -219,7 +222,7 @@ def bankRouter : Router (QueryM BankDb String) (TxnM BankDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | _, _, _ => .done (.text "bad" 400))] } :
-      SubRouter (QueryM BankDb String) (TxnM BankDb String) Unit)
+      SubRouter BankDb (TxnM BankDb String) Unit)
 
 def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
@@ -273,7 +276,7 @@ inductive Work : Type → Type where
   | wait : Work Unit
 
 /-- Every request's route waits off the core (`Work.wait`), then answers `worked`. -/
-def workRouter : Router (QueryM Unit String) (TxnM Unit String) Work :=
+def workRouter : Router Unit (TxnM Unit String) Work :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "work"

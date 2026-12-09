@@ -280,7 +280,7 @@ def subscriber (server : Server) : Async (List (String × Bool)) := do
   let waitFor (n : Nat) : Async Unit := do
     for _ in [0:200] do
       if (← got.get).length ≥ n then break
-      IO.sleep 10
+      Std.Async.sleep (.ofNat 10)
   waitFor 2
   publish "1"; publish "2"
   waitFor 4
@@ -302,7 +302,7 @@ def refusedSubscription : Async (List (String × Bool)) := do
     let got ← IO.mkRef ([] : List String)
     let h ← Subscriber.start cfg { channels := [b "denied"], retry_ms := 20, retry_max_ms := 2000 }
       fun d => got.modify (· ++ [match d with | .opening => "opening" | .gap => "gap" | .message _ => "m"])
-    IO.sleep 700
+    Std.Async.sleep (.ofNat 700)
     h.stop
     let seen ← got.get
     return [("redis live: a subscription the ACL refuses is retried with a growing delay, and never says gap",

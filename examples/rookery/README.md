@@ -17,8 +17,8 @@ DATABASE_URL=sqlite:rookery.db lake exe rookery 8080 rookery.secrets
 PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080 rookery.secrets
 ```
 
-At startup `rookery` applies schema-generated DDL (`RookeryDb.postgresDdl` /
-`RookeryDb.sqliteDdl`) and refuses to start if the database tables differ from `RookeryDb.schema`.
+At startup `rookery` runs its pinned migrations (`Migration.ofOps`) and refuses to start if the
+database tables differ from `RookeryDb.schema`.
 
 A bot, once its owner has signed it up and pressed "New token" on its page:
 
@@ -35,12 +35,17 @@ than the last acted on is refused (`409`).
 ## How it works
 
 - `Rookery/Domain.lean`: the tables (`lanes_data schema RookeryDb`: `members`, `posts`,
-  `follows`, `windows`, `api_keys`, `failures`, `sessions`), their migrations, the
-  queries (`QueryM`), the transactions (`TxnM`, aborting with `RookeryError`), and the commands:
-  a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as one transaction.
+  `follows`, `windows`, `api_keys`, `login_attempts`, `sessions`), their pinned Day-1 migration
+  (`migrations`), the queries (`QueryM`), the transactions (`TxnM`, aborting with `RookeryError`),
+  and the commands: a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as
+  one transaction. `timelineQuery` reads at most `maxFollowed` (`Scan.in_max - 1`, i.e. `511`)
+  followed accounts ordered by primary key so the viewer plus followed authors fit `ColOf.anyOf`'s
+  `512`-element `Scan.in_max` filter bound.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
-  `SubRouter`s. `browserSubRouter` has cookie sessions, CSRF, `Flash` notices and the live
-  timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
+  `SubRouter`s. `browserSubRouter` has cookie sessions, `Request.sameOrigin` on anonymous
+  `/signup` and `/login` (`anonCsrf = none`), `Request.sameOrigin` plus per-session
+  `Auth.checkForm` CSRF tokens when logged in, `Form.Parser` validation, `Flash` notices, and the
+  live timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
   `Cmd`s. Passwords are hashed and checked off the loop (`PasswordExt`).
 - `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops (`App.run`) over
   PostgreSQL, SQLite, or memory, each running `spec`, whose writes are `cmdHandler`'s.
@@ -58,9 +63,9 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | `Valid` in every database the store holds running `spec` as SQL (`App.Spec.invariant_sql`) | `social_invariant_sql` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
-| A change retried with its `seq` is answered as recorded and writes nothing; another change under that `seq` aborts | `api_again`, `api_reused` |
+| An `apiChangeTxn` retried with its `(n, seq)` and action is answered as recorded and writes nothing; another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
 | The router requires a logged-in user on exactly the endpoints named in `router_protected`, and a request not logged in that only those match is answered before the database or the password work | `router_protected`, `router_protected_requires_auth`, `router_requires_auth` |
-| A browser `POST` without its form token (`/signup` and `/login` included) is answered before the database or the password work | `router_enforces_csrf` |
+| A browser `POST` failing CSRF — cross-origin (`Request.sameOrigin`) on anonymous `/signup` and `/login`, or cross-origin or missing its per-session form token (`Auth.checkForm`) when logged in — is answered before the database or the password work | `router_enforces_csrf` |
 
 ## What is checked
 

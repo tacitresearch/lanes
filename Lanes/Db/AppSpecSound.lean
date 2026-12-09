@@ -48,20 +48,24 @@ theorem Spec.preserves {spec : Spec S E Cmd} {I : S → Prop} (h : spec.Keeps I)
   | worker i c => exact h.workers _ (List.getElem_mem i.isLt) c
   | prune i cutoff_ms deleted => cases deleted; exact h.prunes _ (List.getElem_mem i.isLt) cutoff_ms
 
-/-- **Store-level invariant of the whole application.** If `I initDb` and every component of
-`spec` keeps `I`, then `I` holds in every database `Store.spec spec.alphabet initDb` reaches,
-whichever of its commands, workers and prune tasks commit, in any order. -/
+/-- **Store-level invariant of the whole application.** If `I initDb`, every component of
+`spec` keeps `I`, and `I` survives `Tables.clearUnlogged`, then `I` holds in every database
+`Store.spec spec.alphabet initDb` reaches across committed commands, workers, prune tasks, and
+database crashes. -/
 theorem Spec.invariant {spec : Spec S E Cmd} {initDb : S} {I : S → Prop}
-    (hinit : I initDb) (h : spec.Keeps I) :
+    (hinit : I initDb) (h : spec.Keeps I)
+    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (Store.spec spec.alphabet initDb).Invariant (fun w => I w.db) :=
-  Store.invariant hinit (Spec.preserves h)
+  Store.invariant hinit (Spec.preserves h) hcrash
 
 /-- **SQL store-level invariant of the whole application.** If the raw database `initRaw` stores
-`initDb`, `I initDb`, and every component of `spec` keeps `I`, then every raw database the store
-reaches running any of `spec`'s transactions as SQL stores a state satisfying `I`. -/
+`initDb`, `I initDb`, every component of `spec` keeps `I`, and `I` survives `Tables.clearUnlogged`,
+then every raw database the store reaches running any of `spec`'s transactions as SQL across
+commits and database crashes stores a state satisfying `I`. -/
 theorem Spec.invariant_sql {spec : Spec S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop}
-    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (h : spec.Keeps I) :
+    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (h : spec.Keeps I)
+    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (Store.sqlSpec spec.alphabet initRaw).Invariant (fun w => ∃ s : S, Tables.Rep s w.db ∧ I s) :=
-  Store.invariant_sql hrep hinit (Spec.preserves h)
+  Store.invariant_sql hrep hinit (Spec.preserves h) hcrash
 
 end Lanes.App

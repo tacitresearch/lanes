@@ -1,29 +1,28 @@
 import Lanes.Proofs
 import {{Name}}.Web
 
-/-! The counter as a service, its model check, and its theorems: no request through `Web.router` takes a count past the limit. -/
+/-! `{{Name}}` as a service, its model check, and its theorems: no request through `Web.router` takes a count past the limit. -/
 
 namespace {{Name}}
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
-/-- The router's queries and commands as the store runs them. -/
+/-- The router's commands as the store runs them. -/
 def routes (config : Config) :
-    Service.Routes (QueryM CounterDb CounterError) Cmd Http.NoExt CounterDb CounterError Unit Unit where
-  query q := q
+    Service.Routes Cmd Http.NoExt {{Name}}Db {{Name}}Error Unit Unit where
   cmd c := (cmdHandler config).run c
   ext op := nomatch op
 
-/-- The counter as `Check.Service.model` runs it: each request is a task of what `Web.router`
+/-- `{{Name}}` as `Check.Service.model` runs it: each request is a task of what `Web.router`
 decides, answered with the response's status. -/
 def service (config : Config) (origin : String) (requests : List Http.Request)
-    (faults : Service.Faults := {}) : Service.Closed Http.Request CounterDb CounterError Nat where
+    (faults : Service.Faults := {}) : Service.Closed Http.Request {{Name}}Db {{Name}}Error Nat where
   task := (routes config).decide (Web.router origin) (·.status)
-  db := CounterDb.empty
+  db := {{Name}}Db.empty
   todo := requests
   faults
 
-abbrev State := Service.State Http.Request CounterDb Unit Nat Unit
+abbrev State := Service.State Http.Request {{Name}}Db Unit Nat Unit
 
 def value (s : State) : Int := ((s.db.counts.get "main").map (·.value.toInt)).getD 0
 
@@ -40,17 +39,17 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   intro _ cmd m db hinv
   cases cmd
   unfold cmdHandler incrementTxn readCount
-  db_wp [CounterDb.countsRef_getMap]
+  db_wp [{{Name}}Db.countsRef_getMap]
   cases hg : db.counts.get "main" with
   | none =>
-    db_wp [CounterDb.countsRef_setMap]
+    db_wp [{{Name}}Db.countsRef_setMap]
     intro hlt
     have h0 : (0 : Int64).toInt = 0 := rfl
     have hlt' : (0 : Int64).toInt < config.limit.toInt := by simpa [Int64.lt_iff_toInt_lt] using hlt
     have hadd := Int64.toInt_add_one_of_lt hlt
     exact TableMap.every_upsert hinv ⟨by dsimp; omega, by dsimp; omega⟩
   | some row =>
-    db_wp [CounterDb.countsRef_setMap]
+    db_wp [{{Name}}Db.countsRef_setMap]
     intro hlt
     have hcur := hinv ("main", row) ((TableMap.get_some_iff_mem db.counts "main" row).mp hg)
     dsimp at hcur
@@ -58,7 +57,7 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
     have hadd := Int64.toInt_add_one_of_lt hlt
     exact TableMap.every_upsert hinv ⟨by dsimp; omega, by dsimp; omega⟩
 
-theorem first_keeps : Within config CounterDb.empty := TableMap.every_empty _
+theorem first_keeps : Within config {{Name}}Db.empty := TableMap.every_empty _
 
 /-- **The count never passes the limit.** In every state `Check.Service.model` reaches of any
 requests through `Web.router`: under every interleaving of their steps, with crashes and store
@@ -70,21 +69,21 @@ theorem within_always (config : Config) (origin : String) (requests : List Http.
   Service.invariant _ first_keeps fun _ => (routes config).task_keeps _ (cmd_preserves config) _
 
 /-- Every raw database the store reaches, running as SQL any transaction the application writes
-with (`spec`), stores a `CounterDb` with every count within the limit. -/
+with (`spec`), stores a `{{Name}}Db` with every count within the limit. -/
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty CounterDb.schema)).Invariant
-      (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
-  App.Spec.invariant_sql CounterDb.rep_empty first_keeps
+    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty {{Name}}Db.schema)).Invariant
+      (fun w => ∃ db : {{Name}}Db, Tables.Rep db w.db ∧ Within config db) :=
+  App.Spec.invariant_sql {{Name}}Db.rep_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
 
-theorem increment_commits_below {m : Moment} {db : CounterDb}
+theorem increment_commits_below {m : Moment} {db : {{Name}}Db}
     (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
     (incrementTxn config).commits m db := by
   unfold incrementTxn readCount
-  db_wp [CounterDb.countsRef_getMap]
+  db_wp [{{Name}}Db.countsRef_getMap]
   cases hg : db.counts.get "main" <;> simpa [hg] using hlt
 
-theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : CounterDb}
+theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : {{Name}}Db}
     (hge : ¬ ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
     (incrementTxn config).run m ids i db =
       .error (.outOfBounds
@@ -92,14 +91,14 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
         config.limit) := by
   unfold incrementTxn readCount
   simp only [Bind.bind, DbM.bind, Pure.pure, liftM, MonadLiftT.monadLift, MonadLift.monadLift,
-    TableRef.get, TableRef.getOp, CounterDb.countsRef_getMap]
+    TableRef.get, TableRef.getOp, {{Name}}Db.countsRef_getMap]
   cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
     simp [DbM.run_bind, DbM.liftQuery, DbM.run, hg, Int64.not_lt.mpr hge]
 
 open Lanes.Http in
 /-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
 fragment's body is the view of what `readCount` reads from it. -/
-theorem Web.count_shows (config : Config) (origin : String) (db : CounterDb) :
+theorem Web.count_shows (config : Config) (origin : String) (db : {{Name}}Db) :
     let lb := Loopback.ofSchema (Web.router origin) (cmdHandler config).run db
     (lb.runProgram (Web.serveCount fun view status _ => .html view.render status)).2.body =
       (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by

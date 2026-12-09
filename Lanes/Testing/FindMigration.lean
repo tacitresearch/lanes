@@ -51,15 +51,6 @@ def fitsClause (schema : Schema) : Db.Invariant Db where
   name := "the rows fit the tables after the migration"
   holds db := fits schema db = true
 
-/-- `n` choose `k`: each step's product is divisible by its `i + 1`. -/
-def binomial (n k : Nat) : Nat := (List.range k).foldl (fun acc i => acc * (n - i) / (i + 1)) 1
-
-/-- How many sublists of at most `k` rows in all, one of each list, lists of these lengths
-have: databases whose keys are taken twice included. -/
-def count : List Nat → Nat → Nat
-  | [], _ => 1
-  | n :: rest, k => ((List.range (min n k + 1)).map fun c => binomial n c * count rest (k - c)).sum
-
 /-- A search for a migration's obligation, among the databases made of the
 candidate rows of the tables before it. -/
 structure Problem where
@@ -138,7 +129,7 @@ def exploreTable (g : Group) (cont : List Row → Nat → p.Found → p.Found) :
       else t
 
 /-- Lazily enumerate keyed selections across `gs`, checking combinations up to `work_max` without
-materializing the unkeyed Cartesian product or bailing at 0 states when unkeyed `count > work_max`. -/
+materializing the unkeyed Cartesian product. -/
 def exploreTables : List Group → List (List Row) → Nat → p.Found → p.Found
   | [], acc, _, t => p.leaf t acc.reverse
   | g :: gs, acc, rem, t =>

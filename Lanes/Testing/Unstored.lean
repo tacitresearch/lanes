@@ -14,7 +14,9 @@ namespace Lanes.Db
 
 /-- No raw database stores an `S`: steps over it claim no agreement with SQL, and
 `DbM.runViaSql_eq_run` says nothing about them. -/
-@[reducible] def Tables.unstored (S : Type) : Tables S := ⟨fun _ _ => False⟩
+@[reducible] def Tables.unstored (S : Type) : Tables S where
+  Rep _ _ := False
+  rep_clearUnlogged h := h.elim
 
 instance : Tables Schema := .unstored _
 instance : Tables Lanes.Db.Db := .unstored _

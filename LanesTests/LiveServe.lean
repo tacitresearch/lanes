@@ -61,8 +61,11 @@ def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
     | some v => r.withHeader "lanes-version" v
     | none => r
 
-def router : Router (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
-  (Router.empty (Q := QueryM LiveNotesDb String) (Cmd := TxnM LiveNotesDb String)).mount
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
+
+def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
+  (Router.empty (S := LiveNotesDb) (Cmd := TxnM LiveNotesDb String)).mount
     ({ endpoints := [
         Endpoint.eff "note" (TypedRoute.get ("notes" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -96,7 +99,7 @@ def router : Router (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404))] } :
-      SubRouter (QueryM LiveNotesDb String) (TxnM LiveNotesDb String) Unit)
+      SubRouter LiveNotesDb (TxnM LiveNotesDb String) Unit)
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 
@@ -457,7 +460,31 @@ def tests : List (String × Bool) :=
         && Live.subWatches_max == 64 && Live.subBody_max == 262144
         && opts.token_max == Live.subToken_max && ({} : Live.Options).token_max == Live.token_max
         && sDec == some ssub && sWrongSess == none
-        && sCookie.path == "/_lanes/live" && sCookie.httpOnly && sCookie.sameSite == .lax)]
+        && sCookie.path == "/_lanes/live" && sCookie.httpOnly && sCookie.sameSite == .lax),
+    ("live wire: StreamTable.disconnect keeps POST handles valid across SSE detach and evicts stateless cookie streams immediately",
+      let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
+      let (created, st0) := ({} : Live.StreamTable).createSub 1 1 "h-post" "sess" 10 100 ws
+      let (att1, st1) := st0.attachSub "h-post" "sess" 12 20 (some 500)
+      let (evictedPost, st2) := st1.disconnect 500
+      let ((upLookup, _), st3) := st2.upsertSub 8 60 15 25 "h-post" "sess" [(1, watch, 120)]
+      let (att2, st4) := st3.attachSub "h-post" "sess" 16 25 (some 501)
+      let postOk := created && (att1 matches .ok 1 1 1) && st1.byHead.get? 500 == some 1
+        && evictedPost == none && st2.byHead.get? 500 == none
+        && (st2.active.get? 1).any (·.headId == none) && st2.handles.get? "h-post" == some 1
+        && (upLookup matches .ok 1 2) && (att2 matches .ok 1 2 2) && st4.byHead.get? 501 == some 1
+      let ssub : Live.StatelessSub := {
+        handle := "h-cookie"
+        watches := [{ id := 0, watch := watch, expires_s := 100 }] }
+      let (hyd1, stc1) := ({} : Live.StreamTable).hydrateStateless 1 10 ssub "sess" 0 10 60 (some 700)
+        (registerHandle := false)
+      let (blockedOpen, _) := stc1.hydrateStateless 1 11 ssub "sess" 1 10 60 (some 701)
+        (registerHandle := false)
+      let (evictedCookie, stc2) := stc1.disconnect 700
+      let stc2Cleared := { stc2 with gone := stc2.gone.erase 10 }
+      let (hyd2, _) := stc2Cleared.hydrateStateless 1 11 ssub "sess" 2 10 60 (some 701)
+        (registerHandle := false)
+      postOk && hyd1 && !blockedOpen && evictedCookie == some 10
+        && !stc2.active.contains 10 && !stc2.byHead.contains 700 && stc2.gone.contains 10 && hyd2)]
 
 def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
   let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
@@ -491,8 +518,9 @@ def tickCost : IO (List (String × Bool)) := do
       && LanesTests.HttpPieces.atMost atFull ((8 * ·) <$> atQuarter))]
 
 /-- Push-on-notify SSE delivery (#647) wakes the core loop immediately on DB commit (sub-50ms even
-with 5s poll/tick timers), and closing a `?sub=` SSE socket frees its slot immediately without
-waiting for `lease_ms`. -/
+with 5s poll/tick timers); disconnecting a `?sub=` SSE socket keeps its POST handle valid until
+explicit `close`, while disconnecting a stateless cookie-only SSE socket frees `conns_max = 1`
+immediately without waiting for `lease_ms`. -/
 def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← mem.declareSchema LiveNotesDb.schema
@@ -509,10 +537,13 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
   try
     let first ← get port ["notes", "1"]
     let tok := (first.header? Live.tokenHeader).getD ""
+    let createRes ← postSub port (.create [{ id := 0, token := tok }])
+    let handle := match parseSubResp createRes with | some (.subscribed h _ _ _) => h | _ => ""
+    let cookiePair := ((createRes.header? "set-cookie").getD "").splitOn ";" |>.headD ""
     let wroteAt ← IO.mkRef 0
     let gotAt ← IO.mkRef 0
     let wrote ← IO.mkRef false
-    let events ← subWatch port [tok] (fun es => es.any (·.event == some "changed")) fun e => do
+    let events ← subStream port handle (fun es => es.any (·.event == some "changed")) fun e => do
       if e.event == some "watching" && !(← wrote.get) then
         wrote.set true
         let t0 ← IO.monoMsNow
@@ -521,14 +552,55 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
       else if e.event == some "changed" then
         gotAt.set (← IO.monoMsNow)
     let elapsed_ms := (← gotAt.get) - (← wroteAt.get)
-    let secondEvents ← subWatch port [tok] (fun es => es.any (·.event == some "watching"))
+    IO.sleep 25
+    let upAfterDisc ← postSub port (.upsert handle [{ id := 0, token := tok }])
+    let reattachEvents ← subStream port handle (fun es => es.any (·.event == some "watching"))
       (timeout_ms := 1500)
+    let closeRes ← postSub port (.close handle)
+    let cookieStream1 ← Client.events port
+      { method := .get, path := Live.streamPath, headers := [("cookie", cookiePair)] }
+      (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
+    IO.sleep 25
+    let cookieStream2 ← Client.events port
+      { method := .get, path := Live.streamPath, headers := [("cookie", cookiePair)] }
+      (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
     server.stop.block
     return [
       (s!"live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms (#647, actual={elapsed_ms}ms)",
         events.any (·.event == some "changed") && (← gotAt.get) > 0 && elapsed_ms < 50),
-      ("live push: closing SSE socket frees conns_max=1 slot immediately without waiting 30s lease_ms",
-        secondEvents.any (·.event == some "watching")) ]
+      ("live push: SSE disconnect keeps POST handle valid for upsert/reattach and frees stateless cookie-only conns_max=1 slot immediately",
+        upAfterDisc.status == 200 && reattachEvents.any (·.event == some "watching")
+          && closeRes.status == 200
+          && cookieStream1.any (·.event == some "watching")
+          && cookieStream2.any (·.event == some "watching")) ]
+  catch e =>
+    server.stop.block
+    throw e
+
+/-- `Live.Options.origin` enforces `Request.sameOrigin` on `POST /_lanes/live`. -/
+def liveOriginEnforcement : IO (List (String × Bool)) := do
+  let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
+  let .ok () ← mem.declareSchema LiveNotesDb.schema
+    | return [("live origin: declares schema", false)]
+  let liveOpts : Live.Options := {
+    keys := [⟨0, Hmac.Key.of key⟩]
+    origin := some "http://127.0.0.1"
+    recheck_ms := 600000 }
+  let server ← Http.serve
+    (Site.serve router (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
+      (opts := { live := liveOpts, announcements := some mem.announcements }))
+    { port := 0, cores := 1, poll_ms := 20 }
+  let port := server.port
+  try
+    let first ← get port ["notes", "1"]
+    let tok := (first.header? Live.tokenHeader).getD ""
+    let crossOrigin ← postSub port (.create [{ id := 0, token := tok }]) [("origin", "https://evil.example")]
+    let missingOrigin ← postSub port (.create [{ id := 0, token := tok }])
+    let sameOriginOk ← postSub port (.create [{ id := 0, token := tok }]) [("origin", "http://127.0.0.1")]
+    server.stop.block
+    return [
+      ("live origin: Options.origin rejects cross-origin or headerless POST /_lanes/live with 403 and accepts same-origin",
+        crossOrigin.status == 403 && missingOrigin.status == 403 && sameOriginOk.status == 200) ]
   catch e =>
     server.stop.block
     throw e
@@ -601,6 +673,6 @@ def live : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema LiveNotesDb.schema
   let base ← serving "live serve" (mem.store LiveNotesDb String [lanes_live_notes.table.name]) mem.announcements 300
-  return base ++ (← pushNotifyAndDisconnect) ++ (← statelessMultiInstance)
+  return base ++ (← pushNotifyAndDisconnect) ++ (← liveOriginEnforcement) ++ (← statelessMultiInstance)
 
 end LanesTests.LiveServe

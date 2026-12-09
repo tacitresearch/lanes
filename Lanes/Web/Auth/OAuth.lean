@@ -14,15 +14,14 @@ public import Lanes.Data.Secret
 /-!
 Sign-in with another service: OAuth 2.0's authorization code flow with PKCE (RFC 6749 §4.1,
 RFC 7636), and OpenID Connect on it, as pure decisions. `Lanes/Web/IO/SignIn.lean` performs them:
-it draws the random bytes and the key, keeps the states used and calls the provider.
+it draws the random bytes and calls the provider, while `Lanes/Web/Auth/Rows.lean` claims callback
+states durably in the store (`OAuthStates.claimM`).
 
 A sign-in begun is a `Ticket`, a random `state` with its provider and expiry, which the browser
 keeps in a cookie under the server's tag: the server keeps nothing for it, so beginnings, however
 many, crowd out no one. A callback is accepted only with the ticket of its browser's cookie, for
-its state and provider, before it expires (`check_ok`); once its sign-in is done the state is
-claimed (`Used.claim`), and over any run no state is accepted twice (`Used.accepted_once`). The
-states claimed are kept until they expire, at most `Settings.maxUsed`; a full set drops the oldest
-and refuses every ticket that expires no later than they do, never one that could be a replay.
+its state and provider, before it expires (`check_ok`), and its state is claimed once in the store
+before exchanging the code with the provider.
 
 A provider is OpenID Connect (an ID token, checked by `IdToken.verify`) or OAuth 2.0 alone, whose
 user is known by calling its API with the access token (`Source.userApi`). Endpoints are given
@@ -34,22 +33,6 @@ explicitly, as a discovery document gives them: none is fetched.
 namespace Lanes.OAuth
 
 open Http
-
-private theorem le_foldr_max {α : Type} (f : α → Nat) (init : Nat) (l : List α) :
-    init ≤ l.foldr (fun a m => max (f a) m) init := by
-  induction l with
-  | nil => exact Nat.le_refl _
-  | cons a l ih => simp only [List.foldr_cons]; omega
-
-private theorem le_foldr_max_of_mem {α : Type} (f : α → Nat) (init : Nat) {l : List α} {a : α}
-    (h : a ∈ l) : f a ≤ l.foldr (fun a m => max (f a) m) init := by
-  induction l with
-  | nil => cases h
-  | cons b l ih =>
-    simp only [List.foldr_cons]
-    rcases List.mem_cons.mp h with rfl | h
-    · omega
-    · have := ih h; omega
 
 /-- How a provider says who signed in. -/
 inductive Source where
@@ -89,9 +72,6 @@ structure Client where
 structure Settings where
   /-- How long a sign-in begun waits for its callback. -/
   ttl_ms : Nat := 600000
-  /-- States of accepted callbacks kept, against replays, until their tickets expire; beyond, the
-  oldest are dropped and the sign-ins that expire no later than they do are refused. -/
-  maxUsed : Nat := 16384
   /-- How far a provider's clock may be from this one. -/
   skew_s : Nat := 60
   /-- A JWK Set is fetched again at most this often, however many tokens name keys it lacks. -/
@@ -212,188 +192,6 @@ theorem check_ok {key : Hmac.Key} {now_ms : Nat} {provider : String} {cookie : O
     simp only [Bool.not_eq_true', Bool.not_eq_false, bne_iff_ne, ne_eq, Decidable.not_not] at hs hp hx
     obtain ⟨c, rfl, hu⟩ := Option.bind_eq_some_iff.mp hc
     exact ⟨⟨c, rfl, hu⟩, (same_iff _ _).mp hs, hp, by omega⟩
-
-/-- The states of the callbacks accepted, each kept until its ticket expires, so that none is
-accepted twice: all the server keeps of sign-ins. -/
-structure Used where
-  /-- Tickets that expire at this time or before are refused: the latest time a claim was made
-  at, or later once a full set dropped states. -/
-  floor_ms : Nat := 0
-  /-- Newest first, each with its ticket's expiry. -/
-  states : List (String × Nat) := []
-  deriving DecidableEq, Repr, Hashable
-
-namespace Used
-
-/-- A callback's ticket claimed, once its sign-in is done: refused if it has expired or its state
-was claimed before, else kept. With `limit` states kept, the oldest are dropped and the floor
-raised to their expiries: a replay of a dropped state is still refused, as are tickets that expire
-no later, and a ticket newer than those dropped is accepted. -/
-def claim (u : Used) (limit now_ms : Nat) (t : Ticket) : Used × Except Refusal Unit :=
-  let floor := max u.floor_ms now_ms
-  let live := u.states.filter (floor < ·.2)
-  if t.expires_ms ≤ floor then (⟨floor, live⟩, .error .expired)
-  else if live.any (same ·.1 t.state) then (⟨floor, live⟩, .error .used)
-  else
-    let raised := (live.drop (limit - 1)).foldr (fun e m => max e.2 m) floor
-    let kept := (live.take (limit - 1)).filter (raised < ·.2)
-    if t.expires_ms ≤ raised then (⟨raised, kept⟩, .error .expired)
-    else (⟨raised, (t.state, t.expires_ms) :: kept⟩, .ok ())
-
-theorem length_claim (u : Used) {limit : Nat} (now_ms : Nat) (t : Ticket) (hl : 0 < limit)
-    (hu : u.states.length ≤ limit) : (u.claim limit now_ms t).1.states.length ≤ limit := by
-  have hf := (List.filter_sublist (p := (max u.floor_ms now_ms < ·.2)) (l := u.states)).length_le
-  unfold claim; dsimp only
-  split
-  · exact Nat.le_trans hf hu
-  · split
-    · exact Nat.le_trans hf hu
-    · have hk := (List.filter_sublist (l := (u.states.filter (max u.floor_ms now_ms < ·.2)).take
-        (limit - 1)) (p := (((u.states.filter (max u.floor_ms now_ms < ·.2)).drop (limit - 1)).foldr
-          (fun e m => max e.2 m) (max u.floor_ms now_ms) < ·.2))).length_le
-      have ht := List.length_take_le (limit - 1) (u.states.filter (max u.floor_ms now_ms < ·.2))
-      split
-      · simp only; omega
-      · simp only [List.length_cons]; omega
-
-/-- A ticket claimed has not expired. -/
-theorem claim_ok {u : Used} {limit now_ms : Nat} {t : Ticket}
-    (h : (u.claim limit now_ms t).2 = .ok ()) : now_ms < t.expires_ms := by
-  unfold claim at h; dsimp only at h
-  split at h; · cases h
-  split at h; · cases h
-  split at h; · cases h
-  rename_i hx
-  have := le_foldr_max (fun (e : String × Nat) => e.2) (max u.floor_ms now_ms)
-    ((u.states.filter (max u.floor_ms now_ms < ·.2)).drop (limit - 1))
-  omega
-
-/-- What the set knows of a state accepted with expiry `x`: kept, or refused by the floor. -/
-def Holds (u : Used) (s : String) (x : Nat) : Prop := (s, x) ∈ u.states ∨ x ≤ u.floor_ms
-
-private theorem holds_live {u : Used} {s : String} {x floor : Nat} (h : Holds u s x)
-    (hf : u.floor_ms ≤ floor) : (s, x) ∈ u.states.filter (floor < ·.2) ∨ x ≤ floor := by
-  rcases h with h | h
-  · by_cases hx : floor < x
-    · exact .inl (List.mem_filter.mpr ⟨h, by simpa using hx⟩)
-    · exact .inr (by omega)
-  · exact .inr (by omega)
-
-private theorem holds_kept {live : List (String × Nat)} {s : String} {x floor k : Nat}
-    (h : (s, x) ∈ live ∨ x ≤ floor) :
-    (s, x) ∈ (live.take k).filter ((live.drop k).foldr (fun e m => max e.2 m) floor < ·.2)
-      ∨ x ≤ (live.drop k).foldr (fun e m => max e.2 m) floor := by
-  have h0 := le_foldr_max (fun (e : String × Nat) => e.2) floor (live.drop k)
-  rcases h with h | h
-  · rw [← List.take_append_drop k live] at h
-    rcases List.mem_append.mp h with h | h
-    · by_cases hx : (live.drop k).foldr (fun e m => max e.2 m) floor < x
-      · exact .inl (List.mem_filter.mpr ⟨h, by simpa using hx⟩)
-      · exact .inr (by omega)
-    · exact .inr (le_foldr_max_of_mem (fun (e : String × Nat) => e.2) floor h)
-  · exact .inr (by omega)
-
-/-- What the set knows of a state, it knows after any claim. -/
-theorem claim_holds {u : Used} {s : String} {x : Nat} (limit now_ms : Nat) (t : Ticket)
-    (h : Holds u s x) : Holds (u.claim limit now_ms t).1 s x := by
-  have hl := holds_live h (Nat.le_max_left u.floor_ms now_ms)
-  have hk := holds_kept (k := limit - 1) hl
-  unfold claim Holds; dsimp only
-  split
-  · exact hl
-  · split
-    · exact hl
-    · split
-      · exact hk
-      · rcases hk with hk | hk
-        · exact .inl (List.mem_cons_of_mem _ hk)
-        · exact .inr hk
-
-/-- A ticket claimed expires after every state of its own the set knew of, and is kept. -/
-theorem claim_ok_holds {u : Used} {limit now_ms : Nat} {t : Ticket}
-    (h : (u.claim limit now_ms t).2 = .ok ()) :
-    (∀ x, Holds u t.state x → x < t.expires_ms)
-      ∧ Holds (u.claim limit now_ms t).1 t.state t.expires_ms := by
-  have h0 := le_foldr_max (fun (e : String × Nat) => e.2) (max u.floor_ms now_ms)
-    ((u.states.filter (max u.floor_ms now_ms < ·.2)).drop (limit - 1))
-  unfold claim at h ⊢; dsimp only at h ⊢
-  split at h; · cases h
-  rename_i hfresh
-  split at h; · cases h
-  rename_i hnew
-  split at h; · cases h
-  rename_i hraised
-  refine ⟨fun x hx => ?_, ?_⟩
-  · rcases holds_live hx (Nat.le_max_left u.floor_ms now_ms) with hx | hx
-    · exact absurd (List.any_eq_true.mpr ⟨_, hx, (same_iff _ _).mpr rfl⟩) hnew
-    · omega
-  · simp only [hfresh, hnew, hraised, ite_false, Holds, Bool.false_eq_true]
-    exact .inl List.mem_cons_self
-
-/-- The tickets accepted over a run of claims at the times given, in order. -/
-def run (u : Used) (limit : Nat) : List (Nat × Ticket) → Used × List Ticket
-  | [] => (u, [])
-  | (now_ms, t) :: ops =>
-    let next := run (u.claim limit now_ms t).1 limit ops
-    match (u.claim limit now_ms t).2 with
-    | .ok _ => (next.1, t :: next.2)
-    | .error _ => next
-
-private theorem run_lt {s : String} {x : Nat} (limit : Nat) :
-    ∀ (ops : List (Nat × Ticket)) (u : Used), Holds u s x →
-      ∀ b ∈ (run u limit ops).2, b.state = s → x < b.expires_ms
-  | [], _, _ => by simp [run]
-  | (now_ms, t) :: ops, u, h => by
-    have ih := run_lt limit ops _ (claim_holds limit now_ms t h)
-    simp only [run]
-    cases hc : (u.claim limit now_ms t).2 with
-    | error _ => exact ih
-    | ok _ =>
-      intro b hb hs
-      rcases List.mem_cons.mp hb with rfl | hb
-      · exact (claim_ok_holds hc).1 x (hs ▸ h)
-      · exact ih b hb hs
-
-private theorem run_sublist (limit : Nat) :
-    ∀ (ops : List (Nat × Ticket)) (u : Used), (run u limit ops).2.Sublist (ops.map (·.2))
-  | [], _ => by simp [run]
-  | (now_ms, t) :: ops, u => by
-    have ih := run_sublist limit ops (u.claim limit now_ms t).1
-    simp only [run, List.map_cons]
-    cases (u.claim limit now_ms t).2 with
-    | error _ => exact ih.cons _
-    | ok _ => exact ih.cons_cons _
-
-/-- Over any run of claims, a state accepted again is accepted with a ticket that expires later.
-The server tags one ticket for each random state, so each state is accepted at most once
-(`accepted_once`). -/
-theorem accepted_later (u : Used) (limit : Nat) :
-    ∀ ops : List (Nat × Ticket),
-      (run u limit ops).2.Pairwise (fun a b => a.state = b.state → a.expires_ms < b.expires_ms)
-  | [] => by simp [run]
-  | (now_ms, t) :: ops => by
-    have ih := accepted_later (u.claim limit now_ms t).1 limit ops
-    simp only [run]
-    cases hc : (u.claim limit now_ms t).2 with
-    | error _ => exact ih
-    | ok _ =>
-      refine List.Pairwise.cons (fun b hb hs => ?_) ih
-      exact run_lt limit ops _ (claim_ok_holds hc).2 b hb hs.symm
-
-/-- When the tickets presented for one state have one expiry, as those the server tags do, no
-state is accepted twice. -/
-theorem accepted_once (u : Used) (limit : Nat) (ops : List (Nat × Ticket))
-    (h : ∀ a ∈ ops, ∀ b ∈ ops, a.2.state = b.2.state → a.2.expires_ms = b.2.expires_ms) :
-    ((run u limit ops).2.map (·.state)).Nodup := by
-  have hsub := run_sublist limit ops u
-  refine List.pairwise_map.mpr ((accepted_later u limit ops).imp_of_mem fun {a b} ha hb hab hs => ?_)
-  obtain ⟨a', ha', rfl⟩ := List.mem_map.mp (hsub.subset ha)
-  obtain ⟨b', hb', rfl⟩ := List.mem_map.mp (hsub.subset hb)
-  have := h a' ha' b' hb' hs
-  have := hab hs
-  omega
-
-end Used
 
 /-- The URL the browser is sent to (RFC 6749 §4.1.1, RFC 7636 §4.3, OpenID Connect Core
 §3.1.2.1); a nonce only for OpenID Connect. -/
@@ -592,21 +390,6 @@ theorem Keys.claim_once {all : List (String × Keys)} {settings : Settings} {pro
     have := no_fetch_within ((all.lookup provider).getD {}) settings now_ms none later_ms kid' hl
     simp only [List.lookup_cons_self, Option.getD_some]
     split <;> simp_all
-
-/-- The routes of sign-in: `/<prefix>/<provider>` begins, `/<prefix>/<provider>/callback` is
-the callback. -/
-inductive Route where
-  | begin (provider : String)
-  | callback (provider : String)
-  | other
-  deriving DecidableEq, Repr
-
-def route (pathPrefix : String) (r : Request) : Route :=
-  if r.method != .get then .other
-  else match r.path with
-    | [p, name] => if p == pathPrefix then .begin name else .other
-    | [p, name, "callback"] => if p == pathPrefix then .callback name else .other
-    | _ => .other
 
 /-- The redirect that begins a sign-in, with the cookie that binds it to the browser: sent back
 on the provider's redirect, a top-level navigation, so `SameSite=Lax`; over HTTPS a `__Host-`

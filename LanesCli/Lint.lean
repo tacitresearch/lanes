@@ -38,11 +38,12 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   Markdown file at the root or under `docs/`, in every `README.md`, and in the comments of every
   Lean file. A file in a package of its own (an example) may also name paths from that package's
   directory.
-- `claims`, where there is a `docs/CLAIMS.md`: every name a line gives after `proved:` is, in
-  full, a name of an axiom gate: one after `#guard_msgs in #print axioms`, outside comments and
-  before any `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`. Every gate
-  expects, in the docstring `#guard_msgs` reads, Lean's answer about its name, with only the
-  three standard axioms, and its file is a root or under a glob of its package's lakefile.
+- `claims`: every axiom gate (`#guard_msgs in #print axioms` outside comments and before any
+  `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`) expects, in the docstring
+  `#guard_msgs` reads, Lean's answer about its name with only the three standard axioms, and its
+  file is a root or under a glob of its package's lakefile. Where there is a `docs/CLAIMS.md`,
+  every name a line gives after `proved:` is in an axiom gate by its full name, and every quoted
+  `TRUSTED.md` title after `trusts:` or `trusted:` exists in `TRUSTED.md`.
 - `seams`: no arm and no `catch` that takes every case in a seam, which is a file
   in a directory `IO`, or a declaration named `classify`, `answer`, `interpret` or `again`, beyond
   the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
@@ -578,7 +579,7 @@ def sourceFiles (root : System.FilePath) (extension : String := "lean") :
     IO (Array System.FilePath) := do
   let files ← root.walkDir fun dir =>
     let name := dir.fileName.getD ""
-    return !(name.startsWith "." || name == "templates")
+    return !(name.startsWith "." || dir == root / "LanesCli" / "templates")
   return (files.filter fun f => f.extension == some extension).qsort (·.toString < ·.toString)
 
 def checkC (root file : System.FilePath) (trusted : List String) : List Finding :=
@@ -1083,11 +1084,11 @@ def trustedRefs (line : String) : List String :=
         (((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 0).map (·.1))
       ((outsideCode.splitOn "\"").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
 
-/-- `claims`: every theorem `docs/CLAIMS.md` gives as proved is in an axiom gate, by its full
-name, and every quoted `TRUSTED.md` entry after `trusts:` or `trusted:` exists in `TRUSTED.md`. -/
+/-- `claims`: every gate in `Axioms.lean` or `Axioms/` expects Lean's answer with only the three
+standard axioms and is built by its package's lakefile; where `docs/CLAIMS.md` exists, every
+theorem it gives as proved is in an axiom gate by its full name, and every quoted `TRUSTED.md`
+entry after `trusts:` or `trusted:` exists in `TRUSTED.md`. -/
 def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
-  let some claims ← Generated.readIfExists (root / claimsDoc) | return []
-  let trustedHeadings := (← Generated.readIfExists (root / "TRUSTED.md")).map trustedSections
   let mut gated : Array String := #[]
   let mut findings : List Finding := []
   for file in files do
@@ -1118,37 +1119,39 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
           s!"`{module}` is neither a root nor under a glob of its lakefile, so no build checks "
             ++ "its gates"⟩ :: findings
       | none => findings := ⟨relative, 1, "claims", "a gate in no package"⟩ :: findings
-  let claimLines := claims.splitOn "\n"
-  for (text, k) in claimLines.zipIdx do
-    if provedWithoutColon text then
-      findings := ⟨claimsDoc, k + 1, "claims", "write `proved:` before a theorem's name"⟩
-        :: findings
-    let pieces := text.splitOn "proved:"
-    if pieces.length > 1 then
-      let rest := "\n".intercalate (claimLines.drop (k + 1))
-      let pairs := (pieces.zip (pieces.drop 1)).zipIdx
-      let lastIdx := pairs.length - 1
-      let mut anyValid := false
-      let mut entries : List (Nat × String) := []
-      for ((before, after), idx) in pairs do
-        if !(before.toList.getLast?.any Char.isAlpha || before.endsWith "not ") then
-          anyValid := true
-          let fullAfter := if idx == lastIdx && !rest.isEmpty then after ++ "\n" ++ rest else after
-          entries := entries ++ extractProvedAfter fullAfter
-      if anyValid then
-        if entries.isEmpty then
-          findings := ⟨claimsDoc, k + 1, "claims", "`proved:` names no theorem"⟩ :: findings
-        for (lineOff, name) in entries do
-          unless gated.contains name do
-            let message := match gated.find? (·.endsWith ("." ++ name)) with
-              | some full => s!"`{name}` is in no axiom gate (`{full}` is)"
-              | none => s!"`{name}` is in no axiom gate"
-            findings := ⟨claimsDoc, k + 1 + lineOff, "claims", message⟩ :: findings
-    if let some headings := trustedHeadings then
-      for ref in trustedRefs text do
-        unless headings.contains ref do
-          findings := ⟨claimsDoc, k + 1, "claims",
-            s!"`\"{ref}\"` is not a heading or assumption in `TRUSTED.md`"⟩ :: findings
+  if let some claims ← Generated.readIfExists (root / claimsDoc) then
+    let trustedHeadings := (← Generated.readIfExists (root / "TRUSTED.md")).map trustedSections
+    let claimLines := claims.splitOn "\n"
+    for (text, k) in claimLines.zipIdx do
+      if provedWithoutColon text then
+        findings := ⟨claimsDoc, k + 1, "claims", "write `proved:` before a theorem's name"⟩
+          :: findings
+      let pieces := text.splitOn "proved:"
+      if pieces.length > 1 then
+        let rest := "\n".intercalate (claimLines.drop (k + 1))
+        let pairs := (pieces.zip (pieces.drop 1)).zipIdx
+        let lastIdx := pairs.length - 1
+        let mut anyValid := false
+        let mut entries : List (Nat × String) := []
+        for ((before, after), idx) in pairs do
+          if !(before.toList.getLast?.any Char.isAlpha || before.endsWith "not ") then
+            anyValid := true
+            let fullAfter := if idx == lastIdx && !rest.isEmpty then after ++ "\n" ++ rest else after
+            entries := entries ++ extractProvedAfter fullAfter
+        if anyValid then
+          if entries.isEmpty then
+            findings := ⟨claimsDoc, k + 1, "claims", "`proved:` names no theorem"⟩ :: findings
+          for (lineOff, name) in entries do
+            unless gated.contains name do
+              let message := match gated.find? (·.endsWith ("." ++ name)) with
+                | some full => s!"`{name}` is in no axiom gate (`{full}` is)"
+                | none => s!"`{name}` is in no axiom gate"
+              findings := ⟨claimsDoc, k + 1 + lineOff, "claims", message⟩ :: findings
+      if let some headings := trustedHeadings then
+        for ref in trustedRefs text do
+          unless headings.contains ref do
+            findings := ⟨claimsDoc, k + 1, "claims",
+              s!"`\"{ref}\"` is not a heading or assumption in `TRUSTED.md`"⟩ :: findings
   return findings.reverse
 
 /-! ## The oracles' manifest -/

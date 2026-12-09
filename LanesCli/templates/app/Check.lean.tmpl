@@ -25,11 +25,11 @@ def candidateRows : List (String × Count) :=
   let vals : List Int64 := [-1, 0, 1, 2, 3]
   names.flatMap fun n => vals.map fun v => (n, { name := n, value := v })
 
-def candidateDbs : List CounterDb :=
+def candidateDbs : List {{Name}}Db :=
   (Find.Typed.tableMaps candidateRows 2).map fun m => { counts := m }
 
 def searches : List Find.Search :=
-  let problem : Find.Typed.Problem CounterDb Unit Count CounterError := {
+  let problem : Find.Typed.Problem {{Name}}Db Unit Count {{Name}}Error := {
     handler := fun _ () => (cmdHandler config).run .increment
     invariants := [within config]
     dbs := candidateDbs
@@ -63,7 +63,7 @@ def shows (page needle : String) : Bool := (page.splitOn needle).length > 1
 
 def loopback : List (String × Bool) :=
   let origin := "http://127.0.0.1:8080"
-  let lb0 := Http.Loopback.ofSchema (Web.router origin) (cmdHandler config).run CounterDb.empty
+  let lb0 := Http.Loopback.ofSchema (Web.router origin) (cmdHandler config).run {{Name}}Db.empty
   let (lb1, home) := lb0.send { method := .get, path := [] }
   let (lb2, r1) := lb1.send {
     method := .post, path := ["increment"]
@@ -114,7 +114,7 @@ def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response 
   Http.Client.fetch port {
     method := .post
     path := Http.Live.streamPath
-    headers := [("content-type", "application/json")]
+    headers := [("content-type", "application/json"), ("origin", testOrigin)]
     body := req.toJson.compress.toUTF8
   }
 
@@ -148,16 +148,16 @@ def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) :
 
 /-! ## Live `Site.serve` on Memory -/
 
-def liveTables : List String := CounterDb.schema.map (·.name)
-def postgresMigrations : List (String × String) := [("0001_schema.sql", CounterDb.postgresDdl)]
-def sqliteMigrations : List (String × String) := [("0001_schema.sql", CounterDb.sqliteDdl)]
+def liveTables : List String := {{Name}}Db.schema.map (·.name)
+def postgresMigrations : List (String × String) := Db.Migration.postgresFiles migrations
+def sqliteMigrations : List (String × String) := Db.Migration.sqliteFiles migrations
 
 def inMemory : IO (List (String × Bool)) := do
   let counts ← Db.Counts.new
-  let mem ← Db.Memory.Database.new (counts := some counts)
-  let decl ← mem.declareSchema CounterDb.schema
+  let mem ← Db.Memory.Database.new (counts := some counts) (migrations := migrations)
+  let decl ← mem.declareSchema {{Name}}Db.schema
   unless decl matches .ok () do return [("{{name}}: memory schema declared", false)]
-  let store := mem.store CounterDb CounterError liveTables
+  let store := mem.store {{Name}}Db {{Name}}Error liveTables
   let liveOpts : Http.Live.Options :=
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
   let opts : Http.ServeOptions :=
@@ -200,15 +200,15 @@ def inMemory : IO (List (String × Bool)) := do
       && shows (text r1) "Count: 1" && !(shows (text r1) "id=\"counter\"")
       && tab2Events.any (·.event == some "changed")
   let other :=
-    { CounterDb.countsRef.table with
-      columns := CounterDb.countsRef.table.columns ++ [{ name := "extra", ty := .int }] }
+    { {{Name}}Db.countsRef.table with
+      columns := {{Name}}Db.countsRef.table.columns ++ [{ name := "extra", ty := .int }] }
   let refused := match ← mem.declareSchema [other] with
     | .ok () => false
     | .error ps => !ps.isEmpty
-  let freshMem ← Db.Memory.Database.new
-  discard <| freshMem.declareSchema CounterDb.schema
+  let freshMem ← Db.Memory.Database.new (migrations := migrations)
+  discard <| freshMem.declareSchema {{Name}}Db.schema
   let fresh ← App.start (spec config) (Web.router testOrigin)
-      (freshMem.store CounterDb CounterError liveTables) server
+      (freshMem.store {{Name}}Db {{Name}}Error liveTables) server
   let lost ← fetch fresh.port .get ["count"]
   Lanes.block fresh.stop
   -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
@@ -216,8 +216,8 @@ def inMemory : IO (List (String × Bool)) := do
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
-  let app : App.Config CounterDb CounterError Cmd Http.NoExt :=
-    { name := "{{name}}", schema := CounterDb.schema, spec := spec config, router := Web.router
+  let app : App.Config {{Name}}Db {{Name}}Error Cmd Http.NoExt :=
+    { name := "{{name}}", migrations, spec := spec config, router := Web.router
       env := some (baseEnv none) }
   let memExit ← App.run
     { app with
@@ -229,13 +229,13 @@ def inMemory : IO (List (String × Bool)) := do
     ["--memory", "0"]
   let appRunNoStore ← App.run app []
   let appRunBadPort ← App.run app ["--memory", "99999"]
-  let sqSuffix ← Random.randomUInt64
-  let sqPath := s!"/tmp/{{name}}_apprun_{sqSuffix}.db"
+  let sqDir ← IO.FS.createTempDir
+  let sqPath := (sqDir / "{{name}}_apprun.db").toString
   let appRunSqOk ← IO.mkRef false
   let sqExit ← try
     App.run
       { app with
-        stores := [Sqlite.App.backend CounterDb.schema]
+        stores := [Sqlite.App.backend]
         env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
         waitForStop := some fun srv => do
           IO.sleep 50
@@ -260,7 +260,8 @@ def inMemory : IO (List (String × Bool)) := do
     ("{{name}}: live region survives HX innerHTML increment swap and pushes to second tab",
       liveSurvivesSwap),
     ("{{name}}: memory /metrics counts store calls",
-      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
+      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+        && shows (text metrics) "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
     ("{{name}}: memory refuses a table differing from the declared schema", refused),
     ("{{name}}: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
@@ -278,12 +279,12 @@ def parityRequests : List Http.Request := [
   { method := .get, path := ["missing"] } ]
 
 def parity : IO (List (String × Bool)) := do
-  let mem ← Db.Memory.Database.new
-  let .ok () ← mem.declareSchema CounterDb.schema
+  let mem ← Db.Memory.Database.new (migrations := migrations)
+  let .ok () ← mem.declareSchema {{Name}}Db.schema
     | return [("{{name}}: parity schema declared", false)]
   let running ← App.start (spec config) (Web.router testOrigin)
-      (mem.store CounterDb CounterError liveTables) { port := 0, cores := 1 }
-  let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
+      (mem.store {{Name}}Db {{Name}}Error liveTables) { port := 0, cores := 1 }
+  let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run {{Name}}Db.empty
   let apart ← Testing.parity lb running.port parityRequests
   Lanes.block running.stop
   return [("{{name}}: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
@@ -291,20 +292,20 @@ def parity : IO (List (String × Bool)) := do
 /-! ## Live `Site.serve` on SQLite (with file-backed restart persistence) -/
 
 def onSqlite : IO (List (String × Bool)) := do
-  let suffix ← Random.randomUInt64
-  let path := s!"/tmp/{{name}}_sqlite_{suffix}.db"
+  let dir ← IO.FS.createTempDir
+  let path := (dir / "{{name}}_sqlite.db").toString
   let cleanup : IO Unit := do
     for p in [path, path ++ "-wal", path ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
   try
     let sq1 ← Sqlite.Database.open path sqliteMigrations
-    let ps1 ← (sq1.prepareSchema CounterDb.schema).block
+    let ps1 ← (sq1.prepareSchema {{Name}}Db.schema).block
     unless ps1.isEmpty do
       sq1.close; cleanup
       return [(s!"{{name}}: sqlite prepareSchema: {ps1}", false)]
     let server : Http.ServerConfig := { port := 0, cores := 1, poll_ms := 20 }
     let srv1 ← App.start (spec config) (Web.router testOrigin)
-        (sq1.store CounterDb CounterError liveTables) server
+        (sq1.store {{Name}}Db {{Name}}Error liveTables) server
     let r1 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
     let r2 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
     let r3 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
@@ -312,9 +313,9 @@ def onSqlite : IO (List (String × Bool)) := do
     Lanes.block srv1.stop
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
-    let ps2 ← (sq2.prepareSchema CounterDb.schema).block
+    let ps2 ← (sq2.prepareSchema {{Name}}Db.schema).block
     let srv2 ← App.start (spec config) (Web.router testOrigin)
-        (sq2.store CounterDb CounterError liveTables) server
+        (sq2.store {{Name}}Db {{Name}}Error liveTables) server
     let kept ← fetch srv2.port .get ["count"]
     Lanes.block srv2.stop
     sq2.close
@@ -335,14 +336,14 @@ def onPostgres : IO (List (String × Bool)) := do
   if addr.isEmpty then return ← Lanes.Testing.skip "{{name}} on PostgreSQL" .postgres
   let .ok pg ← postgresConfig addr
     | return [("LANES_POSTGRES is host:port, URI, or conninfo", false)]
-  let resetErrs ← (Postgres.Database.once pg (Postgres.Typed.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
+  let resetErrs ← (Postgres.Database.once pg (Postgres.Typed.reset {{Name}}Db.schema (postgresMigrations.map (·.1)))).block
   unless resetErrs.isEmpty do
     return [(s!"{{name}}: postgres reset failed: {resetErrs}", false)]
   -- Two instances starting concurrently run schema-generated DDL once and both succeed.
   let starts ← [0, 1].mapM fun _ => IO.asTask do
     let db ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-    let errs ← (db.prepareSchema CounterDb.schema liveTables).block
+    let errs ← (db.prepareSchema {{Name}}Db.schema liveTables).block
     Lanes.block db.close
     return errs
   let prepared ← starts.mapM fun t => (IO.wait t : IO _)
@@ -360,10 +361,10 @@ def onPostgres : IO (List (String × Bool)) := do
   let serverCfg : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
   let srvA ← App.start (spec config) (Web.router testOrigin)
-      (dbA.store CounterDb CounterError liveTables) serverCfg
+      (dbA.store {{Name}}Db {{Name}}Error liveTables) serverCfg
       (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
   let srvB ← App.start (spec config) (Web.router testOrigin)
-      (dbB.store CounterDb CounterError liveTables) serverCfg
+      (dbB.store {{Name}}Db {{Name}}Error liveTables) serverCfg
       (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
   let (liveOk, inc2, inc3, afterB, metricsText) ←
     try
@@ -408,7 +409,7 @@ def onPostgres : IO (List (String × Bool)) := do
   -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
   let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
   let srvC ← App.start (spec config) (Web.router testOrigin)
-      (dbC.store CounterDb CounterError liveTables) serverCfg
+      (dbC.store {{Name}}Db {{Name}}Error liveTables) serverCfg
   let kept ←
     try fetch srvC.port .get ["count"]
     finally
@@ -422,8 +423,9 @@ def onPostgres : IO (List (String × Bool)) := do
     ("{{name}}: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
       inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
     ("{{name}}: /metrics counts PostgreSQL store calls",
-      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
-    ("{{name}}: PostgreSQL refuses to start on a table differing from CounterDb.schema",
+      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+        && shows metricsText "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
+    ("{{name}}: PostgreSQL refuses to start on a table differing from {{Name}}Db.schema",
       !driftErrs.isEmpty),
     ("{{name}}: restart preserves Count: 2 on PostgreSQL",
       shows (text kept) "Count: 2") ]

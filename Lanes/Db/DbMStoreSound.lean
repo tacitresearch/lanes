@@ -31,13 +31,14 @@ theorem leanExec_ok {S E : Type} [Tables S] {Cmd : Type → Type} {h : CmdHandle
     exact ⟨n, rfl⟩
 
 /-- **Store-level all-runs invariant theorem (`DbM`).**
-If `I initDb` and every command of `h : CmdHandler S E Cmd` preserves `I` (`CmdPreserves h.run I`),
-then `I` holds in every database state `Store.spec h initDb` can reach across every sequence of
-committed commands (faults such as retries, aborts, lost `COMMIT`s, and crashes are covered by
-`Check.Service.model` via `Check.Service.refines_store`). -/
+If `I initDb`, every command of `h : CmdHandler S E Cmd` preserves `I` (`CmdPreserves h.run I`),
+and `I` survives `Tables.clearUnlogged` across a database crash (discharged automatically when `I`
+depends only on logged tables), then `I` holds in every database state `Store.spec h initDb` can
+reach across every sequence of committed commands and crashes. -/
 theorem invariant {S E : Type} [Tables S] {Cmd : Type → Type}
     {h : CmdHandler S E Cmd} {initDb : S} {I : S → Prop}
-    (hinit : I initDb) (hpres : CmdPreserves h.run I) :
+    (hinit : I initDb) (hpres : CmdPreserves h.run I)
+    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (Store.spec h initDb).Invariant (fun w => I w.db) := by
   apply Spec.Invariant.of_inductive
   · intro w hw
@@ -48,6 +49,8 @@ theorem invariant {S E : Type} [Tables S] {Cmd : Type → Type}
     | commit hexec =>
       obtain ⟨n, hrun⟩ := leanExec_ok hexec
       exact DbM.wp_sound _ _ _ _ (hpres _ _ _ hI) _ _ _ _ _ hrun
+    | crash =>
+      exact hcrash w.db hI
 
 /-- The typed snapshot whose database the raw snapshot's database stores. -/
 def Stores {S : Type} [Tables S] (raw : Snapshot Db) (w : Snapshot S) : Prop :=
@@ -83,18 +86,20 @@ theorem sqlSpec_refines {S E : Type} [Tables S] {Cmd : Type → Type}
     | commit hexec =>
       obtain ⟨s', hlean, hrep'⟩ := leanExec_of_sqlExec_ok hR hexec
       exact ⟨[_], _, .single (.commit hlean), hrep'⟩
+    | crash =>
+      exact ⟨[.crash], _, .single .crash, Tables.rep_clearUnlogged hR⟩
 
 /-- **End-to-end SQL store-level all-runs invariant theorem.**
-If the raw database `initRaw` stores `initDb`, `I initDb`, and every command of `h` preserves `I`
-(`CmdPreserves h.run I`), then every raw database `Store.sqlSpec h initRaw` reaches across every
-sequence of transactions committed by `DbM.runViaSql` stores a typed state satisfying `I` (faults
-such as retries, refusals, aborts, lost commits, and crashes are covered by `Check.Service.model`
-via `Check.Service.refines_store`). -/
+If the raw database `initRaw` stores `initDb`, `I initDb`, every command of `h` preserves `I`
+(`CmdPreserves h.run I`), and `I` survives `Tables.clearUnlogged` across a database crash, then
+every raw database `Store.sqlSpec h initRaw` reaches across every sequence of transactions committed
+by `DbM.runViaSql` and database crashes stores a typed state satisfying `I`. -/
 theorem invariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
     {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop}
-    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (hpres : CmdPreserves h.run I) :
+    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (hpres : CmdPreserves h.run I)
+    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (Store.sqlSpec h initRaw).Invariant (fun w => ∃ s : S, Tables.Rep s w.db ∧ I s) :=
-  ((sqlSpec_refines h hrep).preserves_invariant (invariant hinit hpres)).mono
+  ((sqlSpec_refines h hrep).preserves_invariant (invariant hinit hpres hcrash)).mono
     fun _ ⟨w, hR, hI⟩ => ⟨w.db, hR, hI⟩
 
 end Store

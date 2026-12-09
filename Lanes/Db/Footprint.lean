@@ -95,7 +95,7 @@ Reads yield exact `.key`/`.range`/`.wholeTable` spans. -/
   | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
-    | none, some cs2 => [.range s.table.name (s.conds ++ cs2)]
+    | none, some cs => [.range s.table.name cs]
     | some _, _ | none, none => [.wholeTable s.table.name]
   | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
@@ -136,12 +136,12 @@ def SqlResult.returned : SqlResult → List Row
 an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/
 def SqlOp.returned (db : Db) : SqlOp → List Row
   | .patch t k sets _ => ((t.only (db.rows t.name) k).map (applySets · sets)).toList
-  | .updateWhere t conds sets _ extraWhere =>
-    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+  | .updateWhere t sets _ where_ =>
+    let sc : RichScan := { table := t, where_ }
     ((db.rows t.name).filter sc.matches).map (applySets · sets)
   | .delete t k _ => (t.only (db.rows t.name) k).toList
-  | .deleteWhere t conds _ extraWhere =>
-    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+  | .deleteWhere t _ where_ =>
+    let sc : RichScan := { table := t, where_ }
     (db.rows t.name).filter sc.matches
   | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
   | .insert .. | .upsert .. | .update .. => []
@@ -161,7 +161,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
     match returned with
     | r :: _ => [Change.ofRow t r, before t k]
     | [] => [before t k]
-  | .updateWhere t _ _ _ _ =>
+  | .updateWhere t _ _ _ =>
     match returned with
     | [] => [{ table := t.name, cells := [] }]
     | rs => rs.flatMap fun r => [Change.ofRow t r, before t (t.keyOf r)]
@@ -169,7 +169,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
     match returned with
     | r :: _ => [Change.ofRow t r]
     | [] => [before t k]
-  | .deleteWhere t _ _ _ =>
+  | .deleteWhere t _ _ =>
     match returned with
     | [] => [{ table := t.name, cells := [] }]
     | rs => rs.map (Change.ofRow t)
@@ -181,7 +181,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
   | .scan sc => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max
   | .insert t r | .upsert t r | .update t r _ =>
     if res.wrote then (Seen.entry t r :: s).take Seen.seen_max else s
-  | .patch t _ _ _ | .updateWhere t _ _ _ _ => (returned.map (Seen.entry t) ++ s).take Seen.seen_max
+  | .patch t _ _ _ | .updateWhere t _ _ _ => (returned.map (Seen.entry t) ++ s).take Seen.seen_max
   | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. => s
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the

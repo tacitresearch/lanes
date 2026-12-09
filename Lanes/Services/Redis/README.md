@@ -31,7 +31,7 @@ Status: **checked: model plus oracle**, for Redis 6 and later and for Valkey.
 - **Model**: `Model.lean`, of what Redis may answer the client's commands: a key may be evicted
   or its time to live pass at any moment, a write with no answer may land at any moment after,
   and with `failover` a key may hold any value it ever may have held. Pub/sub is the core's
-  `Lanes/Outside/PubSub.lean`, and the core's `Lanes/Outside/Cache.lean` is a cache's shape.
+  `Lanes/Outside/PubSub.lean`.
 - **Recorded runs**: `oracles/redis/run.sh` starts `redis-server` 7 or later (or
   `LANES_REDIS_SERVER`, such as `valkey-server`, which was run by hand), runs the client with faults and checks the runs against the models
   (`LanesTests/Redis/Oracle.lean`); `lake test` checks the records (`oracles/redis/redis.jsonl`,

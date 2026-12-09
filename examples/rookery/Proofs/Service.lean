@@ -10,8 +10,7 @@ open Lanes Lanes.Db Lanes.Check
 
 /-- Rookery's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes (config : Config) (ext : ∀ {β : Type}, Web.PasswordExt β → β) :
-    Service.Routes (QueryM RookeryDb RookeryError) Cmd Web.PasswordExt RookeryDb RookeryError Unit Unit where
-  query q := q
+    Service.Routes Cmd Web.PasswordExt RookeryDb RookeryError Unit Unit where
   cmd c := (cmdHandler config).run c
   ext := ext
 
@@ -63,6 +62,32 @@ theorem check_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16) 
         obtain ⟨-, phc, hh, henc⟩ := hright
         exact ⟨phc, hh, henc.symm⟩
 
+private theorem credentialsForm_password {minPassword : Nat} {req : Http.Request}
+    {name : Name} {password : String}
+    (hp : Form.runFirst (Web.credentialsForm minPassword) req = .ok (name, password)) :
+    req.field? "password" = some password := by
+  have hrun : Form.run (Web.credentialsForm minPassword) req = .ok (name, password) := by
+    unfold Form.runFirst at hp
+    cases h : Form.run (Web.credentialsForm minPassword) req with
+    | error _ => rw [h] at hp; cases hp
+    | ok _ => rw [h] at hp; cases hp; rfl
+  have hsome : ((Web.credentialsForm minPassword).run (Form.Data.ofRequest req)).1 =
+      some (name, password) := Form.runData_ok_some hrun
+  dsimp [Web.credentialsForm, Form.parseOption, Form.present, Form.failOn, Bind.bind, Pure.pure] at hsome
+  cases hn : ((Form.Data.ofRequest req).values.lookup "name").bind Name.ofString? with
+  | none => simp [hn] at hsome
+  | some n =>
+    simp only [hn] at hsome
+    cases hf : (Form.Data.ofRequest req).values.lookup "password" with
+    | none => simp [hf] at hsome
+    | some s =>
+      simp only [hf] at hsome
+      split at hsome
+      · simp at hsome
+      · dsimp at hsome
+        simp only [Option.some.injEq, Prod.mk.injEq] at hsome
+        rw [← Form.Data.lookup_ofRequest, hf, hsome.2]
+
 /-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, each member
 row it adds or changes holds the Argon2id encoding of the request's password. -/
 theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt : ByteArray)
@@ -74,25 +99,11 @@ theorem signUp_stores_hash {R : Type} (config : Config) (s : Web.Settings) (salt
       ((routes config (Web.runPasswordExt s salt h)).task observe ((Web.signUp ctx).map .response)) := by
   unfold Web.signUp
   dsimp only
-  cases hp : ctx.request.parseForm (Web.credentialsForm ctx.env.settings.minPassword) with
+  cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
   | error msg => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Http.RouteResult.answer, Service.Front]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
-    have hfield : ctx.request.field? "password" = some password := by
-      simp only [Http.Request.parseForm, Web.credentialsForm, Bind.bind, Pure.pure,
-        Http.FormSpec.parseWith, Http.FormSpec.req, Http.FormSpec.fail] at hp
-      cases hn : (ctx.request.form.find? (·.1 == "name")).bind (fun x => Name.ofString? x.2) with
-      | none => simp [hn] at hp
-      | some n =>
-        simp only [hn] at hp
-        cases hf : ctx.request.form.find? (·.1 == "password") with
-        | none => simp [hf] at hp
-        | some p =>
-          simp only [hf] at hp
-          split at hp
-          · simp at hp
-          · simp only [Except.ok.injEq, Prod.mk.injEq] at hp
-            simp [Http.Request.field?, hf, hp.2]
+    have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
     cases hh : s.password.hash salt h password with
     | none => simp only [Db.Program.Of.map, Service.Routes.task, Db.Program.Of.bind, Db.Program.Of.fold, Service.Routes.answer, Http.RouteResult.answer, routes, Web.runPasswordExt, hh, Option.map_none, Service.Front]
     | some phc =>

@@ -140,10 +140,6 @@ theorem webhookTxn_charges (w : Webhook) (m : Moment) (db : ShopDb) :
       rw [DbM.wp_bind, TableRef.wp_replace, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
       split <;> rw [DbM.wp_pure, DbM.pure_eq, DbM.wp_pure]
 
-/-- The transaction is a router command (`ShopCmd`: an order placed or a webhook). -/
-def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
-  ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
-
 theorem request_grew {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t)
     (m : Moment) (db : ShopDb) : t.wp (fun _ db' => Grew db db') m db := by
   obtain ⟨cmd, rfl⟩ := h

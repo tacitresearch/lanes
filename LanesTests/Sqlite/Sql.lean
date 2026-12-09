@@ -298,8 +298,8 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
   let patchClash ← runOp (.patch items [.int 2] [(2, .text "t1")] true)
   let patchOk ← runOp (.patch items [.int 2] [(2, .text "t2_new")] true)
   -- updateWhere unique clash (two rows colliding with each other) rejected cleanly
-  let uwClashBoth ← runOp (.updateWhere items [] [(2, .text "dup")] true (.atom 0 (.anyOf [.int 1, .int 2])))
-  let uwClashOther ← runOp (.updateWhere items [(0, .eq (.int 2))] [(2, .text "t1")] true)
+  let uwClashBoth ← runOp (.updateWhere items [(2, .text "dup")] true (.atom 0 (.anyOf [.int 1, .int 2])))
+  let uwClashOther ← runOp (.updateWhere items [(2, .text "t1")] true (.atom 0 (.eq (.int 2))))
   let anyStmt := Sql.sqlOpStatement (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), limit := 10 })
   let getStmt := Sql.sqlOpStatement (.get items [.int 1])
   return [

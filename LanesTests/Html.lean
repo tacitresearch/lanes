@@ -433,6 +433,39 @@ def tests : List (String × Bool) :=
         && getHtmx.render == "<form hx-get=\"/search\"></form>"
         && !getPlain.render.contains "secret-tok"
         && !getHtmx.render.contains "secret-tok"
-        && postPlain.render == "<form method=\"post\" action=\"/search\"><input type=\"hidden\" name=\"csrf\" value=\"secret-tok\"></form>") ]
+        && postPlain.render == "<form method=\"post\" action=\"/search\"><input type=\"hidden\" name=\"csrf\" value=\"secret-tok\"></form>"),
+    ("form: parseOption, present, nonNegInt64, failOn, and runFirst cover valid, negative, overflow, and non-numeric fields",
+      let reqOf (fields : List (String × String)) : Http.Request :=
+        { method := .post, path := ["submit"], body := (Http.encodeForm fields).toUTF8 }
+      let p : Form.Parser (Http.Slug × String × Int64) := do
+        let sl ← Form.parseOption "slug" Http.Slug.ofString? "bad slug"
+        let pw ← Form.present "password" "missing password"
+        if pw.length < 4 then
+          Form.failOn "password" "too short"
+        let id ← Form.nonNegInt64 "id" "not an int" "out of range"
+        return (sl, pw, id)
+      let ok0 := Form.runFirst p (reqOf [("slug", "hello"), ("password", "  ab"), ("id", "0")])
+      let okMax := Form.runFirst (Form.nonNegInt64 "id" "not an int" "out of range")
+        (reqOf [("id", "9223372036854775807")])
+      let negErr := Form.runFirst p (reqOf [("slug", "hello"), ("password", "abcd"), ("id", "-1")])
+      let overErr := Form.runFirst p
+        (reqOf [("slug", "hello"), ("password", "abcd"), ("id", "9223372036854775808")])
+      let nanErr := Form.runFirst p (reqOf [("slug", "hello"), ("password", "abcd"), ("id", "abc")])
+      let slugErr := Form.runFirst p (reqOf [("slug", "../x"), ("password", "abcd"), ("id", "1")])
+      let shortErr := Form.runFirst p (reqOf [("slug", "hello"), ("password", ""), ("id", "1")])
+      let fallbackErr := Form.runFirst (Form.fail : Form.Parser Nat) (reqOf []) "fallback"
+      let errOf {α : Type} : Except String α → Option String
+        | .error e => some e
+        | .ok _ => none
+      (match ok0 with
+        | .ok (sl, pw, n) => sl.text == "hello" && pw == "  ab" && n == 0
+        | .error _ => false)
+        && okMax.toOption == some Int64.maxValue
+        && errOf negErr == some "out of range"
+        && errOf overErr == some "out of range"
+        && errOf nanErr == some "not an int"
+        && errOf slugErr == some "bad slug"
+        && errOf shortErr == some "too short"
+        && errOf fallbackErr == some "fallback") ]
 
 end LanesTests.Html

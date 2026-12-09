@@ -65,7 +65,6 @@ public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
 public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Lib.TimerQueue
-public import Lanes.Runtime.IO.Clock
 public import Lanes.Runtime.IO.Environment
 public import Lanes.Runtime.IO.Log
 public import Lanes.Runtime.IO.Signal
@@ -114,7 +113,6 @@ public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.Waiting
-public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.CoresTypes

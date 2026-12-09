@@ -6,7 +6,7 @@ module
 
 public import Lanes.Db.Basic
 
-/-! Deterministic PostgreSQL and SQLite DDL generation directly from `Db.Schema`, including foreign keys. -/
+/-! Deterministic PostgreSQL and SQLite DDL generation directly from `Db.Schema`. -/
 
 @[expose] public section
 
@@ -76,7 +76,7 @@ def postgresCreateIndex (t : Table) (i : Index) (ifAbsent : Bool := false)
 def postgresTableStmts (t : Table) (ifAbsent : Bool := false) : List String :=
   postgresCreateTable t ifAbsent :: t.indexes.map (postgresCreateIndex t · ifAbsent)
 
-private def postgresSequence (name : String := "lanes_ids") (block : Nat := 1024) : String :=
+def postgresSequenceStmt (name : String := "lanes_ids") (block : Nat := 1024) : String :=
   s!"CREATE SEQUENCE {quote name} AS bigint INCREMENT BY {block} MINVALUE 1 NO CYCLE"
 
 /-- PostgreSQL DDL for `lanes_announced`, used by live queries (`Postgres.Live`). -/
@@ -90,7 +90,7 @@ def postgresMigrationsTable : String :=
 @[no_expose] def postgresSchemaStmts (schema : Schema) (sequences : List (String × Nat) := [])
     (includeAnnounced : Bool := false) (ifAbsent : Bool := false) : List String :=
   let tables := schema.flatMap (postgresTableStmts · ifAbsent)
-  let seqs := sequences.map fun (name, block) => postgresSequence name block
+  let seqs := sequences.map fun (name, block) => postgresSequenceStmt name block
   let ann := if includeAnnounced || schema.any (·.live) then [postgresAnnouncedTable] else []
   tables ++ seqs ++ ann
 

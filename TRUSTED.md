@@ -217,12 +217,12 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 252 lines\
+`Lanes/Web/IO/Cores.lean`, 257 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 170 lines\
-`Lanes/Web/IO/Cores/Types.lean`, 89 lines\
+`Lanes/Web/IO/Cores/Types.lean`, 94 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 762 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 763 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -321,13 +321,13 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
-`Lanes/Db/IO/Backend.lean`, 64 lines\
+`Lanes/Db/IO/Backend.lean`, 171 lines\
 `Lanes/Runtime/IO/Runner.lean`, 223 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
-`Lanes/Web/IO/Router/Run.lean`, 62 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 232 lines\
-`Lanes/Web/IO/App.lean`, 198 lines
+`Lanes/Web/IO/Router/Run.lean`, 57 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 229 lines\
+`Lanes/Web/IO/App.lean`, 207 lines
 
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -354,7 +354,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 382 lines\
+`Lanes/Web/IO/Live.lean`, 386 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -392,7 +392,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 234 lines
+`Lanes/Db/IO/Memory.lean`, 187 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -442,39 +442,38 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 151 lines
+`Lanes/Web/IO/SignIn.lean`, 225 lines
 
 - **Trusted:**
-  - It prints no secrets (only a startup warning if a shared `key` is set without `claimUsed`).
+  - It prints no secrets.
   - When `secure = true`, `SignIn.start` rejects `http://` provider URLs so client secrets and
     Bearer tokens are never sent in cleartext.
-  - Its key (unless a shared `key` is configured) and the state of each sign-in begun are 32 random bytes.
+  - The state of each sign-in begun (`SignIn.begin`) is 32 random bytes, tagged under the
+    configured `key`.
   - It calls the URLs of the provider it was configured with.
-  - `SignIn.finish` answers its caller a verified `OAuth.Identity` or a `Refusal`; no
-    authorization code, token or client secret enters the system.
-  - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
-    answer of the call it asked for, and decides nothing between them:
-    - `claim` the provider's name, the states used as the callback arrives, and the wall-clock time
-      it arrived, atomically claiming the state locally (and via `claimUsed` when configured)
-      before contacting the provider's token endpoint;
-    - the token endpoint the form `claim` gave, and `exchanged` its answer;
-    - `known` the ticket `claim` gave, a fresh wall-clock time read after the token and key
-      exchanges, the issuers `exchanged` named, and the keys `Keys.claim` and `Keys.put` gave
+  - `OAuth.subRouter` validates the callback purely (`Callback.validate`) and claims `ticket.state`
+    in the application's store via its `TxnM` command (`OAuthStates.claimM`) *before* handing the
+    code exchange off the core to `SignIn.runExt` (`SignIn.exchange`), which answers a verified
+    `OAuth.Identity` or a `Refusal`; no authorization code, token or client secret enters the
+    system.
+  - `SignIn.exchange` gives each stage of `Lanes/Web/Auth/Callback.lean` what `Callback.validate`
+    and the stage before gave and the answer of the call it asked for, and decides nothing between
+    them:
+    - the token endpoint the form `Callback.validate` gave, and `exchanged` its answer;
+    - `known` the ticket `Callback.validate` gave, a fresh wall-clock time read after the token and
+      key exchanges, the issuers `exchanged` named, and the keys `Keys.claim` and `Keys.put` gave
       under the provider's name;
     - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
       their answers;
-    - `finish` the ticket `claim` gave and a fresh wall-clock time read after the identity was
-      known.
-  - The claim of a state and each decision on a provider's keys is one `modifyGet`.
+    - `Callback.finish` the ticket `Callback.validate` gave and a fresh wall-clock time read after
+      the identity was known.
+  - Each decision on a provider's cached JWK Set keys is one `modifyGet`, a losable cache in
+    process memory.
   - A call that fails for a reason other than no answer from the provider is the server's
     `500`.
   - That nobody without the key makes a ticket is HMAC-SHA-256's (`Auth.sign`).
-  - Without a shared `key` and `claimUsed`, the key and the states used are in memory, and a
-    restart refuses the callbacks of sign-ins begun before it.
-- **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
-  fetch of the keys that fails while keys are held; a restart between a sign-in's start and its
-  callback. `LanesTests/OAuth.lean` runs the flow end to end against a fake provider, one callback
-  at a time.
+- **Not tested:** A fetch of the keys that fails while keys are held. `LanesTests/OAuth.lean` runs
+  the flow end to end against a fake provider.
 
 ### What the server tells its operators
 
@@ -559,13 +558,6 @@ Trusted of every C file (`native/`):
 - **Trusted:** A line is written whole, with its newline. The clock read is the wall clock
   (`Clock.wallMsOrZero`). A write that fails is dropped.
 
-### The clock adapter's handler
-
-`Lanes/Runtime/IO/Clock.lean`, 33 lines
-
-- **Trusted:** It hands back the wall clock's time, never earlier than one it gave, nor
-  earlier than the floor it was started with.
-
 ### Reading the environment
 
 `Lanes/Runtime/IO/Environment.lean`, 39 lines
@@ -617,7 +609,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 `Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 49 lines
+`Lanes/Services/Postgres/IO/App.lean`, 53 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -697,8 +689,8 @@ the store `main` chooses.
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 439 lines\
-`Lanes/Services/Sqlite/IO/App.lean`, 34 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 390 lines\
+`Lanes/Services/Sqlite/IO/App.lean`, 32 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
@@ -836,7 +828,7 @@ the store `main` chooses.
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
 `Lanes/Services/Postgres/CoreState.lean`, 268 lines\
-`Lanes/Web/LiveState.lean`, 501 lines\
+`Lanes/Web/LiveState.lean`, 515 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
 `Lanes/Web/ServerConfig.lean`, 106 lines
 

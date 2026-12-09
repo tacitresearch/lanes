@@ -21,7 +21,7 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
     (s : Settings := settings) (cfg : Config := Rookery.Check.config) :
-    Loopback (QueryM RookeryDb RookeryError) Cmd RookeryDb PasswordExt RookeryError :=
+    Loopback RookeryDb Cmd PasswordExt RookeryError :=
   { router := Web.router cfg s
     runQuery := fun m d q =>
       match q.run m (fun i => Int64.ofNat i) 0 d with
@@ -92,7 +92,6 @@ def liveAt (at_ms : Nat) : Http.Request :=
 
 def tests : List (String × Bool) :=
   let csrf := Auth.formToken settings.keys (sessionOf ann 7)
-  let anonCsrf := Auth.formToken settings.keys ""
   let lb0 := mkLoopback seededDb (now_ms := 1500 * 1000)
   -- Full SSR home + static CSS + PRG post + Flash consumption/clearing + HTMX fragment
   let (lb1, homeLoggedIn) := lb0.send
@@ -124,12 +123,12 @@ def tests : List (String × Bool) :=
   -- End-to-end browser signup + PRG flash + login + token + API idempotency + keyset pagination
   let lbFresh := mkLoopback RookeryDb.empty (now_ms := 2000 * 1000)
   let (lbS1, signUpResp) := lbFresh.send
-    (webPost "signup" [("name", "bob"), ("password", "bob password"), ("bot", "yes"), ("csrf", anonCsrf)] none)
+    (webPost "signup" [("name", "bob"), ("password", "bob password"), ("bot", "yes")] none)
   let signUpFlash := (setCookieValue signUpResp settings.flash.cookie).getD ""
   let (lbS2, loginWithFlash) := lbS1.send
     (request .get ["login"] [("cookie", s!"{settings.flash.cookie}={signUpFlash}")])
   let (lbS3, logInResp) := lbS2.send
-    (webPost "login" [("name", "bob"), ("password", "bob password"), ("csrf", anonCsrf)] none)
+    (webPost "login" [("name", "bob"), ("password", "bob password")] none)
   let bobCk := (setCookieValue logInResp sessionCookie).getD ""
   let bobSid := match lbS3.db.sessions.entries.head? with | some (k, _) => k | none => 0
   let bobCsrf := Auth.formToken settings.keys (sessionOf bob bobSid)
@@ -150,12 +149,16 @@ def tests : List (String × Bool) :=
     | .ok (_, d, _) => d
     | .error _ => RookeryDb.empty
   let (lbRehash, rehashLogin) := (mkLoopback dbOther (now_ms := 3000 * 1000)).send
-    (webPost "login" [("name", "ann"), ("password", "longenough"), ("csrf", anonCsrf)] none)
+    (webPost "login" [("name", "ann"), ("password", "longenough")] none)
   -- Negative security & boundary cases
   let forged := (cookieOf ann 7).replace ".7.ann" ".7.bob"
   let (lbForged, forgedResp) := lb0.send (webPost "post" [("body", "hello"), ("csrf", csrf)] (some forged))
   let (lbBadCsrf, badCsrfResp) := lb0.send
     (webPost "post" [("body", "hello"), ("csrf", Auth.formToken settings.keys (sessionOf ann 8))] (some (cookieOf ann 7)))
+  let (lbCrossLogin, crossLoginResp) := lb0.send
+    { method := .post, path := ["login"]
+      headers := [("origin", "https://evil.example"), ("content-type", "application/x-www-form-urlencoded")]
+      body := "name=ann&password=longenough".toUTF8 }
   let (_, apiForged) := lb0.send
     (apiReq .post ["post"] ((apiToken settings ann 2 0).replace ".2.ann" ".2.bob") "{\"text\": \"hello\", \"seq\": 4}")
   let (_, apiCookie) := lb0.send
@@ -170,7 +173,11 @@ def tests : List (String × Bool) :=
   let big := toString (2 ^ 63)
   let (_, apiBigDel) := lb0.send
     (apiReq .post ["delete"] (apiToken settings bob 2 0) s!"\{\"id\": {big}, \"seq\": 5}")
-  [ ("loopback: GET / full-SSRs timeline with live region and security headers; static CSS has ETag",
+  [ ("migrations: pinned Migration.ofOps compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
+      migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
+        && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
+        && (Db.Migration.sqliteFiles migrations).map (·.1) == ["0001_initial"]),
+    ("loopback: GET / full-SSRs timeline with live region and security headers; static CSS has ETag",
       homeLoggedIn.status == 200 && contains homeLoggedIn.body "data-lanes-live=\"/timeline/live\""
         && homeLoggedIn.header? "x-content-type-options" == some "nosniff"
         && css.status == 200 && (css.header? "etag").isSome),
@@ -202,8 +209,9 @@ def tests : List (String × Bool) :=
       rehashLogin.status == 303 && (lbRehash.db.members.get "ann").map (·.hash) == some stored),
     ("loopback: forged cookie redirects 303 without touching DB",
       forgedResp.status == 303 && lbForged.db == lb0.db),
-    ("loopback: form token of another session returns 403 without touching DB",
-      badCsrfResp.status == 403 && lbBadCsrf.db == lb0.db),
+    ("loopback: form token of another session and cross-origin anonymous login return 403 without touching DB",
+      badCsrfResp.status == 403 && lbBadCsrf.db == lb0.db
+        && crossLoginResp.status == 403 && lbCrossLogin.db == lb0.db),
     ("loopback: forged API token and session cookie on /api/* return 401; missing seq returns 400",
       apiForged.status == 401 && apiCookie.status == 401 && apiNoSeq.status == 400),
     ("loopback: post over 280 chars is rejected via PRG flash without mutating DB",
@@ -213,7 +221,7 @@ def tests : List (String × Bool) :=
     ("loopback: wrong HTTP method returns 405 Method Not Allowed",
       methodNotAllowed.status == 405 && (methodNotAllowed.header? "allow").isSome),
     ("loopback: delete refuses post ids >= 2^63 on both web and API",
-      ((webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7))).parseForm deleteForm).toOption.isNone
+      (Form.runFirst deleteForm (webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7)))).toOption.isNone
         && apiBigDel.status == 400),
     ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
       check settings salt rfl "longenough" (some stored) == .right stored none

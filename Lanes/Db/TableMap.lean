@@ -8,7 +8,7 @@ public import Std
 
 /-!
 Production typed finite-map table model (`TableMap K V`) with primary-key uniqueness by
-construction, SQL pattern/nullability/set predicates (`Pred`), relational query/DML operations,
+construction, SQL `LIKE` / `ILIKE` pattern matchers, relational query/DML operations,
 cardinality monotonicity lemmas, and lens-based `TableRef Db K V` handles with disjoint-table
 framing.
 -/
@@ -17,7 +17,7 @@ framing.
 
 namespace Lanes.Db
 
-/-! ## SQL pattern predicates (`LIKE` / `ILIKE` / `IS NULL` / `!=` / `= ANY`) -/
+/-! ## SQL pattern predicates (`LIKE` / `ILIKE`) -/
 
 /-- Polynomial-time (`O(|pat| * |text|)`) DP matcher for SQL `LIKE` (`%` and `_` wildcards),
 avoiding exponential backtracking on repeated `%` patterns. -/
@@ -49,28 +49,6 @@ private def matchLikeChars (pat text : List Char) : Bool := Id.run do
 /-- Case-insensitive SQL `ILIKE` pattern match. -/
 def sqlILike (text pat : String) : Bool :=
   sqlLike text.toLower pat.toLower
-
-namespace Pred
-
-def isNull {V A : Type} (proj : V → Option A) : V → Bool := fun v => (proj v).isNone
-def isNotNull {V A : Type} (proj : V → Option A) : V → Bool := fun v => (proj v).isSome
-def eq {V A : Type} [BEq A] (proj : V → A) (a : A) : V → Bool := fun v => proj v == a
-def ne {V A : Type} [BEq A] (proj : V → A) (a : A) : V → Bool := fun v => proj v != a
-def lt {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a == .lt
-def le {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a != .gt
-def gt {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a == .gt
-def ge {V A : Type} [Ord A] (proj : V → A) (a : A) : V → Bool := fun v => Ord.compare (proj v) a != .lt
-def anyOf {V A : Type} [BEq A] (proj : V → A) (vals : List A) : V → Bool :=
-  fun v => vals.contains (proj v)
-def like {V : Type} (proj : V → String) (pat : String) : V → Bool :=
-  fun v => sqlLike (proj v) pat
-def ilike {V : Type} (proj : V → String) (pat : String) : V → Bool :=
-  fun v => sqlILike (proj v) pat
-def andP {V : Type} (p q : V → Bool) : V → Bool := fun v => p v && q v
-def orP {V : Type} (p q : V → Bool) : V → Bool := fun v => p v || q v
-def notP {V : Type} (p : V → Bool) : V → Bool := fun v => !(p v)
-
-end Pred
 
 /-! ## Typed finite map `TableMap` (unique primary keys by construction) -/
 
@@ -190,10 +168,6 @@ def existsWhere (m : TableMap K V) (p : V → Bool) : Bool :=
 
 def filter (m : TableMap K V) (p : V → Bool) : List V :=
   (m.entries.filter (fun kv => p kv.2)).map Prod.snd
-
-/-- `SELECT ... WHERE proj = ANY($1::type[])`. -/
-def whereIn {A : Type} [BEq A] (m : TableMap K V) (proj : V → A) (vals : List A) : List V :=
-  m.filter (Pred.anyOf proj vals)
 
 /-- `SELECT ... WHERE p ORDER BY cmp LIMIT limit` (ordering decoupled from `IN` / `= ANY`). -/
 def scanInOrder (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool) (limit : Nat) : List V :=

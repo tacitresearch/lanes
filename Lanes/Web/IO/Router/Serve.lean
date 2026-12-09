@@ -17,13 +17,13 @@ namespace Lanes.Http
 open Lanes.Db Std.Async
 open Lanes.Runtime (ReqId)
 
-universe u v
+universe v
 
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, the work
 it sent off the core by request, and the sources of the streams it holds. -/
-private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
-  cfg : Serving.Config Q Cmd Ext E
-  driver : Cores.Driver Q Cmd E
+private structure Shell (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
+  cfg : Serving.Config S Cmd Ext E
+  driver : Cores.Driver S Cmd E
   opts : ServeOptions Ext
   live : Option Live.Shell
   place : Cores.Place
@@ -33,9 +33,9 @@ private structure Shell (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Typ
   /-- Steps the source of each stream on the core. -/
   sources : IO.Ref (Std.HashMap ReqId (BaseIO Serving.Stepped))
 
-variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+variable {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
 
-private def Shell.moment (sh : Shell Q Cmd Ext E) : BaseIO Moment := do
+private def Shell.moment (sh : Shell S Cmd Ext E) : BaseIO Moment := do
   let now ← sh.place.wall_ms
   let seed := match ← (Random.randomUInt64).toBaseIO with
     | .ok s => s
@@ -43,7 +43,7 @@ private def Shell.moment (sh : Shell Q Cmd Ext E) : BaseIO Moment := do
   return { now_ms := now, seed }
 
 /-- Run `work` off the core for `id`, cancellable until it is told. -/
-private def Shell.offload {γ : Type} (sh : Shell Q Cmd Ext E) (id : ReqId) (work : IO γ)
+private def Shell.offload {γ : Type} (sh : Shell S Cmd Ext E) (id : ReqId) (work : IO γ)
     (told : Except Serving.Lost γ → BaseIO Unit) : BaseIO Unit := do
   let out ← IO.mkRef (none : Option γ)
   let cancel ← sh.place.offloadCancellable (do out.set (some (← work))) fun t => do
@@ -61,27 +61,28 @@ private def Shell.offload {γ : Type} (sh : Shell Q Cmd Ext E) (id : ReqId) (wor
 mutual
 
 /-- Tell the core's step `input` and perform what it says; the answer to a pull, if it was one. -/
-private partial def Shell.feed (sh : Shell Q Cmd Ext E) (input : Serving.Input Q Cmd Ext E) :
+private partial def Shell.feed (sh : Shell S Cmd Ext E) (input : Serving.Input S Cmd Ext E) :
     BaseIO (Option Response) := do
   let (state, effects) := Serving.step sh.cfg (← sh.state.get) input
   sh.state.set state
   sh.performAll effects
 
-private partial def Shell.performAll (sh : Shell Q Cmd Ext E) :
-    List (Serving.Effect Q Cmd Ext E) → BaseIO (Option Response)
+private partial def Shell.performAll (sh : Shell S Cmd Ext E) :
+    List (Serving.Effect S Cmd Ext E) → BaseIO (Option Response)
   | [] => pure none
   | e :: rest => do
     let first ← sh.perform e
     let later ← sh.performAll rest
     return first <|> later
 
-private partial def Shell.perform (sh : Shell Q Cmd Ext E) :
-    Serving.Effect Q Cmd Ext E → BaseIO (Option Response)
+private partial def Shell.perform (sh : Shell S Cmd Ext E) :
+    Serving.Effect S Cmd Ext E → BaseIO (Option Response)
   | .answer id response => do
     sh.place.answer (id, response)
     return none
   | .ask id ask k offCore => do
-    if let some request := (← sh.state.get).running[id]? then sh.ask id request ask k offCore
+    if let some (request, kind) := (← sh.state.get).running[id]? then
+      sh.ask id request kind ask k offCore
     return none
   | .subscribe id request offCore => do
     match sh.live with
@@ -118,16 +119,17 @@ private partial def Shell.perform (sh : Shell Q Cmd Ext E) :
     if let some runner := sh.live then runner.disconnect id
     return none
 
-private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : Request) :
-    {γ : Type} → Db.Program.Ask Q Cmd (OffloadOp Ext) E Empty Empty γ →
-    (γ → Serving.Program Q Cmd Ext E) → Bool → BaseIO Unit
+private partial def Shell.ask (sh : Shell S Cmd Ext E) (id : ReqId) (request : Request)
+    (kind : String) :
+    {γ : Type} → Db.Program.Ask (QueryM S E) Cmd (OffloadOp Ext) E Empty Empty γ →
+    (γ → Serving.Program S Cmd Ext E) → Bool → BaseIO Unit
   | _, .query q, k, _ => do
-    sh.driver.query id (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+    sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
   | _, .txn c, k, _ => do
     sh.driver.txn id (← sh.moment) c fun o => discard <| sh.feed (.resumed id (k o))
   | _, .watch q, k, _ => do
     match sh.driver.watchQuery with
-    | some watch => watch id (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+    | some watch => watch id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
     | none => discard <| sh.feed (.lost id .failed)
   | _, .call call _, _, _ => nomatch call
   | _, .offload op, k, offCore => do
@@ -143,7 +145,7 @@ private partial def Shell.ask (sh : Shell Q Cmd Ext E) (id : ReqId) (request : R
 
 /-- What steps `source` on the core for the stream of `id`: a step that needs work sends it off
 the core, and the part it gives is the next step's. -/
-private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
+private partial def Shell.source (sh : Shell S Cmd Ext E) (id : ReqId)
     (source : StreamSource Ext) : BaseIO (BaseIO Serving.Stepped) := do
   let at_ ← IO.mkRef (some source.init)
   let back ← IO.mkRef (none : Option (Except Serving.Lost (Option (ByteArray × source.State))))
@@ -172,13 +174,13 @@ private partial def Shell.source (sh : Shell Q Cmd Ext E) (id : ReqId)
 
 end
 
-/-- Serve an `Router Q Cmd Ext E` on per-core event loops over an on-loop
-`Cores.Backend Q Cmd E`, which `Site.serve` makes of a store. Each core decides with
+/-- Serve a `Router S Cmd Ext E` on per-core event loops over an on-loop
+`Cores.Backend S Cmd E`, which `Site.serve` makes of a store. Each core decides with
 `Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
 `Driver`, the other offloaded operations off the core, live subscriptions and pulls on the
 live machine, and each stream's source stepped on the core. Fails closed at startup if any two
 mounted endpoints share a name (`Router.duplicateNames`). -/
-def Site.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q Cmd E)
+def Site.serveBackend (router : Router S Cmd Ext E) (backend : Cores.Backend S Cmd E)
     (opts : ServeOptions Ext := {}) : Site where
   start _ wake := do
     let dups := router.duplicateNames
@@ -196,7 +198,7 @@ def Site.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q C
         if let some runner := live then runner.stop
       core := fun place => do
         let driver := backend.driver (← backend.openCore place.toLoopPlace)
-        let sh : Shell Q Cmd Ext E := {
+        let sh : Shell S Cmd Ext E := {
           cfg := { router, cores := place.cores, live := live.isSome
                    liveOffCore := live.any (·.opts.checkAuth.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
@@ -215,15 +217,10 @@ def Site.serveBackend (router : Router Q Cmd Ext E) (backend : Cores.Backend Q C
             discard <| sh.feed .stop
             driver.stop } }
 
-/-- Raw `TxnM` commands (used in direct store tests) report `"txn"`; application command types
-derive `Lanes.CmdKind` via `lanes_data inductive ... : Type → Type where ... deriving CmdKind`. -/
-instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
-  cmdKind _ := "txn"
-
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
 def Site.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (router : DbRouter S Cmd Ext E) (store : Db.Store S E)
+    (router : Router S Cmd Ext E) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (opts : ServeOptions Ext := {}) : Site :=

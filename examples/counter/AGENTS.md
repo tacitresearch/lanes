@@ -1,7 +1,7 @@
 # counter
 
 A [Lanes](https://github.com/tacitresearch/lanes) application built on the v0.1 stack (`DbM`,
-`lanes_data schema`, `DbRouter`, and on-loop `Site.serve`).
+`lanes_data schema`, `Http.Router`, and on-loop `Site.serve`).
 
 ```bash
 lake build --wfail
@@ -19,18 +19,18 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
 ## Architecture
 
 - **`Counter/Domain.lean`**: typed tables (`lanes_data structure`), schema (`lanes_data schema CounterDb`),
-  schema-generated PostgreSQL and SQLite DDL (`CounterDb.postgresDdl` / `CounterDb.sqliteDdl`),
+  append-only migrations (`migrations`, `Db.Migration.ofOps`),
   typed domain errors (`CounterError`), pure `QueryM` / `TxnM` operations (`readCount`,
   `incrementTxn`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
   Pure: no IO, no HTTP/HTML, no theorems.
-- **`Counter/Web.lean`**: typed `DbRouter` (`TypedRoute`, `DbSubRouter`, `AuthScheme`) whose
+- **`Counter/Web.lean`**: typed `Http.Router` (`TypedRoute`, `Http.SubRouter`, `AuthScheme`) whose
   routes issue `Cmd`s, HTML views with `<form route={...}>`, `Hx.*`, and a live region
   (`live={...}` / `data-lanes-live`), served directly on per-core event loops via `Http.Site.serve`
   over any `Db.Store`.
-- **`Main.lean`**: calls `Lanes.App.run` on `spec` (everything the application writes with),
-  with independent `Postgres.App.backend` and `Sqlite.App.backend`, reading environment config
-  once (`Environment.load`), verifying `CounterDb.schema` before listening, and wiring `/readyz`,
-  `/healthz`, `/metrics`, and `/_lanes/live`.
+- **`Main.lean`**: calls `Lanes.App.run` on `spec` (everything the application writes with) and
+  `migrations`, with independent `Postgres.App.backend` and `Sqlite.App.backend`, reading
+  environment config once (`Environment.load`), verifying `CounterDb.schema` before listening,
+  and wiring `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
 - **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: the application as `Check.Service.model` runs
   it (`service`: requests through `Web.router`), the model check's `properties`, and the theorems:
   `cmd_preserves` (`db_wp`), `within_always` (every state of `service`), `within_sql_always`

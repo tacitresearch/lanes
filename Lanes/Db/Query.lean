@@ -177,11 +177,10 @@ structure OrderSpec where
   order : Order := .asc
   deriving DecidableEq, Repr, Hashable
 
-/-- Rich v0.1 scan descriptor with arbitrary `SqlCond`s / `SqlWhere`, tuple keyset pagination,
+/-- Rich v0.1 scan descriptor with `SqlWhere`, tuple keyset pagination,
 and explicit `orderBy` decoupled from `= ANY`. -/
 structure RichScan where
   table : Table
-  conds : List (Nat × SqlCond) := []
   where_ : SqlWhere := .true_
   keyset : Option KeysetBound := none
   orderBy : List OrderSpec := []
@@ -191,9 +190,7 @@ structure RichScan where
 namespace RichScan
 
 def «matches» (s : RichScan) (r : Row) : Bool :=
-  s.conds.all (fun (n, c) => c.holds (r.getD n .null))
-    && s.where_.holds r
-    && s.keyset.all (·.holds r)
+  s.where_.holds r && s.keyset.all (·.holds r)
 
 def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Ordering :=
   let rec go : List OrderSpec → Ordering
@@ -219,10 +216,8 @@ def valid (s : RichScan) : Bool :=
       !kb.columns.isEmpty && kb.columns.length == kb.values.length
         && (kb.columns.zip kb.values).all fun (n, v) =>
           v != .null && s.table.columns[n]?.any (fun c => !c.nullable && c.admits v))
-    && s.conds.all (fun (n, c) => SqlWhere.condValid s.table n c)
     && s.where_.valid s.table
-    && ((s.conds.flatMap fun (_, c) => c.values).map Value.wireBytes).sum
-        + (s.where_.values.map Value.wireBytes).sum
+    && (s.where_.values.map Value.wireBytes).sum
         + (s.keyset.map fun kb => (kb.values.map Value.wireBytes).sum).getD 0 ≤ Table.rowBytes_max
 
 end RichScan
@@ -266,11 +261,11 @@ inductive SqlOp where
   | upsert (table : Table) (row : Row)
   | update (table : Table) (row : Row) (returning : Bool := false)
   | patch (table : Table) (key : Row) (sets : List (Nat × Value)) (returning : Bool := false)
-  | updateWhere (table : Table) (conds : List (Nat × SqlCond)) (sets : List (Nat × Value))
-      (returning : Bool := false) (extraWhere : SqlWhere := .true_)
+  | updateWhere (table : Table) (sets : List (Nat × Value))
+      (returning : Bool := false) (where_ : SqlWhere := .true_)
   | delete (table : Table) (key : Row) (returning : Bool := false)
-  | deleteWhere (table : Table) (conds : List (Nat × SqlCond)) (returning : Bool := false)
-      (extraWhere : SqlWhere := .true_)
+  | deleteWhere (table : Table) (returning : Bool := false)
+      (where_ : SqlWhere := .true_)
   deriving DecidableEq, Repr, Hashable
 
 def SqlOp.Ret : SqlOp → Type
@@ -282,12 +277,12 @@ def SqlOp.Ret : SqlOp → Type
   | .insert .. | .upsert .. => Bool
   | .update _ _ true | .patch _ _ _ true | .delete _ _ true => Option Row
   | .update _ _ false | .patch _ _ _ false | .delete _ _ false => Bool
-  | .updateWhere _ _ _ true _ | .deleteWhere _ _ true _ => List Row
-  | .updateWhere _ _ _ false _ | .deleteWhere _ _ false _ => Nat
+  | .updateWhere _ _ true _ | .deleteWhere _ true _ => List Row
+  | .updateWhere _ _ false _ | .deleteWhere _ false _ => Nat
 
 def SqlOp.table : SqlOp → Table
   | .get t _ | .insert t _ | .upsert t _ | .update t _ _
-  | .patch t _ _ _ | .updateWhere t _ _ _ _ | .delete t _ _ | .deleteWhere t _ _ _ => t
+  | .patch t _ _ _ | .updateWhere t _ _ _ | .delete t _ _ | .deleteWhere t _ _ => t
   | .scan s | .count s | .exists_ s | .aggregate s _ _ => s.table
 
 def SqlOp.writes : SqlOp → Bool
@@ -305,11 +300,11 @@ def SqlOp.valid : SqlOp → Bool
   | .patch t k sets _ =>
     t.valid && t.admitsKey k && !sets.isEmpty
       && sets.all (fun (n, v) => t.key ≤ n && t.columns[n]?.any (·.admits v))
-  | .updateWhere t conds sets _ extraWhere =>
-    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+  | .updateWhere t sets _ where_ =>
+    let sc : RichScan := { table := t, where_ }
     sc.valid && !sets.isEmpty
       && sets.all (fun (n, v) => t.key ≤ n && t.columns[n]?.any (·.admits v))
-  | .deleteWhere t conds _ extraWhere => ({ table := t, conds, where_ := extraWhere } : RichScan).valid
+  | .deleteWhere t _ where_ => ({ table := t, where_ } : RichScan).valid
 
 def aggInts (s : RichScan) (col : Nat) (rows : List Row) : List Int64 :=
   (rows.filter s.matches).filterMap fun r =>
@@ -359,8 +354,8 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
       else
         let rows' := rows.map fun x => if t.hasKey k x then r' else x
         match ret with | true => (some r', rows') | false => (true, rows')
-  | .updateWhere t conds sets ret extraWhere, rows =>
-    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+  | .updateWhere t sets ret where_, rows =>
+    let sc : RichScan := { table := t, where_ }
     let nextRows := rows.map fun r => if sc.matches r then applySets r sets else r
     let updated := (rows.filter sc.matches).map (applySets · sets)
     let ok := !(updated.any fun r => t.clashes nextRows r)
@@ -371,8 +366,8 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     | false => (finalUpdated.length, finalRows)
   | .delete t k false, rows => (rows.any (t.hasKey k), t.without k rows)
   | .delete t k true, rows => (rows.find? (t.hasKey k), t.without k rows)
-  | .deleteWhere t conds ret extraWhere, rows =>
-    let sc : RichScan := { table := t, conds, where_ := extraWhere }
+  | .deleteWhere t ret where_, rows =>
+    let sc : RichScan := { table := t, where_ }
     let removed := rows.filter sc.matches
     let kept := rows.filter (!sc.matches ·)
     match ret with
@@ -396,8 +391,8 @@ def SqlOp.toResult : (o : SqlOp) → o.Ret → SqlResult
   | .insert .., b | .upsert .., b => .bool b
   | .update _ _ true, r | .patch _ _ _ true, r | .delete _ _ true, r => .row r
   | .update _ _ false, b | .patch _ _ _ false, b | .delete _ _ false, b => .bool b
-  | .updateWhere _ _ _ true _, rs | .deleteWhere _ _ true _, rs => .rows rs
-  | .updateWhere _ _ _ false _, n | .deleteWhere _ _ false _, n => .count n
+  | .updateWhere _ _ true _, rs | .deleteWhere _ true _, rs => .rows rs
+  | .updateWhere _ _ false _, n | .deleteWhere _ false _, n => .count n
 
 /-- Pure SQL reference evaluator returning uniform `SqlResult` for `DbM.runViaSql` and
 SQL-lowering soundness proofs. -/

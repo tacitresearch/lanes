@@ -15,7 +15,7 @@ a service to record: its jumps and skew are what NTP and the kernel document.
 
 Against a token that expires `ttl_ms` after it is issued: Checked as the difference of two wall-clock readings, a token found
 expired is found valid again after the clock is set back, and the checker finds it; checked
-against the latest time seen (a floor, as `Clock.Wall` and the sessions' `seen_s` keep one), it
+against the latest time seen (a floor, as the sessions' `seen_s` keeps one), it
 never comes back. The bug is not there against a monotonic clock.
 -/
 

@@ -10,8 +10,8 @@ public import Init.Data.List.Lemmas
 Work in IO that a core's loop runs off its thread (issues #415, #555): the decisions that
 `Lanes/Web/IO/Cores.lean` performs, and their spec as a world (`World`, `step`). A call's work
 waits in one queue of the cores for one of a fixed set of threads, within one bound across the
-cores; what its waiter is told is `Told`, whatever the work returns. A request's `arrive` is one
-client (`classify`). `Lanes/Runtime/OffloadSound.lean` proves it.
+cores; what its waiter is told is `Told`, whatever the work returns.
+`Lanes/Runtime/OffloadSound.lean` proves it.
 -/
 
 @[expose] public section
@@ -73,28 +73,6 @@ inductive Told (β : Type) where
 def Outcome.told : Outcome β → Told β
   | .done result => .done result
   | .failed => .failed
-
-/-! ## A request's `arrive`, a client -/
-
-/-- What the core does with a request whose work in IO was told `told`. -/
-inductive Act (Q R : Type) where
-  | enter (request : Q)
-  | answer (response : R)
-  /-- Answer that the request could not be prepared. -/
-  | fail
-  /-- Answer that the request was not answered in time. -/
-  | expire
-  /-- Answer that the server is busy. -/
-  | refuse
-  deriving DecidableEq, Repr
-
-/-- A request's work returns the request to let in, or its answer. -/
-def classify : Told (Except R Q) → Act Q R
-  | .done (.ok request) => .enter request
-  | .done (.error response) => .answer response
-  | .failed => .fail
-  | .expired => .expire
-  | .stopped | .refused => .refuse
 
 /-! ## A core and its calls -/
 

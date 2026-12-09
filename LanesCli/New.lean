@@ -89,7 +89,7 @@ def moduleName (name : String) : String :=
 
 /-- Module names reserved by Lean, Lake, Lanes, or the generated application layout. -/
 def reservedModuleNames : List String :=
-  ["Lanes", "Main", "Proofs", "Tests", "Migrations",
+  ["Lanes", "Main", "Proofs", "Tests", "Test", "Testing", "Examples", "Semantics", "Migrations",
     "Init", "Std", "Lean", "Lake",
     "Type", "Prop", "Sort"]
 

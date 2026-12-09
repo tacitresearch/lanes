@@ -74,12 +74,12 @@ theorem settle_amount {o o' : Order} {amount : Int64} {status : Payments.Status}
 
 /-! ## Schema migration, idempotency replay / payload mismatch, and atomic `onEnd` -/
 
-/-- The initial migration creates `ShopDb.schema` with every table empty, and `ShopDb.empty`
-satisfies `AllKeyed ∧ Charged`. -/
+/-- The shop's pinned migrations (`Shop.migrations`) create `ShopDb.schema` with every table empty,
+and `ShopDb.empty` satisfies `AllKeyed ∧ Charged`. -/
 theorem first_keeps :
-    let m := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
-    m.schema [] = ShopDb.schema ∧
-    (∀ t ∈ ShopDb.schema, (m.apply (Db.empty [])).rows t.name = []) ∧
+    migrations.foldl (fun s m => m.schema s) [] = ShopDb.schema ∧
+    (∀ t ∈ ShopDb.schema,
+      (migrations.foldl (fun db m => m.apply db) (Db.empty [])).rows t.name = []) ∧
     ShopInv ShopDb.empty := by
   refine ⟨by decide, ?_, shopInv_empty⟩
   intro t ht

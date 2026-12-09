@@ -15,6 +15,15 @@ lanes_data structure ChatLine where
 lanes_data schema ChatDb where
   lines : Rows lines
 
+def migrations : List Db.Migration :=
+  [ Migration.ofOps "0001_initial"
+      [ .createTable
+          { name := "lines"
+            columns :=
+              [ { name := "id", ty := .int }
+              , { name := "body", ty := .text } ]
+            key := 1 } ] ]
+
 /-- Lines the page shows: the latest `shown_max`. -/
 def shown_max : Nat := 50
 

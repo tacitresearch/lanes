@@ -3,9 +3,9 @@ import Lanes
 /-!
 # Counter domain
 
-Typed schema (`lanes_data schema`), pure `QueryM` / `TxnM` operations with typed domain aborts
-(`CounterError`), the commands the store runs (`Cmd`, `cmdHandler`, `spec`), and the `Within` invariant, written
-once for the checks (`within`).
+Typed schema (`lanes_data schema`), append-only migrations (`Migration.ofOps`), pure `QueryM` /
+`TxnM` operations with typed domain aborts (`CounterError`), the commands the store runs (`Cmd`,
+`cmdHandler`, `spec`), and the `Within` invariant, written once for the checks (`within`).
 Pure: no IO, no HTTP/HTML, and no theorems.
 -/
 
@@ -21,6 +21,14 @@ lanes_data structure Count where
 
 lanes_data schema CounterDb where
   counts : Rows counts
+
+/-- Append-only database migrations; add new `0002_...` entries for schema changes rather than
+editing earlier ones so existing databases keep their recorded migration checksums. -/
+def migrations : List Migration :=
+  [ Migration.ofOps "0001_initial"
+      [ .createTable
+          { name := "counts", key := 1
+            columns := [{ name := "name", ty := .text }, { name := "value", ty := .int }] } ] ]
 
 inductive CounterError where
   | outOfBounds (current : Int64) (limit : Int64)

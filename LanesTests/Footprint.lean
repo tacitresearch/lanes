@@ -22,18 +22,18 @@ def posts : Table :=
 def row (id author : Int64) (body : String := s!"p{id}") : Row := [.int id, .int author, .text body]
 
 def ofAuthor (author : Int64) (limit : Nat := 10) : SqlOp :=
-  .scan { table := posts, conds := [(1, .eq (.int author))], limit }
+  .scan { table := posts, where_ := .atom 1 (.eq (.int author)), limit }
 
 def byId (id : Int64) : SqlOp := .get posts [.int id]
 
 def after (id : Int64) : SqlOp :=
-  .scan { table := posts, conds := [(0, .gt (.int id))], limit := 10 }
+  .scan { table := posts, where_ := .atom 0 (.gt (.int id)), limit := 10 }
 
 def newestBelow (id : Int64) : SqlOp :=
-  .scan { table := posts, conds := [(0, .lt (.int id))], orderBy := [{ column := 0, order := .desc }], limit := 1 }
+  .scan { table := posts, where_ := .atom 0 (.lt (.int id)), orderBy := [{ column := 0, order := .desc }], limit := 1 }
 
 def authorsFrom (author : Int64) : SqlOp :=
-  .scan { table := posts, conds := [(1, .ge (.int author))], limit := 2 }
+  .scan { table := posts, where_ := .atom 1 (.ge (.int author)), limit := 2 }
 
 def db (rows : List Row) : Db := (Db.empty [posts]).setRows posts.name rows
 

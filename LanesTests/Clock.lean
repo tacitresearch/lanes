@@ -7,10 +7,9 @@ import Lanes.Check
 import Lanes.Model
 
 /-!
-An adapter end to end: a stamper that asks the clock adapter for the time. Its property is
-model-checked against what a monotonic clock may do (`monotonic`, an `Rpc.Server` asked a
-question and answering it with a time no earlier than the last it gave), and a real run with the real clock is checked to be
-one of the runs that model allows.
+A stamper model-checked against a monotonic clock (`monotonic`, an `Rpc.Server` answering with a
+time no earlier than the last it gave), plus live checks of `Clock.checkWallMs`, `Clock.wallMs`,
+and `Random`.
 -/
 
 namespace LanesTests.Clock
@@ -86,33 +85,20 @@ def tests : List (String × Bool) :=
       | some (.violated "no stamp is ahead of the clock" _) => true
       | _ => false) ]
 
-/-- Later than any wall clock will say while this test is of use. -/
-def future : Nat := 99999999999999
-
 def live : Async (List (String × Bool)) := do
-  let clock ← Lanes.Clock.Wall.start future
-  let mut stamps : List Nat := []
-  let mut events : List TraceItem := []
-  for id in [0:20] do
-    let t ← clock.now
-    stamps := stamps ++ [t]
-    events := events ++ [.inr (.stamp id), .inl (.ask id), .inr (.time id t), .inl (.stamped id t)]
   let errFail ← (Lanes.Clock.checkWallMs (.error (IO.userError "clock failed"))).toBaseIO
   let zeroFail ← (Lanes.Clock.checkWallMs (.ok 0)).toBaseIO
   let negFail ← (Lanes.Clock.checkWallMs (.ok (-100))).toBaseIO
   let posOk ← (Lanes.Clock.checkWallMs (.ok 1700000000000)).toBaseIO
   let wallOk ← Lanes.Clock.wallMs
+  let wallSOk ← Lanes.Clock.wallS
+  let wallOrZeroOk ← Lanes.Clock.wallMsOrZero
   let randBytes ← Lanes.Random.randomBytes 16
   let _ ← Lanes.Random.randomUInt64
   return [
-    ("clock: the real clock does only what its model allows", World.allows events),
-    ("clock: every stamp was given, in non-decreasing order",
-      stamps.length == 20 && stamps.Pairwise (· ≤ ·) && stamps.all (· > 0)),
-    ("clock: a clock started with a floor gives no time before it",
-      stamps.all (future ≤ ·)),
     ("clock: checkWallMs fails closed on clock error, epoch 0, and negative timestamps",
       (errFail matches .error _) && (zeroFail matches .error _) && (negFail matches .error _)
-        && (posOk matches .ok 1700000000000) && wallOk > 0),
+        && (posOk matches .ok 1700000000000) && wallOk > 0 && wallSOk > 0 && wallOrZeroOk > 0),
     ("random: Random.randomBytes returns requested length and decodes big-endian integers",
       randBytes.size == 16
         && Lanes.Random.natOfBytes ⟨#[1, 2]⟩ == 258

@@ -139,6 +139,82 @@ theorem depositTxn_commits (acctId amount : Int64) (db : LedgerDb) (m : Moment) 
     | none => db_wp
     | some acct => db_wp
 
+/-! ## Mixed logged + `unlogged` `Store.invariant_sql` crash soundness -/
+
+lanes_data structure DurableCount where
+  id : Int64
+  total : Int64
+  deriving DecidableEq, Repr, Hashable
+  table durable_counts key id
+
+lanes_data structure UnloggedSlot where
+  id : Int64
+  hits : Int64
+  deriving DecidableEq, Repr, Hashable
+  unlogged table unlogged_slots key id
+
+lanes_data schema MixedCrashDb where
+  counts : Rows durable_counts
+  slots : Rows unlogged_slots
+
+inductive MixedCrashCmd : Type → Type where
+  | setZero (id : Int64) : MixedCrashCmd Unit
+  | recordHit (id : Int64) : MixedCrashCmd Unit
+
+def mixedCrashHandler : CmdHandler MixedCrashDb String MixedCrashCmd where
+  run
+    | .setZero id => MixedCrashDb.countsRef.upsert_ { id, total := 0 }
+    | .recordHit id => MixedCrashDb.slotsRef.upsert_ { id, hits := 1 }
+
+def LoggedNonNeg (s : MixedCrashDb) : Prop :=
+  s.counts.Every fun r => 0 ≤ r.total.toInt
+
+def UnloggedBounded (s : MixedCrashDb) : Prop :=
+  s.slots.Every fun r => r.hits.toInt ≤ 100
+
+theorem mixedCrashHandler_preserves_logged :
+    CmdPreserves mixedCrashHandler.run LoggedNonNeg
+  | _, .setZero id => by
+    intro m db hinv
+    dsimp only [mixedCrashHandler]
+    unfold LoggedNonNeg
+    db_wp [MixedCrashDb.countsRef_setMap, MixedCrashDb.countsRef_getMap]
+    exact TableMap.every_upsert hinv (by dsimp; decide)
+  | _, .recordHit id => by
+    intro m db hinv
+    dsimp only [mixedCrashHandler]
+    unfold LoggedNonNeg
+    db_wp [MixedCrashDb.slotsRef_setMap]
+    exact hinv
+
+theorem mixedCrashHandler_preserves_unlogged :
+    CmdPreserves mixedCrashHandler.run UnloggedBounded
+  | _, .setZero id => by
+    intro m db hinv
+    dsimp only [mixedCrashHandler]
+    unfold UnloggedBounded
+    db_wp [MixedCrashDb.countsRef_setMap]
+    exact hinv
+  | _, .recordHit id => by
+    intro m db hinv
+    dsimp only [mixedCrashHandler]
+    unfold UnloggedBounded
+    db_wp [MixedCrashDb.slotsRef_setMap, MixedCrashDb.slotsRef_getMap]
+    exact TableMap.every_upsert hinv (by dsimp; decide)
+
+theorem mixedCrash_logged_invariant_sql :
+    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Db.empty MixedCrashDb.schema)).Invariant
+      (fun w => ∃ s : MixedCrashDb, Tables.Rep s w.db ∧ LoggedNonNeg s) :=
+  Store.invariant_sql MixedCrashDb.rep_empty (TableMap.every_empty _)
+    mixedCrashHandler_preserves_logged
+
+theorem mixedCrash_unlogged_invariant_sql :
+    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Db.empty MixedCrashDb.schema)).Invariant
+      (fun w => ∃ s : MixedCrashDb, Tables.Rep s w.db ∧ UnloggedBounded s) :=
+  Store.invariant_sql MixedCrashDb.rep_empty (TableMap.every_empty _)
+    mixedCrashHandler_preserves_unlogged
+    (fun _ _ => TableMap.every_empty _)
+
 /-! ## Executable checks -/
 
 def sampleMap : TableMap Int64 Account :=
@@ -150,12 +226,12 @@ def sampleMap : TableMap Int64 Account :=
 
 def testTableMap : Bool :=
   let m := sampleMap
-  let nulls := m.countWhere (Pred.isNull (·.tag))
-  let nonNulls := m.countWhere (Pred.isNotNull (·.tag))
-  let likes := m.countWhere (Pred.like (·.name) "Ali%")
-  let ilikes := m.countWhere (Pred.ilike (·.name) "ali%")
-  let nes := m.countWhere (Pred.ne (·.name) "Bob")
-  let anys := m.countWhere (Pred.anyOf (·.id) [1, 3])
+  let nulls := m.countWhere (fun a => a.tag.isNone)
+  let nonNulls := m.countWhere (fun a => a.tag.isSome)
+  let likes := m.countWhere (fun a => sqlLike a.name "Ali%")
+  let ilikes := m.countWhere (fun a => sqlILike a.name "ali%")
+  let nes := m.countWhere (fun a => a.name != "Bob")
+  let anys := m.countWhere (fun a => ([1, 3] : List Int64).contains a.id)
   let total := m.sumWhere (fun _ => true) (·.balance)
   let minBal := m.minWhere (fun _ => true) (·.balance)
   let maxBal := m.maxWhere (fun _ => true) (·.balance)
@@ -205,16 +281,16 @@ def testRichSqlOp : Bool :=
       [.int 2, .text "Bob", .int 250, .null],
       [.int 3, .text "alicia", .int 50, .text "vip"] ]
   let db : Db := { tables := [(t.name, rows)] }
-  let scanNull : RichScan := { table := t, conds := [(3, .isNull)], limit := 10 }
+  let scanNull : RichScan := { table := t, where_ := .atom 3 .isNull, limit := 10 }
   let scanILike : RichScan :=
-    { table := t, conds := [(1, .ilike "ali%")], orderBy := [{ column := 2, order := .asc }], limit := 10 }
+    { table := t, where_ := .atom 1 (.ilike "ali%"), orderBy := [{ column := 2, order := .asc }], limit := 10 }
   let scanAny : RichScan :=
-    { table := t, conds := [(0, .anyOf [.int 1, .int 3])], orderBy := [{ column := 2, order := .desc }], limit := 10 }
+    { table := t, where_ := .atom 0 (.anyOf [.int 1, .int 3]), orderBy := [{ column := 2, order := .desc }], limit := 10 }
   let scanKeyset : RichScan :=
     { table := t, orderBy := [{ column := 2 }], keyset := some { columns := [2], values := [.int 50] }, limit := 10 }
-  let updRet : SqlOp := .updateWhere t [(3, .isNull)] [(2, .int 300)] true
+  let updRet : SqlOp := .updateWhere t [(2, .int 300)] true (.atom 3 .isNull)
   let delRet : SqlOp := .delete t [.int 3] true
-  let sumScan : RichScan := { table := t, conds := [(3, .isNotNull)], limit := 10 }
+  let sumScan : RichScan := { table := t, where_ := .atom 3 .isNotNull, limit := 10 }
   let sumOp : SqlOp := .aggregate sumScan .sum 2
   let nullIdxValid := t.valid
   let uniqueNullTable : Table :=
@@ -851,6 +927,7 @@ def testMigrationConsolidation : Bool :=
   let m3 := Migration.ofRawSql "0003_raw_comment"
     "COMMENT ON TABLE \"widgets\" IS 'v1';"
     "SELECT 1;"
+    id
   let pgFiles := Migration.postgresFiles [m1, m2, m3]
   let pgServiceFiles := Postgres.Migration.files [m1, m2, m3]
   let sqFiles := Migration.sqliteFiles [m1, m2, m3]

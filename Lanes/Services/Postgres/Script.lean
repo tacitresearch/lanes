@@ -136,20 +136,25 @@ def migrateOnce (files : List (String × String)) : Script (List String) := do
 
 def checkCatalog
     (diff : List (List (Option String)) → List (List (Option String)) →
-      Option (List (List (Option String))) → List String) : Script (List String) := do
+      Option (List (List (Option String))) → Option (List (List (Option String))) → List String) :
+    Script (List String) := do
   let a ← Script.statement Sql.columnsQuery
   let b ← Script.statement Sql.keysQuery
   let c ← Script.statement Sql.indexesQuery
+  let d ← Script.statement Sql.persistenceQuery
   let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
   let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
   let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
-  return diff columns.rows keys.rows (some indexes.rows)
+  let some persistence := Sql.rowsOf d | return [s!"the catalog persistence: {repr d}"]
+  return diff columns.rows keys.rows (some indexes.rows) (some persistence.rows)
 
 def checkSchema (schema : Schema) (allowExtraColumns : Bool := false) : Script (List String) :=
-  checkCatalog fun cols keys idxs => Sql.catalogDiff schema cols keys idxs allowExtraColumns
+  checkCatalog fun cols keys idxs pers =>
+    Sql.catalogDiff schema cols keys idxs allowExtraColumns pers
 
 def checkTables (schema : Schema) (allowExtraColumns : Bool := false) : Script (List String) :=
-  checkCatalog fun cols keys idxs => Sql.tablesDiff schema cols keys idxs allowExtraColumns
+  checkCatalog fun cols keys idxs pers =>
+    Sql.tablesDiff schema cols keys idxs allowExtraColumns pers
 
 def checkSequences (sequences : List Sql.Sequence) : Script (List String) := do
   if sequences.isEmpty then return []

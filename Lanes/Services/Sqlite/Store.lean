@@ -121,7 +121,20 @@ structure IdsDb where
   ids : TableMap Int64 IdRow := ∅
   deriving DecidableEq, Repr
 
-instance : Tables IdsDb := ⟨fun db raw => idsCodec.Represents db.ids raw⟩
+@[reducible] instance : Tables IdsDb where
+  Rep db raw := idsCodec.Represents db.ids raw
+  schema := []
+  clearUnlogged := id
+  rep_clearUnlogged {_ raw} h := by
+    have hr : raw.clearUnlogged [] = raw := by
+      clear h
+      cases raw with
+      | mk ts =>
+        simp only [Db.clearUnlogged, List.any_nil, Bool.false_eq_true, ↓reduceIte, Db.mk.injEq]
+        induction ts with
+        | nil => rfl
+        | cons p rest ih => cases p; exact congrArg (_ :: ·) ih
+    simpa [hr] using h
 
 private def ids : TableRef IdsDb Int64 IdRow where
   codec := idsCodec

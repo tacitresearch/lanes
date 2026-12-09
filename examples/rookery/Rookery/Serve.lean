@@ -13,15 +13,16 @@ def runPasswordExtIO (s : Web.Settings) {β : Type} (op : Web.PasswordExt β) : 
   else
     return op.refused
 
-def effectOptions (s : Web.Settings) (announcements : Option Db.Announcements := none)
-    (metrics : BaseIO (List Metrics.Family) := pure []) : Http.ServeOptions Web.PasswordExt :=
-  let keys := s.keys.current :: s.keys.previous
-  { runExt := runPasswordExtIO s
+def effectOptions (s : Web.Settings) (base : Http.ServeOptions Web.PasswordExt := {}) :
+    Http.ServeOptions Web.PasswordExt :=
+  { base with
+    runExt := runPasswordExtIO s
     live :=
-      { keys
+      { base.live with
+        keys := if base.live.keys.isEmpty then s.keys.current :: s.keys.previous else base.live.keys
+        origin := base.live.origin.orElse fun _ => some s.origin
+        cookieSecure := base.live.cookieSecure || s.secure
         sessionOf := fun req =>
-          (((Web.browserAuth s).authenticate req).map (·.sessionKey)).getD "" }
-    announcements
-    metrics }
+          (((Web.browserAuth s).authenticate req).map (·.sessionKey)).getD "" } }
 
 end Rookery.Serve

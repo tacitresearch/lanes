@@ -26,13 +26,6 @@ theorem finish_start (waiter : α) (p : Pool α) :
 /-- What `finish` gives back for a call is what waits under its number. -/
 theorem finish_lookup (id : Nat) (p : Pool α) : (finish id p).1 = p.flying.lookup id := rfl
 
-/-- A request whose work let it in enters exactly as the work made it. -/
-theorem classify_enter (told : Told (Except R Q)) (request : Q) :
-    classify told = .enter request ↔ told = .done (.ok request) := by
-  cases told with
-  | done result => cases result <;> simp [classify]
-  | failed | expired | stopped | refused => simp [classify]
-
 /-- A thread runs a call's work exactly before the stop and while its waiter waits. -/
 theorem runs_iff (stopped waits : Bool) : runs stopped waits = true ↔ stopped = false ∧ waits = true := by
   cases stopped <;> cases waits <;> simp [runs]

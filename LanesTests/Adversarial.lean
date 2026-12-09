@@ -84,17 +84,18 @@ private def listDueSkipsCorruptPayloadTest : Bool :=
 
 private def richScanValidationTest : Bool :=
   let t := pairRows.table
-  let okScan : RichScan := { table := t, conds := [(0, .eq (.int 1)), (1, .le (.int 5))], limit := 10 }
-  let oobCol : RichScan := { table := t, conds := [(3, .eq (.int 1))], limit := 10 }
+  let okScan : RichScan :=
+    { table := t, where_ := .and (.atom 0 (.eq (.int 1))) (.atom 1 (.le (.int 5))), limit := 10 }
+  let oobCol : RichScan := { table := t, where_ := .atom 3 (.eq (.int 1)), limit := 10 }
   let tooBigLimit : RichScan := { table := t, limit := Scan.limit_max + 1 }
   let badOrder : RichScan := { table := t, orderBy := [{ column := 9 }], limit := 10 }
   let okAny : RichScan := {
     table := t
-    conds := [(0, .anyOf ((List.range Scan.in_max).map fun n => .int (Int64.ofNat n)))]
+    where_ := .atom 0 (.anyOf ((List.range Scan.in_max).map fun n => .int (Int64.ofNat n)))
     limit := 10 }
   let overAny : RichScan := {
     table := t
-    conds := [(0, .anyOf ((List.range (Scan.in_max + 1)).map fun n => .int (Int64.ofNat n)))]
+    where_ := .atom 0 (.anyOf ((List.range (Scan.in_max + 1)).map fun n => .int (Int64.ofNat n)))
     limit := 10 }
   okScan.valid && !oobCol.valid && !tooBigLimit.valid && !badOrder.valid && okAny.valid && !overAny.valid
 
@@ -199,19 +200,16 @@ private def rfcHeadSseDefaultsTest : Bool :=
     headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
   let preResp := corsCfg.preflight? preReq
   let getRoute : TypedRoute Unit := TypedRoute.get (.seg "items")
-  let router : Http.Router (Db.QueryM Unit String) (Db.TxnM Unit String) :=
-    ({ Http.Router.empty (Q := Db.QueryM Unit String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
+  let router : Http.Router Unit (Db.TxnM Unit String) :=
+    ({ Http.Router.empty (S := Unit) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
           Http.Endpoint.eff "items" getRoute (policy := { csrf := false })
             (fun () () _ => .done (Response.text "hello")),
           Http.Endpoint.static "static"
             [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
-        Http.SubRouter (Db.QueryM Unit String) (Db.TxnM Unit String) Unit)
-  let lb : Http.Loopback (Db.QueryM Unit String) (Db.TxnM Unit String) Unit :=
-    { router
-      runQuery := fun m db q => match q.runQuery m db with | .ok a => .ok a | .error e => .aborted e
-      runCmd := fun m ids db t => match t.run m ids 0 db with | .ok a => .ok a | .error e => .aborted e
-      db := () }
+        Http.SubRouter Unit (Db.TxnM Unit String) Unit)
+  let lb : Http.Loopback Unit (Db.TxnM Unit String) :=
+    Http.Loopback.ofSchema router id ()
   let (_, headGet) := lb.send { method := .head, path := ["items"] }
   let (_, headStatic) := lb.send { method := .head, path := ["static", "app.js"] }
   let emptyEv := Sse.Event.response { data := "" }

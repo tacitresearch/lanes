@@ -1,4 +1,8 @@
+module
+
 /-! A served library with a function its replacement left behind (`LanesReach/Main.lean`, `--fixture`). -/
+
+@[expose] public section
 
 namespace LanesReach.Fixture
 
@@ -29,6 +33,17 @@ def sent (n : Nat) : Nat := n * 2
 /-- The server does not call it; the application, `LanesReach/Fixture/Site.lean`, does. -/
 def client (n : Nat) : Nat := sent n
 
-def serve (n : Nat) : Nat := runSql (loop ⟨0⟩ n)
+def behindPartial (n : Nat) : Nat := n
+
+private def pump (n : Nat) : Nat := Id.run do
+  let mut k := n
+  repeat
+    if k == 0 then return behindPartial 0
+    k := k - 1
+  return 0
+
+@[no_expose] def hiddenStep (n : Nat) : Nat := pump n
+
+def serve (n : Nat) : Nat := runSql (loop ⟨hiddenStep 0⟩ n)
 
 end LanesReach.Fixture

@@ -1,7 +1,7 @@
 import Rookery.Web
 import Lanes.Proofs
 
-/-! # Rookery's router refuses a request not logged in, or without its form token, before the database -/
+/-! # Rookery's router refuses a request not logged in, or failing same-origin / session CSRF, before the database -/
 
 namespace Rookery
 
@@ -68,8 +68,10 @@ theorem router_protected_requires_auth (config : Config) (s : Web.Settings) (req
     (fun ep hmem r hr hm => (router_protected config s ep hmem).mpr (hmatch ep hmem r hr hm))
     hbrowser hapi
 
-/-- Every mutating browser request (any non-`/api` route, including `/signup` and `/login`)
-failing CSRF returns `.pure` (zero DB/crypto/ext effects). -/
+/-- Every mutating browser request (any non-`/api` route) failing `(Web.browserAuth s).checkCsrf` —
+`Request.sameOrigin` on anonymous `/signup` and `/login` (`anonCsrf = none`), and both
+`Request.sameOrigin` and per-session `Auth.checkForm` when authenticated — returns `.done`
+(zero DB/crypto/ext effects). -/
 theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Request)
     (hmut : req.method.isMutating = true)
     (hnotApi : Http.Endpoint.stripPrefix ["api"] req.path = none)

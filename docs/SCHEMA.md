@@ -21,7 +21,6 @@ Add `unlogged table ...` for crash-discardable PostgreSQL `UNLOGGED` tables (suc
 | `<t>` | `TableCodec K R` | Row + primary-key codec, SQL table metadata, and round-trip laws |
 | `<t>.col.<field>` | `ColOf <t> T` | Typed column handle for `WHERE`, `ORDER BY`, `SET`, and aggregates |
 | `<t>.<idx>` | `Index` | Secondary index metadata (for each `index` / `unique index` clause) |
-| `<t>.<idx>Key` | `IndexOf <t> IK L` | Typed secondary-index handle |
 | `<t>.table_name` | `@[simp]` theorem | `(<t>).table.name = "<sql_name>"` |
 | `<t>.keyOf_eq` | `@[simp]` theorem | `(<t>).keyOf r = ...` |
 | `<t>.encodeKey_eq` | `@[simp]` theorem | `(<t>).encodeKey k = [...]` |

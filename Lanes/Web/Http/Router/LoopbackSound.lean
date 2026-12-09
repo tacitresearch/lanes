@@ -12,33 +12,33 @@ public import Lanes.Web.Http.Router.Loopback
 
 namespace Lanes.Http
 
-universe u v w
+universe v w
 
 namespace Loopback
 
-variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E D β : Type} {α : Type w}
-  (lb : Loopback Q Cmd D Ext E)
+variable {S : Type} [Db.Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E β : Type} {α : Type w}
+  (lb : Loopback S Cmd Ext E)
 
 @[simp] theorem runProgram_done (a : α) : lb.runProgram (.done a) = (lb, a) := rfl
 
 @[simp] theorem runProgram_pure (a : α) :
-    lb.runProgram (pure a : RouteProgram Q Cmd Ext E α) = (lb, a) := rfl
+    lb.runProgram (pure a : RouteProgram S Cmd Ext E α) = (lb, a) := rfl
 
-@[simp] theorem runProgram_query (q : Q β) (k : Db.Outcome E β → RouteProgram Q Cmd Ext E α) :
+@[simp] theorem runProgram_query (q : Db.QueryM S E β) (k : Db.Outcome E β → RouteProgram S Cmd Ext E α) :
     lb.runProgram (.query q k) = lb.runProgram (k (lb.runQuery lb.moment lb.db q)) := rfl
 
-@[simp] theorem runProgram_watch (q : Q β)
-    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteProgram Q Cmd Ext E α) :
+@[simp] theorem runProgram_watch (q : Db.QueryM S E β)
+    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteProgram S Cmd Ext E α) :
     lb.runProgram (.watch q k) = (lb.answer (.watch q)).1.runProgram (k (lb.answer (.watch q)).2) :=
   rfl
 
-@[simp] theorem runProgram_txn (c : Cmd β) (k : Db.Outcome E β → RouteProgram Q Cmd Ext E α) :
+@[simp] theorem runProgram_txn (c : Cmd β) (k : Db.Outcome E β → RouteProgram S Cmd Ext E α) :
     lb.runProgram (.txn c k) = (lb.answer (.txn c)).1.runProgram (k (lb.answer (.txn c)).2) := rfl
 
-@[simp] theorem runProgram_offload (op : OffloadOp Ext β) (k : β → RouteProgram Q Cmd Ext E α) :
+@[simp] theorem runProgram_offload (op : OffloadOp Ext β) (k : β → RouteProgram S Cmd Ext E α) :
     lb.runProgram (.offload op k) = (lb.evalOffload op).1.runProgram (k (lb.evalOffload op).2) := rfl
 
-@[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteProgram Q Cmd Ext E α) :
+@[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteProgram S Cmd Ext E α) :
     lb.runProgram (p.map f) = ((lb.runProgram p).1, f (lb.runProgram p).2) := by
   induction p generalizing lb with
   | done => rfl

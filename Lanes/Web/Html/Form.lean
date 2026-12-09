@@ -30,7 +30,7 @@ structure Data where
 
 namespace Data
 
-private def ofRequest (r : Request) : Data :=
+def ofRequest (r : Request) : Data :=
   { values := r.form }
 
 def ofFields (fields : List (String × String)) : Data :=
@@ -49,6 +49,10 @@ def all (d : Data) (field : String) : List String :=
 def hasValue (d : Data) (field val : String) : Bool :=
   (d.all field).contains val
 
+/-- The first validation error recorded on any field, if any. -/
+def firstError? (d : Data) : Option String :=
+  (d.errors.head?).map (·.2)
+
 /-- The first validation error recorded for `field`, if any. -/
 def error? (d : Data) (field : String) : Option String :=
   d.errors.lookup field
@@ -64,6 +68,18 @@ def addError (d : Data) (field message : String) : Data :=
 /-- Whether no validation errors have been recorded. -/
 def valid (d : Data) : Bool :=
   d.errors.isEmpty
+
+/-- `Data.ofRequest` looks up the same first field value as `Request.field?`. -/
+theorem lookup_ofRequest (r : Request) (field : String) :
+    (ofRequest r).values.lookup field = r.field? field := by
+  simp only [ofRequest, Request.field?]
+  induction r.form with
+  | nil => rfl
+  | cons p xs ih =>
+    obtain ⟨k, v⟩ := p
+    by_cases h : field = k
+    · subst h; simp [List.lookup, List.find?]
+    · simp [List.lookup, List.find?, beq_false_of_ne h, beq_false_of_ne (Ne.symm h), ih]
 
 end Data
 
@@ -110,6 +126,10 @@ def attempt {α : Type} (p : Parser α) : Parser (Option α) :=
 def fail {α : Type} : Parser α :=
   ⟨fun d => (none, d)⟩
 
+/-- Fail and record `why` on `field`. -/
+def failOn {α : Type} (field why : String) : Parser α :=
+  ⟨fun d => (none, d.addError field why)⟩
+
 /-- Read an optional text field, trimmed of surrounding ASCII whitespace. -/
 def optional (field : String) : Parser (Option String) :=
   ⟨fun d =>
@@ -118,6 +138,13 @@ def optional (field : String) : Parser (Option String) :=
     | some s =>
       let trimmed := s.trimAscii.toString
       (some (if trimmed.isEmpty then none else some trimmed), d)⟩
+
+/-- Read a required text field as submitted (even if empty), recording `why` on `field` if absent. -/
+def present (field : String) (why : String := "is required") : Parser String :=
+  ⟨fun d =>
+    match d.values.lookup field with
+    | some s => (some s, d)
+    | none => (none, d.addError field why)⟩
 
 /-- Read a required non-empty text field, recording an error on `field` if missing or blank. -/
 def required (field : String) (why : String := "is required") : Parser String :=
@@ -136,6 +163,15 @@ def requiredRaw (field : String) (why : String := "is required") : Parser String
     | some s =>
       if s.isEmpty then (none, d.addError field why)
       else (some s, d)
+    | none => (none, d.addError field why)⟩
+
+/-- Parse a required field with `f` without trimming whitespace, recording `why` on `field` if
+missing or `none`. -/
+def parseOption {α : Type} (field : String) (f : String → Option α)
+    (why : String := "is invalid") : Parser α :=
+  ⟨fun d =>
+    match (d.values.lookup field).bind f with
+    | some a => (some a, d)
     | none => (none, d.addError field why)⟩
 
 /-- Parse a required field with `f`, recording `f`'s error message on `field` if it fails. Works
@@ -224,6 +260,21 @@ def int64 (field : String) (why : String := "must be an integer") : Parser Int64
       else .error why
     | none => .error why
 
+/-- Parse a required non-negative `Int64` field (`0 ≤ n ≤ Int64.maxValue`), distinguishing
+non-numeric input (`whyInvalid`) from out-of-range integers (`whyRange`). -/
+def nonNegInt64 (field : String) (whyInvalid : String := "must be an integer")
+    (whyRange : String := "is out of range") : Parser Int64 :=
+  ⟨fun d =>
+    match d.values.lookup field with
+    | none => (none, d.addError field whyInvalid)
+    | some s =>
+      let trimmed := s.trimAscii.toString
+      match trimmed.toInt? with
+      | some n =>
+        if 0 ≤ n && n ≤ Int64.maxValue.toInt then (some (Int64.ofInt n), d)
+        else (none, d.addError field whyRange)
+      | none => (none, d.addError field whyInvalid)⟩
+
 /-- Parse a checkbox field (`"on"`, `"true"`, `"1"`, `"yes"` → `true`, absent or other → `false`).
 Checks all submitted values for `field` so a hidden `"0"` fallback paired with a checked `"1"`
 checkbox evaluates to `true`. -/
@@ -247,8 +298,13 @@ def runData {α : Type} (p : Parser α) (data : Data) : Except Data α :=
   | (none, final) => .error final
 
 /-- Run `p` on `request`'s form fields. -/
-@[no_expose] def run {α : Type} (p : Parser α) (request : Request) : Except Data α :=
+def run {α : Type} (p : Parser α) (request : Request) : Except Data α :=
   runData p (Data.ofRequest request)
+
+/-- Run `p` on `request`'s form fields, returning the first recorded error message on failure. -/
+def runFirst {α : Type} (p : Parser α) (request : Request)
+    (fallback : String := "invalid form") : Except String α :=
+  (run p request).mapError fun d => d.firstError?.getD fallback
 
 /-! ## HTML form helpers -/
 

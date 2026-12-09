@@ -82,8 +82,8 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
 
 def main (args : List String) : IO UInt32 :=
   App.run
-    { name := "counter", schema := CounterDb.schema, spec := spec {}, router := Web.router
-      stores := [Postgres.App.backend CounterDb.schema, Sqlite.App.backend CounterDb.schema] }
+    { name := "counter", migrations, spec := spec {}, router := Web.router
+      stores := [Postgres.App.backend, Sqlite.App.backend] }
     args
 
 -- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
@@ -183,7 +183,7 @@ Every framework claim — with its theorem, check, test, and accepted limits —
   `Router.decide_enforces_csrf`, `Router.decide_enforces_authz`), HTTP wire parsing,
   bounded gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`, `Gate.expire_bounded`),
   S3 multipart failure safety (`S3.Multipart.Flow.failed_makes_nothing`), OAuth single-use state
-  (`Used.accepted_once`), signed/encrypted tokens, WebSocket framing, and
+  (`Auth.Rows.OAuthStates.claimM_once`), signed/encrypted tokens, WebSocket framing, and
   model-checker safety & fair-liveness soundness (`Check.search_sound`, `Check.live_sound`).
 - **Checked against oracles & mutants:** Parsers and service models are fuzzed and replayed against
   Go, Python, real PostgreSQL, Redis, SQLite, and Moto/S3 (`oracles/README.md`), and nightly

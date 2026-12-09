@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Redis.IO.Pool
 import Lanes.Services.Redis.IO.Subscriber
 import Lanes.Model
-import Lanes.Outside.Cache
 import LanesTests.Redis.Model
 import LanesTests.Oracle.Service.Basic
 
@@ -17,9 +16,7 @@ models and recorded in `oracles/redis/`. Two oracles:
   key's time to live passing, a command held behind `DEBUG SLEEP` past its deadline, `CLIENT
   KILL`, eviction under `maxmemory` with `allkeys-lru`, and `DEBUG RELOAD NOSAVE`, which puts
   back the last snapshot as a restart or a failover that lost writes does. The run is checked
-  against `Redis.Model` with every fault on, and refused with the fault it shows off; its gets,
-  sets and deletes of the keys only they touch are checked against `Cache`, which refuses them
-  without `stale`.
+  against `Redis.Model` with every fault on, and refused with the fault it shows off.
 - `redis-pubsub`: a subscriber on one channel and a publisher, the subscriber's connection killed
   between publishes. The run is checked against `PubSub`, and refused when a message it lost is
   told after the gap, or one is told twice.
@@ -227,45 +224,6 @@ def commands (cfg : Client.Config) : Async (List (TraceItem) × Nat) := do
   x (.get (b "c:f"))
   return ((← l.events.get).toList, beforeReload)
 
-/-! ## The Cache model's view -/
-
-abbrev CacheRequest := Lanes.Cache.Request ByteArray ByteArray
-
-/-- A call the Cache model has: a get, a set with no condition or a delete of one key, of a key
-that only these touch (`c:`). -/
-def toCache : Request → Option CacheRequest
-  | .get k => if (String.fromUTF8? k).any (·.startsWith "c:") then some (.get k) else none
-  | .set k v _ .always => if (String.fromUTF8? k).any (·.startsWith "c:") then some (.set k v) else none
-  | .del k [] => if (String.fromUTF8? k).any (·.startsWith "c:") then some (.delete k) else none
-  | .set _ _ _ .absent | .set _ _ _ .present | .del _ (_ :: _) | .incrBy .. | .expire .. | .mget ..
-  | .publish .. | .countWindow .. | .ping => none
-
-def toCacheAnswer : Rpc.Reply Answer → Rpc.Reply (Lanes.Cache.Answer ByteArray)
-  | .answer (.value (some v)) => .answer (.hit v)
-  | .answer (.value none) => .answer (.miss none)
-  | .answer (.stored true) => .answer .stored
-  | .answer (.count _) => .answer .deleted
-  | .answer (.stored false) | .answer (.values _) | .answer (.applied _) | .answer .pong
-  | .answer (.error _) | .answer .unexpected | .unknown => .unknown
-
-/-- The calls the Cache model has, and their replies. -/
-def cacheView (events : List (TraceItem)) : List (TraceItem) :=
-  let ids := events.filterMap fun
-    | .inl (Out.call c) => (toCache c.request).map fun _ => c.id
-    | _ => none
-  events.filter fun
-    | .inl (Out.call c) => ids.contains c.id
-    | .inr (In.reply id _) => ids.contains id
-    | _ => false
-
-def cacheStep : TraceItem → Option (Rpc.Step CacheRequest (Lanes.Cache.Answer ByteArray) Unit)
-  | .inl (Out.call c) => (toCache c.request).map fun r => .call ⟨c.id, c.deadline_ms, r⟩
-  | .inr (In.reply id r) => some (.reply id (toCacheAnswer r))
-  | _ => none
-
-def cacheModel (stale : Bool) (events : List TraceItem) : Bool :=
-  (Lanes.Cache.server { stale }).allows (events.filterMap cacheStep)
-
 /-! ## Pub/sub -/
 
 def channel := b "live"
@@ -367,9 +325,7 @@ def commandChecks (events : List (TraceItem)) : List (String × Bool) :=
         && (let ids := events.filterMap fun
               | .inl (Out.call c) => if c.request == .get (b "c:k") then some c.id else none
               | _ => none
-            events.any fun | .inr (In.reply i .unknown) => ids.contains i | _ => false)),
-    ("redis oracle: the Cache model allows its gets, sets and deletes only with stale",
-      (cacheModel true) (cacheView events) && !(cacheModel false) (cacheView events))]
+            events.any fun | .inr (In.reply i .unknown) => ids.contains i | _ => false))]
 
 def pubsubChecks (events : List (TraceItem)) : List (String × Bool) :=
   let delivered := events.filterMap fun | .inr (In.delivered m) => some m.payload | _ => none

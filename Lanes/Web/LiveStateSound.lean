@@ -6,12 +6,13 @@ module
 
 public import Lanes.Web.LiveState
 
-/-! # Undoing a live upsert touches only its own connection -/
+/-! Soundness of `Live.StreamTable` upsert rollback and SSE disconnect transitions. -/
 
 @[expose] public section
 
 namespace Lanes.Http.Live.StreamTable
 
+open Lanes.Runtime (ReqId)
 open Shell
 
 theorem undoUpsert_other (st : StreamTable) (u : UpsertUndo) (sent : List Nat) (c : Nat)
@@ -54,5 +55,20 @@ theorem undoUpsert_index (st : StreamTable) (u : UpsertUndo) (sent : List Nat) :
       (st.undoUpsert u sent).gone = st.gone := by
   unfold undoUpsert
   split <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem disconnect_handle_keeps (st : StreamTable) (headId : ReqId) (c : Nat) (slot : StreamSlot)
+    (h : String) (hHead : st.byHead[headId]? = some c) (hAct : st.active[c]? = some slot)
+    (hHandle : slot.handle = some h) :
+    (st.disconnect headId).1 = none ∧
+      ((st.disconnect headId).2).byHead[headId]? = none ∧
+      ((st.disconnect headId).2).handles[h]? = st.handles[h]? ∧
+      ((st.disconnect headId).2).active[c]? = some { slot with headId := none } := by
+  simp [disconnect, hHead, hAct, hHandle]
+
+theorem disconnect_stateless_evicts (st : StreamTable) (headId : ReqId) (c : Nat)
+    (slot : StreamSlot) (hHead : st.byHead[headId]? = some c) (hAct : st.active[c]? = some slot)
+    (hHandle : slot.handle = none) :
+    st.disconnect headId = (some c, st.evict c) := by
+  simp [disconnect, hHead, hAct, hHandle]
 
 end Lanes.Http.Live.StreamTable

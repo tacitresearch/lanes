@@ -46,7 +46,6 @@ def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)
     signIn := {
       providers := [(provider.oidc "id", provider.client origin "id")]
       key := Hmac.Key.of "shelf-test-oauth-key".toUTF8
-      claimUsed := fun _ _ => pure true
       secure := false
       http := { timeout_ms := 5000 } } }
 

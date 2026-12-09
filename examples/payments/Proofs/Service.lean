@@ -19,8 +19,8 @@ def stripe (maxDeliveries : Nat := 1) :
     Lanes.Model.Rpc.Server Held (Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
   (Effects.service Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
-/-- The transaction is a router command of the shop's (`ShopCmd`). -/
-def IsCmd {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
+/-- The transaction is a router command of the shop's (`ShopCmd`: an order placed or a webhook). -/
+def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
   ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
 
 /-- The shop as `Check.Service.model` runs it: `workers` charge workers (the worker of `Serve.spec`) beside
@@ -38,9 +38,7 @@ def service {F R : Type} (config : Config)
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
-    Service.Routes (QueryM ShopDb ShopError) ShopCmd Http.NoExt ShopDb ShopError (Lease.Call Charge)
-      Stripe.Answer where
-  query q := q
+    Service.Routes ShopCmd Http.NoExt ShopDb ShopError (Lease.Call Charge) Stripe.Answer where
   cmd c := cmdHandler.run c
   ext op := nomatch op
 
@@ -50,10 +48,10 @@ def route {R : Type} (config : Config) (settings : Web.Settings) (observe : Http
   routes.decide (Web.router config settings) observe request
 
 /-- Whatever the request, its task commits only the shop's router commands (`ShopCmd`) and calls
-nothing outside — so it satisfies `IsCmd` / `IsRequest` without any extra premise. -/
+nothing outside. -/
 theorem route_front {R : Type} (config : Config) (settings : Web.Settings)
     (observe : Http.Response → R) (request : Http.Request) :
-    Service.Front (fun {_} t => IsCmd t) (route config settings observe request) :=
+    Service.Front (fun {_} t => IsRequest t) (route config settings observe request) :=
   routes.task_front observe _
 
 /-- **An order is charged at most once.** In every state `Check.Service.model` reaches of the
@@ -65,7 +63,7 @@ the clock. -/
 theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     [LawfulBEq (F ⊕ Lease.Of Charge)] (config : Config)
     (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-    (hfront : ∀ f, Service.Front (fun {_} t => IsCmd t) (front f)) (workers : Nat)
+    (hfront : ∀ f, Service.Front (fun {_} t => IsRequest t) (front f)) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F)
     (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
     (idleRounds : Bool) (tasks_max : Nat) :

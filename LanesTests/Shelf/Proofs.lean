@@ -50,6 +50,19 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
       simp [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap, beq_eq_false_iff_ne.mpr hne]
   exact DbM.wp_sound _ _ _ _ hwp ids i a db' i' h
 
+/-- Claiming an OAuth callback state touches only `oauthStates` and leaves `uploads` unchanged. -/
+theorem claimOAuthState_preserves_uploads (state : String) (expires_ms : Int64) (m : Moment)
+    (ids : Nat → Int64) (i : Nat) {db db' : ShelfDb} {ok : Bool} {i' : Nat}
+    (h : (Auth.Rows.OAuthStates.claimM (E := String) ShelfDb.oauthStatesRef state expires_ms).run
+      m ids i db = .ok (ok, db', i')) :
+    db'.uploads = db.uploads := by
+  have hwp :
+      (Auth.Rows.OAuthStates.claimM (E := String) ShelfDb.oauthStatesRef state expires_ms).wp
+        (fun _ d => d.uploads = db.uploads) m db := by
+    rw [Auth.Rows.OAuthStates.claimM, TableRef.wp_insert]
+    split <;> rfl
+  exact DbM.wp_sound _ _ _ _ hwp ids i ok db' i' h
+
 end Shelf
 
 /-- info: 'Shelf.only_uploader_deletes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

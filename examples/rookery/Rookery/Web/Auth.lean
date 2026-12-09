@@ -115,7 +115,7 @@ def forbidden : Http.Response :=
 def jsonError (text : String) (status : Nat) : Http.Response :=
   Http.Response.json (Json.mkObj [("error", toJson text)]).compress status
 
-def browserAuth (s : Settings) : AuthScheme (Db.QueryM RookeryDb RookeryError) BrowserUser where
+def browserAuth (s : Settings) : AuthScheme RookeryDb BrowserUser RookeryError where
   verify now_s req :=
     (req.cookie? sessionCookie >>= Auth.verify s.keys { name := "session" } now_s >>= numbered?).map
       fun (sid, name) => ({ name, session := sid }, sessionOf name sid, true)
@@ -125,7 +125,7 @@ def browserAuth (s : Settings) : AuthScheme (Db.QueryM RookeryDb RookeryError) B
   onUnauthenticated _ := notLoggedIn
   onForbidden _ := forbidden
 
-def apiAuthScheme (s : Settings) : AuthScheme (Db.QueryM RookeryDb RookeryError) BotUser where
+def apiAuthScheme (s : Settings) : AuthScheme RookeryDb BotUser RookeryError where
   verify now_s req :=
     (bearer? req >>= Auth.verify s.keys { name := "api" } now_s >>= numbered?).map
       fun (gen, name) => ({ name, generation := gen }, "", false)

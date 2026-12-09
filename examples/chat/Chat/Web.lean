@@ -41,13 +41,13 @@ def Page (ns : List ChatLine) (live : Option LiveToken := none) : Html :=
 def isForm (request : Http.Request) : Bool :=
   (request.header? "content-type").any (·.toLower.startsWith "application/x-www-form-urlencoded")
 
-def lineForm : FormSpec String :=
-  FormSpec.req "line" "a line is not empty\n"
+def lineForm : Form.Parser String :=
+  Form.present "line" "a line is not empty\n"
 
 def line? (request : Http.Request) : Except Http.Response Line := do
   let text ←
     if isForm request then
-      (request.parseForm lineForm).mapError fun msg => .text msg 400
+      (Form.runFirst lineForm request).mapError fun msg => .text msg 400
     else
       (String.fromUTF8? request.body).elim (.error (.text "a line is text\n" 400)) .ok
   (Line.parse text).mapError fun (status, msg) => .text msg status
@@ -60,14 +60,14 @@ def onLinesResult (render : List ChatLine → Http.Response) :
 def onSayResult (req : Http.Request) : Except ChatError ChatLine → Http.Response
   | .ok _ =>
     if isForm req then Response.redirectFor req Routes.home ()
-    else .taken
+    else Response.empty
   | .error _ => .text "Nothing was said. Try again.\n" 503
 
 abbrev Router :=
-  Http.DbRouter ChatDb ChatCmd Http.NoExt ChatError
+  Http.Router ChatDb ChatCmd Http.NoExt ChatError
 
-def subRouter (origin : String := "http://127.0.0.1:8080") :
-    Http.DbSubRouter ChatDb ChatCmd Unit Http.NoExt ChatError where
+def subRouter (origin : String) :
+    Http.SubRouter ChatDb ChatCmd Unit Http.NoExt ChatError where
   auth := { origin := some origin }
   endpoints := [
     .on "home" Routes.home {} fun _ =>
@@ -89,7 +89,7 @@ def subRouter (origin : String := "http://127.0.0.1:8080") :
           return onSayResult ctx.request res
   ]
 
-def router (origin : String := "http://127.0.0.1:8080") : Router :=
+def router (origin : String) : Router :=
   Http.Router.of (subRouter origin).mount
 
 end Chat.Web

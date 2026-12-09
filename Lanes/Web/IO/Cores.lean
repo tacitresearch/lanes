@@ -93,7 +93,7 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
   let wakes := (Array.range cores).map fun c =>
     let pipe : UInt64 := pipes.toArray[cores + c]!
     (pipe.toUInt32, (pipe >>> 32).toUInt32)
-  let streamWakes ← (Array.range cores).mapM fun _ => IO.mkRef (#[] : Array ReqId)
+  let streamWakes ← (Array.range cores).mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
   -- Each wake pipe is held by its core and by the server, and temporarily acquired during any
   -- external wake call so a concurrent close on startup failure or shutdown cannot reuse its FD.
   let holders ← wakes.mapM fun _ => IO.mkRef 2
@@ -114,7 +114,7 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0
     offloaded := ← IO.mkRef 0
     jobs := ← Cores.JobQueue.new config.offload_max maxWorkers
-    streamWakes, wakes := wakeFns
+    streamWakes, streamWakesLimit := max 64 config.connections_max, wakes := wakeFns
     reuseConns := ← IO.mkRef {} }
   let releaseOnSetupError : BaseIO Unit := do
     for c in [0:cores] do
@@ -132,8 +132,13 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
       throw e
   let (root, acceptorOps) ← try
       let metrics := config.ops.metrics
-      let root ← Ops.new { config.ops with accessLog := logRing.sink
-                                           metrics := return (← metrics) ++ (← started.metrics) }
+      let dropFamily : BaseIO Metrics.Family := return {
+        name := "lanes_http_access_log_dropped_total"
+        help := "Access log lines dropped because logRing_max was full."
+        series := .counter [([], ← logRing.dropped)] }
+      let root ← Ops.new { config.ops with
+        accessLog := logRing.sink
+        metrics := return (← dropFamily) :: ((← metrics) ++ (← started.metrics)) }
       pure (root, ← root.part)
     catch e =>
       started.stop

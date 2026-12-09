@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesCli.Lint
+import LanesCli.New
 import LanesTests.Live
 
 /-! `lanes lint` and `lanes lint --fix` on a small project written to a temporary directory. -/
@@ -644,6 +645,47 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && byFile "App/Web.lean" == [(2, "layering"), (3, "layering")]
         && byFile "App/Serve.lean" == [(2, "layering"), (3, "layering")]) ]
 
+def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
+  write root "Shell.lean" "-- ok\n"
+  write root "README.md" "Standalone app.\n"
+  write root "lakefile.toml" "[[lean_lib]]\nname = \"Proofs\"\nroots = [\"Proofs.Axioms\"]\n"
+  write root "Proofs/Axioms.lean"
+    ("/-- info: 'App.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/\n"
+      ++ "#guard_msgs in #print axioms App.sound\n")
+  write root "LanesCli/templates/Bad.lean" "theorem ignoredTemplate : False := sorry\n"
+  let clean ← lint root
+  write root "App/Web/templates/View.lean" "theorem userTemplateBad : False := sorry\n"
+  write root "unbuilt/lakefile.toml" "[[lean_lib]]\nname = \"Unbuilt\"\nroots = [\"Unbuilt\"]\n"
+  write root "unbuilt/Proofs/Axioms.lean"
+    "/-- info: 'Unbuilt.ok' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Unbuilt.ok\n"
+  write root "Proofs/Axioms.lean"
+    ("/-- info: 'App.sorried' depends on axioms: [propext, sorryAx] -/\n"
+      ++ "#guard_msgs in #print axioms App.sorried\n"
+      ++ "/-- error: Unknown constant `App.missing` -/\n"
+      ++ "#guard_msgs in #print axioms App.missing\n"
+      ++ "#print axioms App.unguarded\n")
+  let broken ← lint root
+  let found := broken.findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
+  return [
+    ("lint claims without docs/CLAIMS.md: a valid built `Proofs/Axioms.lean` passes and `LanesCli/templates/` is skipped",
+      clean.findings.isEmpty),
+    ("lint claims without docs/CLAIMS.md: catches `sorryAx` gates, missing answers, bare `#print axioms`, and unbuilt gate files",
+      (found.filter (·.2.2.1 == "claims")) == [
+        ("Proofs/Axioms.lean", 1, "claims", "the gate of `App.sorried` expects sorryAx"),
+        ("Proofs/Axioms.lean", 1, "claims",
+          "the gate of `App.missing` expects no answer about its axioms, so it gates nothing"),
+        ("Proofs/Axioms.lean", 5, "claims",
+          "a gate is the one line `#guard_msgs in #print axioms X`"),
+        ("unbuilt/Proofs/Axioms.lean", 1, "claims",
+          "`Proofs.Axioms` is neither a root nor under a glob of its lakefile, so no build checks its gates")]),
+    ("lint sourceFiles: user `templates/` directories are scanned while `LanesCli/templates/` is ignored",
+      (found.filter (·.2.2.1 == "no-sorry")).map (fun f => (f.1, f.2.1))
+        == [("App/Web/templates/View.lean", 1)]),
+    ("lanes new: reserves `Test`, `Testing`, `Examples`, and `Semantics` so app directories never trigger lint exemptions",
+      !New.validName "test" && !New.validName "testing"
+        && !New.validName "examples" && !New.validName "semantics") ]
+
 def tests : IO (List (String × Bool)) := do
   let root ← LanesTests.Live.scratch "lint-1"
   let third ← LanesTests.Live.scratch "lint-2"
@@ -657,12 +699,13 @@ def tests : IO (List (String × Bool)) := do
   let twelfth ← LanesTests.Live.scratch "lint-10"
   let thirteenth ← LanesTests.Live.scratch "lint-11"
   let fourteenth ← LanesTests.Live.scratch "lint-12"
+  let fifteenth ← LanesTests.Live.scratch "lint-13"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
-      ++ (← shapeTests fourteenth)
+      ++ (← shapeTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
       ++ (← blockTests)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
@@ -679,7 +722,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

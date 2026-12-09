@@ -14,6 +14,9 @@ namespace LanesTests.PostgresLiveStore
 
 open Lanes Lanes.Db Lanes.Postgres Lanes.Http Std.Async LanesTests.PostgresLive
 
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
+
 lanes_data structure PgNoteRow where
   id : Int64
   body : String
@@ -77,8 +80,8 @@ def migration : String × String :=
     ++ "CREATE INDEX lanes_notes_lanes_notes_by_body ON lanes_notes (body);\n"
     ++ "CREATE TABLE lanes_secrets (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
 
-def router : Router (QueryM PgLiveDb String) (TxnM PgLiveDb String) :=
-  (Router.empty (Q := QueryM PgLiveDb String) (Cmd := TxnM PgLiveDb String)).mount
+def router : Router PgLiveDb (TxnM PgLiveDb String) :=
+  (Router.empty (S := PgLiveDb) (Cmd := TxnM PgLiveDb String)).mount
     ({ endpoints := [
         Endpoint.eff "write" (TypedRoute.get ("write" /> .slug))
           (policy := { csrf := false, securityHeaders := false })
@@ -87,7 +90,7 @@ def router : Router (QueryM PgLiveDb String) (TxnM PgLiveDb String) :=
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgLiveDb String) (TxnM PgLiveDb String) Unit)
+      SubRouter PgLiveDb (TxnM PgLiveDb String) Unit)
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 10] do
@@ -463,7 +466,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let slowTable : Table := { name := "lanes_slow", key := 1, columns := [{ name := "id", ty := .int }] }
   let locker ← Oracle.Service.Wire.connect host port
   discard <| locker.sql s!"CREATE TABLE IF NOT EXISTS {slowTable.name} (id bigint PRIMARY KEY)"
-  let sub : SubRouter (QueryM Schema String) (TxnM Schema String) Unit := {
+  let sub : SubRouter Schema (TxnM Schema String) Unit := {
     endpoints := [
       Endpoint.eff "put" (.post ("put" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
@@ -498,7 +501,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
-  let effRouter : Router (QueryM Schema String) (TxnM Schema String) := { endpoints := sub.mount }
+  let effRouter : Router Schema (TxnM Schema String) := { endpoints := sub.mount }
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
     (Site.serve effRouter (db.store Schema String [notes.table.name]) id

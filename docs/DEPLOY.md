@@ -240,7 +240,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   ```lean
   App.run
     { name := "shop", schema := ShopDb.schema, spec, router := Web.router
-      stores := [Postgres.App.backend ShopDb.schema (pool := { max := 20, waiting_max := 200 })]
+      stores := [Postgres.App.backend (pool := { max := 20, waiting_max := 200 })]
       server := { App.serverConfig with
         cores := 4, gate := { maxPending := 2048 }, offload_max := 128 } }
     args

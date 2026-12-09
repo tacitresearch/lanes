@@ -156,7 +156,7 @@ def dedupMethods (ms : List Method) : List Method :=
 
 open Lanes.Db
 
-universe u v
+universe v
 
 /-! ## Request context, DB-backed `AuthScheme`, finalizer, and AuthZ narrowing -/
 
@@ -231,10 +231,10 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
 
 /-- Per-sub-router authentication scheme supporting both fast pure verification and optional
 DB-backed session revocation (`checkDb`). -/
-structure AuthScheme (Q : Type → Type u) (U : Type) : Type u where
+structure AuthScheme (S : Type) [Tables S] (U : Type) (E : Type := String) : Type 1 where
   verify : (now_s : Nat) → Request → Option (U × String × Bool) := fun _ _ => none
   /-- Optional DB query run after pure `verify` to reject revoked sessions or refresh user roles. -/
-  checkDb : Option (U → String → Q (Option U)) := none
+  checkDb : Option (U → String → QueryM S E (Option U)) := none
   keys : Option Auth.Keys := none
   origin : Option String := none
   flash : Option Flash.Config := none
@@ -249,24 +249,24 @@ structure AuthScheme (Q : Type → Type u) (U : Type) : Type u where
 
 namespace AuthScheme
 
-def checkCsrf {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U)
+def checkCsrf {S : Type} [Tables S] {U E : Type} (scheme : AuthScheme S U E)
     (req : Request) (auth : Option (AuthenticatedAs U)) : Bool :=
   match scheme.customCheckCsrf with
   | some f => f req auth
   | none => defaultCheckCsrf scheme.keys scheme.origin scheme.anonCsrf scheme.csrfField scheme.csrfHeader req auth
 
-@[simp] theorem checkCsrf_default {Q : Type → Type u} {U : Type}
+@[simp] theorem checkCsrf_default {S : Type} [Tables S] {U E : Type}
     {verify : Nat → Request → Option (U × String × Bool)}
-    {checkDb : Option (U → String → Q (Option U))}
+    {checkDb : Option (U → String → QueryM S E (Option U))}
     {keys : Option Auth.Keys} {origin : Option String} {flash : Option Flash.Config}
     {anonCsrf : Option AnonCsrf.Config} {csrfField csrfHeader : String}
     {onUnauthenticated onForbidden : Request → Response}
     (req : Request) (auth : Option (AuthenticatedAs U)) :
     ({ verify, checkDb, keys, origin, flash, anonCsrf, csrfField, csrfHeader,
-       customCheckCsrf := none, onUnauthenticated, onForbidden : AuthScheme Q U }).checkCsrf req auth =
+       customCheckCsrf := none, onUnauthenticated, onForbidden : AuthScheme S U E }).checkCsrf req auth =
       defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req auth := rfl
 
-def authenticate {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U) (req : Request) :
+def authenticate {S : Type} [Tables S] {U E : Type} (scheme : AuthScheme S U E) (req : Request) :
     Option (AuthenticatedAs U) :=
   (scheme.verify (req.arrived_ms / 1000) req).map fun (user, sessionKey, viaCookie) =>
     let csrfToken := match scheme.keys with
@@ -274,7 +274,7 @@ def authenticate {Q : Type → Type u} {U : Type} (scheme : AuthScheme Q U) (req
       | none => ""
     ⟨user, sessionKey, csrfToken, viaCookie⟩
 
-def context {Q : Type → Type u} {U Env : Type} (scheme : AuthScheme Q U)
+def context {S : Type} [Tables S] {U E Env : Type} (scheme : AuthScheme S U E)
     (proxy : TrustedProxyConfig) (req : Request) (env : Env) : Ctx U Env :=
   let now_s := req.arrived_ms / 1000
   let auth := scheme.authenticate req
@@ -294,7 +294,7 @@ end AuthScheme
 /-- Shared pure response finalizer applied identically in `Loopback` and production: attaches
 default HTML security headers (`noSniff`, `sameOriginReferrer`, `noFraming`) and clears consumed
 flash cookies on 2xx HTML responses. -/
-def finalizeResponse {Q : Type → Type u} {U Env : Type} (scheme : AuthScheme Q U)
+def finalizeResponse {S : Type} [Tables S] {U E Env : Type} (scheme : AuthScheme S U E)
     (policy : RoutePolicy) (ctx : Ctx U Env) (response : Response) : Response :=
   let isHtml := (response.header? "content-type").any (·.toLower.startsWith "text/html")
   let response :=
@@ -315,12 +315,12 @@ def finalizeResponse {Q : Type → Type u} {U Env : Type} (scheme : AuthScheme Q
 session verification (read-only query or sliding-session transaction), and composable AuthZ
 predicate `authz : U → Bool` before invoking `run` (whose response is finalized via
 `finalizeResponse`). -/
-def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
+def guard {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
+    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none) :
-    RouteProgram Q Cmd Ext E (RouteResult Ext) :=
+    RouteProgram S Cmd Ext E (RouteResult Ext) :=
   match policy.maxBodyBytes with
   | some limit =>
     if limit < ctx.request.body.size then
@@ -328,11 +328,11 @@ def guard {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E
     else checkAuth
   | none => checkAuth
 where
-  finalize (e : RouteProgram Q Cmd Ext E (RouteResult Ext)) :
-      RouteProgram Q Cmd Ext E (RouteResult Ext) :=
+  finalize (e : RouteProgram S Cmd Ext E (RouteResult Ext)) :
+      RouteProgram S Cmd Ext E (RouteResult Ext) :=
     e.mapResponse (finalizeResponse scheme policy ctx)
   afterDbCheck (a : AuthenticatedAs U) : Db.Outcome E (Option U) →
-      RouteProgram Q Cmd Ext E (RouteResult Ext)
+      RouteProgram S Cmd Ext E (RouteResult Ext)
     | .ok (some verifiedUser) =>
       if authz verifiedUser then finalize (run (some { a with user := verifiedUser }))
       else .done (.response (scheme.onForbidden ctx.request))
@@ -342,7 +342,7 @@ where
       | .any => finalize (run none)
     | .failed _ => .done (.response (formatErr ctx.request 503 "temporary error, please try again"))
     | .unknown _ => .done (.response (formatErr ctx.request 504 "request outcome unknown"))
-  checkAuth : RouteProgram Q Cmd Ext E (RouteResult Ext) :=
+  checkAuth : RouteProgram S Cmd Ext E (RouteResult Ext) :=
     match policy.auth, ctx.auth with
     | .required, none => .done (.response (scheme.onUnauthenticated ctx.request))
     | _, auth =>
@@ -361,10 +361,10 @@ where
 
 /-- When `policy.maxBodyBytes = some limit` is exceeded, `guard` immediately returns `413`
 without invoking DB, crypto, HTTP, or extension effects. -/
-theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
+theorem guard_maxBody {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
+    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     {limit : Nat} (hlim : policy.maxBodyBytes = some limit) (hbig : limit < ctx.request.body.size) :
     guard scheme policy authz formatErr ctx run touchDb =
@@ -373,10 +373,10 @@ theorem guard_maxBody {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type 
 
 /-- When `policy.auth = .required` and `ctx.auth = none` (within body limit), `guard` immediately
 returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, or extensions. -/
-theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
+theorem guard_auth {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
+    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     (hauth : policy.auth = .required) (hnone : ctx.auth = none)
     (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit) :
@@ -390,10 +390,10 @@ theorem guard_auth {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type →
 
 /-- When `policy.csrf = true` on a mutating request and `checkCsrf` fails (within body limit and
 after auth check), `guard` immediately returns `scheme.onForbidden`. -/
-theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
+theorem guard_csrf {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
+    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
     (hfail : scheme.checkCsrf ctx.request ctx.auth = false)
@@ -419,10 +419,10 @@ theorem guard_csrf {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type →
 /-- When `authz` rejects the authenticated user (with pure `checkDb = none` and `touchDb = none`,
 passing body and CSRF checks), `guard` immediately returns `scheme.onForbidden` without invoking
 the handler. -/
-theorem guard_authz {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
-    (scheme : AuthScheme Q U) (policy : RoutePolicy) (authz : U → Bool)
+theorem guard_authz {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E U Env : Type}
+    (scheme : AuthScheme S U E) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx U Env)
-    (run : Option (AuthenticatedAs U) → RouteProgram Q Cmd Ext E (RouteResult Ext))
+    (run : Option (AuthenticatedAs U) → RouteProgram S Cmd Ext E (RouteResult Ext))
     (touchDb : Option (U → String → Cmd (Option U)) := none)
     {a : AuthenticatedAs U} (htouch : touchDb = none) (hdb : scheme.checkDb = none) (ha : ctx.auth = some a)
     (hdeny : authz a.user = false)

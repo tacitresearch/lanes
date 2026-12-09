@@ -26,10 +26,12 @@ def read_layers():
                 for p, deps in re.findall(r"\| \.(\w+) => \[([^\]]*)\]", requires_block)}
     homes_block = text.split("def homes")[1].split("\n]")[0]
     homes = re.findall(r'\("([^"]+)", \.(\w+)\)', homes_block)
-    return requires, homes
+    ext_block = text.split("def extensionModules")[1].split("\n]")[0]
+    extensions = set(re.findall(r'"([^"]+)"', ext_block))
+    return requires, homes, extensions
 
 
-REQUIRES, PACKAGES = read_layers()
+REQUIRES, PACKAGES, EXTENSION_MODULES = read_layers()
 
 IMPORT = re.compile(r"^(?:public\s+|private\s+)?(?:meta\s+)?import\s+(?:all\s+)?(\S+)")
 
@@ -63,14 +65,14 @@ def home(path):
         return "testing"
     if base in ("services", "testing"):
         return base
-    if (path.endswith("Sound.lean")
-            or path in ("Lanes/Db/Wp.lean", "Lanes/Db/JobsContract.lean", "Lanes/Web/JobsJson.lean")
-            or path.startswith("Lanes/Db/JobsContract/")):
+    if path.endswith("Sound.lean"):
         return "proofs"
     if path.endswith("Check.lean"):
         return "check"
-    if path.endswith("Model.lean") or path == "Lanes/Db/Contract.lean":
+    if path.endswith("Model.lean"):
         return "model"
+    if path in EXTENSION_MODULES:
+        return "ext"
     return base
 
 

@@ -461,20 +461,28 @@ theorem signUp_hash (n hash : String) (bot : Bool) (m : Moment) (ids : Nat → I
       exact .inl hget
   exact DbM.wp_sound _ _ _ _ hwp ids i () db' i' hrun
 
-/-- Idempotent API replay: replaying a committed `(n, seq, op)` returns the recorded answer without writes. -/
-theorem api_again (n : String) (seq : Int64) (op : Action) (body body' : TxnM RookeryDb RookeryError ActReply)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : RookeryDb} {rem : ActReply}
-    (h : (apiKeysCodec.onceM (keyOf n seq) op.text body .reusedSeq).run m ids i db = .ok (rem, db', i')) :
-    (apiKeysCodec.onceM (keyOf n seq) op.text body' .reusedSeq).run m' ids' i₂ db' = .ok (rem, db', i₂) :=
-  apiKeysCodec.onceM_replay (keyOf n seq) op.text body body' .reusedSeq .reusedSeq m m' ids ids' i i' i₂ h
-
-/-- Idempotency key reuse rejection: reusing `(n, seq)` for a different action aborts `.reusedSeq`. -/
-theorem api_reused (n : String) (seq : Int64) (op op' : Action) (hne : op'.text ≠ op.text)
-    (body body' : TxnM RookeryDb RookeryError ActReply) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
+/-- Idempotent API replay: replaying a committed `apiChangeTxn` for `(n, seq, op)` returns the
+recorded answer without modifying `db'`. -/
+theorem api_again (at_s at_s' : Int64) (n : String) (mem mem' : Member) (seq : Int64)
+    (op : Action) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
     {db db' : RookeryDb} {rem : ActReply}
-    (h : (apiKeysCodec.onceM (keyOf n seq) op.text body .reusedSeq).run m ids i db = .ok (rem, db', i')) :
-    (apiKeysCodec.onceM (keyOf n seq) op'.text body' .reusedSeq).run m' ids' i₂ db' = .error .reusedSeq :=
-  apiKeysCodec.onceM_mismatch (keyOf n seq) op.text op'.text hne body body' .reusedSeq .reusedSeq m m' ids ids' i i' i₂ h
+    (h : (apiChangeTxn config at_s n mem seq op).run m ids i db = .ok (rem, db', i')) :
+    (apiChangeTxn config at_s' n mem' seq op).run m' ids' i₂ db' = .ok (rem, db', i₂) := by
+  unfold apiChangeTxn at h ⊢
+  exact apiKeysCodec.onceM_replay (keyOf n seq) op.text _ _ RookeryError.reusedSeq RookeryError.reusedSeq m m'
+    ids ids' i i' i₂ h
+
+/-- Idempotency key reuse rejection: running `apiChangeTxn` under a committed `(n, seq)` for an
+action `op'` with `op'.text ≠ op.text` aborts with `.reusedSeq`. -/
+theorem api_reused (at_s at_s' : Int64) (n : String) (mem mem' : Member) (seq : Int64)
+    (op op' : Action) (hne : op'.text ≠ op.text)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
+    {db db' : RookeryDb} {rem : ActReply}
+    (h : (apiChangeTxn config at_s n mem seq op).run m ids i db = .ok (rem, db', i')) :
+    (apiChangeTxn config at_s' n mem' seq op').run m' ids' i₂ db' = .error .reusedSeq := by
+  unfold apiChangeTxn at h ⊢
+  exact apiKeysCodec.onceM_mismatch (keyOf n seq) op.text op'.text hne _ _ RookeryError.reusedSeq RookeryError.reusedSeq
+    m m' ids ids' i i' i₂ h
 
 /-! ## Whole-program SQL simulation (`App.Spec.invariant_sql`) -/
 
