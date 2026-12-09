@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.ReadRequestSound
+import all Lanes.Web.Http.Route
 
 /-!
 A link reaches the handler of its route. The server reads a link's target back to the segments
@@ -100,5 +101,69 @@ theorem disjoint_of_pre {α₁ β₁ α₂ β₂ : Type} {m₁ m₂ : Method} {s
     · left; simp [TypedRoute.match?, RoutePath.exact, Path.pre, h, hs]
 
 end TypedRoute
+
+namespace TrailingSlashPolicy
+
+private theorem head?_dropWhile_ne_empty :
+    ∀ (xs : List String) {first : String} {more : List String},
+      xs.dropWhile (· == "") = first :: more → first ≠ ""
+  | [], _, _, h => by simp at h
+  | x :: xs, first, more, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · exact head?_dropWhile_ne_empty xs h
+    · rename_i hne
+      simp only [List.cons.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact fun heq => hne (beq_iff_eq.mpr heq)
+
+private theorem toList_intercalate_cons (sep a : String) (as : List String) :
+    (sep.intercalate (a :: as)).toList =
+      a.toList ++ (match as with | [] => [] | _ :: _ => sep.toList ++ (sep.intercalate as).toList) := by
+  rw [String.toList_intercalate]
+  cases as <;> simp [List.intercalate]
+
+/-- Every redirect location produced by `TrailingSlashPolicy.redirectTarget?` is an origin-relative
+path starting with `/` and never a protocol-relative authority target (`//…` or `/\…`). -/
+theorem redirectTarget?_not_protocolRelative (policy : TrailingSlashPolicy) (req : Request)
+    {loc : String} (h : policy.redirectTarget? req = some loc) :
+    loc.toList.head? = some '/' ∧ ¬(['/', '/'] <+: loc.toList) ∧
+      ¬(['/', '\\'] <+: loc.toList) := by
+  unfold redirectTarget? at h
+  cases policy with
+  | strict | strip => simp at h
+  | redirect =>
+    dsimp only at h
+    split at h
+    · rename_i rest _
+      simp only [Option.some.injEq] at h
+      subst h
+      cases hclean : rest.reverse.dropWhile (· == "") with
+      | nil =>
+        have hempty : "/".intercalate ([] : List String) = "" :=
+          String.ext (by rw [String.toList_intercalate]; rfl)
+        simp only [List.map_nil, hempty, QuerySpec.encodeQuery]
+        cases req.query.isEmpty <;>
+          simp [String.toList_append, show "/".toList = ['/'] from rfl,
+            show "?".toList = ['?'] from rfl]
+      | cons first more =>
+        have hfirst : first ≠ "" := head?_dropWhile_ne_empty rest.reverse hclean
+        have hne_nil : (percentEncode first).toList ≠ [] := percentEncode_toList_ne_nil hfirst
+        cases hpe : (percentEncode first).toList with
+        | nil => exact absurd hpe hne_nil
+        | cons c cs =>
+          have hnoslash := percentEncode_no_slash first c (by simp [hpe])
+          have hinter : ("/".intercalate ((first :: more).map percentEncode)).toList =
+              c :: (cs ++ (match more.map percentEncode with | [] => [] | _ :: _ => '/' :: ("/".intercalate (more.map percentEncode)).toList)) := by
+            rw [List.map_cons, toList_intercalate_cons, hpe, List.cons_append]
+            rfl
+          simp only [String.toList_append, hinter, show "/".toList = ['/'] from rfl,
+            List.cons_append, List.nil_append, List.head?_cons, true_and]
+          constructor <;> rintro ⟨suf, hsuf⟩ <;> simp only [List.cons_append, List.cons.injEq] at hsuf
+          · exact hnoslash.1 hsuf.2.1.symm
+          · exact hnoslash.2 hsuf.2.1.symm
+    · simp at h
+
+end TrailingSlashPolicy
 
 end Lanes.Http

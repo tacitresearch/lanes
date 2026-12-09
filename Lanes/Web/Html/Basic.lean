@@ -191,9 +191,16 @@ references inside them but do not parse child elements, so only text children re
 def rcdataTags : List String :=
   ["textarea", "title"]
 
+/-- Elements whose subtree enters HTML5 foreign content (`<svg>`, `<math>`), where `<script>` and
+`<style>` parse child markup rather than HTML5 RAWTEXT; `.raw` nodes inside them are omitted. -/
+def foreignTags : List String :=
+  ["svg", "math"]
+
 def urlAttrs : List String :=
   ["href", "src", "action", "formaction", "xlink:href", "data", "poster", "ping", "cite",
-    "background", "longdesc", "dynsrc", "lowsrc"]
+    "background", "longdesc", "dynsrc", "lowsrc",
+    "hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete",
+    "data-hx-get", "data-hx-post", "data-hx-put", "data-hx-patch", "data-hx-delete"]
 
 /-- Attributes whose value a browser or htmx executes as HTML or script (`srcdoc`, `on*`,
 `hx-on`, `hx-on:*`, `hx-on-*`, `data-hx-on`, `data-hx-on:*`, `data-hx-on-*`, `hx-vals`,
@@ -376,6 +383,10 @@ def matchesTagPrefix : List Char → List Char → Bool
   | _ :: _, [] => false
   | t :: ts, c :: cs => c.toLower == t && matchesTagPrefix ts cs
 
+def isCommentOpen : List Char → Bool
+  | '!' :: '-' :: '-' :: _ => true
+  | _ => false
+
 def escapeRawChars (tag : List Char) : List Char → List Char
   | [] => []
   | c :: rest =>
@@ -384,6 +395,7 @@ def escapeRawChars (tag : List Char) : List Char → List Char
       | [] => ['<']
       | d :: r =>
         if d == '/' && matchesTagPrefix tag r then '<' :: '\\' :: '/' :: escapeRawChars tag r
+        else if isCommentOpen (d :: r) then '<' :: '\\' :: '!' :: escapeRawChars tag r
         else '<' :: escapeRawChars tag (d :: r)
     else c :: escapeRawChars tag rest
 
@@ -396,6 +408,8 @@ private def pushEscapeRaw (tag : List Char) : List Char → String → String
       | d :: r =>
         if d == '/' && matchesTagPrefix tag r then
           pushEscapeRaw tag r (((acc.push '<').push '\\').push '/')
+        else if isCommentOpen (d :: r) then
+          pushEscapeRaw tag r (((acc.push '<').push '\\').push '!')
         else
           pushEscapeRaw tag (d :: r) (acc.push '<')
     else pushEscapeRaw tag rest (acc.push c)
@@ -415,8 +429,11 @@ private theorem pushEscapeRaw_toList (tag : List Char) :
         split
         · rw [pushEscapeRaw_toList]
           simp [String.toList_push, List.append_assoc]
-        · rw [pushEscapeRaw_toList]
-          simp [String.toList_push, List.append_assoc]
+        · split
+          · rw [pushEscapeRaw_toList]
+            simp [String.toList_push, List.append_assoc]
+          · rw [pushEscapeRaw_toList]
+            simp [String.toList_push, List.append_assoc]
     · rw [pushEscapeRaw_toList]
       simp [String.toList_push, List.append_assoc]
 
@@ -430,8 +447,9 @@ private theorem escapeRawChars_of_no_lt (tag : List Char) :
     rw [escapeRawChars.eq_def]
     simp [hne, hrest]
 
-/-- Append raw-text content onto `acc`, escaping every case-insensitive `</tag` as `<\/tag` so it
-cannot close its enclosing element early. -/
+/-- Append raw-text content onto `acc`, escaping every case-insensitive `</tag` as `<\/tag` and
+every `<!--` as `<\!--` so it cannot close its enclosing element early or enter HTML5's
+script-data-escaped state. -/
 private def escapeRawTo (acc : String) (tag s : String) : String :=
   if s.contains (· == '<') then pushEscapeRaw tag.toList s.toList acc else acc ++ s
 
@@ -477,35 +495,50 @@ mutual
   | [] => acc
   | node :: nodes => renderTextAllTo (renderTextTo acc node) nodes
 
-/-- An element whose name is no tag name renders as its children. -/
-@[no_expose] def renderTo (acc : String) : Html → String
+/-- An element whose name is no tag name renders as its children. Inside `<svg>` or `<math>`
+(`inForeign = true`), `.raw` nodes are omitted because HTML5 foreign content does not apply
+RAWTEXT rules to `<script>` or `<style>`. -/
+@[no_expose] def renderToGo (inForeign : Bool) (acc : String) : Html → String
   | .text s => escapeTo acc s
   | .element tag attrs children =>
     let tag := safeName tag
-    if !isTagName tag then renderAllTo acc children
-    else if voidTags.contains tag.toLower then startTagTo acc tag attrs
-    else if rawTextTags.contains tag.toLower then endTagTo (startTagTo acc tag attrs) tag
-    else if rcdataTags.contains tag.toLower then
+    let lo := tag.toLower
+    if !isTagName tag then renderAllToGo inForeign acc children
+    else if voidTags.contains lo then startTagTo acc tag attrs
+    else if rawTextTags.contains lo then endTagTo (startTagTo acc tag attrs) tag
+    else if rcdataTags.contains lo then
       endTagTo (renderTextAllTo (startTagTo acc tag attrs) children) tag
-    else endTagTo (renderAllTo (startTagTo acc tag attrs) children) tag
+    else
+      let childForeign := inForeign || foreignTags.contains lo
+      endTagTo (renderAllToGo childForeign (startTagTo acc tag attrs) children) tag
   | .raw kind attrs body =>
-    let tag := kind.name
-    endTagTo (escapeRawTo (startTagTo acc tag attrs) tag body) tag
-  | .fragment children => renderAllTo acc children
+    if inForeign then acc
+    else
+      let tag := kind.name
+      endTagTo (escapeRawTo (startTagTo acc tag attrs) tag body) tag
+  | .fragment children => renderAllToGo inForeign acc children
 
-@[no_expose] def renderAllTo (acc : String) : List Html → String
+@[no_expose] def renderAllToGo (inForeign : Bool) (acc : String) : List Html → String
   | [] => acc
-  | node :: nodes => renderAllTo (renderTo acc node) nodes
+  | node :: nodes => renderAllToGo inForeign (renderToGo inForeign acc node) nodes
 
 end
+
+def renderTo (acc : String) (h : Html) : String := renderToGo false acc h
+
+def renderAllTo (acc : String) (hs : List Html) : String := renderAllToGo false acc hs
 
 def renderText (h : Html) : String := renderTextTo "" h
 
 def renderTextAll (hs : List Html) : String := renderTextAllTo "" hs
 
-def render (h : Html) : String := renderTo "" h
+def renderGo (inForeign : Bool) (h : Html) : String := renderToGo inForeign "" h
 
-def renderAll (hs : List Html) : String := renderAllTo "" hs
+def renderAllGo (inForeign : Bool) (hs : List Html) : String := renderAllToGo inForeign "" hs
+
+def render (h : Html) : String := renderGo false h
+
+def renderAll (hs : List Html) : String := renderAllGo false hs
 
 mutual
 
@@ -530,15 +563,16 @@ theorem renderTextAllTo_eq (acc : String) :
     apply String.ext
     simp [List.append_assoc]
 
-theorem renderTo_eq (acc : String) : ∀ h : Html, renderTo acc h = acc ++ render h
+theorem renderToGo_eq (inForeign : Bool) (acc : String) :
+    ∀ h : Html, renderToGo inForeign acc h = acc ++ renderGo inForeign h
   | .text s => by
-    simp only [render, renderTo, escapeTo_eq]
+    simp only [renderGo, renderToGo, escapeTo_eq]
     apply String.ext
     simp
   | .element tag attrs children => by
-    simp only [render, renderTo]
+    simp only [renderGo, renderToGo]
     split
-    · exact renderAllTo_eq acc children
+    · exact renderAllToGo_eq inForeign acc children
     split
     · rw [startTagTo_eq acc, startTagTo_eq ""]
       apply String.ext
@@ -552,41 +586,56 @@ theorem renderTo_eq (acc : String) : ∀ h : Html, renderTo acc h = acc ++ rende
         endTagTo_eq, renderTextAllTo_eq, startTagTo_eq ""]
       apply String.ext
       simp [List.append_assoc]
-    · rw [endTagTo_eq, renderAllTo_eq, startTagTo_eq acc,
-        endTagTo_eq, renderAllTo_eq, startTagTo_eq ""]
+    · rw [endTagTo_eq, renderAllToGo_eq, startTagTo_eq acc,
+        endTagTo_eq, renderAllToGo_eq, startTagTo_eq ""]
       apply String.ext
       simp [List.append_assoc]
   | .raw kind attrs body => by
-    simp only [render, renderTo]
-    rw [endTagTo_eq, escapeRawTo_eq, startTagTo_eq acc,
-      endTagTo_eq, escapeRawTo_eq, startTagTo_eq ""]
-    apply String.ext
-    simp [List.append_assoc]
+    simp only [renderGo, renderToGo]
+    split
+    · simp
+    · rw [endTagTo_eq, escapeRawTo_eq, startTagTo_eq acc,
+        endTagTo_eq, escapeRawTo_eq, startTagTo_eq ""]
+      apply String.ext
+      simp [List.append_assoc]
   | .fragment children => by
-    simp only [render, renderTo]
-    exact renderAllTo_eq acc children
+    simp only [renderGo, renderToGo]
+    exact renderAllToGo_eq inForeign acc children
 
-theorem renderAllTo_eq (acc : String) :
-    ∀ hs : List Html, renderAllTo acc hs = acc ++ renderAll hs
-  | [] => by simp [renderAll, renderAllTo]
+theorem renderAllToGo_eq (inForeign : Bool) (acc : String) :
+    ∀ hs : List Html, renderAllToGo inForeign acc hs = acc ++ renderAllGo inForeign hs
+  | [] => by simp [renderAllGo, renderAllToGo]
   | node :: nodes => by
-    simp only [renderAll, renderAllTo]
-    rw [renderAllTo_eq (renderTo acc node) nodes, renderTo_eq acc node,
-      renderAllTo_eq (renderTo "" node) nodes, renderTo_eq "" node]
+    simp only [renderAllGo, renderAllToGo]
+    rw [renderAllToGo_eq inForeign (renderToGo inForeign acc node) nodes,
+      renderToGo_eq inForeign acc node,
+      renderAllToGo_eq inForeign (renderToGo inForeign "" node) nodes,
+      renderToGo_eq inForeign "" node]
     apply String.ext
     simp [List.append_assoc]
 
 end
+
+theorem renderTo_eq (acc : String) (h : Html) : renderTo acc h = acc ++ render h :=
+  renderToGo_eq false acc h
+
+theorem renderAllTo_eq (acc : String) (hs : List Html) : renderAllTo acc hs = acc ++ renderAll hs :=
+  renderAllToGo_eq false acc hs
 
 theorem renderTextAll_cons (node : Html) (nodes : List Html) :
     renderTextAll (node :: nodes) = renderText node ++ renderTextAll nodes := by
   simp only [renderTextAll, renderTextAllTo, renderText]
   exact renderTextAllTo_eq (renderTextTo "" node) nodes
 
+theorem renderAllGo_cons (inForeign : Bool) (node : Html) (nodes : List Html) :
+    renderAllGo inForeign (node :: nodes) =
+      renderGo inForeign node ++ renderAllGo inForeign nodes := by
+  simp only [renderAllGo, renderAllToGo, renderGo]
+  exact renderAllToGo_eq inForeign (renderToGo inForeign "" node) nodes
+
 theorem renderAll_cons (node : Html) (nodes : List Html) :
-    renderAll (node :: nodes) = render node ++ renderAll nodes := by
-  simp only [renderAll, renderAllTo, render]
-  exact renderAllTo_eq (renderTo "" node) nodes
+    renderAll (node :: nodes) = render node ++ renderAll nodes :=
+  renderAllGo_cons false node nodes
 
 /-- Emit an inline `<script>` whose body is escaped against `</script` closing-tag breakout. -/
 def rawScript (body : String) (attrs : List Attr := []) : Html :=

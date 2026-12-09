@@ -207,6 +207,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Html.safeUrl_scheme' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Html.safeUrl_scheme
 
+/-- info: 'Lanes.Html.escapeRaw_no_comment_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Html.escapeRaw_no_comment_open
+
 -- Lanes.Web.Html.HtmxSound
 /-- info: 'Lanes.Hx.methodAttr_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Hx.methodAttr_inj
@@ -1193,6 +1196,13 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 
 /-- info: 'Lanes.Http.Router.trailingSlash_redirect_308' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.trailingSlash_redirect_308
+
+/--
+info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative
 
 /-- info: 'Lanes.Http.Router.forall_routes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.forall_routes

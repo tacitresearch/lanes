@@ -103,6 +103,10 @@ private meta def checkAttrName (name : Syntax) : MacroM String := do
   let lo := s.toLower
   if lo == "hx-trigger" || lo == "data-hx-trigger" then
     Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates because htmx evaluates `[expr]` filters as script; use `\{Hx.trigger [...]}` instead"
+  let hxReqAttrs := ["hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete",
+    "data-hx-get", "data-hx-post", "data-hx-put", "data-hx-patch", "data-hx-delete"]
+  if hxReqAttrs.contains lo then
+    Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates so route links stay typed; use `\{Hx.request route a}` instead"
   return n
 
 private meta def expandAttr : Syntax → MacroM (TSyntax `term)

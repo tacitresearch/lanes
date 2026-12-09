@@ -129,19 +129,21 @@ end
 private theorem tokensAll_append (xs ys : List Html) :
     tokensAll (xs ++ ys) = tokensAll xs ++ tokensAll ys := by
   induction xs with
-  | nil => simp [tokensAll]
-  | cons x xs ih => simp [tokensAll, ih]
+  | nil => simp [tokensAll, tokensAllGo]
+  | cons x xs ih =>
+    simp only [List.cons_append, tokensAll, tokensAllGo] at ih ⊢
+    simp [ih, List.append_assoc]
 
 private theorem tokensAll_reverse_safe {p : Policy} {xs : List Html}
     (h : ∀ x ∈ xs, ∀ t ∈ x.tokens, Safe p t) : ∀ t ∈ tokensAll xs.reverse, Safe p t := by
   induction xs with
-  | nil => intro t ht; simp [tokensAll] at ht
+  | nil => intro t ht; simp [tokensAll, tokensAllGo] at ht
   | cons x xs ih =>
     intro t ht
     rw [List.reverse_cons, tokensAll_append, List.mem_append] at ht
     rcases ht with ht | ht
     · exact ih (fun y hy => h y (List.mem_cons_of_mem x hy)) t ht
-    · simp only [tokensAll, List.append_nil] at ht
+    · simp only [tokensAll, tokensAllGo, List.append_nil] at ht
       exact h x (by simp) t ht
 
 mutual
@@ -149,7 +151,7 @@ mutual
 theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, Safe p t
   | .text s => by
     intro t ht
-    simp only [prune, tokens, List.mem_map] at ht
+    simp only [prune, tokens, tokensGo, List.mem_map] at ht
     obtain ⟨_, _, rfl⟩ := ht
     trivial
   | .element tag as children => by
@@ -158,7 +160,7 @@ theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, 
     unfold prune at ht
     split at ht
     · rename_i hk
-      simp only [tokens] at ht
+      simp only [tokens, tokensGo] at ht
       split at ht
       · exact hc t ht
       split at ht
@@ -181,16 +183,16 @@ theorem prune_safe (p : Policy) : ∀ (h : Html), ∀ t ∈ (prune p h).tokens, 
           List.not_mem_nil, or_false] at ht
         rcases ht with rfl | ht | rfl
         · exact start_safe hk
-        · exact hc t ht
+        · exact hc t (tokensAllGo_sub _ _ t ht)
         · trivial
-    · simp only [tokens] at ht
+    · simp only [tokens, tokensGo] at ht
       exact hc t ht
   | .raw .. => by
     intro t ht
-    simp [prune, empty, tokens, tokensAll] at ht
+    simp [prune, empty, tokens, tokensGo, tokensAllGo] at ht
   | .fragment children => by
     intro t ht
-    simp only [prune, tokens] at ht
+    simp only [prune, tokens, tokensGo] at ht
     exact pruneAll_safe p children [] (by simp) t ht
 
 theorem pruneAll_safe (p : Policy) :

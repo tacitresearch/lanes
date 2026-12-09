@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Web.Html.BasicSound
 import Lanes.Web.Html.Sanitize
 
 /-! Tests of HTML templates, rendering and HTTP request decoding. -/
@@ -11,6 +12,8 @@ namespace LanesTests.Html
 
 open Lanes
 open scoped Lanes.Html
+
+def checkoutRoute : Http.TypedRoute Unit := .post (.seg "checkout")
 
 def Row (label : String) (count : Nat) : Html :=
   <li class="row" data-count={count}>{label}</li>
@@ -23,7 +26,7 @@ def cart (items : List (String × Nat)) : Html :=
     <Card title="Your cart">
       <ul>{items.map fun (label, count) => <Row label={label} count={count}/>}</ul>
     </Card>
-    <button hx-post="/checkout" disabled={items.isEmpty}>"Checkout"</button>
+    <button {Hx.request checkoutRoute ()} disabled={items.isEmpty}>"Checkout"</button>
     <br/>
   </div>
 
@@ -89,6 +92,10 @@ example : Html := <div hx-headers="js:{x:alert(1)}"/>
 /-- error: attribute `hx-trigger` is blocked in templates because htmx evaluates `[expr]` filters as script; use `{Hx.trigger [...]}` instead -/
 #guard_msgs in
 example : Html := <div hx-trigger="load[alert(1)]"/>
+
+/-- error: attribute `hx-post` is blocked in templates so route links stay typed; use `{Hx.request route a}` instead -/
+#guard_msgs in
+example : Html := <button hx-post="/checkout"/>
 
 def tests : List (String × Bool) :=
   [ ("html: elements, components, spliced lists and attributes render",
@@ -466,6 +473,26 @@ def tests : List (String × Bool) :=
         && errOf nanErr == some "not an int"
         && errOf slugErr == some "bad slug"
         && errOf shortErr == some "too short"
-        && errOf fallbackErr == some "fallback") ]
+        && errOf fallbackErr == some "fallback"),
+    ("html: rawScript escapes <!--, foreign <svg>/<math> omit .raw nodes, and hx-* attrs pass through safeUrl",
+      let escapedScript := Html.rawScript "<!--<script>alert(1)</script>"
+      let svgRaw : Html := <svg>{Html.rawStyle "<img src=x onerror=alert(1)>"}<circle/></svg>
+      let mathRaw : Html := <math><g>{Html.rawScript "alert(1)"}</g></math>
+      let hxAttrs := ["hx-get", "hx-post", "hx-put", "hx-patch", "hx-delete",
+        "data-hx-get", "data-hx-post", "data-hx-put", "data-hx-patch", "data-hx-delete"]
+      escapedScript.render == "<script><\\!--<script>alert(1)<\\/script></script>"
+        && Html.lex escapedScript.render == some escapedScript.tokens
+        && (Html.lex "<script><!--<script></script>").isNone
+        && svgRaw.render == "<svg><circle></circle></svg>"
+        && Html.lex svgRaw.render == some svgRaw.tokens
+        && mathRaw.render == "<math><g></g></math>"
+        && Html.lex mathRaw.render == some mathRaw.tokens
+        && hxAttrs.all (fun name =>
+          (Html.element "button" [⟨name, some "javascript:alert(1)"⟩] []).render
+            == s!"<button {name}=\"about:invalid#blocked\"></button>"
+          && (Html.element "button" [⟨name, some "//evil.example/p"⟩] []).render
+            == s!"<button {name}=\"about:invalid#blocked\"></button>"
+          && (Html.element "button" [⟨name, some "/safe/path"⟩] []).render
+            == s!"<button {name}=\"/safe/path\"></button>")) ]
 
 end LanesTests.Html
