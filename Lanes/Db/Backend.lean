@@ -21,14 +21,14 @@ namespace Lanes.Db
 
 open Std.Async Lanes.Runtime
 
-/-- Per-core non-blocking store driver for `Router Q Cmd Ext E`.
+/-- Per-core non-blocking store driver for `Router S Cmd Ext E`.
 Made on the core's thread and used by no other. DB `.query`, `.watch`, and `.txn` steps run
 directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
 in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
-structure Driver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
-    Type (max 1 u v) where
-  query : {β : Type} → ReqId → Moment → Q β → (Outcome E β → BaseIO Unit) → BaseIO Unit
-  watchQuery : Option ({β : Type} → ReqId → Moment → Q β →
+structure Driver (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type := String) :
+    Type (max 1 v) where
+  query : {β : Type} → ReqId → String → Moment → QueryM S E β → (Outcome E β → BaseIO Unit) → BaseIO Unit
+  watchQuery : Option ({β : Type} → ReqId → String → Moment → QueryM S E β →
     (Outcome E (β × Version × List Span) → BaseIO Unit) → BaseIO Unit) := none
   txn : {R : Type} → ReqId → Moment → Cmd R → (Outcome E R → BaseIO Unit) → BaseIO Unit
   cancel : ReqId → BaseIO Unit := fun _ => pure ()
@@ -37,31 +37,18 @@ structure Driver (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := Stri
   wakeAt : BaseIO (Option Nat) := pure none
   stop : BaseIO Unit := pure ()
 
-/-- Per-core factory attaching an `Driver` directly to a core's `LoopPlace`.
-`State` lives in `Type 0` so `openCore` runs in `IO` even when `Q` or `Cmd` lives in `Type 1`
-(such as `Db.QueryM` and `Db.TxnM`). -/
-structure Backend (Q : Type → Type u) (Cmd : Type → Type v) (E : Type := String) :
-    Type (max 1 u v) where
+/-- Per-core factory attaching a `Driver` directly to a core's `LoopPlace`.
+`State` lives in `Type 0` so `openCore` runs in `IO` even when `Cmd` lives in `Type 1`
+(such as `Db.TxnM`). -/
+structure Backend (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type := String) :
+    Type (max 1 v) where
   State : Type
   openCore : LoopPlace → IO State
-  driver : State → Driver Q Cmd E
-
-/-- The driver whose queries are `Q'` and commands `Cmd'`, each run as `fq` and `fc` give. -/
-def Driver.map {Q : Type → Type u} {Cmd : Type → Type v} {Q' : Type → Type w}
-    {Cmd' : Type → Type x} {E : Type} (d : Driver Q Cmd E) (fq : {β : Type} → Q' β → Q β)
-    (fc : {R : Type} → Cmd' R → Cmd R) : Driver Q' Cmd' E where
-  query := fun id moment q onDone => d.query id moment (fq q) onDone
-  watchQuery := d.watchQuery.map fun w {_} id moment q onDone => w id moment (fq q) onDone
-  txn := fun id moment c onDone => d.txn id moment (fc c) onDone
-  cancel := d.cancel
-  ready := d.ready
-  tick := d.tick
-  wakeAt := d.wakeAt
-  stop := d.stop
+  driver : State → Driver S Cmd E
 
 /-- The backend whose commands are `Cmd'`, each run as the command `f` gives. -/
-def Backend.mapCmd {Q : Type → Type u} {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
-    (b : Backend Q Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : Backend Q Cmd' E where
+def Backend.mapCmd {S : Type} [Tables S] {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
+    (b : Backend S Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : Backend S Cmd' E where
   State := b.State
   openCore := b.openCore
   driver := fun state =>
@@ -95,19 +82,16 @@ theorem Offloaded.classify_failed {E A : Type} {ran : Option (Outcome E A)}
     told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) := by
   cases told <;> cases ran <;> simp_all [Offloaded.classify]
 
-/-- A query counted under the kind it is given. -/
-abbrev Kinded (Q : Type → Type u) (β : Type) := String × Q β
-
 /-- A store of the tables `S` whose transactions abort with an `E`: what the memory, PostgreSQL
 and SQLite databases each make (`Database.store`), and what a server and a worker run on. Each
 call runs at the moment its caller gives and is counted under the kind it is given. -/
 structure Store (S E : Type) [Tables S] where
-  /-- What each core's loop runs the store's calls on; its queries are counted under `query`. -/
-  backend : Backend (QueryM S E) (fun R => String × TxnM S E R) E
+  /-- What each core's loop runs the store's calls on. -/
+  backend : Backend S (fun R => String × TxnM S E R) E
   /-- The database's thread, for every caller off the cores (`Store.txn`). -/
   runner : Runtime.Runner
   /-- The store's driver on `runner`'s thread, used by no other. -/
-  onRunner : Driver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
+  onRunner : Driver S (fun R => String × TxnM S E R) E
 
 namespace Store
 
@@ -115,7 +99,7 @@ variable {S E : Type} [Tables S]
 
 def query {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q : QueryM S E β) :
     Async (Outcome E β) :=
-  store.runner.submit (.failed .unavailable) fun id => store.onRunner.query id moment (kind, q)
+  store.runner.submit (.failed .unavailable) fun id => store.onRunner.query id kind moment q
 
 def txn {β : Type} (store : Store S E) (kind : String) (moment : Moment) (t : TxnM S E β) :
     Async (Outcome E β) :=
@@ -125,7 +109,7 @@ def txn {β : Type} (store : Store S E) (kind : String) (moment : Moment) (t : T
 def watch {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q : QueryM S E β) :
     Async (Outcome E (β × Version × List Span)) :=
   match store.onRunner.watchQuery with
-  | some w => store.runner.submit (.failed .unavailable) fun id => w id moment (kind, q)
+  | some w => store.runner.submit (.failed .unavailable) fun id => w id kind moment q
   | none => pure (.failed (.refused "this store watches no query"))
 
 end Store

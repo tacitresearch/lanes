@@ -443,15 +443,15 @@ section Routes
 
 open Lanes.Http
 
-universe u v w
+universe v w
 
 /-- A route program folded to a task keeps what every command and query of the application
 preserves, finished by programs that keep it. -/
-theorem Routes.fold_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA)
+theorem Routes.fold_keeps {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
     (finish : α → Program S E OQ OA R) (hfinish : ∀ a, Keeps I (finish a)) :
-    ∀ p : RouteProgram Q' Cmd Ext E α, Keeps I (p.fold finish rt.answer) := by
+    ∀ p : RouteProgram S Cmd Ext E α, Keeps I (p.fold finish rt.answer) := by
   intro p
   induction p with
   | done a => exact hfinish a
@@ -464,21 +464,21 @@ theorem Routes.fold_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
     | liveToken _ _ _ | ext _ => exact ih _
 
 /-- A route's task keeps what every command and query of the application preserves. -/
-theorem Routes.task_keeps {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R)
+theorem Routes.task_keeps {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Ext), Keeps I (rt.task observe e) := by
+    ∀ e : RouteProgram S Cmd Ext E (RouteResult Ext), Keeps I (rt.task observe e) := by
   intro e
   simp only [Routes.task, Program.Of.fold_bind]
   exact rt.fold_keeps hcmd _ (fun r => rt.fold_keeps hcmd (fun resp => .done (observe resp)) (fun _ => trivial) _) e
 
 /-- A route program folded to a task calls nothing outside, and each of its transactions is a
 command of the application. -/
-theorem Routes.fold_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA)
+theorem Routes.fold_front {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA)
     {α : Type w} (finish : α → Program S E OQ OA R)
     (hfinish : ∀ a, Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (finish a)) :
-    ∀ p : RouteProgram Q' Cmd Ext E α,
+    ∀ p : RouteProgram S Cmd Ext E α,
       Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (p.fold finish rt.answer) := by
   intro p
   induction p with
@@ -493,17 +493,17 @@ theorem Routes.fold_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : 
 
 /-- A route's task is the application's own: it calls nothing outside, and each of its
 transactions is a command of the application. -/
-theorem Routes.task_front {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (observe : Response → R) :
-    ∀ e : RouteProgram Q' Cmd Ext E (RouteResult Ext),
+theorem Routes.task_front {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA) (observe : Response → R) :
+    ∀ e : RouteProgram S Cmd Ext E (RouteResult Ext),
       Front (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
   simp only [Routes.task, Program.Of.fold_bind]
   exact rt.fold_front _ (fun r => rt.fold_front (fun resp => .done (observe resp)) (fun _ => trivial) _) e
 
 /-- Routes as served mint a live query's token as the server does. -/
-theorem Routes.serving_mint {Q' : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type}
-    {OQ OA : Type} (rt : Routes Q' Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
+theorem Routes.serving_mint {Cmd : Type → Type v} {Ext : Type → Type}
+    {OQ OA : Type} (rt : Routes Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) :
     (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
 

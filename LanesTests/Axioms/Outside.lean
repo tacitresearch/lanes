@@ -71,10 +71,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.PubSub.receive_deliverable' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.PubSub.receive_deliverable
 
--- Lanes.Outside.Cache
-/-- info: 'Lanes.Cache.fill_unleased' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cache.fill_unleased
-
 -- Lanes.Lib.Environment
 /-- info: 'Lanes.Environment.Reader.run_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.Reader.run_bind

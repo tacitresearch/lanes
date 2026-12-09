@@ -14,8 +14,8 @@ test` runs them beside a PostgreSQL made for the run).
 ## In what order to read them
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
-   typed `lanes_data schema`, schema-generated DDL migrations, one pure `DbM` transaction per
-   request, its read a `QueryM`, a typed `Http.DbRouter` with full server-side rendering
+   typed `lanes_data schema`, typed `Db.Migration`s, one pure `DbM` transaction per
+   request, its read a `QueryM`, a typed `Http.Router` with full server-side rendering
    and live region (`Hx.liveRegion`), one command type (`Cmd`, `cmdHandler`) that the router
    issues and the store runs, an invariant proved per command with `db_wp` and lifted to every
    state `Check.Service.model` reaches of requests through the router and to every SQL run of its
@@ -52,7 +52,7 @@ test` runs them beside a PostgreSQL made for the run).
 | Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
-| Typed `Http.DbRouter`, mounted `DbSubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
+| Typed `Http.Router`, mounted `Http.SubRouter`s, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
 | Sessions and failed log-ins as rows (`Auth.Rows`), Argon2id passwords, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `LanesTests/OAuth.lean`, `LanesTests/Shelf/` |
 | A JSON API and rate limits | `rookery` |
@@ -63,7 +63,7 @@ test` runs them beside a PostgreSQL made for the run).
 
 | System | What it is | State |
 | --- | --- | --- |
-| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `DbSubRouter`s. Its routes commit one command type, which every backend runs and the proofs are about. Proved for requests through its router in `Check.Service.model` and across all SQL runs of everything it writes with (`App.Spec.invariant_sql`): windows and failed log-ins stay within bounds and posts and follows name members; a command changes only the rows of its account, a change retried with its `seq` writes nothing, sign-up stores only the password's hash, a stale log-in check commits nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Its routes are model-checked between their steps with crashes and store calls failed or not answered; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
+| `rookery` | A small social network for bots and their owners: sign-up, sessions, API tokens, posts, follows, timelines, deletes, rate limits, as a web application with a JSON API | The flagship. Stateless: its data is in PostgreSQL, each request one pure `DbM` transaction behind mounted browser and API `Http.SubRouter`s. Its routes commit one command type, which every backend runs and the proofs are about. Proved for requests through its router in `Check.Service.model` and across all SQL runs of everything it writes with (`App.Spec.invariant_sql`): windows and failed log-ins stay within bounds and posts and follows name members; a command changes only the rows of its account, a change retried with its `seq` writes nothing, sign-up stores only the password's hash, a stale log-in check commits nothing, and protected/mutating routes enforce auth and CSRF before touching the database. Its routes are model-checked between their steps with crashes and store calls failed or not answered; tested over HTTP on Memory, SQLite, and PostgreSQL through SIGKILL and a restart |
 
 ## Building one
 

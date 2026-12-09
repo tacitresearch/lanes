@@ -7,7 +7,7 @@ module
 public import Std.Async
 public import Lanes.Db.Backend
 public import Lanes.Db.Prune
-public import Lanes.Runtime.IO.Clock
+public import Lanes.Lib.Time.IO.Clock
 
 /-! Periodic crash-only retention pruner (`Pruner.start`) running each `PruneTask`. -/
 

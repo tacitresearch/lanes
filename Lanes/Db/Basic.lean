@@ -251,6 +251,44 @@ def rename (db : Db) (oldName newName : String) : Db :=
     { tables := (db.tables.filter (·.1 != newName)).map fun (n, rs) =>
         if n == oldName then (newName, rs) else (n, rs) }
 
+/-- The database after a crash: every table declared `unlogged` in `schema` is emptied. -/
+def clearUnlogged (db : Db) (schema : Schema) : Db :=
+  { tables := db.tables.map fun (n, rs) =>
+      if schema.any (fun t => t.unlogged && t.name == n) then (n, []) else (n, rs) }
+
+theorem holds_clearUnlogged (db : Db) (schema : Schema) (name : String) :
+    (db.clearUnlogged schema).holds name = db.holds name := by
+  unfold clearUnlogged holds
+  rw [List.any_map]
+  congr 1
+  funext p
+  rcases p with ⟨n, rs⟩
+  dsimp only [Function.comp_apply]
+  split <;> rfl
+
+theorem rows_clearUnlogged (db : Db) (schema : Schema) (name : String) :
+    (db.clearUnlogged schema).rows name =
+      if schema.any (fun t => t.unlogged && t.name == name) then [] else db.rows name := by
+  unfold clearUnlogged rows
+  induction db.tables with
+  | nil => split <;> rfl
+  | cons p rest ih =>
+    rcases p with ⟨n, rs⟩
+    by_cases hnm : name = n
+    · subst hnm
+      have hb : (name == name) = true := beq_self_eq_true name
+      cases hu : schema.any (fun t => t.unlogged && t.name == name) with
+      | false => simp only [List.map_cons, hu, Bool.false_eq_true, ↓reduceIte, List.lookup_cons, hb]
+      | true => simp only [List.map_cons, hu, ↓reduceIte, List.lookup_cons, hb]; rfl
+    · have hb : (name == n) = false := beq_eq_false_iff_ne.mpr hnm
+      cases hu : schema.any (fun t => t.unlogged && t.name == n) with
+      | false =>
+        simp only [List.map_cons, hu, Bool.false_eq_true, ↓reduceIte, List.lookup_cons, hb]
+        exact ih
+      | true =>
+        simp only [List.map_cons, hu, ↓reduceIte, List.lookup_cons, hb]
+        exact ih
+
 end Db
 
 end Lanes.Db

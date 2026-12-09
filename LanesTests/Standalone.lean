@@ -21,8 +21,12 @@ structure JobsDb (_name : String) where
 
 instance {name : String} : EmptyCollection (JobsDb name) := ⟨⟨∅⟩⟩
 instance {name : String} : Inhabited (JobsDb name) := ⟨⟨∅⟩⟩
-instance {name : String} : Tables (JobsDb name) :=
-  ⟨fun db raw => (JobRow.tableCodec name).Represents db.jobs raw⟩
+instance {name : String} : Tables (JobsDb name) where
+  Rep db raw := (JobRow.tableCodec name).Represents db.jobs raw
+  schema := [(JobRow.tableCodec name).table]
+  clearUnlogged := id
+  rep_clearUnlogged h :=
+    TableCodec.Represents.clearUnlogged (c := JobRow.tableCodec name) [(JobRow.tableCodec name).table] rfl h
 
 def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow where
   codec := JobRow.tableCodec name

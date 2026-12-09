@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.DbM
+public import Lanes.Db.Prune
 public import Lanes.Web.Auth.Login
 
 /-!
@@ -255,7 +256,7 @@ def unlockM {Db E : Type} [Tables Db] (ref : TableRef Db String AttemptsRow) (us
 end Failures
 
 /-- OAuth callback states stored as rows so replay protection survives restarts and works across
-instances (`OAuth.SignIn.Config.claimUsed`). -/
+instances (`OAuth.subRouter`, `OAuthStates.claimM`). -/
 structure OAuthStateRow where
   state : String
   expires_ms : Int64
@@ -309,6 +310,19 @@ def pruneBeforeM {Db E : Type} [Tables Db] (ref : TableRef Db String OAuthStateR
       ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
     (hvalid : 1 < ref.table.columns.length := by decide) : TxnM Db E Nat :=
   ref.deleteWhereCount ((colExpires hget hset hvalid).lt cutoff_ms)
+
+/-- Background pruner task (`App.Spec.prunes`) deleting expired OAuth state rows. -/
+def pruneTask {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+    (name : String := "prune.oauth_states") (interval_ms : Nat := 60_000)
+    (retention_ms : Nat := 0)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide) : PruneTask S E where
+  name := name
+  interval_ms := interval_ms
+  retention_ms := retention_ms
+  run := fun cutoff_ms => pruneBeforeM ref cutoff_ms hget hset hvalid
 
 end OAuthStates
 

@@ -393,48 +393,47 @@ section Routes
 
 open Lanes.Http
 
-universe u v
+universe v
 
-/-- How the model answers what a route asks besides its queries and transactions, as `Loopback`
-does. -/
-structure Routes (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
+/-- How the model answers what a route asks besides its queries, as `Loopback` does. -/
+structure Routes (Cmd : Type → Type v) (Ext : Type → Type) (S : Type) [Tables S]
     (E OQ OA : Type) where
-  query : ∀ {β : Type}, Q β → QueryM S E β
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
-  ext : ∀ {β : Type}, Ext β → β
+  ext : ∀ {β : Type}, Ext β → β := by intro β op; exact Empty.elim op
   streamMaxChunks : Nat := 100000
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Shell.mint`). -/
-def Routes.serving {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA : Type}
-    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
-    (now_s : Nat) (request : Request) : Routes Q Cmd Ext S E OQ OA :=
+def Routes.serving {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA : Type}
+    [Tables S] (rt : Routes Cmd Ext S E OQ OA) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) : Routes Cmd Ext S E OQ OA :=
   { rt with mint := Live.Shell.mint opts keys now_s request }
 
 /-- The model's answer to what a route program asks, as a step of a task's program. -/
-def Routes.answer {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R γ : Type}
-    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) :
-    Program.Ask Q Cmd (OffloadOp Ext) E Empty Empty γ → (γ → Program S E OQ OA R) → Program S E OQ OA R
-  | .query q, k => .query (rt.query q) k
+def Routes.answer {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R γ : Type}
+    [Tables S] (rt : Routes Cmd Ext S E OQ OA) :
+    Program.Ask (QueryM S E) Cmd (OffloadOp Ext) E Empty Empty γ →
+    (γ → Program S E OQ OA R) → Program S E OQ OA R
+  | .query q, k => .query q k
   | .txn c, k => .txn (rt.cmd c) k
-  | .watch q, k => .watch (rt.query q) k
+  | .watch q, k => .watch q k
   | .call request _, _ => nomatch request
   | .offload (.liveToken topic v spans), k => k (rt.mint topic v spans)
   | .offload (.ext op), k => k (rt.ext op)
 
 /-- A route's program as a task: the fold of its steps and of what its terminal result answers
 (`RouteResult.answer`), each answered by `Routes.answer`. -/
-def Routes.task {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (observe : Response → R)
-    (p : RouteProgram Q Cmd Ext E (RouteResult Ext)) :
+def Routes.task {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
+    [Tables S] (rt : Routes Cmd Ext S E OQ OA) (observe : Response → R)
+    (p : RouteProgram S Cmd Ext E (RouteResult Ext)) :
     Program S E OQ OA R :=
   (p.bind (RouteResult.answer rt.ext rt.streamMaxChunks)).fold (fun resp => .done (observe resp))
     rt.answer
 
-def Routes.decide {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
-    [Tables S] (rt : Routes Q Cmd Ext S E OQ OA) (router : Router Q Cmd Ext E) (observe : Response → R)
+def Routes.decide {Cmd : Type → Type v} {Ext : Type → Type} {S E OQ OA R : Type}
+    [Tables S] (rt : Routes Cmd Ext S E OQ OA) (router : Router S Cmd Ext E) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
   let request := Router.prepareRequest request
   rt.task observe (router.decide request)

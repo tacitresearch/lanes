@@ -4,12 +4,13 @@ import Lanes.Services.Sqlite
 
 /-!
 `{{name}} [--memory] [port]`. Serves on `--memory`, `DATABASE_URL=sqlite:PATH`, or PostgreSQL
-(`DATABASE_URL` / `PG*` / `LANES_DB_*`), verifying `CounterDb.schema` before listening.
+(`DATABASE_URL` / `PG*` / `LANES_DB_*`), running `migrations` and verifying `{{Name}}Db.schema`
+before listening.
 -/
 
 open Lanes {{Name}} in
 def main (args : List String) : IO UInt32 :=
   App.run
-    { name := "{{name}}", schema := CounterDb.schema, spec := spec {}, router := Web.router
-      stores := [Postgres.App.backend CounterDb.schema, Sqlite.App.backend CounterDb.schema] }
+    { name := "{{name}}", migrations, spec := spec {}, router := Web.router
+      stores := [Postgres.App.backend, Sqlite.App.backend] }
     args

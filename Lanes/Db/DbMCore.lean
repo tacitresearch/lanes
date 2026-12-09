@@ -599,18 +599,48 @@ end ColOf
 
 /-! ## State stored as tables (`Tables`), steps (`ReadOp`, `WriteOp`), & `DbM (.read | .write) Db E` -/
 
-/-- A typed database state `S` and the relation tying it to the raw tables that store it. -/
-class Tables (S : Type) where
-  Rep : S → Lanes.Db.Db → Prop
-
-instance : Tables Unit := ⟨fun _ _ => True⟩
-
 /-- The raw database holds the table of `c`, and its rows are those of `m` in some order. -/
 structure TableCodec.Represents {K V : Type} (c : TableCodec K V) (m : TableMap K V)
     (raw : Lanes.Db.Db) : Prop where
   holds : raw.holds c.table.name = true
   keysMatch : ∀ kv ∈ m.entries, kv.1 = c.keyOf kv.2
   rowsPerm : (raw.rows c.table.name).Perm (m.entries.map fun kv => c.toRow kv.2)
+
+theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m : TableMap K V}
+    {raw : Lanes.Db.Db} (schema : Schema)
+    (hmatch : schema.any (fun t => t.unlogged && t.name == c.table.name) = c.table.unlogged)
+    (hr : c.Represents m raw) :
+    c.Represents (if c.table.unlogged then TableMap.empty else m) (raw.clearUnlogged schema) where
+  holds := by
+    rw [Lanes.Db.Db.holds_clearUnlogged]
+    exact hr.holds
+  keysMatch := by
+    cases c.table.unlogged
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      exact hr.keysMatch
+    · simp only [↓reduceIte, TableMap.empty]
+      intro _ h
+      cases h
+  rowsPerm := by
+    rw [Lanes.Db.Db.rows_clearUnlogged, hmatch]
+    cases c.table.unlogged
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      exact hr.rowsPerm
+    · simp only [↓reduceIte, TableMap.empty, List.map_nil]
+      exact List.Perm.refl []
+
+/-- A typed database state `S`, its schema and crash reset `clearUnlogged`, and the relation tying
+it to the raw tables that store it. -/
+class Tables (S : Type) where
+  Rep : S → Lanes.Db.Db → Prop
+  schema : Schema := []
+  clearUnlogged : S → S := id
+  rep_clearUnlogged : ∀ {s : S} {raw : Lanes.Db.Db},
+    Rep s raw → Rep (clearUnlogged s) (raw.clearUnlogged schema)
+
+instance : Tables Unit where
+  Rep _ _ := True
+  rep_clearUnlogged _ := trivial
 
 /-- The typed table contents (`TableMap K V`) of a table described by `TableCodec K V`. -/
 abbrev Rows {K V : Type} (_ : TableCodec K V) : Type := TableMap K V
@@ -1127,7 +1157,7 @@ def patchReturningOp [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
 
 def updateWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec) : WriteSpec Db (List V) where
-  sql := .updateWhere t.table [] sets.sql true w.sql
+  sql := .updateWhere t.table sets.sql true w.sql
   decode res := (decodeRowList t.codec res).map fun vs =>
     vs.mergeSort (OrderBy.pk (t := t.codec)).before
   eval db :=
@@ -1139,7 +1169,7 @@ def updateWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
 
 def updateWhereCountOp (t : TableRef Db K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec) : WriteSpec Db Nat where
-  sql := .updateWhere t.table [] sets.sql false w.sql
+  sql := .updateWhere t.table sets.sql false w.sql
   decode := decodeCount t.name
   eval db :=
     let m := t.getMap db
@@ -1163,7 +1193,7 @@ def deleteReturningOp [BEq K] (t : TableRef Db K V) (k : K) : WriteSpec Db (Opti
     (old, t.setMap db m')
 
 def deleteWhereOp (t : TableRef Db K V) (w : WhereClause t.codec) : WriteSpec Db (List V) where
-  sql := .deleteWhere t.table [] true w.sql
+  sql := .deleteWhere t.table true w.sql
   decode res := (decodeRowList t.codec res).map fun vs =>
     vs.mergeSort (OrderBy.pk (t := t.codec)).before
   eval db :=
@@ -1171,7 +1201,7 @@ def deleteWhereOp (t : TableRef Db K V) (w : WhereClause t.codec) : WriteSpec Db
     (rs.mergeSort (OrderBy.pk (t := t.codec)).before, t.setMap db m')
 
 def deleteWhereCountOp (t : TableRef Db K V) (w : WhereClause t.codec) : WriteSpec Db Nat where
-  sql := .deleteWhere t.table [] false w.sql
+  sql := .deleteWhere t.table false w.sql
   decode := decodeCount t.name
   eval db :=
     let (rs, m') := (t.getMap db).deleteWhere w.eval

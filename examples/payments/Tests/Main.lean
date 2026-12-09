@@ -44,14 +44,14 @@ def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.web
 def said (r : Response) : Nat × String :=
   (r.status, (String.fromUTF8? r.body).getD "")
 
-def postOrder (lb : Http.Loopback (QueryM ShopDb ShopError) ShopCmd ShopDb Http.NoExt ShopError)
+def postOrder (lb : Http.Loopback ShopDb ShopCmd Http.NoExt ShopError)
     (fields : List (String × String)) (headers : List (String × String) := []) :=
   lb.send {
     method := .post, path := ["orders"]
     headers := ("content-type", "application/x-www-form-urlencoded") :: headers
     body := (encodeForm fields).toUTF8 }
 
-def getStatus (lb : Http.Loopback (QueryM ShopDb ShopError) ShopCmd ShopDb Http.NoExt ShopError)
+def getStatus (lb : Http.Loopback ShopDb ShopCmd Http.NoExt ShopError)
     (order : Nat) :=
   lb.send { method := .get, path := ["orders", toString order] }
 
@@ -151,15 +151,17 @@ def parityRequests : List Request :=
     { method := .get, path := ["missing"] } ]
 
 def parity : IO (List (String × Bool)) := do
-  let mem ← Db.Memory.Database.new
-  let .ok () ← mem.declareSchema ShopDb.schema
-    | return [("payments: parity schema declared", false)]
-  let server ← (Http.serve (Http.Site.serve (Web.router config settings) (mem.store ShopDb ShopError)
-    cmdHandler.run) { port := 0, cores := 1 })
-  let lb := Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty
-  let apart ← Lanes.Testing.parity lb server.port parityRequests
-  server.stop.block
-  return [("payments: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
+  let mem ← Db.Memory.Database.new (migrations := migrations)
+  try
+    let .ok () ← mem.declareSchema ShopDb.schema
+      | return [("payments: parity schema declared", false)]
+    let server ← (Http.serve (Http.Site.serve (Web.router config settings) (mem.store ShopDb ShopError)
+      cmdHandler.run) { port := 0, cores := 1 })
+    let lb := Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty
+    let apart ← Lanes.Testing.parity lb server.port parityRequests
+    server.stop.block
+    return [("payments: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
+  finally mem.close
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
@@ -185,7 +187,8 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
     Async (Except String StartedShop) := do
   let db ← Postgres.Database.open
     { pool := ← Postgres.Pool.new pg,
-      migrations := [("0001_schema.sql", Db.Ddl.postgresSchemaDdl ShopDb.schema)] }
+      migrations := Db.Migration.postgresFiles migrations,
+      source := some { sequence := {} } }
   let problems ← db.prepareSchema ShopDb.schema
   unless problems.isEmpty do
     db.close
@@ -290,16 +293,17 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     ("payments on postgres: a charge past its key's time is not sent",
       late == (200, "placed\n") && (← stripe.keys).length == keys.length) ]
 
-/-- The schema-generated migration makes the declared tables. -/
+/-- The pinned migrations make the declared tables and compile to PostgreSQL and SQLite DDL. -/
 def migrationsDeclared : Bool :=
-  let first := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
-  let made := first.schema []
+  let made := migrations.foldl (fun s m => m.schema s) []
   made.length == ShopDb.schema.length && ShopDb.schema.all made.contains
+    && (Db.Migration.postgresFiles migrations).all (fun (_, sql) => !sql.isEmpty)
+    && (Db.Migration.sqliteFiles migrations).all (fun (_, sql) => !sql.isEmpty)
 
-/-- Schema-generated SQL against `Db.Migration.ofOps` on PostgreSQL, from the database without tables. -/
+/-- Pinned migration SQL against `Db.Migration.ofOps` on PostgreSQL, from the database without tables. -/
 def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
-  let first := Db.Migration.ofOps "0001_schema.sql" (ShopDb.schema.map .createTable)
-  let sql := Db.Ddl.postgresSchemaDdl ShopDb.schema
+  let [first] := migrations | return ["expected single initial migration"]
+  let [(_, sql)] := Db.Migration.postgresFiles migrations | return ["expected single postgres migration file"]
   let db ← Postgres.Database.open { pool := ← Postgres.Pool.new pg { max := 1 } }
   let result ← (db.script (Postgres.Typed.runMigration [] {} sql (first.schema []))).block
   db.close.block
@@ -313,14 +317,17 @@ def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "payments on postgres" .postgres
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
+  let some port := portText.toNat?.filter (· < 65536)
+    | return [("LANES_POSTGRES port is valid", false)]
   let pg : Postgres.Client.Config :=
-    { host, port := portText.toNat!.toUInt16, sslmode := .disable,
+    { host, port := port.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let errors ← (Postgres.Database.once pg (Postgres.Typed.reset ShopDb.schema ["0001_schema.sql"])).block
+  let errors ← (Postgres.Database.once pg
+    (Postgres.Typed.reset ShopDb.schema (migrations.map (·.name)) [{}])).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   let differs ← firstCompared pg
   for d in differs.take 3 do IO.println s!"  {d}"
-  let compared := ("payments: on PostgreSQL, schema-generated DDL makes what `first` gives",
+  let compared := ("payments: on PostgreSQL, pinned migration DDL makes what `migrations` gives",
     differs.isEmpty)
   Lanes.block do
     let stripe ← Fake.start (hold_ms := 400)

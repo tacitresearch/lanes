@@ -65,16 +65,16 @@ structure StoreBackend (S E : Type) [Db.Tables S] where
   serves : Db.Linked
   named : String → IO Bool := fun _ => pure false
   naming : String := ""
-  /-- Open the store at the location (conninfo or path) for a server of `cores` cores, verify or
-  migrate the schema, and run the body on it. -/
-  withOpened : String → Db.Schema → List String → Db.Counts → (cores : Nat) →
+  /-- Open the store at the location (conninfo or path) for a server of `cores` cores, run
+  `migrations`, verify `schema`, and run the body on it. -/
+  withOpened : String → Db.Schema → List Db.Migration → List String → Db.Counts → (cores : Nat) →
     (Db.Store S E → Db.Announcements → IO UInt32) → IO (Except (List String) UInt32)
 
 /-- Open the store selected by `args` / `conninfo` (`--memory`, or the one of `stores` serving
-`sqlite:PATH` or PostgreSQL), verify/migrate `schema`, run `body` with the choice made, and always
-close the store on exit. -/
+`sqlite:PATH` or PostgreSQL), run `migrations`, verify `schema`, run `body` with the choice made,
+and always close the store on exit. -/
 def withStore {S E : Type} [Db.Tables S]
-    (appName : String) (schema : Db.Schema)
+    (appName : String) (schema : Db.Schema) (migrations : List Db.Migration)
     (args : List String) (conninfo : String)
     (stores : List (StoreBackend S E)) (liveTables : List String) (cores : Nat)
     (body : Db.Choice → List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) :
@@ -93,14 +93,14 @@ def withStore {S E : Type} [Db.Tables S]
     match stores.find? (·.serves == serves) with
     | none => fail [s!"not started: this app does not link {serves.name}"]
     | some b =>
-      match ← b.withOpened location schema liveTables counts cores
+      match ← b.withOpened location schema migrations liveTables counts cores
           (fun store ann => body choice rest store ann counts) with
       | .error ps => fail ps
       | .ok code => return code
   match Db.Choice.of args conninfo named naming with
   | .error why => fail [s!"not started: {why}"]
   | .ok (.memory, rest) =>
-    let mem ← Db.Memory.Database.new (counts := some counts)
+    let mem ← Db.Memory.Database.new (counts := some counts) (migrations := migrations)
     try
       if let .error ps ← mem.declareSchema schema then return ← fail ps
       body .memory rest (mem.store S E liveTables) { listen := mem.listen } counts
@@ -111,7 +111,7 @@ def withStore {S E : Type} [Db.Tables S]
 /-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
 runs. Stopping the server stops them. -/
 def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
-    (spec : Spec S E Cmd) (router : DbRouter S Cmd Ext E)
+    (spec : Spec S E Cmd) (router : Http.Router S Cmd Ext E)
     (store : Db.Store S E) (server : ServerConfig) (opts : ServeOptions Ext := {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind) : IO Running := do
   let workers ← spec.workers.mapM fun w =>
@@ -133,32 +133,41 @@ def serverConfig : ServerConfig :=
   { ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
              metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
 
+/-- Runtime store and origin context passed to `App.Config.options` once the store is opened
+and the public origin is resolved. -/
+structure OptionsContext (S E : Type) [Db.Tables S] where
+  choice : Db.Choice
+  store : Db.Store S E
+  origin : String
+
 /-- Everything `App.run` starts a binary with. -/
 structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind Cmd]
     (Ext : Type → Type) where
   name : String
-  schema : Db.Schema
+  schema : Db.Schema := Db.Tables.schema S
+  migrations : List Db.Migration
   spec : Spec S E Cmd
   /-- The router for the public origin. -/
-  router : String → DbRouter S Cmd Ext E
+  router : String → Http.Router S Cmd Ext E
   /-- The databases the binary links; the store in memory is always there. -/
   stores : List (StoreBackend S E) := []
   liveTables : List String := schema.map (·.name)
   /-- The server's bounds; the environment sets `host` and `idle_ms`, and the arguments `port`
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
-  /-- Applied to the options `App.run` makes (live keys, announcements, metrics). -/
-  options : ServeOptions Ext → ServeOptions Ext := id
+  /-- Applied to the options `App.run` makes (live keys, origin, cookieSecure, announcements, metrics). -/
+  options : OptionsContext S E → ServeOptions Ext → ServeOptions Ext := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
   /-- Run once listening, in place of waiting for a signal to stop. -/
   waitForStop : Option (Running → IO Unit) := none
 
-/-- Open the selected store (`--memory`, `sqlite:PATH`, or PostgreSQL), verify/migrate the schema,
-and run `start` on it with the router `cfg.router` makes for the public origin, until signaled to
-stop: port parsing, live HMAC keys (`Live.startKey`: on PostgreSQL with `liveTables` watched,
-`LANES_LIVE_KEY` is required), `/readyz`/`/healthz`/`/metrics`, and the listening announcement. -/
+/-- Open the selected store (`--memory`, `sqlite:PATH`, or PostgreSQL), run `cfg.migrations`, verify
+`cfg.schema`, and run `start` on it with the router `cfg.router` makes for the public origin, until
+signaled to stop: port parsing, live HMAC keys (`Live.startKey`: on PostgreSQL with `liveTables`
+watched, `LANES_LIVE_KEY` is required), `/readyz`/`/healthz`/`/metrics`, and the listening
+announcement. -/
 def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ext : Type → Type}
     (cfg : Config S E Cmd Ext) (args : List String) : IO UInt32 := do
   let env ← match cfg.env with
@@ -166,16 +175,20 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
     | none => Environment.load envReader cfg.name
   let conninfo := (env.database.map (·.reveal)).getD ""
   let cores ← Cores.count cfg.server
-  withStore cfg.name cfg.schema args conninfo cfg.stores cfg.liveTables cores
+  withStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables cores
       fun choice rest store ann counts => do
     let port ← match parsePort rest cfg.server.port with
       | .ok p => pure p
       | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 2
+    let server : ServerConfig := { cfg.server with host := env.host, port, idle_ms := env.idle_ms }
+    let origin ← match defaultOrigin server env.origin with
+      | .ok o => pure o
+      | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
     let given : List Auth.Signer := match env.liveKey with
       | some s => [⟨0, Hmac.Key.of s.reveal.toUTF8⟩]
       | none => []
-    let base : ServeOptions Ext := cfg.options
-      { live := { keys := given }
+    let base : ServeOptions Ext := cfg.options { choice, store, origin }
+      { live := { keys := given, origin := some origin, cookieSecure := origin.startsWith "https://" }
         announcements := some ann
         metrics := counts.metrics }
     let keys ← match Live.startKey choice (!cfg.liveTables.isEmpty) (!base.live.keys.isEmpty) with
@@ -183,10 +196,6 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {Ex
       | .fresh => pure [⟨0, Hmac.Key.of (← Random.randomBytes 32)⟩]
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
     let opts : ServeOptions Ext := { base with live := { base.live with keys } }
-    let server : ServerConfig := { cfg.server with host := env.host, port, idle_ms := env.idle_ms }
-    let origin ← match defaultOrigin server env.origin with
-      | .ok o => pure o
-      | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
     let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind
     IO.println s!"{cfg.name} listening on http://{env.host}:{running.port}"
     (← IO.getStdout).flush

@@ -218,6 +218,7 @@ private theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Db
     split <;> exact htab v hv
   | transformRows _ _ _ _ => exact htab u hu
   | rawSql _ _ _ => exact htab u hu
+  | createSequence _ _ => exact htab u hu
 
 theorem tabled_applyLayoutAll (ops : List MigrationOp) {schema : Schema} {db : Db}
     (htab : ∀ u ∈ schema, db.holds u.name = true) :

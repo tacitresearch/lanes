@@ -18,7 +18,7 @@ namespace Lanes.Http.Serving
 open Lanes.Db
 open Lanes.Runtime (ReqId)
 
-universe u v
+universe v
 
 /-- A stream a core holds: one of `/_lanes/live`, whose pulls the live machine answers, or one a
 route opened, whose source is stepped on the core unless its work is `away` off it. -/
@@ -52,8 +52,8 @@ def Lost.response : Lost → Response
   | .refused => busy
 
 /-- What a core needs to decide. -/
-structure Config (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
-  router : Router Q Cmd Ext E
+structure Config (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
+  router : Router S Cmd Ext E
   /-- The server's cores, among which each rate limit is divided. -/
   cores : Nat
   /-- `/_lanes/live` is served. -/
@@ -65,27 +65,27 @@ structure Config (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   /-- The store answers live queries. -/
   watches : Bool
 
-abbrev Program (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :=
-  RouteProgram Q Cmd Ext E (RouteResult Ext)
+abbrev Program (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :=
+  RouteProgram S Cmd Ext E (RouteResult Ext)
 
-abbrev Ask (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :=
-  Db.Program.Ask Q Cmd (OffloadOp Ext) E Empty Empty
+abbrev Ask (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) :=
+  Db.Program.Ask (QueryM S E) Cmd (OffloadOp Ext) E Empty Empty
 
 /-- What a core holds between steps. -/
 structure State where
   top : RateLimit.Table String := {}
-  /-- Each mounted router's rate limit, by its prefix. -/
+  /-- Each mounted router's rate limit, by its mount key. -/
   mounts : Std.HashMap String (RateLimit.Table String) := {}
-  /-- The requests whose programs run. -/
-  running : Std.HashMap ReqId Request := {}
+  /-- The requests whose programs run, with the route name each is counted under. -/
+  running : Std.HashMap ReqId (Request × String) := {}
   /-- The streams answers opened that are still written, by the id their request entered with. -/
   streams : Std.HashMap ReqId Stream := {}
 
-inductive Input (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
+inductive Input (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
   /-- The gate admitted `request` under `id`. -/
   | request (id : ReqId) (request : Request)
   /-- An ask of the program of `id` was answered: `next` is what follows. -/
-  | resumed (id : ReqId) (next : Program Q Cmd Ext E)
+  | resumed (id : ReqId) (next : Program S Cmd Ext E)
   /-- The connection asks for part `index` of the stream of `id`. -/
   | pull (id : ReqId) (head : Request) (index : Nat) (after : Option String)
   /-- The live machine answered the subscription request of `id`. -/
@@ -102,12 +102,12 @@ inductive Input (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Ty
   | cancel (id : ReqId)
   | stop
 
-inductive Effect (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
+inductive Effect (S : Type) [Tables S] (Cmd : Type → Type v) (Ext : Type → Type) (E : Type) where
   /-- Answer `id` at the gate. -/
   | answer (id : ReqId) (response : Response)
   /-- Ask the store or the world `ask` for the program of `id`, off the core if `offCore`, and
   give back `resumed id (k answer)`. -/
-  | ask {γ : Type} (id : ReqId) (ask : Ask Q Cmd Ext E γ) (k : γ → Program Q Cmd Ext E)
+  | ask {γ : Type} (id : ReqId) (ask : Ask S Cmd Ext E γ) (k : γ → Program S Cmd Ext E)
       (offCore : Bool)
   /-- The live machine answers the subscription `request` of `id`, off the core if `offCore`, and
   gives back `subscribed id response`. -/
@@ -127,17 +127,17 @@ inductive Effect (Q : Type → Type u) (Cmd : Type → Type v) (Ext : Type → T
   stream. -/
   | release (id : ReqId)
 
-variable {Q : Type → Type u} {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
+variable {S : Type} [Tables S] {Cmd : Type → Type v} {Ext : Type → Type} {E : Type}
 
 /-- Whether `ask` runs off the core: what costs time or blocks; a live token is made on it. -/
-def offCore {γ : Type} : Ask Q Cmd Ext E γ → Bool
+def offCore {γ : Type} : Ask S Cmd Ext E γ → Bool
   | .query _ | .txn _ | .watch _ => false
   | .call request _ => nomatch request
   | .offload (.liveToken ..) => false
   | .offload (.ext _) => true
 
 /-- What a program that ended with `result` leaves: its answer, and the stream it opens. -/
-def finish (s : State) (id : ReqId) : RouteResult Ext → State × List (Effect Q Cmd Ext E)
+def finish (s : State) (id : ReqId) : RouteResult Ext → State × List (Effect S Cmd Ext E)
   | .response response => ({ s with running := s.running.erase id }, [.answer id response])
   | .stream status headers chunks =>
     ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
@@ -148,7 +148,7 @@ def finish (s : State) (id : ReqId) : RouteResult Ext → State × List (Effect 
 
 /-- The program of `id` goes on: it ends, or asks. -/
 def run (watches : Bool) (s : State) (id : ReqId) :
-    Program Q Cmd Ext E → State × List (Effect Q Cmd Ext E)
+    Program S Cmd Ext E → State × List (Effect S Cmd Ext E)
   | .done result => finish s id result
   | .query q k => (s, [.ask id (.query q) k false])
   | .txn c k => (s, [.ask id (.txn c) k false])
@@ -156,54 +156,65 @@ def run (watches : Bool) (s : State) (id : ReqId) :
     if watches then (s, [.ask id (.watch q) k false])
     else run watches s id (k (.failed (.refused "this store does not watch queries")))
   | .call request _ _ => nomatch request
-  | .offload op k => (s, [.ask id (.offload op) k (offCore (Q := Q) (Cmd := Cmd) (E := E) (.offload op))])
+  | .offload op k => (s, [.ask id (.offload op) k (offCore (S := S) (Cmd := Cmd) (E := E) (.offload op))])
 
 /-- The answer of a rate limit that refuses `request`, if `policy` refuses it. -/
-def limited (cfg : Config Q Cmd Ext E) (policy : RateLimitPolicy) (table : RateLimit.Table String)
+def limited (cfg : Config S Cmd Ext E) (policy : RateLimitPolicy) (table : RateLimit.Table String)
     (request : Request) : Option Response × RateLimit.Table String :=
   (policy.forCore cfg.cores).check cfg.router.proxy table request
 
-/-- A request the gate admitted: a live subscription, the live stream or script, one a rate limit
-refuses, or one whose route's program runs. -/
-def enter (cfg : Config Q Cmd Ext E) (s : State) (id : ReqId) (request : Request) :
-    State × List (Effect Q Cmd Ext E) :=
+/-- A request the gate admitted: a live subscription, the live stream, its preflight, or script, one
+a rate limit refuses, or one whose route's program runs. -/
+def enter (cfg : Config S Cmd Ext E) (s : State) (id : ReqId) (request : Request) :
+    State × List (Effect S Cmd Ext E) :=
   if cfg.live && Live.isSubRequest request then
-    ({ s with running := s.running.insert id request }, [.subscribe id request cfg.liveOffCore])
+    ({ s with running := s.running.insert id (request, "/live") },
+      [.subscribe id request cfg.liveOffCore])
   else if cfg.live && request.method == .get && request.path == Live.streamPath then
-    ({ s with streams := s.streams.insert id .live }, [.answer id (Response.events [])])
-  else match (if cfg.live then cfg.script request else none) with
+    ({ s with streams := s.streams.insert id .live },
+      [.answer id (Cors.applyOpt cfg.router.cors request (Response.events []))])
+  else match (if cfg.live && request.method == .options && request.path == Live.streamPath then
+      cfg.router.cors.bind (·.preflight? request) else none) with
   | some response => (s, [.answer id response])
   | none =>
-    let (top?, top) := match cfg.router.rateLimit with
-      | some policy => limited cfg policy s.top request
-      | none => (none, s.top)
-    let s := { s with top }
-    match top? with
-    | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
+    match (if cfg.live then cfg.script request else none) with
+    | some response => (s, [.answer id response])
     | none =>
-      let routed := cfg.router.route request
-      let mount := routed.endpoint.bind fun ep => ep.rateLimit.map fun policy =>
-        ("/" ++ "/".intercalate ep.prefixSegs, policy)
-      let (mounted?, s) := match mount with
-        | some (key, policy) =>
-          let (refused?, table) := limited cfg policy (s.mounts[key]?.getD {}) request
-          (refused?, { s with mounts := s.mounts.insert key table })
-        | none => (none, s)
-      match mounted? with
+      let (top?, top) := match cfg.router.rateLimit with
+        | some policy => limited cfg policy s.top request
+        | none => (none, s.top)
+      let s := { s with top }
+      match top? with
       | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
-      | none => run cfg.watches { s with running := s.running.insert id request } id routed.eff
+      | none =>
+        let routed := cfg.router.route request
+        let (mounted?, s) := match routed.endpoint with
+          | some ep =>
+            match ep.rateLimit with
+            | some policy =>
+              let key := ep.bucketKey
+              let (refused?, table) := limited cfg policy (s.mounts[key]?.getD {}) request
+              (refused?.map (Cors.applyOpt ep.cors request),
+                { s with mounts := s.mounts.insert key table })
+            | none => (none, s)
+          | none => (none, s)
+        match mounted? with
+        | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
+        | none =>
+          let kind := (routed.endpoint.map (·.name)).getD "query"
+          run cfg.watches { s with running := s.running.insert id (request, kind) } id routed.eff
 
 /-- The answer to a pull no stream answers: the response is cut short. -/
 def unpulled : Response := .text "no one answers this stream\n" 500
 
 /-- What a core does about one thing that happened. -/
-def step (cfg : Config Q Cmd Ext E) (s : State) : Input Q Cmd Ext E →
-    State × List (Effect Q Cmd Ext E)
+def step (cfg : Config S Cmd Ext E) (s : State) : Input S Cmd Ext E →
+    State × List (Effect S Cmd Ext E)
   | .request id request => enter cfg s id request
   | .resumed id next => if s.running.contains id then run cfg.watches s id next else (s, [])
   | .subscribed id response =>
     match s.running[id]? with
-    | some request =>
+    | some (request, _) =>
       ({ s with running := s.running.erase id },
         [.answer id (Cors.applyOpt cfg.router.cors request response)])
     | none => (s, [])

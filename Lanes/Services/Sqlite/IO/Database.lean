@@ -74,17 +74,6 @@ private structure PooledSession where
   session : Session
   reusable : IO.Ref Bool
 
-private structure LiveState where
-  commits : Nat := 0
-  heard : Array (Nat × List Change) := #[]
-  heardHead : Nat := 0
-
-private def pushHeard (heard : Array (Nat × List Change)) (head cap : Nat)
-    (entry : Nat × List Change) : Array (Nat × List Change) × Nat :=
-  if cap == 0 then (#[], 0)
-  else if heard.size < cap then (heard.push entry, 0)
-  else (heard.setIfInBounds head entry, (head + 1) % cap)
-
 /-- SQLite as an application's store. Every program started on it shares its pooled connections,
 its source of ids, its live announcements, and its counts. -/
 structure Database where
@@ -97,9 +86,8 @@ structure Database where
   private supply : IO.Ref Ids.Supply
   /-- Where `lanes_ids` begins, if it holds no row. -/
   private first : Nat
-  private live : IO.Ref LiveState
-  private listeners : IO.Ref (Array (Nat × Std.CloseableChannel Unit))
-  private nextListener : IO.Ref Nat
+  private live : IO.Ref HeardRing
+  private listeners : HeardRing.Listeners
   /-- The thread of every call off the cores, and where it runs them. -/
   private runner : Runtime.Runner
   private offloading : Store.Offloading
@@ -146,9 +134,9 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
       pure (1 + (← match begin with | some b => pure b | none => Memory.Database.drawBegin).val * Memory.block)
     else pure 1
   let (runner, offloading) ← Runtime.Runner.start {} (fun place => Store.Offloading.on place) fun _ => {}
+  let listeners ← HeardRing.Listeners.new cfg.listeners_max "sqlite"
   return { path, cfg, migrations, counts, pool, supply := ← IO.mkRef {}, first,
-           live := ← IO.mkRef {}, listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0,
-           runner, offloading }
+           live := ← IO.mkRef {}, listeners, runner, offloading }
 
 /-- Open a SQLite database with typed `Migration`s (including `Migration.ofOps`), compiling them
 to SQLite SQL in name-sorted order. -/
@@ -198,59 +186,19 @@ def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally �
 version and waking all listeners. -/
 private def publish (db : Database) (liveTables : List String) (changes : List Change) :
     BaseIO Unit := do
-  let filtered := if liveTables.isEmpty then changes else changes.filter fun c => liveTables.contains c.table
-  if filtered.isEmpty then return
-  db.live.modify fun ⟨commits, heard, heardHead⟩ =>
-    let k := commits + 1
-    let (heard, heardHead) := pushHeard heard heardHead db.cfg.heard_max (k, filtered)
-    ⟨k, heard, heardHead⟩
-  for (_, l) in ← db.listeners.get do discard <| l.trySend ()
+  let filtered := Memory.announced liveTables changes
+  let didAnnounce ← db.live.modifyGet fun r => r.record db.cfg.heard_max filtered
+  if didAnnounce then db.listeners.wake
 
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/
-def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat := do
-  let target := (← db.live.get).commits
-  let mut cursor := cursor
-  for _ in [cursor:target] do
-    let st ← db.live.get
-    match st.heard[st.heardHead]? with
-    | none => return max cursor st.commits
-    | some (first, _) =>
-      if cursor + 1 < first then
-        hear (.lost (Version.ofCount st.commits))
-        return st.commits
-      let offset := cursor + 1 - first
-      if offset < st.heard.size then
-        match st.heard[(st.heardHead + offset) % st.heard.size]? with
-        | none => return max cursor st.commits
-        | some (k, cs) =>
-          hear (.commit (Version.ofCount k) cs)
-          cursor := k
-      else return max cursor st.commits
-  return cursor
+def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat :=
+  HeardRing.catchUp db.live.get hear cursor
 
 /-- Tell `hear` `lost` with the version now, then each commit after it; or refuse past
 `cfg.listeners_max`. What it returns stops it. -/
-def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
-  let woken ← Std.CloseableChannel.new (some 1)
-  let n ← db.nextListener.modifyGet fun n => (n, n + 1)
-  let taken ← db.listeners.modifyGet fun ls =>
-    if ls.size < db.cfg.listeners_max then (true, ls.push (n, woken)) else (false, ls)
-  unless taken do throw (IO.userError s!"sqlite has {db.cfg.listeners_max} listeners already")
-  let start := (← db.live.get).commits
-  hear (.lost (Version.ofCount start))
-  let ready ← IO.Promise.new
-  let run : IO Unit := do
-    ready.resolve ()
-    let mut cursor := start
-    repeat
-      let some () ← woken.sync.recv | break
-      cursor ← db.catchUp hear cursor
-  discard <| IO.asTask run (prio := .dedicated)
-  discard <| IO.wait ready.result?
-  return do
-    db.listeners.modify (·.filter (·.1 != n))
-    discard woken.close.toBaseIO
+def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) :=
+  db.listeners.listen db.live.get hear
 
 /-- The first of `n` ids no other call is given, of a block the supply holds; `none` if it
 holds none with `n` left. -/
@@ -288,7 +236,8 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   if let some c := db.counts then c.count kind Tally.called
   let memo ← IO.mkRef ({} : CallFlow.RetryState)
   let drawOne : BaseIO (Option Int64) := do return (← db.held 1).map Int64.ofNat
-  let trackLive := !query && (!liveTables.isEmpty || !(← db.listeners.get).isEmpty)
+  let hasListeners := !(← db.listeners.isEmpty)
+  let trackLive := !query && (!liveTables.isEmpty || hasListeners)
   let blockSize := max 1 db.cfg.block
   let maxRefills := 64
   let mut n := 0
@@ -410,9 +359,11 @@ def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
   | .ok () => return []
   | .aborted _ | .failed _ | .unknown _ => return ["the source of ids could not be made"]
 
-/-- Close the database's connection pool so idle handles are released and waiting callers stop. -/
+/-- Close the database's connection pool and active live listeners so idle handles are released and
+waiting callers stop. -/
 def close (db : Database) : IO Unit := do
   db.runner.stop
+  db.listeners.close
   match ← db.pool.close.asTask.toBaseIO with
   | .ok t => discard <| IO.wait t
   | .error _ => pure ()

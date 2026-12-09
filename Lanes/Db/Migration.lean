@@ -49,7 +49,8 @@ inductive MigrationOp where
   | addIndex (table : String) (idx : Index) (concurrently : Bool := false)
   | dropIndex (table : String) (name : String) (concurrently : Bool := false)
   | transformRows (table : String) (fn : Row → Row) (postgresSql : String) (sqliteSql : String)
-  | rawSql (postgresSql : String) (sqliteSql : String) (leanStep : Db → Db := id)
+  | rawSql (postgresSql : String) (sqliteSql : String) (leanStep : Db → Db)
+  | createSequence (name : String := "lanes_ids") (block : Nat := 1024)
 
 namespace MigrationOp
 
@@ -93,7 +94,7 @@ def applySchema (schema : Schema) : MigrationOp → Schema
       if t.name == table then
         { t with indexes := t.indexes.filter (·.name != name) }
       else t
-  | .transformRows .. | .rawSql .. => schema
+  | .transformRows .. | .rawSql .. | .createSequence .. => schema
 
 /-- Schema resulting from applying a sequence of `MigrationOp`s. -/
 def applySchemaAll (ops : List MigrationOp) (before : Schema) : Schema :=
@@ -106,7 +107,7 @@ private def applyLayout (db : Db) : MigrationOp → Db
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
   | .addColumn .. | .dropColumn .. | .addIndex .. | .dropIndex ..
-  | .transformRows .. | .rawSql .. => db
+  | .transformRows .. | .rawSql .. | .createSequence .. => db
 
 /-- Layout-only effect of a sequence of `MigrationOp`s on held table names. -/
 @[no_expose] def applyLayoutAll (ops : List MigrationOp) (db : Db) : Db :=
@@ -122,7 +123,7 @@ private def applyDb (schema : Schema) (db : Db) : MigrationOp → Db
     match (schema.find? (·.name == table)).bind fun t => t.columns.findIdx? (·.name == col) with
     | some pos => Db.mapRows table (·.eraseIdx pos) db
     | none => db
-  | .addIndex .. | .dropIndex .. => db
+  | .addIndex .. | .dropIndex .. | .createSequence .. => db
   | .transformRows table fn _ _ => Db.mapRows table fn db
   | .rawSql _ _ leanStep =>
     { tables := db.tables.map fun (n, _) => (n, (leanStep db).rows n) }
@@ -161,6 +162,7 @@ private def postgresStmts (schema : Schema) : MigrationOp → List String
     [s!"DROP INDEX {conc}{idxName}"]
   | .transformRows _ _ pgSql _ => MigrationText.statements pgSql
   | .rawSql pgSql _ _ => MigrationText.statements pgSql
+  | .createSequence name block => [Ddl.postgresSequenceStmt name block]
 
 /-- Compile one `MigrationOp` to SQLite SQL statements given the current `schema`. -/
 private def sqliteStmts (schema : Schema) : MigrationOp → List String
@@ -183,6 +185,7 @@ private def sqliteStmts (schema : Schema) : MigrationOp → List String
     [s!"DROP INDEX {idxName}"]
   | .transformRows _ _ _ sqSql => MigrationText.statements sqSql
   | .rawSql _ sqSql _ => MigrationText.statements sqSql
+  | .createSequence _ _ => []
 
 private def compileGo (emit : Schema → MigrationOp → List String) (schema : Schema)
     (acc : List String) (noTx : Bool) : List MigrationOp → CompiledSql
@@ -231,6 +234,7 @@ private theorem holds_applyDb (schema : Schema) (db : Db) (op : MigrationOp) (na
   | rawSql _ _ leanStep =>
     simp only [applyDb, applyLayout, Db.holds, List.any_map]
     rfl
+  | createSequence _ _ => rfl
 
 private theorem holds_congr_layout {db₁ db₂ : Db}
     (h : ∀ n, db₁.holds n = db₂.holds n) (op : MigrationOp) (name : String) :
@@ -356,9 +360,9 @@ for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
   { name, tables := before, ops }
 
-/-- Escape hatch: build a migration from raw PostgreSQL and SQLite SQL statements plus an optional
+/-- Escape hatch: build a migration from raw PostgreSQL and SQLite SQL statements plus an explicit
 pure Lean `Db → Db` step via `MigrationOp.rawSql`. -/
-def ofRawSql (name pgSql sqSql : String) (leanStep : Db → Db := id) (before : Schema := []) :
+def ofRawSql (name pgSql sqSql : String) (leanStep : Db → Db) (before : Schema := []) :
     Migration :=
   ofOps name [.rawSql pgSql sqSql leanStep] before
 
@@ -371,7 +375,7 @@ private def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
   MigrationOp.compileSqlite m.ops before
 
 /-- Pair `(name, postgresSqlText)` ready to pass to `Postgres.Typed.migrateOnce` / `prepare`. -/
-private def postgresFile (before : Schema := m.tables) : String × String :=
+@[no_expose] def postgresFile (before : Schema := m.tables) : String × String :=
   (m.name, (m.postgresCompiled before).text)
 
 /-- Pair `(name, sqliteSqlText)` ready to pass to `Sqlite.Database.open`. -/
@@ -392,7 +396,7 @@ def schema (before : Schema) : Schema :=
 
 /-- Compile a sequence of `Migration`s into `(name, postgresSqlText)` pairs, threading the
 evolving schema from `before`. -/
-@[no_expose] def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
+def postgresFiles : List Migration → (before : Schema := []) → List (String × String)
   | [], _ => []
   | m :: ms, before => m.postgresFile before :: postgresFiles ms (m.schema before)
 

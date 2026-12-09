@@ -867,7 +867,7 @@ private theorem richScan_matches_toRow {t : TableRef S K V} (w : WhereClause t.c
        orderBy := order.specs, limit } : RichScan).matches
       (t.codec.toRow v) =
       (w.eval v && match after? with | none => true | some c => c.eval v) := by
-  simp only [RichScan.matches, List.all_nil, Bool.true_and, w.sound]
+  simp only [RichScan.matches, w.sound]
   cases after? with
   | none => simp
   | some c => simp [c.sound]
@@ -1163,7 +1163,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
       ∀ k ∈ ks, t.table.admitsKey (t.codec.encodeKey k) = true := by
     have hle : getManyLimit t.codec ks ≤ Scan.limit_max := by
       simp only [getManyOp, SqlOp.valid, RichScan.valid, Bool.and_eq_true, decide_eq_true_eq] at hvalid
-      exact hvalid.1.1.1.1.1.2
+      exact hvalid.1.1.1.1.2
     unfold getManyLimit at hle ⊢
     cases hg : (decide (ks.length ≤ Scan.limit_max) &&
         ks.all fun k => t.codec.table.admitsKey (t.codec.encodeKey k)) with
@@ -1175,7 +1175,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
   let sc : RichScan := { table := t.table, where_ := keyInWhere t.codec ks, limit := Scan.limit_max }
   have htbl_valid : t.table.valid = true := by
     simp only [getManyOp, SqlOp.valid, RichScan.valid, Bool.and_eq_true] at hvalid
-    exact hvalid.1.1.1.1.1.1
+    exact hvalid.1.1.1.1.1
   have hfilt_perm : (raw.rows t.name |>.filter sc.matches).Perm
       (((t.getMap s).entries.filter fun kv => ks.contains kv.1).map fun kv => t.codec.toRow kv.2) := by
     have h1 := hr.rowsPerm.filter sc.matches
@@ -1191,7 +1191,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
           fun x hx => hkeys x (List.mem_cons_of_mem _ hx)
         simp only [List.map_cons, List.filter_cons]
         have hm : sc.matches (t.codec.toRow kv.2) = ks.contains kv.1 := by
-          simp only [sc, RichScan.matches, List.all_nil, Bool.true_and, Option.all_none,
+          simp only [sc, RichScan.matches, Option.all_none,
             Bool.and_true, keyInWhere_holds_iff t.codec htbl_valid ks hkey, ← hk1]
         rw [hm]
         cases ks.contains kv.1 <;> simp only [↓reduceIte, Bool.false_eq_true, List.map_cons, ih hrest]
@@ -1289,8 +1289,8 @@ theorem existsWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     induction l with
     | nil => rfl
     | cons kv rest ih =>
-      simp only [List.any_cons, Function.comp_apply, sc, RichScan.matches, List.all_nil,
-        Bool.true_and, Option.all_none, Bool.and_true, w.sound, ih]
+      simp only [List.any_cons, Function.comp_apply, sc, RichScan.matches,
+        Option.all_none, Bool.and_true, w.sound, ih]
 
 private theorem scanCore_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
@@ -1886,7 +1886,7 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
 private theorem updateWhere_core (t : TableRef S K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec)
     {s : S} {raw : Db} (hr : t.Represents s raw) :
-    let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
+    let sc : RichScan := { table := t.table, where_ := w.sql }
     let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
     let updated := ((raw.rows t.name).filter sc.matches).map (applySets · sets.sql)
     let (rs, m') := (t.getMap s).updateWhere w.eval sets.apply
@@ -1958,7 +1958,7 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   have hexec := sqlOp_exec_of_valid (o := (t.updateWhereOp w sets).sql) (raw := raw)
     hvalid
     (by simpa [updateWhereOp, SqlOp.table] using hr.holds)
-  let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
+  let sc : RichScan := { table := t.table, where_ := w.sql }
   let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
   let updated := ((raw.rows t.name).filter sc.matches).map (applySets · sets.sql)
   by_cases hclash : t.updateWhereClashes (t.getMap s) w sets = true
@@ -2027,7 +2027,7 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
   have hexec := sqlOp_exec_of_valid (o := (t.updateWhereCountOp w sets).sql) (raw := raw)
     hvalid
     (by simpa [updateWhereCountOp, SqlOp.table] using hr.holds)
-  let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
+  let sc : RichScan := { table := t.table, where_ := w.sql }
   let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
   let updated := ((raw.rows t.name).filter sc.matches).map (applySets · sets.sql)
   by_cases hclash : t.updateWhereClashes (t.getMap s) w sets = true
@@ -2125,7 +2125,7 @@ theorem deleteReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k 
 
 private theorem deleteWhere_core (t : TableRef S K V) (w : WhereClause t.codec)
     {s : S} {raw : Db} (hr : t.Represents s raw) :
-    let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
+    let sc : RichScan := { table := t.table, where_ := w.sql }
     let removed := (raw.rows t.name).filter sc.matches
     let kept := (raw.rows t.name).filter (!sc.matches ·)
     let (rs, m') := (t.getMap s).deleteWhere w.eval
@@ -2172,7 +2172,7 @@ theorem deleteWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (t.deleteWhereOp w).SqlSoundOn t := by
   intro s raw hr
   obtain ⟨hrem_perm, hkept_perm, hkeys'⟩ := deleteWhere_core t w hr
-  let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
+  let sc : RichScan := { table := t.table, where_ := w.sql }
   let removed := (raw.rows t.name).filter sc.matches
   let kept := (raw.rows t.name).filter (!sc.matches ·)
   obtain ⟨vs, hdec, hvs_perm⟩ := decodeRows_perm_toRow t.codec hrem_perm
@@ -2209,7 +2209,7 @@ theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     (t.deleteWhereCountOp w).SqlSoundOn t := by
   intro s raw hr
   obtain ⟨hrem_perm, hkept_perm, hkeys'⟩ := deleteWhere_core t w hr
-  let sc : RichScan := { table := t.table, conds := [], where_ := w.sql }
+  let sc : RichScan := { table := t.table, where_ := w.sql }
   let removed := (raw.rows t.name).filter sc.matches
   let kept := (raw.rows t.name).filter (!sc.matches ·)
   have hlen : removed.length = ((t.getMap s).deleteWhere w.eval).1.length := by

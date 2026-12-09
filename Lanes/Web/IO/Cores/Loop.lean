@@ -501,7 +501,8 @@ def expire (core : Core) (id : ReqId) : BaseIO Unit := do
 /-- Drain `core.streamWakes` and immediately pull ready SSE events without waiting for `poll_ms` (#647). -/
 private def drainStreamWakes (core : Core) : BaseIO Unit := do
   let some q := core.shared.streamWakes[core.index]? | return
-  let ids ← q.modifyGet fun a => (a, #[])
+  let ids ← q.modifyGet fun s => (s, ∅)
+  if ids.isEmpty then return
   for headId in ids do
     if let some handle := (← core.streams.get)[headId]? then
       match ← take core.slots handle.socket with

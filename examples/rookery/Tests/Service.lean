@@ -25,8 +25,7 @@ def start : RookeryDb :=
   | .error _ => RookeryDb.empty
 
 def logIn : Http.Request :=
-  webPost "login" [("name", "ann"), ("password", "longenough"),
-    ("csrf", Auth.formToken settings.keys "")] none (arrived_ms := 3000 * 1000)
+  webPost "login" [("name", "ann"), ("password", "longenough")] none (arrived_ms := 3000 * 1000)
 
 abbrev St := Service.State Nat RookeryDb Unit Nat Unit
 
@@ -87,7 +86,7 @@ def asAnn (path : String) (fields : List (String × String)) : Http.Request :=
     (some (cookieOf ann 7)) (arrived_ms := now_ms)
 
 def anonymous (path : String) (fields : List (String × String)) : Http.Request :=
-  webPost path (fields ++ [("csrf", Auth.formToken settings.keys "")]) none (arrived_ms := now_ms)
+  webPost path fields none (arrived_ms := now_ms)
 
 def valid : List (Check.Property St) := (invariants config).map (·.always (·.db))
 

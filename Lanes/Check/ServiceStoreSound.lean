@@ -163,10 +163,11 @@ theorem refines_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task 
 /-- What every command of `h` preserves holds of the database in every state of a service whose
 transactions are commands of `h`: `Store.invariant`, carried along the refinement. -/
 theorem invariant_of_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x))
-    {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I) :
+    {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I)
+    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (model app).toSpec.Invariant fun s => I s.db := fun s hs => by
   obtain ⟨w, hdb, hI⟩ :=
-    (refines_store app h huses).preserves_invariant (Store.invariant hinit hpres) s hs
+    (refines_store app h huses).preserves_invariant (Store.invariant hinit hpres hcrash) s hs
   exact hdb ▸ hI
 
 end Lanes.Check.Service

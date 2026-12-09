@@ -19,7 +19,7 @@ def increment : Http.TypedRoute Unit Unit := .post (.seg "increment")
 
 end Routes
 
-def CounterView (value : Int64) (error : Option String := none) : Html :=
+def {{Name}}View (value : Int64) (error : Option String := none) : Html :=
   <>
     <p>{s!"Count: {value}"}</p>
     {error.map fun msg => <p class="error">{msg}</p>}
@@ -43,22 +43,22 @@ def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
     </body>
   </html>
 
-def renderResult : Except CounterError Count → Html × Nat
-  | .ok c => (CounterView c.value, 200)
+def renderResult : Except {{Name}}Error Count → Html × Nat
+  | .ok c => ({{Name}}View c.value, 200)
   | .error (.outOfBounds cur lim) =>
-    (CounterView cur (some s!"The counter is at its limit ({lim})."), 422)
+    ({{Name}}View cur (some s!"The counter is at its limit ({lim})."), 422)
 
 def serveCount (render : Html → Nat → Option Http.LiveToken → Http.Response) :
-    Http.RouteProgram (Db.QueryM CounterDb CounterError) Cmd Http.NoExt CounterError Http.Response :=
+    Http.RouteProgram {{Name}}Db Cmd Http.NoExt {{Name}}Error Http.Response :=
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) fun res tok? =>
     let (view, status) := renderResult res
     return render view status tok?
 
 abbrev Router :=
-  Http.DbRouter CounterDb Cmd Http.NoExt CounterError
+  Http.Router {{Name}}Db Cmd Http.NoExt {{Name}}Error
 
 def subRouter (origin : String) :
-    Http.DbSubRouter CounterDb Cmd Unit Http.NoExt CounterError where
+    Http.SubRouter {{Name}}Db Cmd Unit Http.NoExt {{Name}}Error where
   auth := { origin := some origin }
   endpoints := [
     .on "home" Routes.home {} fun _ =>

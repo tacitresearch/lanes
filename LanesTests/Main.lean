@@ -57,7 +57,6 @@ import LanesTests.Redis.Model
 import LanesTests.Oracle.Service.All
 import LanesTests.Worker
 import LanesTests.Outside
-import LanesTests.Cache
 import LanesTests.WallClock
 import LanesTests.Ops
 import LanesTests.Log
@@ -198,7 +197,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests
       ++ LanesTests.PostgresCores.paths ++ LanesTests.Find.tests ++ LanesTests.Migration.tests
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
-      ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests ++ LanesTests.Cache.tests
+      ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests
       ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
   unit
     ++ LanesTests.OAuth.reportModelChecks oauthTasks.1.get oauthTasks.2.get

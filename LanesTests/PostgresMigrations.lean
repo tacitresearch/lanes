@@ -213,7 +213,17 @@ private def strictIndexAndRollingTests : List (String × Bool) :=
         && (Lanes.Sqlite.Store.tablesDiff [t] sqExtraNull true).isEmpty
         && (Lanes.Sqlite.Store.tablesDiff [t] sqExtraDef true).isEmpty
         && !(Lanes.Sqlite.Store.tablesDiff [t] sqExtraReq true).isEmpty
-        && !(Lanes.Sqlite.Store.tablesDiff [t] sqTypeBad true).isEmpty) ]
+        && !(Lanes.Sqlite.Store.tablesDiff [t] sqTypeBad true).isEmpty),
+    ("postgres persistenceDiff & tablesDiff: catches logged table created as UNLOGGED and unlogged table created as logged while accepting matching persistence",
+      let tUnlogged : Table := { t with unlogged := true }
+      let persLogged := [[some "items", some "p"], [some "other_app", some "u"]]
+      let persUnlogged := [[some "items", some "u"], [some "other_app", some "p"]]
+      (Sql.tablesDiff [t] baseCols baseKeys (some goodIdxRows) false (some persLogged)).isEmpty
+        && (Sql.tablesDiff [tUnlogged] baseCols baseKeys (some goodIdxRows) false (some persUnlogged)).isEmpty
+        && (Sql.tablesDiff [t] baseCols baseKeys (some goodIdxRows) false (some persUnlogged)).any
+          (·.contains "persistence of items: unlogged (u), declared logged (p)")
+        && (Sql.tablesDiff [tUnlogged] baseCols baseKeys (some goodIdxRows) false (some persLogged)).any
+          (·.contains "persistence of items: logged (p), declared unlogged (u)")) ]
 
 private def nonTransactionalAndCliTests : List (String × Bool) :=
   let noTxMig : String × String :=
@@ -322,6 +332,44 @@ def notOwnerStarts (cfg : Client.Config) : IO (List String) := do
   db.close.block
   return errors
 
+namespace DayOne
+
+lanes_data structure Item where
+  id : Int64
+  name : String
+  deriving DecidableEq, Repr
+  table items "lanes_day_items" key id
+
+lanes_data schema ItemDb where
+  items : Rows items
+
+def initialTable : Table :=
+  { name := "lanes_day_items", key := 1
+    columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
+
+def m1 : Migration :=
+  Migration.ofOps "0001_initial" [.createSequence, .createTable initialTable]
+
+end DayOne
+
+namespace DayTwo
+
+lanes_data structure Item where
+  id : Int64
+  name : String
+  note : String
+  deriving DecidableEq, Repr
+  table items "lanes_day_items" key id
+
+lanes_data schema ItemDb where
+  items : Rows items
+
+def m2 : Migration :=
+  Migration.ofOps "0002_add_note"
+    [.addColumn "lanes_day_items" { name := "note", ty := .text } (.text "default")]
+
+end DayTwo
+
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres migrations" .postgres
@@ -347,13 +395,38 @@ def live : IO (List (String × Bool)) := do
      "-- lanes: no-transaction\nCREATE INDEX CONCURRENTLY lanes_mig_b_id_idx ON lanes_mig_b (id);\n")
   let concRes ← migrateOnce [one, two, concurrentIdx]
   let concLockFree ← lockTaken cfg
+  run "CREATE TABLE lanes_pers_logged (id bigint NOT NULL PRIMARY KEY)"
+  run "CREATE UNLOGGED TABLE lanes_pers_unlogged (id bigint NOT NULL PRIMARY KEY)"
+  let tLogged : Table := { name := "lanes_pers_logged", key := 1, columns := [{ name := "id", ty := .int }] }
+  let tUnlogged : Table := { name := "lanes_pers_unlogged", key := 1, columns := [{ name := "id", ty := .int }], unlogged := true }
+  let persGood ← (db.problems (Typed.checkTables [tLogged, tUnlogged])).block
+  let persBad1 ← (db.problems (Typed.checkTables [{ tLogged with unlogged := true }])).block
+  let persBad2 ← (db.problems (Typed.checkTables [{ tUnlogged with unlogged := false }])).block
   for sql in ["GRANT USAGE, CREATE ON SCHEMA lanes_mig TO lanes_clear",
       "GRANT SELECT, INSERT, UPDATE ON lanes_migrations TO lanes_clear"] do
     run sql
   let notOwner ← notOwnerStarts (LanesTests.PostgresLive.config host port "lanes_clear" (some "clear-pw")
     (allowCleartext := true) (legacy := true))
   run "DROP SCHEMA lanes_mig CASCADE"
+  run "CREATE SCHEMA lanes_mig"
   db.close.block
+  let dayOneDb ← Database.open
+    { pool := ← Pool.new (inMig cfg) { max := 1 }
+      migrations := Migration.postgresFiles [DayOne.m1]
+      source := some ⟨{}⟩ }
+  let dayOnePrep ← (dayOneDb.prepareSchema DayOne.ItemDb.schema).block
+  let dayOneIns ← ((dayOneDb.store DayOne.ItemDb String).txn "ins" (← Moment.read)
+    (DayOne.ItemDb.itemsRef.insert { id := 1, name := "alpha" })).block
+  dayOneDb.close.block
+  let dayTwoDb ← Database.open
+    { pool := ← Pool.new (inMig cfg) { max := 1 }
+      migrations := Migration.postgresFiles [DayOne.m1, DayTwo.m2]
+      source := some ⟨{}⟩ }
+  let dayTwoPrep ← (dayTwoDb.prepareSchema DayTwo.ItemDb.schema).block
+  let dayTwoGot ← ((dayTwoDb.store DayTwo.ItemDb String).query "get" (← Moment.read)
+    (DayTwo.ItemDb.itemsRef.get 1)).block
+  discard <| (dayTwoDb.exec { sql := "DROP SCHEMA lanes_mig CASCADE" }).block
+  dayTwoDb.close.block
   let hashed := [[some one.1, some (Sha256.hexOf one.2)], [some two.1, some (Sha256.hexOf two.2)]]
   return [
     ("postgres migrations: a table from before the hash column gets its hashes at the first start, \
@@ -365,8 +438,15 @@ def live : IO (List (String × Bool)) := do
     ("postgres migrations: a refused start runs no migration", !madeC),
     ("postgres migrations: -- lanes: no-transaction runs CREATE INDEX CONCURRENTLY and releases advisory lock",
       concRes.isEmpty && concLockFree),
+    ("postgres migrations: checkTables verifies relpersistence for logged and UNLOGGED tables",
+      persGood.isEmpty
+        && persBad1.any (·.contains "persistence of lanes_pers_logged")
+        && persBad2.any (·.contains "persistence of lanes_pers_unlogged")),
     ("postgres migrations: a role that does not own the table starts", notOwner.isEmpty),
     ("postgres migrations: the text that ran starts again, and nothing is recorded twice",
-      same.isEmpty && afterSame == hashed) ]
+      same.isEmpty && afterSame == hashed),
+    ("postgres migrations: Day-2 Migration.ofOps addColumn keeps 0001_initial hash unchanged and reads defaulted row (#990)",
+      dayOnePrep.isEmpty && dayOneIns == .ok true && dayTwoPrep.isEmpty
+        && dayTwoGot == .ok (some { id := 1, name := "alpha", note := "default" })) ]
 
 end LanesTests.PostgresMigrations

@@ -170,7 +170,7 @@ lanes_data inductive OrderStatus where
   | refunded
   deriving DecidableEq, Repr, Hashable, Enum, ToJson, FromJson, Scalar
 
-/-- Acronym `snake_case`, subtype column, `Scalar` enum column, and typed `KeyOf`/`IndexOf`. -/
+/-- Acronym `snake_case`, subtype column, `Scalar` enum column, and typed `TableCodec`/`ColOf`. -/
 lanes_data structure Ticket where
   ticketID : Int64
   userID : Int64
@@ -216,7 +216,7 @@ lanes_data structure BadDupSqlIdx where
     index byX on x
     index by_x on y
 
-/-- error: lanes_data: duplicate or colliding index name `fooKey` -/
+/-- error: lanes_data: duplicate or colliding index name `foo` -/
 #guard_msgs in
 lanes_data structure BadKeyHandleCollision where
   id : Int64
@@ -225,7 +225,7 @@ lanes_data structure BadKeyHandleCollision where
   deriving DecidableEq
   table badKeyHandle key id
     index foo on x
-    index fooKey on y
+    index foo on y
 
 /-- The law, for any value. -/
 example (a : Account) : accounts.ofRow (accounts.toRow a) = some a := accounts.ofRow_toRow a
@@ -349,14 +349,15 @@ def tests : List (String × Bool) :=
     ("lanes_data: shadowed subtype binders and implicit type params derive cleanly",
       roundTrips (Shadowed.mk "hi" ⟨"ada", rfl⟩)
         && roundTrips (ImplicitBox.mk (42 : Nat))),
-    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed TableCodec/IndexOf",
+    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed TableCodec/ColOf",
       let t : Ticket := { ticketID := 1, userID := 9, handle := ⟨"ada", rfl⟩, status := .paid }
       tickets.table.columns.map (·.name) == ["ticket_id", "user_id", "handle", "status", "html_parser"]
         && tickets.ofRow (tickets.toRow t) == some t
         && tickets.ofRow [.int 1, .int 9, .text "ADA", .text "paid", .null] == none
         && tickets.ofRow [.int 1, .int 9, .text "ada", .text "bogus", .null] == none
         && tickets.encodeKey 1 == [.int 1]
-        && tickets.byUserKey.encode (9, .paid) == [.int 9, .text "paid"]),
+        && tickets.byUser.columns == [1, 3]
+        && tickets.col.status.encode .paid == .text "paid"),
     ("lanes_data: unlogged table DDL, clearUnlogged, auto-Hashable schema, and TableMap.Every",
       let s0 : EphemDb :=
         { durable := (∅ : Db.TableMap Int64 DurableRow).upsert 1 { id := 1, val := "keep" }

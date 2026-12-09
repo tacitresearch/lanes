@@ -777,11 +777,6 @@ def CmdPreserves {Db E : Type} [Tables Db] {Cmd : Type → Type}
     (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) : Prop :=
   ∀ {R} (c : Cmd R), (runCmd c).Preserves I
 
-/-- Every write command in `Cmd` commits without aborting from any `I`-satisfying `db`. -/
-def CmdCommits {Db E : Type} [Tables Db] {Cmd : Type → Type}
-    (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) : Prop :=
-  ∀ {R} (c : Cmd R) (m : Moment) (db : Db), I db → (runCmd c).commits m db
-
 end DbM
 
 namespace TableRef

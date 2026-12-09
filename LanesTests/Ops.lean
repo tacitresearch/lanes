@@ -242,6 +242,7 @@ def readyTest : Async (List (String × Bool)) := do
           + 1 == polls
         && valueOf page "lanes_http_request_duration_seconds_count"
           == some (polls + 3 + scrapes)
+        && valueOf page "lanes_http_access_log_dropped_total" == some 0
         && valueOf page "lanes_ready" == some 1 && valueOf page "lanes_http_connections" == some 1),
     ("ops: draining is not ready, still alive, and still serves",
       status draining == "503" && status stillAlive == "200" && status served == "200"),
@@ -419,8 +420,36 @@ def stopTest : Async (List (String × Bool)) := do
       ++ "exits 0",
       cut == some ("HTTP/1.1 503", true, some 0)) ]
 
+/-- Saturation of `ServerConfig.logRing_max` increments `lanes_http_access_log_dropped_total` on `/metrics`. -/
+def droppedLogTest : Async (List (String × Bool)) := do
+  let entered ← IO.Promise.new
+  let release ← IO.Promise.new
+  let kept ← IO.mkRef 0
+  let ops : OpsConfig := {
+    metricsPath := some "/metrics"
+    accessLog := .call fun _ => do
+      entered.resolve ()
+      discard <| IO.wait release.result?
+      kept.modify (· + 1) }
+  let server ← Http.serve (.respond fun _ => .text "ok")
+    { port := 0, cores := 1, logRing_max := 1, ops }
+  let port := server.port
+  discard <| LanesTests.Web.fetch port "/one"
+  let some () ← within 10000 (await entered) | do
+    release.resolve ()
+    server.stop
+    return [("ops: logRing_max saturation increments lanes_http_access_log_dropped_total", false)]
+  for p in ["/two", "/three", "/four"] do
+    discard <| LanesTests.Web.fetch port p
+  let page ← LanesTests.Web.fetch port "/metrics"
+  release.resolve ()
+  server.stop
+  return [
+    ("ops: logRing_max saturation increments lanes_http_access_log_dropped_total",
+      valueOf page "lanes_http_access_log_dropped_total" == some 2 && (← kept.get) == 2) ]
+
 def live : Async (List (String × Bool)) := do
-  return (← readyTest) ++ (← hiddenTest) ++ (← logTest) ++ (← refusalTest) ++ (← refusedTest) ++ (← inputsTest)
-    ++ (← stopTest)
+  return (← readyTest) ++ (← hiddenTest) ++ (← logTest) ++ (← droppedLogTest) ++ (← refusalTest)
+    ++ (← refusedTest) ++ (← inputsTest) ++ (← stopTest)
 
 end LanesTests.Ops

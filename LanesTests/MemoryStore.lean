@@ -16,6 +16,9 @@ namespace LanesTests.MemoryStore
 
 open Lanes Lanes.Db Lanes.Http
 
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
+
 lanes_data structure CountRow where
   name : String
   value : Int64
@@ -44,8 +47,8 @@ def failTxn : TxnM StoreSchema String Int64 := do
   discard <| StoreSchema.countsRef.upsert { name := "n", value := 999 }
   DbM.abort "no"
 
-def router : Router (QueryM StoreSchema String) (TxnM StoreSchema String) :=
-  (Router.empty (Q := QueryM StoreSchema String) (Cmd := TxnM StoreSchema String)).mount
+def router : Router StoreSchema (TxnM StoreSchema String) :=
+  (Router.empty (S := StoreSchema) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
@@ -61,7 +64,7 @@ def router : Router (QueryM StoreSchema String) (TxnM StoreSchema String) :=
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM StoreSchema String) (TxnM StoreSchema String) Unit)
+      SubRouter StoreSchema (TxnM StoreSchema String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -151,12 +154,15 @@ def served : IO (List (String × Bool)) := do
   let ordered := page.length > 0 && at_ "test_given" < at_ "lanes_store_calls_total"
     && at_ "lanes_store_calls_total" < at_ "test_extra" && at_ "test_extra" < page.length
   let tally := (← counts.read).get "txn"
+  let readTally := (← counts.read).get "read"
   return [
     ("memory store: served on loops via Router, a core each",
       loops.cores == 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
     ("memory store: metrics page shows config families, store counts, then app families", ordered),
-    ("memory store: counts record core transactions accurately",
-      tally.calls == 1 && tally.attempts == 1 && tally.committed == 1) ]
+    ("memory store: counts record core transactions and per-endpoint queries accurately",
+      tally.calls == 1 && tally.attempts == 1 && tally.committed == 1
+        && readTally.calls == 1 && readTally.attempts == 1 && readTally.committed == 1
+        && (page.splitOn "kind=\"read\"").length > 1) ]
 
 lanes_data structure MemDbmRow where
   name : String
@@ -269,8 +275,64 @@ private def pruner : IO (List (String × Bool)) := do
     ("db pruner: Pruner.start deletes old terminal jobs and old keys, preserves pending jobs and recent keys, and stops cleanly",
       seeded == .ok () && pruned && cJobs.committed ≥ 1 && cKeys.committed ≥ 1) ]
 
+namespace DayOne
+
+lanes_data structure Item where
+  id : Int64
+  name : String
+  deriving DecidableEq, Repr
+  table items "lanes_day_items" key id
+
+lanes_data schema ItemDb where
+  items : Rows items
+
+def initialTable : Table :=
+  { name := "lanes_day_items", key := 1
+    columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
+
+def m1 : Migration :=
+  Migration.ofOps "0001_initial" [.createSequence, .createTable initialTable]
+
+end DayOne
+
+namespace DayTwo
+
+lanes_data structure Item where
+  id : Int64
+  name : String
+  note : String
+  deriving DecidableEq, Repr
+  table items "lanes_day_items" key id
+
+lanes_data schema ItemDb where
+  items : Rows items
+
+def m2 : Migration :=
+  Migration.ofOps "0002_add_note"
+    [.addColumn "lanes_day_items" { name := "note", ty := .text } (.text "default")]
+
+end DayTwo
+
+private def dayTwoMigration : IO (List (String × Bool)) := do
+  let db ← Memory.Database.new (begin := some at0) (migrations := [DayOne.m1])
+  let decl1 ← db.declareSchema DayOne.ItemDb.schema
+  let ins ← ((db.store DayOne.ItemDb String).txn "ins" (← Moment.read)
+    (DayOne.ItemDb.itemsRef.insert { id := 1, name := "alpha" })).block
+  db.migrate [DayTwo.m2]
+  let decl2 ← db.declareSchema DayTwo.ItemDb.schema
+  let got ← ((db.store DayTwo.ItemDb String).query "get" (← Moment.read)
+    (DayTwo.ItemDb.itemsRef.get 1)).block
+  db.close
+  let fresh ← Memory.Database.new (begin := some at0) (migrations := [DayOne.m1, DayTwo.m2])
+  let declFresh ← fresh.declareSchema DayTwo.ItemDb.schema
+  fresh.close
+  return [
+    ("memory store: Day-2 Migration.ofOps addColumn upgrades existing rows with default value (#990)",
+      (decl1 matches .ok ()) && ins == .ok true && (decl2 matches .ok ()) && (declFresh matches .ok ())
+        && got == .ok (some { id := 1, name := "alpha", note := "default" })) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch) ++ (← pruner)
+  return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch) ++ (← pruner) ++ (← dayTwoMigration)
 
 def naming : String := "a database"
 

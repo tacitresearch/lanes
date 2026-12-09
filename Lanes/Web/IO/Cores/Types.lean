@@ -9,6 +9,7 @@ public import Lanes.Web.CoresTypes
 public import Lanes.Web.Http.Accept
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Cores.Offload
+public import Std.Data.HashSet
 
 /-!
 Mutable runtime state shared across cores and the acceptor (`Feed`, `Shared`, `count`). Pure
@@ -51,8 +52,10 @@ structure Shared where
   offloaded : IO.Ref Nat
   /-- The calls' work, which the offload threads take in turn. -/
   jobs : JobQueue
-  /-- Per-core queue of SSE stream `headId`s ready for immediate push delivery (#647). -/
-  streamWakes : Array (IO.Ref (Array ReqId)) := #[]
+  /-- Per-core bounded, deduplicated set of SSE stream `headId`s ready for immediate push delivery (#647). -/
+  streamWakes : Array (IO.Ref (Std.HashSet ReqId)) := #[]
+  /-- Per-core bound on `streamWakes`; excess wakes fall back to the core's periodic tick. -/
+  streamWakesLimit : Nat := 1024
   /-- Per-core wake functions (write to core wake pipe). -/
   wakes : Array (BaseIO Unit) := #[]
   /-- Global active connection counter used in `SO_REUSEPORT` mode to enforce `connections_max`. -/
@@ -83,7 +86,9 @@ def count (config : ServerConfig) : BaseIO Nat := do
 def Shared.wakeStream (shared : Shared) (headId : ReqId) : BaseIO Unit := do
   let c := coreOf headId
   if let (some q, some wake) := (shared.streamWakes[c]?, shared.wakes[c]?) then
-    q.modify (·.push headId)
-    wake
+    let shouldWake ← q.modifyGet fun s =>
+      if s.contains headId || s.size ≥ shared.streamWakesLimit then (false, s)
+      else (s.isEmpty, s.insert headId)
+    if shouldWake then wake
 
 end Lanes.Http.Cores

@@ -7,11 +7,11 @@ import Lanes.Testing
 Live HTTP tests for rookery on `Site.serve`:
 - `runEmbedded`: always runs in `lake test` (Memory in-process + SQLite subprocess with `SIGKILL`
   restart persistence).
-- `run`: runs against live PostgreSQL 16 when `LANES_POSTGRES` is set — exercises schema-generated
-  DDL, PRG + `Flash` forms, HTML escaping, SQL-ordered timelines & keyset pagination, bot API
-  Bearer tokens + `Keys.onceM` idempotency (`201`, `422`, `409`, `429`), v0.1 `/_lanes/live` SSE
-  invalidation + cross-session denial, CSRF/auth rejections, `SIGKILL` restart persistence,
-  Argon2id cost-change rehash via the store's `query`, and 5-failure lockout + expiry.
+- `run`: runs against live PostgreSQL 16 when `LANES_POSTGRES` is set — exercises pinned
+  `Migration.ofOps` DDL, PRG + `Flash` forms, HTML escaping, SQL-ordered timelines & keyset
+  pagination, bot API Bearer tokens + `Keys.onceM` idempotency (`201`, `422`, `409`, `429`), v0.1
+  `/_lanes/live` SSE invalidation + cross-session denial, CSRF/auth rejections, `SIGKILL` restart
+  persistence, Argon2id cost-change rehash via the store's `query`, and 5-failure lockout + expiry.
 -/
 
 open Lanes Lanes.Http Lanes.Testing Std Std.Async
@@ -68,7 +68,7 @@ def postLiveSub (port : UInt16) (req : Http.Live.SubRequest)
     (cookie : List (String × String) := []) : IO Http.Response :=
   Http.Client.fetch port
     { method := .post, path := Http.Live.streamPath
-      headers := ("content-type", "application/json") :: cookie
+      headers := ("origin", origin) :: ("content-type", "application/json") :: cookie
       body := req.toJson.compress.toUTF8 }
 
 def parseSubResp (r : Http.Response) : Option Http.Live.SubResponse :=
@@ -161,7 +161,7 @@ restart persistence); always runs in `lake test`. -/
 def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.block do
   -- 1. In-process Memory backend via `App.start`
   let counts ← Db.Counts.new
-  let mem ← Db.Memory.Database.new (counts := some counts)
+  let mem ← Db.Memory.Database.new (counts := some counts) (migrations := migrations)
   if let .error ps ← mem.declareSchema RookeryDb.schema then
     return [(s!"live (memory): declareSchema failed: {ps}", false)]
   let config : Config := { maxPerWindow := 5 }
@@ -172,7 +172,8 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let srv ← App.start (spec config) (Web.router config settings)
     (mem.store RookeryDb RookeryError liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
-    (Serve.effectOptions settings (some { listen := mem.listen }) counts.metrics)
+    (Serve.effectOptions settings
+      { announcements := some { listen := mem.listen }, metrics := counts.metrics })
   let (memOk, memDiag) ← try
       let b ← browser srv.port
       let up ← signUp b "ann" "ann password"
@@ -206,7 +207,8 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
 
 /-- Full live HTTP + PostgreSQL 16 test suite on `Site.serve`. -/
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let errors ← Postgres.Database.once pg (Postgres.Typed.reset RookeryDb.schema ["0001_rookery.sql"] [{}])
+  let migNames := "0001_rookery.sql" :: (Db.Migration.postgresFiles migrations).map (·.1)
+  let errors ← Postgres.Database.once pg (Postgres.Typed.reset RookeryDb.schema migNames [{}])
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← startPg dir pg | return [("live: rookery starts", false)]
   let ann ← browser port

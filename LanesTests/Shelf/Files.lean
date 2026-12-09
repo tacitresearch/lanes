@@ -31,9 +31,10 @@ lanes_data structure Upload where
 
 lanes_data schema ShelfDb where
   uploads : Rows uploads
+  oauthStates : Rows (Auth.Rows.OAuthStates.tableCodec {})
 
 instance : Hashable ShelfDb where
-  hash db := hash db.uploads
+  hash db := mixHash (hash db.uploads) (hash db.oauthStates)
 
 abbrev ShelfQuery := QueryM ShelfDb String
 abbrev ShelfTxn := TxnM ShelfDb String
@@ -95,5 +96,20 @@ def exec (config : Config) : Request → ShelfTxn Answer
   | .delete who file => do
     if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted file
     else return .refused file
+
+lanes_data inductive ShelfCmd : Type → Type where
+  | act (r : Request) : ShelfCmd Answer
+  | claimOAuthState (state : String) (expires_ms : Int64) : ShelfCmd Bool
+  deriving CmdKind
+
+def cmdHandler (config : Config) : CmdHandler ShelfDb String ShelfCmd where
+  run
+    | .act r => exec config r
+    | .claimOAuthState state expires_ms =>
+      Auth.Rows.OAuthStates.claimM ShelfDb.oauthStatesRef state expires_ms
+
+def spec (config : Config) : App.Spec ShelfDb String ShelfCmd where
+  handler := cmdHandler config
+  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]
 
 end Shelf

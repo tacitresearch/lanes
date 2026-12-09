@@ -66,6 +66,62 @@ lanes_data schema RookeryDb where
   failures : Rows (Auth.Rows.Failures.tableCodec {})
   sessions : Rows (Auth.Rows.Sessions.tableCodec {})
 
+def migrations : List Db.Migration :=
+  [ Migration.ofOps "0001_initial"
+      [ .createSequence,
+        .createTable
+          { name := "members", key := 1
+            columns :=
+              [ { name := "name", ty := .text },
+                { name := "hash", ty := .text },
+                { name := "bot", ty := .bool },
+                { name := "token", ty := .int },
+                { name := "last_seq", ty := .int } ] },
+        .createTable
+          { name := "posts", key := 2
+            columns :=
+              [ { name := "author", ty := .text },
+                { name := "id", ty := .int },
+                { name := "body", ty := .text },
+                { name := "posted_s", ty := .int } ]
+            indexes := [{ name := "by_time", columns := [0, 3] }] },
+        .createTable
+          { name := "follows", key := 2
+            columns :=
+              [ { name := "follower", ty := .text },
+                { name := "followee", ty := .text } ] },
+        .createTable
+          { name := "windows", key := 1
+            columns :=
+              [ { name := "name", ty := .text },
+                { name := "start_s", ty := .int },
+                { name := "count", ty := .int } ] },
+        .createTable
+          { name := "api_keys", key := 1
+            columns :=
+              [ { name := "key", ty := .text },
+                { name := "request_hash", ty := .text },
+                { name := "answer", ty := .text },
+                { name := "created_at_ms", ty := .int } ]
+            indexes := [{ name := "by_created", columns := [3] }] },
+        .createTable
+          { name := "login_attempts", key := 1
+            columns :=
+              [ { name := "account", ty := .text },
+                { name := "failures", ty := .int },
+                { name := "locked", ty := .bool },
+                { name := "locked_at_s", ty := .int } ] },
+        .createTable
+          { name := "sessions", key := 1
+            columns :=
+              [ { name := "id", ty := .int },
+                { name := "account", ty := .text },
+                { name := "started_s", ty := .int },
+                { name := "used_s", ty := .int } ]
+            indexes := [{ name := "by_user", columns := [1] }] } ] ]
+
+example : migrations.foldl (fun s m => m.schema s) [] = RookeryDb.schema := by decide
+
 def liveTables : List String :=
   [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table {}).table.name]
 
@@ -91,6 +147,9 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
+
+-- Leaves one slot for the viewer in `ColOf.anyOf`'s `Scan.in_max` (512) author filter.
+def maxFollowed : Nat := Scan.in_max - 1
 
 /-! ## Typed errors, actions, and replies -/
 
@@ -175,7 +234,7 @@ def postsOf (n : String) (cursor? : Option TimelineCursor := none) : QueryM Rook
   RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder keyset? config.timelineMax
 
 def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : QueryM RookeryDb RookeryError (List Post) := do
-  let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk (Scan.in_max - 1)
+  let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed
   let authors := n :: following.map (·.followee)
   let keyset? := cursor?.map fun c =>
     KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc

@@ -13,6 +13,7 @@ What the `DbM` rows of `Lanes/Web/Auth/Rows.lean` keep:
 - **Failed log-ins stay within their limit (`Failures.failedM_bounded`).**
 - **A locked account unlocks automatically after `lockout_s` (`Failures.auto_unlock_after_window`).**
 - **A closed session is refused (`Sessions.closeM_refuses`).**
+- **An OAuth state claimed once is refused on every subsequent claim (`OAuthStates.claimM_once`).**
 -/
 
 @[expose] public section
@@ -253,5 +254,103 @@ theorem closeM_refuses {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S 
     simp [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run, TableRef.get_set]
 
 end Sessions
+
+namespace OAuthStates
+
+theorem wp_claimM {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+    (state : String) (expires_ms : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (claimM (E := E) ref state expires_ms).wp post m db ↔
+      let row : OAuthStateRow := { state, expires_ms }
+      if ref.clashes (ref.getMap db) row then post false db
+      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+  TableRef.wp_insert _ _ _ _ _
+
+theorem wp_pruneBeforeM {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+    (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (pruneBeforeM (E := E) ref cutoff_ms hget hset hvalid).wp post m db ↔
+      post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
+  TableRef.wp_deleteWhereCount _ _ _ _ _
+
+/-- Any `claimM` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
+unchanged. -/
+theorem claimM_refuses_of_contains {S E : Type} [Tables S]
+    (ref : TableRef S String OAuthStateRow)
+    (hkey : ∀ r : OAuthStateRow, ref.codec.keyOf r = r.state := by intro r; rfl)
+    (state : String) (expires_ms : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S}
+    (hhas : (ref.getMap db).contains state = true) :
+    (claimM (E := E) ref state expires_ms).run m ids i db = .ok (false, db, i) := by
+  simp only [claimM, TableRef.insert, TableRef.insertOp, DbM.run]
+  split
+  · simp
+  · rw [hkey]
+    simp [TableMap.insert, hhas, TableRef.set_get]
+
+/-- **Durable OAuth state replay protection (`DbM`).** When `claimM ref state expires_ms` commits
+with `true`, `state` was previously unclaimed (`contains state = false`), is now recorded in `db'`
+(`get state = some { state, expires_ms }`), and any subsequent `claimM` for `state` returns `false`
+without mutating `db'`. -/
+theorem claimM_once {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+    (hkey : ∀ r : OAuthStateRow, ref.codec.keyOf r = r.state := by intro r; rfl)
+    (state : String) (expires_ms expires_ms' : Int64)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S}
+    (hclaim : (claimM (E := E) ref state expires_ms).run m ids i db = .ok (true, db', i')) :
+    (ref.getMap db).contains state = false ∧
+    (ref.getMap db').get state = some { state, expires_ms } ∧
+    (claimM (E := E) ref state expires_ms').run m' ids' i₂ db' = .ok (false, db', i₂) := by
+  simp only [claimM, TableRef.insert, TableRef.insertOp, DbM.run] at hclaim
+  split at hclaim
+  · simp at hclaim
+  · rw [hkey] at hclaim
+    cases hc : (ref.getMap db).contains state with
+    | true => simp [TableMap.insert, hc] at hclaim
+    | false =>
+      simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte,
+        Except.ok.injEq, Prod.mk.injEq] at hclaim
+      obtain ⟨-, rfl, -⟩ := hclaim
+      have hget' :
+          (ref.getMap (ref.setMap db ((ref.getMap db).upsert state { state, expires_ms }))).get state =
+            some { state, expires_ms } := by
+        simp [TableRef.get_set, TableMap.get_upsert]
+      have hhas' :
+          (ref.getMap (ref.setMap db ((ref.getMap db).upsert state { state, expires_ms }))).contains state =
+            true := by
+        rw [TableMap.contains_eq_isSome, hget']
+        rfl
+      exact ⟨rfl, hget',
+        claimM_refuses_of_contains ref hkey state expires_ms' m' ids' i₂ hhas'⟩
+
+/-- **Unexpired OAuth states survive pruning (`DbM`).** `pruneBeforeM ref cutoff_ms` preserves
+every claimed state whose `expires_ms ≥ cutoff_ms`. -/
+theorem pruneBeforeM_preserves_unexpired {S E : Type} [Tables S]
+    (ref : TableRef S String OAuthStateRow) (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
+    {state : String} {row : OAuthStateRow}
+    (hrow : (ref.getMap db).get state = some row)
+    (hfresh : cutoff_ms ≤ row.expires_ms)
+    (hrun : (pruneBeforeM (E := E) ref cutoff_ms hget hset hvalid).run m ids i db =
+      .ok (n, db', i')) :
+    (ref.getMap db').get state = some row := by
+  simp only [pruneBeforeM, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
+    DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨-, rfl, -⟩ := hrun
+  rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
+  have hnotlt : ¬ (row.expires_ms < cutoff_ms) := Int64.not_lt.mpr hfresh
+  simp [ColOf.lt, colExpires, ColOf.of, hnotlt]
+
+end OAuthStates
 
 end Lanes.Auth.Rows

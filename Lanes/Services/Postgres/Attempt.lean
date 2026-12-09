@@ -128,15 +128,15 @@ def liveSqlOp (liveTables : List String) (o : SqlOp) : SqlOp :=
   else match o with
     | .patch t k sets false =>
       if liveTables.contains t.name then .patch t k sets true else o
-    | .updateWhere t conds sets false extra =>
-      if liveTables.contains t.name then .updateWhere t conds sets true extra else o
+    | .updateWhere t sets false where_ =>
+      if liveTables.contains t.name then .updateWhere t sets true where_ else o
     | .delete t k false =>
       if liveTables.contains t.name then .delete t k true else o
-    | .deleteWhere t conds false extra =>
-      if liveTables.contains t.name then .deleteWhere t conds true extra else o
+    | .deleteWhere t false where_ =>
+      if liveTables.contains t.name then .deleteWhere t true where_ else o
     | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
     | .insert .. | .upsert .. | .update .. | .patch _ _ _ true
-    | .updateWhere _ _ _ true _ | .delete _ _ true | .deleteWhere _ _ true _ => o
+    | .updateWhere _ _ true _ | .delete _ _ true | .deleteWhere _ true _ => o
 
 /-- Map a `SqlResult` returned by `liveSqlOp liveTables orig` back to the shape `orig` expects. -/
 private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
@@ -145,8 +145,8 @@ private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
   | .patch _ _ _ false, .row none => .bool false
   | .delete _ _ false, .row (some _) => .bool true
   | .delete _ _ false, .row none => .bool false
-  | .updateWhere _ _ _ false _, .rows rs => .count rs.length
-  | .deleteWhere _ _ false _, .rows rs => .count rs.length
+  | .updateWhere _ _ false _, .rows rs => .count rs.length
+  | .deleteWhere _ false _, .rows rs => .count rs.length
   | _, _ => res
 
 /-- Fold a batch of `(origOp, execOp, result)` into `(projectedResults, newChanges, newSeen, newSpans)`. -/

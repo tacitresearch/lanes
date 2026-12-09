@@ -20,9 +20,7 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-universe u v
-
-/-- Runtime options for serving an `Router Q Cmd Ext E` on per-core event loops.
+/-- Runtime options for serving a `Router S Cmd Ext E` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero
 offload hop); only `.ext` and `.ext`-bearing `StreamSource` pulls offload off the core thread. -/
 structure ServeOptions (Ext : Type → Type := NoExt) where
@@ -35,7 +33,7 @@ structure ServeOptions (Ext : Type → Type := NoExt) where
   metrics : BaseIO (List Metrics.Family) := pure []
 
 def execOffloadIO {Ext : Type → Type} {β : Type} (opts : ServeOptions Ext)
-    (mint : String → Db.Version → List Db.Span → BaseIO LiveToken) :
+    (mint : String → Db.Version → List Db.Span → IO LiveToken) :
     OffloadOp Ext β → IO β
   | .liveToken topic v spans => mint topic v spans
   | .ext op => opts.runExt op
@@ -49,14 +47,11 @@ partial def evalPullStepIO {Ext : Type → Type} {S : Type}
     evalPullStepIO runExt (k r)
 
 def mintLiveToken (liveRunner : Option Live.Shell) (req : Request) (topic : String)
-    (v : Db.Version) (spans : List Db.Span) : BaseIO LiveToken := do
+    (v : Db.Version) (spans : List Db.Span) : IO LiveToken := do
   match liveRunner with
-  | none =>
-    return { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }
+  | none => return RouteProgram.defaultMint topic v spans
   | some runner =>
-    let now_s ← match ← Clock.wallMs.toBaseIO with
-      | .ok ms => pure (ms / 1000)
-      | .error _ => pure 0
-    return Live.Shell.mint runner.opts runner.keys now_s req topic v spans
+    let now_ms ← if req.arrived_ms != 0 then pure req.arrived_ms else Clock.wallMs
+    return Live.Shell.mint runner.opts runner.keys (now_ms / 1000) req topic v spans
 
 end Lanes.Http

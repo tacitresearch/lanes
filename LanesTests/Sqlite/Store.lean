@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Services.Sqlite.IO.Database
+import Lanes.Services.Sqlite
 import Lanes.Lib.Crypto.Digest
 import LanesTests.MemoryStore
 import LanesTests.Oracle.Service.Db
@@ -23,6 +23,9 @@ namespace LanesTests.Sqlite.Store
 open Lanes Lanes.Db Lanes.Http
 open LanesTests.MemoryStore (StoreSchema counts addTxn readQuery failTxn router get at0)
 open LanesTests.Oracle.Service.Typed (MarksDb marks markTxn)
+
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
 
 def tempFile (name : String) : IO String := do
   return ((← IO.FS.createTempDir) / name).toString
@@ -267,15 +270,18 @@ def served : IO (List (String × Bool)) := do
     let read ← get port "read"
     let adds ← atOnce port "add" 32
     let readAll ← get port "read"
-    let tally := (← countsRef.read).get "txn"
+    let snap ← countsRef.read
+    let tally := snap.get "txn"
+    let readTally := snap.get "read"
     running.stop.block
     return [
       ("sqlite store: served on loops, a core each, a call each request",
         running.cores == 2 && added == (200, "1") && read == (200, "1")),
       ("sqlite store: 32 adds at once on loops, on its one connection in memory, each commit once",
         countedOnce adds 1 32 && readAll == (200, "33")),
-      ("sqlite store: its calls on loops are counted, by every core",
-        tally.calls == 33 && tally.committed == 33) ]
+      ("sqlite store: its calls on loops are counted, by every core and endpoint",
+        tally.calls == 33 && tally.committed == 33
+          && readTally.calls == 2 && readTally.committed == 2) ]
   catch e =>
     running.stop.block
     throw e
@@ -584,9 +590,30 @@ def freshIdAcrossRetries : IO (List (String × Bool)) := do
         && gotRetried == .ok (some { id := 1, v := "retried" })
         && (match nextAfter with | some (.rows rows) => rows == #[#[Sqlite.Value.int 5]] | _ => false)) ]
 
+def dayTwoColumnAddition : IO (List (String × Bool)) := do
+  let path ← tempFile "day2_add_column.db"
+  let conninfo := s!"sqlite:{path}"
+  let insertedRef ← IO.mkRef false
+  let exit1 ← App.withStore "day-test" MemoryStore.DayOne.ItemDb.schema [MemoryStore.DayOne.m1] [] conninfo
+      [Sqlite.App.backend (E := String)] [] 1 fun _ _ store _ _ => do
+    let res ← (store.txn "ins" (← Moment.read)
+      (MemoryStore.DayOne.ItemDb.itemsRef.insert { id := 1, name := "alpha" })).block
+    insertedRef.set (res == .ok true)
+    return 0
+  let gotRef ← IO.mkRef (none : Option (Outcome String (Option MemoryStore.DayTwo.Item)))
+  let exit2 ← App.withStore "day-test" MemoryStore.DayTwo.ItemDb.schema [MemoryStore.DayOne.m1, MemoryStore.DayTwo.m2] [] conninfo
+      [Sqlite.App.backend (E := String)] [] 1 fun _ _ store _ _ => do
+    let res ← (store.query "get" (← Moment.read) (MemoryStore.DayTwo.ItemDb.itemsRef.get 1)).block
+    gotRef.set (some res)
+    return 0
+  return [
+    ("sqlite migrations: Day-2 Migration.ofOps addColumn via App.withStore keeps 0001_initial hash unchanged and reads defaulted row (#990)",
+      exit1 == 0 && (← insertedRef.get) && exit2 == 0
+        && (← gotRef.get) == some (.ok (some { id := 1, name := "alpha", note := "default" }))) ]
+
 def live : IO (List (String × Bool)) :=
   return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops)
     ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes)
-    ++ (← liveAnnouncements) ++ (← freshIdAcrossRetries) ++ classified
+    ++ (← dayTwoColumnAddition) ++ (← liveAnnouncements) ++ (← freshIdAcrossRetries) ++ classified
 
 end LanesTests.Sqlite.Store

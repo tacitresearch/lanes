@@ -38,7 +38,36 @@ def plain : Provider :=
 def client : Client :=
   { id := "app", secret := ⟨"s3cret"⟩, redirect := "https://app.example/sign-in/id/callback" }
 
-def settings : Settings := { maxUsed := 2 }
+def settings : Settings := {}
+
+lanes_data structure OAuthDummyRow where
+  id : Int64
+  deriving DecidableEq, Repr, Hashable
+  table oauth_dummy key id
+
+lanes_data schema OAuthDummyDb where
+  dummy : Rows oauth_dummy
+  oauthStates : Rows (Auth.Rows.OAuthStates.tableCodec {})
+
+lanes_data inductive OAuthCmd : Type → Type where
+  | claimState (state : String) (expires_ms : Int64) : OAuthCmd Bool
+  deriving CmdKind
+
+def oauthCmdHandler : Db.CmdHandler OAuthDummyDb String OAuthCmd where
+  run
+    | .claimState state expires_ms =>
+      Auth.Rows.OAuthStates.claimM OAuthDummyDb.oauthStatesRef state expires_ms
+
+def runStateTxn {α : Type} (db : OAuthDummyDb) (tx : Db.TxnM OAuthDummyDb String α) :
+    Option (α × OAuthDummyDb) :=
+  match tx.run { now_ms := 0, seed := 0 } (fun n => Int64.ofNat n) 0 db with
+  | .ok (a, db', _) => some (a, db')
+  | .error _ => none
+
+def claimStatePure (db : OAuthDummyDb) (state : String) (expires_ms : Int64) :
+    Bool × OAuthDummyDb :=
+  (runStateTxn db (Auth.Rows.OAuthStates.claimM OAuthDummyDb.oauthStatesRef state expires_ms)).getD
+    (false, db)
 
 def get (q : List (String × String)) (name : String) : Option String :=
   (q.find? (·.1 == name)).map (·.2)
@@ -50,10 +79,6 @@ def refusal (r : Except OAuth.Refusal α) : Option OAuth.Refusal :=
 
 def ticketOf (n now_ms : Nat) (provider : String := "id") : Ticket :=
   { provider, state := b64 (stateOf n), expires_ms := now_ms + settings.ttl_ms }
-
-/-- The states a run of claims accepts. -/
-def acceptedStates (limit : Nat) (ops : List (Nat × Ticket)) : List String :=
-  (Used.run {} limit ops).2.map (·.state)
 
 def claims : IdToken.Claims :=
   { iss := "https://id.example", sub := "u1", aud := ["app"], azp := some "app", exp := 2000,
@@ -114,34 +139,32 @@ def flowTests : List (String × Bool) :=
     ("oauth: a callback once the sign-in has expired is refused",
       refusal (check key (1000 + settings.ttl_ms) "id" (some cookie) state) == some .expired
         && accepts (check key (999 + settings.ttl_ms) "id" (some cookie) state)),
-    ("oauth: a state is claimed once, and not once its ticket has expired",
-      let (u, r) := ({} : Used).claim 2 2000 t
-      r.toOption == some () && refusal (u.claim 2 2001 t).2 == some .used
-        && refusal (({} : Used).claim 2 t.expires_ms t).2 == some .expired),
-    ("oauth: beginnings keep nothing: after 1024 others begun and done, a victim's sign-in is accepted",
-      let others := (List.range 1024).map fun i =>
-        (1001 + i, { ticketOf 0 (1001 + i) with state := s!"other {i}" })
-      let (u, done) := Used.run {} ({} : Settings).maxUsed others
-      done.length == 1024 && accepts (check key 3000 "id" (some cookie) state)
-        && (u.claim ({} : Settings).maxUsed 3000 t).2.toOption == some ()),
-    ("oauth: a full set drops its oldest states, refuses them and older tickets, and takes newer ones",
-      let at_ (n x : Nat) : Ticket := { provider := "id", state := s!"s{n}", expires_ms := x }
-      let full := (Used.run {} 2 [(0, at_ 1 10), (0, at_ 2 20), (0, at_ 3 30)]).1
-      full.states.length == 2 && full.floor_ms == 10
-        && refusal (full.claim 2 0 (at_ 1 10)).2 == some .expired
-        && refusal (full.claim 2 0 (at_ 2 20)).2 == some .used
-        && refusal (full.claim 2 0 (at_ 9 15)).2 == some .expired
-        && (full.claim 2 0 (at_ 4 40)).2.toOption == some ()
-        && refusal ((full.claim 2 0 (at_ 4 40)).1.claim 2 0 (at_ 2 20)).2 == some .expired),
-    ("oauth: a ticket that expires when the state dropped for it does is refused, and a refused "
-        ++ "ticket drops no state",
-      let at_ (n x : Nat) : Ticket := { provider := "id", state := s!"s{n}", expires_ms := x }
-      let one : Used := { states := [("s1", 200)] }
-      refusal (one.claim 1 0 (at_ 2 200)).2 == some .expired
-        && (one.claim 1 0 (at_ 2 201)).2.toOption == some ()
-        && (one.claim 1 100 (at_ 3 100)).1.states == [("s1", 200)]),
-    ("oauth: over a run, a state is accepted once however often its ticket comes",
-      acceptedStates 4 [(1, t), (1, t), (2, ticketOf 1 0), (3, t)] == [t.state, (ticketOf 1 0).state]),
+    ("oauth: OAuthStates.claimM claims a state once and refuses every subsequent claim",
+      let (ok1, db1) := claimStatePure OAuthDummyDb.empty t.state (Int64.ofNat t.expires_ms)
+      let (ok2, db2) := claimStatePure db1 t.state (Int64.ofNat t.expires_ms)
+      ok1 && !ok2 && db2 == db1),
+    ("oauth: beginnings keep nothing: after 1024 other states claimed, a victim's sign-in is accepted",
+      let dbAfter := (List.range 1024).foldl
+        (fun db i => (claimStatePure db s!"other {i}" (Int64.ofNat (2000 + i))).2)
+        OAuthDummyDb.empty
+      dbAfter.oauthStates.size == 1024 && accepts (check key 3000 "id" (some cookie) state)
+        && (claimStatePure dbAfter t.state (Int64.ofNat t.expires_ms)).1),
+    ("oauth: OAuthStates.pruneBeforeM deletes expired states and keeps unexpired states",
+      let (_, db1) := claimStatePure OAuthDummyDb.empty "s1" 10
+      let (_, db2) := claimStatePure db1 "s2" 20
+      let (_, db3) := claimStatePure db2 "s3" 30
+      match runStateTxn db3 (Auth.Rows.OAuthStates.pruneBeforeM OAuthDummyDb.oauthStatesRef 20) with
+      | some (pruned, db4) =>
+        pruned == 1 && !db4.oauthStates.contains "s1"
+          && db4.oauthStates.contains "s2" && db4.oauthStates.contains "s3"
+          && !(claimStatePure db4 "s2" 20).1 && !(claimStatePure db4 "s3" 30).1
+      | none => false),
+    ("oauth: over a run of claims, a state is accepted once however often its ticket comes",
+      let runClaims (ops : List Ticket) : List String :=
+        (ops.foldl (fun (db, acc) tk =>
+          let (ok, db') := claimStatePure db tk.state (Int64.ofNat tk.expires_ms)
+          (db', if ok then acc ++ [tk.state] else acc)) (OAuthDummyDb.empty, [])).2
+      runClaims [t, t, ticketOf 1 0, t] == [t.state, (ticketOf 1 0).state]),
     ("oauth: the provider's answer is a code and the state, or an error",
       (match Answer.read [("state", "s"), ("code", "c")] with
         | .code c s => c == ⟨"c"⟩ && s == "s" | _ => false)
@@ -208,8 +231,16 @@ def callbackTests : List (String × Bool) :=
   let t := ticketOf 0 1000
   let code := [("code", "c"), ("state", t.state)]
   let denied := [("error", "access_denied"), ("state", t.state)]
-  let arrived (query : List (String × String)) (cookie : Option String) (now_ms : Nat := 2000)
-      (used : Used := {}) := (Callback.claim key 2 "id" client used now_ms cookie query).1
+  let arrived (query : List (String × String)) (cookie : Option String) (now_ms : Nat := 2000) :=
+    Callback.validate key "id" client now_ms cookie query
+  let validateAndClaim (db : OAuthDummyDb) (query : List (String × String))
+      (cookie : Option String) (now_ms : Nat := 2000) :
+      Except OAuth.Refusal Callback.Exchange × OAuthDummyDb :=
+    match Callback.validate key "id" client now_ms cookie query with
+    | .error why => (.error why, db)
+    | .ok x =>
+      let (claimed, db') := claimStatePure db x.ticket.state (Int64.ofNat x.ticket.expires_ms)
+      if claimed then (.ok x, db') else (.error .used, db')
   let bearer : Response := .text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}"
   let id : Identity := { issuer := "i", subject := "s" }
   let hub : Source := .userApi ["u1", "u2"] fun _ => .ok id
@@ -230,7 +261,7 @@ def callbackTests : List (String × Bool) :=
       refusal (arrived denied (some cookie)) == some (.denied "access_denied")
         && refusal (arrived denied none) == some .unknownState
         && refusal (arrived denied (some other)) == some .otherBrowser
-        && refusal (Callback.claim key 2 "plain" client {} 2000 (some cookie) denied).1
+        && refusal (Callback.validate key "plain" client 2000 (some cookie) denied)
           == some .otherProvider
         && refusal (arrived denied (some cookie) t.expires_ms) == some .expired),
     ("oauth callback: an answer without a state, or without a code, is malformed",
@@ -238,9 +269,10 @@ def callbackTests : List (String × Bool) :=
         && refusal (arrived [("code", "c")] (some cookie)) == some .malformed
         && refusal (arrived [("state", t.state)] (some cookie)) == some .malformed),
     ("oauth callback: a code is exchanged until the millisecond its ticket expires, and never a state used",
+      let (_, dbUsed) := claimStatePure OAuthDummyDb.empty t.state (Int64.ofNat t.expires_ms)
       (arrived code (some cookie) (t.expires_ms - 1)).toOption.isSome
         && refusal (arrived code (some cookie) t.expires_ms) == some .expired
-        && refusal (arrived code (some cookie) 2000 (({} : Used).claim 2 1500 t).1) == some .used
+        && refusal (validateAndClaim dbUsed code (some cookie) 2000).1 == some .used
         && refusal (arrived code none) == some .unknownState
         && refusal (arrived code (some other)) == some .otherBrowser),
     ("oauth callback: the token endpoint's answer says what is asked next, or refuses",
@@ -271,19 +303,19 @@ def callbackTests : List (String × Bool) :=
           == some (.userApi "status 500")
         && refusal (Callback.told (fun _ => .error "short") [.ok user]) == some (.userApi "short")),
     ("oauth callback: the state is claimed until the millisecond its ticket expires, and once",
-      let (first, used) := Callback.claim key 2 "id" client {} (t.expires_ms - 1) (some cookie) code
+      let (first, db1) := validateAndClaim OAuthDummyDb.empty code (some cookie) (t.expires_ms - 1)
       first.toOption.isSome
         && (Callback.finish (t.expires_ms - 1) t id).toOption == some id
         && refusal (Callback.finish t.expires_ms t id) == some .expired
-        && refusal (Callback.claim key 2 "id" client used (t.expires_ms - 1) (some cookie) code).1 == some .used
-        && refusal (Callback.claim key 2 "id" client {} t.expires_ms (some cookie) code).1 == some .expired
-        && (Callback.claim key 2 "id" client {} t.expires_ms (some cookie) code).2.states.isEmpty),
+        && refusal (validateAndClaim db1 code (some cookie) (t.expires_ms - 1)).1 == some .used
+        && refusal (validateAndClaim OAuthDummyDb.empty code (some cookie) t.expires_ms).1 == some .expired
+        && (validateAndClaim OAuthDummyDb.empty code (some cookie) t.expires_ms).2.oauthStates.size == 0),
     ("oauth callback: a state refused as used stays used, so a third callback is refused too",
-      let (_, used) := Callback.claim key 2 "id" client {} 2000 (some cookie) code
-      let (second, used) := Callback.claim key 2 "id" client used 2001 (some cookie) code
+      let (_, db1) := validateAndClaim OAuthDummyDb.empty code (some cookie) 2000
+      let (second, db2) := validateAndClaim db1 code (some cookie) 2001
       refusal second == some .used
-        && refusal (Callback.claim key 2 "id" client used 2002 (some cookie) code).1 == some .used
-        && refusal (arrived code (some cookie) 2003 used) == some .used),
+        && refusal (validateAndClaim db2 code (some cookie) 2002).1 == some .used
+        && refusal (validateAndClaim db2 code (some cookie) 2003).1 == some .used),
     ("oauth callback: the user API is asked URL by URL, and no more after an answer refused",
       let user : Response := .text "{}"
       let urls := ["u1", "u2", "u3"]
@@ -292,9 +324,9 @@ def callbackTests : List (String × Bool) :=
         && Callback.next urls [.error .timedOut] == none
         && Callback.next urls [.ok user, .ok (.text "{}" 500)] == none
         && Callback.next urls [.ok user, .ok (.text "not json")] == none),
-    ("oauth callback: claim atomically marks the state used before token exchange, and finish rejects expired tickets",
-      let (first, used1) := Callback.claim key 2 "id" client {} 2000 (some cookie) code
-      let (replay, _) := Callback.claim key 2 "id" client used1 2001 (some cookie) code
+    ("oauth callback: validate and claimM mark the state used before token exchange, and finish rejects expired tickets",
+      let (first, db1) := validateAndClaim OAuthDummyDb.empty code (some cookie) 2000
+      let (replay, _) := validateAndClaim db1 code (some cookie) 2001
       (match first with
         | .ok x => x.ticket == t && (Callback.finish (t.expires_ms - 1) x.ticket id).toOption == some id
             && refusal (Callback.finish t.expires_ms x.ticket id) == some .expired
@@ -404,17 +436,35 @@ def claimTests : List (String × Bool) :=
         && !DisplayName.allowed '\x7f' && !DisplayName.allowed '\u202a' && DisplayName.allowed '~'
         && DisplayName.allowed '\u2030') ]
 
+def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb OAuthCmd OAuth.Ext String :=
+  let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
+  let rootSub : Http.SubRouter OAuthDummyDb OAuthCmd Unit OAuth.Ext String := {
+    endpoints := [
+      Http.Endpoint.eff "root" (Http.TypedRoute.get .root) openPolicy
+        (fun () () _ => .done (Http.Response.text "who?" 401))
+    ]
+  }
+  let authSub := OAuth.subRouter cfg (prefixSegs := ["sign-in"])
+    (liftExt := fun {_} op => op)
+    (claimState := OAuthCmd.claimState)
+    (onSignedIn := fun _ id _ =>
+      .done (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
+        name={(id.name.map (·.val)).getD "-"}"))
+  (Http.Router.empty.mount rootSub).mount authSub
+
 def edgeTests : List (String × Bool) :=
   let r : Request := {
     method := .get, path := ["sign-in", "id", "callback"], query := [("code", "c"), ("state", "s")],
     headers := [("cookie", "a=b")] }
   let id : Identity := { issuer := "i", subject := "s", email := some "e", emailVerified := true }
+  let rtr := oauthRouter { providers := [(oidc, client)], key }
+  let matched (req : Request) : Option String := (rtr.route req).endpoint.map (·.name)
   [ ("oauth edge: the routes of sign-in",
-      route "sign-in" { method := .get, path := ["sign-in", "id"] } == .begin "id"
-        && route "sign-in" r == .callback "id"
-        && route "sign-in" { r with method := .post } == .other
-        && route "sign-in" { method := .get, path := ["login", "id"] } == .other
-        && route "sign-in" { method := .get, path := ["sign-in"] } == .other),
+      matched { method := .get, path := ["sign-in", "id"] } == some "sign-in.begin"
+        && matched r == some "sign-in.callback"
+        && matched { r with method := .post } == none
+        && matched { method := .get, path := ["login", "id"] } == none
+        && matched { method := .get, path := ["sign-in"] } == none),
     ("oauth edge: the redirect sets a __Host- cookie, HttpOnly, Lax, Secure, and over plain HTTP no prefix",
       let response := beginResponse "lanes-sign-in" true {} "https://x" "v"
       response.status == 302 && response.headers.contains ("location", "https://x")
@@ -450,9 +500,10 @@ def edgeTests : List (String × Bool) :=
           (Endpoint.parse · |>.isNone)) ]
 
 /-! The edge as a machine, against two browsers: the victim's, 0, and an attacker's, 1. A
-browser's cookie is the ticket of the last sign-in it began, and a restart of the edge keeps the
-browsers' cookies but draws another key and forgets the states used. The attacker presents the
-victim's state, and has the victim's browser present its own (login CSRF); each browser replays. -/
+browser's cookie is the ticket of the last sign-in it began, signed under the deployment's shared
+key, while claimed callback states live durably in `OAuthDummyDb.oauthStates` across restarts and
+only in-flight token exchanges (`asked`) are lost at a restart. The attacker presents the victim's
+state, and has the victim's browser present its own (login CSRF); each browser replays. -/
 
 namespace Model
 
@@ -474,10 +525,10 @@ inductive Out where
   deriving DecidableEq, Repr, Hashable
 
 /-- `issued` and `accepted` are ghosts: pairs of a state and a browser. `jar` is the browsers'.
-`asked` are the callbacks whose code is at the provider. -/
+`asked` are the callbacks whose code is at the provider. `db` holds durable `OAuthStates` rows. -/
 structure State where
   epoch : Nat := 0
-  used : Used := {}
+  db : OAuthDummyDb := OAuthDummyDb.empty
   jar : List (Fin 2 × String) := []
   asked : List (Fin 2 × Fin 2 × Ticket) := []
   issued : List (Fin 2 × Fin 2) := []
@@ -486,8 +537,7 @@ structure State where
 
 def ticket (i : Fin 2) : Ticket := { provider := "p", state := s!"s{i}", expires_ms := 10 }
 
-/-- The key of the edge's `epoch`th start. -/
-def keyOf (epoch : Nat) : Hmac.Key := .of s!"key {epoch}".toUTF8
+def sharedKey : Hmac.Key := .of "shared key".toUTF8
 
 def source : Source := .userApi [] fun _ => .ok { issuer := "p", subject := "u" }
 
@@ -510,16 +560,22 @@ def finished (t : Ticket) (told : Told) : Except OAuth.Refusal Identity :=
     | .error why => .error why
     | .ok id => Callback.finish told.at_ms t id
 
-/-- The edge, which a restart gives another key, no states used and no callback waiting. -/
+/-- The edge: validates purely (`Callback.validate`), claims `ticket.state` durably in `s.db`
+(`Auth.Rows.OAuthStates.claimM`), and loses only in-flight exchanges (`asked`) across a restart. -/
 def signInStep (s : State) : In → State × List Out
   | .begin i b =>
     ({ s with issued := (i, b) :: s.issued,
-              jar := (b, (ticket i).toCookie (keyOf s.epoch)) :: s.jar.filter (·.1 != b) }, [])
+              jar := (b, (ticket i).toCookie sharedKey) :: s.jar.filter (·.1 != b) }, [])
   | .callback b i =>
-    match Callback.claim (keyOf s.epoch) 2 "p" client s.used 0 (s.jar.lookup b)
+    match Callback.validate sharedKey "p" client 0 (s.jar.lookup b)
         [("code", "c"), ("state", (ticket i).state)] with
-    | (.error why, used) => ({ s with used }, [.refused b i why.describe])
-    | (.ok x, used) => ({ s with used, asked := s.asked ++ [(b, i, x.ticket)] }, [])
+    | .error why => (s, [.refused b i why.describe])
+    | .ok x =>
+      let (claimed, db) := claimStatePure s.db x.ticket.state (Int64.ofNat x.ticket.expires_ms)
+      if claimed then
+        ({ s with db, asked := s.asked ++ [(b, i, x.ticket)] }, [])
+      else
+        ({ s with db }, [.refused b i OAuth.Refusal.used.describe])
   | .answered b told =>
     match s.asked.find? (·.1 == b) with
     | none => (s, [])
@@ -531,7 +587,7 @@ def signInStep (s : State) : In → State × List Out
       | .error why => (s, [.refused b i why.describe])
 
 def signInRecover (s : State) : State :=
-  { s with epoch := s.epoch + 1, used := {}, asked := [] }
+  { s with epoch := s.epoch + 1, asked := [] }
 
 /-- Each input of `inputs` fed at most once, in any order, beside the outputs emitted so far. -/
 def check (inputs : List In) (reached : List (String × (State → List Out → Bool))) :=
@@ -613,57 +669,27 @@ def tests (_ : Unit) : List (String × Bool) :=
 open Lanes.Testing
 open Lanes.Testing.OAuth (Fake Token User)
 
-lanes_data structure OAuthDummyRow where
-  id : Int64
-  deriving DecidableEq, Repr
-  table oauth_dummy key id
+def newOAuthMemory : IO Db.Memory.Database := do
+  let mem ← Db.Memory.Database.new
+  match ← mem.declareSchema OAuthDummyDb.schema with
+  | .ok () => return mem
+  | .error ps =>
+    mem.close
+    throw (IO.userError s!"oauth schema failed: {", ".intercalate ps}")
 
-lanes_data schema OAuthDummyDb where
-  dummy : Rows oauth_dummy
-
-inductive OAuthExt : Type → Type where
-  | begin (name : String) : OAuthExt Http.Response
-  | callback (name : String) (req : Http.Request) :
-      OAuthExt (Except OAuth.Refusal Identity × (Http.Response → Http.Response))
-
-def oauthRouter : Http.Router (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) OAuthExt :=
-  open Http Http in
-  let openPolicy : RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : SubRouter (Db.QueryM OAuthDummyDb String) (Db.TxnM OAuthDummyDb String) Unit OAuthExt := {
-    endpoints := [
-      .eff "root" (TypedRoute.get .root) openPolicy (fun () () _ => .done (.text "who?" 401)),
-      .eff "begin" (TypedRoute.get ("sign-in" /> .slug)) openPolicy fun slug () _ =>
-        RouteProgram.runExt (OAuthExt.begin slug.text),
-      .eff "callback" (TypedRoute.get ("sign-in" /> .slug </ "callback")) openPolicy fun slug () ctx => do
-        let (res, clear) ← RouteProgram.runExt (OAuthExt.callback slug.text ctx.request)
-        match res with
-        | .error why => return clear (OAuth.refusedResponse why)
-        | .ok id =>
-          return clear (.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
-            name={(id.name.map (·.val)).getD "-"}")
-    ]
-  }
-  Router.empty.mount sub
-
-def runOAuthExt (signIn : SignIn) : ∀ {β : Type}, OAuthExt β → IO β
-  | _, .begin name => do
-    match signIn.config.providers.find? (·.1.name == name) with
-    | some (p, c) =>
-      let (url, ticket) := OAuth.begin signIn.config.settings signIn.key p c (← Clock.wallMs) (← randomBytes 32)
-      return OAuth.beginResponse signIn.config.cookie signIn.config.secure signIn.config.settings url ticket
-    | none => return Http.Response.text "not found\n" 404
-  | _, .callback name req => do
-    let clear := OAuth.clearCookieResponse signIn.config.cookie signIn.config.secure
-    match signIn.config.providers.find? (·.1.name == name) with
-    | some (p, c) => return (← signIn.finish p c req, clear)
-    | none => return (.error .unknownProvider, clear)
+def serveOAuthOn (signIn : SignIn) (store : Db.Store OAuthDummyDb String) : Async Http.Running := do
+  Http.serve
+    (Http.Site.serve (oauthRouter signIn.config) store oauthCmdHandler.run
+      (opts := { runExt := signIn.runExt }))
+    { port := 0, cores := 1 }
 
 def serveOAuth (signIn : SignIn) : Async Http.Running := do
-  let mem ← Db.Memory.Database.new
-  Http.serve
-    (Http.Site.serve oauthRouter (mem.store OAuthDummyDb String) id
-      (opts := { runExt := runOAuthExt signIn }))
-    { port := 0, cores := 1 }
+  let mem ← newOAuthMemory
+  try
+    return (← serveOAuthOn signIn (mem.store OAuthDummyDb String)).alsoStop mem.close
+  catch e =>
+    mem.close
+    throw e
 
 def origin : String := "http://app.example"
 
@@ -699,17 +725,13 @@ def live : Async (List (String × Bool)) := do
     let found ← Testing.S3.follow (p.at ".well-known/openid-configuration") .get
     let discovered := Discovery.read (text found)
     let testKey := Hmac.Key.of "test-oauth-live-key".toUTF8
-    let usedRef : IO.Ref (List String) ← IO.mkRef []
-    let claimLocal : String → Nat → IO Bool := fun state _ =>
-      usedRef.modifyGet fun xs =>
-        if xs.contains state then (false, xs) else (true, state :: xs)
     let signIn ← SignIn.start {
       providers := [(p.oidc "id", p.client origin "id"), (p.userApi "hub", p.client origin "hub"),
           ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
           ({ p.oidc "bare" with source := .idToken [p.issuer] (p.at "bare/jwks") },
             p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
-      key := testKey, claimUsed := claimLocal
+      key := testKey
       secure := false, http := { timeout_ms := 5000 } }
     let app ← serveOAuth signIn
     let appPort := app.port
@@ -745,52 +767,73 @@ def live : Async (List (String × Bool)) := do
       let (bare, _, _) ← flow appPort p "bare" .good
       let lateIn ← SignIn.start {
         providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
-        key := testKey, claimUsed := claimLocal
+        key := testKey
         settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
       let lateApp ← serveOAuth lateIn
-      let late ← Testing.OAuth.signIn (← Browser.new lateApp.port origin) p "late"
-        { subject := "42", login := "octo" }
-      lateApp.stop
+      let late ← try
+        Testing.OAuth.signIn (← Browser.new lateApp.port origin) p "late"
+          { subject := "42", login := "octo" }
+      finally
+        lateApp.stop
       let unparsed ← (SignIn.start {
         providers := [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")]
-        key := testKey, claimUsed := fun _ _ => pure true }).toBaseIO
+        key := testKey }).toBaseIO
       let httpRejectedWhenSecure ← (SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
-        key := testKey, claimUsed := fun _ _ => pure true, secure := true }).toBaseIO
+        key := testKey, secure := true }).toBaseIO
       let preClaimIn ← SignIn.start {
         providers := [({ p.oidc "pre" with token := "http://127.0.0.1:1/token" }, p.client origin "pre")]
-        key := testKey, claimUsed := fun _ _ => pure false
+        key := testKey
         secure := false, http := { timeout_ms := 5000 } }
-      let preClaimApp ← serveOAuth preClaimIn
-      let (preClaimed, _, _) ← flow preClaimApp.port p "pre" .good
-      preClaimApp.stop
+      let preMem ← newOAuthMemory
+      let preStore := preMem.store OAuthDummyDb String
+      let preClaimed ← try
+        let preClaimApp ← serveOAuthOn preClaimIn preStore
+        try
+          let bPre ← Browser.new preClaimApp.port origin
+          let begunPre ← bPre.get ["sign-in", "pre"]
+          let qPre ← p.approve (location begunPre) user .good
+          let stPre := (get qPre "state").getD ""
+          discard <| preStore.txn "claimState" { now_ms := 0, seed := 0 }
+            (Auth.Rows.OAuthStates.claimM OAuthDummyDb.oauthStatesRef stPre 9999999999999)
+          bPre.get ["sign-in", "pre", "callback"] qPre
+        finally
+          preClaimApp.stop
+      finally
+        preMem.close
       let sharedKey := Hmac.Key.of "cluster-oauth-key".toUTF8
-      let sharedUsed : IO.Ref (List String) ← IO.mkRef []
-      let claimShared : String → Nat → IO Bool := fun state _ =>
-        sharedUsed.modifyGet fun xs =>
-          if xs.contains state then (false, xs) else (true, state :: xs)
       let inst1 ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
-        key := sharedKey, claimUsed := claimShared
+        key := sharedKey
         secure := false, http := { timeout_ms := 5000 } }
       let inst2 ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
-        key := sharedKey, claimUsed := claimShared
+        key := sharedKey
         secure := false, http := { timeout_ms := 5000 } }
-      let app1 ← serveOAuth inst1
-      let app2 ← serveOAuth inst2
-      let b1 ← Browser.new app1.port origin
-      let begun1 ← b1.get ["sign-in", "id"]
-      let clusterBinding := (← b1.cookie "lanes-sign-in").getD ""
-      let loc1 := location begun1
-      let q1 ← p.approve loc1 user .good
-      let clusterGood ← b1.get ["sign-in", "id", "callback"] q1
-      let q2 ← p.approve loc1 user .good
-      let replayB2 ← Browser.new app2.port origin
-      replayB2.keep { name := "lanes-sign-in", value := clusterBinding }
-      let clusterReplay ← replayB2.get ["sign-in", "id", "callback"] q2
-      app1.stop
-      app2.stop
+      let sharedMem ← newOAuthMemory
+      let sharedStore := sharedMem.store OAuthDummyDb String
+      let (clusterGood, clusterReplay) ← try
+        let app1 ← serveOAuthOn inst1 sharedStore
+        try
+          let app2 ← serveOAuthOn inst2 sharedStore
+          try
+            let b1 ← Browser.new app1.port origin
+            let begun1 ← b1.get ["sign-in", "id"]
+            let clusterBinding := (← b1.cookie "lanes-sign-in").getD ""
+            let loc1 := location begun1
+            let q1 ← p.approve loc1 user .good
+            let clusterGood ← b1.get ["sign-in", "id", "callback"] q1
+            let q2 ← p.approve loc1 user .good
+            let replayB2 ← Browser.new app2.port origin
+            replayB2.keep { name := "lanes-sign-in", value := clusterBinding }
+            let clusterReplay ← replayB2.get ["sign-in", "id", "callback"] q2
+            pure (clusterGood, clusterReplay)
+          finally
+            app2.stop
+        finally
+          app1.stop
+      finally
+        sharedMem.close
       return [
         ("oauth live: a sign-in is begun with a redirect and a cookie, over plain HTTP without __Host-",
           begun.any fun r => r.status == 302
@@ -839,7 +882,7 @@ def live : Async (List (String × Bool)) := do
           httpRejectedWhenSecure matches .error _),
         ("oauth live: state is claimed before contacting the provider token endpoint",
           refused preClaimed "used already"),
-        ("oauth live: a callback replayed on a second instance sharing a key is refused via claimUsed",
+        ("oauth live: a callback replayed on a second instance sharing a key and store is refused via OAuthStates.claimM",
           status clusterGood == 200 && refused clusterReplay "used already") ]
     finally
       app.stop

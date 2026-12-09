@@ -24,7 +24,7 @@ deriving instance Hashable for CounterDb
 
 abbrev Q := QueryM CounterDb String
 abbrev Cmd := TxnM CounterDb String
-abbrev Eff := RouteProgram Q Cmd NoExt String Http.Response
+abbrev Eff := RouteProgram CounterDb Cmd NoExt String Http.Response
 
 def read : Q Int64 := do
   return ((← CounterDb.countersRef.get "main").map (·.value)).getD 0
@@ -56,8 +56,7 @@ def inOne : Eff := do return status (← RouteProgram.runTxn add)
 /-- A transaction that reads and writes nothing. -/
 def look : Eff := do return status (← RouteProgram.runTxn (DbM.liftQuery read))
 
-def routes : Service.Routes Q Cmd NoExt CounterDb String Unit Nat where
-  query q := q
+def routes : Service.Routes Cmd NoExt CounterDb String Unit Nat where
   cmd c := c
   ext op := nomatch op
 

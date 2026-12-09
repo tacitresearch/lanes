@@ -17,15 +17,17 @@ inductive Ask where
   | watch (window : Nat)
   deriving DecidableEq, Hashable, Repr
 
+def testOrigin : String := "http://127.0.0.1:8080"
+
 def Ask.request : Ask → Http.Request
-  | .say text => Web.Routes.say.request () () [("origin", "http://127.0.0.1:8080")] text.toUTF8
+  | .say text => Web.Routes.say.request () () [("origin", testOrigin)] text.toUTF8
   | .lines | .watch _ => Web.Routes.lines.request () none
 
 def twoLines : String := "a\nb"
 def tooLong : String := String.ofList (List.replicate (line_max + 1) 'x')
 
 def app (asks : List Ask) (faults : Service.Faults) : Service.Closed Ask ChatDb ChatError Nat where
-  task ask := route (·.status) ask.request
+  task ask := route testOrigin (·.status) ask.request
   db := ChatDb.empty
   todo := asks
   faults
@@ -76,7 +78,7 @@ def result : Lanes.Testing.Result :=
 /-- The theorem `Chat.valid_served` is of these runs: the requests are tasks of the router's. -/
 example (asks : List Ask) (faults : Service.Faults) :
     (Service.model (app asks faults)).toSpec.Invariant fun s => ValidDb s.db :=
-  valid_served _ rfl fun _ => ⟨_, _, _, rfl⟩
+  valid_served testOrigin _ rfl fun _ => ⟨_, _, _, rfl⟩
 
 /-! ## The windows' live lines -/
 
@@ -88,7 +90,7 @@ def keys : Auth.Keys := .of (Hmac.Key.of "the chat's model key".toUTF8)
 def room (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
     Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Response Unit Empty where
   app :=
-    { task := fun ask => route id ask.request (some keys)
+    { task := fun ask => route testOrigin id ask.request (some keys)
       keep := fun ask => ask matches .say _
       db := ChatDb.empty
       raw := some ChatDb.toRawDb
@@ -195,6 +197,6 @@ def liveResults : List Lanes.Testing.Result :=
 example (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
     (Service.Live.model (room asks windows instances faults live)).toSpec.Invariant fun s =>
       ValidDb s.base.db ∧ Service.Live.Recorded (room asks windows instances faults live) s :=
-  fun s hs => ⟨valid_live _ rfl (fun _ => ⟨_, _, _, rfl⟩) s hs, Service.Live.recorded _ s hs⟩
+  fun s hs => ⟨valid_live testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩) s hs, Service.Live.recorded _ s hs⟩
 
 end Chat.ServiceTests

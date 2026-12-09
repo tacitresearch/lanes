@@ -5,10 +5,118 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Backend
+public import Std.Sync
 
-/-! A store whose calls are work in IO, run off a loop's thread (`Store.Calls`). -/
+/-! A store whose calls are work in IO, run off a loop's thread (`Store.Calls`), and the shared
+bounded commit-announcement ring buffer (`HeardRing`) used by `Memory.Database` and
+`Sqlite.Database`. -/
 
 public section
+
+namespace Lanes.Db
+
+/-- Bounded `O(1)` ring buffer of numbered commit announcements `(commit, changes)` for live
+listeners (`Memory.Database`, `Sqlite.Database`). -/
+structure HeardRing where
+  commits : Nat := 0
+  heard : Array (Nat × List Change) := #[]
+  heardHead : Nat := 0
+
+namespace HeardRing
+
+/-- Record non-empty `changes` as commit `commits + 1` in a ring capped at `cap`. -/
+def record (r : HeardRing) (cap : Nat) (changes : List Change) : Bool × HeardRing :=
+  if changes.isEmpty then (false, r)
+  else
+    let k := r.commits + 1
+    let (heard, heardHead) :=
+      if cap == 0 then (#[], 0)
+      else if r.heard.size < cap then (r.heard.push (k, changes), 0)
+      else (r.heard.setIfInBounds r.heardHead (k, changes), (r.heardHead + 1) % cap)
+    (true, { commits := k, heard, heardHead })
+
+/-- Entry for commit `cursor + 1` in `r`, `.lost` if already evicted, or `none` if not yet committed. -/
+def step (r : HeardRing) (cursor : Nat) : Option (Heard × Nat) :=
+  match r.heard[r.heardHead]? with
+  | none => none
+  | some (first, _) =>
+    if cursor + 1 < first then some (.lost (Version.ofCount r.commits), r.commits)
+    else
+      let offset := cursor + 1 - first
+      if offset < r.heard.size then
+        match r.heard[(r.heardHead + offset) % r.heard.size]? with
+        | none => none
+        | some (k, cs) => some (.commit (Version.ofCount k) cs, k)
+      else none
+
+/-- Deliver each commit kept after `cursor` to `hear`, or `.lost` when evicted. -/
+def catchUp (readRing : BaseIO HeardRing) (hear : Heard → BaseIO Unit) (cursor : Nat) :
+    BaseIO Nat := do
+  let target := (← readRing).commits
+  let mut cursor := cursor
+  for _ in [cursor:target] do
+    let r ← readRing
+    match r.step cursor with
+    | none => return max cursor r.commits
+    | some (.lost v, next) =>
+      hear (.lost v)
+      return next
+    | some (.commit v cs, next) =>
+      hear (.commit v cs)
+      cursor := next
+  return cursor
+
+/-- Bounded table of active live-announcement listener channels for a store. -/
+structure Listeners where
+  max : Nat
+  storeName : String
+  entries : IO.Ref (Array (Nat × Std.CloseableChannel Unit))
+  nextId : IO.Ref Nat
+
+namespace Listeners
+
+def new (max : Nat) (storeName : String) : BaseIO Listeners := do
+  return { max, storeName, entries := ← IO.mkRef #[], nextId := ← IO.mkRef 0 }
+
+def isEmpty (ls : Listeners) : BaseIO Bool :=
+  return (← ls.entries.get).isEmpty
+
+def wake (ls : Listeners) : BaseIO Unit := do
+  for (_, ch) in ← ls.entries.get do discard <| ch.trySend ()
+
+def close (ls : Listeners) : BaseIO Unit := do
+  let all ← ls.entries.modifyGet fun a => (a, #[])
+  for (_, ch) in all do discard ch.close.toBaseIO
+
+/-- Tell `hear` `.lost` with the current commit version, then each commit after it; refuses past
+`ls.max`. Returns the callback that stops and unregisters the listener. -/
+def listen (ls : Listeners) (readRing : BaseIO HeardRing) (hear : Heard → BaseIO Unit) :
+    IO (BaseIO Unit) := do
+  let woken ← Std.CloseableChannel.new (some 1)
+  let n ← ls.nextId.modifyGet fun n => (n, n + 1)
+  let taken ← ls.entries.modifyGet fun a =>
+    if a.size < ls.max then (true, a.push (n, woken)) else (false, a)
+  unless taken do throw (IO.userError s!"{ls.storeName} has {ls.max} listeners already")
+  let start := (← readRing).commits
+  hear (.lost (Version.ofCount start))
+  let ready ← IO.Promise.new
+  let run : IO Unit := do
+    ready.resolve ()
+    let mut cursor := start
+    repeat
+      let some () ← woken.sync.recv | break
+      cursor ← HeardRing.catchUp readRing hear cursor
+  discard <| IO.asTask run (prio := .dedicated)
+  discard <| IO.wait ready.result?
+  return do
+    ls.entries.modify (·.filter (·.1 != n))
+    discard woken.close.toBaseIO
+
+end Listeners
+
+end HeardRing
+
+end Lanes.Db
 
 namespace Lanes.Db.Store
 
@@ -41,10 +149,10 @@ def Offloading.on (place : LoopPlace) : BaseIO Offloading := return (place, ← 
 
 /-- The driver on `place` running each of `calls` off its thread. -/
 def Calls.offloaded {S E : Type} [Tables S] (calls : Calls S E) :
-    Offloading → Driver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E
+    Offloading → Driver S (fun R => String × TxnM S E R) E
   | (place, cancels) => {
-    query := fun id moment (kind, q) onDone => offload place cancels id (calls.query kind moment q) onDone
-    watchQuery := some fun id moment (kind, q) onDone =>
+    query := fun id kind moment q onDone => offload place cancels id (calls.query kind moment q) onDone
+    watchQuery := some fun id kind moment q onDone =>
       offload place cancels id (calls.watch kind moment q) onDone
     txn := fun id moment (kind, t) onDone => offload place cancels id (calls.txn kind moment t) onDone
     cancel := fun id => do
@@ -53,12 +161,11 @@ def Calls.offloaded {S E : Type} [Tables S] (calls : Calls S E) :
       let all ← cancels.modifyGet fun m => (m.toList, {})
       for (_, fn) in all do fn }
 
-/-- The per-core backend running each of `calls` off the core's thread, its queries counted under
-`query`. -/
+/-- The per-core backend running each of `calls` off the core's thread. -/
 def Calls.backend {S E : Type} [Tables S] (calls : Calls S E) :
-    Backend (QueryM S E) (fun R => String × TxnM S E R) E where
+    Backend S (fun R => String × TxnM S E R) E where
   State := Offloading
   openCore := fun place => Offloading.on place
-  driver := fun o => (calls.offloaded o).map (fun q => ("query", q)) id
+  driver := calls.offloaded
 
 end Lanes.Db.Store

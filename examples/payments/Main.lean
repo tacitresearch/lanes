@@ -4,8 +4,8 @@ import Lanes.Services.Postgres
 /-!
 `shop [port]`. Orders, idempotency keys, and the outbox of charges are kept in PostgreSQL,
 connected as libpq's variables say (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`),
-using schema-generated DDL (`Shop.postgresMigrations`): at startup the migration runs if needed,
-and it refuses to start on any table differing from `ShopDb.schema`. Each charge is a PaymentIntent
+migrated via `Shop.migrations`: at startup pending migrations run, and it refuses to start on any
+table differing from `ShopDb.schema`. Each charge is a PaymentIntent
 made at Stripe with the account's secret key (`STRIPE_SECRET_KEY`), and an order is paid when
 Stripe's webhook, signed with the endpoint's secret (`STRIPE_WEBHOOK_SECRET`), says so.
 -/
@@ -55,7 +55,7 @@ def main (args : List String) : IO UInt32 := do
   let config : Config :=
     { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
   App.run
-    { name := "shop", schema := ShopDb.schema, spec := Serve.spec config s.stripe
+    { name := "shop", schema := ShopDb.schema, migrations, spec := Serve.spec config s.stripe
       router := fun _ => Web.router config { webhookSecret := s.webhookSecret }
-      stores := [Postgres.App.backend ShopDb.schema], liveTables := [], env := some s.env }
+      stores := [Postgres.App.backend], liveTables := [], env := some s.env }
     args

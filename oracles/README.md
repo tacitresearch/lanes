@@ -99,7 +99,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
 | `Lanes/Lib/TimerQueue.lean` | | Data structure, not a format: binary min-heap proved to preserve heap order, multiset of entries, and sorted due draining (`TimerQueue.WellFormed.push`, `TimerQueue.WellFormed.pop?`, `TimerQueue.popDue_spec`) |
-| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted_of_claim`) and model-checked (`LanesTests/OAuth.lean`) |
+| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted_of_validate`) and model-checked (`LanesTests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |
@@ -159,7 +159,6 @@ every module a row names exists, and so does every path it cites.
 
 | Model | Recorded run | Or why not |
 | --- | --- | --- |
-| `Lanes/Outside/Cache.lean` | `oracles/redis/redis.jsonl` | Its gets, sets and deletes, against Redis with eviction, expiry, lost answers and a restart from a snapshot, which it allows only with `stale`; also checked against a seeded bug in `LanesTests/Cache.lean`. Leases are memcached's, and no run is recorded from memcached |
 | `Lanes/Outside/Effects/Basic.lean` | `LanesTests/Outside.lean` | The class of services with a lifecycle; verified against simulated HTTP/Stripe trace-replay runs (409 contention refusal + replay, 400 parameter mismatch refusal, unknown timeout + canceled webhook, and invalid transition rejection) in `LanesTests/Outside.lean` and `examples/payments/` |
 | `Lanes/Outside/Events.lean` | `LanesTests/Outside.lean` | Simulated Stripe webhook delivery, reordering, duplicate, and unknown-timeout trace-replay checks in `LanesTests/Outside.lean` and `examples/payments/` |
 | `Lanes/Outside/Idempotent.lean` | `LanesTests/Outside.lean` | S3 takes no idempotency key; verified against simulated HTTP/Stripe idempotency-key trace-replay runs (409 contention refusal + replay, 400 parameter mismatch refusal, unknown timeout) in `LanesTests/Outside.lean` and `examples/payments/` |

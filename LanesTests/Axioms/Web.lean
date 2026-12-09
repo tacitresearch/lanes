@@ -10,17 +10,17 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Web/`. -/
 
 -- Lanes.Web.Auth.Callback
-/-- info: 'Lanes.OAuth.Callback.claim_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.claim_denied
+/-- info: 'Lanes.OAuth.Callback.validate_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.validate_denied
 
 /-- info: 'Lanes.OAuth.Callback.known_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Callback.known_ok_iff
 
-/-- info: 'Lanes.OAuth.Callback.claim_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.claim_ok_iff
+/-- info: 'Lanes.OAuth.Callback.validate_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.validate_ok_iff
 
-/-- info: 'Lanes.OAuth.Callback.accepted_of_claim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Callback.accepted_of_claim
+/-- info: 'Lanes.OAuth.Callback.accepted_of_validate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.accepted_of_validate
 
 -- Lanes.Web.Auth.IdToken
 /-- info: 'Lanes.OAuth.IdToken.Accepted.issuer' does not depend on any axioms -/
@@ -91,24 +91,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.OAuth.check_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.check_ok
-
-/-- info: 'Lanes.OAuth.Used.length_claim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Used.length_claim
-
-/-- info: 'Lanes.OAuth.Used.claim_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Used.claim_ok
-
-/-- info: 'Lanes.OAuth.Used.claim_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Used.claim_holds
-
-/-- info: 'Lanes.OAuth.Used.claim_ok_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Used.claim_ok_holds
-
-/-- info: 'Lanes.OAuth.Used.accepted_later' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Used.accepted_later
-
-/-- info: 'Lanes.OAuth.Used.accepted_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.OAuth.Used.accepted_once
 
 /-- info: 'Lanes.OAuth.Identity.under_cons' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Identity.under_cons
@@ -250,9 +232,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Runtime.Offload.finish_lookup' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Runtime.Offload.finish_lookup
-
-/-- info: 'Lanes.Runtime.Offload.classify_enter' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Runtime.Offload.classify_enter
 
 /-- info: 'Lanes.Runtime.Offload.runs_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Runtime.Offload.runs_iff
@@ -641,6 +620,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Serving.step_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_lost
 
+/-- info: 'Lanes.Http.Serving.step_worked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_worked
+
 /-- info: 'Lanes.Http.Serving.step_closed_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_closed_drops
 
@@ -661,6 +643,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Serving.step_lost_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_lost_answers
+
+/-- info: 'Lanes.Http.Serving.step_subscribed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.step_subscribed
+
+/-- info: 'Lanes.Http.Serving.enter_subRateLimit_cors' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.enter_subRateLimit_cors
 
 /-- info: 'Lanes.Http.Serving.step_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_stop
@@ -909,6 +897,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Live.StreamTable.undoUpsert_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.undoUpsert_index
+
+/-- info: 'Lanes.Http.Live.StreamTable.disconnect_handle_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_handle_keeps
+
+/-- info: 'Lanes.Http.Live.StreamTable.disconnect_stateless_evicts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_stateless_evicts
 
 -- Lanes.Web.Http.StreamingSound
 /-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1216,3 +1210,16 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 
 /-- info: 'Lanes.Auth.Rows.Failures.failedM_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Failures.failedM_bounded
+
+/-- info: 'Lanes.Auth.Rows.OAuthStates.claimM_refuses_of_contains' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.OAuthStates.claimM_refuses_of_contains
+
+/-- info: 'Lanes.Auth.Rows.OAuthStates.claimM_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.OAuthStates.claimM_once
+
+/--
+info: 'Lanes.Auth.Rows.OAuthStates.pruneBeforeM_preserves_unexpired' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Lanes.Auth.Rows.OAuthStates.pruneBeforeM_preserves_unexpired

@@ -60,9 +60,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), schema-generated
-  DDL (`Db.Ddl.postgresSchemaDdl`), `Keys.onceM` with `requestHash` payload-mismatch rejection, and pure `DbM`
-  transactions.
+- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), pinned Day-1
+  migration (`Shop.migrations` via `Db.Migration.ofOps`), `Keys.onceM` with `requestHash`
+  payload-mismatch rejection, and pure `DbM` transactions.
 - `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`), how it reads Stripe's answers (`classify`),
   `onChargeFinished` (saving the charge's key on its order in the transaction that records the
   charge done), and `ShopCmd`: every transaction the router commits, run by `cmdHandler`. `Config.create` is the
@@ -70,9 +70,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
   without the shop's name.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), mapping 4-way `Db.Outcome`
-  (including `409` on `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`)
-  against the time the server stamped on the request.
+- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), validating orders with `Form.Parser` and
+  mapping 4-way `Db.Outcome` (including `409` on `Idempotency-Key` payload mismatch). A webhook is
+  verified (`Stripe.verified`) against the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.spec`, everything the shop writes with (`App.Spec`): `cmdHandler`, the
   charge worker with its calls to Stripe, and the pruner's tasks. It decides nothing.
 - `Main.lean` reads the environment and runs `Serve.spec` and `Web.router` (`App.run`).

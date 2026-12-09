@@ -24,8 +24,11 @@ namespace LanesTests.PostgresCores
 open Lanes Lanes.Db Lanes.Http Lanes.Postgres
 open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn givenTxn ids)
 
-def asksRouter : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
-  (Router.empty (Q := QueryM PgStoreDb String) (Cmd := TxnM PgStoreDb String)).mount
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
+
+def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
+  (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.eff "add" (TypedRoute.get (.seg "add"))
           (policy := { csrf := false, securityHeaders := false })
@@ -55,10 +58,10 @@ def asksRouter : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) Unit)
+      SubRouter PgStoreDb (TxnM PgStoreDb String) Unit)
 
-def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router (QueryM PgStoreDb String) (TxnM PgStoreDb String) :=
-  (Router.empty (Q := QueryM PgStoreDb String) (Cmd := TxnM PgStoreDb String)).mount
+def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb (TxnM PgStoreDb String) :=
+  (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.eff "ids" (TypedRoute.get (.seg "ids"))
           (policy := { csrf := false, securityHeaders := false })
@@ -74,7 +77,7 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router (QueryM PgSt
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter (QueryM PgStoreDb String) (TxnM PgStoreDb String) Unit)
+      SubRouter PgStoreDb (TxnM PgStoreDb String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -249,7 +252,10 @@ def live : IO (List (String × Bool)) := do
   let second ← adds at_ 20
   let committed := second + (← IO.ofExcept (← IO.wait first))
   let after ← get at_ "count"
-  let tally := (← counts.read).get "txn"
+  let snap ← counts.read
+  let tally := snap.get "txn"
+  let countTally := snap.get "count"
+  let modeTally := snap.get "mode"
   server.stop.block
   db.close.block
   let giving ← Database.open { pool := ← Pool.new cfg { max := 3 }, source := some (⟨ids⟩ : Typed.Source) }
@@ -281,9 +287,11 @@ def live : IO (List (String × Bool)) := do
       mode == (200, "on") && modeOfTransaction == (200, "off")),
     ("postgres on a loop: writes of one row from two connections at once lose no update",
       after == (200, s!"{1 + committed}") && committed ≥ 20),
-    ("postgres on a loop: the counts are the core's: every call, its attempts and the commits",
+    ("postgres on a loop: the counts are the core's: every call, its attempts, commits, and per-endpoint queries",
       tally.calls == 42 && tally.committed == 2 + committed && tally.calls ≤ tally.attempts
-        && tally.attempts == tally.committed + tally.conflicts),
+        && tally.attempts == tally.committed + tally.conflicts
+        && countTally.calls == 2 && countTally.committed == 2
+        && modeTally.calls == 1 && modeTally.committed == 1),
     ("postgres on a loop: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
       given == ["[1, 5]", "[2, 6]", "[3, 7]", "[4, 8]", "[9, 13]", "[10, 14]", "[11, 15]", "[12, 16]"]),
     ("postgres store: a call that takes no id draws none from the store's source, on tasks and on a loop",

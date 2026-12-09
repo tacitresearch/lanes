@@ -82,7 +82,7 @@ def modulePath (module : Name) : String :=
 def libraryProduction (module : Name) : Bool :=
   let path := modulePath module
   match Layers.home? path with
-  | some .lib | some .db | some .web | some .lanes => true
+  | some .lib | some .runtime | some .db | some .web | some .ext | some .lanes => true
   | some .services => !Layers.isVerificationOrTest path
   | _ => false
 
@@ -152,7 +152,7 @@ def fixture (root : System.FilePath) : Package :=
     imports := [ns ++ `App, ns ++ `Proofs]
     roots := [ns ++ `serve]
     gated := [`stepTyped_count, `step_count, `viaModel_eq, `small_zero, `modelStep_comm, `run_eq,
-      `runSql_eq_run, `client_sent].map (ns ++ ·)
+      `runSql_eq_run, `client_sent, `behindPartial_eq].map (ns ++ ·)
     scope := { production := (· == ns ++ `App), own := (ns.isPrefixOf ·)
                judged := (· == ns ++ `App) } }
 
@@ -204,7 +204,7 @@ without their initializers (classes, declaration ranges, projections, `implement
 read, and the others are left empty. -/
 def load (package : Package) : IO Facts := do
   initSearchPath (← findSysroot) package.searchPath
-  let env ← importModules (package.imports.toArray.map ({ module := · })) {}
+  let env ← importModules (package.imports.toArray.map ({ module := ·, importAll := true })) {}
   let mut classes : Std.HashSet Name := {}
   for idx in [0:env.header.moduleNames.size] do
     for entry in classExtension.getModuleEntries env idx do classes := classes.insert entry.name
@@ -398,11 +398,19 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
     ("the report: without what the application calls, that is not reached either",
       (facts.report served).proved.map (·.1.definition)
         == #[ns ++ `client, ns ++ `run, ns ++ `sent, ns ++ `step]),
-    ("what a recursive function calls is reached, and the body of a partial definition is what "
-      ++ "runs in its place",
+    ("what a recursive function, a `@[no_expose]` or `private` helper in a `module`, or a partial "
+      ++ "definition calls is reached",
       served.reached.contains (ns ++ `stepTyped)
+        && served.reached.contains (ns ++ `hiddenStep)
+        && served.reached.contains (ns ++ `behindPartial)
         && (refs facts.env {} `IO.iterate).contains (Compiler.mkUnsafeRecName `IO.iterate)
-        && (refs facts.env (csimpReplacements facts.env) `List.map).contains `List.mapTR)]
+        && (refs facts.env (csimpReplacements facts.env) `List.map).contains `List.mapTR),
+    ("libraryProduction includes `runtime` and `ext` and excludes verification and test modules",
+      libraryProduction `Lanes.Runtime.IO.Runner
+        && libraryProduction `Lanes.Web.IO.App
+        && libraryProduction `Lanes.Db.Jobs
+        && !libraryProduction `Lanes.Db.JobsSound
+        && !libraryProduction `Lanes.Testing)]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0)]
     ++ twinsFixture ++ (← lintFixture) ++ Names.fixture
   for (name, ok) in results do

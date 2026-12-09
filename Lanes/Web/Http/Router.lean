@@ -13,10 +13,10 @@ public import Lanes.Web.Http.Router.Loopback
 Unified HTTP router (`Lanes.Http`):
 - Capability-typed authentication (`AuthenticatedAs`), `AnonCsrf`, `RoutePolicy`, `RateLimitPolicy`,
   request context (`Ctx`), `AuthScheme`, `guard`, and `finalizeResponse`,
-- `RouteProgram Q Cmd Ext E α`, a `Db.Program.Of` (`query`, `watch`, `txn`, and offloaded
+- `RouteProgram S Cmd Ext E α`, a `Db.Program.Of` (`query`, `watch`, `txn`, and offloaded
   `liveToken`, `ext`) ending in a terminal
-  `RouteResult` (`response`/`stream`/`streamPull`), universe-polymorphic over
-  `Q : Type → Type u` and `Cmd : Type → Type v` and preserving all 4 `Db.Outcome E β` outcomes
+  `RouteResult` (`response`/`stream`/`streamPull`) over typed `QueryM S E` queries and
+  `Cmd : Type → Type v`, preserving all 4 `Db.Outcome E β` outcomes
   (`.ok`, `.aborted e`, `.failed why` [503], `.unknown why` [504]),
 - Mounted `SubRouter`s each owning their own `AuthScheme` (with optional DB-backed session
   revocation `checkDb` and composable AuthZ narrowing `U → Option Role`), `Cors`, `RateLimit`,

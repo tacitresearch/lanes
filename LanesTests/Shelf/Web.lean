@@ -45,8 +45,6 @@ def script : TypedRoute Unit Unit := .get (.seg "upload.js")
 def begin : TypedRoute Unit Unit := .post (.seg "files")
 def uploaded : TypedRoute (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "uploaded"))
 def delete : TypedRoute (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "delete"))
-def signInBegin : TypedRoute Slug Unit := .get ("sign-in" /> .slug)
-def signInCallback : TypedRoute (Slug × Unit) Unit := .get ("sign-in" /> .append .slug (.seg "callback"))
 
 end Routes
 
@@ -153,9 +151,13 @@ def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}<
 
 inductive ShelfExt : Type → Type where
   | headObject (file : Nat) : ShelfExt (Option Nat)
-  | oauthBegin (provider : String) : ShelfExt Http.Response
-  | oauthCallback (provider : String) (req : Http.Request) :
-      ShelfExt (Except OAuth.Refusal OAuth.Identity × (Http.Response → Http.Response))
+  | oauthBegin (provider : String) (now_ms : Nat) : ShelfExt Http.Response
+  | oauthExchange (provider : String) (x : OAuth.Callback.Exchange) :
+      ShelfExt (Except OAuth.Refusal OAuth.Identity)
+
+def liftOAuth : ∀ {β : Type}, OAuth.Ext β → ShelfExt β
+  | _, .begin p t => .oauthBegin p t
+  | _, .exchange p x => .oauthExchange p x
 
 def page (html : Html) (status : Nat := 200) : Http.Response :=
   (Http.Response.html html.document status).noStore.noFraming
@@ -183,10 +185,10 @@ def checkSigned (s : Settings) (r : Http.Request) : Except Http.Response Member 
     if r.sameOrigin s.origin && (r.field? "csrf").any (Auth.checkForm s.keys who) then .ok who
     else .error (.text "forbidden\n" 403)
 
-def router (s : Settings) (config : Config := {}) :
-    Http.Router ShelfQuery ShelfTxn ShelfExt String :=
+def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
+    Http.Router ShelfDb ShelfCmd ShelfExt String :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.SubRouter ShelfQuery ShelfTxn Unit ShelfExt String := {
+  let sub : Http.SubRouter ShelfDb ShelfCmd Unit ShelfExt String := {
     endpoints := [
       .eff "home" Routes.home openPolicy fun () () ctx => do
         match member? s ctx.request with
@@ -200,30 +202,27 @@ def router (s : Settings) (config : Config := {}) :
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.RouteProgram.runTxn (exec config (.begin who ctx.arrived_s))),
+          return onOutcome s (← Http.RouteProgram.runTxn (.act (.begin who ctx.arrived_s))),
       .eff "uploaded" Routes.uploaded openPolicy fun (file, ()) () ctx => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
           let size ← Http.RouteProgram.runExt (ShelfExt.headObject file)
-          return onOutcome s (← Http.RouteProgram.runTxn (exec config (.seen who (Int64.ofNat file) size))),
+          return onOutcome s (← Http.RouteProgram.runTxn (.act (.seen who (Int64.ofNat file) size))),
       .eff "delete" Routes.delete openPolicy fun (file, ()) () ctx => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.RouteProgram.runTxn (exec config (.delete who (Int64.ofNat file)))),
-      .eff "oauthBegin" Routes.signInBegin openPolicy fun slug () _ =>
-        Http.RouteProgram.runExt (ShelfExt.oauthBegin slug.text),
-      .eff "oauthCallback" Routes.signInCallback openPolicy fun (slug, ()) () ctx => do
-        let (res, clear) ← Http.RouteProgram.runExt (ShelfExt.oauthCallback slug.text ctx.request)
-        match res with
-        | .error why => return clear (OAuth.refusedResponse why)
-        | .ok who =>
-          let tok := Auth.sign s.keys { name := "session" } (ctx.arrived_s + s.session_s) (memberOf who)
-          return clear (homeResp.setCookie (cookie s tok))
+          return onOutcome s (← Http.RouteProgram.runTxn (.act (.delete who (Int64.ofNat file))))
     ]
   }
-  Http.Router.empty.mount sub
+  let authSub := OAuth.subRouter signIn
+    (liftExt := liftOAuth)
+    (claimState := ShelfCmd.claimOAuthState)
+    (onSignedIn := fun _ who ctx => do
+      let tok := Auth.sign s.keys { name := "session" } (ctx.arrived_s + s.session_s) (memberOf who)
+      return homeResp.setCookie (cookie s tok))
+  (Http.Router.empty.mount sub).mount authSub
 
 /-! ## External effect runner -/
 
@@ -237,19 +236,8 @@ def head (s : Settings) (file : Nat) : IO (Option Nat) := do
 
 def runExt (s : Settings) (signIn : OAuth.SignIn) : ∀ {β : Type}, ShelfExt β → IO β
   | _, .headObject file => head s file
-  | _, .oauthBegin name => do
-    match signIn.config.providers.find? (·.1.name == name) with
-    | some (p, c) =>
-      let (url, ticket) := OAuth.begin signIn.config.settings signIn.key p c (← Clock.wallMs) (← randomBytes 32)
-      return OAuth.beginResponse signIn.config.cookie signIn.config.secure signIn.config.settings url ticket
-    | none => return Http.Response.text "not found\n" 404
-  | _, .oauthCallback name req => do
-    let clear := OAuth.clearCookieResponse signIn.config.cookie signIn.config.secure
-    match signIn.config.providers.find? (·.1.name == name) with
-    | some (p, c) =>
-      let res ← signIn.finish p c req
-      return (res, clear)
-    | none => return (.error .unknownProvider, clear)
+  | _, .oauthBegin p t => signIn.runExt (.begin p t)
+  | _, .oauthExchange p x => signIn.runExt (.exchange p x)
 
 structure Deployment where
   settings : Settings
@@ -262,6 +250,7 @@ def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
   let opts : Http.ServeOptions ShelfExt := { runExt := runExt d.settings signIn }
-  return .ok (← Http.serve (Http.Site.serve (router d.settings d.config) store id (opts := opts)) d.server)
+  return .ok (← App.start (spec d.config) (router d.settings d.signIn d.config) store d.server
+    (opts := opts))
 
 end Shelf

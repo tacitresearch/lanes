@@ -114,7 +114,7 @@ def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response 
   Http.Client.fetch port {
     method := .post
     path := Http.Live.streamPath
-    headers := [("content-type", "application/json")]
+    headers := [("content-type", "application/json"), ("origin", testOrigin)]
     body := req.toJson.compress.toUTF8
   }
 
@@ -149,12 +149,12 @@ def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) :
 /-! ## Live `Site.serve` on Memory -/
 
 def liveTables : List String := CounterDb.schema.map (·.name)
-def postgresMigrations : List (String × String) := [("0001_schema.sql", CounterDb.postgresDdl)]
-def sqliteMigrations : List (String × String) := [("0001_schema.sql", CounterDb.sqliteDdl)]
+def postgresMigrations : List (String × String) := Db.Migration.postgresFiles migrations
+def sqliteMigrations : List (String × String) := Db.Migration.sqliteFiles migrations
 
 def inMemory : IO (List (String × Bool)) := do
   let counts ← Db.Counts.new
-  let mem ← Db.Memory.Database.new (counts := some counts)
+  let mem ← Db.Memory.Database.new (counts := some counts) (migrations := migrations)
   let decl ← mem.declareSchema CounterDb.schema
   unless decl matches .ok () do return [("counter: memory schema declared", false)]
   let store := mem.store CounterDb CounterError liveTables
@@ -205,7 +205,7 @@ def inMemory : IO (List (String × Bool)) := do
   let refused := match ← mem.declareSchema [other] with
     | .ok () => false
     | .error ps => !ps.isEmpty
-  let freshMem ← Db.Memory.Database.new
+  let freshMem ← Db.Memory.Database.new (migrations := migrations)
   discard <| freshMem.declareSchema CounterDb.schema
   let fresh ← App.start (spec config) (Web.router testOrigin)
       (freshMem.store CounterDb CounterError liveTables) server
@@ -217,7 +217,7 @@ def inMemory : IO (List (String × Bool)) := do
       database := db?, liveKey := none }
   let appRunMemOk ← IO.mkRef false
   let app : App.Config CounterDb CounterError Cmd Http.NoExt :=
-    { name := "counter", schema := CounterDb.schema, spec := spec config, router := Web.router
+    { name := "counter", migrations, spec := spec config, router := Web.router
       env := some (baseEnv none) }
   let memExit ← App.run
     { app with
@@ -235,7 +235,7 @@ def inMemory : IO (List (String × Bool)) := do
   let sqExit ← try
     App.run
       { app with
-        stores := [Sqlite.App.backend CounterDb.schema]
+        stores := [Sqlite.App.backend]
         env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
         waitForStop := some fun srv => do
           IO.sleep 50
@@ -260,7 +260,8 @@ def inMemory : IO (List (String × Bool)) := do
     ("counter: live region survives HX innerHTML increment swap and pushes to second tab",
       liveSurvivesSwap),
     ("counter: memory /metrics counts store calls",
-      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
+      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+        && shows (text metrics) "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
     ("counter: memory refuses a table differing from the declared schema", refused),
     ("counter: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
@@ -278,7 +279,7 @@ def parityRequests : List Http.Request := [
   { method := .get, path := ["missing"] } ]
 
 def parity : IO (List (String × Bool)) := do
-  let mem ← Db.Memory.Database.new
+  let mem ← Db.Memory.Database.new (migrations := migrations)
   let .ok () ← mem.declareSchema CounterDb.schema
     | return [("counter: parity schema declared", false)]
   let running ← App.start (spec config) (Web.router testOrigin)
@@ -422,7 +423,8 @@ def onPostgres : IO (List (String × Bool)) := do
     ("counter: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
       inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
     ("counter: /metrics counts PostgreSQL store calls",
-      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"),
+      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+        && shows metricsText "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
     ("counter: PostgreSQL refuses to start on a table differing from CounterDb.schema",
       !driftErrs.isEmpty),
     ("counter: restart preserves Count: 2 on PostgreSQL",

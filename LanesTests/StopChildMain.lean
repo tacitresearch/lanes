@@ -14,12 +14,10 @@ namespace LanesTests.StopChild
 
 open Lanes Lanes.Http Std Std.Async
 
-abbrev SlowQ : Type → Type := fun _ => Empty
-
 inductive SlowCmd : Type → Type where
   | wait : SlowCmd Unit
 
-def slowRouter : Router SlowQ SlowCmd :=
+def slowRouter : Router Unit SlowCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "slow"
@@ -40,11 +38,11 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   let say (line : String) : IO Unit := do
     out.putStrLn line
     out.flush
-  let backend : Cores.Backend SlowQ SlowCmd String := {
+  let backend : Cores.Backend Unit SlowCmd String := {
     State := Runtime.LoopPlace
     openCore := pure
     driver := fun place => {
-      query := fun _ _ q _ => nomatch q
+      query := fun _ _ _ _ _ => pure ()
       txn := fun _ _ c onDone =>
         match c with
         | .wait => do

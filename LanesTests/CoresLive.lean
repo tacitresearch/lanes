@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Web.Http.WebSocketSession
 import Lanes.Testing
 import LanesTests.Ops
 
@@ -22,7 +23,8 @@ open Lanes.Runtime (ReqId)
 abbrev Q := Bool
 abbrev A := Nat
 
-abbrev CoreQ : Type → Type := fun _ => Empty
+local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+  cmdKind _ := "txn"
 
 inductive CoreCmd : Type → Type where
   | call (commit : Q) : CoreCmd A
@@ -32,7 +34,7 @@ def renderResult : Db.Outcome String A → Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router : Router CoreQ CoreCmd :=
+def router : Router Unit CoreCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       Endpoint.eff "commit" (TypedRoute.get (.seg "commit"))
@@ -65,7 +67,7 @@ inductive Hold : Type → Type where
   | wait : Hold Unit
 
 /-- Every request's route waits off the core (`Hold.wait`), then answers `ok`. -/
-def holdRouter : Router CoreQ CoreCmd Hold :=
+def holdRouter : Router Unit CoreCmd Hold :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "hold"
@@ -80,11 +82,11 @@ def answer (r : Except IO.Error Response) : Option (Nat × String) :=
 /-- A call for `true` ends committed at the first tick after `held` is resolved, and a call for
 `false` ends at once, unknown. `calls` notes the calls made. -/
 def backend (calls : IO.Ref (List Q)) (held : IO.Promise Unit) :
-    Cores.Backend CoreQ CoreCmd String := {
+    Cores.Backend Unit CoreCmd String := {
   State := IO.Ref (List (Db.Outcome String A → BaseIO Unit))
   openCore := fun _ => IO.mkRef []
   driver := fun waiting => {
-    query := fun _ _ q _ => nomatch q
+    query := fun _ _ _ _ _ => pure ()
     txn := fun _ _ c onDone =>
       match c with
       | .call commit => do
@@ -294,12 +296,12 @@ def placed : IO (List (String × Bool)) := do
 
 /-- A server one of whose cores cannot start does not start, and says why. -/
 def unstarted : IO (List (String × Bool)) := do
-  let failing : Cores.Backend CoreQ CoreCmd String := {
+  let failing : Cores.Backend Unit CoreCmd String := {
     State := Unit
     openCore := fun place => do
       if place.index == 1 then throw (IO.userError "no store on core 1")
       return ()
-    driver := fun () => { query := fun _ _ q _ => (nomatch q), txn := fun _ _ _ _ => pure () }
+    driver := fun () => { query := fun _ _ _ _ _ => pure (), txn := fun _ _ _ _ => pure () }
   }
   let started ← (Http.serve (Site.serveBackend router failing) { port := 0, cores := 3 }).toBaseIO
   return [
@@ -435,7 +437,7 @@ def unaccepted : IO (List (String × Bool)) := do
 def stopPiped : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
-  let busy : Cores.Backend CoreQ CoreCmd String := {
+  let busy : Cores.Backend Unit CoreCmd String := {
     State := (backend calls held).State
     openCore := (backend calls held).openCore
     driver := fun st =>
@@ -631,11 +633,11 @@ def loopEdgeCases : IO (List (String × Bool)) := do
 def driverCancelOn504 : IO (List (String × Bool)) := do
   let cancelled ← IO.mkRef (#[] : Array ReqId)
   let called ← IO.mkRef (#[] : Array ReqId)
-  let drvBackend : Cores.Backend CoreQ CoreCmd String := {
+  let drvBackend : Cores.Backend Unit CoreCmd String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
-      query := fun _ _ q _ => nomatch q
+      query := fun _ _ _ _ _ => pure ()
       txn := fun id _ _ _ => called.modify (·.push id)
       cancel := fun id => cancelled.modify (·.push id)
     }
@@ -751,11 +753,11 @@ wake accepts, come while the core was busy, are all accepted at its ticks, with 
 connection to say so. -/
 def acceptBurst : IO (List (String × Bool)) := do
   let name := "cores: a burst past accepts_max on a core's own listener is all accepted with no later arrival"
-  let slow : Cores.Backend CoreQ CoreCmd String := {
+  let slow : Cores.Backend Unit CoreCmd String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
-      query := fun _ _ q _ => nomatch q
+      query := fun _ _ _ _ _ => pure ()
       txn := fun _ _ c onDone =>
         match c with
         | .call _ => do
@@ -823,7 +825,7 @@ chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS
 uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
-  let sub : SubRouter (fun α => Unit → α) (fun α => Unit → α) Unit (fun α => IO α) := {
+  let sub : SubRouter Unit (fun α => Unit → α) Unit (fun α => IO α) := {
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
     cors := some { origins := .allowList ["https://eff.example"] }
@@ -832,7 +834,7 @@ def appServeLive : IO (List (String × Bool)) := do
         fun () () _ => .done (.text "pong\n"),
       Endpoint.eff "item" (.get (.seg "item")) { csrf := false, securityHeaders := false }
         fun () () _ => do
-          let r ← RouteProgram.runQuery (fun () => "from-query")
+          let r ← RouteProgram.runQuery (pure "from-query")
           return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
       Endpoint.eff "ext" (.get (.seg "ext")) { csrf := false, securityHeaders := false }
         fun () () _ => do
@@ -852,13 +854,16 @@ def appServeLive : IO (List (String × Bool)) := do
                 .ext (pure s!"c{n}-") fun s => .yield s.toUTF8 (n + 1)
               else .done } ]
   }
-  let effRouter : Router (fun α => Unit → α) (fun α => Unit → α) (fun α => IO α) :=
+  let effRouter : Router Unit (fun α => Unit → α) (fun α => IO α) :=
     { endpoints := sub.mount }
-  let backend : Cores.Backend (fun α => Unit → α) (fun α => Unit → α) String := {
+  let backend : Cores.Backend Unit (fun α => Unit → α) String := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
-      query := fun _ _ q onDone => onDone (.ok (q ()))
+      query := fun _ _ m q onDone =>
+        match q.runQuery m () with
+        | .ok a => onDone (.ok a)
+        | .error e => onDone (.aborted e)
       txn := fun _ _ c onDone => onDone (.ok (c ())) } }
   let server ← Http.serve (.serveBackend effRouter backend
       { runExt := fun op => op }) {
@@ -907,7 +912,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     if l != Loop.failed then Loop.close l
     pure ok
   -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
-  let rlSub : SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
+  let rlSub : SubRouter Db.Schema (Db.TxnM Db.Schema String) Unit := {
     prefixSegs := ["rl"]
     rateLimit := some {
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, maxKeys := 16, sweep_ms := 60000 }
@@ -937,7 +942,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         | .row _ => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
-  let dbSub : SubRouter (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) Unit := {
+  let dbSub : SubRouter Db.Schema (Db.TxnM Db.Schema String) Unit := {
     endpoints := [
       Endpoint.eff "put" (.post ("kv" /> .int64)) { csrf := false, securityHeaders := false }
         fun k () ctx => do
@@ -950,7 +955,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }
-  let router : Router (Db.QueryM Db.Schema String) (Db.TxnM Db.Schema String) :=
+  let router : Router Db.Schema (Db.TxnM Db.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
   let server ← Http.serve (Site.serve router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }

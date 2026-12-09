@@ -45,16 +45,19 @@ def onOutcome : Db.Outcome ShopError Reply → Response
   | .unknown _ =>
     .text "It may or may not have been done. Send it again under the same key.\n" 504
 
-def placeForm : FormSpec (Int64 × Int64) := do
-  let order ← FormSpec.int64 "order" "an Idempotency-Key, an order and an amount\n"
-  let amount ← FormSpec.int64 "amount" "an Idempotency-Key, an order and an amount\n"
+private def missingPlaceMsg : String := "an Idempotency-Key, an order and an amount\n"
+
+def placeForm : Form.Parser (Int64 × Int64) := do
+  let _ ← Form.required "order" missingPlaceMsg
+  let order ← Form.int64 "order" missingPlaceMsg
+  let _ ← Form.required "amount" missingPlaceMsg
+  let amount ← Form.int64 "amount" missingPlaceMsg
   if 0 ≤ order && 0 < amount then return (order, amount)
-  else FormSpec.fail "a non-negative order and an amount above zero\n"
+  else Form.failOn "order" "a non-negative order and an amount above zero\n"
 
 def placeParams (r : Request) : Except Response (String × Int64 × Int64) := do
-  let key ← (r.header? "idempotency-key").elim
-    (.error (.text "an Idempotency-Key, an order and an amount\n" 400)) .ok
-  let (order, amount) ← (r.parseForm placeForm).mapError fun msg => .text msg 400
+  let key ← (r.header? "idempotency-key").elim (.error (.text missingPlaceMsg 400)) .ok
+  let (order, amount) ← (Form.runFirst placeForm r missingPlaceMsg).mapError fun msg => .text msg 400
   return (key, order, amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
@@ -66,10 +69,10 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except
   else .error (.text "the signature does not verify\n" 400)
 
 abbrev Router :=
-  Http.DbRouter ShopDb ShopCmd Http.NoExt ShopError
+  Http.Router ShopDb ShopCmd Http.NoExt ShopError
 
 def subRouter (config : Config) (s : Settings) :
-    Http.DbSubRouter ShopDb ShopCmd Unit Http.NoExt ShopError where
+    Http.SubRouter ShopDb ShopCmd Unit Http.NoExt ShopError where
   endpoints := [
     .on "placeOrder" Routes.placeOrder RoutePolicy.api fun ctx => do
       match placeParams ctx.request with

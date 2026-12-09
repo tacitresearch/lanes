@@ -135,7 +135,7 @@ structure Statement where
   prepare : Bool := true
   deriving Inhabited
 
-/-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
+/-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its
 indexes; with `ifAbsent`, each made only if it is not there. -/
 def create (t : Table) (ifAbsent : Bool := false) : List String :=
   Db.Ddl.sqliteTableStmts t ifAbsent
@@ -268,11 +268,11 @@ private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build Stri
     let rhs := ", ".intercalate (← vs.mapM arg)
     return s!"({lhs}) {op} ({rhs})"
 
-private def richWhereParts (t : Table) (pre : String) (conds : List (Nat × SqlCond))
-    (extraWhere : SqlWhere) (keyset : Option KeysetBound := none) : Build (List String) := do
-  let mut parts ← conds.mapM (sqlCondSql t pre)
-  if extraWhere != .true_ then
-    parts := parts ++ [← sqlWhereSql t pre extraWhere]
+private def richWhereParts (t : Table) (pre : String)
+    (where_ : SqlWhere) (keyset : Option KeysetBound := none) : Build (List String) := do
+  let mut parts : List String := []
+  if where_ != .true_ then
+    parts := parts ++ [← sqlWhereSql t pre where_]
   if let some kb := keyset then
     parts := parts ++ [← keysetSql t pre kb]
   return parts
@@ -299,13 +299,13 @@ private def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Value)) : 
       | none => return s!"o.{colName t n} = {quote t.name}.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({" AND ".intercalate colEqs}))"
 
-private def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+private def noClashUpdateWhere (t : Table) (where_ : SqlWhere)
     (eff : List (Nat × Db.Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
     let sameKey := " AND ".intercalate ((keyCols t).map fun n => s!"o1.{colName t n} = o2.{colName t n}")
-    let p1 ← richWhereParts t "o1." conds extraWhere
-    let p2 ← richWhereParts t "o2." conds extraWhere
+    let p1 ← richWhereParts t "o1." where_
+    let p2 ← richWhereParts t "o2." where_
     let w1 := if p1.isEmpty then "1 = 1" else " AND ".intercalate p1
     let w2 := if p2.isEmpty then "1 = 1" else " AND ".intercalate p2
     let colEqs ← i.columns.mapM fun n => do
@@ -325,10 +325,8 @@ private def sqlWhereHasAnyOf : SqlWhere → Bool
   | .not w => sqlWhereHasAnyOf w
 
 private def sqlOpHasAnyOf : SqlOp → Bool
-  | .scan s | .count s | .exists_ s | .aggregate s _ _ =>
-    s.conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf s.where_
-  | .updateWhere _ conds _ _ extra | .deleteWhere _ conds _ extra =>
-    conds.any (·.2 matches .anyOf _) || sqlWhereHasAnyOf extra
+  | .scan s | .count s | .exists_ s | .aggregate s _ _ => sqlWhereHasAnyOf s.where_
+  | .updateWhere _ _ _ where_ | .deleteWhere _ _ where_ => sqlWhereHasAnyOf where_
   | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete .. => false
 
 private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
@@ -336,16 +334,16 @@ private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
   | .get t k => do
     return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => do
-    let parts ← richWhereParts s.table "" s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table "" s.where_ s.keyset
     return selectSql s.table parts (← richOrderSql s)
   | .count s => do
-    let parts ← richWhereParts s.table "" s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table "" s.where_ s.keyset
     return s!"SELECT COUNT(*) FROM {quote s.table.name}{whereClause parts}"
   | .exists_ s => do
-    let parts ← richWhereParts s.table "" s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table "" s.where_ s.keyset
     return s!"SELECT EXISTS(SELECT 1 FROM {quote s.table.name}{whereClause parts})"
   | .aggregate s fn col => do
-    let parts ← richWhereParts s.table "" s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table "" s.where_ s.keyset
     let colS := colName s.table col
     -- SQLite's SUM fails when a running sum in its scan order leaves Int64; the halves summed
     -- apart give the exact sum below 2^31 matching rows.
@@ -382,19 +380,19 @@ private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
     let guards ← noClashPatch t k eff
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"UPDATE {quote t.name} SET {", ".intercalate setClauses}{whereClause (key :: guards)} RETURNING {retClause}"
-  | .updateWhere t conds sets returning extraWhere => do
+  | .updateWhere t sets returning where_ => do
     let eff := dedupSets sets
     let setClauses ← eff.mapM fun (n, v) => do return s!"{colName t n} = {← arg v}"
-    let parts ← richWhereParts t "" conds extraWhere
-    let guards ← noClashUpdateWhere t conds extraWhere eff
+    let parts ← richWhereParts t "" where_
+    let guards ← noClashUpdateWhere t where_ eff
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"UPDATE {quote t.name} SET {", ".intercalate setClauses}{whereClause (parts ++ guards)} RETURNING {retClause}"
   | .delete t k returning => do
     let key ← eqs t "" (keyCols t) k
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause [key]} RETURNING {retClause}"
-  | .deleteWhere t conds returning extraWhere => do
-    let parts ← richWhereParts t "" conds extraWhere
+  | .deleteWhere t returning where_ => do
+    let parts ← richWhereParts t "" where_
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {retClause}"
 
@@ -490,11 +488,11 @@ def exactSum (hi lo : Int64) : Option Int64 :=
       | [] => some (.bool false, [])
       | [_] => some (.bool true, [])
       | _ :: _ :: _ => none
-  | .updateWhere t _ _ true _ | .deleteWhere t _ true _ =>
+  | .updateWhere t _ true _ | .deleteWhere t true _ =>
     (rows.toList.mapM (decodeRow t)).map fun rs =>
       let sorted := sortByPk t rs
       (.rows sorted, sorted)
-  | .updateWhere t _ _ false _ | .deleteWhere t _ false _ =>
+  | .updateWhere t _ false _ | .deleteWhere t false _ =>
     if trackLive then
       (rows.toList.mapM (decodeRow t)).map fun rs => (.count rs.length, sortByPk t rs)
     else

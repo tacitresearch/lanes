@@ -59,16 +59,10 @@ def main (args : List String) : IO UInt32 := do
       password := { cost, pepper := secrets.extract 32 64 }
       origin
       secure := origin.startsWith "https://" }
-  let baseSettings := mkSettings (env.origin.getD "http://127.0.0.1:8080")
   App.run
-    { name := "rookery", schema := RookeryDb.schema, spec := spec config
+    { name := "rookery", schema := RookeryDb.schema, migrations, spec := spec config
       router := fun origin => Web.router config (mkSettings origin)
-      stores :=
-        [Postgres.App.backend RookeryDb.schema (sequence := some {}) (live := { poll_ms := 30 }),
-         Sqlite.App.backend RookeryDb.schema]
+      stores := [Postgres.App.backend (live := { poll_ms := 30 }), Sqlite.App.backend]
       liveTables, env := some env
-      options := fun base =>
-        let opts := Serve.effectOptions baseSettings base.announcements base.metrics
-        { opts with
-          live := { opts.live with keys := baseSettings.keys.current :: baseSettings.keys.previous } } }
+      options := fun ctx base => Serve.effectOptions (mkSettings ctx.origin) base }
     args

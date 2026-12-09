@@ -1,5 +1,6 @@
 import Chat.Web
 import Lanes.Services.Postgres
+import Lanes.Services.Sqlite
 import Lanes.Testing
 import Tests.Service
 
@@ -10,8 +11,8 @@ import Tests.Service
 2. The room in `Check.Service.model` (`Tests/Service.lean`): requests through its router, with
    a crash and store calls failed and not answered.
 3. The room over `Http.Loopback` (no socket).
-4. The room served in memory, and on two instances of one PostgreSQL when `LANES_POSTGRES` names
-   it: a line said on one is told on the other's live route.
+4. The room served in memory, on SQLite, and on two instances of one PostgreSQL when
+   `LANES_POSTGRES` names it: a line said on one is told on the other's live route.
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
@@ -25,7 +26,7 @@ def testOrigin : String := "http://127.0.0.1:8080"
 def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
     (announcements : Db.Announcements) (config : Http.ServerConfig) : IO Http.Running :=
   App.start spec (Web.router testOrigin) store config
-    { live := { keys }, announcements := some announcements }
+    { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
 def front : List (String × Bool) :=
   let lb0 := Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty
@@ -44,30 +45,36 @@ def front : List (String × Bool) :=
   let (lb8, emptyBad) := lb7.send {
     method := .post, path := ["say"]
     headers := [("origin", testOrigin)], body := "".toUTF8 }
-  let (lb9, longBad) := lb8.send {
+  let (lb9, missingFormField) := lb8.send {
+    method := .post, path := ["say"]
+    headers := [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
+    body := (Http.encodeForm []).toUTF8 }
+  let (lb10, longBad) := lb9.send {
     method := .post, path := ["say"]
     headers := [("origin", testOrigin)]
     body := (String.ofList (List.replicate (line_max + 1) 'x')).toUTF8 }
-  let (lb10, multiBad) := lb9.send {
+  let (lb11, multiBad) := lb10.send {
     method := .post, path := ["say"]
     headers := [("origin", testOrigin)], body := "a\nb".toUTF8 }
-  let (lb11, noOrigin) := lb10.send { method := .post, path := ["say"], body := "cross".toUTF8 }
-  let (_, missing) := lb11.send { method := .get, path := ["missing"] }
+  let (lb12, noOrigin) := lb11.send { method := .post, path := ["say"], body := "cross".toUTF8 }
+  let (_, missing) := lb12.send { method := .get, path := ["missing"] }
   let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
-  [ ("chat: GET / server-renders with live region, live.js, and default security headers",
+  [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
+      (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
+    ("chat: GET / server-renders with live region, live.js, and default security headers",
       home0.status == 200 && shows (text home0) "data-lanes-live=\"/lines\""
         && shows (text home0) "/_lanes/live.js"
         && home0.header? "x-content-type-options" == some "nosniff"
         && lines0.status == 200),
     ("chat: POST /say accepts raw text (204) and HTML form posts (303 redirect) with immediate read-your-writes",
-      rawOk.status == 204 && shows (text afterRaw) "<li id=\"line-1\">hi</li>"
+      rawOk.status == 204 && rawOk.headers.isEmpty && shows (text afterRaw) "<li id=\"line-1\">hi</li>"
         && formOk.status == 303 && formOk.header? "location" == some "/"
         && shows (text afterForm) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
     ("chat: GET /lines?after=<cursor> returns keyset-paginated lines strictly after cursor",
       cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
-    ("chat: a line that is empty, longer than line_max or on two lines is refused, and cross-origin POST is 403",
-      emptyBad.status == 400 && longBad.status == 413 && multiBad.status == 400
-        && noOrigin.status == 403 && missing.status == 404),
+    ("chat: a line that is empty, missing from form, longer than line_max or on two lines is refused, and cross-origin POST is 403",
+      emptyBad.status == 400 && missingFormField.status == 400 && longBad.status == 413
+        && multiBad.status == 400 && noOrigin.status == 403 && missing.status == 404),
     ("chat: LinesView renders keyed <li> items and escapes HTML",
       rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
 
@@ -85,7 +92,7 @@ def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response 
   Http.Client.fetch port {
     method := .post
     path := Http.Live.streamPath
-    headers := [("content-type", "application/json")]
+    headers := [("origin", testOrigin), ("content-type", "application/json")]
     body := req.toJson.compress.toUTF8
   }
 
@@ -122,9 +129,9 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
   return (told, shown)
 
 def servedInMemory : IO (List (String × Bool)) := do
-  let db ← Memory.Database.new
+  let db ← Memory.Database.new (migrations := migrations)
   let .ok () ← db.declareSchema ChatDb.schema
-    | return [("chat: memory schema declared", false)]
+    | db.close; return [("chat: memory schema declared", false)]
   let server ← serve (db.store ChatDb ChatError liveTables) [key]
     { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
@@ -142,6 +149,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   let (told, shown) ← tellsAcross port port "again"
   let afterFirst ← get port ["lines"] [("after", firstId)]
   Lanes.block server.stop
+  db.close
   return [
     ("chat: GET / hydrates the live watch token on initial SSR", hydrated),
     ("chat: a line said over HTTP is immediately visible on /lines and /",
@@ -151,19 +159,55 @@ def servedInMemory : IO (List (String × Bool)) := do
       !firstId.isEmpty && afterFirst.status == 200
         && shows (text afterFirst) ">again</li>" && !shows (text afterFirst) ">hi</li>")]
 
+def onSqlite : IO (List (String × Bool)) := do
+  let suffix ← Random.randomUInt64
+  let path := s!"/tmp/chat_sqlite_{suffix}.db"
+  let cleanup : IO Unit := do
+    for p in [path, path ++ "-wal", path ++ "-shm"] do
+      if ← System.FilePath.pathExists p then IO.FS.removeFile p
+  let sqliteMigrations := Db.Migration.sqliteFiles migrations
+  try
+    let sq1 ← Sqlite.Database.open path sqliteMigrations
+    let ps1 ← (sq1.prepareSchema ChatDb.schema).block
+    unless ps1.isEmpty do
+      sq1.close; cleanup
+      return [(s!"chat: sqlite prepareSchema: {ps1}", false)]
+    let srv1 ← serve (sq1.store ChatDb ChatError liveTables) [key]
+      { listen := sq1.listen } { port := 0, cores := 1, poll_ms := 20 }
+    IO.sleep 50
+    let r ← say srv1.port "hi-sqlite"
+    let (told, shown) ← tellsAcross srv1.port srv1.port "live-sqlite"
+    Lanes.block srv1.stop
+    sq1.close
+    let sq2 ← Sqlite.Database.open path sqliteMigrations
+    let ps2 ← (sq2.prepareSchema ChatDb.schema).block
+    let srv2 ← serve (sq2.store ChatDb ChatError liveTables) [key]
+      { listen := sq2.listen } { port := 0, cores := 1, poll_ms := 20 }
+    let kept ← get srv2.port ["lines"]
+    Lanes.block srv2.stop
+    sq2.close
+    cleanup
+    return [
+      ("chat: served on SQLite via Migration.sqliteFiles pushes live updates and persists across restart",
+        ps2.isEmpty && r.status == 204 && told && shown
+          && shows (text kept) ">hi-sqlite</li>" && shows (text kept) ">live-sqlite</li>")]
+  catch e =>
+    cleanup
+    throw e
+
 def onPostgres : IO (List (String × Bool)) := do
-  let some spec ← IO.getEnv "LANES_POSTGRES"
+  let some pgSpec ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "chat on PostgreSQL" .postgres
-  let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
+  let [host, portText] := pgSpec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let client : Postgres.Client.Config :=
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let migrations := [("0001_schema.sql", ChatDb.postgresDdl)]
-  let errors ← (Postgres.Database.once client (Postgres.Typed.reset ChatDb.schema (migrations.map (·.1)))).block
+  let pgMigrations := Db.Migration.postgresFiles migrations
+  let errors ← (Postgres.Database.once client (Postgres.Typed.reset ChatDb.schema (pgMigrations.map (·.1)))).block
   unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
   let startInstance : IO (Option (UInt16 × Std.Async.Async Unit)) := do
     let db ← Postgres.Database.open
-      { pool := ← Postgres.Pool.new client, migrations
+      { pool := ← Postgres.Pool.new client, migrations := pgMigrations
         live := { poll_ms := 30 } }
     let ps ← (db.prepareSchema ChatDb.schema liveTables).block
     unless ps.isEmpty do
@@ -192,4 +236,4 @@ def main (args : List String) : IO UInt32 := do
     ([← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"],
       Chat.ServiceTests.result]
       ++ Chat.ServiceTests.liveResults
-      ++ Lanes.Testing.Result.tests (front ++ (← servedInMemory) ++ (← onPostgres)))
+      ++ Lanes.Testing.Result.tests (front ++ (← servedInMemory) ++ (← onSqlite) ++ (← onPostgres)))

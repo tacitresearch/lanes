@@ -75,6 +75,9 @@ structure Options where
   revocationCheck_ms : Nat := 1000
   /-- Whether to set the `Secure` attribute on the `Path=/_lanes/live` stateless subscription cookie. -/
   cookieSecure : Bool := false
+  /-- Public origin enforced via `Request.sameOrigin` on `POST /_lanes/live` when set
+  (`App.run` populates this automatically from the resolved public origin). -/
+  origin : Option String := none
 
 def Options.signing (o : Options) : Option Auth.Keys :=
   match o.keys with
@@ -339,7 +342,8 @@ def rollbackSub (st : StreamTable) (c : Nat) (handle : String) : StreamTable :=
 
 /-- Hydrate a verified stateless subscription onto this instance (zero shared RAM across replicas). -/
 def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
-    (session : String) (now now_s token_s : Nat) (headId : Option ReqId) : Bool × StreamTable :=
+    (session : String) (now now_s token_s : Nat) (headId : Option ReqId)
+    (registerHandle : Bool := true) : Bool × StreamTable :=
   if st.active.size + st.gone.size < conns_max then
     let watchMap := sub.watches.foldl (init := ({} : Std.HashMap Nat (Watch × Nat)))
       fun m sw => m.insert sw.id (sw.watch, sw.expires_s)
@@ -348,10 +352,11 @@ def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
       | some hid => st.byHead.insert hid c
       | none => st.byHead
     let lastEvent := if headId.isSome then 1 else 0
+    let claimHandle := registerHandle && !st.handles.contains sub.handle
     let slot : StreamSlot := {
       lastPulled_ms := now, lastEvent, session, expires_s,
-      handle := some sub.handle, watches := watchMap, headId }
-    let handles' := if st.handles.contains sub.handle then st.handles else st.handles.insert sub.handle c
+      handle := if claimHandle then some sub.handle else none, watches := watchMap, headId }
+    let handles' := if claimHandle then st.handles.insert sub.handle c else st.handles
     (true, { st with active := st.active.insert c slot, handles := handles', byHead := byHead' })
   else (false, st)
 
@@ -488,13 +493,22 @@ def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : Strin
                                                        pending := rest, headId := slotHead }
               byHead := byHead' })
 
-/-- Handle SSE socket disconnect for `headId`: evict the live stream immediately so closing an SSE
-socket frees its `conns_max` slot without waiting `lease_ms` (stateless signed cookies re-hydrate
-seamlessly on any reconnect or subsequent `POST /_lanes/live`). -/
+/-- Handle SSE socket disconnect for `headId`: detach `headId` on POST handles so the handle stays
+valid until explicit `close` or `lease_ms` expiry, and evict stateless streams immediately. -/
 def disconnect (st : StreamTable) (headId : ReqId) : Option Nat × StreamTable :=
   match st.byHead.get? headId with
   | none => (none, st)
-  | some c => (some c, st.evict c)
+  | some c =>
+    match st.active.get? c with
+    | some slot =>
+      if slot.handle.isSome then
+        (none, { st with
+          active := st.active.insert c { slot with headId := none }
+          byHead := st.byHead.erase headId })
+      else
+        (some c, st.evict c)
+    | none =>
+      (some c, { st.evict c with byHead := st.byHead.erase headId })
 
 end StreamTable
 

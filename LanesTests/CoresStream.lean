@@ -25,7 +25,7 @@ def plain : String := String.ofList (List.replicate 4000 'a')
 
 /-- `called` is a call to the store that opens a stream of its answer, `orphan` a stream head no
 source answers, and `sink` is limited to three requests. -/
-def answering : Router CoreQ CoreCmd :=
+def answering : Router Unit CoreCmd :=
   (Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "stream"
@@ -106,7 +106,7 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
 
 /-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
 whose work waits off the core (`Hold.wait`), then `end`. -/
-def queried : Router CoreQ CoreCmd Hold :=
+def queried : Router Unit CoreCmd Hold :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "queried"

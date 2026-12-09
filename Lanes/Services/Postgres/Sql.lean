@@ -176,8 +176,7 @@ private def selectSql (t : Table) (conds : List String) (suffix : String) : Stri
 @[no_expose] def values (t : Table) (row : Row) : Build (List String) :=
   (t.columns.zip row).mapM fun (c, v) => arg c.ty v
 
-/-- A table's `CREATE TABLE` (with any foreign keys), then a `CREATE INDEX` for each of its
-indexes. -/
+/-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes. -/
 def create (t : Table) : List Statement :=
   (Db.Ddl.postgresTableStmts t).map fun sql => { sql }
 
@@ -198,6 +197,11 @@ def keysQuery : Statement :=
 (neither partial nor an expression index). -/
 def indexesQuery : Statement :=
   { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text, (ix.indpred IS NULL AND ix.indexprs IS NULL AND NOT (0 = ANY(ix.indkey::int2[])))::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace LEFT JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON k.ord <= ix.indnkeyatts AND k.attnum > 0 LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid GROUP BY t.relname, i.relname, ix.indisunique, (ix.indpred IS NULL), (ix.indexprs IS NULL), (0 = ANY(ix.indkey::int2[])) ORDER BY t.relname, i.relname" }
+
+/-- Table persistence (`'p'` permanent/logged, `'u'` unlogged, `'t'` temporary) of ordinary tables
+in the current schema. -/
+def persistenceQuery : Statement :=
+  { sql := "SELECT c.relname::text, c.relpersistence::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname" }
 
 private def catalogType : Ty → String
   | .int => "bigint"
@@ -339,15 +343,37 @@ may exist on any declared table. -/
         some s!"unique index not declared: {t.name}, {r.name} ({r.cols}){detail}"
     missing ++ extraUniques
 
+private def persistenceDesc : String → String
+  | "p" => "logged (p)"
+  | "u" => "unlogged (u)"
+  | "t" => "temporary (t)"
+  | other => other
+
+/-- Every declared table of `schema` found in `persistenceQuery` must match its declared
+`unlogged` persistence (`"u"` when `t.unlogged`, `"p"` otherwise). -/
+@[no_expose] def persistenceDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
+  schema.filterMap fun t =>
+    let want := if t.unlogged then "u" else "p"
+    let got? := rows.findSome? fun
+      | [some tbl, some relp] => if tbl == t.name then some relp else none
+      | _ => none
+    match got? with
+    | none => none
+    | some got =>
+      if got == want then none
+      else some s!"persistence of {t.name}: {persistenceDesc got}, declared {persistenceDesc want}"
+
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
-not, and rows the database has and the schema not, including primary-key column order. Empty when
-they agree. The internal tables (`migrationsTable`, `announcedTable`) are left out. When
-`allowExtraColumns` is true (opt-in for rolling deploys), extra nullable or defaulted columns on
-declared tables are accepted while missing declared columns, type/nullability mismatches, key
-mismatches, and index mismatches are still refused. -/
+not, and rows the database has and the schema not, including primary-key column order and table
+persistence (`relpersistence`). Empty when they agree. The internal tables (`migrationsTable`,
+`announcedTable`) are left out. When `allowExtraColumns` is true (opt-in for rolling deploys), extra
+nullable or defaulted columns on declared tables are accepted while missing declared columns,
+type/nullability mismatches, key mismatches, index mismatches, and persistence mismatches are still
+refused. -/
 @[no_expose] def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
     (indexes : Option (List (List (Option String))) := none)
-    (allowExtraColumns : Bool := false) : List String :=
+    (allowExtraColumns : Bool := false)
+    (persistence : Option (List (List (Option String))) := none) : List String :=
   let render := fun (r : List (Option String)) => ", ".intercalate (r.map fun v => v.getD "NULL")
   let ours := fun (rows : List (List (Option String))) =>
     rows.filter fun r => r.head? != some (some migrationsTable) && r.head? != some (some announcedTable)
@@ -383,15 +409,18 @@ mismatches, and index mismatches are still refused. -/
   missingCols ++ extraCols
     ++ keyOrderDiffs ++ extraKeys
     ++ (indexes.map (indexesDiff schema) |>.getD [])
+    ++ (persistence.map (persistenceDiff schema) |>.getD [])
 
 /-- `catalogDiff` of the schema's own tables: a table of the database that the schema does not
 name is left out, as another application's may share the database. -/
 def tablesDiff (schema : Schema) (columns keys : List (List (Option String)))
     (indexes : Option (List (List (Option String))) := none)
-    (allowExtraColumns : Bool := false) : List String :=
+    (allowExtraColumns : Bool := false)
+    (persistence : Option (List (List (Option String))) := none) : List String :=
   let declared := fun (rows : List (List (Option String))) =>
     rows.filter fun r => schema.any fun t => r.head? == some (some t.name)
   catalogDiff schema (declared columns) (declared keys) (indexes.map declared) allowExtraColumns
+    (persistence.map declared)
 
 /-! ## The sequence ids are drawn from -/
 
@@ -563,16 +592,15 @@ private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build Stri
     | .desc, true => "<="
   return s!"({lhs}) {op} ({", ".intercalate rhs})"
 
-private def richWhereParts (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+private def richWhereParts (t : Table) (where_ : SqlWhere)
     (keyset : Option KeysetBound := none) (pre : String := "") : Build (List String) := do
-  let cs ← conds.mapM fun (n, c) => sqlCondSql t pre n c
-  let extra ← match extraWhere with
+  let extra ← match where_ with
     | .true_ => pure []
     | w => do pure [← sqlWhereSql t pre w]
   let ks ← match keyset with
     | none => pure []
     | some kb => do pure [← keysetSql t pre kb]
-  return cs ++ extra ++ ks
+  return extra ++ ks
 
 private def richOrderLimitSql (s : RichScan) : Build String := do
   let explicit := s.orderBy.map fun sp =>
@@ -601,13 +629,13 @@ private def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) 
 
 /-- Guard bulk `UPDATE ... WHERE` against unique secondary-index collisions (both against unchanged
 rows and between two updated rows), matching `SqlOp.onRows` and SQLite's `noClashUpdateWhere`. -/
-private def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extraWhere : SqlWhere)
+private def noClashUpdateWhere (t : Table) (where_ : SqlWhere)
     (eff : List (Nat × Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
     let sameKey := " AND ".intercalate ((keyCols t).map fun n => s!"o1.{colName t n} = o2.{colName t n}")
-    let p1 ← richWhereParts t conds extraWhere none "o1."
-    let p2 ← richWhereParts t conds extraWhere none "o2."
+    let p1 ← richWhereParts t where_ none "o1."
+    let p2 ← richWhereParts t where_ none "o2."
     let w1 := if p1.isEmpty then "TRUE" else " AND ".intercalate p1
     let w2 := if p2.isEmpty then "TRUE" else " AND ".intercalate p2
     let colEqs ← i.columns.mapM fun n => do
@@ -622,16 +650,16 @@ private def noClashUpdateWhere (t : Table) (conds : List (Nat × SqlCond)) (extr
 private def sqlOpSql : SqlOp → Build String
   | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => do
-    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table s.where_ s.keyset
     return selectSql s.table parts (← richOrderLimitSql s)
   | .count s => do
-    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table s.where_ s.keyset
     return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause parts}"
   | .exists_ s => do
-    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table s.where_ s.keyset
     return s!"SELECT 1 FROM {quote s.table.name}{whereClause parts} LIMIT 1"
   | .aggregate s fn col => do
-    let parts ← richWhereParts s.table s.conds s.where_ s.keyset
+    let parts ← richWhereParts s.table s.where_ s.keyset
     let c := colName s.table col
     let proj := match fn with
       | .sum => s!"COALESCE(SUM({c}), 0)::bigint::text"
@@ -666,19 +694,19 @@ private def sqlOpSql : SqlOp → Build String
     let guards := patchUniqueGuards t setsWithArgs
     let ret := if returning then columnList t else "1"
     return s!"UPDATE {quote t.name} SET {", ".intercalate setClauses}{whereClause (key :: guards)} RETURNING {ret}"
-  | .updateWhere t conds sets returning extraWhere => do
+  | .updateWhere t sets returning where_ => do
     let eff := dedupSets sets
     let setsWithArgs ← eff.mapM fun (n, v) => do return (n, ← arg (colTy t n) v)
     let setClauses := setsWithArgs.map fun (n, p) => s!"{colName t n} = {p}"
-    let parts ← richWhereParts t conds extraWhere
-    let guards ← noClashUpdateWhere t conds extraWhere eff
+    let parts ← richWhereParts t where_
+    let guards ← noClashUpdateWhere t where_ eff
     let ret := if returning then columnList t else "1"
     return s!"UPDATE {quote t.name} SET {", ".intercalate setClauses}{whereClause (parts ++ guards)} RETURNING {ret}"
   | .delete t k returning => do
     let ret := if returning then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING {ret}"
-  | .deleteWhere t conds returning extraWhere => do
-    let parts ← richWhereParts t conds extraWhere
+  | .deleteWhere t returning where_ => do
+    let parts ← richWhereParts t where_
     let ret := if returning then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {ret}"
 
@@ -727,9 +755,9 @@ def sqlOpAnswer : SqlOp → Rows → Option SqlResult
     | [] => some (.row none)
     | [row] => (decodeRow t row).map (fun d => .row (some d))
     | _ :: _ :: _ => none
-  | .updateWhere t _ _ true _, r | .deleteWhere t _ true _, r =>
+  | .updateWhere t _ true _, r | .deleteWhere t true _, r =>
     (r.rows.mapM (decodeRow t)).map .rows
-  | .updateWhere _ _ _ false _, r | .deleteWhere _ _ false _, r =>
+  | .updateWhere _ _ false _, r | .deleteWhere _ false _, r =>
     some (.count r.rows.length)
 
 /-- Classify a `Reply` to a single `SqlOp` statement. -/

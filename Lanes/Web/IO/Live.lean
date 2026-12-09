@@ -188,10 +188,11 @@ private def mintSubToken (r : Shell) (now_s expires_s : Nat) (sub : StatelessSub
   | none => (none, none)
 
 private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : String) (headId : Option ReqId) : BaseIO (Except Response Nat) := do
+    (session : String) (headId : Option ReqId) (registerHandle : Bool := true) :
+    BaseIO (Except Response Nat) := do
   let c ← r.nextConn.modifyGet fun n => (n, n + 1)
   let now ← IO.monoMsNow
-  unless ← r.streams.modifyGet (·.hydrateStateless r.opts.cfg.conns_max c sub session now now_s r.opts.token_s headId) do
+  unless ← r.streams.modifyGet (·.hydrateStateless r.opts.cfg.conns_max c sub session now now_s r.opts.token_s headId registerHandle) do
     return .error (event 0 0 "full" "conns_max")
   unless ← r.inbox.trySend (.opened c) do
     r.streams.modify (·.evict c)
@@ -209,6 +210,9 @@ private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
 URL query string, minting a stateless authenticated cookie strictly scoped to `Path=/_lanes/live`
 so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared RAM. -/
 @[no_expose] def handleSub (r : Shell) (req : Request) : IO Response := do
+  if let some origin := r.opts.origin then
+    unless req.sameOrigin origin do
+      return SubResponse.toHttpResponse 403 (.err "denied" "cross-origin request")
   let subReq ← match SubRequest.parseBody req.body with
     | .ok sr => pure sr
     | .error msg => return SubResponse.toHttpResponse 400 (.err "bad_request" msg)
@@ -306,8 +310,8 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     return SubResponse.toHttpResponse 200 (.closed handle) (some (clearSubCookie r.opts.cookieSecure))
 
 private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat) (session : String)
-    (headId : Option ReqId := none) : BaseIO Response := do
-  match ← hydrateStatelessConn r sub now_s session headId with
+    (headId : Option ReqId := none) (registerHandle : Bool := true) : BaseIO Response := do
+  match ← hydrateStatelessConn r sub now_s session headId registerHandle with
   | .error resp => return resp
   | .ok c => return event c 1 "watching" (toString sub.watches.length)
 
@@ -320,7 +324,7 @@ private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Na
     | some tok =>
       match StatelessSub.ofToken? r.keys now_s tok session with
       | some sub =>
-        if sub.handle == handle then r.openedStateless sub now_s session headId
+        if sub.handle == handle then r.openedStateless sub now_s session headId true
         else return event 0 0 "denied" "subscription handle mismatch"
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "unknown subscription handle"
@@ -343,7 +347,7 @@ stateless cookie. Fails closed with `denied` if neither is present. -/
     match subCookie? head with
     | some tok =>
       match StatelessSub.ofToken? r.keys now_s tok session with
-      | some sub => r.openedStateless sub now_s session headId
+      | some sub => r.openedStateless sub now_s session headId false
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "missing live subscription handle or cookie"
 

@@ -165,13 +165,6 @@ def tests (_ : Unit) : List (String × Bool) :=
     ("offload: a thread runs a call's work only before the stop and while its request waits",
       runs false true && !runs true true && !runs false false && !runs true false),
     ("offload: the work's result and its error are each the outcome they name",
-      outcome (.ok 1 : Except Unit Nat) == .done 1 && outcome (.error () : Except Unit Nat) == .failed),
-    ("offload: a request's work lets it in, answers it, fails, expires or is refused as it was told",
-      (classify (.done (.ok 1)) : Act Nat String) == .enter 1
-        && (classify (.done (.error "no")) : Act Nat String) == .answer "no"
-        && (classify .failed : Act Nat String) == .fail
-        && (classify .expired : Act Nat String) == .expire
-        && (classify .stopped : Act Nat String) == .refuse
-        && (classify .refused : Act Nat String) == .refuse) ]
+      outcome (.ok 1 : Except Unit Nat) == .done 1 && outcome (.error () : Except Unit Nat) == .failed) ]
 
 end LanesTests.Offload

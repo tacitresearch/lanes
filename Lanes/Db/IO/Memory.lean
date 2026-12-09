@@ -9,8 +9,9 @@ public import Lanes.Db.DbM
 public import Lanes.Db.Store
 public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Log
-public import Lanes.Runtime.IO.Clock
+public import Lanes.Lib.Time.IO.Clock
 public import Lanes.Db.Backend
+public import Lanes.Db.IO.Backend
 public import Lanes.Db.IO.Counts
 public import Lanes.Lib.Net.IO.Hint
 
@@ -37,19 +38,11 @@ namespace Lanes.Db.Memory
 
 open Std.Async
 
-/-- What the store holds: its tables and calls, the commits that changed something, numbered, and
-the last `Database.heard_max` of them in an O(1) ring buffer for listeners. -/
+/-- What the store holds: its tables and calls, and the last `Database.heard_max` numbered
+commits in a bounded `HeardRing` for listeners. -/
 structure Stored where
   held : Held
-  commits : Nat := 0
-  heard : Array (Nat × List Change) := #[]
-  heardHead : Nat := 0
-
-private def pushHeard (heard : Array (Nat × List Change)) (head cap : Nat)
-    (entry : Nat × List Change) : Array (Nat × List Change) × Nat :=
-  if cap == 0 then (#[], 0)
-  else if heard.size < cap then (heard.push entry, 0)
-  else (heard.setIfInBounds head entry, (head + 1) % cap)
+  ring : HeardRing := {}
 
 /-- The store in memory. Every program started on it shares its tables, its numbers of calls
 and its counts. What it holds ends with its process. -/
@@ -68,9 +61,7 @@ structure Database where
   heard_max : Nat
   /-- The most listeners at once; one more is refused. -/
   listeners_max : Nat
-  /-- One for each listener, by its number, sent to after each commit that changed something. -/
-  private listeners : IO.Ref (Array (Nat × Std.CloseableChannel Unit))
-  private nextListener : IO.Ref Nat
+  private listeners : HeardRing.Listeners
 
 namespace Database
 
@@ -89,8 +80,9 @@ def new (begin : Option (Fin begin_max) := none)
     | none => drawBegin
   let held := Held.migrate migrations { state := { db := {}, next := first.val } }
   let (runner, runnerCounts) ← Runtime.Runner.start {} (fun _ => counts.mapM (·.part)) fun _ => {}
-  return { held := ← IO.mkRef { held }, runner, runnerCounts, counts, written := ← Hint.new, heard_max, listeners_max
-           listeners := ← IO.mkRef #[], nextListener := ← IO.mkRef 0 }
+  let listeners ← HeardRing.Listeners.new listeners_max "the store in memory"
+  return { held := ← IO.mkRef { held }, runner, runnerCounts, counts, written := ← Hint.new,
+           heard_max, listeners_max, listeners }
 
 /-- Open an in-memory database with typed `Migration`s, matching `Sqlite.Database.openMigrations`
 and `Postgres.Database.openMigrations`. -/
@@ -111,8 +103,9 @@ def declareSchema (db : Database) (schema : Schema) : BaseIO (Except (List Strin
   if problems.isEmpty then return .ok () else return .error problems
 
 private def notifyIf (db : Database) (announced : Bool) : BaseIO Unit := do
-  if announced then db.written.give
-  if announced then for (_, l) in ← db.listeners.get do discard <| l.trySend ()
+  if announced then
+    db.written.give
+    db.listeners.wake
 
 /-- Count the call's one attempt, if it was made, and its outcome, which `check` may refuse. -/
 private def finish {E α : Type} (counts : Option Counts) (kind : String) (attempt : Option (Attempt E α))
@@ -132,86 +125,47 @@ private def runQuery (db : Database) {S E α : Type} [Tables S] (moment : Moment
 /-- One `modifyGet` runs the transaction, takes its ids and keeps what listeners will hear. -/
 private def runTxn (db : Database) {S E α : Type} [Tables S] (moment : Moment) (t : TxnM S E α)
     (kind : String) (liveTables : List String) (counts : Option Counts) : BaseIO (Outcome E α) := do
-  let trackChanges := !liveTables.isEmpty || !(← db.listeners.get).isEmpty
-  let (attempt, announced) ← db.held.modifyGet fun ⟨held, commits, heard, heardHead⟩ =>
+  let hasListeners := !(← db.listeners.isEmpty)
+  let trackChanges := !liveTables.isEmpty || hasListeners
+  let (attempt, didAnnounce) ← db.held.modifyGet fun ⟨held, ring⟩ =>
     let (attempt, cs, held) := held.txn trackChanges moment t
-    let filteredCs := announced liveTables cs
-    if filteredCs.isEmpty then ((attempt, false), ⟨held, commits, heard, heardHead⟩)
-    else
-      let k := commits + 1
-      let (heard, heardHead) := pushHeard heard heardHead db.heard_max (k, filteredCs)
-      ((attempt, true), ⟨held, k, heard, heardHead⟩)
+    let (didAnnounce, ring) := ring.record db.heard_max (announced liveTables cs)
+    ((attempt, didAnnounce), ⟨held, ring⟩)
   let outcome ← finish counts kind (some attempt)
-  db.notifyIf announced
+  db.notifyIf didAnnounce
   return outcome
 
 private def watchQuery (db : Database) {S E α : Type} [Tables S] (moment : Moment) (q : QueryM S E α)
     (liveTables : List String) (kind : String) (counts : Option Counts) :
     BaseIO (Outcome E (α × Version × List Span)) := do
   let st ← db.held.get
-  finish counts kind (some (watched q moment st.held.state.db st.commits)) (liveChecked liveTables)
+  finish counts kind (some (watched q moment st.held.state.db st.ring.commits)) (liveChecked liveTables)
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
 `db.declareSchema` before serving. -/
 def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
   let driver (counts : Option Counts) :
-      Driver (Kinded (QueryM S E)) (fun R => String × TxnM S E R) E := {
-    query := fun _ moment (kind, q) onDone => do onDone (← db.runQuery moment q kind counts)
-    watchQuery := some fun _ moment (kind, q) onDone => do
+      Driver S (fun R => String × TxnM S E R) E := {
+    query := fun _ kind moment q onDone => do onDone (← db.runQuery moment q kind counts)
+    watchQuery := some fun _ kind moment q onDone => do
       onDone (← db.watchQuery moment q liveTables kind counts)
     txn := fun _ moment (kind, t) onDone => do onDone (← db.runTxn moment t kind liveTables counts) }
   { backend := {
       State := Option Counts
       openCore := fun _ => db.counts.mapM (·.part)
-      driver := fun counts => (driver counts).map (fun q => ("query", q)) id }
+      driver := driver }
     runner := db.runner
     onRunner := driver db.runnerCounts }
 
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/
-def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat := do
-  let target := (← db.held.get).commits
-  let mut cursor := cursor
-  for _ in [cursor:target] do
-    let st ← db.held.get
-    match st.heard[st.heardHead]? with
-    | none => return max cursor st.commits
-    | some (first, _) =>
-      if cursor + 1 < first then
-        hear (.lost (Version.ofCount st.commits))
-        return st.commits
-      let offset := cursor + 1 - first
-      if offset < st.heard.size then
-        match st.heard[(st.heardHead + offset) % st.heard.size]? with
-        | none => return max cursor st.commits
-        | some (k, cs) =>
-          hear (.commit (Version.ofCount k) cs)
-          cursor := k
-      else return max cursor st.commits
-  return cursor
+def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat :=
+  HeardRing.catchUp (return (← db.held.get).ring) hear cursor
 
 /-- Tell `hear` `lost` with the version now, then each commit after it; or refuse past
 `listeners_max`. What it returns stops it. -/
-def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
-  let woken ← Std.CloseableChannel.new (some 1)
-  let n ← db.nextListener.modifyGet fun n => (n, n + 1)
-  let taken ← db.listeners.modifyGet fun ls =>
-    if ls.size < db.listeners_max then (true, ls.push (n, woken)) else (false, ls)
-  unless taken do throw (IO.userError s!"the store in memory has {db.listeners_max} listeners already")
-  let start := (← db.held.get).commits
-  hear (.lost (Version.ofCount start))
-  let ready ← IO.Promise.new
-  let run : IO Unit := do
-    ready.resolve ()
-    let mut cursor := start
-    repeat
-      let some () ← woken.sync.recv | break
-      cursor ← db.catchUp hear cursor
-  discard <| IO.asTask run (prio := .dedicated)
-  discard <| IO.wait ready.result?
-  return do
-    db.listeners.modify (·.filter (·.1 != n))
-    discard woken.close.toBaseIO
+def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) :=
+  db.listeners.listen (return (← db.held.get).ring) hear
 
 /-- Live commit announcements for `ServeOptions.announcements`. -/
 def announcements (db : Database) : Announcements := { listen := db.listen }
@@ -226,8 +180,7 @@ def metrics (db : Database) : BaseIO (List Metrics.Family) :=
 `Postgres.Database.close`. -/
 def close (db : Database) : BaseIO Unit := do
   db.runner.stop
-  let ls ← db.listeners.modifyGet fun ls => (ls, #[])
-  for (_, ch) in ls do discard ch.close.toBaseIO
+  db.listeners.close
 
 end Database
 

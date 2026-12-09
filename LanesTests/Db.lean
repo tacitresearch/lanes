@@ -72,7 +72,7 @@ def meaningTests : List (String × Bool) :=
         .insert kv (row 1 "a\x00"), scanAll (limit := Scan.limit_max + 1)] == ["error", "error", "error", "error"]),
     ("typed store: a RichScan with range cond and ordering filters and sorts cleanly",
       (answers [.insert kv (row 1 "b"), .insert kv (row 2 "a"), .insert kv (row 3 "c"),
-        .scan { table := kv, conds := [(1, .gt (.text "a"))], orderBy := [{ column := 1, order := .asc }], limit := 5 }]).getLast?
+        .scan { table := kv, where_ := .atom 1 (.gt (.text "a")), orderBy := [{ column := 1, order := .asc }], limit := 5 }]).getLast?
         == some s!"{repr [row 1 "b", row 3 "c"]}"),
     ("typed store: Table.admits bounds row wire bytes (text and hex-encoded bytes) at Table.rowBytes_max",
       let textTbl : Table :=
@@ -123,7 +123,7 @@ def sqlTests : List (String × Bool) :=
   let ins := Lanes.Postgres.Sql.sqlOpStatement (.insert kv (row 1 "a" (some (-5))))
   let upd := Lanes.Postgres.Sql.sqlOpStatement (.update kv (row 1 "a"))
   let scan := Lanes.Postgres.Sql.sqlOpStatement
-    (.scan { table := kv, conds := [(0, .eq (.int 1))], orderBy := [{ column := 0, order := .desc }], limit := 3 })
+    (.scan { table := kv, where_ := .atom 0 (.eq (.int 1)), orderBy := [{ column := 0, order := .desc }], limit := 3 })
   [ ("typed store sql: an insert reads that its key and its unique values are free",
       ins.sql.startsWith "INSERT INTO \"kv\" (\"k\", \"v\", \"n\") SELECT"
         && ins.sql.contains "WHERE NOT EXISTS"
@@ -150,7 +150,7 @@ def sqlTests : List (String × Bool) :=
         && (wrote 2).all Option.isNone),
     ("typed store sql: a scan emits WHERE, ORDER BY, and parameterized LIMIT",
       let scan50 := Lanes.Postgres.Sql.sqlOpStatement
-        (.scan { table := kv, conds := [(0, .eq (.int 1))], orderBy := [{ column := 0, order := .desc }], limit := 50 })
+        (.scan { table := kv, where_ := .atom 0 (.eq (.int 1)), orderBy := [{ column := 0, order := .desc }], limit := 50 })
       scan.sql.contains "WHERE" && scan.sql.contains "ORDER BY" && scan.sql.contains "LIMIT"
         && scan50.sql == scan.sql),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==

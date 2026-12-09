@@ -182,6 +182,17 @@ def tests : List (String × Bool) :=
     ("memory store: migrations given out of order run in the order of their names",
       migratedBoth.tables == [notesV2]),
     ("memory store: after the migrations, the table as it was before is refused",
-      !(migrated.declare [notesV1]).1.isEmpty) ]
+      !(migrated.declare [notesV1]).1.isEmpty),
+    ("migration: MigrationOp.createSequence compiles CREATE SEQUENCE for PostgreSQL and empty SQL for SQLite without altering schema or Db",
+      let mSeq := Db.Migration.ofOps "0001_seq.sql" [.createSequence, .createSequence "custom_ids" 256]
+      let pg := Db.Migration.postgresFiles [mSeq]
+      let sq := Db.Migration.sqliteFiles [mSeq]
+      let seed : Db := { tables := [("notes", [[.int 1, .text "a"]])] }
+      pg == [("0001_seq.sql",
+        "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;\n" ++
+        "CREATE SEQUENCE \"custom_ids\" AS bigint INCREMENT BY 256 MINVALUE 1 NO CYCLE;\n")]
+        && sq == [("0001_seq.sql", "")]
+        && mSeq.schema [notesV1] == [notesV1]
+        && mSeq.apply seed == seed) ]
 
 end LanesTests.Migration

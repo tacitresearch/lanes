@@ -57,6 +57,15 @@ def writeTxn (connection : Nat) : BenchTxn (Option Int64) := do
   let _ ← BenchDb.countsRef.upsert c
   return some c.value
 
+lanes_data inductive BenchCmd : Type → Type where
+  | hello : BenchCmd (Option Int64)
+  | write (connection : Nat) : BenchCmd (Option Int64)
+  deriving CmdKind
+
+def runCmd {R : Type} : BenchCmd R → BenchTxn R
+  | .hello => helloTxn
+  | .write connection => writeTxn connection
+
 def helloRoute : Http.TypedRoute Unit Unit := .get .root
 def readRoute : Http.TypedRoute Nat Unit := .get ("read" /> .nat)
 def writeRoute : Http.TypedRoute Nat Unit := .get ("write" /> .nat)
@@ -78,12 +87,12 @@ def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router (live : Bool) : Http.Router BenchQuery BenchTxn Http.NoExt String :=
+def router (live : Bool) : Http.Router BenchDb BenchCmd Http.NoExt String :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.SubRouter BenchQuery BenchTxn Unit Http.NoExt String := {
+  let sub : Http.SubRouter BenchDb BenchCmd Unit Http.NoExt String := {
     endpoints := [
       .eff "hello" helloRoute p fun () () _ => do
-        return renderOutcome (← Http.RouteProgram.runTxn helloTxn),
+        return renderOutcome (← Http.RouteProgram.runTxn .hello),
       if live then
         .eff "read" readRoute p fun connection () _ => do
           let (res, tok?) ← Http.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
@@ -92,7 +101,7 @@ def router (live : Bool) : Http.Router BenchQuery BenchTxn Http.NoExt String :=
         .eff "read" readRoute p fun connection () _ => do
           return renderOutcome (← Http.RouteProgram.runQuery (readQ connection)),
       .eff "write" writeRoute p fun connection () _ => do
-        return renderOutcome (← Http.RouteProgram.runTxn (writeTxn connection))
+        return renderOutcome (← Http.RouteProgram.runTxn (.write connection))
     ]
   }
   Http.Router.empty.mount sub
@@ -137,7 +146,7 @@ def main (args : List String) : IO UInt32 := do
         announcements := some { listen := db.listen } }
     else {}
   let server : Http.Running ←
-    Http.serve (Http.Site.serve (router live) (db.store BenchDb String liveTables) id (opts := opts)) config
+    Http.serve (Http.Site.serve (router live) (db.store BenchDb String liveTables) runCmd (opts := opts)) config
   IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait

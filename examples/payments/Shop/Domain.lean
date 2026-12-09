@@ -16,8 +16,8 @@ Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM
 - **The charge worker** (`Shop/Jobs.lean`) records a charge done and saves its key on the order
   in one transaction (`onChargeFinished`).
 - **Webhooks** (`webhookTxn`) settle orders matching the shop's name and amount; `paid` is terminal.
-- **DDL** is generated directly from `ShopDb.schema` via `Migration.ofOps` (no hand-written SQL
-  or unused `lanes_ids` sequence).
+- **Migrations** (`migrations`) pin the Day-1 schema and `lanes_ids` sequence via
+  `Db.Migration.ofOps`.
 -/
 
 namespace Shop
@@ -56,6 +56,45 @@ lanes_data schema ShopDb where
   orders : Rows orders
   charges : Rows (Jobs.JobRow.tableCodec "charges")
   placed : Rows (Keys.KeyEntry.tableCodec "placed")
+
+/-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, and `placed` tables. -/
+def migrations : List Db.Migration := [
+  Db.Migration.ofOps "0001_initial" [
+    .createSequence,
+    .createTable {
+      name := "orders", key := 1,
+      columns := [
+        { name := "id", ty := .int },
+        { name := "amount", ty := .int },
+        { name := "status", ty := .text },
+        { name := "stripe_charge_id", ty := .text, nullable := true } ] },
+    .createTable {
+      name := "charges", key := 1,
+      columns := [
+        { name := "id", ty := .int },
+        { name := "key", ty := .text },
+        { name := "work", ty := .text },
+        { name := "due_ms", ty := .int },
+        { name := "status", ty := .int },
+        { name := "attempts", ty := .int },
+        { name := "lease", ty := .int },
+        { name := "every_ms", ty := .int },
+        { name := "note", ty := .text },
+        { name := "created_at_ms", ty := .int },
+        { name := "runs", ty := .int } ],
+      indexes := [
+        { name := "by_key", columns := [1], unique := true },
+        { name := "by_due", columns := [4, 3, 0] } ] },
+    .createTable {
+      name := "placed", key := 1,
+      columns := [
+        { name := "key", ty := .text },
+        { name := "request_hash", ty := .text },
+        { name := "answer", ty := .text },
+        { name := "created_at_ms", ty := .int } ],
+      indexes := [{ name := "by_created", columns := [3] }] }
+  ]
+]
 
 /-- The outbox of charges. -/
 def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := chargePayload }

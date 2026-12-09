@@ -1,20 +1,19 @@
 import Lanes.Proofs
 import Counter.Web
 
-/-! The counter as a service, its model check, and its theorems: no request through `Web.router` takes a count past the limit. -/
+/-! `Counter` as a service, its model check, and its theorems: no request through `Web.router` takes a count past the limit. -/
 
 namespace Counter
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
-/-- The router's queries and commands as the store runs them. -/
+/-- The router's commands as the store runs them. -/
 def routes (config : Config) :
-    Service.Routes (QueryM CounterDb CounterError) Cmd Http.NoExt CounterDb CounterError Unit Unit where
-  query q := q
+    Service.Routes Cmd Http.NoExt CounterDb CounterError Unit Unit where
   cmd c := (cmdHandler config).run c
   ext op := nomatch op
 
-/-- The counter as `Check.Service.model` runs it: each request is a task of what `Web.router`
+/-- `Counter` as `Check.Service.model` runs it: each request is a task of what `Web.router`
 decides, answered with the response's status. -/
 def service (config : Config) (origin : String) (requests : List Http.Request)
     (faults : Service.Faults := {}) : Service.Closed Http.Request CounterDb CounterError Nat where

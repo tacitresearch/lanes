@@ -8,10 +8,10 @@ open Lanes Lanes.Db Lanes.Http
 open scoped Lanes.Html
 
 abbrev Router :=
-  Http.DbRouter RookeryDb Cmd PasswordExt RookeryError
+  Http.Router RookeryDb Cmd PasswordExt RookeryError
 
 abbrev Eff :=
-  RouteProgram (QueryM RookeryDb RookeryError) Cmd PasswordExt RookeryError Http.Response
+  Http.RouteProgram RookeryDb Cmd PasswordExt RookeryError Http.Response
 
 /-- Application config and deployment settings carried by the router and read from `ctx.env`. -/
 structure AppEnv where
@@ -20,24 +20,25 @@ structure AppEnv where
 
 /-! ## Pure typed form and JSON parsers -/
 
-def credentialsForm (minPassword : Nat) : FormSpec (Name × String) := do
-  let name ← FormSpec.parseWith "name" Name.ofString?
+def credentialsForm (minPassword : Nat) : Form.Parser (Name × String) := do
+  let name ← Form.parseOption "name" Name.ofString?
     "A name is one to twenty lowercase letters, digits and underscores."
-  let password ← FormSpec.req "password"
+  let password ← Form.present "password"
     "A name is one to twenty lowercase letters, digits and underscores."
   if password.length < minPassword then
-    FormSpec.fail s!"A password has at least {minPassword} characters."
-  return (name, password)
+    Form.failOn "password" s!"A password has at least {minPassword} characters."
+  else
+    return (name, password)
 
-def bodyForm : FormSpec Action :=
-  Action.post <$> FormSpec.parseWith "body" Body.ofString? "A post is one to 280 characters."
+def bodyForm : Form.Parser Action :=
+  Action.post <$> Form.parseOption "body" Body.ofString? "A post is one to 280 characters."
 
-def deleteForm : FormSpec Action :=
-  Action.delete <$> FormSpec.nonNegInt64 "id"
+def deleteForm : Form.Parser Action :=
+  Action.delete <$> Form.nonNegInt64 "id"
     "A post's number is a whole number." "A post's number is out of range."
 
-def nameForm (make : Name → Action) : FormSpec Action :=
-  make <$> FormSpec.parseWith "name" Name.ofString? "No such account."
+def nameForm (make : Name → Action) : Form.Parser Action :=
+  make <$> Form.parseOption "name" Name.ofString? "No such account."
 
 lanes_data structure Change where
   seq : Int64
@@ -144,7 +145,7 @@ def signedUp (ctx : Ctx BrowserUser AppEnv) (csrf : Option String) :
 
 def signUp (ctx : Ctx BrowserUser AppEnv) : Eff :=
   let csrf := ctx.auth.map (·.csrfToken)
-  match ctx.request.parseForm (credentialsForm ctx.env.settings.minPassword) with
+  match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
     .offload (.ext (.hash password)) fun
@@ -173,7 +174,7 @@ def logInAgainst (ctx : Ctx BrowserUser AppEnv) (name : Name) (password : String
 
 def logIn (ctx : Ctx BrowserUser AppEnv) : Eff :=
   let csrf := ctx.auth.map (·.csrfToken)
-  match ctx.request.parseForm (credentialsForm ctx.env.settings.minPassword) with
+  match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
     RouteProgram.withQuery (storedHashQuery name.val) fun
@@ -183,10 +184,10 @@ def logIn (ctx : Ctx BrowserUser AppEnv) : Eff :=
 /-! ## Browser and API sub-routers -/
 
 def browserActionEndpoint (policy : RoutePolicy) (name : String)
-    (route : TypedRoute Unit Unit) (form : FormSpec Action) :
-    Endpoint (QueryM RookeryDb RookeryError) Cmd BrowserUser PasswordExt RookeryError AppEnv :=
+    (route : TypedRoute Unit Unit) (form : Form.Parser Action) :
+    Endpoint RookeryDb Cmd BrowserUser PasswordExt RookeryError AppEnv :=
   .onAuth name route policy fun ctx me => do
-    match ctx.request.parseForm form with
+    match Form.runFirst form ctx.request with
     | .error msg => return prgNotice ctx (Routes.home.link ()) msg true
     | .ok op =>
       RouteProgram.withTxn ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
@@ -195,7 +196,7 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
         | .error _ => return unavailable
 
 def browserSubRouter (config : Config) (s : Settings) :
-    DbSubRouter RookeryDb Cmd BrowserUser PasswordExt RookeryError AppEnv :=
+    Http.SubRouter RookeryDb Cmd BrowserUser PasswordExt RookeryError AppEnv :=
   let policy (auth : AuthMode := .required) (csrf : Bool := false) := browserPolicy s auth csrf
   { prefixSegs := []
     auth := browserAuth s
@@ -271,7 +272,7 @@ def browserSubRouter (config : Config) (s : Settings) :
 
 def apiMutationEndpoint (policy : RoutePolicy) (name : String)
     (route : TypedRoute Unit Unit) (op : Change → Option Action) :
-    Endpoint (QueryM RookeryDb RookeryError) Cmd BotUser PasswordExt RookeryError AppEnv :=
+    Endpoint RookeryDb Cmd BotUser PasswordExt RookeryError AppEnv :=
   .onAuth name route policy fun ctx me => do
     match parseApiChange ctx.request op with
     | .error resp => return resp
@@ -280,7 +281,7 @@ def apiMutationEndpoint (policy : RoutePolicy) (name : String)
       return onApiOutcome encodeActJson out
 
 def apiSubRouter (config : Config) (s : Settings) :
-    DbSubRouter RookeryDb Cmd BotUser PasswordExt RookeryError AppEnv :=
+    Http.SubRouter RookeryDb Cmd BotUser PasswordExt RookeryError AppEnv :=
   let apiPol := fun (auth : AuthMode) => RoutePolicy.api (auth := auth) (maxBodyBytes := some s.maxBody_bytes)
   { prefixSegs := ["api"]
     auth := apiAuthScheme s
@@ -306,6 +307,6 @@ def apiSubRouter (config : Config) (s : Settings) :
     ] }
 
 def router (config : Config) (s : Settings) : Router :=
-  (Router.empty).mount (browserSubRouter config s) |>.mount (apiSubRouter config s)
+  (Http.Router.empty).mount (browserSubRouter config s) |>.mount (apiSubRouter config s)
 
 end Rookery.Web
