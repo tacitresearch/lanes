@@ -230,9 +230,60 @@ theorem tabled_applyLayoutAll (ops : List MigrationOp) {schema : Schema} {db : R
     simp only [List.foldl_cons]
     exact ih (tabled_applyLayout op htab)
 
+@[simp] theorem applySchemaAll_nil (before : Schema) :
+    applySchemaAll [] before = before := rfl
+
+@[simp] theorem applySchemaAll_cons (op : MigrationOp) (ops : List MigrationOp) (before : Schema) :
+    applySchemaAll (op :: ops) before = applySchemaAll ops (applySchema before op) := rfl
+
+@[simp] theorem applySchemaAll_append (ops₁ ops₂ : List MigrationOp) (before : Schema) :
+    applySchemaAll (ops₁ ++ ops₂) before = applySchemaAll ops₂ (applySchemaAll ops₁ before) := by
+  unfold applySchemaAll
+  exact List.foldl_append
+
+@[simp] theorem applySchema_createSequence (schema : Schema) (name : String) (block : Nat) :
+    applySchema schema (.createSequence name block) = schema := rfl
+
+private theorem applySchemaAll_createTables_go (acc rest : Schema)
+    (hdisj : ∀ a ∈ acc, ∀ u ∈ rest, a.name ≠ u.name)
+    (hnodup : (rest.map (·.name)).Nodup) :
+    applySchemaAll (rest.map .createTable) acc = acc ++ rest := by
+  induction rest generalizing acc with
+  | nil => simp [applySchemaAll]
+  | cons t ts ih =>
+    rw [List.map_cons, List.nodup_cons] at hnodup
+    obtain ⟨ht_notin, hts_nodup⟩ := hnodup
+    have hfilt : acc.filter (·.name != t.name) = acc := by
+      rw [List.filter_eq_self]
+      intro a ha
+      exact bne_iff_ne.mpr (hdisj a ha t List.mem_cons_self)
+    simp only [List.map_cons, applySchemaAll_cons, applySchema, hfilt]
+    rw [ih (acc ++ [t]) _ hts_nodup, List.append_assoc, List.singleton_append]
+    intro a ha u hu
+    rcases List.mem_append.mp ha with ha_acc | ha_t
+    · exact hdisj a ha_acc u (List.mem_cons_of_mem t hu)
+    · rw [List.mem_singleton.mp ha_t]
+      intro heq
+      exact ht_notin (heq ▸ List.mem_map_of_mem hu)
+
+@[simp] theorem applySchemaAll_createTables {schema : Schema}
+    (hnodup : (schema.map (·.name)).Nodup) :
+    applySchemaAll (schema.map .createTable) [] = schema :=
+  applySchemaAll_createTables_go [] schema (fun _ h => nomatch h) hnodup
+
 end MigrationOp
 
 namespace Migration
+
+@[simp] theorem schema_ofSchema (name : String) {schema : Schema}
+    (hnodup : (schema.map (·.name)).Nodup) :
+    (ofSchema name schema).schema [] = schema := by
+  simp [ofSchema, Migration.schema, hnodup]
+
+@[simp] theorem runSchema_ofSchema (name : String) {schema : Schema}
+    (hnodup : (schema.map (·.name)).Nodup) :
+    runSchema [ofSchema name schema] [] = schema := by
+  simp [runSchema, hnodup]
 
 /-- The rows of the table a column is added to are its rows before, each with the column's
 value after them. -/

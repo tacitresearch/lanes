@@ -193,7 +193,7 @@ def stop (r : Shell) : BaseIO Unit := do
   | none => pure ()
 
 private def mintSubToken (r : Shell) (now_s expires_s : Nat) (sub : StatelessSub)
-    (session : String) : Option String × Option Cookie :=
+    (session : Option String) : Option String × Option Cookie :=
   match sub.token r.keys expires_s session with
   | some tok =>
     let maxAge := if expires_s > now_s then some (expires_s - now_s) else some 0
@@ -201,8 +201,8 @@ private def mintSubToken (r : Shell) (now_s expires_s : Nat) (sub : StatelessSub
   | none => (none, none)
 
 private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : String) (headId : Option ReqId) (registerHandle : Bool := true) :
-    BaseIO (Except Response Nat) := do
+    (session : Option String) (headId : Option ReqId) (registerHandle : Bool := true) :
+    BaseIO (Except Stream.Part Nat) := do
   let c ← r.nextConn.modifyGet fun n => (n, n + 1)
   let now ← IO.monoMsNow
   unless ← r.streams.modifyGet (·.hydrateStateless r.opts.cfg.conns_max c sub session now now_s r.opts.token_s headId registerHandle) do
@@ -233,22 +233,17 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     | .ok ms => pure (ms / 1000)
     | .error _ => return SubResponse.toHttpResponse 503 (.err "unavailable" "wall clock unavailable")
   let session := r.opts.sessionOf req
-  match r.checkSession with
-  | some check =>
-    match ← (check session).toBaseIO with
+  match r.checkSession, session with
+  | some check, some s =>
+    match ← (check s).toBaseIO with
     | .ok true => pure ()
     | .ok false =>
-      discard <| r.revokeSession session
+      discard <| r.revokeSession s
       return SubResponse.toHttpResponse 401 (.err "expired" "session revoked")
     | .error _ =>
       return SubResponse.toHttpResponse 503 (.err "unavailable" "auth check unavailable")
-  | none => pure ()
+  | some _, none | none, _ => pure ()
   let maxTokBytes := max r.opts.token_max subToken_max
-  let maybeHydrateFromCookie (handle : String) : BaseIO Unit := do
-    if let some tok := subCookie? req then
-      if let some sub := StatelessSub.ofToken? r.keys now_s tok session then
-        if sub.handle == handle then
-          discard <| hydrateStatelessConn r sub now_s session none
   match subReq with
   | .create ws =>
     let some verified := verifySubWatches r.keys now_s session maxTokBytes ws
@@ -277,12 +272,8 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     let some verified := verifySubWatches r.keys now_s session maxTokBytes ws
       | return SubResponse.toHttpResponse 403 (.err "denied" "a token does not verify")
     let now ← IO.monoMsNow
-    let (lookup0, snap0) ← r.streams.modifyGet (·.upsertSub r.opts.cfg.watches_per_conn_max r.opts.token_s now now_s handle session verified)
-    let (lookup, snap?) ← match lookup0 with
-      | .missing =>
-        maybeHydrateFromCookie handle
-        r.streams.modifyGet (·.upsertSub r.opts.cfg.watches_per_conn_max r.opts.token_s now now_s handle session verified)
-      | .revoked _ | .mismatch | .limit | .ok _ _ => pure (lookup0, snap0)
+    let (lookup, snap?) ← r.streams.modifyGet
+      (·.upsertSub r.opts.cfg.watches_per_conn_max r.opts.token_s now now_s handle session verified)
     match lookup.asExcept with
     | .error (evicted?, resp) =>
       if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
@@ -301,12 +292,7 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
       return SubResponse.toHttpResponse 200 (.subscribed handle count [] tok?) cookie?
   | .remove handle ids =>
     let now ← IO.monoMsNow
-    let (lookup0, snap0) ← r.streams.modifyGet (·.removeSub r.opts.token_s now now_s handle session ids)
-    let (lookup, snap?) ← match lookup0 with
-      | .missing =>
-        maybeHydrateFromCookie handle
-        r.streams.modifyGet (·.removeSub r.opts.token_s now now_s handle session ids)
-      | .revoked _ | .mismatch | .limit | .ok _ _ => pure (lookup0, snap0)
+    let (lookup, snap?) ← r.streams.modifyGet (·.removeSub r.opts.token_s now now_s handle session ids)
     match lookup.asExcept with
     | .error (evicted?, resp) =>
       if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
@@ -322,14 +308,15 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
       r.newConns.modify (·.erase c); r.deferGone c
     return SubResponse.toHttpResponse 200 (.closed handle) (some (clearSubCookie r.opts.cookieSecure))
 
-private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat) (session : String)
-    (headId : Option ReqId := none) (registerHandle : Bool := true) : BaseIO Response := do
+private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat)
+    (session : Option String) (headId : Option ReqId := none) (registerHandle : Bool := true) :
+    BaseIO Stream.Part := do
   match ← hydrateStatelessConn r sub now_s session headId registerHandle with
-  | .error resp => return resp
+  | .error part => return part
   | .ok c => return event c 1 "watching" (toString sub.watches.length)
 
-private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Nat) (session : String)
-    (headId : Option ReqId := none) : BaseIO Response := do
+private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Nat)
+    (session : Option String) (headId : Option ReqId := none) : BaseIO Stream.Part := do
   let outcome ← r.streams.modifyGet (·.attachSub handle session (← IO.monoMsNow) now_s headId)
   match outcome with
   | .missing =>
@@ -342,14 +329,15 @@ private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Na
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "unknown subscription handle"
   | .revoked _ | .denied _ | .ok _ _ _ =>
-    let (evicted?, resp) := outcome.response
+    let (evicted?, part) := outcome.response
     if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
-    return resp
+    return part
 
 /-- A stream's first pull: attaches to a POST-negotiated subscription handle (`?sub=<handle>` with
 stateless cookie fallback across instances) or hydrates directly from the `Path=/_lanes/live`
 stateless cookie. Fails closed with `denied` if neither is present. -/
-@[no_expose] def opened (r : Shell) (head : Request) (headId : Option ReqId := none) : BaseIO Response := do
+@[no_expose] def opened (r : Shell) (head : Request) (headId : Option ReqId := none) :
+    BaseIO Stream.Part := do
   let now_s ← match ← Clock.wallMs.toBaseIO with
     | .ok ms => pure (ms / 1000)
     | .error _ => return event 0 0 "denied" "wall clock unavailable"
@@ -367,21 +355,21 @@ stateless cookie. Fails closed with `denied` if neither is present. -/
 /-- A stream's later pull: checks DB-backed session revocation (`expired`), watch token expiry,
 and stateless `sessionOf` identity (`denied`), then delivers pending events or nothing yet. -/
 @[no_expose] def pulled (r : Shell) (request : Request) (after : Option String)
-    (headId : Option ReqId := none) : BaseIO Response := do
+    (headId : Option ReqId := none) : BaseIO Stream.Part := do
   match after.bind eventId? with
   | some (c, _) =>
     let now_s? : Option Nat ← match ← Clock.wallMs.toBaseIO with
       | .ok ms => pure (some (ms / 1000))
       | .error _ => pure none
     let outcome ← r.streams.modifyGet (·.pull c (← IO.monoMsNow) now_s? (r.opts.sessionOf request) headId)
-    let (evict, resp) := outcome.response c
+    let (evict, part) := outcome.response c
     if evict then r.newConns.modify (·.erase c); r.deferGone c
-    return resp
-  | none => return Response.finished
+    return part
+  | none => return .finish
 
 /-- A live stream's pull, which `Serving.step` sends here (`Serving.Effect.livePull`). -/
 def pull (r : Shell) (head : Request) (headId : ReqId) (index : Nat) (after : Option String) :
-    BaseIO (Option Response) := do
+    BaseIO (Option Stream.Part) := do
   if head.method != .get || head.path != streamPath then return none
   if index == 0 then return some (← r.opened head (some headId))
   else return some (← r.pulled head after (some headId))

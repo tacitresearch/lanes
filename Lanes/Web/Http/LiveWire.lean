@@ -9,6 +9,7 @@ public import Lanes.Lib.Encoding.Json
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Sse
+public import Lanes.Web.Http.Stream
 
 /-! # Live routes' text: values, changes, spans and versions as text with no `|`, `;` or `~` in them, a watch under the server's key, and the POST subscription handle wire format -/
 
@@ -74,42 +75,63 @@ def subHandle_max : Nat := 128
 def coarsen (spans : List Span) : List Span :=
   (spans.map Span.table).eraseDups.map fun t => .range t []
 
+/-- Injective scope encoding of `Option String` for `Auth.box`/`Auth.unbox?` AEAD associated data:
+`none` encodes as `""` (`ByteArray.empty`) and `some s` as `":" ++ s` (`(":" ++ s).toUTF8`), so
+`none` and `some ""` never collide. -/
+def sessionScope : Option String → String
+  | none => ""
+  | some s => ":" ++ s
+
+theorem sessionScope_inj {a b : Option String} (h : sessionScope a = sessionScope b) : a = b := by
+  have h0 : "".length = 0 := rfl
+  have h1 : ":".length = 1 := rfl
+  cases a <;> cases b
+  · rfl
+  · exfalso; have := congrArg String.length h
+    simp only [sessionScope, String.length_append, h0, h1] at this; omega
+  · exfalso; have := congrArg String.length h
+    simp only [sessionScope, String.length_append, h0, h1] at this; omega
+  · have := congrArg String.toList h
+    simp only [sessionScope, String.toList_append] at this
+    exact congrArg some (String.toList_inj.mp (List.append_cancel_left this))
+
 /-- The encrypted, session-bound token of a watch under an explicit byte budget `maxBytes`, valid
 until `expires_s`. Coarsens to table-level ranges if fine-grained spans exceed `maxBytes`. -/
-def Watch.tokenWithMax (w : Watch) (keys : Auth.Keys) (expires_s : Nat) (session : String := "")
-    (maxBytes : Nat := token_max) : Option String :=
-  let t := Auth.box keys purpose expires_s w.encodeText.toUTF8 session
+def Watch.tokenWithMax (w : Watch) (keys : Auth.Keys) (expires_s : Nat)
+    (session : Option String := none) (maxBytes : Nat := token_max) : Option String :=
+  let scope := sessionScope session
+  let t := Auth.box keys purpose expires_s w.encodeText.toUTF8 scope
   if t.utf8ByteSize ≤ maxBytes then some t
   else
     let coarse := Auth.box keys purpose expires_s
-      { w with spans := coarsen w.spans }.encodeText.toUTF8 session
+      { w with spans := coarsen w.spans }.encodeText.toUTF8 scope
     if coarse.utf8ByteSize ≤ maxBytes then some coarse else none
 
 /-- The encrypted, session-bound token of a watch, valid until `expires_s`. If fine-grained spans
 pass `token_max`, coarsens them to table-level ranges so wide queries stay live; `none` if even
 that passes `token_max`. -/
-def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat) (session : String := "") :
-    Option String :=
+def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat)
+    (session : Option String := none) : Option String :=
   w.tokenWithMax keys expires_s session token_max
 
 /-- The watch a token names under an explicit byte budget `maxBytes`, if it decrypts and verifies
 under `keys` for `session` and has not expired at `now_s`. -/
 def Watch.ofTokenWithMax? (keys : Auth.Keys) (now_s : Nat) (token : String)
-    (session : String := "") (maxBytes : Nat := token_max) : Option Watch :=
+    (session : Option String := none) (maxBytes : Nat := token_max) : Option Watch :=
   if token.utf8ByteSize ≤ maxBytes then
-    (Auth.unbox? keys purpose now_s token session).bind fun bs =>
+    (Auth.unbox? keys purpose now_s token (sessionScope session)).bind fun bs =>
       (String.fromUTF8? bs).bind Watch.decodeText?
   else none
 
 /-- The watch a token names, if it decrypts and verifies under `keys` for `session` and has not
 expired at `now_s`. -/
-def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) (session : String := "") :
-    Option Watch :=
+def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String)
+    (session : Option String := none) : Option Watch :=
   Watch.ofTokenWithMax? keys now_s token session token_max
 
 /-- The watch and expiry second a token names under an explicit byte budget `maxBytes`. -/
 def Watch.ofTokenWithExpiryMax? (keys : Auth.Keys) (now_s : Nat) (token : String)
-    (session : String := "") (maxBytes : Nat := token_max) : Option (Watch × Nat) :=
+    (session : Option String := none) (maxBytes : Nat := token_max) : Option (Watch × Nat) :=
   if token.utf8ByteSize ≤ maxBytes then
     match Auth.boxedFields token with
     | some (_, expires_s, _) =>
@@ -120,7 +142,7 @@ def Watch.ofTokenWithExpiryMax? (keys : Auth.Keys) (now_s : Nat) (token : String
 /-- The watch and expiry second a token names, if it decrypts and verifies under `keys` for
 `session` and has not expired at `now_s`. -/
 def Watch.ofTokenWithExpiry? (keys : Auth.Keys) (now_s : Nat) (token : String)
-    (session : String := "") : Option (Watch × Nat) :=
+    (session : Option String := none) : Option (Watch × Nat) :=
   Watch.ofTokenWithExpiryMax? keys now_s token session token_max
 
 /-- Every row `new` covers, `old` covers: a key `old` holds, a range whose every condition is one
@@ -275,19 +297,20 @@ private def StatelessSub.coarsen (sub : StatelessSub) : StatelessSub :=
 /-- Encrypt and authenticate `sub` under `keys` bound to `session`, valid until `expires_s`.
 Coarsens spans if the fine-grained encoding exceeds `maxBytes`; returns `none` if even that does. -/
 @[no_expose] def StatelessSub.token (sub : StatelessSub) (keys : Auth.Keys) (expires_s : Nat)
-    (session : String := "") (maxBytes : Nat := subCookie_max) : Option String :=
-  let t := Auth.box keys subCookiePurpose expires_s sub.encodeText.toUTF8 session
+    (session : Option String := none) (maxBytes : Nat := subCookie_max) : Option String :=
+  let scope := sessionScope session
+  let t := Auth.box keys subCookiePurpose expires_s sub.encodeText.toUTF8 scope
   if t.utf8ByteSize ≤ maxBytes then some t
   else
-    let coarse := Auth.box keys subCookiePurpose expires_s sub.coarsen.encodeText.toUTF8 session
+    let coarse := Auth.box keys subCookiePurpose expires_s sub.coarsen.encodeText.toUTF8 scope
     if coarse.utf8ByteSize ≤ maxBytes then some coarse else none
 
 /-- Decrypt, authenticate, and validate a stateless subscription token under `keys` for `session`
 at `now_s`. Fails closed if tampered, wrong session, expired, or any individual watch expired. -/
 @[no_expose] def StatelessSub.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String)
-    (session : String := "") (maxBytes : Nat := subCookie_max) : Option StatelessSub := do
+    (session : Option String := none) (maxBytes : Nat := subCookie_max) : Option StatelessSub := do
   if token.utf8ByteSize > maxBytes then none
-  let bs ← Auth.unbox? keys subCookiePurpose now_s token session
+  let bs ← Auth.unbox? keys subCookiePurpose now_s token (sessionScope session)
   let text ← String.fromUTF8? bs
   let sub ← StatelessSub.decodeText? text
   if sub.watches.all (fun w => now_s < w.expires_s) then some sub else none
@@ -443,9 +466,10 @@ def eventId? (s : String) : Option (Nat × Nat) :=
   | [c, n] => do some (← c.toNat?, ← n.toNat?)
   | _ => none
 
-/-- An event; its `data` is not empty, since a part with no bytes is no part (`Stream.part`). -/
-def event (conn n : Nat) (name data : String) : Response :=
-  Sse.Event.response { data, event := some name, id := some (eventId conn n) }
+/-- An SSE event part (`id := none` for `conn == 0` terminal error events, `some "{conn}:{n}"`
+for numbered stream events). -/
+def event (conn n : Nat) (kind data : String) : Stream.Part :=
+  .event { data, event := some kind, id := if conn == 0 then none else some (eventId conn n) }
 
 /-! ## Decisions -/
 

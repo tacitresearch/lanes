@@ -7,6 +7,7 @@ module
 public import Lanes.Lib.Time.Format
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Sse
+public import Lanes.Web.Http.Stream
 
 /-!
 One connection of the HTTP server, as a pure function. The socket loop (`Lanes.Web.IO.Cores`) tells
@@ -119,7 +120,7 @@ inductive Event where
   | broken
   | answered (seq : Nat) (response : Response)
   /-- The system's answer to pull `index` of the response to the request numbered `seq`. -/
-  | pulled (seq index : Nat) (response : Response)
+  | pulled (seq index : Nat) (part : Stream.Part)
   /-- Everything written has been sent. -/
   | sent
   | tick
@@ -379,26 +380,28 @@ def opening (head : Request) (headOnly close : Bool) (r : Response) (c : Conn) :
     | none => .ready (encode headOnly close r c.date)
   if c.ending then slot.stop else slot
 
-/-- A part that has come: its chunk is to be written; of events, not one with the id of the last
-written, which the client has. -/
-def Outflow.accept (now_ms : Nat) (o : Outflow) (r : Response) : Outflow :=
-  if o.events then
-    let e := Sse.Event.ofResponse r
-    if e.id.isSome && e.id == o.after then { o with again := some (now_ms + cfg.poll_ms) }
-    else { o with pending := o.pending ++ Response.chunk e.encode, after := e.id.or o.after }
-  else { o with pending := o.pending ++ Response.chunk r.body }
-
 /-- The system's answer to pull `index`. -/
-def pulled (now_ms seq index : Nat) (r : Response) (c : Conn) : Conn :=
+def pulled (now_ms seq index : Nat) (part : Stream.Part) (c : Conn) : Conn :=
   if c.written ≤ seq then
     match c.slots[seq - c.written]? with
     | some (.stream o) =>
       if !(o.asking && o.index == index && o.state == .going) then c
       else
         let o := { o with asking := false, index := o.index + 1 }
-        let o := match Stream.part r with
+        let o := match part with
           | .data bytes =>
-            if cfg.part_max < bytes.size then { o with state := .cut } else Outflow.accept cfg now_ms o r
+            if cfg.part_max < bytes.size then { o with state := .cut }
+            else if o.events then
+              if bytes.isEmpty then { o with again := some (now_ms + cfg.poll_ms) }
+              else
+                let e := ({ data := (String.fromUTF8? bytes).getD "" } : Sse.Event).sanitize
+                { o with pending := o.pending ++ Response.chunk e.encode }
+            else { o with pending := o.pending ++ Response.chunk bytes }
+          | .event raw =>
+            let e := raw.sanitize
+            if !o.events || cfg.part_max < e.data.utf8ByteSize then { o with state := .cut }
+            else if e.id.isSome && e.id == o.after then { o with again := some (now_ms + cfg.poll_ms) }
+            else { o with pending := o.pending ++ Response.chunk e.encode, after := e.id.or o.after }
           | .nothing => { o with again := some (now_ms + cfg.poll_ms) }
           | .finish => { o with state := .ended }
           | .cut => { o with state := .cut }
@@ -535,7 +538,7 @@ def step (now_ms : Nat) (c : Conn) (e : Event) : Conn × List Action :=
     | .ended => advance cfg now_ms (quiet c)
     | .broken => ({ c with closed := true }, [.close])
     | .answered seq r => advance cfg now_ms (answer seq r c)
-    | .pulled seq index r => advance cfg now_ms (pulled cfg now_ms seq index r c)
+    | .pulled seq index part => advance cfg now_ms (pulled cfg now_ms seq index part c)
     | .sent => advance cfg now_ms { c with unsent := false }
     | .tick => advance cfg now_ms (expire cfg now_ms c)
     | .stop => advance cfg now_ms (quiet c)

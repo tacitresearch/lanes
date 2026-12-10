@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Semantics
+import Lanes.Proofs
 import Lanes.Web.Html.SanitizeSound
 import Lanes.Web.Http.WebSocketSound
 import Lanes.Web.Http.WebSocketSessionSound
@@ -669,8 +669,8 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Sse.parse_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Sse.parse_written
 
-/-- info: 'Lanes.Http.Sse.Event.ofResponse_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Sse.Event.ofResponse_valid
+/-- info: 'Lanes.Http.Sse.Event.sanitize_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Sse.Event.sanitize_valid
 
 -- Lanes.Web.Http.SigV4Sound
 /-- info: 'Lanes.SigV4.encode_chunks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -959,6 +959,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Form.runData_ok_valid' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Form.runData_ok_valid
 
+/-- info: 'Lanes.Form.overrideMethod_nonForm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Form.overrideMethod_nonForm
+
 -- Lanes.Web.Http.RouteSound
 /-- info: 'Lanes.Http.Route.disjoint_of_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_method
@@ -1221,6 +1224,12 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 #guard_msgs in #print axioms Lanes.Http.guard_authz_checkDb
 
 -- Lanes.Web.Http.RouterSound
+/-- info: 'Lanes.Http.Router.prepareRequest_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.prepareRequest_get
+
+/-- info: 'Lanes.Http.Router.decide_of_findEndpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_of_findEndpoint
+
 /-- info: 'Lanes.Http.Router.decide_enforces_authz_checkDb' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_enforces_authz_checkDb
 

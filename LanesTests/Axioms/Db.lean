@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Semantics
+import Lanes.Proofs
 import Lanes.Db.CallFlow
 import Lanes.Lib.Encoding.Json.PlainSound
 
@@ -76,6 +76,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.Migration.rows_addColumn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Migration.rows_addColumn
+
+/-- info: 'Lanes.Db.Migration.runSchema_ofSchema' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Migration.runSchema_ofSchema
 
 /-- info: 'Lanes.Db.Memory.Held.migrate_tabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.Held.migrate_tabled

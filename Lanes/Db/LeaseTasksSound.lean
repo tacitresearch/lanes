@@ -86,6 +86,7 @@ structure Proof where
   unanswered : ∀ {db d n job why}, World db d n → Claimed db d job → May db d job (.retry why)
   event : ∀ {db d n e d'}, World db d n → outside.event d e = some d' →
     World db d' n ∧ Later Claimed Sent May db d d'
+  dbCrash : ∀ {db d n}, World db d n → World (Tables.clearUnlogged db) d n
 
 variable {q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max onAnswer}
 
@@ -281,7 +282,9 @@ def tasks : Service.Tasks (theApp) where
   init := P.init
   begin _ hx := by
     obtain ⟨htask, hheld⟩ := P.task_begin hx
-    exact ⟨htask, fun z _ j hj => by rw [hheld] at hj; cases hj⟩
+    exact ⟨htask, fun z _ j hj => by
+      change j ∈ held { start := _, call := none, left := (theApp).task _ } at hj
+      rw [hheld] at hj; cases hj⟩
   done _ hT := by
     obtain ⟨hys, hpair⟩ := P.task_done hT
     exact ⟨fun y hy => ⟨(hys y hy).1, fun z _ hz => (hys y hy).2 z hz⟩, hpair⟩
@@ -378,7 +381,7 @@ def tasks : Service.Tasks (theApp) where
       · cases tries <;> cases hshape
       · cases hshape
   event := by
-    intro db d n e xs d' hworld hmem hevent
+    intro db d n e xs d' _ hworld hmem hevent
     obtain ⟨⟨e', fs⟩, -, heq⟩ := List.mem_map.mp hmem
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
     obtain ⟨hworld', hlater⟩ := P.event hworld hevent
@@ -388,6 +391,7 @@ def tasks : Service.Tasks (theApp) where
       exact ⟨⟨(fun _ hj => nomatch hj), front f, P.fronts f, rfl⟩, fun z _ _ hj => nomatch hj⟩
     · rw [List.pairwise_map]
       exact List.pairwise_of_forall fun _ _ _ hj => nomatch hj
+  dbCrash := P.dbCrash
 
 end Proof
 

@@ -32,7 +32,7 @@ theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request
   rcases hmem with rfl | rfl | rfl | rfl
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.home, Route.get, hne] at hmatch
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.guide, Route.get, hne] at hmatch
-  · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
+  · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
   · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
 
 private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit String)
@@ -65,23 +65,29 @@ private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit Stri
   · exact hresp
   · exact hif (hclr _ hresp) hresp
 
-private theorem prepareRequest_get (r : Request) (hm : r.method = .get) :
-    (Router.prepareRequest r).method = .get ∧
-      (Router.prepareRequest r).path = r.path ∧
-      (Router.prepareRequest r).query = r.query ∧
-      (Router.prepareRequest r).arrived_ms = r.arrived_ms := by
-  have hmp : ∀ r₀ : Request, r₀.method = .get →
-      r₀.parseMultipart.method = .get ∧ r₀.parseMultipart.path = r₀.path ∧
-        r₀.parseMultipart.query = r₀.query ∧ r₀.parseMultipart.arrived_ms = r₀.arrived_ms := by
-    intro r₀ h₀
-    unfold Request.parseMultipart
-    repeat' (first | exact ⟨h₀, rfl, rfl, rfl⟩ | exact ⟨rfl, rfl, rfl, rfl⟩ | split)
+private theorem char_toLower_idem (c : Char) : c.toLower.toLower = c.toLower := by
+  unfold Char.toLower
+  split
+  · rename_i h
+    split
+    · rename_i h2
+      exfalso
+      have h1 : c.val.toNat ≥ 65 ∧ c.val.toNat ≤ 90 := h
+      have hv : (c.val + ('a'.val - 'A'.val)).toNat = c.val.toNat + 32 := by
+        change (c.val.toNat + 32) % 4294967296 = c.val.toNat + 32; omega
+      have h2' : (c.val + ('a'.val - 'A'.val)).toNat ≤ 90 := h2.2
+      omega
+    · rfl
+  · rfl
+
+private theorem prepareRequest_lowercaseHeaders (r : Request) :
+    Router.prepareRequest (Router.lowercaseHeaders r) = Router.prepareRequest r := by
+  have hstr : ∀ s : String, s.toLower.toLower = s.toLower := fun s =>
+    String.ext_iff.mpr (by simp [String.toLower, String.toList_map, Function.comp_def, char_toLower_idem])
+  have hlow : Router.lowercaseHeaders (Router.lowercaseHeaders r) = Router.lowercaseHeaders r := by
+    simp [Router.lowercaseHeaders, Function.comp_def, hstr]
   unfold Router.prepareRequest
-  dsimp only
-  obtain ⟨h1, h2, h3, h4⟩ := hmp { r with headers := r.headers.map fun (k, v) => (k.toLower, v) } hm
-  refine ⟨?_, h2, h3, h4⟩
-  unfold Lanes.Form.overrideMethod
-  simp [h1]
+  rw [hlow]
 
 /-- Running `GET /` in `Loopback.ofUnit` with a valid encrypted preference cookie answers `200` and
 renders `HomePage` for those preferences. -/
@@ -100,10 +106,12 @@ theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs
   have hbase :
       { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms } = base := by
     simp [ha, base]
-  have hget := prepareRequest_get base hm
+  have hget := Router.prepareRequest_get base hm
   unfold Loopback.send
   dsimp only
   rw [hbase]
+  have hrate : (Loopback.ofUnit (C := Empty) (A := Empty) (router keys origin)).router.rateLimit = none := rfl
+  simp only [hrate, prepareRequest_lowercaseHeaders]
   generalize Router.prepareRequest base = req' at hget hcookie ⊢
   rcases req' with ⟨m, p, q, hdrs, body, arr, peer, mp⟩
   dsimp only [base] at hget

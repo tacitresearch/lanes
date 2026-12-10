@@ -10,7 +10,7 @@ open Lanes Lanes.Db Lanes.Check
 
 /-- Rookery's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes (config : Config) (draws : List ByteArray := []) :
-    Service.Routes Cmd RookeryDb RookeryError Unit Unit where
+    Service.Routes RookeryDb RookeryError Cmd Unit Unit where
   cmd c := (cmdHandler config).run c
   draws := draws
 
@@ -30,33 +30,28 @@ theorem valid_service {X R D OE : Type} [BEq X]
     (app : Service.Setup X RookeryDb RookeryError Unit Unit R D OE) (config : Config)
     (settings : Web.Settings)
     (hdb : Valid config app.db)
-    (htask : ∀ x, ∃ observe request draws, app.task x = route config settings observe request draws) :
+    (htask : ∀ x, ∃ observe request draws, app.task x = route config settings observe request draws)
+    (htaskAt : app.taskAt = none := by rfl) :
     (Service.model app).toSpec.Invariant fun s => Valid config s.db :=
-  Service.invariant app hdb fun x => by
+  Service.invariant app hdb (fun x => by
     obtain ⟨observe, request, draws, h⟩ := htask x
     rw [h]
-    exact (routes config draws).task_preserves observe (cmdHandler_preserves_valid config) _
+    exact (routes config draws).task_preserves observe (cmdHandler_preserves_valid config) _)
+    (htaskAt := htaskAt)
 
 /-- **`Valid` holds across `Service.ofApp` (`Rookery.valid_ofApp`).** -/
 theorem valid_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
     (initDb : RookeryDb) (requests : List Http.Request) (observe : Http.Response → R)
-    (draws : Http.Request → List ByteArray := fun _ => [])
-    (faults : Service.Faults := {})
+    (scenario : Service.Scenario RookeryDb := {})
     (outside : Model.Rpc.Server D (Service.AppCall (spec config) Empty)
       (Service.AppReply (spec config) Empty) OE := by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (Service.AppReply (spec config) Empty) := fun _ _ => [])
-    (clock : RookeryDb → Nat → List Nat := fun _ _ => [])
-    (now_ms : Nat := 0)
-    (workersPerQueue : Nat := 1)
-    (pruneCutoffs : List Int64 := [])
-    (idleRounds : Bool := false)
     (hinit : Valid config initDb) :
     (Service.model (Service.ofApp (spec config) (Web.router config settings) initDb requests
-        observe draws faults outside answers clock now_ms workersPerQueue pruneCutoffs
-        idleRounds)).toSpec.Invariant
+        observe scenario outside answers)).toSpec.Invariant
       (fun s => Valid config s.db) :=
   Service.ofApp_invariant (spec config) (Web.router config settings) initDb requests observe
-    draws faults outside answers clock now_ms workersPerQueue pruneCutoffs idleRounds hinit
+    scenario outside answers hinit
     (.of_commands rfl rfl (cmdHandler_preserves_valid config))
 
 /-- What the check says of a password is about the hash it was given, and a hash it says to store

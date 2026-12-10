@@ -124,13 +124,13 @@ def SqlResult.wrote : SqlResult → Bool
   | .row r => r.isSome
   | .rows rs => !rs.isEmpty
   | .count n => n > 0
-  | .agg _ | .unit => false
+  | .agg _ => false
 
 /-- The rows an answer carries. -/
 def SqlResult.returned : SqlResult → List Row
   | .row (some r) => [r]
   | .rows rs => rs
-  | .row none | .count _ | .bool _ | .agg _ | .unit => []
+  | .row none | .count _ | .bool _ | .agg _ => []
 
 /-- The rows a write on `db` would return with `RETURNING`: the new row of each row a `patch` or
 an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/

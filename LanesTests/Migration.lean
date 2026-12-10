@@ -391,6 +391,12 @@ def tests : List (String × Bool) :=
         "CREATE SEQUENCE \"custom_ids\" AS bigint INCREMENT BY 256 MINVALUE 1 NO CYCLE;\n")]
         && sq == [("0001_seq.sql", "")]
         && mSeq.schema [notesV1] == [notesV1]
-        && mSeq.apply seed == seed) ]
+        && mSeq.apply seed == seed),
+    ("migration: Db.Migration.ofSchema matches Tables.schema under runSchema and Memory.Held.declare",
+      let m := Db.Migration.ofSchema "0001_init.sql" NotesV2Db.schema [.createSequence]
+      let h := Memory.Held.migrate [m] { state := { db := {}, next := 0 } }
+      Db.Migration.runSchema [m] == NotesV2Db.schema
+        && h.tables == NotesV2Db.schema
+        && (h.declare NotesV2Db.schema).1.isEmpty) ]
 
 end LanesTests.Migration

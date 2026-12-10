@@ -47,9 +47,9 @@ def opening (r : Request) : Response :=
   else .text "got"
 
 /-- The `index`th part the system gives: bytes for a download, an event for events. -/
-def partOf (r : Request) (index : Nat) : Response :=
-  if r.path == ["ev"] then Sse.Event.response { data := s!"d{index}\nx", id := some s!"e{index + 1}" }
-  else Response.part s!"p{index}".toUTF8
+def partOf (r : Request) (index : Nat) : Stream.Part :=
+  if r.path == ["ev"] then .event { data := s!"d{index}\nx", id := some s!"e{index + 1}" }
+  else .data s!"p{index}".toUTF8
 
 inductive Out where
   | interim (seq : Nat)
@@ -150,16 +150,16 @@ def next (stream : ByteArray) (sizes : List Nat) (w : World) : List (String × W
           | _ => false
         let fresh :=
           if !accepts then w
-          else if request.path == ["ev"] then
-            let e := Sse.Event.ofResponse part
-            { w with events := w.events ++ [e] }
-          else { w with given := w.given ++ [part.body] }
+          else match part with
+            | .event raw => { w with events := w.events ++ [raw.sanitize] }
+            | .data bytes => { w with given := w.given ++ [bytes] }
+            | _ => w
         (if index < 2 then [("part", tell fresh (.pulled seq index part))] else [])
           ++ (if w.emptied then [] else [("nothing yet", tell { w with emptied := true } (.pulled seq index .nothing))])
-          ++ (if 1 ≤ index then [("finished", tell { w with finished := true } (.pulled seq index .finished))] else [])
+          ++ (if 1 ≤ index then [("finished", tell { w with finished := true } (.pulled seq index .finish))] else [])
           ++ (match w.events.getLast? with
               | some e => if request.path == ["ev"] && !w.repeated then
-                  [("an event again", tell { w with repeated := true } (.pulled seq index e.response))]
+                  [("an event again", tell { w with repeated := true } (.pulled seq index (.event e)))]
                 else []
               | none => [])
     reads ++ answers ++ pulls

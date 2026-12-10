@@ -28,7 +28,7 @@ structure Acceptor (cores : Nat) where
   connections_max : Nat
   tick_ms : Nat
   feeds : Vector Cores.Feed cores
-  phase : IO.Ref Nat
+  phase : IO.Ref Cores.Phase
   ops : Ops
   /-- When a failed accept was last logged. -/
   logged_ms : IO.Ref (Option Nat)
@@ -87,7 +87,7 @@ def run (a : Acceptor cores) : BaseIO Unit := do
   let mut more := false
   repeat
     events ← Loop.wait a.loop events (if more then 0 else clampUInt32 a.tick_ms)
-    if (← a.phase.get) != 0 then break
+    if (← a.phase.get) == .stopping then break
     more ← a.wake
   Loop.close a.listener
   for feed in a.feeds do Loop.close feed.pipe

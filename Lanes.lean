@@ -30,6 +30,7 @@ public import Lanes.Db.TableMap
 public import Lanes.Db.Version
 public import Lanes.Lib.Crypto.Certificate
 public import Lanes.Lib.Crypto.Digest
+public import Lanes.Lib.Crypto.Hkdf
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Lib.Crypto.Md5
 public import Lanes.Lib.Crypto.Native
@@ -39,7 +40,9 @@ public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Crypto.Sha256
 public import Lanes.Lib.Crypto.Sha512
 public import Lanes.Lib.Crypto.Verify
+public import Lanes.Lib.Encoding.Base32
 public import Lanes.Lib.Encoding.Base64
+public import Lanes.Lib.Encoding.Csv
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Environment
@@ -130,6 +133,6 @@ public import Lanes.Web.ServerConfig
 /-!
 The lean production Lanes API (`LanesLib` + `LanesDb` + `LanesWeb`): everything a serving binary
 needs, with zero model-checker (`Lanes.Check`), specification/outside model (`Lanes.Model`,
-`Lanes.Outside`), soundness/proof (`Lanes.Proof`, `Lanes.Proofs`, `Lanes.Semantics`), or test-kit
+`Lanes.Outside`), soundness/proof (`Lanes.Proof`, `Lanes.Proofs`), or test-kit
 (`Lanes.Testing`) code. Services (`Lanes.Services.<Name>`) are imported opt-in.
 -/

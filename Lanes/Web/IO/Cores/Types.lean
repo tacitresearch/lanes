@@ -40,8 +40,8 @@ def Feed.held (feed : Feed) : BaseIO Nat := do
 
 /-- What the cores of one server share. -/
 structure Shared where
-  /-- 0 while serving, 1 once the server stops. -/
-  phase : IO.Ref Nat
+  /-- `.serving` while running, `.stopping` once the server stops. -/
+  phase : IO.Ref Phase
   feeds : Array Feed
   /-- What a new connection's session presents; none in the clear. -/
   identity : Option (IO.Ref Tls.Identity) := none
@@ -72,7 +72,7 @@ def Shared.inFlight (shared : Shared) : BaseIO Nat :=
   return (← Shared.sum shared.inflight) + (← shared.offloaded.get)
 
 def Shared.probe (shared : Shared) : BaseIO Ops.Probe := do
-  return { stopping := (← shared.phase.get) != 0
+  return { stopping := (← shared.phase.get) == .stopping
            connections := (← shared.held).sum
            inflight := ← shared.inFlight }
 

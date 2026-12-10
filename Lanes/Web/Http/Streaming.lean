@@ -24,10 +24,15 @@ inductive Kind where
   | pull (index : Nat)
   deriving DecidableEq, Repr
 
+/-- Payload carried by a `Kind` answer: a whole HTTP `Response` or a `Stream.Part`. -/
+abbrev Kind.Answer : Kind → Type
+  | .whole => Response
+  | .pull _ => Stream.Part
+
 /-- What the connection is told of the system's answer to its request numbered `seq`. -/
-def Kind.event (seq : Nat) (response : Response) : Kind → Conn.Event
-  | .whole => .answered seq response
-  | .pull index => .pulled seq index response
+def Kind.event (seq : Nat) : (k : Kind) → k.Answer → Conn.Event
+  | .whole, response => .answered seq response
+  | .pull index, part => .pulled seq index part
 
 /-- The ids the heads of a connection's streams entered the gate with, by request number. -/
 abbrev Heads := List (Nat × Nat)

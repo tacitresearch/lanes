@@ -484,7 +484,7 @@ def hooks (core : Core) : Runtime.Runner.Hooks where
 /-- The core's driver of `QueryM S E`, `watchQuery` and `TxnM S E`, each counted under the kind it
 is given. -/
 def driver (S E : Type) [Tables S] (core : Core) (liveTables : List String) :
-    Db.Driver S (fun R => String × TxnM S E R) E where
+    Db.Driver S E (fun R => String × TxnM S E R) where
   query := fun id kind moment q onDone => core.query liveTables id moment q onDone kind
   watchQuery := some fun id kind moment q onDone => core.watchQuery liveTables id moment q onDone kind
   txn := fun id moment (kind, t) onDone => core.txn liveTables id kind moment t onDone
@@ -502,7 +502,7 @@ def onCores (S E : Type) [Tables S] (pool : Pool) (runner_max : Nat) (source : O
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
-    Db.Backend S (fun R => String × TxnM S E R) E where
+    Db.Backend S E (fun R => String × TxnM S E R) where
   State := Core
   openCore := fun place => do
     if let some why := sliceProblem pool.policy.max runner_max place.cores then

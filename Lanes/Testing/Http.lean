@@ -255,8 +255,8 @@ universe v
 `port`, sent them in order, answer apart: by status, body, or a header `kept` names. Each is
 given with its index and both responses. The connection adds `X-Content-Type-Options` to every
 response (`Conn.nosniff`), so it is not kept by default. -/
-def parity {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (lb : Loopback S Cmd E C A) (port : UInt16) (requests : List Request)
+def parity {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (port : UInt16) (requests : List Request)
     (kept : List String := ["content-type", "location", "allow", "lanes-version",
       "content-security-policy", "referrer-policy", "set-cookie"]) :
     IO (List (Nat × Response × Response)) := do

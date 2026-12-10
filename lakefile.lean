@@ -137,10 +137,9 @@ modules (matching `LanesCli/Layers.lean`). Declared after `LanesLib`/`LanesDb`/`
 `LanesModel`/`LanesCheck` so `Package.findModule?` assigns every `*Sound` module to `LanesProofs`. -/
 @[default_target]
 lean_lib LanesProofs where
-  roots := #[`Lanes.Proofs, `Lanes.Semantics, `Lanes.Proof]
+  roots := #[`Lanes.Proofs, `Lanes.Proof]
   globs := #[
     .one `Lanes.Proofs,
-    .one `Lanes.Semantics,
     .submodules `Lanes.Proof,
     .one `Lanes.Check.DstSound,
     .one `Lanes.Check.LassoSound,

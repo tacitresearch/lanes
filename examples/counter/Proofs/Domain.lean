@@ -9,7 +9,7 @@ open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
 /-- The router's commands as the store runs them. -/
 def routes (config : Config) :
-    Service.Routes Cmd CounterDb CounterError Unit Unit where
+    Service.Routes CounterDb CounterError Cmd Unit Unit where
   cmd c := (cmdHandler config).run c
 
 /-- `Counter` as `Check.Service.model` runs it: each request is a task of what `Web.router`
@@ -98,7 +98,7 @@ open Lanes.Http in
 /-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
 fragment's body is the view of what `readCount` reads from it. -/
 theorem Web.count_shows (db : CounterDb) :
-    let lb := Loopback.ofSchema (Http.Router.empty : Http.Router CounterDb Db.NoCmd CounterError)
+    let lb := Loopback.ofSchema (Http.Router.empty : Http.Router CounterDb CounterError Db.NoCmd)
       (fun c => nomatch c) db
     (lb.runProgram (Web.serveCount fun view status _ => .html view.render status)).2.body =
       (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
@@ -123,7 +123,7 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
   rcases hmem with rfl | rfl | rfl
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
-  · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
+  · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
 
 open Lanes.Http in
 /-- **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running

@@ -27,7 +27,7 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   rewrites it. A README that names
   `lake exe lanes stats` with no total before it, on one line, is a finding.
 - `layering`: files that import Mathlib or CSLib (which an application may use for
-  its own proofs, and Lanes does not) or a proof module (`Lanes.Semantics`,
+  its own proofs, and Lanes does not) or a proof module (`Lanes.Proofs`,
   `App.Proofs`) live in a proof directory, one named `…Proofs` included, or are named
   `…Proofs.lean`, so executable code never links them. In Lanes itself, also: each module of
   `Lanes/` imports modules of Lanes only from its own package and the packages it requires
@@ -58,6 +58,11 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   (beyond the fixed 9-file allow-list of shell-handle interfaces and OS crypto bindings) imports
   `Std.Async` or an `IO` module, or mentions `IO` (other than `IO.Error`), `BaseIO`, `EIO`,
   `Async`, `Mutex`, or `Promise`.
+- `concurrency-surface`: outside tests and the fixed allow-list of runtime and service `**/IO/**`
+  modules (`concurrencySurfaceAllowed`), no module uses `CloseableChannel`, `Std.Sync.Channel`,
+  `Std.Channel`, or `.dedicated`.
+- `no-silent-adapter`, in Lanes itself: under `Lanes/` outside `Testing`, no declaration or field
+  default (`:=`) silently returns `pure .unknown`.
 
 Comments and string literals are ignored. `proved-runs` reads the built modules, not the text,
 and is `lake exe lanesReach` (`LanesReach/Main.lean`). The other checks that need the
@@ -485,6 +490,95 @@ def pureIoViolation? (relative text : String) : Option String :=
         some "`IO` in pure `Lanes/` module (move IO closures/handles into `IO/`)"
       else none
 
+/-- Library `**/IO/**` files permitted to spawn `.dedicated` OS threads or use `CloseableChannel` /
+`Std.Channel` / `Std.Sync.Channel`. -/
+def concurrencySurfaceAllowed : List String :=
+  [ "Lanes/Runtime/IO/Runner.lean",
+    "Lanes/Db/IO/Backend.lean",
+    "Lanes/Db/IO/Prune.lean",
+    "Lanes/Web/IO/Cores.lean",
+    "Lanes/Web/IO/Cores/LogRing.lean",
+    "Lanes/Web/IO/Cores/Offload.lean",
+    "Lanes/Web/IO/Jobs.lean",
+    "Lanes/Web/IO/Live.lean",
+    "Lanes/Services/Postgres/IO/Database.lean",
+    "Lanes/Services/Postgres/IO/Engine.lean",
+    "Lanes/Services/Redis/IO/Subscriber.lean" ]
+
+def isConcurrencyChecked (relative : String) : Bool :=
+  !isTestFile relative
+    && !relative.startsWith "LanesTests/"
+    && !relative.startsWith "LanesCli/"
+    && !relative.startsWith "LanesReach/"
+    && !concurrencySurfaceAllowed.contains relative
+
+private def hasQualifiedToken (line tok : String) : Bool :=
+  (line.splitOn tok).length > 1 && Id.run do
+    let parts := line.splitOn tok
+    let mut found := false
+    for k in [0:parts.length - 1] do
+      let before := parts[k]!.toList.getLast?
+      let after := parts[k + 1]!.toList.head?
+      if before.all (!isWordChar ·) && after.all (!isStrictWordChar ·) then
+        found := true
+    return found
+
+private def hasDotToken (line tok : String) : Bool :=
+  (line.splitOn tok).length > 1 && Id.run do
+    let parts := line.splitOn tok
+    let mut found := false
+    for k in [0:parts.length - 1] do
+      let before := parts[k]!.toList.getLast?
+      let after := parts[k + 1]!.toList.head?
+      if before != some '.' && after.all (!isStrictWordChar ·) then
+        found := true
+    return found
+
+def concurrencyViolation? (text : String) : Option String :=
+  let hit :=
+    if hasStrictWord text "CloseableChannel" then some "CloseableChannel"
+    else if hasQualifiedToken text "Std.Sync.Channel" then some "Std.Sync.Channel"
+    else if hasQualifiedToken text "Std.Channel" then some "Std.Channel"
+    else if hasDotToken text ".dedicated" then some ".dedicated"
+    else none
+  hit.map fun tok =>
+    s!"`{tok}` outside the runtime/service concurrency allowlist (`concurrencySurfaceAllowed`)"
+
+def isSilentAdapterChecked (relative : String) : Bool :=
+  (relative == "Lanes.lean" || relative.startsWith "Lanes/")
+    && !isTestFile relative
+
+private def hasPureUnknown (s : String) : Bool :=
+  (s.splitOn "pure").length > 1 && Id.run do
+    let parts := s.splitOn "pure"
+    let mut found := false
+    for k in [0:parts.length - 1] do
+      let before := parts[k]!.toList.getLast?
+      let rest := parts[k + 1]!.toList
+      if before.all (!isStrictWordChar ·) && (rest.head?.any Char.isWhitespace) then
+        let rest := rest.dropWhile fun c => c.isWhitespace || c == '('
+        if String.ofList (rest.take 8) == ".unknown"
+            && (rest.drop 8).head?.all (!isStrictWordChar ·) then
+          found := true
+    return found
+
+def silentAdapterViolation? (prev? : Option String) (text : String) : Option String :=
+  let trimmed := text.trimAscii.toString
+  if trimmed.startsWith "|" then none
+  else
+    let hit :=
+      match trimmed.splitOn ":=" with
+      | _ :: rhs :: more => hasPureUnknown (":=".intercalate (rhs :: more))
+      | _ =>
+        match prev? with
+        | some p =>
+          let pt := p.trimAscii.toString
+          !pt.startsWith "|" && pt.endsWith ":=" && hasPureUnknown trimmed
+        | none => false
+    if hit then
+      some "silent `pure .unknown` default in `Lanes/` (require explicit adapter or dependent `Empty.elim` default)"
+    else none
+
 /-- `trusted` is the files `TRUSTED.md` lists with a line count. With the findings, the lines of
 the file's catch-alls at a seam. -/
 def checkFile (root file : System.FilePath) (trusted : List String) :
@@ -504,7 +598,14 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
   let layer := appLayerOf relative
   let checkPureIo := isPureLanesModule relative
-  for (text, k) in (code.splitOn "\n").zipIdx do
+  let checkConcurrency := isConcurrencyChecked relative
+    && ["CloseableChannel", "Std.Sync.Channel", "Std.Channel", ".dedicated"].any
+        (Generated.occursIn ·.toUTF8 bytes)
+  let checkSilentAdapter := isSilentAdapterChecked relative
+    && Generated.occursIn ".unknown".toUTF8 bytes
+  let codeLines := (code.splitOn "\n").toArray
+  for h : k in [0:codeLines.size] do
+    let text := codeLines[k]
     let line := k + 1
     for word in unproved do
       if (if word == "admit" then hasWord text word else hasStrictWord text word)
@@ -519,6 +620,13 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
     if checkPureIo then
       if let some msg := pureIoViolation? relative text then
         findings := ⟨relative, line, "pure-no-io", msg⟩ :: findings
+    if checkConcurrency then
+      if let some msg := concurrencyViolation? text then
+        findings := ⟨relative, line, "concurrency-surface", msg⟩ :: findings
+    if checkSilentAdapter then
+      let prev? := if k > 0 then codeLines[k - 1]? else none
+      if let some msg := silentAdapterViolation? prev? text then
+        findings := ⟨relative, line, "no-silent-adapter", msg⟩ :: findings
     if !isProofFile relative then
       let t := text.trimAscii.toString
       let downstream := !(relative == "Lanes.lean" || relative.startsWith "Lanes/")

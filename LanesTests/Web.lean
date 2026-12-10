@@ -46,15 +46,15 @@ def incCounterTxn : TxnM WebCounterDb String Nat := do
 local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
-def counterRouter : Router WebCounterDb (TxnM WebCounterDb String) :=
-  (Router.empty (S := WebCounterDb) (Cmd := TxnM WebCounterDb String)).mount
+def counterRouter : Router WebCounterDb String (TxnM WebCounterDb String) :=
+  (Router.empty (S := WebCounterDb) (E := String) (Cmd := TxnM WebCounterDb String)).mount
     ({ endpoints := [
         { name := "counter"
           method := .get
           auth := .any
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
-          match? := fun r => some fun _ _ =>
+          match? := fun r => some fun _ _ _ =>
             Db.Program.Of.map .response <|
               if r.path == ["bad"] then .done (.text "bad" 400)
               else do
@@ -62,7 +62,7 @@ def counterRouter : Router WebCounterDb (TxnM WebCounterDb String) :=
                 | .ok n => return .text s!"{n}"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
-      SubRouter WebCounterDb (TxnM WebCounterDb String) Unit)
+      SubRouter WebCounterDb String (TxnM WebCounterDb String) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
   let echo := Http.Site.respond fun r =>
@@ -114,15 +114,15 @@ the server's reader, must match the route it came from with the value it was pri
 def echoSlug : Route Slug Unit := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
-def slugRouter : Router Unit (TxnM Unit String) :=
-  (Router.empty (S := Unit) (Cmd := TxnM Unit String)).mount
+def slugRouter : Router Unit String (TxnM Unit String) :=
+  (Router.empty (S := Unit) (E := String) (Cmd := TxnM Unit String)).mount
     ({ endpoints := [
         { name := "slug-or-hang"
           method := .get
           auth := .any
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
-          match? := fun request => some fun _ _ =>
+          match? := fun request => some fun _ _ _ =>
             Db.Program.Of.map .response <|
               match echoSlug.match? request with
               | some (slug, _) => .done (.text slug.text)
@@ -131,9 +131,9 @@ def slugRouter : Router Unit (TxnM Unit String) :=
                 | .ok () => return .text "ok"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
-      SubRouter Unit (TxnM Unit String) Unit)
+      SubRouter Unit String (TxnM Unit String) Unit)
 
-def muteBackend : Cores.Backend Unit (TxnM Unit String) where
+def muteBackend : Cores.Backend Unit String (TxnM Unit String) where
   State := Unit
   openCore _ := pure ()
   driver _ := {
@@ -198,11 +198,11 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
   discard <| BankDb.accountsRef.upsert { id := Int64.ofNat dst, balance := Int64.ofNat (db + amount) }
   return .ok (sb - amount)
 
-def bankRouter : Router BankDb (TxnM BankDb String) :=
-  (Router.empty (S := BankDb) (Cmd := TxnM BankDb String)).mount
+def bankRouter : Router BankDb String (TxnM BankDb String) :=
+  (Router.empty (S := BankDb) (E := String) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
         Endpoint.write "account" (Route.get ("accounts" /> .slug)) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun k () _ () =>
             match k.text.toNat? with
@@ -213,7 +213,7 @@ def bankRouter : Router BankDb (TxnM BankDb String) :=
               | .failed e => return .text e.describe 500
             | none => .done (.text "bad" 400)),
         Endpoint.write "transfer" (Route.post (.seg "transfer")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun () () ctx () =>
             match (ctx.request.field? "src").bind String.toNat?,
                   (ctx.request.field? "dst").bind String.toNat?,
@@ -225,7 +225,7 @@ def bankRouter : Router BankDb (TxnM BankDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | _, _, _ => .done (.text "bad" 400))] } :
-      SubRouter BankDb (TxnM BankDb String) Unit)
+      SubRouter BankDb String (TxnM BankDb String) Unit)
 
 def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
@@ -275,7 +275,7 @@ def prepareTest : Async (List (String × Bool)) := do
         && plain.startsWith "HTTP/1.1 200" && plain.endsWith "ok") ]
 
 /-- Every request's route waits off the core (`.call`), then answers `worked`. -/
-def workRouter : Router Unit (TxnM Unit String) String Unit Unit :=
+def workRouter : Router Unit String (TxnM Unit String) Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "work"
@@ -283,7 +283,7 @@ def workRouter : Router Unit (TxnM Unit String) String Unit Unit :=
         auth := .any
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ =>
+        match? := fun _ => some fun _ _ _ =>
           .call () 5000 fun _ => .done (.response (.text "worked")) }] }
 
 /-- A route's work in IO runs for at most `offload_max` requests at once, each on a thread of its
@@ -414,33 +414,33 @@ def streamHandle (r : Request) : Response :=
   else if r.path == ["events"] then Response.events
   else .text "no" 404
 
-def streamPull (head : Request) (index : Nat) (lastId : Option String) : BaseIO Response :=
+def streamPull (head : Request) (index : Nat) (lastId : Option String) : BaseIO Stream.Part :=
   return match head.path with
-    | ["count"] => if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished
+    | ["count"] => if index < 3 then .data s!"{index}\n".toUTF8 else .finish
     | ["later"] => match index with
-      | 0 => Response.nothing
-      | 1 => Response.part "late\n".toUTF8
-      | _ => Response.finished
+      | 0 => .nothing
+      | 1 => .data "late\n".toUTF8
+      | _ => .finish
     | ["events"] =>
       let k := ((lastId.bind String.toNat?).map (· + 1)).getD 0
-      if k < 3 then Sse.Event.response { data := s!"e{k}", id := some s!"{k}" }
-      else Response.finished
-    | _ => Serving.unpulled
+      if k < 3 then .event { data := s!"e{k}", id := some s!"{k}" }
+      else .finish
+    | _ => .cut
 
 def endlessApp : Http.Site :=
   Http.Site.respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
-    fun _ _ _ => return Response.nothing
+    fun _ _ _ => return .nothing
 
 def timedHandle (r : Request) : Response :=
   if r.path != ["events"] then .text (toString r.arrived_ms)
   else if r.arrived_ms == 0 then .text "no time" 500
   else Response.events
 
-def timedPull (head : Request) (index : Nat) (_after : Option String) : BaseIO Response :=
+def timedPull (head : Request) (index : Nat) (_after : Option String) : BaseIO Stream.Part :=
   return (match index with
-    | 0 | 2 => Sse.Event.response { data := toString head.arrived_ms, id := some s!"{index}" }
-    | 1 => Response.nothing
-    | _ => Response.finished)
+    | 0 | 2 => .event { data := toString head.arrived_ms, id := some s!"{index}" }
+    | 1 => .nothing
+    | _ => .finish)
 
 def arrivalTest : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond timedHandle timedPull) { port := 0, poll_ms := 20 }
@@ -508,7 +508,7 @@ def hangUpTest : Async (List (String × Bool)) := do
     .respond (fun r => if r.path == ["events"] then Response.events else .text "no" 404)
       fun _ _ _ => do
         count.modify (· + 1)
-        return Response.nothing
+        return .nothing
   let server ← Http.serve tallyApp { port := 0, poll_ms, heartbeat_ms := 600000 }
   let port := server.port
   let pulls : Async Nat := count.get

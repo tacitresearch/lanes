@@ -41,14 +41,14 @@ lanes_data structure Post where
   body : String
   posted_s : Int64
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-  table posts key author, id
+  live table posts key author, id
     index byTime on author, posted_s
 
 lanes_data structure Follow where
   follower : String
   followee : String
   deriving DecidableEq, Repr, Hashable
-  table follows key follower, followee
+  live table follows key follower, followee
 
 lanes_data structure Window where
   name : String
@@ -57,6 +57,10 @@ lanes_data structure Window where
   deriving DecidableEq, Repr, Hashable
   table windows key name
 
+abbrev sessionsTable : TableCodec Int64 Auth.Rows.SessionRow :=
+  let c := Auth.Rows.Sessions.tableCodec {}
+  { c with table := { c.table with live := true } }
+
 lanes_data schema RookeryDb where
   members : Rows members
   posts : Rows posts
@@ -64,66 +68,15 @@ lanes_data schema RookeryDb where
   windows : Rows windows
   apiKeys : Rows (Keys.Entry.tableCodec "api_keys")
   failures : Rows (Auth.Rows.Failures.tableCodec {})
-  sessions : Rows (Auth.Rows.Sessions.tableCodec {})
+  sessions : Rows sessionsTable
 
 def migrations : List Db.Migration :=
-  [ Migration.ofOps "0001_initial"
-      [ .createSequence,
-        .createTable
-          { name := "members", key := 1
-            columns :=
-              [ { name := "name", ty := .text },
-                { name := "hash", ty := .text },
-                { name := "bot", ty := .bool },
-                { name := "token", ty := .int },
-                { name := "last_seq", ty := .int } ] },
-        .createTable
-          { name := "posts", key := 2
-            columns :=
-              [ { name := "author", ty := .text },
-                { name := "id", ty := .int },
-                { name := "body", ty := .text },
-                { name := "posted_s", ty := .int } ]
-            indexes := [{ name := "by_time", columns := [0, 3] }] },
-        .createTable
-          { name := "follows", key := 2
-            columns :=
-              [ { name := "follower", ty := .text },
-                { name := "followee", ty := .text } ] },
-        .createTable
-          { name := "windows", key := 1
-            columns :=
-              [ { name := "name", ty := .text },
-                { name := "start_s", ty := .int },
-                { name := "count", ty := .int } ] },
-        .createTable
-          { name := "api_keys", key := 1
-            columns :=
-              [ { name := "key", ty := .text },
-                { name := "request_hash", ty := .text },
-                { name := "answer", ty := .text },
-                { name := "created_at_ms", ty := .int } ]
-            indexes := [{ name := "by_created", columns := [3] }] },
-        .createTable
-          { name := "login_attempts", key := 1
-            columns :=
-              [ { name := "account", ty := .text },
-                { name := "failures", ty := .int },
-                { name := "locked", ty := .bool },
-                { name := "locked_at_s", ty := .int } ] },
-        .createTable
-          { name := "sessions", key := 1
-            columns :=
-              [ { name := "id", ty := .int },
-                { name := "account", ty := .text },
-                { name := "started_s", ty := .int },
-                { name := "used_s", ty := .int } ]
-            indexes := [{ name := "by_user", columns := [1] }] } ] ]
+  [Db.Migration.ofSchema "0001_initial" RookeryDb.schema [.createSequence]]
 
 example : migrations.foldl (fun s m => m.schema s) [] = RookeryDb.schema := by decide
 
 def liveTables : List String :=
-  [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table {}).table.name]
+  (RookeryDb.schema.filter (·.live)).map (·.name)
 
 /-! ## Idempotency codec & configuration -/
 

@@ -55,17 +55,17 @@ def serveCount (render : Html → Nat → Option Http.LiveToken → Http.Respons
     return render view status tok?
 
 abbrev Router :=
-  Http.Router {{Name}}Db Cmd {{Name}}Error
+  Http.Router {{Name}}Db {{Name}}Error Cmd
 
 def subRouter (origin : String) :
-    Http.SubRouter {{Name}}Db Cmd Unit {{Name}}Error where
+    Http.SubRouter {{Name}}Db {{Name}}Error Cmd where
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon {} fun () () _ () =>
+    .read "home" Routes.home .anon none fun () () _ () =>
       serveCount fun view status tok? => .html (Page view tok?).document status,
-    .read "count" Routes.count .anon {} fun () () _ () =>
+    .read "count" Routes.count .anon none fun () () _ () =>
       serveCount fun view status _ => .html view.render status,
-    .write "increment" Routes.increment .anon {} fun () () ctx () =>
+    .write "increment" Routes.increment .anon none fun () () ctx () =>
       Http.RouteProgram.withCmd Cmd.increment fun res =>
         let (view, status) := renderResult res
         return Http.Response.view ctx.request (Page ·) view status

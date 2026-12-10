@@ -6,7 +6,6 @@ module
 
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.ReadRequestSound
-import all Lanes.Web.Http.Stream
 
 /-!
 What a connection of the HTTP server does (`Lanes.Web.Http.Conn`), for every configuration and every
@@ -231,7 +230,7 @@ theorem step_of
     (hexpire : ∀ c, P c (expire cfg now c) [])
     (hquiet : ∀ c, P c (quiet c) [])
     (hclose : ∀ c, P c { c with closed := true } [.close])
-    (hpulled : ∀ c seq index r, P c (pulled cfg now seq index r c) [])
+    (hpulled : ∀ c seq index part, P c (pulled cfg now seq index part c) [])
     (hsent : ∀ c, P c { c with unsent := false } []) (c : Conn) (e : Event) :
     P c (step cfg now c e).1 (step cfg now c e).2 := by
   unfold step
@@ -253,7 +252,7 @@ theorem step_of
     | ended => simpa [hc] using trans (hquiet c) (hadvance _)
     | broken => simpa [hc] using hclose c
     | answered seq r => simpa [hc] using trans (hanswer c seq r) (hadvance _)
-    | pulled seq index r => simpa [hc] using trans (hpulled c seq index r) (hadvance _)
+    | pulled seq index part => simpa [hc] using trans (hpulled c seq index part) (hadvance _)
     | sent => simpa [hc] using trans (hsent c) (hadvance _)
     | tick => simpa [hc] using trans (hexpire c) (hadvance _)
     | stop => simpa [hc] using trans (hquiet c) (hadvance _)
@@ -332,8 +331,8 @@ def Calm (c c' : Conn) : Prop :=
   c'.buffer = c.buffer ∧ c'.pos = c.pos ∧ c'.written = c.written
     ∧ c'.slots.length = c.slots.length ∧ (c'.reading = true → c.reading = true)
 
-theorem pulled_calm (now seq index : Nat) (r : Response) (c : Conn) :
-    Calm c (pulled cfg now seq index r c) := by
+theorem pulled_calm (now seq index : Nat) (part : Stream.Part) (c : Conn) :
+    Calm c (pulled cfg now seq index part c) := by
   unfold pulled
   split
   · split
@@ -1353,22 +1352,18 @@ theorem answer_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Boo
 after what came before it. -/
 theorem pulled_part {seq index : Nat} {c : Conn} {o : Outflow} (hw : c.written ≤ seq)
     (h : c.slots[seq - c.written]? = some (.stream o)) (hask : o.asking = true)
-    (hi : o.index = index) (hst : o.state = .going) (hev : o.events = false) {r : Response}
-    {d : ByteArray} (hp : Stream.part r = .data d) (hd : d.size ≤ cfg.part_max) :
-    (pulled cfg now seq index r c).slots = c.slots.set (seq - c.written)
+    (hi : o.index = index) (hst : o.state = .going) (hev : o.events = false)
+    {d : ByteArray} (hd : d.size ≤ cfg.part_max) :
+    (pulled cfg now seq index (.data d) c).slots = c.slots.set (seq - c.written)
       (.stream { o with asking := false, index := index + 1
                         pending := o.pending ++ Response.chunk d }) := by
-  have hb : r.body = d := by
-    unfold Stream.part at hp
-    repeat' split at hp
-    all_goals (cases hp <;> rfl)
-  simp [pulled, hw, h, hask, hi, hst, hp, Outflow.accept, hev, hb, show ¬ cfg.part_max < d.size by omega]
+  simp [pulled, hw, h, hask, hi, hst, hev, show ¬ cfg.part_max < d.size by omega]
 
 /-- An answer to a pull that is not the one a stream waits for changes nothing. -/
 theorem pulled_ignored {seq index : Nat} {c : Conn}
     (h : ∀ o, c.written ≤ seq → c.slots[seq - c.written]? = some (.stream o) →
-      ¬(o.asking = true ∧ o.index = index ∧ o.state = .going)) (r : Response) :
-    pulled cfg now seq index r c = c := by
+      ¬(o.asking = true ∧ o.index = index ∧ o.state = .going)) (part : Stream.Part) :
+    pulled cfg now seq index part c = c := by
   unfold pulled
   split
   · rename_i hw
@@ -1386,11 +1381,11 @@ theorem pulled_ignored {seq index : Nat} {c : Conn}
 /-- A part larger than `part_max` cuts its stream short. -/
 theorem pulled_large {seq index : Nat} {c : Conn} {o : Outflow} (hw : c.written ≤ seq)
     (h : c.slots[seq - c.written]? = some (.stream o)) (hask : o.asking = true)
-    (hi : o.index = index) (hst : o.state = .going) {r : Response} {d : ByteArray}
-    (hp : Stream.part r = .data d) (hd : cfg.part_max < d.size) :
-    (pulled cfg now seq index r c).slots = c.slots.set (seq - c.written)
+    (hi : o.index = index) (hst : o.state = .going) {d : ByteArray}
+    (hd : cfg.part_max < d.size) :
+    (pulled cfg now seq index (.data d) c).slots = c.slots.set (seq - c.written)
       (.stream { o with asking := false, index := index + 1, state := .cut }) := by
-  simp [pulled, hw, h, hask, hi, hst, hp, hd]
+  simp [pulled, hw, h, hask, hi, hst, hd]
 
 /-- A streamed response the system ended, at the front, writes what has come of it and then its
 last chunk, and leaves. -/

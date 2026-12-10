@@ -69,22 +69,22 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 ## How it works
 
 - `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`, `schedules`),
-  pinned Day-1 migration (`Shop.migrations` via `Db.Migration.ofOps`), `Keys.once` with
+  Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`), `Keys.once` with
   `requestHash` payload-mismatch rejection, recurring schedules (`Shop.scheduleJob`), and pure
   `DbM` transactions.
 - `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,
-  `Config.scheduleLease`), how it reads Stripe's answers (`classify`), `onChargeFinished` and
-  `onChargeAnswered` (saving Stripe's PaymentIntent id or idempotency key on the order in one
-  lease-fenced transaction), `Shop.Cmd` / `cmdHandler`, `Shop.pruneTasks`, and the pure
-  `Shop.spec` (`App.Spec`). `Config.create` builds the PaymentIntent metadata, and `Config.hook?`
-  reads the charge back from a webhook's event.
+  `Config.scheduleLease`, `Shop.chargeWorker`, `Shop.scheduleWorker`), how it reads Stripe's
+  answers (`classify`), `onChargeFinished` and `onChargeAnswered` (saving Stripe's PaymentIntent id
+  or idempotency key on the order in one lease-fenced transaction), `Shop.Cmd` / `cmdHandler`,
+  `Shop.pruneTasks`, and the pure `Shop.spec` (`App.Spec`). `Config.create` builds the
+  PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), validating orders with `Form.Parser` and
   mapping 4-way `Db.Outcome` (including `409` on `Idempotency-Key` payload mismatch). A webhook is
   verified (`Stripe.verified`) against the time the server stamped on the request.
-- `Shop/Serve.lean`: `Serve.workerCall` (binding `stripePerform` and `schedulePerform` to pure
-  `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run` (`--worker-only` and normal
-  serving). It decides nothing.
+- `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` and `schedulePerform` via
+  `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
+  (`--worker-only` and normal serving). It decides nothing.
 - `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`.
 
 ## The claims

@@ -21,11 +21,11 @@ namespace Lanes.Db
 
 open Std.Async Lanes.Runtime
 
-/-- Per-core non-blocking store driver for `Router S Cmd E C A`.
+/-- Per-core non-blocking store driver over tables `S`, abort error `E`, and commands `Cmd`.
 Made on the core's thread and used by no other. DB `.query`, `.watch`, and `.txn` steps run
 directly on the core's event loop with zero blocking offload hop; `cancel` aborts queued or
 in-flight calls (firing PostgreSQL `CancelRequest` on Gate `504`). -/
-structure Driver (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type := String) :
+structure Driver (S E : Type) [Tables S] (Cmd : Type → Type v) :
     Type (max 1 v) where
   query : {β : Type} → ReqId → String → Moment → QueryM S E β → (Outcome E β → BaseIO Unit) → BaseIO Unit
   watchQuery : Option ({β : Type} → ReqId → String → Moment → QueryM S E β →
@@ -37,25 +37,33 @@ structure Driver (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type := Stri
   wakeAt : BaseIO (Option Nat) := pure none
   stop : BaseIO Unit := pure ()
 
+/-- The driver whose commands are `Cmd'`, each run as the command `f` gives. -/
+def Driver.mapCmd {S E : Type} [Tables S] {Cmd : Type → Type v} {Cmd' : Type → Type w}
+    (d : Driver S E Cmd) (f : {R : Type} → Cmd' R → Cmd R) : Driver S E Cmd' where
+  query := d.query
+  watchQuery := d.watchQuery
+  txn := fun id moment c onDone => d.txn id moment (f c) onDone
+  cancel := d.cancel
+  ready := d.ready
+  tick := d.tick
+  wakeAt := d.wakeAt
+  stop := d.stop
+
 /-- Per-core factory attaching a `Driver` directly to a core's `LoopPlace`.
 `State` lives in `Type 0` so `openCore` runs in `IO` even when `Cmd` lives in `Type 1`
 (such as `Db.TxnM`). -/
-structure Backend (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type := String) :
+structure Backend (S E : Type) [Tables S] (Cmd : Type → Type v) :
     Type (max 1 v) where
   State : Type
   openCore : LoopPlace → IO State
-  driver : State → Driver S Cmd E
+  driver : State → Driver S E Cmd
 
 /-- The backend whose commands are `Cmd'`, each run as the command `f` gives. -/
-def Backend.mapCmd {S : Type} [Tables S] {Cmd : Type → Type v} {Cmd' : Type → Type w} {E : Type}
-    (b : Backend S Cmd E) (f : {R : Type} → Cmd' R → Cmd R) : Backend S Cmd' E where
+def Backend.mapCmd {S E : Type} [Tables S] {Cmd : Type → Type v} {Cmd' : Type → Type w}
+    (b : Backend S E Cmd) (f : {R : Type} → Cmd' R → Cmd R) : Backend S E Cmd' where
   State := b.State
   openCore := b.openCore
-  driver := fun state =>
-    let d := b.driver state
-    { query := d.query, watchQuery := d.watchQuery
-      txn := fun id moment c onDone => d.txn id moment (f c) onDone
-      cancel := d.cancel, ready := d.ready, tick := d.tick, wakeAt := d.wakeAt, stop := d.stop }
+  driver := fun state => (b.driver state).mapCmd f
 
 /-- Classify the result of a store call run off a core's thread (`Runtime.Offload`).
 Answered committed only when it ran to its end and committed, and answered failed (did not take
@@ -87,11 +95,11 @@ and SQLite databases each make (`Database.store`), and what a server and a worke
 call runs at the moment its caller gives and is counted under the kind it is given. -/
 structure Store (S E : Type) [Tables S] where
   /-- What each core's loop runs the store's calls on. -/
-  backend : Backend S (fun R => String × TxnM S E R) E
+  backend : Backend S E (fun R => String × TxnM S E R)
   /-- The database's thread, for every caller off the cores (`Store.txn`). -/
   runner : Runtime.Runner
   /-- The store's driver on `runner`'s thread, used by no other. -/
-  onRunner : Driver S (fun R => String × TxnM S E R) E
+  onRunner : Driver S E (fun R => String × TxnM S E R)
 
 namespace Store
 
@@ -114,7 +122,7 @@ def watch {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q :
 
 /-- Pure zero-table driver over `[Tables S]` (`Db.Choice.none`), evaluating pure queries against an
 empty `Raw` and refusing writes. -/
-def emptyDriver (S E : Type) [Tables S] : Driver S (fun R => String × TxnM S E R) E where
+def emptyDriver (S E : Type) [Tables S] : Driver S E (fun R => String × TxnM S E R) where
   query := fun _ _ moment q onDone =>
     let out : Outcome E _ := match q.runViaSql moment (fun n => Int64.ofNat (n + 1)) 0 {} with
       | .ok (a, _, _) => .ok a
@@ -125,7 +133,7 @@ def emptyDriver (S E : Type) [Tables S] : Driver S (fun R => String × TxnM S E 
     onDone (.failed (.refused "store-less application (Choice.none) has no database"))
 
 /-- Pure zero-table per-core backend over `[Tables S]`. -/
-def emptyBackend (S E : Type) [Tables S] : Backend S (fun R => String × TxnM S E R) E where
+def emptyBackend (S E : Type) [Tables S] : Backend S E (fun R => String × TxnM S E R) where
   State := Unit
   openCore := fun _ => pure ()
   driver := fun () => emptyDriver S E

@@ -255,14 +255,16 @@ def Unrun.json (package : String) (module : Option Name) (v : Unrun) : String :=
     ++ s!"\"detail\":{Lint.jsonString v.describe},\"data\":\{{data}}" ++ "}"
 
 /-- A finding that is no violation of `proved-runs`: a missing `main`, an unnamed Markdown
-reference, a gated theorem that was not read, or a write-set bypass. -/
+reference, a gated theorem that was not read, a write-set bypass, or an unproved `App.Spec`. -/
 structure ListFinding where
   path : String
   message : String
+  name : String := "reach-lists"
+  extraJson : String := ""
 
 def ListFinding.json (f : ListFinding) : String :=
-  "{" ++ s!"\"name\":\"reach-lists\",\"kind\":\"check\",\"status\":\"failed\","
-    ++ s!"\"detail\":{Lint.jsonString s!"{f.path}: {f.message}"}" ++ "}"
+  "{" ++ s!"\"name\":{Lint.jsonString f.name},\"kind\":\"check\",\"status\":\"failed\","
+    ++ s!"\"detail\":{Lint.jsonString s!"{f.path}: {f.message}"}" ++ f.extraJson ++ "}"
 
 /-- The report's lines, and its two counts last. It fails nothing: `main` exits 0 with it. -/
 def Report.lines (r : Report) (env : Environment) (roots : Nat) (args : Args)
@@ -306,9 +308,10 @@ def twinsFixture : List (String × Bool) :=
       Twins.keptLines "a\nLegacy fallback\nkept for existing tests\n\nDeprecated: use b\nkeeps" == [2, 3, 5])]
 
 /-- `lanes lint` on a small copy of this repository's shape: every twin pair under `Lanes/` or
-`examples/` and every kept-code comment under `Lanes/` is a finding. -/
+`examples/`, every kept-code comment under `Lanes/`, unlisted concurrency primitives, and silent
+`pure .unknown` adapter defaults are findings. -/
 def lintFixture : IO (List (String × Bool)) := do
-  IO.FS.withTempDir fun root => do
+  let twinResults ← IO.FS.withTempDir fun root => do
     let write := fun (path text : String) => do
       if let some dir := (root / path).parent then IO.FS.createDirAll dir
       IO.FS.writeFile (root / path) text
@@ -329,6 +332,48 @@ def lintFixture : IO (List (String × Bool)) := do
         found == [("Lanes/A.lean", 4), ("examples/app/B.lean", 4), ("Lanes/A.lean", 2)]),
       ("lint twins: `--fix` suppresses nothing, and deleting the predecessor and comment clears findings",
         afterFix == found && clean.isEmpty)]
+  let lockdownResults ← IO.FS.withTempDir fun root => do
+    let write := fun (path text : String) => do
+      if let some dir := (root / path).parent then IO.FS.createDirAll dir
+      IO.FS.writeFile (root / path) text
+    write "Lanes.lean" ""
+    write "LanesCli/Layers.lean" ""
+    write "Lanes/Web/IO/Live.lean"
+      ("import Std.Sync.Channel\n"
+        ++ "def ok (c : Std.CloseableChannel Nat) (d : Std.Channel Nat) := IO.asTask (prio := .dedicated) (pure (c, d))\n")
+    write "Lanes/Web/IO/Extra.lean"
+      ("import Std.Sync.Channel\n"
+        ++ "def a (c : Std.CloseableChannel Nat) := c\n"
+        ++ "def b (d : Std.Channel Nat) := d\n"
+        ++ "def e := IO.asTask (prio := .dedicated) (pure ())\n"
+        ++ "def safe := (Lanes.Channel, Channel.read, ChannelBinding)\n"
+        ++ "-- .dedicated Std.CloseableChannel Std.Channel\n")
+    write "examples/app/App.lean" "def f := IO.asTask (prio := .dedicated) (pure ())\n"
+    write "examples/app/Tests/Live.lean" "def g := IO.asTask (prio := .dedicated) (pure ())\n"
+    write "Lanes/Testing/Run.lean" "def h (c : Std.CloseableChannel Nat) := IO.asTask (prio := .dedicated) (pure c)\n"
+    write "Lanes/Web/IO/Adapter.lean"
+      ("structure Opts where\n"
+        ++ "  call : Nat → IO Reply := fun _ => pure .unknown\n"
+        ++ "  call2 : IO Reply :=\n"
+        ++ "    pure .unknown\n"
+        ++ "def handle : Except String Nat → IO Reply\n"
+        ++ "  | .error _ => pure .unknown\n"
+        ++ "  | .ok _ => pure .ok\n"
+        ++ "def pureLoopback : Nat → Reply := fun _ => .unknown\n")
+    write "Lanes/Testing/Fake.lean" "structure Fake where\n  call : IO Reply := pure .unknown\n"
+    let report ← Lint.lint root
+    let conc := (report.findings.filter (·.rule == "concurrency-surface")).map fun f =>
+      (f.file.toString, f.line)
+    let silent := (report.findings.filter (·.rule == "no-silent-adapter")).map fun f =>
+      (f.file.toString, f.line)
+    return [
+      ("lint concurrency-surface: flags unlisted channels and `.dedicated` outside allowlist and tests, ignoring `Lanes.Channel`",
+        conc == [("Lanes/Web/IO/Extra.lean", 1), ("Lanes/Web/IO/Extra.lean", 2),
+          ("Lanes/Web/IO/Extra.lean", 3), ("Lanes/Web/IO/Extra.lean", 4),
+          ("examples/app/App.lean", 1)]),
+      ("lint no-silent-adapter: flags `:= ... pure .unknown` defaults in `Lanes/` outside `Testing`, ignoring match arms and pure `.unknown`",
+        silent == [("Lanes/Web/IO/Adapter.lean", 2), ("Lanes/Web/IO/Adapter.lean", 4)])]
+  return twinResults ++ lockdownResults
 
 def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
   for name in args.why do
@@ -372,6 +417,9 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
   let served := analyse facts package.roots package.gated
   let withUses := analyse facts (package.roots ++ siteFacts.uses.toList) package.gated
   let listed := facts.report withUses
+  let specTy := Expr.forallE `cfg (.const `Nat [])
+    (.mdata {} (mkApp3 (.const `Lanes.App.Spec []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
+    .default
   let results := [
     ("an application's theorem about its own definition that `main` does not reach is a "
       ++ "violation; one about a library definition is not judged",
@@ -406,7 +454,14 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
       siteFacts.writeBypasses site.gated (specPrefix := ns ++ `page) (guarded := [ns ++ `client])
         == #[⟨ns ++ `page, ns ++ `client⟩]
         && (siteFacts.writeBypasses site.gated (specPrefix := ns ++ `page) (guarded := [ns ++ `step])).isEmpty
-        && (siteFacts.writeBypasses site.gated (guarded := [ns ++ `client])).isEmpty)]
+        && (siteFacts.writeBypasses site.gated (guarded := [ns ++ `client])).isEmpty),
+    ("unproved-spec flags reached judged definitions returning `specHead` that no gated theorem names",
+      (siteFacts.unprovedSpecs ofSite [] (specHead := `Nat)).isEmpty
+        && siteFacts.unprovedSpecs ofSite site.gated (specHead := `Nat) == #[ns ++ `start]
+        && siteFacts.unprovedSpecs ofSite [ns ++ `orphan_eq] (specHead := `Nat)
+            == #[ns ++ `page, ns ++ `start]
+        && returnsHead specTy `Lanes.App.Spec
+        && !returnsHead (.const `Nat []) `Lanes.App.Spec)]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0)]
     ++ twinsFixture ++ (← lintFixture) ++ Names.fixture
   for (name, ok) in results do
@@ -423,20 +478,28 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   let analysis := analyse facts package.roots package.gated
   explain args facts analysis
   let mut findings : List ListFinding := []
-  unless facts.env.contains `main do findings := findings ++ [⟨dir, "it has no `main`"⟩]
+  unless facts.env.contains `main do findings := findings ++ [⟨dir, "it has no `main`", "reach-lists", ""⟩]
   let docs ← (← Names.markdown (root / dir)).mapM fun (file : String) =>
     return (s!"{dir}/{file}", ← IO.FS.readFile (root / dir / file))
   -- The documents of an application name the test kit too, which its `main` does not import.
   let withKit ← importModules ((package.imports ++ [`Lanes.Testing]).toArray.map ({ module := · })) {}
   for (file, line, name) in Names.unnamed docs (Names.ofEnv withKit) do
-    findings := findings ++ [⟨file, s!"line {line}: `{name}` names no declaration and no module"⟩]
+    findings := findings ++ [⟨file, s!"line {line}: `{name}` names no declaration and no module", "reach-lists", ""⟩]
   for t in package.gated do
     unless facts.env.contains t do
-      findings := findings ++ [⟨"Axioms", s!"the gated `{t}` is in no module that was read"⟩]
+      findings := findings ++ [⟨"Axioms", s!"the gated `{t}` is in no module that was read", "reach-lists", ""⟩]
   for b in facts.writeBypasses package.gated do
     let file := ((moduleOf facts.env b.caller).map fun m => s!"{dir}/{modulePath m}").getD dir
     findings := findings ++ [⟨file, s!"write-set bypass: `{b.caller}` directly references `{b.target}` "
-      ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Spec`"⟩]
+      ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Spec`", "reach-lists", ""⟩]
+  let unprovedSpecs := facts.unprovedSpecs analysis package.gated
+  let specsJson := ",\"unprovedSpecs\":["
+    ++ ",".intercalate (unprovedSpecs.toList.map fun s => Lint.jsonString s.toString) ++ "]"
+  for c in unprovedSpecs do
+    let file := ((moduleOf facts.env c).map fun m => s!"{dir}/{modulePath m}").getD dir
+    findings := findings ++ [⟨file,
+      s!"unproved-spec: `{c}` is reached from `main`, and no gated theorem names it",
+      "unproved-spec", specsJson⟩]
   let unrun := analysis.unrun.toList
   let failed := unrun.length + findings.length
   if args.json then
@@ -444,7 +507,7 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       v.json package.name (moduleOf facts.env v.definition)) ++ findings.map (·.json)) ++ "]")
   else
     for v in unrun do IO.println s!"[proved-runs] {v.describe}"
-    for f in findings do IO.println s!"[reach-lists] {f.path}: {f.message}"
+    for f in findings do IO.println s!"[{f.name}] {f.path}: {f.message}"
     IO.println s!"lanesReach: {package.name}: {package.gated.length} gated theorems, \
       {analysis.reached.size} constants reached from `main`, \
       {failed} findings, \

@@ -79,13 +79,15 @@ structure Tasks (app : Setup X S E Q A R D OE) where
   fits : S → Bool := fun _ => true
   symm : ∀ {a b}, Apart a b → Apart b a
   init : World app.db app.outside.init 0
-  begin : ∀ {db d n x}, World db d n →
-    (x ∈ app.todo ∨ ∃ now_ms inFlight, x ∈ app.recur db now_ms inFlight) →
-    Task db d n ⟨x, none, app.task x⟩ ∧ ∀ z, Task db d n z → Apart ⟨x, none, app.task x⟩ z
-  done : ∀ {db d n x c result}, World db d n → Task db d n ⟨x, c, .done result⟩ →
-    (∀ y ∈ app.follow x result, Task db d n ⟨y, none, app.task y⟩ ∧
-      ∀ z, Task db d n z → Apart ⟨x, c, .done result⟩ z → Apart ⟨y, none, app.task y⟩ z) ∧
-    (app.follow x result).Pairwise fun y y' => Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩
+  begin : ∀ {db d n now_ms x}, World db d n →
+    (x ∈ app.todo ∨ ∃ t inFlight, x ∈ app.recur db t inFlight) →
+    Task db d n ⟨x, none, app.runTask now_ms x⟩ ∧
+      ∀ z, Task db d n z → Apart ⟨x, none, app.runTask now_ms x⟩ z
+  done : ∀ {db d n now_ms x c result}, World db d n → Task db d n ⟨x, c, .done result⟩ →
+    (∀ y ∈ app.follow x result, Task db d n ⟨y, none, app.runTask now_ms y⟩ ∧
+      ∀ z, Task db d n z → Apart ⟨x, c, .done result⟩ z → Apart ⟨y, none, app.runTask now_ms y⟩ z) ∧
+    (app.follow x result).Pairwise fun y y' =>
+      Apart ⟨y, none, app.runTask now_ms y⟩ ⟨y', none, app.runTask now_ms y'⟩
   query : ∀ {db d n x c β} {q : QueryM S E β} {k}, World db d n → Task db d n ⟨x, c, .query q k⟩ →
     ∀ o, Task db d n ⟨x, c, k o⟩ ∧ ∀ z, Apart ⟨x, c, .query q k⟩ z → Apart ⟨x, c, k o⟩ z
   watch : ∀ {db d n x c β} {q : QueryM S E β} {k}, World db d n → Task db d n ⟨x, c, .watch q k⟩ →
@@ -117,11 +119,14 @@ structure Tasks (app : Setup X S E Q A R D OE) where
     Task db d n ⟨x, some id, .call q deadline_ms k⟩ →
     Task db d n ⟨x, none, k .unknown⟩ ∧
     ∀ z, Apart ⟨x, some id, .call q deadline_ms k⟩ z → Apart ⟨x, none, k .unknown⟩ z
-  event : ∀ {db d n e xs d'}, World db d n → (e, xs) ∈ app.events d → app.outside.event d e = some d' →
+  event : ∀ {db d n e xs d' now_ms}, World db d n → (e, xs) ∈ app.events d →
+    app.outside.event d e = some d' →
     World db d' n ∧ (∀ z, Task db d n z → Task db d' n z) ∧
-    (∀ x ∈ xs, Task db d' n ⟨x, none, app.task x⟩ ∧ ∀ z, Task db d n z → Apart ⟨x, none, app.task x⟩ z) ∧
-    (xs.Pairwise fun y y' => Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩) ∧
+    (∀ x ∈ xs, Task db d' n ⟨x, none, app.runTask now_ms x⟩ ∧
+      ∀ z, Task db d n z → Apart ⟨x, none, app.runTask now_ms x⟩ z) ∧
+    (xs.Pairwise fun y y' => Apart ⟨y, none, app.runTask now_ms y⟩ ⟨y', none, app.runTask now_ms y'⟩) ∧
     ∀ {γ : Type} (t : TxnM S E γ), Txn db d t → Txn db d' t
+  dbCrash : ∀ {db d n}, World db d n → World (Tables.clearUnlogged db) d n
 
 namespace Tasks
 
@@ -132,7 +137,7 @@ structure Holds (s : State X S A R D) : Prop where
   world : p.World s.db s.outside s.nextCall
   task : ∀ r ∈ s.tasks, p.Task s.db s.outside s.nextCall (app.seat r)
   apart : s.tasks.Pairwise fun r r' => p.Apart (app.seat r) (app.seat r')
-  fed : ∀ r ∈ s.tasks, Fed r.seen (app.task r.start)
+  fed : ∀ r ∈ s.tasks, Fed r.seen (app.runTask r.started_ms r.start)
   lost : ∀ r ∈ s.lost, ∀ {β : Type} (t : TxnM S E β) k, app.left r = .txn t k →
     p.Txn s.db s.outside t
   todo : ∀ x ∈ s.todo, x ∈ app.todo
@@ -173,7 +178,7 @@ theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A} (hi : s.t
     (htask : p.Task s'.db s'.outside s'.nextCall (app.seat r'))
     (hapart : ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
       p.Apart (app.seat r') z)
-    (hfed : Fed r'.seen (app.task r'.start))
+    (hfed : Fed r'.seen (app.runTask r'.started_ms r'.start))
     (hlost : ∀ r ∈ s'.lost, ∀ {β : Type} (t : TxnM S E β) k, app.left r = .txn t k →
       p.Txn s'.db s'.outside t)
     (htodo : s'.todo = s.todo) : p.Holds s' where
@@ -198,12 +203,14 @@ theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A} (hi : s.t
 
 /-- Task `i` ends, and `xs` start. -/
 theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A} (hi : s.tasks[i]? = some r)
-    {xs : List X} (htasks : s'.tasks = s.tasks.eraseIdx i ++ xs.map ({ start := · }))
+    {xs : List X}
+    (htasks : s'.tasks = s.tasks.eraseIdx i ++ xs.map ({ start := ·, started_ms := s.now_ms }))
     (hdb : s'.db = s.db) (hout : s'.outside = s.outside) (hcall : s'.nextCall = s.nextCall)
-    (hxs : ∀ x ∈ xs, p.Task s.db s.outside s.nextCall ⟨x, none, app.task x⟩ ∧
+    (hxs : ∀ x ∈ xs, p.Task s.db s.outside s.nextCall ⟨x, none, app.runTask s.now_ms x⟩ ∧
       ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
-        p.Apart ⟨x, none, app.task x⟩ z)
-    (hpair : xs.Pairwise fun y y' => p.Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩)
+        p.Apart ⟨x, none, app.runTask s.now_ms x⟩ z)
+    (hpair : xs.Pairwise fun y y' =>
+      p.Apart ⟨y, none, app.runTask s.now_ms y⟩ ⟨y', none, app.runTask s.now_ms y'⟩)
     (hlost : s'.lost = s.lost) (htodo : s'.todo = s.todo) : p.Holds s' where
   world := by rw [hdb, hout, hcall]; exact h.world
   task r₀ hr₀ := by
@@ -230,12 +237,14 @@ theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A} (hi : s.tasks[i
   todo := htodo ▸ h.todo
 
 /-- Tasks `xs` start beside those in flight. -/
-theorem Holds.add (h : p.Holds s) {xs : List X} (htasks : s'.tasks = s.tasks ++ xs.map ({ start := · }))
+theorem Holds.add (h : p.Holds s) {xs : List X}
+    (htasks : s'.tasks = s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }))
     (hworld : p.World s'.db s'.outside s'.nextCall)
     (hstable : ∀ z, p.Task s.db s.outside s.nextCall z → p.Task s'.db s'.outside s'.nextCall z)
-    (hxs : ∀ x ∈ xs, p.Task s'.db s'.outside s'.nextCall ⟨x, none, app.task x⟩ ∧
-      ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart ⟨x, none, app.task x⟩ z)
-    (hpair : xs.Pairwise fun y y' => p.Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩)
+    (hxs : ∀ x ∈ xs, p.Task s'.db s'.outside s'.nextCall ⟨x, none, app.runTask s.now_ms x⟩ ∧
+      ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart ⟨x, none, app.runTask s.now_ms x⟩ z)
+    (hpair : xs.Pairwise fun y y' =>
+      p.Apart ⟨y, none, app.runTask s.now_ms y⟩ ⟨y', none, app.runTask s.now_ms y'⟩)
     (hlost : s'.lost = s.lost)
     (hlate : ∀ {γ : Type} (t : TxnM S E γ), p.Txn s.db s.outside t → p.Txn s'.db s'.outside t)
     (htodo : ∀ x ∈ s'.todo, x ∈ s.todo) : p.Holds s' where
@@ -260,7 +269,8 @@ theorem Holds.add (h : p.Holds s) {xs : List X} (htasks : s'.tasks = s.tasks ++ 
   lost r hr _ t k hleft := hlate t (h.lost r (hlost ▸ hr) t k hleft)
   todo x hx := h.todo x (htodo x hx)
 
-theorem left_saw {r : Running X S A} {saw : Seen S A} (hfed : Fed r.seen (app.task r.start)) :
+theorem left_saw {r : Running X S A} {saw : Seen S A}
+    (hfed : Fed r.seen (app.runTask r.started_ms r.start)) :
     app.left { r with seen := r.seen ++ [saw] } = rest [saw] (app.left r) :=
   rest_append r.seen [saw] hfed
 
@@ -277,7 +287,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
     rw [heq] at hT
     simp only [List.mem_singleton, Prod.mk.injEq] at hstep
     obtain ⟨-, rfl⟩ := hstep
-    obtain ⟨hys, hpair⟩ := p.done h.world hT
+    obtain ⟨hys, hpair⟩ := p.done (now_ms := s.now_ms) h.world hT
     refine h.swap p hi rfl rfl rfl rfl (fun y hy => ⟨(hys y hy).1, fun z hz hz' => ?_⟩) hpair rfl rfl
     exact (hys y hy).2 z hz (by simpa [Setup.seat, heq] using hz')
   · next β q k heq =>
@@ -396,7 +406,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       simp only [List.mem_singleton, Prod.mk.injEq] at hstep
       obtain ⟨-, rfl⟩ := hstep
       obtain ⟨hworld, hT', hstable, hA, hlate⟩ := p.send h.world hT
-      have heq' : rest r.seen (app.task r.start) = .call request deadline_ms k := heq
+      have heq' : rest r.seen (app.runTask r.started_ms r.start) = .call request deadline_ms k := heq
       refine h.replace p hi rfl hworld hstable ?_ (fun z _ hz => ?_) hfed
         (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
       · simpa [Setup.seat, Setup.left, heq'] using hT'
@@ -431,7 +441,7 @@ variable [BEq X] [LawfulBEq X]
 theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.next s)
     (hfits : p.fits s'.db = true) : p.Holds s' := by
   simp only [Setup.next, List.mem_append] at hstep
-  rcases hstep with ((((hstep | hstep) | hstep) | hstep) | hstep) | hstep
+  rcases hstep with ((((((hstep | hstep) | hstep) | hstep) | hstep) | hstep) | hstep) | hstep
   · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at hstep
     rcases hstep with ⟨x, hx, -, rfl⟩ | hstep
     · have hx' : x ∈ app.todo := h.todo x (List.mem_eraseDups.mp hx)
@@ -487,12 +497,22 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
     split at hstep
     · obtain ⟨d', hevent, hstep⟩ := Option.map_eq_some_iff.mp hstep
       obtain ⟨-, rfl⟩ := Prod.mk.inj hstep
-      obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event h.world hmem hevent
+      obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event (now_ms := s.now_ms) h.world hmem hevent
       exact h.add p rfl hworld hstable hxs hpair rfl hlate fun _ hy => hy
     · simp at hstep
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at hstep
     obtain ⟨_, -, -, rfl⟩ := hstep
     exact { h with }
+  · unfold Setup.restartSteps at hstep
+    split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
+    obtain ⟨-, rfl⟩ := hstep
+    exact { world := h.world, task := (fun _ hr => nomatch hr), apart := .nil,
+            fed := (fun _ hr => nomatch hr), lost := h.lost, todo := h.todo }
+  · unfold Setup.dbCrashSteps at hstep
+    split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
+    obtain ⟨-, rfl⟩ := hstep
+    exact { world := p.dbCrash h.world, task := (fun _ hr => nomatch hr), apart := .nil,
+            fed := (fun _ hr => nomatch hr), lost := (fun _ hr => nomatch hr), todo := h.todo }
 
 /-- **A proof by tasks holds of the service.** In every state `Service.model` reaches by runs
 whose databases all fit, the world, each task in flight and each two are as the proof says. -/

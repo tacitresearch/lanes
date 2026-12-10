@@ -364,7 +364,7 @@ def inputsTest : Async (List (String × Bool)) := do
       enter := fun id r => do
         seen.modify (·.push { r with arrived_ms := 0 })
         place.answer (id, handle r)
-      pull := fun _ _ _ _ => pure Serving.unpulled
+      pull := fun _ _ _ _ => pure .cut
       closed := fun _ => pure (), cancel := fun _ => pure ()
       ready := fun _ _ => pure (), tick := pure (), wakeAt := pure none, stop := pure () } } }
     let server ← Http.serve app { port := 0, ops }

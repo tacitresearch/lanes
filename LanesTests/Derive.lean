@@ -248,9 +248,23 @@ lanes_data structure CacheRow where
   deriving DecidableEq, Repr, Hashable
   unlogged table cacheRows key key
 
+lanes_data structure LiveFeedRow where
+  id : Int64
+  msg : String
+  deriving DecidableEq, Repr, Hashable
+  live table liveFeedRows key id
+
+lanes_data structure PresenceRow where
+  user : String
+  seenAt : Int64
+  deriving DecidableEq, Repr, Hashable
+  unlogged live table presenceRows key user
+
 lanes_data schema EphemDb where
   durable : Rows durableRows
   cache : Rows cacheRows
+  feed : Rows liveFeedRows
+  presence : Rows presenceRows
 
 def shapes : List Shape :=
   [ .dot, .circle ⟨-3, 4, some "a/b é"⟩ 7, .path [] true,
@@ -358,20 +372,27 @@ def tests : List (String × Bool) :=
         && tickets.encodeKey 1 == [.int 1]
         && tickets.byUser.columns == [1, 3]
         && tickets.col.status.encode .paid == .text "paid"),
-    ("lanes_data: unlogged table DDL, clearUnlogged, auto-Hashable schema, and TableMap.Every",
+    ("lanes_data: unlogged/live table DDL, Table.live, clearUnlogged, auto-Hashable schema, and TableMap.Every",
       let s0 : EphemDb :=
         { durable := (∅ : Db.TableMap Int64 DurableRow).upsert 1 { id := 1, val := "keep" }
-          cache := (∅ : Db.TableMap String CacheRow).upsert "k" { key := "k", score := 7 } }
+          cache := (∅ : Db.TableMap String CacheRow).upsert "k" { key := "k", score := 7 }
+          feed := (∅ : Db.TableMap Int64 LiveFeedRow).upsert 2 { id := 2, msg := "hi" }
+          presence := (∅ : Db.TableMap String PresenceRow).upsert "u" { user := "u", seenAt := 9 } }
       let s1 := s0.clearUnlogged
       let ddl := EphemDb.postgresDdl
       let h0 := hash s0
       let h1 := hash s1
-      durableRows.table.unlogged == false
-        && cacheRows.table.unlogged == true
+      durableRows.table.unlogged == false && durableRows.table.live == false
+        && cacheRows.table.unlogged == true && cacheRows.table.live == false
+        && liveFeedRows.table.unlogged == false && liveFeedRows.table.live == true
+        && presenceRows.table.unlogged == true && presenceRows.table.live == true
         && ddl.contains "CREATE TABLE \"durable_rows\""
         && ddl.contains "CREATE UNLOGGED TABLE \"cache_rows\""
+        && ddl.contains "CREATE UNLOGGED TABLE \"presence_rows\""
         && s1.durable == s0.durable
+        && s1.feed == s0.feed
         && s1.cache == ∅
+        && s1.presence == ∅
         && h0 != h1
         && decide (s0.cache.Every fun r => r.score > 0)
         && !decide (s0.cache.Every fun r => r.score > 10)) ]

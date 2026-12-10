@@ -38,14 +38,14 @@ def schedulePerform (onRun : Db.Lease.Call String → Async Unit := fun _ => pur
     onRun call
     return .answer ()
 
-/-- IO adapter for `Shop.spec`'s two workers: index `0` exchanges PaymentIntents with Stripe, and
-index `1` runs the recurring schedule callback. -/
-def workerCall (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
+/-- Bound IO workers for `Shop.spec`: `chargeWorker` exchanges PaymentIntents with Stripe, and
+`scheduleWorker` runs the recurring schedule callback. -/
+def workers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
     (poll_ms : Nat := 1000)
     (onSchedule : Db.Lease.Call String → Async Unit := fun _ => pure ()) :
-    App.WorkerCall (Shop.spec config poll_ms)
-  | ⟨0, _⟩ => stripePerform config stripe http
-  | ⟨1, _⟩ => schedulePerform onSchedule
+    List (App.BoundWorker ShopDb ShopError) :=
+  [ { worker := Shop.chargeWorker config poll_ms, call := stripePerform config stripe http },
+    { worker := Shop.scheduleWorker config poll_ms, call := schedulePerform onSchedule } ]
 
 def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settings)
     (stores : List (App.LinkedStore ShopDb ShopError) := [])
@@ -57,10 +57,9 @@ def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settin
     schema := ShopDb.schema
     migrations
     spec := Shop.spec config poll_ms
-    workerCall := workerCall config stripe (poll_ms := poll_ms) (onSchedule := onSchedule)
+    workers := workers config stripe (poll_ms := poll_ms) (onSchedule := onSchedule)
     router := fun _ => Web.router config settings
     stores
-    liveTables := []
     env }
 
 private def printOutcome (out : String → IO Unit) : Db.Outcome ShopError Reply → IO UInt32

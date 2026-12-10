@@ -41,8 +41,8 @@ theorem ask_submit (heads : Heads) (seq : Nat) (request : Request) :
     ask heads (.submit seq request) = .front seq request := rfl
 
 /-- The answer to a pull is told as the answer to that pull of that request. -/
-theorem event_pull (seq index : Nat) (r : Response) :
-    (Kind.pull index).event seq r = .pulled seq index r := rfl
+theorem event_pull (seq index : Nat) (part : Stream.Part) :
+    (Kind.pull index).event seq part = .pulled seq index part := rfl
 
 theorem event_whole (seq : Nat) (r : Response) : Kind.whole.event seq r = .answered seq r := rfl
 

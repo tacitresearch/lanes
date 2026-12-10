@@ -69,10 +69,10 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except
   else .error (.text "the signature does not verify\n" 400)
 
 abbrev Router :=
-  Http.Router ShopDb Cmd ShopError
+  Http.Router ShopDb ShopError Cmd
 
 def subRouter (config : Config) (s : Settings) :
-    Http.SubRouter ShopDb Cmd Unit ShopError where
+    Http.SubRouter ShopDb ShopError Cmd where
   endpoints := [
     .write "placeOrder" Routes.placeOrder .anon RoutePolicy.api fun () () ctx () => do
       match placeParams ctx.request with

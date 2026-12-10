@@ -31,7 +31,7 @@ lanes_data structure Count where
   name : String
   value : Int64
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-  table counts key name
+  live table counts key name
 
 lanes_data schema CounterDb where
   counts : Rows counts   -- generates CounterDb.countsRef (typed table handle)
@@ -263,7 +263,7 @@ Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ..
   drivers (`Lanes/Services/README.md`).
 - `import Lanes.Testing` — fakes, scripted browser, and `Find.Db` / `Find.Migration`
   counterexample search (tests only).
-- `import Lanes.Proofs` / `import Lanes.Semantics` — framework soundness theorems and model/checker
+- `import Lanes.Proofs` — framework soundness theorems (`…Sound` modules) and model/checker
   semantics for proof files.
 
 ## Examples

@@ -111,6 +111,11 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
   replacement: suffix `E`, `ME`, `Typed`, `Safe`, `With`, `2`, `New`, `Old`, `Legacy` (and `M`, `'`
   on a function), or prefix `Effect`, `Typed`, `Raw` (`LanesCli/Twins.lean`). Under `Lanes/`, no
   comment saying `legacy`, `deprecated`, or `kept for`.
+- `concurrency-surface`: outside tests and the fixed runtime/service `**/IO/**` allowlist
+  (`LanesCli/Lint.lean`), forbids `CloseableChannel`, `Std.Sync.Channel`, `Std.Channel`, and
+  `.dedicated`.
+- `no-silent-adapter`: under `Lanes/` outside `Testing`, forbids declaration or field defaults
+  (`:=`) that silently return `pure .unknown`.
 
 ### What `lanesReach` checks
 
@@ -121,6 +126,10 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   after building the example. Every executable definition of the example's own in the statement
   of one of its gated theorems is reached from its `main`. The statement is read through `Prop`s,
   types, and models. Library definitions are not judged.
+- `unproved-spec`: in `--app` when gated theorems exist, every executable `App.Spec` definition of
+  the application reached from `main` is named in the statement of at least one gated theorem (and
+  `writeBypasses` forbids direct references from the application's production code to guarded
+  store, worker, pruner, and serving declarations outside `App.run` and `App.withStore`).
 - **The library has a report, not a gate**: `lake exe lanesReach --library` (every example
   built) prints the executable library definitions that gated theorems name and nothing reaches
   from `Lanes.Http.serve` or from what the examples' production code calls; `--unused` adds the
@@ -191,7 +200,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
     (`Lanes.lean`, lean production umbrella).
   - Verification & test layers (never imported by production): `model` (`Lanes/Model/`,
     `Lanes/Outside/`) → `check` (`Lanes/Check/`) → `proofs` (`Lanes/Proof/`, `Lanes.Proofs`,
-    `Lanes.Semantics`, `*Sound`); `testing` (`Lanes/Testing/`).
+    `*Sound`); `testing` (`Lanes/Testing/`).
   - Services (`Lanes/Services/`) may import core; core never imports a service. Production service
     umbrellas (`Lanes.Services.{Postgres,Redis,S3,Oidc,Sqlite}`) pull in zero verification or test
     modules (checked transitively by `lanes lint`).
@@ -337,6 +346,29 @@ breaks when" comment marks a bug: fix it or file it. Keep only a one-line file `
 an invariant's one-sentence docstring; omit function summaries, obvious field docs, code
 restatements, design arguments (put those in commit messages), and history.
 
+### Anti-patterns (never)
+
+1. **No sentinel strings or stringly-typed domain ids:** `String` is for human text and wire
+   payloads at boundaries; never use `""` or `"0"` for `Option`, and give domain ids, session
+   keys, and credential sources their own types.
+2. **No positional pairing or unnamed 3+-tuples in public APIs:** Pair related values (like a
+   `Worker` and its IO adapter) in one record (`App.BoundWorker`), and return named structures
+   (`Auth.Verified`) instead of unnamed 3+-tuples (`A × B × C`) or positional `Fin xs.length`
+   tables.
+3. **No silent broken defaults for required adapters:** Never default a required IO adapter to
+   `pure .unknown` or a no-op (`no-silent-adapter`); use dependent `Empty.elim` defaults when
+   uninhabited so inhabited call types fail at compile time if omitted.
+4. **No duplicate statement of derived facts:** Derive `schema`, `liveTables` (`live table`), and
+   Day-1 table DDL (`Migration.ofSchema`) from the single `lanes_data schema` declaration, or tie
+   duplicates together with a compile-time `rfl` / `#guard` / theorem.
+5. **No unlisted actors, channels, or dedicated threads:** `CloseableChannel`, `Std.Channel`, and
+   `.dedicated` threads are forbidden outside the runtime/service allowlist in `TRUSTED.md`
+   (`concurrency-surface`).
+6. **No numbers or booleans encoding multi-case states ("boolean blindness"):** Use sum types
+   (`Cores.Phase`, `Auth.Source`) instead of `0`/`1` `Nat`s or bare `Bool` arguments.
+7. **No headline app proofs bypassing `App.Spec`:** Every `App.Spec` reached from `main` must be
+   named by at least one axiom-gated theorem (`unproved-spec`).
+
 ### Where code goes
 
 - Place each module in the directory of its concern (`docs/ARCHITECTURE.md`).
@@ -350,9 +382,8 @@ restatements, design arguments (put those in commit messages), and history.
 - `import Lanes`: API, executable code, and proof toolkit (no services).
 - `import Lanes.Services.<Name>`: one service; `import Lanes.Services`: all services and soundness
   theorems except SQLite (which links C; `Lanes/Services/README.md`).
-- `import Lanes.Proofs`: framework soundness theorems (`…Sound` modules).
-- `import Lanes.Semantics`: proof layer (imports both). Tests and example proofs import what they
-  cite.
+- `import Lanes.Proofs`: framework soundness theorems (`…Sound` modules). Tests and example
+  proofs import what they cite.
 - `import Lanes.Testing`: test kit for tests only, never linked into serving binaries. Service
   fakes live beside their service (`Lanes.Services.S3.Testing`).
 

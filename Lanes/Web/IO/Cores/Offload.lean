@@ -7,6 +7,7 @@ module
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.TimerQueue
 public import Lanes.Runtime.Offload
+public import Lanes.Web.CoresTypes
 public import Std.Sync.Mutex
 
 /-!
@@ -93,11 +94,11 @@ end JobQueue
 
 /-- An offload thread: takes each job in turn and runs its work unless the server stopped,
 its deadline passed, or it was cancelled (`Offload.runs`). -/
-def worker (phase : IO.Ref Nat) (jobs : JobQueue) : BaseIO Unit := do
+def worker (phase : IO.Ref Phase) (jobs : JobQueue) : BaseIO Unit := do
   repeat
     let some job ← jobs.recv | break
     let waits := (← IO.monoMsNow) < job.due_ms && !(← job.cancelled.get)
-    if Offload.runs ((← phase.get) != 0) waits then job.run else job.skip
+    if Offload.runs ((← phase.get) == .stopping) waits then job.run else job.skip
 
 /-- Let go of the wake pipe: the last of the core and the jobs closes it. -/
 def releaseWake (holders : IO.Ref Nat) (wake waker : UInt32) : BaseIO Unit := do
@@ -110,7 +111,7 @@ abbrev OffloadWaiter := BaseIO Unit × BaseIO Unit × BaseIO Unit × IO.Ref Bool
 
 /-- Run `work` off the core's thread, returning a cancellation hook that marks queued work skipped
 and drops the waiter immediately on Gate `504` cancellation (#323). -/
-def offloadCancellableWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref Nat)
+def offloadCancellableWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Ref Nat)
     (jobs : JobQueue) (max timeout_ms : Nat) (stopped : IO.Ref Bool)
     (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool OffloadWaiter))
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))
@@ -158,7 +159,7 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref 
     calls.set pool
 
 /-- Run `work` off the core's thread without retaining the cancel handle. -/
-def offloadWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref Nat)
+def offloadWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Ref Nat)
     (jobs : JobQueue) (max timeout_ms : Nat) (stopped : IO.Ref Bool)
     (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool OffloadWaiter))
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))

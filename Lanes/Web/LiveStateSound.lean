@@ -25,7 +25,7 @@ theorem undoUpsert_other (st : StreamTable) (u : UpsertUndo) (sent : List Nat) (
     simp [this]
 
 theorem upsertSub_undo_other {st st' : StreamTable} {watches_max token_s now now_s : Nat}
-    {handle session : String} {verified : List (Nat × Watch × Nat)} {l : SubLookup}
+    {handle : String} {session : Option String} {verified : List (Nat × Watch × Nat)} {l : SubLookup}
     {sub : StatelessSub} {exp : Nat} {u : UpsertUndo} (sent : List Nat) (c : Nat)
     (hrun : st.upsertSub watches_max token_s now now_s handle session verified =
       ((l, some (sub, exp, u)), st'))

@@ -24,7 +24,7 @@ deriving instance Hashable for CounterDb
 
 abbrev Q := QueryM CounterDb String
 abbrev Cmd := TxnM CounterDb String
-abbrev Eff := RouteProgram CounterDb Cmd String Http.Response
+abbrev Eff := RouteProgram CounterDb String Cmd Http.Response
 
 def read : Q Int64 := do
   return ((← CounterDb.countersRef.get "main").map (·.value)).getD 0
@@ -56,7 +56,7 @@ def inOne : Eff := do return status (← RouteProgram.runCmd add)
 /-- A transaction that reads and writes nothing. -/
 def look : Eff := do return status (← RouteProgram.runCmd (DbM.liftQuery read))
 
-def routes : Service.Routes Cmd CounterDb String Unit Nat where
+def routes : Service.Routes CounterDb String Cmd Unit Nat where
   cmd c := c
 
 /-- An outside that counts the calls it received and answers each `200`. -/
@@ -92,6 +92,60 @@ def counted : Check.Property St :=
 
 def check (programs : List Eff) (props : List (Check.Property St)) (faults : Service.Faults := {}) :=
   Check.search (Service.model (app programs faults)) props {} Service.Label.kind
+
+lanes_data structure LoggedStamp where
+  id : Int64
+  at_ms : Int64
+  deriving DecidableEq, Repr, Hashable
+  table logged_stamps key id
+
+lanes_data structure EphemCache where
+  id : Int64
+  tag : String
+  deriving DecidableEq, Repr, Hashable
+  unlogged table ephem_cache key id
+
+lanes_data schema CrashTickDb where
+  logged : Rows logged_stamps
+  ephem : Rows ephem_cache
+
+lanes_data inductive CrashTickCmd : Type → Type where
+  | stamp (at_ms : Int64) : CrashTickCmd Unit
+  | noop : CrashTickCmd Unit
+  deriving CmdKind
+
+def crashTickSpec : App.Spec CrashTickDb String CrashTickCmd where
+  handler := {
+    run
+      | .stamp at_ms => do
+        discard <| CrashTickDb.loggedRef.upsert { id := 1, at_ms }
+        discard <| CrashTickDb.ephemRef.upsert { id := 1, tag := "cached" }
+      | .noop => pure ()
+  }
+
+def crashTickSub : Http.SubRouter CrashTickDb String CrashTickCmd Unit := {
+  endpoints := [
+    Http.Endpoint.write "stamp" (.post (.seg "stamp")) .anon Http.RoutePolicy.api
+      fun () () ctx () =>
+        Http.RouteProgram.withCmd (.stamp (Int64.ofNat ctx.arrived_ms)) fun _ =>
+          return Http.Response.text "stamped" 201,
+    Http.Endpoint.write "hold" (.post (.seg "hold")) .anon Http.RoutePolicy.api
+      fun () () _ () =>
+        Http.RouteProgram.withCmd .noop fun _ =>
+          return Http.Response.text "ok" 200
+  ]
+}
+
+def crashTickRouter : Http.Router CrashTickDb String CrashTickCmd :=
+  Http.Router.of crashTickSub.mount
+
+abbrev CrashTickSt := Service.State
+  (Service.AppTask crashTickSpec) CrashTickDb
+  (Service.AppReply crashTickSpec Empty)
+  (Service.AppResult crashTickSpec Nat) Unit
+
+local instance : Hashable Empty := ⟨fun e => nomatch e⟩
+local instance : BEq CrashTickSt := instBEqOfDecidableEq
 
 def tests (_ : Unit) : List (String × Bool) :=
   let racy := check [readThenWrite, readThenWrite] [counted]
@@ -141,6 +195,31 @@ def tests (_ : Unit) : List (String × Bool) :=
         (faulty.coverage.lookup kind).any (· > 0)),
     ("Service.model: a task that may start again is started up to tasks_max, and not past it",
       again.ok),
-    ("Service.model under Check.dstWithRole", dst.ok) ]
+    ("Service.model under Check.dstWithRole", dst.ok) ] ++ crashAndTickTests
+where
+  crashAndTickTests : List (String × Bool) :=
+    [ ("Service.ofApp: dbCrashes clears unlogged tables while keeping logged rows, restarts wipe in-flight tasks, and .tick stamps Request.arrived_ms",
+        ofAppCrashTickOk) ]
+
+  ofAppCrashTickOk : Bool :=
+    let setup := Check.Service.ofApp crashTickSpec crashTickRouter CrashTickDb.empty
+      [ { method := .post, path := ["stamp"] },
+        { method := .post, path := ["hold"] } ]
+      (·.status)
+      { clock := fun _ t => if t == 0 then [5000] else []
+        faults := { restarts := 1, dbCrashes := 1 } }
+    let props : List (Check.Property CrashTickSt) :=
+      [ .always "logged stamped_ms is 0 or 5000" fun s =>
+          (s.db.logged.get 1).all fun r => r.at_ms == 0 || r.at_ms == 5000,
+        .sometimes "ofApp stamps Request.arrived_ms from s.now_ms after .tick" fun s =>
+          s.db.logged.get 1 == some { id := 1, at_ms := 5000 }
+            && s.db.ephem.get 1 == some { id := 1, tag := "cached" },
+        .sometimes "dbCrash clears unlogged table while preserving logged row" fun s =>
+          s.db.logged.get 1 == some { id := 1, at_ms := 5000 }
+            && s.db.ephem.entries.isEmpty,
+        .sometimes "restart wipes in-flight tasks before they finish" fun s =>
+          s.faults.restarts == 0 && s.todo.isEmpty && s.tasks.isEmpty && s.results.isEmpty ]
+    let report := Check.search (Check.Service.model setup) props {} Check.Service.Label.kind
+    report.ok
 
 end LanesTests.ServiceModel

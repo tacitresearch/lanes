@@ -436,9 +436,9 @@ def claimTests : List (String × Bool) :=
         && !DisplayName.allowed '\x7f' && !DisplayName.allowed '\u202a' && DisplayName.allowed '~'
         && DisplayName.allowed '\u2030') ]
 
-def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb OAuthCmd String OAuth.Call OAuth.CallReply :=
+def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let rootSub : Http.SubRouter OAuthDummyDb OAuthCmd Unit String Unit OAuth.Call OAuth.CallReply := {
+  let rootSub : Http.SubRouter OAuthDummyDb String OAuthCmd Unit Unit OAuth.Call OAuth.CallReply := {
     endpoints := [
       Http.Endpoint.read "root" (Http.Route.get .root) .anon openPolicy
         (fun () () _ () => .done (Http.Response.text "who?" 401))

@@ -27,11 +27,11 @@ open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn giv
 local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
-def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
-  (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
+def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
+  (Router.empty (S := PgStoreDb) (E := String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.write "add" (Route.get (.seg "add")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
             match ← RouteProgram.runCmd addTxn with
@@ -39,34 +39,34 @@ def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.read "count" (Route.get (.seg "count")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
             match ← RouteProgram.runQuery countQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.read "mode" (Route.get (.seg "mode")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
             match ← RouteProgram.runQuery modeQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.write "modeOfTransaction" (Route.get (.seg "modeOfTransaction")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
             match ← RouteProgram.runCmd modeTxn with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter PgStoreDb (TxnM PgStoreDb String) Unit)
+      SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)
 
-def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb (TxnM PgStoreDb String) :=
-  (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
+def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb String (TxnM PgStoreDb String) :=
+  (Router.empty (S := PgStoreDb) (E := String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
         Endpoint.write "ids" (Route.get (.seg "ids")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
             match ← RouteProgram.runCmd txn with
@@ -74,14 +74,14 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb (T
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.write "none" (Route.get (.seg "none")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
             match ← RouteProgram.runCmd txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter PgStoreDb (TxnM PgStoreDb String) Unit)
+      SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }

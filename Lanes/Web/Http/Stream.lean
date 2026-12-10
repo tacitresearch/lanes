@@ -6,12 +6,11 @@ module
 
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.WireSpec
+public import Lanes.Web.Http.Sse
 
 /-!
-Streamed responses: the system is asked for each part of its response (`Conn.Action.pull`).
-
-- A **pull** is answered with a part (`Response.part`), with nothing yet (`Response.nothing`), or
-  with the end (`Response.finished`).
+Streamed responses: the system is asked for each part of its response (`Conn.Action.pull`) and
+answers with a typed `Stream.Part` (`.data`, `.event`, `.nothing`, `.finish`, or `.cut`).
 -/
 
 @[expose] public section
@@ -30,27 +29,11 @@ inductive Mode where
 /-- How the system answers a pull. -/
 inductive Part where
   | data (bytes : ByteArray)
-  /-- Nothing yet: the connection asks again after `poll_ms`. -/
+  | event (e : Sse.Event)
   | nothing
   | finish
-  /-- The response cannot go on: the connection closes without its last chunk, so the client
-  sees it cut short. -/
   | cut
   deriving DecidableEq, Repr
-
-/-- Whether a pull response carries SSE event metadata (`event`, `event-id`, `retry`, or
-`content-type: text/event-stream`), distinguishing an empty-data or retry-only event from
-`Response.nothing`. -/
-private def hasEventMeta (r : Response) : Bool :=
-  (r.header? "event").isSome || (r.header? "event-id").isSome || (r.header? "retry").isSome
-    || (r.header? "content-type").any (·.toLower.startsWith "text/event-stream")
-
-@[no_expose] def part (r : Response) : Part :=
-  if r.status == 204 then .finish
-  else if r.status == 503 || r.status == 504 then .nothing
-  else if 200 ≤ r.status && r.status < 300 then
-    if r.body.isEmpty && !hasEventMeta r then .nothing else .data r.body
-  else .cut
 
 /-- Whether an answer opens a streamed response, and how:
 `Transfer-Encoding: chunked` among its headers, with `Content-Type: text/event-stream` for
@@ -72,15 +55,6 @@ def stream (status : Nat := 200) (headers : List (String × String) := []) : Res
 /-- The head of a stream of events (Server-Sent Events). -/
 def events (headers : List (String × String) := []) : Response :=
   stream 200 (("Content-Type", "text/event-stream") :: ("Cache-Control", "no-cache") :: headers)
-
-/-- An answer to a pull: the next part. -/
-def part (bytes : ByteArray) : Response := { body := bytes }
-
-/-- An answer to a pull: nothing yet. -/
-def nothing : Response := {}
-
-/-- An answer to a pull: the response ends. -/
-def finished : Response := { status := 204 }
 
 end Response
 

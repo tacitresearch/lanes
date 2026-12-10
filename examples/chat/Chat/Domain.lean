@@ -10,7 +10,7 @@ lanes_data structure ChatLine where
   id : Int64
   body : String
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-  table lines key id
+  live table lines key id
 
 lanes_data schema ChatDb where
   lines : Rows lines
@@ -22,7 +22,8 @@ def migrations : List Db.Migration :=
             columns :=
               [ { name := "id", ty := .int }
               , { name := "body", ty := .text } ]
-            key := 1 } ] ]
+            key := 1
+            live := true } ] ]
 
 /-- Lines the page shows: the latest `shown_max`. -/
 def shown_max : Nat := 50

@@ -21,6 +21,8 @@ are production. The spec, in five lines:
   every definition of the checked code that is not one itself (a `Prop`, a type, a model).
 - `proved-runs`: every judged subject of a gated theorem is reached. An application's run judges
   the application's own definitions: its theorems may name any library definition.
+- `unproved-spec`: when an application has gated theorems, every reached judged executable
+  `App.Spec` definition is a subject of at least one gated theorem (`unprovedSpecs`).
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -267,9 +269,9 @@ def storeAndServeGuarded : List Name :=
   [`Lanes.Db.Store, `Lanes.Db.Driver, `Lanes.Db.Memory.Database,
    `Lanes.Db.Worker, `Lanes.Db.Pruner,
    `Lanes.Http.Site, `Lanes.Http.serve, `Lanes.Http.Cores,
-   `Lanes.Postgres.Database, `Lanes.Postgres.Pool, `Lanes.Postgres.Typed,
-   `Lanes.Sqlite.Database, `Lanes.Sqlite.Session,
-   `Lanes.App.StoreBackend.mk, `Lanes.App.StoreBackend.withOpened,
+   `Lanes.Postgres.Database, `Lanes.Postgres.Pool, `Lanes.Postgres.Core,
+   `Lanes.Sqlite.Database, `Lanes.Sqlite.Session, `Lanes.Sqlite.Store,
+   `Lanes.App.LinkedStore.mk, `Lanes.App.LinkedStore.withOpened,
    `Lanes.App.start]
 
 /-- A direct reference from an `App.Spec`-gated application's production code into a guarded store,
@@ -315,6 +317,30 @@ def Facts.writeBypasses (f : Facts) (gated : List Name)
   return found.qsort fun x y =>
     if x.caller.toString != y.caller.toString then x.caller.toString < y.caller.toString
     else x.target.toString < y.target.toString
+
+/-- Whether `e`, past outer `∀` binders and metadata, is an application of `head`. -/
+def returnsHead (e : Expr) (head : Name) : Bool :=
+  match e with
+  | .forallE _ _ body _ => returnsHead body head
+  | .mdata _ inner => returnsHead inner head
+  | _ => e.consumeMData.getAppFn.consumeMData.constName? == some head
+
+/-- Every reached executable definition of the application whose return type has head `specHead`
+(`Lanes.App.Spec`) and that no theorem in `gated` names in its statement (`subjects`). Empty when
+`gated` is empty. -/
+def Facts.unprovedSpecs (f : Facts) (a : Analysis) (gated : List Name)
+    (specHead : Name := `Lanes.App.Spec) : Array Name := Id.run do
+  if gated.isEmpty then return #[]
+  let mut proved : Std.HashSet Name := {}
+  for claim in gated do
+    proved := proved.insertMany (f.subjects claim)
+  let mut found := #[]
+  for (c, _) in a.reached do
+    if f.judged c && f.executable c && !proved.contains c then
+      if let some info := f.env.find? c then
+        if returnsHead info.type specHead then
+          found := found.push c
+  return found.qsort (·.toString < ·.toString)
 
 /-- The production declarations of the judged modules that an importer can name: Lean gives a
 declaration outside a `public section`, or marked `private`, a private name. -/

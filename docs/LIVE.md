@@ -62,14 +62,19 @@ At each limit and fault:
 ## Declaring one
 
 ```lean
--- In Domain.lean: declare which tables announce commits
-def liveTables : List String := [counts.table.name]
+-- In Domain.lean: mark tables that announce commits with `live table`
+lanes_data structure Count where
+  name : String
+  value : Int64
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+  live table counts key name
 
 -- In Web.lean: run a live query inside a read-only `Http.Router` endpoint
 .read "count" Routes.count .anon {} fun () () _ () =>
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
--- In a main of its own (App.run does this): pass live keys and store announcements
+-- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
+let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
 let opts : Http.RouterOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
@@ -77,12 +82,14 @@ let store := db.store AppDb AppError liveTables
 Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 ```
 
+- Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
+  `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
 - A route becomes live by calling `RouteProgram.withLiveQuery`, which attaches the minted
   `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response
   (`runLiveQuery` hands the token to the route, which attaches it itself), and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
-- On PostgreSQL, pass `liveTables` to `db.prepareSchema AppDb.schema liveTables` and
-  `db.store AppDb AppError liveTables` so writes touching those tables announce to
-  `lanes_announced`.
+- On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to
+  `db.prepareSchema AppDb.schema liveTables` and `db.store AppDb AppError liveTables` so writes
+  touching those tables announce to `lanes_announced`.
 - `Live.Options.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
   `Site.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
@@ -115,13 +122,15 @@ The response to a live query carries up to three headers:
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- When `Live.Options.sessionOf` is configured (as `Http.Site.serve` wires automatically from
-  the router's session), the caller's session identity is bound as AEAD associated data so a leaked
-  token cannot be replayed by another session. Open streams re-check both the stateless `sessionOf`
-  identity and token expiry on each pull, and when `Http.Router.liveCheckSession` is configured,
-  also poll DB-backed session revocation via a pure `QueryM` query (emitting `expired` immediately
-  on revocation). When `sessionOf` returns `""` (public routes), the token is a bearer credential
-  until it expires, though its payload remains encrypted.
+- `Live.Options.sessionOf` (`Request → Option String`, wired automatically by `Http.Site.serve`
+  from the router's session) returns `none` for public/unauthenticated routes and `some session`
+  for authenticated sessions. When `some session` is present, the caller's session identity is
+  bound as AEAD associated data so a leaked token cannot be replayed by another session. Open
+  streams re-check both the stateless `sessionOf` identity and token expiry on each pull, and when
+  `Http.Router.liveCheckSession` is configured, background polling checks DB-backed session
+  revocation via a pure `QueryM` query only for `some session` slots and skips `none` (emitting
+  `expired` immediately on revocation). On public routes where `sessionOf` returns `none`, the
+  token is a bearer credential until it expires, though its payload remains encrypted.
 
 ## Stateless subscriptions and the SSE stream
 
@@ -133,10 +142,12 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
   subscription), registers the handle in the instance's `StreamTable`, and returns an `HttpOnly`,
   `SameSite=Lax`, `Path=/_lanes/live`-scoped encrypted cookie (`__lanes_live`) containing the
   `StatelessSub` snapshot.
-- Because the cookie is strictly scoped to `/_lanes/live` and encrypted under the shared
+- Because the cookie is strictly scoped to `Path=/_lanes/live` and encrypted under the shared
   `Auth.Keys`, **any replica behind a load balancer** receiving `GET /_lanes/live?sub=<handle>`
-  (or `POST /_lanes/live` `upsert`/`remove`) transparently hydrates the watches from the cookie
-  with zero shared RAM and zero sticky-session requirement.
+  transparently hydrates the watches from the `__lanes_live` cookie with zero shared RAM and zero
+  sticky-session requirement. An in-place `POST /_lanes/live` (`upsert` or `remove`) landing on a
+  replica that does not hold the open SSE stream answers `404` so `live.js` immediately drops the
+  old stream and re-subscribes (`create` + `GET`) with the updated watch set.
 - Missing, forged, expired, or session-mismatched handles/tokens fail closed with `403` on `POST`
   or a single `denied` event on `GET`.
 - When a commit touches a watch, the live machine wakes the stream's owning core loop immediately
@@ -178,7 +189,8 @@ route (subsequent reconnects still refetch).
 
 - It never takes a response whose version is older than the one it shows (`Version.atLeast`).
 - When a response says `lanes-rewatch: 1`, it sends an in-place `upsert` to `POST /_lanes/live`
-  rather than tearing down the SSE connection.
+  rather than tearing down the SSE connection (dropping the old stream and re-subscribing with the
+  updated watch set if a replica that does not hold the stream answers `404`).
 - A response with no token stops the route's watch and removes it from the subscription.
 - A `503`, `504`, or network error is not rendered: the client keeps what it shows and retries the
   route with exponential backoff (500 ms up to 30 s).

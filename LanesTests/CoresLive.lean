@@ -34,15 +34,15 @@ def renderResult : Db.Outcome String A → Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router : Router Unit CoreCmd :=
+def router : Router Unit String CoreCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       Endpoint.write "commit" (Route.get (.seg "commit")) .anon
-        { csrf := false, securityHeaders := false }
+        (some { csrf := false, securityHeaders := false })
         (allowGet := true)
         (fun _ _ _ () => .txn (.call true) fun o => .done (renderResult o)),
       Endpoint.write "abort" (Route.get (.seg "abort")) .anon
-        { csrf := false, securityHeaders := false }
+        (some { csrf := false, securityHeaders := false })
         (allowGet := true)
         (fun _ _ _ () => .txn (.call false) fun o => .done (renderResult o))] }
 
@@ -52,7 +52,7 @@ def served (enter : ReqId → Request → BaseIO Unit) (cancel : ReqId → BaseI
     (closed : ReqId → BaseIO Unit := fun _ => pure ()) (stop : BaseIO Unit := pure ()) :
     Cores.Served where
   enter
-  pull _ _ _ _ := pure (Response.part .empty)
+  pull _ _ _ _ := pure (.data .empty)
   closed
   cancel
   ready _ _ := pure ()
@@ -65,7 +65,7 @@ def appOf (make : Cores.Place → IO Cores.Served) : Site where
   start _ _ := return { core := make }
 
 /-- Every request's route waits off the core (`.call`), then answers `ok`. -/
-def holdRouter : Router Unit CoreCmd String Unit Unit :=
+def holdRouter : Router Unit String CoreCmd Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "hold"
@@ -73,7 +73,7 @@ def holdRouter : Router Unit CoreCmd String Unit Unit :=
         auth := .any
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ => .call () 5000 fun _ => .done (.response (.text "ok\n")) }] }
+        match? := fun _ => some fun _ _ _ => .call () 5000 fun _ => .done (.response (.text "ok\n")) }] }
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
@@ -81,7 +81,7 @@ def answer (r : Except IO.Error Response) : Option (Nat × String) :=
 /-- A call for `true` ends committed at the first tick after `held` is resolved, and a call for
 `false` ends at once, unknown. `calls` notes the calls made. -/
 def backend (calls : IO.Ref (List Q)) (held : IO.Promise Unit) :
-    Cores.Backend Unit CoreCmd String := {
+    Cores.Backend Unit String CoreCmd := {
   State := IO.Ref (List (Db.Outcome String A → BaseIO Unit))
   openCore := fun _ => IO.mkRef []
   driver := fun waiting => {
@@ -295,7 +295,7 @@ def placed : IO (List (String × Bool)) := do
 
 /-- A server one of whose cores cannot start does not start, and says why. -/
 def unstarted : IO (List (String × Bool)) := do
-  let failing : Cores.Backend Unit CoreCmd String := {
+  let failing : Cores.Backend Unit String CoreCmd := {
     State := Unit
     openCore := fun place => do
       if place.index == 1 then throw (IO.userError "no store on core 1")
@@ -334,7 +334,7 @@ def alone (connections_max accepts_max : Nat) :
   discard <| Loop.add loop listener
   return ({
     loop, listener, connections_max, accepts_max, tick_ms := 25, feeds := #v[feed]
-    phase := ← IO.mkRef 0, ops := ← Ops.new { accessLog := .off, metricsPath := some "/metrics" }
+    phase := ← IO.mkRef .serving, ops := ← Ops.new { accessLog := .off, metricsPath := some "/metrics" }
     logged_ms := ← IO.mkRef none, log := { sink := .off } }, pipe.toUInt32, ← Loop.port listener)
 
 def shut (a : Acceptor 1) (reading : UInt32) : IO Unit := do
@@ -436,7 +436,7 @@ def unaccepted : IO (List (String × Bool)) := do
 def stopPiped : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
-  let busy : Cores.Backend Unit CoreCmd String := {
+  let busy : Cores.Backend Unit String CoreCmd := {
     State := (backend calls held).State
     openCore := (backend calls held).openCore
     driver := fun st =>
@@ -489,7 +489,7 @@ def haltedCore : IO (List (String × Bool)) := do
     discard <| wakeUntil a (return (← a.feeds[0].dealt.get) == 1)
     core.fed
     let serves := (← core.held.get) == 1
-    core.shared.phase.set 1
+    core.shared.phase.set .stopping
     core.tick
     let late ← (connect port).block
     discard <| wakeUntil a (return (← a.feeds[0].dealt.get) == 2)
@@ -527,7 +527,7 @@ def haltedGate : IO (List (String × Bool)) := do
     let id ← core.enterPrepared { method := .get, path := ["held"] }
       fun id response => answers.modify ((id, response.status) :: ·)
     let waits := (← core.pending.get).contains id && (← core.deadlineAt.get).contains id
-    core.shared.phase.set 1
+    core.shared.phase.set .stopping
     core.tick
     let forgot := (← core.pending.get).isEmpty && (← core.deadlineAt.get).isEmpty
       && (← core.deadlines.get).nextDue?.isNone
@@ -632,7 +632,7 @@ def loopEdgeCases : IO (List (String × Bool)) := do
 def driverCancelOn504 : IO (List (String × Bool)) := do
   let cancelled ← IO.mkRef (#[] : Array ReqId)
   let called ← IO.mkRef (#[] : Array ReqId)
-  let drvBackend : Cores.Backend Unit CoreCmd String := {
+  let drvBackend : Cores.Backend Unit String CoreCmd := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
@@ -753,7 +753,7 @@ wake accepts, come while the core was busy, are all accepted at its ticks, with 
 connection to say so. -/
 def acceptBurst : IO (List (String × Bool)) := do
   let name := "cores: a burst past accepts_max on a core's own listener is all accepted with no later arrival"
-  let slow : Cores.Backend Unit CoreCmd String := {
+  let slow : Cores.Backend Unit String CoreCmd := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
@@ -825,28 +825,28 @@ chunked `.stream`, and pull-based `O(1)`-RAM `.streamPull` routes, applying CORS
 uniformly and recording real `Ops` access logs and metrics for HTTP and streams. -/
 def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
-  let sub : SubRouter Unit (fun α => Unit → α) Unit String Unit String String := {
+  let sub : SubRouter Unit String (fun α => Unit → α) Unit Unit String String := {
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
     cors := some { origins := .allowList ["https://eff.example"] }
     endpoints := [
-      Endpoint.read "ping" (.get (.seg "ping")) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "ping" (.get (.seg "ping")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => .done (.text "pong\n"),
-      Endpoint.read "item" (.get (.seg "item")) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "item" (.get (.seg "item")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
           let r ← RouteProgram.runQuery (pure "from-query")
           return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
-      Endpoint.read "ext" (.get (.seg "ext")) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "ext" (.get (.seg "ext")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
           let v ← match ← RouteProgram.runCall "from-ext\n" 5000 with
             | .answer s => pure s
             | .unknown => pure "err\n"
           return .text v,
-      Endpoint.read "stream" (.get (.seg "stream")) .anon { csrf := false, securityHeaders := true }
+      Endpoint.read "stream" (.get (.seg "stream")) .anon (some { csrf := false, securityHeaders := true })
         fun () () _ () =>
           RouteProgram.streamResponse 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
-      Endpoint.read "pull" (.get (.seg "pull")) .anon { csrf := false, securityHeaders := true }
+      Endpoint.read "pull" (.get (.seg "pull")) .anon (some { csrf := false, securityHeaders := true })
         fun () () _ () =>
           RouteProgram.streamPullResponse 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
@@ -858,9 +858,9 @@ def appServeLive : IO (List (String × Bool)) := do
                   | .unknown => .done
               else .done } ]
   }
-  let effRouter : Router Unit (fun α => Unit → α) String String String :=
+  let effRouter : Router Unit String (fun α => Unit → α) String String :=
     { endpoints := sub.mount }
-  let backend : Cores.Backend Unit (fun α => Unit → α) String := {
+  let backend : Cores.Backend Unit String (fun α => Unit → α) := {
     State := Unit
     openCore := fun _ => pure ()
     driver := fun () => {
@@ -916,13 +916,13 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     if l != Loop.failed then Loop.close l
     pure ok
   -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
-  let rlSub : SubRouter Db.Schema (Db.TxnM Db.Schema String) Unit := {
+  let rlSub : SubRouter Db.Schema String (Db.TxnM Db.Schema String) Unit := {
     prefixSegs := ["rl"]
     rateLimit := some {
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, keys_max := 16, sweep_ms := 60000 }
       keyOf := fun info _ => info.clientIp.map Ip.print }
     endpoints := [
-      Endpoint.read "peer" (.get (.seg "peer")) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "peer" (.get (.seg "peer")) .anon (some { csrf := false, securityHeaders := false })
         fun () () ctx () =>
           .done (.text (ctx.request.peerAddr.map Ip.print |>.getD "none"))
     ]
@@ -946,20 +946,20 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         | .row _ => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
-  let dbSub : SubRouter Db.Schema (Db.TxnM Db.Schema String) Unit := {
+  let dbSub : SubRouter Db.Schema String (Db.TxnM Db.Schema String) Unit := {
     endpoints := [
-      Endpoint.write "put" (.post ("kv" /> .int64)) .anon { csrf := false, securityHeaders := false }
+      Endpoint.write "put" (.post ("kv" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () ctx () => do
           let body := ctx.request.text?.getD ""
           let res ← RouteProgram.runCmd (putKv k body)
           return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
-      Endpoint.read "get" (.get ("kv" /> .int64)) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "get" (.get ("kv" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () _ () => do
           let res ← RouteProgram.runQuery (getKv k)
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }
-  let router : Router Db.Schema (Db.TxnM Db.Schema String) :=
+  let router : Router Db.Schema String (Db.TxnM Db.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
   let server ← Http.serve (Site.serve router (mem.store Db.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }

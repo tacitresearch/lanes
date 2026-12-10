@@ -48,8 +48,8 @@ test` runs them beside a PostgreSQL made for the run).
 | --- | --- |
 | A store-less site, AEAD cookie session state (`Auth.box`), static assets, and `--export` static HTML (`App.Spec.unit`, `Db.Choice.none`) | `site` |
 | A stateless app with a store: a `lanes_data schema`, migrations, `DbM` transactions, startup schema verification | `counter`, `rookery` |
-| A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL | `counter`, `payments` |
-| `lanes_data`, with JSON (`ToJson, FromJson`), `Scalar`, and `table` / `schema` | `counter`, `chat`, `payments`, `rookery` |
+| A migration in Lean (`Db.Migration`, `Db.Migration.ofSchema`): its obligation searched and proved, its SQL compared on PostgreSQL | `counter`, `payments` |
+| `lanes_data`, with JSON (`ToJson, FromJson`), `Enum`, and `[unlogged]` `[live]` `table` / `schema` | `counter`, `chat`, `payments`, `rookery` |
 | Invariants per transaction lifted across all SQL runs of an application's `App.Spec` (`DbM.Preserves`, `App.Spec.invariant_sql`) | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries run `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |

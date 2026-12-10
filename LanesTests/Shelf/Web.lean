@@ -184,9 +184,9 @@ def checkSigned (s : Settings) (r : Http.Request) : Except Http.Response Member 
     else .error (.text "forbidden\n" 403)
 
 def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
-    Http.Router ShelfDb ShelfCmd String ShelfCall ShelfReply :=
+    Http.Router ShelfDb String ShelfCmd ShelfCall ShelfReply :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.SubRouter ShelfDb ShelfCmd Unit String Unit ShelfCall ShelfReply := {
+  let sub : Http.SubRouter ShelfDb String ShelfCmd Unit Unit ShelfCall ShelfReply := {
     endpoints := [
       .read "home" Routes.home .anon openPolicy fun () () ctx () => do
         match member? s ctx.request with

@@ -12,7 +12,6 @@ public import Lanes.Web.IO.Cores.Offload
 public import Lanes.Web.IO.Cores.Types
 public import Lanes.Web.IO.Cores.Acceptor
 public import Lanes.Web.IO.Cores.Loop
-public import Lanes.Web.Http.Router.Serving
 
 /-!
 Facade for the per-core HTTP/TLS/SSE server (`serve`, `Site`, `Site.respond`). Composes the auditable shells under `Lanes/Web/IO/Cores/`:
@@ -58,7 +57,7 @@ def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
 
 /-- What an application started: what each core serves, made on the core's thread. -/
 structure Site.Started where
-  /-- Applied once to every request before it enters a core's gate. -/
+  /-- Applied once to every request admitted by a core's gate. -/
   prepare : Request → Request := id
   core : Cores.Place → IO Cores.Served
   /-- What the metrics page shows of the application, after the server's own. -/
@@ -109,7 +108,7 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
   let feeds := ends.map (·.1)
   let maxWorkers := if config.offloadThreads == 0 then max 4 cores else config.offloadThreads
   let shared : Cores.Shared := {
-    phase := ← IO.mkRef 0
+    phase := ← IO.mkRef .serving
     feeds := feeds.toArray, identity
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0
     offloaded := ← IO.mkRef 0
@@ -168,7 +167,7 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
   for begun in starts do
     if let some (some e) ← IO.wait begun.result? then failure := failure <|> some e
   let abortThreads (closeFeeds : Bool) : BaseIO Unit := do
-    shared.phase.set 1
+    shared.phase.set .stopping
     if closeFeeds then for feed in feeds do Loop.close feed.pipe
     for wake in wakeFns do wake
     for thread in threads do IO.wait thread
@@ -184,7 +183,7 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
       started.stop
       logRing.stop
     let stop : Std.Async.Async Unit := do
-      shared.phase.set 1
+      shared.phase.set .stopping
       for wake in wakeFns do wake
       wait
     let reloadTls : IO Unit := do
@@ -239,8 +238,8 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
 /-- A pure request handler served directly on loops, with no store: `pull` answers the pulls of
 the streams its answers open. -/
 def Site.respond (handle : Request → Response)
-    (pull : (head : Request) → (index : Nat) → (after : Option String) → BaseIO Response :=
-      fun _ _ _ => pure Serving.unpulled)
+    (pull : (head : Request) → (index : Nat) → (after : Option String) → BaseIO Stream.Part :=
+      fun _ _ _ => pure .cut)
     (prepare : Request → Request := id) : Site where
   start _ _ := return {
     prepare

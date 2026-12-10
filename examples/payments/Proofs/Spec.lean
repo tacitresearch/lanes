@@ -135,23 +135,15 @@ pruners preserve `ShopInv` under arbitrary interleavings, crashes, store failure
 theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
     (poll_ms : Nat := 1000)
     (initDb : ShopDb) (requests : List Http.Request) (observe : Http.Response → R)
-    (draws : Http.Request → List ByteArray := fun _ => [])
-    (faults : Check.Service.Faults := {})
+    (scenario : Check.Service.Scenario ShopDb := {})
     (outside : Model.Rpc.Server D (Check.Service.AppCall (spec config poll_ms) Empty)
       (Check.Service.AppReply (spec config poll_ms) Empty) OE :=
       by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (Check.Service.AppReply (spec config poll_ms) Empty) := fun _ _ => [])
-    (clock : ShopDb → Nat → List Nat := fun _ _ => [])
-    (now_ms : Nat := 0)
-    (workersPerQueue : Nat := 1)
-    (pruneCutoffs : List Int64 := [])
-    (idleRounds : Bool := false)
     (hinit : ShopInv initDb) :
     (Check.Service.model (Check.Service.ofApp (spec config poll_ms) (Web.router config settings)
-      initDb requests observe draws faults outside answers clock now_ms workersPerQueue
-      pruneCutoffs idleRounds)).toSpec.Invariant (fun s => ShopInv s.db) :=
+      initDb requests observe scenario outside answers)).toSpec.Invariant (fun s => ShopInv s.db) :=
   Check.Service.ofApp_invariant (spec config poll_ms) (Web.router config settings) initDb requests
-    observe draws faults outside answers clock now_ms workersPerQueue pruneCutoffs idleRounds
-    hinit (spec_preserves config poll_ms)
+    observe scenario outside answers hinit (spec_preserves config poll_ms)
 
 end Shop

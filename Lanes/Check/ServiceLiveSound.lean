@@ -51,8 +51,10 @@ theorem run_of_not_wrote {eff : Effect} {β : Type} (t : DbM eff S E β) (m : Mo
 /-- What a task after a step saw: nothing, or what a task before it saw and at most one thing
 more, which if a live query's answer is of the database and the commits before the step. -/
 def Grew (s b : State X S A R D) (r' : Running X S A) : Prop :=
-  r'.seen = [] ∨ ∃ r ∈ s.tasks, r'.start = r.start ∧ (r'.seen = r.seen ∨ ∃ saw, r'.seen = r.seen ++ [saw] ∧
-    ∀ db m v sp, saw = .watched db m v sp → db = s.db ∧ v = .ofCount s.commits ∧ b.commits = s.commits)
+  r'.seen = [] ∨ ∃ r ∈ s.tasks, r'.start = r.start ∧ r'.started_ms = r.started_ms ∧
+    (r'.seen = r.seen ∨ ∃ saw, r'.seen = r.seen ++ [saw] ∧
+      ∀ db m v sp, saw = .watched db m v sp →
+        db = s.db ∧ v = .ofCount s.commits ∧ b.commits = s.commits)
 
 /-- A step leaves the database and the count of commits as they were or commits once, and
 each task's memory grows by what it saw of the store before the step. -/
@@ -61,11 +63,12 @@ def Stepped (s b : State X S A R D) : Prop :=
 
 omit [Tables S] in
 theorem Grew.old {s b : State X S A R D} {r : Running X S A} (h : r ∈ s.tasks) : Grew s b r :=
-  .inr ⟨r, h, rfl, .inl rfl⟩
+  .inr ⟨r, h, rfl, rfl, .inl rfl⟩
 
 omit [Tables S] in
 theorem put_stepped {s b₀ : State X S A R D} {i : Nat} {r r' : Running X S A} (hr : r ∈ s.tasks)
-    (saw : Seen S A) (hstart : r'.start = r.start) (hseen : r'.seen = r.seen ++ [saw])
+    (saw : Seen S A) (hstart : r'.start = r.start) (hstarted : r'.started_ms = r.started_ms)
+    (hseen : r'.seen = r.seen ++ [saw])
     (htasks : b₀.tasks = s.tasks)
     (hstore : (b₀.commits = s.commits ∧ b₀.db = s.db) ∨ b₀.commits = s.commits + 1)
     (hsaw : ∀ db m v sp, saw = .watched db m v sp →
@@ -75,7 +78,7 @@ theorem put_stepped {s b₀ : State X S A R D} {i : Nat} {r r' : Running X S A} 
   simp only [Setup.put, htasks] at h₁
   rcases List.mem_or_eq_of_mem_set h₁ with h₁ | rfl
   · exact .old h₁
-  · exact .inr ⟨r, hr, hstart, .inr ⟨saw, hseen, hsaw⟩⟩
+  · exact .inr ⟨r, hr, hstart, hstarted, .inr ⟨saw, hseen, hsaw⟩⟩
 
 variable (app : Setup X S E Q A R D OE)
 
@@ -88,9 +91,9 @@ theorem storeFaults_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A
   rcases h with h | h <;> split at h <;> simp only [List.mem_singleton, Prod.mk.injEq,
     List.not_mem_nil] at h
   · obtain ⟨-, rfl⟩ := h
-    exact put_stepped hr .failed rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
+    exact put_stepped hr .failed rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
   · obtain ⟨-, rfl⟩ := h
-    exact put_stepped hr .unknown rfl rfl (hlose _).1 (.inl ⟨(hlose _).2.1, (hlose _).2.2⟩)
+    exact put_stepped hr .unknown rfl rfl rfl (hlose _).1 (.inl ⟨(hlose _).2.1, (hlose _).2.2⟩)
       (fun _ _ _ _ h => nomatch h)
 
 theorem commit_store {β : Type} (c : TxnM S E β) (s : State X S A R D) :
@@ -124,18 +127,18 @@ theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {
     · exact .inl rfl
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
-    · exact put_stepped hr _ rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
+    · exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
     · exact storeFaults_stepped hr (fun _ => ⟨rfl, rfl, rfl⟩) h
   · next c k heq =>
     simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
-    · exact put_stepped hr _ rfl rfl (commit_store app c s).1 (commit_store app c s).2
+    · exact put_stepped hr _ rfl rfl rfl (commit_store app c s).1 (commit_store app c s).2
         (fun _ _ _ _ h => nomatch h)
     · exact storeFaults_stepped (lose := fun s => { s with lost := s.lost ++ [r] }) hr
         (fun _ => ⟨rfl, rfl, rfl⟩) h
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
-    · refine put_stepped hr _ rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => ?_)
+    · refine put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => ?_)
       simp only [Setup.watched, Seen.watched.injEq] at h
       exact ⟨h.1.symm, h.2.2.1.symm, rfl⟩
     · exact storeFaults_stepped hr (fun _ => ⟨rfl, rfl, rfl⟩) h
@@ -145,13 +148,13 @@ theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {
       refine ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => ?_⟩
       rcases List.mem_or_eq_of_mem_set h₁ with h₁ | rfl
       · exact .old h₁
-      · exact .inr ⟨r, hr, rfl, .inl rfl⟩
+      · exact .inr ⟨r, hr, rfl, rfl, .inl rfl⟩
     · simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
       rcases h with ⟨_, -, _, -, -, rfl⟩ | h
-      · exact put_stepped hr _ rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
+      · exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
       · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
         obtain ⟨-, rfl⟩ := h
-        exact put_stepped hr _ rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
+        exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
 
 variable [BEq X]
 
@@ -159,9 +162,9 @@ variable [BEq X]
 theorem next_stepped {s b : State X S A R D} {l : Label X A OE} (h : (l, b) ∈ app.next s) :
     Stepped s b := by
   simp only [Setup.next, List.mem_append] at h
-  rcases h with ((((h | h) | h) | h) | h) | h
-  · have hstart : ∀ x, Stepped s { s with tasks := s.tasks ++ [{ start := x }] } := fun x =>
-      ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => by
+  rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
+  · have hstart : ∀ x, Stepped s { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms }] } :=
+      fun x => ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => by
         rcases List.mem_append.mp h₁ with h₁ | h₁
         · exact .old h₁
         · obtain rfl := List.mem_singleton.mp h₁; exact .inl rfl⟩
@@ -201,6 +204,14 @@ theorem next_stepped {s b : State X S A R D} {l : Label X A OE} (h : (l, b) ∈ 
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h
     exact ⟨.inl ⟨rfl, rfl⟩, fun r₁ h₁ => .old h₁⟩
+  · unfold Setup.restartSteps at h
+    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨-, rfl⟩ := h
+    exact ⟨.inl ⟨rfl, rfl⟩, fun _ h₁ => nomatch h₁⟩
+  · unfold Setup.dbCrashSteps at h
+    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨-, rfl⟩ := h
+    exact ⟨.inr rfl, fun _ h₁ => nomatch h₁⟩
 
 end Lanes.Check.Service
 
@@ -343,26 +354,32 @@ theorem delivers_same (before : Service.State X S A R D) (l : Service.Label X A 
       (lv.delivers before l s).shown[c]? = some (some (g.version, r)) := by
   unfold Served.delivers
   split
-  · next c₀ r heq =>
-    refine ⟨rfl, rfl, fun c => ?_⟩
-    rw [setClient_shown_at]
-    split
-    · next hc =>
-      subst hc
-      cases hk : s.clients[c₀]? with
-      | none => left; simp [State.shown, hk]
-      | some k =>
-        rcases k.take_shown (lv.got r) r with h | ⟨g, -, hacc, h⟩
-        · left; simp [State.shown, hk, h]
-        · right; exact ⟨k, g, r, heq, rfl, hacc, by simp [h]⟩
-    · exact .inl rfl
-  · next c₀ heq =>
-    refine ⟨rfl, rfl, fun c => .inl ?_⟩
-    rw [setClient_shown_at]
-    split
-    · next hc => subst hc; simp [State.shown]
-    · rfl
-  · exact ⟨rfl, rfl, fun _ => .inl rfl⟩
+  · refine ⟨rfl, rfl, fun c => .inl ?_⟩
+    have hcut : ∀ k : Client R, k.cutFetch.shown = k.shown := fun k => by
+      unfold Client.cutFetch; split <;> rfl
+    simp only [State.shown, List.getElem?_map]
+    cases s.clients[c]? <;> simp [hcut]
+  · split
+    · next c₀ r heq =>
+      refine ⟨rfl, rfl, fun c => ?_⟩
+      rw [setClient_shown_at]
+      split
+      · next hc =>
+        subst hc
+        cases hk : s.clients[c₀]? with
+        | none => left; simp [State.shown, hk]
+        | some k =>
+          rcases k.take_shown (lv.got r) r with h | ⟨g, -, hacc, h⟩
+          · left; simp [State.shown, hk, h]
+          · right; exact ⟨k, g, r, heq, rfl, hacc, by simp [h]⟩
+      · exact .inl rfl
+    · next c₀ heq =>
+      refine ⟨rfl, rfl, fun c => .inl ?_⟩
+      rw [setClient_shown_at]
+      split
+      · next hc => subst hc; simp [State.shown]
+      · rfl
+    · exact ⟨rfl, rfl, fun _ => .inl rfl⟩
 
 theorem baseSteps_step {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ lv.baseSteps s) :
     ∃ bl b, (bl, b) ∈ lv.served.next s.base ∧
@@ -455,12 +472,13 @@ structure Recorded (s : State X S A R D) : Prop where
   length : s.history.length = s.base.commits + 1
   now : s.history[s.base.commits]? = some s.base.db
   seen : ∀ r ∈ s.base.tasks, At s.history r.seen
-  shown : ∀ c v r, s.shown[c]? = some (some (v, r)) → ∃ x seen,
-    lv.sub? x = some c ∧ rest seen (lv.app.task x) = .done r ∧ At s.history seen
+  shown : ∀ c v r, s.shown[c]? = some (some (v, r)) → ∃ t x seen,
+    lv.sub? x = some c ∧ rest seen (lv.app.runTask t x) = .done r ∧ At s.history seen
 
 theorem fetched_some {s₀ : Service.State X S A R D} {l : Service.Label X A OE} {c : Nat} {r : R}
     (h : lv.fetched s₀ l = some (c, some r)) :
-    ∃ r₀ ∈ s₀.tasks, lv.sub? r₀.start = some c ∧ rest r₀.seen (lv.app.task r₀.start) = .done r := by
+    ∃ r₀ ∈ s₀.tasks, lv.sub? r₀.start = some c ∧
+      rest r₀.seen (lv.app.runTask r₀.started_ms r₀.start) = .done r := by
   unfold Served.fetched at h
   split at h
   · next i _ =>
@@ -488,7 +506,7 @@ theorem Recorded.commits {s : State X S A R D} (h : Recorded lv s) {bl : Service
       by rw [hsame, hbase, hcommits, hdb]; exact h.now, fun r' hr' => ?_, ?_⟩, [], by simp [hsame]⟩
     · rw [hsame]
       rw [hbase] at hr'
-      rcases hgrew r' hr' with hnil | ⟨r, hr, -, hseen | ⟨saw, hseen, hsaw⟩⟩
+      rcases hgrew r' hr' with hnil | ⟨r, hr, -, -, hseen | ⟨saw, hseen, hsaw⟩⟩
       · intro db m v spans hmem; rw [hnil] at hmem; cases hmem
       · rw [hseen]; exact h.seen r hr
       · intro db m v spans hmem
@@ -505,7 +523,7 @@ theorem Recorded.commits {s : State X S A R D} (h : Recorded lv s) {bl : Service
         h.length]; simp, fun r' hr' => ?_, ?_⟩, [b.db], hmore⟩
     · rw [hmore]
       rw [hbase] at hr'
-      rcases hgrew r' hr' with hnil | ⟨r, hr, -, hseen | ⟨saw, hseen, hsaw⟩⟩
+      rcases hgrew r' hr' with hnil | ⟨r, hr, -, -, hseen | ⟨saw, hseen, hsaw⟩⟩
       · intro db m v spans hmem; rw [hnil] at hmem; cases hmem
       · rw [hseen]; exact (h.seen r hr).mono _
       · intro db m v spans hmem
@@ -516,8 +534,8 @@ theorem Recorded.commits {s : State X S A R D} (h : Recorded lv s) {bl : Service
           omega
     · intro c v r hc
       rw [hshown] at hc
-      obtain ⟨x, seen, hx, hrest, hat⟩ := h.shown c v r hc
-      exact ⟨x, seen, hx, hrest, hmore ▸ hat.mono _⟩
+      obtain ⟨t, x, seen, hx, hrest, hat⟩ := h.shown c v r hc
+      exact ⟨t, x, seen, hx, hrest, hmore ▸ hat.mono _⟩
 
 /-- **A subscriber is shown answers read at committed versions.** In every state the live model
 reaches, every live query a task in flight was answered, which is every live query of a route
@@ -552,7 +570,7 @@ theorem recorded : (model lv).toSpec.Invariant (Recorded lv) := by
         · rw [hnew] at hc
           obtain ⟨-, rfl⟩ := Prod.mk.inj (Option.some.inj (Option.some.inj hc))
           obtain ⟨r₀, hr₀, hsub, hrest⟩ := fetched_some lv hfetched
-          exact ⟨r₀.start, r₀.seen, hsub, hrest, hmore ▸ (h.seen r₀ hr₀).mono more⟩
+          exact ⟨r₀.started_ms, r₀.start, r₀.seen, hsub, hrest, hmore ▸ (h.seen r₀ hr₀).mono more⟩
       · obtain ⟨hrec, -⟩ := h.commits lv hmem
         exact ⟨hrec.length, hrec.now, hrec.seen, by
           rw [setClient_shown _ _ hf]; exact hrec.shown⟩

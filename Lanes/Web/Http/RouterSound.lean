@@ -24,12 +24,12 @@ namespace Lanes.Http
 
 universe v
 
-variable {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E C A : Type}
+variable {S E : Type} [Db.Tables S] {Cmd : Type → Type v} {C A : Type}
 
 namespace RouteProgram
 
 theorem mapResponse_isDone (f : Response → Response)
-    (e : RouteProgram.Of S Cmd E C A (RouteResult C A)) :
+    (e : RouteProgram.Of S E Cmd C A (RouteResult C A)) :
     (e.mapResponse f).isDone = e.isDone := by
   cases e <;> rfl
 
@@ -37,10 +37,56 @@ end RouteProgram
 
 namespace Router
 
+/-- `Router.prepareRequest` leaves `method`, `path`, `query`, and `arrived_ms` intact on `GET`
+requests (never promoting a `GET` request to a mutating method). -/
+theorem prepareRequest_get (req : Request) (hm : req.method = .get) :
+    (Router.prepareRequest req).method = .get ∧
+      (Router.prepareRequest req).path = req.path ∧
+      (Router.prepareRequest req).query = req.query ∧
+      (Router.prepareRequest req).arrived_ms = req.arrived_ms := by
+  have hmp : ∀ r : Request,
+      (r.parseMultipart).method = r.method ∧
+        (r.parseMultipart).path = r.path ∧
+        (r.parseMultipart).query = r.query ∧
+        (r.parseMultipart).arrived_ms = r.arrived_ms := fun r => by
+    unfold Request.parseMultipart
+    cases r.parsedMultipart with
+    | some _ => exact ⟨rfl, rfl, rfl, rfl⟩
+    | none =>
+      dsimp only
+      cases r.boundary? with
+      | none => exact ⟨rfl, rfl, rfl, rfl⟩
+      | some b =>
+        dsimp only
+        cases Multipart.parse {} b r.body with
+        | ok ps => exact ⟨rfl, rfl, rfl, rfl⟩
+        | error _ => exact ⟨rfl, rfl, rfl, rfl⟩
+  obtain ⟨hm1, hp1, hq1, ha1⟩ := hmp (Router.lowercaseHeaders req)
+  have hm' : ((Router.lowercaseHeaders req).parseMultipart).method = .get := by
+    rw [hm1]; exact hm
+  have hov : Form.overrideMethod ((Router.lowercaseHeaders req).parseMultipart) = .get := by
+    rw [Form.overrideMethod_nonPost (by rw [hm']; decide), hm']
+  exact ⟨hov, hp1, hq1, ha1⟩
+
+/-- When no CORS preflight or trailing-slash redirect applies and `router.findEndpoint req` matches
+`(ep, prog)`, `router.decide req` runs `prog` wrapped in `router.cors` (if any). -/
+theorem decide_of_findEndpoint (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {prog : RouteProgram.Of S E Cmd C A (RouteResult C A)}
+    (hf : router.findEndpoint req = some (ep, prog))
+    (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
+    (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
+    (hnotSubPre : router.subPreflight? req = none := by rfl) :
+    router.decide req =
+      match router.cors with
+      | none => prog
+      | some cfg => prog.mapResponse (cfg.apply req) := by
+  simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre, hf]
+  cases router.cors <;> rfl
+
 /-- Every endpoint returned by `Router.findEndpoint` belongs to `router.endpoints` and
 matched either `router.normalizeReq req` or its `HEAD → GET` fallback on an `allowHead` endpoint. -/
-theorem findEndpoint_mem (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+theorem findEndpoint_mem (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)}
     (h : router.findEndpoint req = some (ep, eff)) :
     ep ∈ router.endpoints ∧
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
@@ -74,8 +120,8 @@ theorem findEndpoint_mem (router : Router S Cmd E C A) (req : Request)
 
 /-- `HEAD → GET` fallback in `Router.findEndpoint` never runs an endpoint with `allowHead = false`
 (such as `Endpoint.write (allowGet := true)`). -/
-theorem findEndpoint_head_allowHead (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+theorem findEndpoint_head_allowHead (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)}
     (h : router.findEndpoint req = some (ep, eff))
     (hnotDirect : ep.run router.proxy (router.normalizeReq req) = none) :
     req.method = .head ∧ ep.allowHead = true := by
@@ -109,8 +155,8 @@ theorem findEndpoint_head_allowHead (router : Router S Cmd E C A) (req : Request
 /-- **Universal route-property combinator (`Router.forall_routes`)**: if `P` holds on every
 immediate `.done (.response resp)`, is preserved by `RouteProgram.mapResponse`, and holds on every
 matched endpoint's effect across all mounted sub-routers, then `P (router.decide req)` holds. -/
-theorem forall_routes (router : Router S Cmd E C A) (req : Request)
-    (P : RouteProgram.Of S Cmd E C A (RouteResult C A) → Prop)
+theorem forall_routes (router : Router S E Cmd C A) (req : Request)
+    (P : RouteProgram.Of S E Cmd C A (RouteResult C A) → Prop)
     (hpure : ∀ resp, P (.done (.response resp)))
     (hmap : ∀ f e, P e → P (e.mapResponse f))
     (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
@@ -155,8 +201,8 @@ theorem forall_routes (router : Router S Cmd E C A) (req : Request)
 request directly matches a mounted endpoint with `auth = .required` and `verifyOk = false`
 (within `body_max`), `router.decide req` returns `.done (.response ...)` without touching DB,
 crypto, HTTP, or outside calls. -/
-theorem decide_requires_auth (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+theorem decide_requires_auth (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hauth : ep.auth = .required)
@@ -178,8 +224,8 @@ theorem decide_requires_auth (router : Router S Cmd E C A) (req : Request)
 
 /-- **CSRF enforcement across all mounted sub-routers**: a mutating request failing CSRF on a
 matched mounted endpoint immediately returns `.done (.response (onForbidden))`. -/
-theorem decide_enforces_csrf (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+theorem decide_enforces_csrf (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hcsrf : ep.policy.csrf = true)
@@ -204,8 +250,8 @@ theorem decide_enforces_csrf (router : Router S Cmd E C A) (req : Request)
 
 /-- **Body-limit enforcement across all mounted sub-routers**: an oversized request on a matched
 mounted endpoint immediately returns `.done (.response (onTooLarge))` (`413`). -/
-theorem decide_enforces_maxBody (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)} {limit : Nat}
+theorem decide_enforces_maxBody (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)} {limit : Nat}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hlim : ep.policy.body_max = some limit)
@@ -227,8 +273,8 @@ theorem decide_enforces_maxBody (router : Router S Cmd E C A) (req : Request)
 /-- **AuthZ enforcement across all mounted sub-routers**: when a verified user lacks the required
 role (`authzOk = false` with pure `hasCheckDb = false`), `router.decide req` immediately returns
 `.done (.response (onForbidden))`. -/
-theorem decide_enforces_authz (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+theorem decide_enforces_authz (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hdb : ep.hasCheckDb = false)
@@ -253,13 +299,13 @@ theorem decide_enforces_authz (router : Router S Cmd E C A) (req : Request)
 
 /-- **DB-backed AuthZ & session-revocation enforcement across all mounted sub-routers
 (`Router.decide_enforces_authz_checkDb`).**
-When a matched endpoint uses `checkDb` (`hasCheckDb = true`, `verifyOk = true`, passing body-size
-and CSRF checks), `router.decide req` issues only the single read-only `checkDb` query `q` and its
-continuation immediately returns `onForbidden` (`403`) whenever `checkDbVerdict = .forbidden`,
+When a matched endpoint uses `AuthResolver.db` (`hasCheckDb = true`, `verifyOk = true`, passing
+body-size and CSRF checks), `router.decide req` issues only the single read-only session query `q`
+and its continuation immediately returns `onForbidden` (`403`) whenever `checkDbVerdict = .forbidden`,
 `onUnauthenticated` (`401`) whenever `checkDbVerdict = .revoked` under `auth = .required`,
 and `503`/`504` on store `.failed`/`.unknown`, never running the handler or any write command. -/
-theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Request)
-    {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
+theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteProgram.Of S E Cmd C A (RouteResult C A)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hdb : ep.hasCheckDb = true)
@@ -271,7 +317,7 @@ theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Reque
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
     (hnotSubPre : router.subPreflight? req = none := by rfl) :
     ∃ (β : Type) (q : Db.QueryM S E β)
-      (k : Db.Outcome E β → RouteProgram.Of S Cmd E C A (RouteResult C A)),
+      (k : Db.Outcome E β → RouteProgram.Of S E Cmd C A (RouteResult C A)),
       router.decide req = .query q k ∧
       (∀ db m, ep.checkDbVerdict db m (router.normalizeReq req) = .forbidden →
         match q.runQuery m db with
@@ -321,7 +367,7 @@ theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Reque
 If every mounted endpoint in `router` produces an effect satisfying `RouteProgram.CommandsHold Allowed`
 (which holds vacuously for every `Endpoint.read` and `Endpoint.static` route), then every write
 command `.txn c` reachable in `router.decide req` satisfies `Allowed c`. -/
-theorem commands_allowed (router : Router S Cmd E C A) (req : Request)
+theorem commands_allowed (router : Router S E Cmd C A) (req : Request)
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
@@ -335,7 +381,7 @@ theorem commands_allowed (router : Router S Cmd E C A) (req : Request)
 /-- **`405 Method Not Allowed` theorem**: whenever no endpoint matches `req`'s method+path (and
 no CORS preflight or trailing-slash redirect applies), if at least one mounted endpoint matches
 the path under another method, `router.decide req` returns `onMethodNotAllowed` with `Allow`. -/
-theorem methodNotAllowed_405 (router : Router S Cmd E C A) (req : Request)
+theorem methodNotAllowed_405 (router : Router S E Cmd C A) (req : Request)
     (hnone : router.findEndpoint req = none)
     (hallowed : (router.allowedMethods req.path).isEmpty = false)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
@@ -350,7 +396,7 @@ theorem methodNotAllowed_405 (router : Router S Cmd E C A) (req : Request)
 
 /-- **Trailing-slash redirect theorem**: under `trailingSlash = .redirect`, any non-preflight
 request whose path has a trailing slash immediately receives `308` to the canonical target. -/
-theorem trailingSlash_redirect_308 (router : Router S Cmd E C A) (req : Request)
+theorem trailingSlash_redirect_308 (router : Router S E Cmd C A) (req : Request)
     {target : String} (hredir : router.trailingSlash.redirectTarget? req = some target)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl) :
     router.decide req = .done (.response (Cors.applyOpt router.cors req (Response.redirect target 308))) := by
@@ -360,7 +406,7 @@ theorem trailingSlash_redirect_308 (router : Router S Cmd E C A) (req : Request)
 capable of matching `req` (directly or via `HEAD → GET`) requires auth, rejects `req`'s
 credentials, and accepts `req`'s body size, then `(router.decide req).isDone = true` (zero
 DB/crypto/HTTP/streaming/outside-call effects). -/
-theorem forall_routes_auth_pure (router : Router S Cmd E C A) (req : Request)
+theorem forall_routes_auth_pure (router : Router S E Cmd C A) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
       ep.matchesReq r = true →
@@ -392,7 +438,7 @@ theorem forall_routes_auth_pure (router : Router S Cmd E C A) (req : Request)
 `req` (directly or via `HEAD → GET`) requires auth and rejects `req`'s credentials, then
 `(router.decide req).isDone = true` (zero DB/crypto/HTTP/outside-call effects), regardless of
 request body size (oversized bodies are already rejected with `413` before auth). -/
-theorem forall_protected_routes (router : Router S Cmd E C A) (req : Request)
+theorem forall_protected_routes (router : Router S E Cmd C A) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
       ep.matchesReq r = true →
@@ -428,7 +474,7 @@ request (`req.method.isMutating = true`), if every endpoint matching `router.nor
 either requires auth and rejects `req`'s credentials, or enforces CSRF (`policy.csrf = true`)
 and fails `csrfOk`, then `(router.decide req).isDone = true` (zero DB/crypto/HTTP/outside-call
 effects), regardless of body size or auth status. -/
-theorem forall_mutating_routes (router : Router S Cmd E C A) (req : Request)
+theorem forall_mutating_routes (router : Router S E Cmd C A) (req : Request)
     (hmut : req.method.isMutating = true)
     (hroutes : ∀ ep ∈ router.endpoints,
       ep.matchesReq (router.normalizeReq req) = true →
@@ -546,11 +592,11 @@ theorem defaultCheckCsrf_anon_missing_cookie (keys : Option Auth.Keys) (origin :
 
 section Scheme
 
-variable (scheme : AuthScheme S U E) (req : Request)
+variable {Cred : Type} (scheme : AuthScheme S U E Cred) (req : Request)
 
 /-- A scheme without `customCheckCsrf` checks CSRF with `defaultCheckCsrf` over its own fields. -/
 theorem AuthScheme.checkCsrf_eq_default (hc : scheme.customCheckCsrf = none)
-    (auth : Option (AuthenticatedAs U)) :
+    (auth : Option (AuthenticatedAs Cred)) :
     scheme.checkCsrf req auth = defaultCheckCsrf scheme.keys scheme.origin scheme.anonCsrf
       scheme.csrfField scheme.csrfHeader req auth := by
   simp [AuthScheme.checkCsrf, hc]
@@ -558,20 +604,20 @@ theorem AuthScheme.checkCsrf_eq_default (hc : scheme.customCheckCsrf = none)
 /-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
 requests. -/
 theorem checkCsrf_none_origin (hc : scheme.customCheckCsrf = none) (h : scheme.origin = none)
-    (auth : Option (AuthenticatedAs U)) (hnotBearer : auth.all (·.viaCookie) = true) :
+    (auth : Option (AuthenticatedAs Cred)) (hnotBearer : auth.all (·.viaCookie) = true) :
     scheme.checkCsrf req auth = false := by
   rw [scheme.checkCsrf_eq_default req hc, h]
   exact defaultCheckCsrf_none_origin _ _ _ _ _ _ hnotBearer
 
 /-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
 CSRF checks. -/
-theorem checkCsrf_bearer (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs U}
+theorem checkCsrf_bearer (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs Cred}
     (hbearer : a.viaCookie = false) : scheme.checkCsrf req (some a) = true := by
   rw [scheme.checkCsrf_eq_default req hc]
   exact defaultCheckCsrf_bearer _ _ _ _ _ _ hbearer
 
 /-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
-theorem checkCsrf_cookie_none_keys (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs U}
+theorem checkCsrf_cookie_none_keys (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs Cred}
     (hcookie : a.viaCookie = true) (hk : scheme.keys = none) :
     scheme.checkCsrf req (some a) = false := by
   rw [scheme.checkCsrf_eq_default req hc, hk]
@@ -580,7 +626,7 @@ theorem checkCsrf_cookie_none_keys (hc : scheme.customCheckCsrf = none) {a : Aut
 /-- `checkCsrf` fails closed for anonymous and cookie-authenticated requests when both `Origin`
 and `Sec-Fetch-Site` headers are absent. -/
 theorem checkCsrf_missing_origin_headers (hc : scheme.customCheckCsrf = none)
-    (auth : Option (AuthenticatedAs U)) (hnotBearer : auth.all (·.viaCookie) = true)
+    (auth : Option (AuthenticatedAs Cred)) (hnotBearer : auth.all (·.viaCookie) = true)
     (ho : req.headerValues "origin" = []) (hs : req.headerValues "sec-fetch-site" = []) :
     scheme.checkCsrf req auth = false := by
   rw [scheme.checkCsrf_eq_default req hc]

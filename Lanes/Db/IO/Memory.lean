@@ -145,7 +145,7 @@ private def watchQuery (db : Database) {S E α : Type} [Tables S] (moment : Mome
 `db.declareSchema` before serving. -/
 def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
   let driver (counts : Option Counts) :
-      Driver S (fun R => String × TxnM S E R) E := {
+      Driver S E (fun R => String × TxnM S E R) := {
     query := fun _ kind moment q onDone => do onDone (← db.runQuery moment q kind counts)
     watchQuery := some fun _ kind moment q onDone => do
       onDone (← db.watchQuery moment q liveTables kind counts)

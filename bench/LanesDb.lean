@@ -87,9 +87,9 @@ def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
   | .aborted _ | .failed _ => .text "failed\n" 503
   | .unknown _ => .text "unknown\n" 504
 
-def router (live : Bool) : Http.Router BenchDb BenchCmd String :=
+def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.SubRouter BenchDb BenchCmd Unit String := {
+  let sub : Http.SubRouter BenchDb String BenchCmd := {
     endpoints := [
       .write "hello" helloRoute .anon p (fun () () _ () => do
         return renderOutcome (← Http.RouteProgram.runCmd .hello)) (allowGet := true),

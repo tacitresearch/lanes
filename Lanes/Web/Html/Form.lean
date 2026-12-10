@@ -324,11 +324,11 @@ def methodOverride? : Method → Option String
 def methodField (method : String) (name : String := "_method") : Html :=
   .element "input" [⟨"type", some "hidden"⟩, ⟨"name", some name⟩, ⟨"value", some method⟩] []
 
-/-- Resolve a plain HTML form's `_method` override (`PUT`, `PATCH`, `DELETE`) on a `POST` request.
-Non-`POST` requests and unknown values are left unchanged so `GET` can never be promoted to a
-mutating method. -/
+/-- Resolve a plain HTML form's `_method` override (`PUT`, `PATCH`, `DELETE`) on a `POST` request
+carrying a form body (`req.isFormBody`). Non-`POST` requests, non-form bodies, and unknown values
+are left unchanged so `GET` or non-form payloads can never be promoted to a mutating method. -/
 def overrideMethod (req : Request) (field : String := "_method") : Method :=
-  if req.method != .post then req.method
+  if req.method != .post || !req.isFormBody then req.method
   else
     match (req.form.lookup field).map String.toUpper with
     | some "PUT" => .put
@@ -409,5 +409,10 @@ theorem overrideMethod_nonPost {req : Request} (h : req.method ≠ .post) (field
   have hne : (req.method != .post) = true := by
     cases hm : req.method <;> simp_all
   simp [overrideMethod, hne]
+
+/-- `overrideMethod` never changes a request's HTTP method when the body is not a form. -/
+theorem overrideMethod_nonForm {req : Request} {field : String} (h : req.isFormBody = false) :
+    overrideMethod req field = req.method := by
+  simp [overrideMethod, h]
 
 end Lanes.Form

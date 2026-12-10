@@ -73,7 +73,7 @@ instance : Inhabited Slot := ⟨.free⟩
 
 inductive Work where
   | arrive (who : Who) (request : Request) (answer : Response → BaseIO Unit)
-  | answer (who : Who) (response : Response)
+  | answer (who : Who) (reply : who.kind.Answer)
   | gate (answer : ReqId × Response)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
@@ -83,7 +83,7 @@ structure Core where
   config : ServerConfig
   conn : Conn.Config
   gate : GateConfig
-  /-- Applied once to every request before it enters the gate. -/
+  /-- Applied once to every request admitted by the gate. -/
   prepare : Request → Request
   loop : UInt32
   /-- The reading end of the pipe the acceptor gives this core its connections through. -/
@@ -170,7 +170,7 @@ def perform (core : Core) (acts : List (Gate.Act (ReqId × Request))) : BaseIO U
     match act with
     | .respond id response =>
       if let some waiter ← core.waiting.modifyGet (·.answer id) then waiter response
-    | .forward (id, request) => core.served.enter id request
+    | .forward (id, request) => core.served.enter id (core.prepare request)
     | .arm id =>
       let due := (← core.now_ms.get) + core.gate.requestTimeout_ms
       core.deadlineAt.modify (·.insert id due)
@@ -179,8 +179,8 @@ def perform (core : Core) (acts : List (Gate.Act (ReqId × Request))) : BaseIO U
       core.deadlineAt.modify (·.erase id)
   core.publish
 
-/-- Hand an already-prepared `request` to the gate, with what waits for its answer, which is given
-the id it entered with: that id. -/
+/-- Hand `request` to the gate, with what waits for its answer, which is given the id it entered
+with: that id. -/
 def enterPrepared (core : Core) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
     BaseIO ReqId := do
   let id ← core.waiting.modifyGet fun w => w.wait (answer w.next)
@@ -286,8 +286,8 @@ private def step (core : Core) (socket : UInt32) (line : Line) (event : Conn.Eve
         fun response => core.todo (.answer who response)
     | .pull seq index headId head after =>
       let head := { head with arrived_ms := ← core.wall_ms.get, peerAddr := peer }
-      let response ← core.served.pull headId head index after
-      core.todo (.answer { handle, seq, kind := .pull index } response)
+      let part ← core.served.pull headId head index after
+      core.todo (.answer { handle, seq, kind := .pull index } part)
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then
@@ -407,12 +407,15 @@ private def httpReady (core : Core) (socket : UInt32) (line : Line) (flags : UIn
   if flags &&& 4 != 0 then line := { line with hungUp := true }
   core.settle socket (← core.pump socket line)
 
-def answer (core : Core) (who : Who) (response : Response) : BaseIO Unit := do
-  let entered ← core.entered.modifyGet fun m =>
-    (m[(who.handle, who.seq)]?, m.erase (who.handle, who.seq))
-  let opened := match entered, Stream.mode? response with
-    | some id, some _ => some id
-    | some _, none | none, _ => none
+def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := do
+  let opened ← (fun (k : Streaming.Kind) (r : k.Answer) => match k, r with
+    | .whole, response => do
+      let entered ← core.entered.modifyGet fun m =>
+        (m[(who.handle, who.seq)]?, m.erase (who.handle, who.seq))
+      pure <| match entered, Stream.mode? response with
+        | some id, some _ => some id
+        | some _, none | none, _ => none
+    | .pull _, _ => pure none) who.kind reply
   let unopened : BaseIO Unit := do
     if let some id := opened then core.served.closed id
   match ← take core.slots who.handle.socket with
@@ -424,7 +427,7 @@ def answer (core : Core) (who : Who) (response : Response) : BaseIO Unit := do
     let line := match opened with
       | some id => { line with heads := line.heads.enter line.conn.written who.seq id }
       | none => line
-    let line ← core.react who.handle.socket line (who.kind.event who.seq response)
+    let line ← core.react who.handle.socket line (who.kind.event who.seq reply)
     if !line.conn.streamOpen who.seq && line.streamId != opened then unopened
     core.settle who.handle.socket (← core.pump who.handle.socket line)
   | .store =>
@@ -481,7 +484,7 @@ private def acceptDirect (core : Core) (listener : UInt32) : BaseIO Unit := do
 
 def arrive (core : Core) (who : Who) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit := do
-  let id ← core.enterPrepared (core.prepare request) fun _ => answer
+  let id ← core.enterPrepared request fun _ => answer
   core.entered.modify (·.insert (who.handle, who.seq) id)
 
 def received (core : Core) (answer : ReqId × Response) : BaseIO Unit := do
@@ -542,7 +545,7 @@ def drain (core : Core) : BaseIO Unit := do
     for w in work do
       match w with
       | .arrive who request answer => core.arrive who request answer
-      | .answer who response => core.answer who response
+      | .answer who reply => core.answer who reply
       | .gate a => core.received a
 
 def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
@@ -613,7 +616,7 @@ private def halt (core : Core) : BaseIO Unit := do
 /-- Check connection deadlines, O(k log n) `TimerQueue` gate/offload expirations, and backend tick. -/
 def tick (core : Core) : BaseIO Unit := do
   let now ← core.now_ms.get
-  if (← core.shared.phase.get) != 0 && !(← core.stopped.get) then core.halt
+  if (← core.shared.phase.get) == .stopping && !(← core.stopped.get) then core.halt
   core.expireCalls
   for (socket, gen) in (← core.active.get).toList do
     match ← take core.slots socket with

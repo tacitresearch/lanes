@@ -9,13 +9,13 @@ public import Lanes.Db.Query
 /-!
 # A Lean type as columns
 
-What `lanes_data … table …` (`Lanes/Data/Declare.lean`) derives a `TableOf` with. A field's type
+What `lanes_data … table …` (`Lanes/Data/Declare.lean`) derives a `TableCodec` with. A field's type
 is stored in one column (`ColumnOf`): `Int64`, `ByteArray`, `String` and `Bool`, subtypes and
 isomorphic types thereof (such as finite enums), never `NULL`, or `Option` of one, nullable, with
 `none` as `NULL`. A structure is its fields' columns, one after another (`Columns`), and each
 piece carries both laws, so a derived table has both by construction: a value reads back from its
-row (`TableOf.ofRow_toRow`), and a row that reads back is the row of what it read
-(`Columns.toRow_of_ofRow`).
+row (`TableCodec.ofRow_toRow`), and a row that reads back is the row of what it read
+(`TableCodec.toRow_of_ofRow`).
 
 `TableCodec` pairs a table's row codec, primary-key codec, and row-decode injectivity for `DbM`
 `TableRef` lenses, and `ColOf` wraps each column with its Lean getter, setter, and SQL index.
@@ -310,10 +310,10 @@ def map (c : Columns β) (to : α → β) (back : β → α) (h : ∀ a, back (t
 def tableCodec {K V : Type} (c : Columns V) (name : String) (key : Nat)
     (indexes : List Index) (unlogged : Bool)
     (kc : Columns K) (keyOf : V → K)
-    (hkey : ∀ a, kc.write (keyOf a) =
-      ({ name, columns := c.columns, key, indexes, unlogged } : Table).keyOf (c.write a)) :
+    (hkey : ∀ a, kc.write (keyOf a) = (c.write a).take key)
+    (live : Bool := false) :
     TableCodec K V where
-  table := { name, columns := c.columns, key, indexes, unlogged }
+  table := { name, columns := c.columns, key, indexes, live, unlogged }
   toRow := c.write
   ofRow r :=
     match c.read r with
@@ -357,12 +357,14 @@ def tableCodec {K V : Type} (c : Columns V) (name : String) (key : Nat)
 @[simp] theorem map_write (c : Columns β) (to : α → β) (back : β → α) (h h') (a : α) :
     (c.map to back h h').write a = c.write (to a) := rfl
 @[simp] theorem tableCodec_toRow {K V : Type} (c : Columns V) (name : String) (key : Nat)
-    (indexes : List Index) (unlogged : Bool) (kc : Columns K) (keyOf : V → K) (hkey) :
-    (c.tableCodec name key indexes unlogged kc keyOf hkey).toRow = c.write := rfl
+    (indexes : List Index) (unlogged : Bool) (kc : Columns K) (keyOf : V → K) (hkey)
+    (live : Bool := false) :
+    (c.tableCodec name key indexes unlogged kc keyOf hkey live).toRow = c.write := rfl
 @[simp] theorem tableCodec_table {K V : Type} (c : Columns V) (name : String) (key : Nat)
-    (indexes : List Index) (unlogged : Bool) (kc : Columns K) (keyOf : V → K) (hkey) :
-    (c.tableCodec name key indexes unlogged kc keyOf hkey).table =
-      { name, columns := c.columns, key, indexes, unlogged } := rfl
+    (indexes : List Index) (unlogged : Bool) (kc : Columns K) (keyOf : V → K) (hkey)
+    (live : Bool := false) :
+    (c.tableCodec name key indexes unlogged kc keyOf hkey live).table =
+      { name, columns := c.columns, key, indexes, live, unlogged } := rfl
 
 end Columns
 
