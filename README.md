@@ -19,10 +19,12 @@ IO, the **exact code you deploy** runs through in-memory HTTP tests, property se
 deterministic simulation (DST), exhaustive model checking, and Lean 4 kernel proofs.
 
 > [!NOTE]
-> **Status (`v0.1.0`):** Every claim and design limit is cataloged in `docs/CLAIMS.md`, and every
-> unproved runtime or C file is tracked in `TRUSTED.md`. Linux and macOS are primary platforms;
-> Windows (`wepoll`) is experimental. WebSocket routes are scheduled for `v0.2` (the proved RFC 6455
-> codec ships today).
+> **Status (`v0.1.0` — early, experimental):** Lanes is a young, experimental framework under active
+> development — expect rough edges, breaking API changes before `1.0`, and bugs (especially in
+> unproved runtime and adapter layers). Every verified claim and design limit is listed in
+> `docs/CLAIMS.md`, and every unproved runtime or C file is tracked in `TRUSTED.md`. Linux and macOS
+> are primary platforms; Windows (`wepoll`) is experimental. WebSocket routes are scheduled for
+> `v0.2` (the proved RFC 6455 codec ships today).
 
 ---
 
