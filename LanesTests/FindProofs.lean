@@ -10,7 +10,7 @@ namespace LanesTests.Find
 
 open Lanes Lanes.Db Lanes.Find
 
-def counted : Find.Typed.Counterexample (handler { voteTwice := true }) [Linked, Counted] where
+def counted : Find.Db.Counterexample (handler { voteTwice := true }) [Linked, Counted] where
   before :=
     { stories := TableMap.empty.upsert 0 { id := 0, score := 1 }
       votes := TableMap.empty.upsert (0, "a") { story := 0, voter := "a" } }

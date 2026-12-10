@@ -80,7 +80,7 @@ private def listDueSkipsCorruptPayloadTest : Bool :=
       attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
   let db1 : LanesTests.Standalone.JobsDb "adv_jobs" :=
     { jobs := (TableMap.empty.upsert 1 goodRow).upsert 2 badRow }
-  ((q.listDueM (E := String) 100 10).runQuery {} db1).toOption == some [1, 2]
+  ((q.listDue (E := String) 100 10).runQuery {} db1).toOption == some [1, 2]
 
 private def richScanValidationTest : Bool :=
   let t := pairRows.table
@@ -199,7 +199,7 @@ private def rfcHeadSseDefaultsTest : Bool :=
     method := .options, path := ["items"],
     headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
   let preResp := corsCfg.preflight? preReq
-  let getRoute : TypedRoute Unit := TypedRoute.get (.seg "items")
+  let getRoute : Route Unit := Route.get (.seg "items")
   let router : Http.Router Unit (Db.TxnM Unit String) :=
     ({ Http.Router.empty (S := Unit) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
@@ -236,7 +236,7 @@ def tests : List (String × Bool) :=
     ("adversarial: LiveWatch handles 10,000 watches + .lost + .tick linearly", liveWatch10kTest),
     ("adversarial: Jobs.Config.backoff caps exponent and Config.spent rejects negative Int64",
       jobsBackoffAndSpentTest),
-    ("adversarial: Jobs.Queue.listDueM skips corrupt payloads",
+    ("adversarial: Jobs.Queue.listDue skips corrupt payloads",
       listDueSkipsCorruptPayloadTest),
     ("adversarial: RichScan.valid rejects OOB cols, over-limit, bad order, and over-in_max",
       richScanValidationTest),

@@ -35,7 +35,7 @@ def cfg : Lease.Config Said := { jobs := jobsCfg, attempt_ms := 50, finish_retri
 /-- The table with a job of each id, due at 0, run again every `every_ms` if that is not 0. -/
 def table (ids : List Int64) (every_ms : Int64 := 0) : JDb :=
   ids.foldl (init := (∅ : JDb)) fun db id =>
-    match (q.enqueueWithIdM (E := String) { id, key := s!"k{id.toInt}", work := "w", due_ms := 0, every_ms } (fun why => why)).run {} (fun _ => 0) 0 db with
+    match (q.enqueueWithId (E := String) { id, key := s!"k{id.toInt}", work := "w", due_ms := 0, every_ms } (fun why => why)).run {} (fun _ => 0) 0 db with
     | .ok (_, db', _) => db'
     | .error _ => db
 
@@ -163,16 +163,16 @@ theorem one_lease (faults : Service.Faults) (said : List Said) :
   Lease.oneLease (Queue.KeyIndexed.clash_same q (LanesTests.Standalone.jobs_keyIndexed "jobs" .text))
     table_idWell
     (Queue.KeyIndexed.keyNoClash q (LanesTests.Standalone.jobs_keyIndexed "jobs" .text) table_idWell (by decide +kernel))
-    (Queue.LeaseBoundM.of_all q (by decide +kernel)) (fun _ => trivial) (fun _ => Queue.LeaseKeepsM.pure q ())
-    fun _ => Queue.BoundKeepsM.pure q ()
+    (Queue.LeaseBound.of_all q (by decide +kernel)) (fun _ => trivial) (fun _ => Queue.LeaseKeeps.pure q ())
+    fun _ => Queue.BoundKeeps.pure q ()
 
 /-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as
 `ok`, a refusal of a repeat not being one. -/
 theorem done_answered (faults : Service.Faults) (said : List Said) :
     (Service.model (app faults said)).toSpec.Invariant fun w => Lease.DoneAnswered (view w) = true :=
-  Lease.doneAnswered table_idWell (q.not_doneM_of_all (by decide +kernel))
+  Lease.doneAnswered table_idWell (q.not_done_of_all (by decide +kernel))
     (Lease.records effects _ _ fun a h => by cases a <;> simp_all [cfg, classify])
-    (fun _ => trivial) (fun _ => Queue.KeepsM.pure q ()) fun _ => Queue.KeepsDoneM.pure q ()
+    (fun _ => trivial) (fun _ => Queue.Keeps.pure q ()) fun _ => Queue.KeepsDone.pure q ()
 
 def tests (_ : Unit) : List (String × Bool) :=
   let safe := safety

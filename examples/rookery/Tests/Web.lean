@@ -69,7 +69,7 @@ def seededDb : RookeryDb :=
   let db1 := match (signUpTxn Rookery.Check.config "ann" stored false).run {} (fun i => Int64.ofNat i) 0 db0 with
     | .ok (_, d, _) => d
     | .error _ => db0
-  let db2 := match (Auth.Rows.Sessions.openM (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000).run
+  let db2 := match (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000).run
       {} (fun i => Int64.ofNat i) 0 db1 with
     | .ok (_, d, _) => d
     | .error _ => db1

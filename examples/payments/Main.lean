@@ -55,5 +55,5 @@ def main (args : List String) : IO UInt32 := do
   let config : Config :=
     { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
   let cfg := Serve.appConfig config s.stripe { webhookSecret := s.webhookSecret }
-    (stores := [Postgres.App.backend]) (env := some s.env)
+    (stores := [Postgres.App.store]) (env := some s.env)
   Serve.run cfg args

@@ -5,7 +5,7 @@ import Lanes.Services.Postgres
 import Lanes.Services.Sqlite
 
 /-!
-`lake test`: the model check of `Counter.service`, typed `Find.Typed` counterexample search, pure
+`lake test`: the model check of `Counter.service`, typed `Find.Db` counterexample search, pure
 `Loopback` tests, proof & axiom gate build, and live HTTP tests on real `Site.serve` against Memory, SQLite, and
 PostgreSQL (including 2-instance stateless live query invalidation when `LANES_POSTGRES` is set).
 -/
@@ -18,7 +18,7 @@ def testOrigin : String := "http://127.0.0.1"
 
 def sharedLiveKey : ByteArray := "counter-shared-live-key-thirty-two-bytes!".toUTF8
 
-/-! ## Typed counterexample search (`Find.Typed`) -/
+/-! ## Typed counterexample search (`Find.Db`) -/
 
 def candidateRows : List (String × Count) :=
   let names := ["main", "other"]
@@ -26,10 +26,10 @@ def candidateRows : List (String × Count) :=
   names.flatMap fun n => vals.map fun v => (n, { name := n, value := v })
 
 def candidateDbs : List CounterDb :=
-  (Find.Typed.tableMaps candidateRows 2).map fun m => { counts := m }
+  (Find.Db.tableMaps candidateRows 2).map fun m => { counts := m }
 
 def searches : List Find.Search :=
-  let problem : Find.Typed.Problem CounterDb Unit Count CounterError := {
+  let problem : Find.Db.Problem CounterDb Unit Count CounterError := {
     handler := fun _ () => (cmdHandler config).run .increment
     invariants := [within config]
     dbs := candidateDbs
@@ -160,7 +160,7 @@ def inMemory : IO (List (String × Bool)) := do
   let store := mem.store CounterDb CounterError liveTables
   let liveOpts : Http.Live.Options :=
     { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
-  let opts : Http.ServeOptions :=
+  let opts : Http.RouterOptions :=
     { live := liveOpts, announcements := some { listen := mem.listen }, metrics := counts.metrics }
   let server : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
@@ -235,7 +235,7 @@ def inMemory : IO (List (String × Bool)) := do
   let sqExit ← try
     App.run
       { app with
-        stores := [Sqlite.App.backend]
+        stores := [Sqlite.App.store]
         env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
         waitForStop := some fun srv => do
           IO.sleep 50
@@ -336,7 +336,7 @@ def onPostgres : IO (List (String × Bool)) := do
   if addr.isEmpty then return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
   let .ok pg ← postgresConfig addr
     | return [("LANES_POSTGRES is host:port, URI, or conninfo", false)]
-  let resetErrs ← (Postgres.Database.once pg (Postgres.Typed.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
+  let resetErrs ← (Postgres.Database.once pg (Postgres.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
   unless resetErrs.isEmpty do
     return [(s!"counter: postgres reset failed: {resetErrs}", false)]
   -- Two instances starting concurrently run schema-generated DDL once and both succeed.

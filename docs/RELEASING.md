@@ -42,9 +42,8 @@ module without that line is stable. `lanes lint` does not check this yet.
 
 ## Checklist
 
-1. Check the guards are at zero: `LanesCli/twins-baseline.txt`, `LanesCli/kept-baseline.txt`
-   and `LanesCli/seams-baseline.txt` are empty, `LanesCli/reach/proved-runs-baseline.txt` holds
-   only its header, and every open issue labelled `known-limit` is fixed or named in the notes.
+1. Check that `lake exe lanes lint` and `lake exe lanesReach --names` pass with zero findings,
+   and that every open issue labelled `known-limit` is fixed or named in the notes.
 2. Write the release's notes: the net change since the last tag, from the pull requests merged
    since (`git log --merges vPREV..HEAD`, each with its description). Something added and taken
    out again between releases is not in them. Keep them short: one line per change a user

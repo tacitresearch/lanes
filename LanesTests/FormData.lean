@@ -50,7 +50,7 @@ def request (b : String) (parts : List Part) : Request :=
   { method := .post, path := ["upload"], body := write b parts
     headers := [("content-type", s!"multipart/form-data; boundary=\"{b}\"")] }
 
-def uploadRoute : TypedRoute Unit := TypedRoute.post (.seg "upload")
+def uploadRoute : Route Unit := Route.post (.seg "upload")
 
 /-- Answers a form with its text fields and the name, type and size of its file. -/
 def formRouter : Http.Router Unit (Db.TxnM Unit String) :=

@@ -203,7 +203,7 @@ def onPostgres : IO (List (String × Bool)) := do
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let pgMigrations := Db.Migration.postgresFiles migrations
-  let errors ← (Postgres.Database.once client (Postgres.Typed.reset ChatDb.schema (pgMigrations.map (·.1)))).block
+  let errors ← (Postgres.Database.once client (Postgres.reset ChatDb.schema (pgMigrations.map (·.1)))).block
   unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
   let startInstance : IO (Option (UInt16 × Std.Async.Async Unit)) := do
     let db ← Postgres.Database.open

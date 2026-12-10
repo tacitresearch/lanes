@@ -66,9 +66,9 @@ def runCmd {R : Type} : BenchCmd R → BenchTxn R
   | .hello => helloTxn
   | .write connection => writeTxn connection
 
-def helloRoute : Http.TypedRoute Unit Unit := .get .root
-def readRoute : Http.TypedRoute Nat Unit := .get ("read" /> .nat)
-def writeRoute : Http.TypedRoute Nat Unit := .get ("write" /> .nat)
+def helloRoute : Http.Route Unit Unit := .get .root
+def readRoute : Http.Route Nat Unit := .get ("read" /> .nat)
+def writeRoute : Http.Route Nat Unit := .get ("write" /> .nat)
 
 def withLiveHeaders (resp : Http.Response) (tok? : Option Http.LiveToken) : Http.Response :=
   match tok? with
@@ -92,7 +92,7 @@ def router (live : Bool) : Http.Router BenchDb BenchCmd String :=
   let sub : Http.SubRouter BenchDb BenchCmd Unit String := {
     endpoints := [
       .write "hello" helloRoute .anon p (fun () () _ () => do
-        return renderOutcome (← Http.RouteProgram.runTxn .hello)) (allowGet := true),
+        return renderOutcome (← Http.RouteProgram.runCmd .hello)) (allowGet := true),
       if live then
         .read "read" readRoute .anon p fun connection () _ () => do
           let (res, tok?) ← Http.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
@@ -101,7 +101,7 @@ def router (live : Bool) : Http.Router BenchDb BenchCmd String :=
         .read "read" readRoute .anon p fun connection () _ () => do
           return renderOutcome (← Http.RouteProgram.runQuery (readQ connection)),
       .write "write" writeRoute .anon p (fun connection () _ () => do
-        return renderOutcome (← Http.RouteProgram.runTxn (.write connection))) (allowGet := true)
+        return renderOutcome (← Http.RouteProgram.runCmd (.write connection))) (allowGet := true)
     ]
   }
   Http.Router.empty.mount sub
@@ -127,7 +127,7 @@ def main (args : List String) : IO UInt32 := do
   let listen := (positional.head? >>= String.toNat?).getD 8094
   let config : Http.ServerConfig :=
     { port := listen.toUInt16, cores := (option args "cores").getD 0, connections_max := 65536, offload_max := 65536
-      gate := { maxPending := 65536 } }
+      gate := { pending_max := 65536 } }
   let (cfg, given) ← postgres
   let pool ← Postgres.Pool.new cfg
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
@@ -140,7 +140,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"benchDb: the database is not ready: {problems}"
       Lanes.block db.close
       return 1
-  let opts : Http.ServeOptions :=
+  let opts : Http.RouterOptions :=
     if live then
       { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
         announcements := some { listen := db.listen } }

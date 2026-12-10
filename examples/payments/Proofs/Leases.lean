@@ -42,7 +42,7 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
     rw [hclash, hkey]
     simp only [Bool.false_eq_true, ↓reduceIte, TableMap.insert, hnotcon]
     rw [DbM.bind_eq, DbM.wp_bind]
-    unfold Queue.enqueueWithIdM
+    unfold Queue.enqueueWithId
     dsimp only
     split
     · rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_insert]
@@ -80,7 +80,7 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
 
 theorem placeOrder_grew (key : String) (order amount : Int64) (m : Moment) (db : ShopDb) :
     (placeOrder key order amount).wp (fun _ db' => Grew db db') m db := by
-  unfold placeOrder Keys.onceM Keys.checkM Keys.recordM
+  unfold placeOrder Keys.once Keys.check Keys.record
   rw [DbM.bind_eq, DbM.wp_bind, DbM.bind_eq, DbM.wp_bind, DbM.bind_eq, DbM.wp_bind,
     TableRef.wp_get, placed_ref, ShopDb.placedRef_getMap]
   cases hget : db.placed.get key with
@@ -203,10 +203,10 @@ theorem charges_clash {m : TableMap Int64 JobRow} {k : Int64} {u v : JobRow}
 /-- What `Grew` keeps of the charges' leases: the ids, the keys apart, no lease negative and
 none taken back. -/
 theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell charges db)
-    (hnc : Queue.KeyNoClashM charges db) (hnn : Queue.LeaseNonNegM charges db) :
-    Queue.IdWell charges db' ∧ Queue.KeyNoClashM charges db' ∧
-      Queue.LeaseNonNegM charges db' ∧ Queue.LeaseMonoM charges db db' := by
-  simp only [Queue.IdWell, Queue.KeyNoClashM, Queue.LeaseNonNegM, Queue.LeaseMonoM,
+    (hnc : Queue.KeyNoClash charges db) (hnn : Queue.LeaseNonNeg charges db) :
+    Queue.IdWell charges db' ∧ Queue.KeyNoClash charges db' ∧
+      Queue.LeaseNonNeg charges db' ∧ Queue.LeaseMono charges db db' := by
+  simp only [Queue.IdWell, Queue.KeyNoClash, Queue.LeaseNonNeg, Queue.LeaseMono,
     charges_ref, ShopDb.chargesRef_getMap] at hwell hnc hnn ⊢
   refine ⟨fun id raw hget => ?_, fun id raw r' hget hid hkey => ?_, fun id raw hget => ?_,
     fun id raw hget => ⟨raw, h.get hget, Int.le_refl _⟩⟩
@@ -248,21 +248,21 @@ theorem Grew.leases {db db' : ShopDb} (h : Grew db db') (hwell : Queue.IdWell ch
 
 /-- A command a request issues keeps the charges' ids, their keys apart and every lease. -/
 theorem request_leaseKeeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t) :
-    Queue.LeaseKeepsM charges t := fun m ids i db a db' i' hwell hnc hnn hrun =>
+    Queue.LeaseKeeps charges t := fun m ids i db a db' i' hwell hnc hnn hrun =>
   (DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun).leases hwell hnc hnn
 
 /-- A command a request issues keeps every job of the charges table, and records none done. -/
 theorem request_keeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t) :
-    charges.KeepsM t ∧ charges.KeepsDoneM t := by
+    charges.Keeps t ∧ charges.KeepsDone t := by
   refine ⟨fun m ids i db a db' i' hwell hrun => ?_, fun m ids i db a db' i' hrun j' hj' => ?_⟩
   · have hgrew := DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun
-    simp only [Queue.IdWell, Queue.HasM, charges_ref, ShopDb.chargesRef_getMap] at hwell ⊢
+    simp only [Queue.IdWell, Queue.Has, charges_ref, ShopDb.chargesRef_getMap] at hwell ⊢
     refine ⟨fun id raw hget => ?_, fun run w ⟨raw, j, hget, hrest⟩ => ⟨raw, j, hgrew.get hget, hrest⟩⟩
     rcases hgrew.row hget with hold | ⟨j, -, -, hj, rfl, -, -⟩
     · exact hwell id raw hold
     · exact hj
   · have hgrew := DbM.wp_sound _ _ m db (request_grew h m db) ids i a db' i' hrun
-    simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap] at hj' ⊢
+    simp only [Queue.Done, charges_ref, ShopDb.chargesRef_getMap] at hj' ⊢
     obtain ⟨id, raw, hget, hdec, hdone⟩ := hj'
     rcases hgrew.row hget with hold | ⟨j, hpending, -, -, rfl, -, -⟩
     · exact ⟨j', ⟨id, raw, hold, hdec, hdone⟩, rfl⟩
@@ -272,9 +272,9 @@ theorem request_keeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest 
 
 /-- Recording a charge ended keeps every lease and its bound, and records no job done. -/
 theorem onChargeFinished_leases (config : Config) (e : Ending Charge) :
-    Queue.LeaseKeepsM charges (onChargeFinished config e) ∧
-      charges.KeepsDoneM (onChargeFinished config e) ∧
-      charges.BoundKeepsM (onChargeFinished config e) := by
+    Queue.LeaseKeeps charges (onChargeFinished config e) ∧
+      charges.KeepsDone (onChargeFinished config e) ∧
+      charges.BoundKeeps (onChargeFinished config e) := by
   have hsame : ∀ m ids i db a db' i',
       (onChargeFinished config e).run m ids i db = .ok (a, db', i') → db'.charges = db.charges :=
     fun m ids i db a db' i' hrun =>
@@ -283,16 +283,16 @@ theorem onChargeFinished_leases (config : Config) (e : Ending Charge) :
     (show Grew db db' from .inl (hsame m ids i db a db' i' hrun)).leases hwell hnc hnn,
     fun m ids i db a db' i' hrun j' hj' => ?_, fun m ids i db a db' i' B hlb hrun => ?_⟩
   · have h := hsame m ids i db a db' i' hrun
-    simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
+    simp only [Queue.Done, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
     exact ⟨j', hj', rfl⟩
   · have h := hsame m ids i db a db' i' hrun
-    simpa only [Queue.LeaseBoundM, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
+    simpa only [Queue.LeaseBound, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
 
 /-- Recording Stripe's answer on the order keeps every lease and its bound, and records no job done. -/
 theorem onChargeAnswered_leases (j : Job Charge) (a : Stripe.Answer) (v : Jobs.Verdict) :
-    Queue.LeaseKeepsM charges (onChargeAnswered j a v) ∧
-      charges.KeepsDoneM (onChargeAnswered j a v) ∧
-      charges.BoundKeepsM (onChargeAnswered j a v) := by
+    Queue.LeaseKeeps charges (onChargeAnswered j a v) ∧
+      charges.KeepsDone (onChargeAnswered j a v) ∧
+      charges.BoundKeeps (onChargeAnswered j a v) := by
   have hsame : ∀ m ids i db res db' i',
       (onChargeAnswered j a v).run m ids i db = .ok (res, db', i') → db'.charges = db.charges :=
     fun m ids i db res db' i' hrun =>
@@ -301,13 +301,13 @@ theorem onChargeAnswered_leases (j : Job Charge) (a : Stripe.Answer) (v : Jobs.V
     (show Grew db db' from .inl (hsame m ids i db res db' i' hrun)).leases hwell hnc hnn,
     fun m ids i db res db' i' hrun j' hj' => ?_, fun m ids i db res db' i' B hlb hrun => ?_⟩
   · have h := hsame m ids i db res db' i' hrun
-    simp only [Queue.DoneM, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
+    simp only [Queue.Done, charges_ref, ShopDb.chargesRef_getMap, h] at hj' ⊢
     exact ⟨j', hj', rfl⟩
   · have h := hsame m ids i db res db' i' hrun
-    simpa only [Queue.LeaseBoundM, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
+    simpa only [Queue.LeaseBound, charges_ref, ShopDb.chargesRef_getMap, h] using hlb
 
 theorem onChargeAnswered_keepsDone (j : Job Charge) (a : Stripe.Answer) (v : Jobs.Verdict) :
-    charges.KeepsDoneM (onChargeAnswered j a v) :=
+    charges.KeepsDone (onChargeAnswered j a v) :=
   (onChargeAnswered_leases j a v).2.1
 
 theorem charges_empty (id : Int64) : (charges.ref.getMap ShopDb.empty).get id = none := by
@@ -330,7 +330,7 @@ section Workers
 
 variable {F R : Type} [BEq (F ⊕ Lease.Of Charge)] [LawfulBEq (F ⊕ Lease.Of Charge)]
   (config : Config) (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-  (hfront : ∀ f, Service.Front (fun {_} t => IsRequest t) (front f)) (workers : Nat)
+  (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) (workers : Nat)
   (answers : Held → Nat → List Stripe.Answer) (todo : List F)
   (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
   (idleRounds : Bool) (tasks_max : Nat)

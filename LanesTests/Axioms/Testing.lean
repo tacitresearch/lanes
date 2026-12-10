@@ -10,11 +10,11 @@ import Lanes.Testing.Run
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Testing/`. -/
 
 -- Lanes.Testing.FindSound
-/-- info: 'Lanes.Find.Typed.Counterexample.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Find.Typed.Counterexample.refutes
+/-- info: 'Lanes.Find.Db.Counterexample.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Find.Db.Counterexample.refutes
 
-/-- info: 'Lanes.Find.Typed.Problem.search_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Find.Typed.Problem.search_none
+/-- info: 'Lanes.Find.Db.Problem.search_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Find.Db.Problem.search_none
 
 -- Lanes.Testing.FindMigrationSound
 /-- info: 'Lanes.Find.Migration.Counterexample.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -34,5 +34,5 @@ import Lanes.Testing.Run
 #guard_msgs in #print axioms Lanes.Testing.exitCode_eq_two_iff
 
 -- Lanes.Testing.Route
-/-- info: 'Lanes.Http.TypedRoute.match?_request' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.TypedRoute.match?_request
+/-- info: 'Lanes.Http.Route.match?_request' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Route.match?_request

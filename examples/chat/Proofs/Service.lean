@@ -7,7 +7,7 @@ namespace Chat
 open Lanes Lanes.Db Lanes.Check
 
 /-- The room's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes : Service.Routes ChatCmd ChatDb ChatError Unit Unit where
+def routes : Service.Routes Cmd ChatDb ChatError Unit Unit where
   cmd c := cmdHandler.run c
 
 /-- A request to the room as a task: the router's own decision. With keys, its live queries are
@@ -28,7 +28,7 @@ theorem valid_served {X R D OE : Type} [BEq X] (origin : String)
   Service.invariant app (hdb ▸ first_keeps) fun x => by
     obtain ⟨observe, request, keys, h⟩ := htask x
     rw [h]
-    cases keys <;> exact Service.Routes.task_keeps _ observe (fun c => preserves c) _
+    cases keys <;> exact Service.Routes.task_preserves _ observe (fun c => preserves c) _
 
 /-- **Every stored line is valid with the room's windows live.** In every state
 `Check.Service.Live.model` reaches of the room served with live routes, whose every task is a

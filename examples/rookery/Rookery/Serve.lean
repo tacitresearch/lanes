@@ -6,8 +6,8 @@ namespace Rookery.Serve
 
 open Lanes Lanes.Http Lanes.Db
 
-def effectOptions (s : Web.Settings) (base : Http.ServeOptions := {}) :
-    Http.ServeOptions :=
+def routerOptions (s : Web.Settings) (base : Http.RouterOptions := {}) :
+    Http.RouterOptions :=
   { base with
     live :=
       { base.live with

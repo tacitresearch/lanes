@@ -106,7 +106,7 @@ def cmdHandler (config : Config) : CmdHandler ShelfDb String ShelfCmd where
   run
     | .act r => exec config r
     | .claimOAuthState state expires_ms =>
-      Auth.Rows.OAuthStates.claimM ShelfDb.oauthStatesRef state expires_ms
+      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms
 
 def spec (config : Config) : App.Spec ShelfDb String ShelfCmd where
   handler := cmdHandler config

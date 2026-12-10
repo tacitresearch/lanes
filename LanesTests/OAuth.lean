@@ -56,7 +56,7 @@ lanes_data inductive OAuthCmd : Type → Type where
 def oauthCmdHandler : Db.CmdHandler OAuthDummyDb String OAuthCmd where
   run
     | .claimState state expires_ms =>
-      Auth.Rows.OAuthStates.claimM OAuthDummyDb.oauthStatesRef state expires_ms
+      Auth.Rows.OAuthStates.claim OAuthDummyDb.oauthStatesRef state expires_ms
 
 def runStateTxn {α : Type} (db : OAuthDummyDb) (tx : Db.TxnM OAuthDummyDb String α) :
     Option (α × OAuthDummyDb) :=
@@ -66,7 +66,7 @@ def runStateTxn {α : Type} (db : OAuthDummyDb) (tx : Db.TxnM OAuthDummyDb Strin
 
 def claimStatePure (db : OAuthDummyDb) (state : String) (expires_ms : Int64) :
     Bool × OAuthDummyDb :=
-  (runStateTxn db (Auth.Rows.OAuthStates.claimM OAuthDummyDb.oauthStatesRef state expires_ms)).getD
+  (runStateTxn db (Auth.Rows.OAuthStates.claim OAuthDummyDb.oauthStatesRef state expires_ms)).getD
     (false, db)
 
 def get (q : List (String × String)) (name : String) : Option String :=
@@ -139,7 +139,7 @@ def flowTests : List (String × Bool) :=
     ("oauth: a callback once the sign-in has expired is refused",
       refusal (check key (1000 + settings.ttl_ms) "id" (some cookie) state) == some .expired
         && accepts (check key (999 + settings.ttl_ms) "id" (some cookie) state)),
-    ("oauth: OAuthStates.claimM claims a state once and refuses every subsequent claim",
+    ("oauth: OAuthStates.claim claims a state once and refuses every subsequent claim",
       let (ok1, db1) := claimStatePure OAuthDummyDb.empty t.state (Int64.ofNat t.expires_ms)
       let (ok2, db2) := claimStatePure db1 t.state (Int64.ofNat t.expires_ms)
       ok1 && !ok2 && db2 == db1),
@@ -149,11 +149,11 @@ def flowTests : List (String × Bool) :=
         OAuthDummyDb.empty
       dbAfter.oauthStates.size == 1024 && accepts (check key 3000 "id" (some cookie) state)
         && (claimStatePure dbAfter t.state (Int64.ofNat t.expires_ms)).1),
-    ("oauth: OAuthStates.pruneBeforeM deletes expired states and keeps unexpired states",
+    ("oauth: OAuthStates.pruneBefore deletes expired states and keeps unexpired states",
       let (_, db1) := claimStatePure OAuthDummyDb.empty "s1" 10
       let (_, db2) := claimStatePure db1 "s2" 20
       let (_, db3) := claimStatePure db2 "s3" 30
-      match runStateTxn db3 (Auth.Rows.OAuthStates.pruneBeforeM OAuthDummyDb.oauthStatesRef 20) with
+      match runStateTxn db3 (Auth.Rows.OAuthStates.pruneBefore OAuthDummyDb.oauthStatesRef 20) with
       | some (pruned, db4) =>
         pruned == 1 && !db4.oauthStates.contains "s1"
           && db4.oauthStates.contains "s2" && db4.oauthStates.contains "s3"
@@ -324,7 +324,7 @@ def callbackTests : List (String × Bool) :=
         && Callback.next urls [.error .timedOut] == none
         && Callback.next urls [.ok user, .ok (.text "{}" 500)] == none
         && Callback.next urls [.ok user, .ok (.text "not json")] == none),
-    ("oauth callback: validate and claimM mark the state used before token exchange, and finish rejects expired tickets",
+    ("oauth callback: validate and claim mark the state used before token exchange, and finish rejects expired tickets",
       let (first, db1) := validateAndClaim OAuthDummyDb.empty code (some cookie) 2000
       let (replay, _) := validateAndClaim db1 code (some cookie) 2001
       (match first with
@@ -440,7 +440,7 @@ def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb OAuthCmd String
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let rootSub : Http.SubRouter OAuthDummyDb OAuthCmd Unit String Unit OAuth.Call OAuth.CallReply := {
     endpoints := [
-      Http.Endpoint.read "root" (Http.TypedRoute.get .root) .anon openPolicy
+      Http.Endpoint.read "root" (Http.Route.get .root) .anon openPolicy
         (fun () () _ () => .done (Http.Response.text "who?" 401))
     ]
   }
@@ -560,7 +560,7 @@ def finished (t : Ticket) (told : Told) : Except OAuth.Refusal Identity :=
     | .ok id => Callback.finish told.at_ms t id
 
 /-- The edge: validates purely (`Callback.validate`), claims `ticket.state` durably in `s.db`
-(`Auth.Rows.OAuthStates.claimM`), and loses only in-flight exchanges (`asked`) across a restart. -/
+(`Auth.Rows.OAuthStates.claim`), and loses only in-flight exchanges (`asked`) across a restart. -/
 def signInStep (s : State) : In → State × List Out
   | .begin i b =>
     ({ s with issued := (i, b) :: s.issued,
@@ -794,7 +794,7 @@ def live : Async (List (String × Bool)) := do
           let qPre ← p.approve (location begunPre) user .good
           let stPre := (get qPre "state").getD ""
           discard <| preStore.txn "claimState" { now_ms := 0, seed := 0 }
-            (Auth.Rows.OAuthStates.claimM OAuthDummyDb.oauthStatesRef stPre 9999999999999)
+            (Auth.Rows.OAuthStates.claim OAuthDummyDb.oauthStatesRef stPre 9999999999999)
           bPre.get ["sign-in", "pre", "callback"] qPre
         finally
           preClaimApp.stop
@@ -881,7 +881,7 @@ def live : Async (List (String × Bool)) := do
           httpRejectedWhenSecure matches .error _),
         ("oauth live: state is claimed before contacting the provider token endpoint",
           refused preClaimed "used already"),
-        ("oauth live: a callback replayed on a second instance sharing a key and store is refused via OAuthStates.claimM",
+        ("oauth live: a callback replayed on a second instance sharing a key and store is refused via OAuthStates.claim",
           status clusterGood == 200 && refused clusterReplay "used already") ]
     finally
       app.stop

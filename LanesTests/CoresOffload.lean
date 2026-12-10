@@ -27,7 +27,8 @@ def arriving : Router Unit CoreCmd String (List String) Arrival :=
     endpoints := [
       { name := "arrive"
         method := .get
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun r => some fun _ _ => .call r.path 5000 fun
           | .unknown => .done (.response Serving.Lost.failed.response)

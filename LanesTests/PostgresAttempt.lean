@@ -7,16 +7,15 @@ import Lanes.Check
 import Lanes.Services.Postgres
 import LanesTests.PostgresLiveStore
 
-/-! One PostgreSQL `DbM` attempt (`Typed.DbMLiveStage`) under every reply to every request. -/
+/-! One PostgreSQL `DbM` attempt (`Postgres.LiveStage`) under every reply to every request. -/
 
 namespace LanesTests.PostgresAttempt
 
 open Lanes Lanes.Db Lanes.Postgres Lanes.Check LanesTests.PostgresLiveStore
-open Lanes.Postgres.Typed (DbMLiveStage isolationOf)
 
 /-- An attempt after some replies and ids. -/
 structure Walk (eff : Effect) (α : Type) where
-  step : DbMLiveStage.Step eff PgLiveDb String α
+  step : LiveStage.Step eff PgLiveDb String α
   inTx : Bool := false
   commitAnswered : Bool := false
 
@@ -35,7 +34,7 @@ structure Machine (eff : Effect) (α : Type) where
   liveTables : List String
   trackChanges : Bool
   trackSpans : Bool
-  start : DbMLiveStage.Step eff PgLiveDb String α
+  start : LiveStage.Step eff PgLiveDb String α
 
 /-- The attempt after one more reply, numbered in `replies`, or the id it asked for. -/
 def Machine.answer {eff : Effect} {α : Type} (mc : Machine eff α) (w : Walk eff α) (i : Nat) :
@@ -44,7 +43,7 @@ def Machine.answer {eff : Effect} {α : Type} (mc : Machine eff α) (w : Walk ef
   | .done _ => w
   | .needId slot k inTx changed seen spans version =>
     { w with
-      step := DbMLiveStage.advance (isolationOf eff) {} mc.liveTables mc.trackChanges inTx (slot + 1)
+      step := LiveStage.advance (isolationOf eff) {} mc.liveTables mc.trackChanges inTx (slot + 1)
         changed seen spans version (k 7)
       commitAnswered := false }
   | .send _ stage =>
@@ -97,15 +96,15 @@ def live : List String := [notes.table.name]
 
 def writes : Machine .write Unit :=
   { liveTables := live, trackChanges := true, trackSpans := false
-    start := DbMLiveStage.begin (isolationOf .write) {} live move }
+    start := LiveStage.begin (isolationOf .write) {} live move }
 
 def queries : Machine .read (Option PgNoteRow) :=
   { liveTables := [], trackChanges := false, trackSpans := false
-    start := DbMLiveStage.begin (isolationOf .read) {} [] (readQ 1) }
+    start := LiveStage.begin (isolationOf .read) {} [] (readQ 1) }
 
 def watches : Machine .read (Option PgNoteRow) :=
   { liveTables := live, trackChanges := false, trackSpans := true
-    start := DbMLiveStage.beginWatch (readQ 1) }
+    start := LiveStage.beginWatch (readQ 1) }
 
 def write := Check.search writes.model (props writes ++ [
   .sometimes "an abort of the domain is rolled back" fun path =>
@@ -122,7 +121,7 @@ def watch := Check.search watches.model (props watches ++ [
     (watches.walk path).step matches .done (.committed (_, some _, _)) ])
 
 /-- The SQL of the first message of the request an attempt starts with. -/
-def firstSql {eff : Effect} {α : Type} : DbMLiveStage.Step eff PgLiveDb String α → Option String
+def firstSql {eff : Effect} {α : Type} : LiveStage.Step eff PgLiveDb String α → Option String
   | .send request _ =>
     match Conn.Request.messages request with
     | .parse _ sql _ :: _ => some sql

@@ -37,7 +37,7 @@ variable {config : Config}
 theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
   intro _ cmd m db hinv
   cases cmd
-  unfold cmdHandler incrementTxn readCount
+  unfold cmdHandler increment readCount
   db_wp [CounterDb.countsRef_getMap]
   cases hg : db.counts.get "main" with
   | none =>
@@ -65,30 +65,30 @@ theorem within_always (config : Config) (origin : String) (requests : List Http.
     (faults : Service.Faults) :
     (Service.model (service config origin requests faults)).toSpec.Invariant fun s =>
       Within config s.db :=
-  Service.invariant _ first_keeps fun _ => (routes config).task_keeps _ (cmd_preserves config) _
+  Service.invariant _ first_keeps fun _ => (routes config).task_preserves _ (cmd_preserves config) _
 
 /-- Every raw database the store reaches, running as SQL any transaction the application writes
 with (`spec`), stores a `CounterDb` with every count within the limit. -/
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty CounterDb.schema)).Invariant
+    (DbM.Store.sqlSpec (spec config).alphabet (Db.Raw.empty CounterDb.schema)).Invariant
       (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
   App.Spec.invariant_sql CounterDb.rep_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
 
 theorem increment_commits_below {m : Moment} {db : CounterDb}
     (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
-    (incrementTxn config).commits m db := by
-  unfold incrementTxn readCount
+    (increment config).commits m db := by
+  unfold increment readCount
   db_wp [CounterDb.countsRef_getMap]
   cases hg : db.counts.get "main" <;> simpa [hg] using hlt
 
 theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : CounterDb}
     (hge : ¬ ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
-    (incrementTxn config).run m ids i db =
+    (increment config).run m ids i db =
       .error (.outOfBounds
         ((db.counts.get "main").getD { name := "main", value := 0 }).value
         config.limit) := by
-  unfold incrementTxn readCount
+  unfold increment readCount
   simp only [Bind.bind, DbM.bind, Pure.pure, liftM, MonadLiftT.monadLift, MonadLift.monadLift,
     TableRef.get, TableRef.getOp, CounterDb.countsRef_getMap]
   cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
@@ -121,8 +121,8 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl
-  · simp [Endpoint.read, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.home, TypedRoute.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, TypedRoute.match?, Web.Routes.count, TypedRoute.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
 
 open Lanes.Http in
@@ -148,7 +148,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
           Web.router, Http.Router.of, Web.subRouter, SubRouter.mount,
           Endpoint.read, Endpoint.write,
-          Endpoint.stripPrefix, TypedRoute.match?, h1, h2, hm1, hm2, hm3]
+          Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
     (by simp [Web.router, Http.Router.of])

@@ -33,7 +33,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
   recurring schedule worker, and pruners) and `/healthz`, `/readyz`, `/metrics` with
   `Http.Router.empty`, exposing zero public HTTP routes.
 - `shop cli (status <order> | place <key> <order> <amount> | schedule <key> <every_ms>)` opens the
-  store through `App.withStore`, exposing only read-only `QueryM` queries and proved `ShopCmd`
+  store through `App.withStore`, exposing only read-only `QueryM` queries and proved `Shop.Cmd`
   commands (`ShopInv` holds by type).
 
 ## The environment
@@ -69,13 +69,13 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 ## How it works
 
 - `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`, `schedules`),
-  pinned Day-1 migration (`Shop.migrations` via `Db.Migration.ofOps`), `Keys.onceM` with
+  pinned Day-1 migration (`Shop.migrations` via `Db.Migration.ofOps`), `Keys.once` with
   `requestHash` payload-mismatch rejection, recurring schedules (`Shop.scheduleJob`), and pure
   `DbM` transactions.
 - `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,
   `Config.scheduleLease`), how it reads Stripe's answers (`classify`), `onChargeFinished` and
   `onChargeAnswered` (saving Stripe's PaymentIntent id or idempotency key on the order in one
-  lease-fenced transaction), `ShopCmd` / `cmdHandler`, `Shop.pruneTasks`, and the pure
+  lease-fenced transaction), `Shop.Cmd` / `cmdHandler`, `Shop.pruneTasks`, and the pure
   `Shop.spec` (`App.Spec`). `Config.create` builds the PaymentIntent metadata, and `Config.hook?`
   reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
@@ -92,13 +92,13 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - Proved (`Proofs/Service.lean`, `Proofs/Charged.lean`, `Proofs/Domain.lean`): the payment service
   makes at most one payment for each order, in every state `Check.Service.model` reaches of the
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
-  crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_front`).
+  crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_noCalls`).
   Every order is placed with the charge of its id or not at all, whichever of the shop's
   transactions commit: commands, the charge and schedule workers, and the pruner's,
-  which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_keeps`,
-  `Shop.pruneTasks_keep`, `Shop.charged_preserves`, `Shop.charged_store_always`,
+  which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_preserves`,
+  `Shop.pruneTasks_preserve`, `Shop.charged_preserves`, `Shop.charged_store_always`,
   `Shop.charged_sql_always`, `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash ever
-  deletes it, changes its `paid` status, or alters its amount (`Shop.spec_stepKeeps_paid`,
+  deletes it, changes its `paid` status, or alters its amount (`Shop.spec_stepPreserves_paid`,
   `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`). Replaying `placeOrder` with the same key
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in

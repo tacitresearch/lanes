@@ -30,8 +30,8 @@ theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl | rfl
-  · simp [Endpoint.read, Endpoint.stripPrefix, TypedRoute.match?, Routes.home, TypedRoute.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, TypedRoute.match?, Routes.guide, TypedRoute.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.home, Route.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.guide, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.authenticate, defaultCheckCsrf, hbad]⟩
   · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
 
@@ -116,15 +116,15 @@ theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs
     unfold readPrefs
     rw [hcookie, Option.bind_some, prefs_roundtrip, Option.getD_some]
   have heff :
-      (lb.execEff ((lb.router.route req₀).eff)).2 =
+      (lb.execProgram ((lb.router.route req₀).program)).2 =
         finalizeResponse ({ origin := some origin } : AuthScheme Unit Unit String)
-          { auth := .any }
+          {}
           (({ origin := some origin } : AuthScheme Unit Unit String).context {} req₀ ())
           (.html (HomePage prefs).document) := by
     rw [← hread]
     rfl
-  change (lb.execEff ((lb.router.route req₀).eff)).2.status = 200 ∧
-    (lb.execEff ((lb.router.route req₀).eff)).2.body = (HomePage prefs).document.toUTF8
+  change (lb.execProgram ((lb.router.route req₀).program)).2.status = 200 ∧
+    (lb.execProgram ((lb.router.route req₀).program)).2.body = (HomePage prefs).document.toUTF8
   rw [heff]
   exact finalizeResponse_status_body _ _ _ _
 

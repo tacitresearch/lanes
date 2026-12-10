@@ -202,7 +202,7 @@ def closeNotify (dir : System.FilePath) (trust : Tls.Trust) : Async (List (Strin
 
 def echoServer (tls : TlsConfig) (idle_ms : Nat := 10000) : Async Running :=
   Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad" 400 else .text "ok")
-      { port := 0, tls := some tls, idle_ms, maxBodyBytes := 16 }
+      { port := 0, tls := some tls, idle_ms, body_max := 16 }
 
 /-- Requests, keep-alive, ALPN, the limits and the gate, and what is not TLS. -/
 def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do

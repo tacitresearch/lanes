@@ -37,7 +37,7 @@ answers differ. -/
 def sequential (seed calls : Nat) : IO (List Event × List String) := do
   let dbStore ← openDb
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Db.empty schema
+  let mut db := Raw.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
   for id in [0:calls + 1] do

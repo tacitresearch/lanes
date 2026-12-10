@@ -51,13 +51,14 @@ def counterRouter : Router WebCounterDb (TxnM WebCounterDb String) :=
     ({ endpoints := [
         { name := "counter"
           method := .get
-          policy := { auth := .any, csrf := false, securityHeaders := false }
+          auth := .any
+          policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun r => some fun _ _ =>
             Db.Program.Of.map .response <|
               if r.path == ["bad"] then .done (.text "bad" 400)
               else do
-                match ← RouteProgram.runTxn incCounterTxn with
+                match ← RouteProgram.runCmd incCounterTxn with
                 | .ok n => return .text s!"{n}"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
@@ -110,7 +111,7 @@ def serveTest : Async (List (String × Bool)) := do
 /-! Links through a real server: what `Route.link` prints, sent over a socket and decoded by
 the server's reader, must match the route it came from with the value it was printed from. -/
 
-def echoSlug : TypedRoute Slug Unit := .get ("echo" /> .slug)
+def echoSlug : Route Slug Unit := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
 def slugRouter : Router Unit (TxnM Unit String) :=
@@ -118,14 +119,15 @@ def slugRouter : Router Unit (TxnM Unit String) :=
     ({ endpoints := [
         { name := "slug-or-hang"
           method := .get
-          policy := { auth := .any, csrf := false, securityHeaders := false }
+          auth := .any
+          policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun request => some fun _ _ =>
             Db.Program.Of.map .response <|
               match echoSlug.match? request with
               | some (slug, _) => .done (.text slug.text)
               | none => do
-                match ← RouteProgram.runTxn (pure () : TxnM Unit String Unit) with
+                match ← RouteProgram.runCmd (pure () : TxnM Unit String Unit) with
                 | .ok () => return .text "ok"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
@@ -144,7 +146,7 @@ def edgeSegments : List String :=
 
 def linkTest : Async (List (String × Bool)) := do
   let server ← Http.serve (Site.serveBackend slugRouter muteBackend)
-      { port := 0, maxBodyBytes := 16 }
+      { port := 0, body_max := 16 }
   let port := server.port
   let echoed ← edgeSegments.mapM fun text => do
     let some slug := Slug.ofString? text | return false
@@ -199,25 +201,25 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
 def bankRouter : Router BankDb (TxnM BankDb String) :=
   (Router.empty (S := BankDb) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
-        Endpoint.write "account" (TypedRoute.get ("accounts" /> .slug)) .anon
+        Endpoint.write "account" (Route.get ("accounts" /> .slug)) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun k () _ () =>
             match k.text.toNat? with
             | some n => do
-              match ← RouteProgram.runTxn (getBalTxn n) with
+              match ← RouteProgram.runCmd (getBalTxn n) with
               | .ok b => return .text s!"<span>{b}</span>"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "bad" 400)),
-        Endpoint.write "transfer" (TypedRoute.post (.seg "transfer")) .anon
+        Endpoint.write "transfer" (Route.post (.seg "transfer")) .anon
           { csrf := false, securityHeaders := false }
           (fun () () ctx () =>
             match (ctx.request.field? "src").bind String.toNat?,
                   (ctx.request.field? "dst").bind String.toNat?,
                   (ctx.request.field? "amount").bind String.toNat? with
             | some s, some d, some a => do
-              match ← RouteProgram.runTxn (transferTxn s d a) with
+              match ← RouteProgram.runCmd (transferTxn s d a) with
               | .ok (.ok b) => return .text s!"<span>{b}</span>"
               | .ok (.error msg) => return .text msg
               | .aborted e | .unknown e => return .text e 500
@@ -278,7 +280,8 @@ def workRouter : Router Unit (TxnM Unit String) String Unit Unit :=
     endpoints := [
       { name := "work"
         method := .get
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ =>
           .call () 5000 fun _ => .done (.response (.text "worked")) }] }
@@ -288,7 +291,7 @@ own: one more is answered `503` before its work begins, and once one is done the
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
-  let opts : ServeOptions Unit Unit := { call := fun () _ => do
+  let opts : RouterOptions Unit Unit := { call := fun () _ => do
     entered.resolve ()
     discard <| IO.wait release.result?
     return .answer () }

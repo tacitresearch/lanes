@@ -35,9 +35,9 @@ def newestBelow (id : Int64) : SqlOp :=
 def authorsFrom (author : Int64) : SqlOp :=
   .scan { table := posts, where_ := .atom 1 (.ge (.int author)), limit := 2 }
 
-def db (rows : List Row) : Db := (Db.empty [posts]).setRows posts.name rows
+def db (rows : List Row) : Raw := (Raw.empty [posts]).setRows posts.name rows
 
-def changesOf (ops : List SqlOp) (d : Db) : List Change × Db :=
+def changesOf (ops : List SqlOp) (d : Raw) : List Change × Raw :=
   ops.foldl (fun (acc, cur) o =>
     match o.exec cur with
     | .ok (res, next) =>
@@ -45,10 +45,10 @@ def changesOf (ops : List SqlOp) (d : Db) : List Change × Db :=
       (acc ++ o.changes old res (o.returned cur), next)
     | .error _ => (acc, cur)) ([], d)
 
-def touches (ops : List SqlOp) (q : SqlOp) (d : Db) : Bool :=
+def touches (ops : List SqlOp) (q : SqlOp) (d : Raw) : Bool :=
   Change.touches (changesOf ops d).1 q.spans
 
-def base : Db := db [row 1 5, row 2 6]
+def base : Raw := db [row 1 5, row 2 6]
 
 def unitTests : List (String × Bool) :=
   let ins (id author : Int64) : List SqlOp := [.insert posts (row id author)]
@@ -83,7 +83,7 @@ def unitTests : List (String × Bool) :=
 def ids : List Int64 := [1, 2, 3]
 def authors : List Int64 := [5, 6]
 
-def dbs : List Db :=
+def dbs : List Raw :=
   let choices := ids.map fun id => none :: authors.map fun a => some (row id a)
   let rows := choices.foldr (fun cs acc => cs.flatMap fun c => acc.map (c.toList ++ ·)) [[]]
   rows.map db

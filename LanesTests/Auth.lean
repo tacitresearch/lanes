@@ -219,22 +219,22 @@ private def runAuth {eff : Db.Effect} {α : Type} (t : Db.DbM eff AuthTestDb Str
     (db : AuthTestDb) : Except String (α × AuthTestDb) :=
   (t.run {} (fun _ => 0) 0 db).map fun (a, db', _) => (a, db')
 
-/-- A session's holder, which a live route reads, answers as `acceptsM` does on the same rows. -/
+/-- A session's holder, which a live route reads, answers as `accepts` does on the same rows. -/
 def holderTests : List (String × Bool) :=
   let scfg : Rows.Sessions.Config := { idle_s := 10, absolute_s := 100, touch_s := 3 }
   let sref := sessionsRef scfg
   let start : AuthTestDb := {}
   let both (db : AuthTestDb) (id t : Int64) : Option (Option String × Option String) :=
-    match runAuth (Rows.Sessions.holderM (eff := .read) scfg sref id t) db,
-          runAuth (Rows.Sessions.acceptsM scfg sref id t) db with
+    match runAuth (Rows.Sessions.holder (eff := .read) scfg sref id t) db,
+          runAuth (Rows.Sessions.accepts scfg sref id t) db with
     | .ok (h, _), .ok (a, _) => some (h, a)
     | _, _ => none
   let cases : Except String (List (Option (Option String × Option String))) := do
-    let (_, db0) ← runAuth (Rows.Sessions.openM sref 7 "ada" 0) start
-    let (_, used5) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 5) db0
+    let (_, db0) ← runAuth (Rows.Sessions.create sref 7 "ada" 0) start
+    let (_, used5) ← runAuth (Rows.Sessions.accepts scfg sref 7 5) db0
     let used90 ← (List.range 10).foldlM (init := db0) fun db i =>
-      (·.2) <$> runAuth (Rows.Sessions.acceptsM scfg sref 7 (Int64.ofNat ((i + 1) * 9))) db
-    let (_, closed) ← runAuth (Rows.Sessions.closeM sref 7) used5
+      (·.2) <$> runAuth (Rows.Sessions.accepts scfg sref 7 (Int64.ofNat ((i + 1) * 9))) db
+    let (_, closed) ← runAuth (Rows.Sessions.close sref 7) used5
     return [0, 3, 5, 14, 15, 30].map (both used5 7 ·) ++ [99, 100].map (both used90 7 ·)
       ++ [both closed 7 6, both used5 8 6]
   let alike := fun (c : Option (Option String × Option String)) => c.any fun (h, a) => h == a
@@ -254,105 +254,105 @@ def rowTests : List (String × Bool) :=
   let sref := sessionsRef scfg
   let start : AuthTestDb := {}
   let failures := runAuth (do
-    let a ← Rows.Failures.failedM fcfg fref "ada" 100
-    let b ← Rows.Failures.failedM fcfg fref "ada" 105
-    let other ← Rows.Failures.lockedM fcfg fref "bob" 105
-    Rows.Failures.succeededM fcfg fref "ada" 110
-    let still ← Rows.Failures.lockedM fcfg fref "ada" 110
-    Rows.Failures.unlockM fref "ada"
-    let after ← Rows.Failures.lockedM fcfg fref "ada" 110
+    let a ← Rows.Failures.failed fcfg fref "ada" 100
+    let b ← Rows.Failures.failed fcfg fref "ada" 105
+    let other ← Rows.Failures.locked fcfg fref "bob" 105
+    Rows.Failures.succeeded fcfg fref "ada" 110
+    let still ← Rows.Failures.locked fcfg fref "ada" 110
+    Rows.Failures.unlock fref "ada"
+    let after ← Rows.Failures.locked fcfg fref "ada" 110
     pure (a.locked, b.locked, other, still, after)) start
   let cooldown := runAuth (do
-    let _ ← Rows.Failures.failedM fcfg fref "ada" 100
-    let _ ← Rows.Failures.failedM fcfg fref "ada" 105
-    let before ← Rows.Failures.lockedM fcfg fref "ada" 164
+    let _ ← Rows.Failures.failed fcfg fref "ada" 100
+    let _ ← Rows.Failures.failed fcfg fref "ada" 105
+    let before ← Rows.Failures.locked fcfg fref "ada" 164
     -- Repeated attacker failures during the active lockout must NOT extend lockedAt_s past 105.
-    let _ ← Rows.Failures.failedM fcfg fref "ada" 150
-    let stillAt164 ← Rows.Failures.lockedM fcfg fref "ada" 164
-    let expiredAt165 ← Rows.Failures.lockedM fcfg fref "ada" 165
+    let _ ← Rows.Failures.failed fcfg fref "ada" 150
+    let stillAt164 ← Rows.Failures.locked fcfg fref "ada" 164
+    let expiredAt165 ← Rows.Failures.locked fcfg fref "ada" 165
     -- A single failure after expiry resets the count to 1 (unlocked) rather than staying locked.
-    let afterExpFail ← Rows.Failures.failedM fcfg fref "ada" 165
-    let lockedAfterOne ← Rows.Failures.lockedM fcfg fref "ada" 165
-    Rows.Failures.succeededM fcfg fref "ada" 166
-    let reset ← Rows.Failures.readRowM fref "ada"
+    let afterExpFail ← Rows.Failures.failed fcfg fref "ada" 165
+    let lockedAfterOne ← Rows.Failures.locked fcfg fref "ada" 165
+    Rows.Failures.succeeded fcfg fref "ada" 166
+    let reset ← Rows.Failures.readRow fref "ada"
     pure (before, stillAt164, expiredAt165, afterExpFail.failures, afterExpFail.locked,
       lockedAfterOne, reset.attempts.failures, reset.attempts.locked)) start
   let sessions := runAuth (do
-    let opened ← Rows.Sessions.openM sref 7 "ada" 0
-    let again ← Rows.Sessions.openM sref 7 "eve" 0
-    let used ← Rows.Sessions.acceptsM scfg sref 7 5
-    let idle ← Rows.Sessions.acceptsM scfg sref 7 30
-    let _ ← Rows.Sessions.openM sref 8 "ada" 30
-    Rows.Sessions.closeM sref 8
-    let closed ← Rows.Sessions.acceptsM scfg sref 8 31
+    let opened ← Rows.Sessions.create sref 7 "ada" 0
+    let again ← Rows.Sessions.create sref 7 "eve" 0
+    let used ← Rows.Sessions.accepts scfg sref 7 5
+    let idle ← Rows.Sessions.accepts scfg sref 7 30
+    let _ ← Rows.Sessions.create sref 8 "ada" 30
+    Rows.Sessions.close sref 8
+    let closed ← Rows.Sessions.accepts scfg sref 8 31
     pure (opened, again, used, idle, closed)) start
   let touched : Except String (Bool × Option String × Option String × Option String × Option String
       × Option Int64) := do
-    let (_, db0) ← runAuth (Rows.Sessions.openM sref 7 "ada" 0) start
-    let (near, db1) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 3) db0
+    let (_, db0) ← runAuth (Rows.Sessions.create sref 7 "ada" 0) start
+    let (near, db1) ← runAuth (Rows.Sessions.accepts scfg sref 7 3) db0
     let ((far, close, used, over), _) ← runAuth (do
-      let far ← Rows.Sessions.acceptsM scfg sref 7 5
-      let close ← Rows.Sessions.acceptsM scfg sref 7 7
+      let far ← Rows.Sessions.accepts scfg sref 7 5
+      let close ← Rows.Sessions.accepts scfg sref 7 7
       let row ← sref.get 7
-      let over ← Rows.Sessions.acceptsM scfg sref 7 15
+      let over ← Rows.Sessions.accepts scfg sref 7 15
       pure (far, close, row.map Rows.SessionRow.used_s, over)) db1
     return (decide (db1 = db0), near, far, close, over, used)
   let over : Except String (Option String × Option String × Option String × Option String
       × Option String) := do
-    let (_, db0) ← runAuth (Rows.Sessions.openM sref 7 "ada" 0) start
-    let (_, used5) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 5) db0
-    let (before, _) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 14) used5
-    let (at15, db1) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 15) used5
+    let (_, db0) ← runAuth (Rows.Sessions.create sref 7 "ada" 0) start
+    let (_, used5) ← runAuth (Rows.Sessions.accepts scfg sref 7 5) db0
+    let (before, _) ← runAuth (Rows.Sessions.accepts scfg sref 7 14) used5
+    let (at15, db1) ← runAuth (Rows.Sessions.accepts scfg sref 7 15) used5
     let ((again, lagging, noTime), _) ← runAuth (do
-      let again ← Rows.Sessions.acceptsM scfg sref 7 14
-      let lagging ← Rows.Sessions.acceptsM scfg sref 7 6
-      let noTime ← Rows.Sessions.acceptsM scfg sref 7 0
+      let again ← Rows.Sessions.accepts scfg sref 7 14
+      let lagging ← Rows.Sessions.accepts scfg sref 7 6
+      let noTime ← Rows.Sessions.accepts scfg sref 7 0
       pure (again, lagging, noTime)) db1
     return (before, at15, again, lagging, noTime)
   let absolute : Except String (Option String × Option String × Option String) := do
-    let (_, db0) ← runAuth (Rows.Sessions.openM sref 7 "ada" 0) start
+    let (_, db0) ← runAuth (Rows.Sessions.create sref 7 "ada" 0) start
     let used90 ← (List.range 10).foldlM (init := db0) fun db i =>
-      (·.2) <$> runAuth (Rows.Sessions.acceptsM scfg sref 7 (Int64.ofNat ((i + 1) * 9))) db
-    let (before, _) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 99) used90
-    let (at100, db1) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 100) used90
-    let (again, _) ← runAuth (Rows.Sessions.acceptsM scfg sref 7 99) db1
+      (·.2) <$> runAuth (Rows.Sessions.accepts scfg sref 7 (Int64.ofNat ((i + 1) * 9))) db
+    let (before, _) ← runAuth (Rows.Sessions.accepts scfg sref 7 99) used90
+    let (at100, db1) ← runAuth (Rows.Sessions.accepts scfg sref 7 100) used90
+    let (again, _) ← runAuth (Rows.Sessions.accepts scfg sref 7 99) db1
     return (before, at100, again)
   let times : List Int64 := [0, 6, 31, 1000]
   let framed : Except String (List (Option String) × List (Option String) × Option String) := do
     let (_, refused) ← runAuth (do
-      let _ ← Rows.Sessions.openM sref 7 "ada" 0
-      let _ ← Rows.Sessions.openM sref 8 "ada" 0
-      let _ ← Rows.Sessions.acceptsM scfg sref 7 30
-      Rows.Sessions.closeM sref 8) start
+      let _ ← Rows.Sessions.create sref 7 "ada" 0
+      let _ ← Rows.Sessions.create sref 8 "ada" 0
+      let _ ← Rows.Sessions.accepts scfg sref 7 30
+      Rows.Sessions.close sref 8) start
     let (_, later) ← runAuth (do
-      let _ ← Rows.Failures.failedM fcfg fref "ada" 31
-      let _ ← Rows.Sessions.openM sref 9 "ada" 31
-      let _ ← Rows.Sessions.acceptsM scfg sref 9 35
-      let _ ← Rows.Sessions.acceptsM scfg sref 7 31
-      Rows.Sessions.closeM sref 9) refused
-    let over ← times.mapM fun t => (·.1) <$> runAuth (Rows.Sessions.acceptsM scfg sref 7 t) later
-    let closed ← times.mapM fun t => (·.1) <$> runAuth (Rows.Sessions.acceptsM scfg sref 8 t) later
+      let _ ← Rows.Failures.failed fcfg fref "ada" 31
+      let _ ← Rows.Sessions.create sref 9 "ada" 31
+      let _ ← Rows.Sessions.accepts scfg sref 9 35
+      let _ ← Rows.Sessions.accepts scfg sref 7 31
+      Rows.Sessions.close sref 9) refused
+    let over ← times.mapM fun t => (·.1) <$> runAuth (Rows.Sessions.accepts scfg sref 7 t) later
+    let closed ← times.mapM fun t => (·.1) <$> runAuth (Rows.Sessions.accepts scfg sref 8 t) later
     let (opened, _) ← runAuth (do
-      let _ ← Rows.Sessions.openM sref 7 "eve" 40
-      Rows.Sessions.acceptsM scfg sref 7 41) later
+      let _ ← Rows.Sessions.create sref 7 "eve" 40
+      Rows.Sessions.accepts scfg sref 7 41) later
     return (over, closed, opened)
   let lockFramed := runAuth (do
-    Rows.Failures.unlockM fref "ada"
-    let a ← Rows.Failures.failedM fcfg fref "ada" 10
-    let _ ← Rows.Failures.failedM fcfg fref "bob" 10
-    let _ ← Rows.Sessions.openM sref 7 "ada" 0
-    Rows.Failures.succeededM fcfg fref "bob" 11
-    Rows.Failures.unlockM fref "bob"
-    let b ← Rows.Failures.failedM fcfg fref "ada" 12
-    let _ ← Rows.Failures.failedM fcfg fref "bob" 12
-    Rows.Sessions.closeM sref 7
-    let still ← Rows.Failures.lockedM fcfg fref "ada" 12
-    let bob ← Rows.Failures.lockedM fcfg fref "bob" 12
+    Rows.Failures.unlock fref "ada"
+    let a ← Rows.Failures.failed fcfg fref "ada" 10
+    let _ ← Rows.Failures.failed fcfg fref "bob" 10
+    let _ ← Rows.Sessions.create sref 7 "ada" 0
+    Rows.Failures.succeeded fcfg fref "bob" 11
+    Rows.Failures.unlock fref "bob"
+    let b ← Rows.Failures.failed fcfg fref "ada" 12
+    let _ ← Rows.Failures.failed fcfg fref "bob" 12
+    Rows.Sessions.close sref 7
+    let still ← Rows.Failures.locked fcfg fref "ada" 12
+    let bob ← Rows.Failures.locked fcfg fref "bob" 12
     pure (a.locked, b.locked, still, bob)) start
   let lifetime (cfg : Rows.Sessions.Config) (opened_s now_s : Int64) : Except String (Option String × Bool) := do
     let ref := sessionsRef cfg
-    let (_, db0) ← runAuth (Rows.Sessions.openM ref 7 "ada" opened_s) {}
-    let (a, db1) ← runAuth (Rows.Sessions.acceptsM cfg ref 7 now_s) db0
+    let (_, db0) ← runAuth (Rows.Sessions.create ref 7 "ada" opened_s) {}
+    let (a, db1) ← runAuth (Rows.Sessions.accepts cfg ref 7 now_s) db0
     return (a, decide (db1 = db0))
   let last : Int64 := Int64.ofNat (2 ^ 63 - 1)
   [ ("auth rows: a session refused as over, and one closed, are refused at every time after transactions on other rows; opened again, the id is let in",
@@ -395,11 +395,11 @@ def rowTests : List (String × Bool) :=
       | _ => false),
     ("auth rows: Failures.succeeded writes nothing when absent or already at 0 failures, and resets when > 0",
       let check : Except String (Bool × Bool × Bool × Nat) := do
-        let (_, dbEmpty) ← runAuth (Rows.Failures.succeededM fcfg fref "ada" 10) start
-        let (_, dbOne) ← runAuth (Rows.Failures.failedM fcfg fref "ada" 10) start
-        let (_, dbReset) ← runAuth (Rows.Failures.succeededM fcfg fref "ada" 11) dbOne
-        let (_, dbZero) ← runAuth (Rows.Failures.succeededM fcfg fref "ada" 12) dbReset
-        let (a, _) ← runAuth (Rows.Failures.readRowM (eff := .read) fref "ada") dbZero
+        let (_, dbEmpty) ← runAuth (Rows.Failures.succeeded fcfg fref "ada" 10) start
+        let (_, dbOne) ← runAuth (Rows.Failures.failed fcfg fref "ada" 10) start
+        let (_, dbReset) ← runAuth (Rows.Failures.succeeded fcfg fref "ada" 11) dbOne
+        let (_, dbZero) ← runAuth (Rows.Failures.succeeded fcfg fref "ada" 12) dbReset
+        let (a, _) ← runAuth (Rows.Failures.readRow (eff := .read) fref "ada") dbZero
         return (decide (dbEmpty = start), decide (dbReset ≠ dbOne), decide (dbZero = dbReset), a.attempts.failures)
       match check with
       | .ok (true, true, true, 0) => true

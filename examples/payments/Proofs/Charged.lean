@@ -214,12 +214,12 @@ private theorem told_preserves (config : Config) (out : Option (Job Charge))
       fun _ _ hpost₂ =>
         ⟨stepPost_trans hpost₁ hpost₂, fun j h => hpost₂.2.1 _ _ (hout j h)⟩
 
-private theorem claimM_preserves_all (config : Config) (id now_ms : Int64) (m : Moment) (db : ShopDb)
+private theorem claim_preserves_all (config : Config) (id now_ms : Int64) (m : Moment) (db : ShopDb)
     (hInv : ShopInv db) :
-    (charges.claimM (E := ShopError) config.jobs (onChargeFinished config) id now_ms).wp
+    (charges.claim (E := ShopError) config.jobs (onChargeFinished config) id now_ms).wp
       (fun out db' => StepPost db db' ∧
         (∀ j, out = some j → HasCharge j.run j.work db')) m db := by
-  refine charges.wp_claimM config.jobs (onChargeFinished config) id now_ms _ m db
+  refine charges.wp_claim config.jobs (onChargeFinished config) id now_ms _ m db
     ⟨stepPost_refl hInv, fun _ h => by cases h⟩ ?_ ?_
   · intro raw j hget hdec _ noteVal
     simp only [charges_ref, ShopDb.chargesRef_getMap] at hget ⊢
@@ -271,9 +271,9 @@ private theorem claimM_preserves_all (config : Config) (id now_ms : Int64) (m : 
     rw [hdl_id]
     exact told_preserves config none _ m db _ hpost₁ (fun _ h => by cases h)
 
-private theorem finishWithM_preserves_all (config : Config) (id lease now_ms : Int64) (v : Verdict)
+private theorem finishWith_preserves_all (config : Config) (id lease now_ms : Int64) (v : Verdict)
     (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
-    (charges.finishWithM (E := ShopError) config.jobs (onChargeFinished config)
+    (charges.finishWith (E := ShopError) config.jobs (onChargeFinished config)
       id lease now_ms v).wp (fun _ db' => StepPost db db') m db := by
   have hstep : ∀ (raw : JobRow) (j : Job Charge) (noteVal : String),
       db.charges.get id = some raw → charges.decodeJobRow raw = some j →
@@ -299,7 +299,7 @@ private theorem finishWithM_preserves_all (config : Config) (id lease now_ms : I
           by simp [j', hfid], by simp [j', hfwork], fun hev => by simp [j', hfruns hev]⟩)
       hInv
     simpa [j', rf, hrid] using hpost₁
-  refine charges.wp_finishWithM config.jobs (onChargeFinished config) id lease now_ms v _ m db
+  refine charges.wp_finishWith config.jobs (onChargeFinished config) id lease now_ms v _ m db
     (stepPost_refl hInv) ?_
   · intro raw j hget hdec _ noteVal _ _
     simp only [charges_ref, ShopDb.chargesRef_getMap] at hget ⊢
@@ -327,7 +327,7 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
     rw [hclash, hkey]
     simp only [Bool.false_eq_true, ↓reduceIte, TableMap.insert, hnotcon]
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine charges.wp_enqueueWithIdM _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
+    refine charges.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
     intro jNew rNew
     simp only [charges_ref, ShopDb.chargesRef_getMap, ShopDb.chargesRef_setMap]
     intro _ hcon
@@ -379,7 +379,7 @@ private theorem placeOrder_preserves_all (key : String) (order amount : Int64)
     (placeOrder key order amount).wp (fun _ db' => StepPost db db') m db := by
   unfold placeOrder
   rw [DbM.bind_eq, DbM.wp_bind]
-  refine placed.wp_onceM key (placeHash order amount) _ (ShopError.keyPayloadMismatch key) _ m db
+  refine placed.wp_once key (placeHash order amount) _ (ShopError.keyPayloadMismatch key) _ m db
     (fun _ _ _ _ _ => by simp only [DbM.pure_eq, DbM.wp_pure]; exact stepPost_refl hInv) ?_
   intro _
   rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs]
@@ -431,21 +431,21 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
       exact hpost
 
 /-- A round's claims keep the shop's invariant, every charge, and paid-order monotonicity. -/
-private theorem claimEachM_preserves_all (config : Config) (now_ms : Int64) :
+private theorem claimEach_preserves_all (config : Config) (now_ms : Int64) :
     ∀ (ids : List Int64) (m : Moment) (db : ShopDb), ShopInv db →
-      (Lease.claimEachM (E := ShopError) charges config.jobs (onChargeFinished config) now_ms ids).wp
+      (Lease.claimEach (E := ShopError) charges config.jobs (onChargeFinished config) now_ms ids).wp
         (fun _ db' => StepPost db db') m db
   | [], m, db, hInv => by
-    unfold Lease.claimEachM
+    unfold Lease.claimEach
     rw [DbM.pure_eq, DbM.wp_pure]
     exact stepPost_refl hInv
   | id :: ids, m, db, hInv => by
-    unfold Lease.claimEachM
+    unfold Lease.claimEach
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (claimM_preserves_all config id now_ms m db hInv) ?_
+    refine DbM.wp_mono (claim_preserves_all config id now_ms m db hInv) ?_
     intro _ db₁ ⟨hpost₁, _⟩
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (claimEachM_preserves_all config now_ms ids m db₁ hpost₁.1) ?_
+    refine DbM.wp_mono (claimEach_preserves_all config now_ms ids m db₁ hpost₁.1) ?_
     intro _ db₂ hpost₂
     rw [DbM.pure_eq, DbM.wp_pure]
     exact stepPost_trans hpost₁ hpost₂
@@ -459,7 +459,7 @@ theorem scheduleJob_same (key work : String) (every_ms : Int64) (m : Moment) (db
   · rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_freshId]
     intro id
     rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs, DbM.bind_eq, DbM.wp_bind]
-    refine schedules.wp_enqueueWithIdM _ _ _ m db ?_ ?_
+    refine schedules.wp_enqueueWithId _ _ _ m db ?_ ?_
     · intro _ _
       simp [schedules_ref, ShopDb.schedulesRef_setMap, DbM.pure_eq, DbM.wp_pure]
     · intro _ _
@@ -476,7 +476,7 @@ private theorem same_stepPost {db db' : ShopDb}
   exact ⟨r, j, hc.symm ▸ hcg, hrest⟩
 
 /-- **Every router or CLI command of the shop keeps its invariant, every charge, and paid orders.** -/
-private theorem cmdHandler_preserves_all {R : Type} (cmd : ShopCmd R) (m : Moment)
+private theorem cmdHandler_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
     (db : ShopDb) (hInv : ShopInv db) :
     (cmdHandler.run cmd).wp (fun _ db' => StepPost db db') m db := by
   cases cmd with
@@ -495,22 +495,22 @@ private theorem workerHandler_preserves_all (config : Config) {R : Type}
       (fun _ db' => StepPost db db') m db := by
   cases cmd with
   | claim limit =>
-    show (Lease.claimDueM charges config.jobs (onChargeFinished config) limit).wp _ m db
-    unfold Lease.claimDueM
+    show (Lease.claimDue charges config.jobs (onChargeFinished config) limit).wp _ m db
+    unfold Lease.claimDue
     rw [DbM.bind_eq, DbM.wp_bind]
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
     rw [DbM.bind_eq, DbM.wp_bind]
-    unfold Queue.listDueM
+    unfold Queue.listDue
     db_wp
-    exact claimEachM_preserves_all config _ _ m db hInv
+    exact claimEach_preserves_all config _ _ m db hInv
   | finish job verdict answer =>
-    show (Lease.finishM charges config.jobs (onChargeFinished config) job verdict answer
+    show (Lease.finish charges config.jobs (onChargeFinished config) job verdict answer
       onChargeAnswered).wp _ m db
-    unfold Lease.finishM
+    unfold Lease.finish
     rw [DbM.bind_eq, DbM.wp_bind]
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (finishWithM_preserves_all config job.id job.lease _ verdict m db hInv)
+    refine DbM.wp_mono (finishWith_preserves_all config job.id job.lease _ verdict m db hInv)
       fun counted db₁ hpost₁ => ?_
     cases counted <;> cases answer
     · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact hpost₁
@@ -540,10 +540,10 @@ theorem workerHandler_stepPreserves_paid (config : Config) :
   fun cmd m db hInv =>
     DbM.wp_mono (workerHandler_preserves_all config cmd m db hInv) fun _ _ h => h.2.2
 
-private theorem scheduleClaimM_same (config : Config) (id now_ms : Int64) (m : Moment) (db : ShopDb) :
-    (schedules.claimM (E := ShopError) config.jobs (fun _ => Pure.pure ()) id now_ms).wp
+private theorem scheduleClaim_same (config : Config) (id now_ms : Int64) (m : Moment) (db : ShopDb) :
+    (schedules.claim (E := ShopError) config.jobs (fun _ => Pure.pure ()) id now_ms).wp
       (fun _ db' => db'.orders = db.orders ∧ db'.charges = db.charges) m db := by
-  refine schedules.wp_claimM config.jobs (fun _ => Pure.pure ()) id now_ms _ m db ⟨rfl, rfl⟩ ?_ ?_
+  refine schedules.wp_claim config.jobs (fun _ => Pure.pure ()) id now_ms _ m db ⟨rfl, rfl⟩ ?_ ?_
   · intro _ _ _ _ _ _ _ _ _ _
     exact Queue.ToldWp.of_wp schedules (post := fun db' => db'.orders = db.orders ∧ db'.charges = db.charges)
       ⟨rfl, rfl⟩ fun _ => by rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨rfl, rfl⟩
@@ -551,25 +551,25 @@ private theorem scheduleClaimM_same (config : Config) (id now_ms : Int64) (m : M
     exact Queue.ToldWp.of_wp schedules (post := fun db' => db'.orders = db.orders ∧ db'.charges = db.charges)
       ⟨rfl, rfl⟩ fun _ => by rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨rfl, rfl⟩
 
-private theorem scheduleClaimEachM_same (config : Config) (now_ms : Int64) :
+private theorem scheduleClaimEach_same (config : Config) (now_ms : Int64) :
     ∀ (ids : List Int64) (m : Moment) (db : ShopDb),
-      (Lease.claimEachM (E := ShopError) schedules config.jobs (fun _ => Pure.pure ()) now_ms ids).wp
+      (Lease.claimEach (E := ShopError) schedules config.jobs (fun _ => Pure.pure ()) now_ms ids).wp
         (fun _ db' => db'.orders = db.orders ∧ db'.charges = db.charges) m db
-  | [], _, _ => by unfold Lease.claimEachM; rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨rfl, rfl⟩
+  | [], _, _ => by unfold Lease.claimEach; rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨rfl, rfl⟩
   | id :: ids, m, db => by
-    unfold Lease.claimEachM
+    unfold Lease.claimEach
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (scheduleClaimM_same config id now_ms m db) fun _ db₁ ⟨ho₁, hc₁⟩ => ?_
+    refine DbM.wp_mono (scheduleClaim_same config id now_ms m db) fun _ db₁ ⟨ho₁, hc₁⟩ => ?_
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (scheduleClaimEachM_same config now_ms ids m db₁) fun _ db₂ ⟨ho₂, hc₂⟩ => ?_
+    refine DbM.wp_mono (scheduleClaimEach_same config now_ms ids m db₁) fun _ db₂ ⟨ho₂, hc₂⟩ => ?_
     rw [DbM.pure_eq, DbM.wp_pure]
     exact ⟨ho₂.trans ho₁, hc₂.trans hc₁⟩
 
-private theorem scheduleFinishWithM_same (config : Config) (id lease now_ms : Int64) (v : Verdict)
+private theorem scheduleFinishWith_same (config : Config) (id lease now_ms : Int64) (v : Verdict)
     (m : Moment) (db : ShopDb) :
-    (schedules.finishWithM (E := ShopError) config.jobs (fun _ => Pure.pure ()) id lease now_ms v).wp
+    (schedules.finishWith (E := ShopError) config.jobs (fun _ => Pure.pure ()) id lease now_ms v).wp
       (fun _ db' => db'.orders = db.orders ∧ db'.charges = db.charges) m db := by
-  refine schedules.wp_finishWithM config.jobs (fun _ => Pure.pure ()) id lease now_ms v _ m db ⟨rfl, rfl⟩ ?_
+  refine schedules.wp_finishWith config.jobs (fun _ => Pure.pure ()) id lease now_ms v _ m db ⟨rfl, rfl⟩ ?_
   intro _ _ _ _ _ _ _ _ _
   refine Queue.ToldWp.of_wp schedules ⟨rfl, rfl⟩ fun _ => ?_
   rw [DbM.pure_eq, DbM.wp_pure]; exact ⟨rfl, rfl⟩
@@ -580,21 +580,21 @@ private theorem scheduleWorker_same (config : Config) {R : Type}
       (fun _ db' => db'.orders = db.orders ∧ db'.charges = db.charges) m db := by
   cases cmd with
   | claim limit =>
-    show (Lease.claimDueM schedules config.jobs (fun _ => Pure.pure ()) limit).wp _ m db
-    unfold Lease.claimDueM
+    show (Lease.claimDue schedules config.jobs (fun _ => Pure.pure ()) limit).wp _ m db
+    unfold Lease.claimDue
     rw [DbM.bind_eq, DbM.wp_bind]
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
     rw [DbM.bind_eq, DbM.wp_bind]
-    unfold Queue.listDueM
+    unfold Queue.listDue
     db_wp
-    exact scheduleClaimEachM_same config _ _ m db
+    exact scheduleClaimEach_same config _ _ m db
   | finish job verdict answer =>
-    show (Lease.finishM (A := Unit) schedules config.jobs (fun _ => Pure.pure ()) job verdict answer).wp _ m db
-    unfold Lease.finishM
+    show (Lease.finish (A := Unit) schedules config.jobs (fun _ => Pure.pure ()) job verdict answer).wp _ m db
+    unfold Lease.finish
     rw [DbM.bind_eq, DbM.wp_bind]
     simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
     rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (scheduleFinishWithM_same config job.id job.lease _ verdict m db)
+    refine DbM.wp_mono (scheduleFinishWith_same config job.id job.lease _ verdict m db)
       fun counted db₁ ⟨ho₁, hc₁⟩ => ?_
     cases counted <;> cases answer <;>
       simp [DbM.bind_eq, DbM.wp_bind, DbM.pure_eq, DbM.wp_pure, ho₁, hc₁]
@@ -640,9 +640,9 @@ theorem idWell_of_allKeyed {db : ShopDb} (hK : AllKeyed db) : Queue.IdWell charg
 
 /-- Under `AllKeyed` a charge runs once, so the table has it under a run exactly when it has it
 at that run. -/
-theorem hasM_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge) :
-    charges.HasM db run work ↔ HasCharge run work db := by
-  simp only [Queue.HasM, HasCharge, charges_ref, ShopDb.chargesRef_getMap]
+theorem has_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge) :
+    charges.Has db run work ↔ HasCharge run work db := by
+  simp only [Queue.Has, HasCharge, charges_ref, ShopDb.chargesRef_getMap]
   constructor
   · rintro ⟨raw, j, hget, hdec, hid, hwork, -, honce⟩
     have hev := ((hK _ raw hget).2 j hdec).1.2
@@ -652,13 +652,13 @@ theorem hasM_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charg
 
 /-- A router command of the shop is `Lease.Safe`: it keeps `ShopInv` and every job of the charges
 table. -/
-theorem cmdHandler_safe {R : Type} (cmd : ShopCmd R) :
+theorem cmdHandler_safe {R : Type} (cmd : Cmd R) :
     Lease.Safe ShopInv charges (cmdHandler.run cmd) := by
   intro m ids i db a db' i' hInv _ hrun
   obtain ⟨hInv', hH, _⟩ := DbM.wp_sound _ _ m db (cmdHandler_preserves_all cmd m db hInv)
     ids i a db' i' hrun
   exact ⟨hInv', idWell_of_allKeyed hInv'.1, fun run w h =>
-    (hasM_iff hInv'.1 run w).mpr (hH run w ((hasM_iff hInv.1 run w).mp h))⟩
+    (has_iff hInv'.1 run w).mpr (hH run w ((has_iff hInv.1 run w).mp h))⟩
 
 theorem onChargeFinished_charges (config : Config) (e : Ending Charge)
     (m : Moment) (db : ShopDb) :
@@ -683,11 +683,11 @@ theorem onChargeFinished_charges (config : Config) (e : Ending Charge)
 
 /-- Recording a charge finished leaves the charges table as it was. -/
 theorem onChargeFinished_keeps (config : Config) (e : Ending Charge) :
-    charges.KeepsM (onChargeFinished config e) := by
+    charges.Keeps (onChargeFinished config e) := by
   intro m ids i db a db' i' hwell hrun
   have hsame : db'.charges = db.charges :=
     DbM.wp_sound _ _ m db (onChargeFinished_charges config e m db) ids i a db' i' hrun
-  simp only [Queue.IdWell, Queue.HasM, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
+  simp only [Queue.IdWell, Queue.Has, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
   exact ⟨hwell, fun _ _ h => h⟩
 
 theorem onChargeAnswered_charges (j : Job Charge) (a : Stripe.Answer) (v : Verdict)
@@ -711,11 +711,11 @@ theorem onChargeAnswered_charges (j : Job Charge) (a : Stripe.Answer) (v : Verdi
 
 /-- Recording Stripe's answer on the order leaves the charges table as it was. -/
 theorem onChargeAnswered_keeps (j : Job Charge) (a : Stripe.Answer) (v : Verdict) :
-    charges.KeepsM (onChargeAnswered j a v) := by
+    charges.Keeps (onChargeAnswered j a v) := by
   intro m ids i db res db' i' hwell hrun
   have hsame : db'.charges = db.charges :=
     DbM.wp_sound _ _ m db (onChargeAnswered_charges j a v m db) ids i res db' i' hrun
-  simp only [Queue.IdWell, Queue.HasM, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
+  simp only [Queue.IdWell, Queue.Has, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
   exact ⟨hwell, fun _ _ h => h⟩
 
 end Shop

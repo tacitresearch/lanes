@@ -112,7 +112,7 @@ def faulted (host : String) (port : UInt16) (keeper : Client) (seed : Nat) : IO 
      .inl { id := 2, request := everything }, .inr { id := 2, outcome := after }]
   let tookEffect := match before with
     | .ok _ => do
-      let (_, start) ← (runSteps setup (Db.empty schema)).toOption
+      let (_, start) ← (runSteps setup (Raw.empty schema)).toOption
       let (_, ended) ← (runSteps steps start).toOption
       if start == ended then none
       else match after with

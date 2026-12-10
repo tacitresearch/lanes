@@ -227,23 +227,23 @@ import Lanes.Services.Sqlite.Attempt
 #guard_msgs in #print axioms Lanes.Postgres.Script.run_exec
 
 -- Lanes.Services.Postgres.Attempt
-/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_open
+/-- info: 'Lanes.Postgres.LiveStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.LiveStage.next_open
 
-/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_committed
+/-- info: 'Lanes.Postgres.LiveStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.LiveStage.next_committed
 
-/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.next_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.next_commit
+/-- info: 'Lanes.Postgres.LiveStage.next_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.LiveStage.next_commit
 
-/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_open
+/-- info: 'Lanes.Postgres.LiveStage.advance_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.LiveStage.advance_open
 
-/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_committed
+/-- info: 'Lanes.Postgres.LiveStage.advance_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.LiveStage.advance_committed
 
-/-- info: 'Lanes.Postgres.Typed.DbMLiveStage.advance_begins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.DbMLiveStage.advance_begins
+/-- info: 'Lanes.Postgres.LiveStage.advance_begins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.LiveStage.advance_begins
 
 /-- info: 'Lanes.Postgres.DbFrontier.collect_both_fits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.DbFrontier.collect_both_fits
@@ -290,14 +290,14 @@ import Lanes.Services.Sqlite.Attempt
 #guard_msgs in #print axioms Lanes.Postgres.PassFile.ownerOnly_bits
 
 -- Lanes.Services.Postgres.CoreState
-/-- info: 'Lanes.Postgres.Typed.slices_sum' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.slices_sum
+/-- info: 'Lanes.Postgres.slices_sum' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.slices_sum
 
-/-- info: 'Lanes.Postgres.Typed.coreSlice_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.coreSlice_pos
+/-- info: 'Lanes.Postgres.coreSlice_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.coreSlice_pos
 
-/-- info: 'Lanes.Postgres.Typed.sliceProblem_fitMax' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.sliceProblem_fitMax
+/-- info: 'Lanes.Postgres.sliceProblem_fitMax' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.sliceProblem_fitMax
 
 -- Lanes.Services.Postgres.Sql
 /-- info: 'Lanes.Postgres.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -474,14 +474,14 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Sqlite.Offloaded.classify_failed' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_failed
 
-/-- info: 'Lanes.Sqlite.DbMStage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_open
+/-- info: 'Lanes.Sqlite.Stage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Stage.next_open
 
-/-- info: 'Lanes.Sqlite.DbMStage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.DbMStage.begin_open
+/-- info: 'Lanes.Sqlite.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Stage.begin_open
 
-/-- info: 'Lanes.Sqlite.DbMStage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sqlite.DbMStage.next_committed
+/-- info: 'Lanes.Sqlite.Stage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Stage.next_committed
 
 -- Lanes.Services.Sqlite.Sql
 

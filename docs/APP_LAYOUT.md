@@ -39,7 +39,7 @@ my-app/
 │   └── Axioms.lean         # Single #guard_msgs #print axioms gate for headline theorems
 ├── Tests/                  # Separate test library/exe (imports MyApp + Lanes.Testing)
 │   ├── Fakes/              # (optional) test fakes for MyApp/Services/
-│   ├── Model.lean          # (optional) Check.Service.model checks and Find.Typed searches
+│   ├── Model.lean          # (optional) Check.Service.model checks and Find.Db searches
 │   ├── Web.lean            # (optional) pure Http.Loopback tests
 │   ├── Live.lean           # (optional) live HTTP / PostgreSQL / restart tests
 │   └── Main.lean           # `lake test` entrypoint (`check`)
@@ -77,7 +77,7 @@ folders or ceremony:
   schema verification, `Db.Jobs` workers, `Db.PruneTask` loops, and `/healthz` + `/readyz` +
   `/metrics` while answering `404` on public paths (see `examples/payments` `--worker-only`).
 - **CLI / batch / admin tool** (`PostgreSQL`/`SQLite` × CLI) — open the configured store through
-  `App.withStore`, receiving a sealed `App.Client` that runs `QueryM` reads and only `App.Spec`'s
+  `App.withStore`, receiving a sealed `App.StoreHandle` that runs `QueryM` reads and only `App.Spec`'s
   proved command alphabet so `App.Spec.invariant_sql` continues to hold across CLI writes
   (see `examples/payments` `cli`).
 - **Store-less site, session-cookie app, or static generator** (`none` / cookie × HTML + assets ×
@@ -94,12 +94,12 @@ checking, `tested` by unit/oracle/live runs):
 | Property | Evidence | Scope & premises |
 | --- | --- | --- |
 | HTML tokenization & foreign-content safety (`Html.lex_render`) | `proved` | Every shape rendering `Lanes.Html` (raw `<script>`/`<style>` escape closing tags and `<!--`, and `.raw` is omitted inside `<svg>`/`<math>`) |
-| Typed route link round-trip (`Http.TypedRoute.match?_link`) | `proved` | A link printed by `route.link` matches *that* `TypedRoute` (does not by itself prove `route` is mounted in a `Router`) |
+| Typed route link round-trip (`Http.Route.match?_link`) | `proved` | A link printed by `route.link` matches *that* `Http.Route` (does not by itself prove `route` is mounted in a `Router`) |
 | Body limits, fail-closed auth/role (including DB-backed `checkDb`), CSRF, CORS, read-only `GET`, principal → command write auth (`Http.Router.decide_requires_auth`, `Http.Router.decide_enforces_authz_checkDb`, `Http.Router.decide_enforces_csrf`, `Http.Router.commands_allowed`) | `proved` | Every HTTP shape using `Http.Router` (`Endpoint.read` forbids DB writes by `Db.NoCmd`; `Access.required` is the default) |
 | Per-route read confidentiality (`Http.Loopback.runProgram_read_congr`, `Http.Loopback.withLiveQuery_congr`) | `proved` | Full `Http.Response` equality on non-live read routes whenever per-route `QueryM` reads agree on visible rows (`examples/rookery` `Rookery.profile_confidential`; live routes expose plaintext `lanes-version`) |
 | Signed & AEAD cookie integrity / expiry (`Auth.verify_eq_some`, `Auth.unbox?_box`) | `proved` | Session-cookie and store-backed web shapes (trusting HMAC-SHA-256 and ChaCha20-Poly1305 C bindings) |
 | Database invariants, two-state monotonicity, and Day-1 → Day-2 migration bridges across `SERIALIZABLE` SQL runs & crashes (`App.Spec.invariant_sql`, `App.Spec.stepInvariant_sql`, `App.Spec.mtr_sql`, `App.Spec.invariant_sql_after_migration`, `Check.Service.ofApp_invariant`) | `proved` | Every store-backed server, worker-only process, and `App.withStore` CLI running `App.Spec` (`lanesReach --app` enforces write-set closure; trusts SQL text generation in `TRUSTED.md` and PostgreSQL `SERIALIZABLE`) |
-| At-most-once outbox execution, lease-fenced `onAnswer`, & lease safety (`Db.Keys.onceM_replay`, `Db.Lease.oneLease`, `Db.Lease.finishM_uncounted`) | `proved` | Outbox & webhook shapes (`examples/payments`) |
+| At-most-once outbox execution, lease-fenced `onAnswer`, & lease safety (`Db.Keys.once_replay`, `Db.Lease.oneLease`, `Db.Lease.finish_uncounted`) | `proved` | Outbox & webhook shapes (`examples/payments`) |
 | Crash, retry, lost-`COMMIT`, and live-watch catch-up (`Check.Service.model`, `Check.Service.Live.model`) | `checked` | Model-checked on small bounded instances (liveness holds on those instances under stated fairness assumptions) |
 
 ## Where every change goes
@@ -116,7 +116,7 @@ checking, `tested` by unit/oracle/live runs):
 | `App.Spec` (commands, workers with their outside calls, prune tasks) | `MyApp/Domain.lean`, or `MyApp/Serve.lean` once workers call outside (store-generic over `Db.Store`, no DB driver import) |
 | Environment loading, DB driver choice, `main` | `Main.lean` |
 | Theorem (`DbM.Preserves`, `App.Spec.invariant_sql`, `Migration.Keeps`, `RouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
-| Model check, `Find.Typed` search, `Http.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
+| Model check, `Find.Db` search, `Http.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
 
 ## Static assets and Lake's artifact cache
 
@@ -193,14 +193,14 @@ boundary:
    command type (`CmdHandler`) naming every write the router issues, and one `App.Spec` naming
    it beside every worker and prune task. In `Proofs/`, prove each command's `DbM.Preserves`
    independently and lift them to the service (`Check.Service.invariant`) and, with one
-   obligation per component (`App.Spec.Keeps`), across all SQL runs (`App.Spec.invariant_sql`).
+   obligation per component (`App.Spec.Preserves`), across all SQL runs (`App.Spec.invariant_sql`).
 3. Extract background workers, outbox consumers, and service bridges into `MyApp/Jobs.lean` (or
    `MyApp/Jobs/*.lean`) so `MyApp/Domain.lean` stays focused on core state transitions and queries
    (see `examples/payments/Shop/Jobs.lean`).
 4. Split `MyApp/Web.lean` into `MyApp/Web/{Auth,Layout,Views,Router}.lean` (or `Pages/` and `Api/`)
    plus `MyApp/Serve.lean`. Organize route groups as independent `Http.SubRouter`s (each with its
    own `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
-   `Router.mount` (using `TypedRoute.under` when typed `TypedRoute.link` values carry the prefix).
+   `Router.mount` (using `Route.under` when typed `Route.link` values carry the prefix).
 5. Split `Proofs/Domain.lean` into `Proofs/{Invariants,Domain,Web}.lean` mirroring the feature
    modules, all gated from `Proofs/Axioms.lean`.
 6. Split `Tests/Main.lean` into `Tests/{Model,Web,Live}.lean` + `Tests/Fakes/` as needed.

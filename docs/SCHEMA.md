@@ -46,10 +46,10 @@ Each field `<f> : Rows <codec>` stores a `TableMap K V` (the typed table content
 | `<S>.<f>Ref_getMap` | `@[simp]` theorem | `(<S>.<f>Ref).getMap db = db.<f>` |
 | `<S>.<f>Ref_setMap` | `@[simp]` theorem | `(<S>.<f>Ref).setMap db m = { db with <f> := m }` |
 | `<S>.empty` | `<S>` | Empty database snapshot (`∅`) |
-| `<S>.Rep` | `<S> → Db → Prop` | Representation relation tying typed `<S>` to a raw SQL `Db` (backs `instance : Tables <S>`) |
-| `<S>.rep_empty` | theorem | `<S>.Rep <S>.empty (Db.empty <S>.schema)` |
+| `<S>.Rep` | `<S> → Db.Raw → Prop` | Representation relation tying typed `<S>` to a raw SQL `Db.Raw` (backs `instance : Tables <S>`) |
+| `<S>.rep_empty` | theorem | `<S>.Rep <S>.empty (Db.Raw.empty <S>.schema)` |
 | `<S>.schema` | `Schema` | List of SQL `Table` definitions |
-| `<S>.toRawDb` | `<S> → Db` | Encode typed `<S>` into a raw SQL `Db` |
+| `<S>.toRawDb` | `<S> → Db.Raw` | Encode typed `<S>` into a raw SQL `Db.Raw` |
 | `<S>.clearUnlogged` | `<S> → <S>` | Reset every `unlogged` table in `<S>` to `∅` (modelling a crash restart) |
 | `<S>.postgresDdl` | `... → String` | Generate PostgreSQL `CREATE TABLE` / `CREATE INDEX` DDL |
 | `<S>.sqliteDdl` | `... → String` | Generate SQLite `CREATE TABLE` / `CREATE INDEX` DDL |

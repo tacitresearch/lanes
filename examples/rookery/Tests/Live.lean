@@ -9,7 +9,7 @@ Live HTTP tests for rookery on `Site.serve`:
   restart persistence).
 - `run`: runs against live PostgreSQL 16 when `LANES_POSTGRES` is set — exercises pinned
   `Migration.ofOps` DDL, PRG + `Flash` forms, HTML escaping, SQL-ordered timelines & keyset
-  pagination, bot API Bearer tokens + `Keys.onceM` idempotency (`201`, `422`, `409`, `429`), v0.1
+  pagination, bot API Bearer tokens + `Keys.once` idempotency (`201`, `422`, `409`, `429`), v0.1
   `/_lanes/live` SSE invalidation + cross-session denial, CSRF/auth rejections, `SIGKILL` restart
   persistence, Argon2id cost-change rehash via the store's `query`, and 5-failure lockout + expiry.
 -/
@@ -172,7 +172,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let srv ← App.start (spec config) (Web.router config settings)
     (mem.store RookeryDb RookeryError liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
-    (Serve.effectOptions settings
+    (Serve.routerOptions settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })
   let (memOk, memDiag) ← try
       let b ← browser srv.port
@@ -208,7 +208,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
 /-- Full live HTTP + PostgreSQL 16 test suite on `Site.serve`. -/
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
   let migNames := "0001_rookery.sql" :: (Db.Migration.postgresFiles migrations).map (·.1)
-  let errors ← Postgres.Database.once pg (Postgres.Typed.reset RookeryDb.schema migNames [{}])
+  let errors ← Postgres.Database.once pg (Postgres.reset RookeryDb.schema migNames [{}])
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← startPg dir pg | return [("live: rookery starts", false)]
   let ann ← browser port

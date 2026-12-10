@@ -40,11 +40,11 @@ def Settings.objectKey (_ : Settings) (file : Int64) : String := s!"files/{file.
 
 namespace Routes
 
-def home : TypedRoute Unit Unit := .get .root
-def script : TypedRoute Unit Unit := .get (.seg "upload.js")
-def begin : TypedRoute Unit Unit := .post (.seg "files")
-def uploaded : TypedRoute (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "uploaded"))
-def delete : TypedRoute (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "delete"))
+def home : Route Unit Unit := .get .root
+def script : Route Unit Unit := .get (.seg "upload.js")
+def begin : Route Unit Unit := .post (.seg "files")
+def uploaded : Route (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "uploaded"))
+def delete : Route (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "delete"))
 
 end Routes
 
@@ -200,7 +200,7 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.RouteProgram.runTxn (.act (.begin who ctx.arrived_s))),
+          return onOutcome s (← Http.RouteProgram.runCmd (.act (.begin who ctx.arrived_s))),
       .write "uploaded" Routes.uploaded .anon openPolicy fun (file, ()) () ctx () => do
         match checkSigned s ctx.request with
         | .error resp => return resp
@@ -208,12 +208,12 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
           let size ← match ← Http.RouteProgram.runCall (.headObject file) 5000 with
             | .answer (.headObject sz) => pure sz
             | .answer (.oauth _) | .unknown => pure none
-          return onOutcome s (← Http.RouteProgram.runTxn (.act (.seen who (Int64.ofNat file) size))),
+          return onOutcome s (← Http.RouteProgram.runCmd (.act (.seen who (Int64.ofNat file) size))),
       .write "delete" Routes.delete .anon openPolicy fun (file, ()) () ctx () => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.RouteProgram.runTxn (.act (.delete who (Int64.ofNat file))))
+          return onOutcome s (← Http.RouteProgram.runCmd (.act (.delete who (Int64.ofNat file))))
     ]
   }
   let authSub := (OAuth.subRouter signIn
@@ -256,7 +256,7 @@ structure Deployment where
 def start (store : Db.Store ShelfDb String) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  let opts : Http.ServeOptions ShelfCall ShelfReply := { call := performCall d.settings signIn }
+  let opts : Http.RouterOptions ShelfCall ShelfReply := { call := performCall d.settings signIn }
   return .ok (← App.start (spec d.config) (router d.settings d.signIn d.config) store d.server
     (opts := opts))
 

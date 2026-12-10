@@ -363,7 +363,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
       let mut profiles : List String := []
       for round in [0:10] do
         let (events, seen) ← play control clients plan (filled := filled)
-        let allowed := allowsFrom (if filled then filler else Db.empty schema) events
+        let allowed := allowsFrom (if filled then filler else Raw.empty schema) events
         let witnessed := seen.all (·.honest) && seen.any (·.result matches .ok _)
           && (!plan.conflicts || seen.any (!·.met.isEmpty))
         unless allowed && witnessed do
@@ -386,7 +386,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
     let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
     let filled := seed % 4 == 3
     let (events, seen) ← play control clients (← random g) (draw := seed % 2 == 0) (filled := filled)
-    unless allowsFrom (if filled then filler else Db.empty schema) events do
+    unless allowsFrom (if filled then filler else Raw.empty schema) events do
       refused := refused + 1
       IO.println s!"  not allowed, seed {seed}: {(runJson "" events).compress.take 20000}"
     for s in seen do

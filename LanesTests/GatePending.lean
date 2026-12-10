@@ -31,7 +31,7 @@ instance : BEq (Gate.Act ReqId) where
     | .arm a, .arm b | .disarm a, .disarm b => a == b
     | _, _ => false
 
-def config : GateConfig := { maxPending := 2 }
+def config : GateConfig := { pending_max := 2 }
 
 def ops : List Op :=
   (List.range 3).flatMap fun id =>
@@ -77,7 +77,7 @@ def tests : List (String × Bool) :=
 /-- `rounds` arrivals, each answered at once, in front of `waiting` requests that stay: how many
 of the arrivals the list's gate passed on. -/
 @[noinline] def onList (waiting rounds : Nat) : Nat := Id.run do
-  let config : GateConfig := { maxPending := waiting + 1 }
+  let config : GateConfig := { pending_max := waiting + 1 }
   let mut pending : List ReqId := List.range waiting
   let mut forwarded := 0
   for k in [0:rounds] do
@@ -89,7 +89,7 @@ of the arrivals the list's gate passed on. -/
   return forwarded
 
 @[noinline] def onSetOf (waiting rounds : Nat) : Nat := Id.run do
-  let config : GateConfig := { maxPending := waiting + 1 }
+  let config : GateConfig := { pending_max := waiting + 1 }
   let mut pending : Gate.Pending := .ofList (List.range waiting)
   let mut forwarded := 0
   for k in [0:rounds] do
@@ -104,7 +104,7 @@ def rounds : Nat := 10000
 
 /-- The same behind a reference another thread has seen, as the server's lock holds its gate. -/
 def sharedList (waiting rounds : Nat) : IO Nat := do
-  let config : GateConfig := { maxPending := waiting + 1 }
+  let config : GateConfig := { pending_max := waiting + 1 }
   let r ← IO.mkRef (List.range waiting)
   let _ ← IO.wait (← IO.asTask (pure r))
   let mut forwarded := 0
@@ -117,7 +117,7 @@ def sharedList (waiting rounds : Nat) : IO Nat := do
   return forwarded
 
 def sharedSet (waiting rounds : Nat) : IO Nat := do
-  let config : GateConfig := { maxPending := waiting + 1 }
+  let config : GateConfig := { pending_max := waiting + 1 }
   let r ← IO.mkRef (Std.TreeSet.ofList (List.range waiting) : Gate.Pending)
   let _ ← IO.wait (← IO.asTask (pure r))
   let mut forwarded := 0

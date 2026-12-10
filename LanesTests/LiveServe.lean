@@ -67,7 +67,7 @@ local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
   (Router.empty (S := LiveNotesDb) (Cmd := TxnM LiveNotesDb String)).mount
     ({ endpoints := [
-        Endpoint.read "note" (TypedRoute.get ("notes" /> .slug)) .anon
+        Endpoint.read "note" (Route.get ("notes" /> .slug)) .anon
           { csrf := false, securityHeaders := false }
           (fun n () ctx () =>
             match n.text.toInt? with
@@ -78,7 +78,7 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
-        Endpoint.read "span" (TypedRoute.get ("span" /> .slug)) .anon
+        Endpoint.read "span" (Route.get ("span" /> .slug)) .anon
           { csrf := false, securityHeaders := false }
           (fun n () ctx () =>
             match n.text.toNat? with
@@ -89,13 +89,13 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
-        Endpoint.write "write" (TypedRoute.get ("write" /> (.append .slug .slug))) .anon
+        Endpoint.write "write" (Route.get ("write" /> (.append .slug .slug))) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun (n, body) () _ () =>
             match n.text.toInt? with
             | some i => do
-              match ← RouteProgram.runTxn (writeTxn (Int64.ofInt i) body.text) with
+              match ← RouteProgram.runCmd (writeTxn (Int64.ofInt i) body.text) with
               | .ok () => return .text "ok"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500

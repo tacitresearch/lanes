@@ -9,7 +9,7 @@ import Shop.Services.Stripe
 # A shop that charges each order once
 
 Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM` operations:
-- **Placing an order** (`placeOrder`) uses `Keys.onceM` with `requestHash` payload-mismatch
+- **Placing an order** (`placeOrder`) uses `Keys.once` with `requestHash` payload-mismatch
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnM`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
@@ -56,7 +56,7 @@ lanes_data structure Order where
 lanes_data schema ShopDb where
   orders : Rows orders
   charges : Rows (Jobs.JobRow.tableCodec "charges")
-  placed : Rows (Keys.KeyEntry.tableCodec "placed")
+  placed : Rows (Keys.Entry.tableCodec "placed")
   schedules : Rows (Jobs.JobRow.tableCodec "schedules")
 
 /-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, `placed`, and `schedules` tables. -/
@@ -120,7 +120,7 @@ def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := char
 
 @[simp] theorem charges_ref : charges.ref = ShopDb.chargesRef := rfl
 
-/-- The customers' idempotency keys (`Keys.onceM` with `requestHash` mismatch detection). -/
+/-- The customers' idempotency keys (`Keys.once` with `requestHash` mismatch detection). -/
 def placed : Keys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.bool }
 
 @[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
@@ -157,7 +157,7 @@ def addOrder (now_ms order amount : Int64) : TxnM ShopDb ShopError Bool := do
   | some _ => pure false
   | none =>
     if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed, stripeChargeId := none } then
-      match ← charges.enqueueWithIdM
+      match ← charges.enqueueWithId
           { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms },
             due_ms := now_ms, created_at_ms := now_ms } ShopError.jobError with
       | .added _ => pure true
@@ -166,7 +166,7 @@ def addOrder (now_ms order amount : Int64) : TxnM ShopDb ShopError Bool := do
 
 /-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
 def placeOrder (key : String) (order amount : Int64) : TxnM ShopDb ShopError Reply := do
-  let added ← placed.onceM key (placeHash order amount)
+  let added ← placed.once key (placeHash order amount)
     (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
     (.keyPayloadMismatch key)
   return if added then .placed else .refused
@@ -206,13 +206,13 @@ def scheduleJob (key work : String) (every_ms : Int64) : TxnM ShopDb ShopError R
   else
     let id ← DbM.freshId
     let now_ms ← DbM.nowMs
-    let _ ← schedules.enqueueWithIdM
+    let _ ← schedules.enqueueWithId
       { id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }
       ShopError.jobError
     return .noted
 
 def scheduleQuery (key : String) : QueryM ShopDb ShopError (Option (Job String)) :=
-  schedules.findM key
+  schedules.find key
 
 /-- The job is under its order's key, and runs once. -/
 def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0

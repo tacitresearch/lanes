@@ -149,10 +149,10 @@ def runScript (call : ParityReq → IO (Outcome String ParityAns)) : IO (List (O
 /-! ## Pure service hardening checks -/
 
 def postgresHardeningTests : List (String × Bool) :=
-  let commitStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit := .commit () [] none
-  let rbStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit := .rollback (.aborted "x")
-  let annStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit := .announce () [] none
-  let opStage : Lanes.Postgres.Typed.DbMLiveStage .write Unit String Unit :=
+  let commitStage : Lanes.Postgres.LiveStage .write Unit String Unit := .commit () [] none
+  let rbStage : Lanes.Postgres.LiveStage .write Unit String Unit := .rollback (.aborted "x")
+  let annStage : Lanes.Postgres.LiveStage .write Unit String Unit := .announce () [] none
+  let opStage : Lanes.Postgres.LiveStage .write Unit String Unit :=
     .single (.get parity_items.table [.int 1]) (.get parity_items.table [.int 1]) (fun _ => .ok (pure ())) 0 [] none [] none
   let compTable : Table :=
     { name := "pairs", key := 2,
@@ -165,9 +165,9 @@ def postgresHardeningTests : List (String × Bool) :=
     [some "lanes_announced", some "changes", some "text", some "NO", none, some "UTF8"] ]
   let announcedKeys := compKeysGood ++ [[some "lanes_announced", some "xid"]]
   let pgIdxSql := Lanes.Postgres.Sql.indexesQuery.sql
-  [ ("postgres: DbMLiveStage.stageError classifies IO failure during COMMIT as unknown",
+  [ ("postgres: LiveStage.stageError classifies IO failure during COMMIT as unknown",
       commitStage.stageError == .unknown),
-    ("postgres: DbMLiveStage.stageError preserves prior outcome during ROLLBACK and returns dropped otherwise",
+    ("postgres: LiveStage.stageError preserves prior outcome during ROLLBACK and returns dropped otherwise",
       rbStage.stageError == .aborted "x"
         && annStage.stageError == .dropped
         && opStage.stageError == .dropped),
@@ -578,13 +578,13 @@ def live : IO (List (String × Bool)) := do
       ("0001_parity_items.sql",
         postgresMigration parity_items.table ++ seq.create.sql ++ ";\n")
     let errs ← (Lanes.Postgres.Database.once cfg
-      (Lanes.Postgres.Typed.reset [parity_items.table] [mig.1] [seq])).block
+      (Lanes.Postgres.reset [parity_items.table] [mig.1] [seq])).block
     unless errs.isEmpty do
       return base ++ [("store parity: PostgreSQL reset", false)]
     let pgDb ← Lanes.Postgres.Database.open {
       pool := ← Lanes.Postgres.Pool.new cfg { max := 2 }
       migrations := [mig]
-      source := some (⟨seq⟩ : Lanes.Postgres.Typed.Source) }
+      source := some (⟨seq⟩ : Lanes.Postgres.Source) }
     unless (← (pgDb.prepareSchema ParityItemsDb.schema).block).isEmpty do
       pgDb.close.block
       return base ++ [("store parity: PostgreSQL starts", false)]

@@ -30,33 +30,33 @@ local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
 def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
   (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
-        Endpoint.write "add" (TypedRoute.get (.seg "add")) .anon
+        Endpoint.write "add" (Route.get (.seg "add")) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runTxn addTxn with
+            match ← RouteProgram.runCmd addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.read "count" (TypedRoute.get (.seg "count")) .anon
+        Endpoint.read "count" (Route.get (.seg "count")) .anon
           { csrf := false, securityHeaders := false }
           (fun () () _ () => do
             match ← RouteProgram.runQuery countQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.read "mode" (TypedRoute.get (.seg "mode")) .anon
+        Endpoint.read "mode" (Route.get (.seg "mode")) .anon
           { csrf := false, securityHeaders := false }
           (fun () () _ () => do
             match ← RouteProgram.runQuery modeQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.write "modeOfTransaction" (TypedRoute.get (.seg "modeOfTransaction")) .anon
+        Endpoint.write "modeOfTransaction" (Route.get (.seg "modeOfTransaction")) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runTxn modeTxn with
+            match ← RouteProgram.runCmd modeTxn with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -65,19 +65,19 @@ def asksRouter : Router PgStoreDb (TxnM PgStoreDb String) :=
 def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb (TxnM PgStoreDb String) :=
   (Router.empty (S := PgStoreDb) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
-        Endpoint.write "ids" (TypedRoute.get (.seg "ids")) .anon
+        Endpoint.write "ids" (Route.get (.seg "ids")) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runTxn txn with
+            match ← RouteProgram.runCmd txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.write "none" (TypedRoute.get (.seg "none")) .anon
+        Endpoint.write "none" (Route.get (.seg "none")) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runTxn txn with
+            match ← RouteProgram.runCmd txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -103,7 +103,7 @@ def why (postgres : Postgres.Client.Config) : Option String :=
   | .error why => some why
 
 /-- The bytes of the address a target names, or none for a name. -/
-def bytes : Except String Typed.Target → Option (List UInt8)
+def bytes : Except String Database.Target → Option (List UInt8)
   | .ok (.address b) => some b.data.toList
   | .ok (.name _) | .error _ => none
 
@@ -129,7 +129,7 @@ def paths : List (String × Bool) :=
 /-- Where nothing listens: a `freshId` without a source fails closed before opening any connection. -/
 def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }
 
-/-- `freshId` without a `Typed.Source` fails closed before connecting, and a database or server
+/-- `freshId` without a `Postgres.Source` fails closed before connecting, and a database or server
 whose pool cannot give the runner and each core a connection refuses to start. -/
 def refusals : IO (List (String × Bool)) := do
   let pool ← Pool.new nowhere { max := 3 }
@@ -137,7 +137,7 @@ def refusals : IO (List (String × Bool)) := do
   let noSourceRes ← (PostgresLive.run db "ids" givenTxn).block
   db.close.block
   let noSource := match noSourceRes with
-    | .failed why => why.describe.contains "Postgres.Typed.Source"
+    | .failed why => why.describe.contains "Postgres.Source"
     | _ => false
   let refused (start : IO Unit) : IO Bool := do
     match ← start.toBaseIO with
@@ -262,7 +262,7 @@ def live : IO (List (String × Bool)) := do
   let modeTally := snap.get "mode"
   server.stop.block
   db.close.block
-  let giving ← Database.open { pool := ← Pool.new cfg { max := 3 }, source := some (⟨ids⟩ : Typed.Source) }
+  let giving ← Database.open { pool := ← Pool.new cfg { max := 3 }, source := some (⟨ids⟩ : Postgres.Source) }
   let server ← Http.serve (Site.serve (givesRouter givenTxn) (giving.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let at_ := server.port
@@ -271,7 +271,7 @@ def live : IO (List (String × Bool)) := do
   server.stop.block
   giving.close.block
   -- A source whose sequence is not there: a call that took an id from it would fail.
-  let missing : Typed.Source := ⟨{ name := "lanes_no_such_ids" }⟩
+  let missing : Postgres.Source := ⟨{ name := "lanes_no_such_ids" }⟩
   let noneTxn : TxnM PgStoreDb String (List Int64) := pure []
   let noneDb ← Database.open { pool := ← Pool.new cfg { max := 2 }, source := some missing }
   let onTasks ← ((noneDb.store _ _).txn "none" (← Moment.read) noneTxn).block

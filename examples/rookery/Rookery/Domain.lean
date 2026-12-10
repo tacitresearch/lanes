@@ -62,7 +62,7 @@ lanes_data schema RookeryDb where
   posts : Rows posts
   follows : Rows follows
   windows : Rows windows
-  apiKeys : Rows (Keys.KeyEntry.tableCodec "api_keys")
+  apiKeys : Rows (Keys.Entry.tableCodec "api_keys")
   failures : Rows (Auth.Rows.Failures.tableCodec {})
   sessions : Rows (Auth.Rows.Sessions.tableCodec {})
 
@@ -242,10 +242,10 @@ def profileQuery (n : String) (cursor? : Option TimelineCursor := none) :
     QueryM RookeryDb RookeryError (Option Member × List Post) :=
   DbM.both (RookeryDb.membersRef.get n) (postsOf config n cursor?)
 
-/-- Reads the session with `holderM`, which leaves its row as it was. -/
+/-- Reads the session with `holder`, which leaves its row as it was. -/
 def watchTimelineQuery (at_s : Int64) (n : String) (sid : Int64)
     (cursor? : Option TimelineCursor := none) : QueryM RookeryDb RookeryError (Option (List Post)) := do
-  if (← Auth.Rows.Sessions.holderM config.sessions RookeryDb.sessionsRef sid at_s) == some n then
+  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid at_s) == some n then
     return some (← timelineQuery config n cursor?)
   else
     return none
@@ -271,12 +271,12 @@ def older (a b : Int64 × Int64) : Bool :=
 
 def openSessionTxn (at_s : Int64) (n : String) : TxnM RookeryDb RookeryError Int64 := do
   let id ← DbM.freshId
-  if !(← Auth.Rows.Sessions.openM RookeryDb.sessionsRef id n at_s) then
+  if !(← Auth.Rows.Sessions.create RookeryDb.sessionsRef id n at_s) then
     DbM.abort .idCollision
-  let open_ ← Auth.Rows.Sessions.ofUserM RookeryDb.sessionsRef n (config.maxSessions + 1)
+  let open_ ← Auth.Rows.Sessions.ofUser RookeryDb.sessionsRef n (config.maxSessions + 1)
   let oldest := open_.mergeSort fun a b => older (a.started_s, a.id) (b.started_s, b.id)
   (oldest.take (open_.length - config.maxSessions)).forM fun s =>
-    Auth.Rows.Sessions.closeM RookeryDb.sessionsRef s.id
+    Auth.Rows.Sessions.close RookeryDb.sessionsRef s.id
   return id
 
 /-- Aborts `.staleHash` unless the stored hash is the one the password was checked against. -/
@@ -288,14 +288,14 @@ def logInTxn (at_s : Int64) (n : String) (checked : Checked) : TxnM RookeryDb Ro
   match ← memberWithTxn n checked.stored with
   | none => return .refused
   | some m =>
-    if ← Auth.Rows.Failures.lockedM config.failures RookeryDb.failuresRef n at_s then
+    if ← Auth.Rows.Failures.locked config.failures RookeryDb.failuresRef n at_s then
       DbM.abort .locked
     match checked with
     | .wrong _ =>
-      let _ ← Auth.Rows.Failures.failedM config.failures RookeryDb.failuresRef n at_s
+      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n at_s
       return .refused
     | .right _ rehash =>
-      Auth.Rows.Failures.succeededM config.failures RookeryDb.failuresRef n at_s
+      Auth.Rows.Failures.succeeded config.failures RookeryDb.failuresRef n at_s
       if let some hash := rehash then
         RookeryDb.membersRef.replace_ { m with hash }
       let sid ← openSessionTxn config at_s n
@@ -305,14 +305,14 @@ def sessionTxn (at_s : Int64) (n : String) (sid : Int64) : TxnM RookeryDb Rooker
   match ← RookeryDb.sessionsRef.get sid with
   | some r =>
     if r.user = n then
-      return (← Auth.Rows.Sessions.acceptsM config.sessions RookeryDb.sessionsRef sid at_s) == some n
+      return (← Auth.Rows.Sessions.accepts config.sessions RookeryDb.sessionsRef sid at_s) == some n
     else
       return false
   | none => return false
 
 def logOutTxn (at_s : Int64) (n : String) (sid : Int64) : TxnM RookeryDb RookeryError Bool := do
   if ← sessionTxn config at_s n sid then
-    Auth.Rows.Sessions.closeM RookeryDb.sessionsRef sid
+    Auth.Rows.Sessions.close RookeryDb.sessionsRef sid
     return true
   else
     return false
@@ -382,7 +382,7 @@ def webActTxn (at_s : Int64) (n : String) (sid : Int64) (op : Action) :
 action under that `seq` aborts `.reusedSeq`. -/
 def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) :
     TxnM RookeryDb RookeryError ActReply :=
-  apiKeysCodec.onceM (keyOf n seq) op.text (do
+  apiKeysCodec.once (keyOf n seq) op.text (do
     let reply ← actTxn config at_s n op
     if m.lastSeq < seq then
       RookeryDb.apiKeysRef.delete_ (keyOf n m.lastSeq)

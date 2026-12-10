@@ -9,7 +9,7 @@ import LanesTests.Oracle.Service.Db
 /-!
 Each migration's SQL against its function (`Db.Migration`), on PostgreSQL: from every
 database of at most three candidate rows of the tables before it (two for two of them), the SQL
-is run (`Postgres.Typed.runMigration`) and the tables after it are compared with the function's
+is run (`Postgres.runMigration`) and the tables after it are compared with the function's
 (`Postgres.Migration.differs`). The migrations: a column added with a default, a nullable column
 added, `runs` added to a jobs table, a table made and filled from
 another, and rows rewritten where a condition holds. Each run is kept in
@@ -79,14 +79,14 @@ def Case.after (c : Case) : Schema := c.migration.schema c.before
 and one not in ASCII against `||`. -/
 def pools : Pools := { ints := [-1, 0, 1, 9223372036854775807], texts := ["", "a", "é"] }
 
-def Case.databases (c : Case) : List Db :=
+def Case.databases (c : Case) : List Raw :=
   let p := Migration.Problem.of c.migration [] [] c.before (only := c.only) (pools := pools)
   ((Migration.selections p.candidates c.rows_max).filter p.keyedSel).map p.dbOf
 
 def tablesJson (schema : Schema) (rows : String → List Row) : Json :=
   .arr (schema.map fun t => Json.arr #[.str t.name, .arr ((rows t.name).map rowJson).toArray]).toArray
 
-def runJson (c : Case) (db : Db) (after : List (Table × List Row)) : Json :=
+def runJson (c : Case) (db : Raw) (after : List (Table × List Row)) : Json :=
   .mkObj [("case", .str c.name), ("sql", .str c.sql), ("before", tablesJson c.before db.rows),
     ("after", tablesJson c.after fun n => ((after.find? (·.1.name == n)).map (·.2)).getD [])]
 
@@ -115,7 +115,7 @@ def live (host : String) (port : UInt16) : IO (List (String × Bool) × List Jso
     let dbs := c.databases
     let mut wrong := []
     for db in dbs do
-      match ← (pg.script (Lanes.Postgres.Typed.runMigration c.before db c.sql c.after)).block with
+      match ← (pg.script (Lanes.Postgres.runMigration c.before db c.sql c.after)).block with
       | .failed _ | .unknown _ => wrong := wrong ++ ["the run did not reach PostgreSQL"]
       | .aborted e => nomatch e
       | .ok (.error e) => wrong := wrong ++ [e]

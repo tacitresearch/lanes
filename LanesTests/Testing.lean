@@ -225,7 +225,7 @@ def counting : Check.Model Nat Unit where
 def runTests : List (String × Bool) :=
   let below := [Check.Property.always "below four" fun n => n < 4]
   let complete := Check.search counting below
-  let bounded := Check.search counting below { maxDepth := some 1 }
+  let bounded := Check.search counting below { depth_max := some 1 }
   let failed := Check.search counting [.always "below two" fun n => n < 2]
   let results := [Result.check "all" complete, Result.check "cut" bounded "the report"]
   [ ("kit runner: a complete pass passes, a search cut by a bound is bounded, a violation fails",
@@ -281,7 +281,7 @@ def runnerTests : IO (List (String × Bool)) := do
   let complete := Check.search counting [.always "below four" fun n => n < 4]
   let code ← Testing.print ["--json"] [Result.check "all" complete] (print := print)
   let json ← printed.get
-  let bounded ← Testing.print [] [Result.check "cut" (Check.search counting [] { maxDepth := some 1 })]
+  let bounded ← Testing.print [] [Result.check "cut" (Check.search counting [] { depth_max := some 1 })]
     (print := print)
   let before ← skips.get
   let none ← skip "kit runner: a test that cannot run" .network

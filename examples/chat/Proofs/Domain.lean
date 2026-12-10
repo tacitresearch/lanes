@@ -7,7 +7,7 @@ namespace Chat
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-theorem preserves {R : Type} (cmd : ChatCmd R) : DbM.Preserves (cmdHandler.run cmd) ValidDb := by
+theorem preserves {R : Type} (cmd : Cmd R) : DbM.Preserves (cmdHandler.run cmd) ValidDb := by
   cases cmd with
   | say line =>
     intro m db hinv
@@ -53,7 +53,7 @@ theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 every transaction the room writes with (`spec`) as SQL, with retries, aborts, commits not answered and crashes, the tables
 hold a `ChatDb` whose lines are all valid. -/
 theorem valid_always :
-    (DbM.Store.sqlSpec spec.alphabet (Db.Db.empty ChatDb.schema)).Invariant
+    (DbM.Store.sqlSpec spec.alphabet (Db.Raw.empty ChatDb.schema)).Invariant
       (fun w => ∃ db : ChatDb, Tables.Rep db w.db ∧ ValidDb db) :=
   App.Spec.invariant_sql ChatDb.rep_empty first_keeps (.of_commands rfl rfl fun op => preserves op)
 

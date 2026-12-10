@@ -79,7 +79,7 @@ and `ShopDb.empty` satisfies `AllKeyed ∧ Charged`. -/
 theorem first_keeps :
     migrations.foldl (fun s m => m.schema s) [] = ShopDb.schema ∧
     (∀ t ∈ ShopDb.schema,
-      (migrations.foldl (fun db m => m.apply db) (Db.empty [])).rows t.name = []) ∧
+      (migrations.foldl (fun db m => m.apply db) (Raw.empty [])).rows t.name = []) ∧
     ShopInv ShopDb.empty := by
   refine ⟨by decide, ?_, shopInv_empty⟩
   intro t ht
@@ -94,7 +94,7 @@ theorem placeOrder_idempotent (key : String) (order amount : Int64)
     (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) := by
   unfold placeOrder at h ⊢
   rw [DbM.bind_eq, DbM.run_bind] at h ⊢
-  cases h1 : (placed.onceM key (placeHash order amount)
+  cases h1 : (placed.once key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (.keyPayloadMismatch key)).run m ids i db with
   | error e => simp [h1] at h
@@ -102,7 +102,7 @@ theorem placeOrder_idempotent (key : String) (order amount : Int64)
     rcases res with ⟨added, db₁, i₁⟩
     simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, rfl⟩ := h
-    have hrep := placed.onceM_replay key (placeHash order amount)
+    have hrep := placed.once_replay key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (ShopError.keyPayloadMismatch key) (ShopError.keyPayloadMismatch key) m m' ids ids' i i₁ i₂ h1
@@ -117,7 +117,7 @@ theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' 
     (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) := by
   unfold placeOrder at h ⊢
   rw [DbM.bind_eq, DbM.run_bind] at h ⊢
-  cases h1 : (placed.onceM key (placeHash order amount)
+  cases h1 : (placed.once key (placeHash order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (.keyPayloadMismatch key)).run m ids i db with
   | error e => simp [h1] at h
@@ -125,7 +125,7 @@ theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' 
     rcases res with ⟨added, db₁, i₁⟩
     simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, rfl⟩ := h
-    have hmis := placed.onceM_mismatch key
+    have hmis := placed.once_mismatch key
       (placeHash order amount) (placeHash order' amount') hne
       (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
       (do let now_ms ← DbM.nowMs; addOrder now_ms order' amount')
@@ -133,7 +133,7 @@ theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' 
     simp [hmis]
 
 /-- Atomic `onEnd` saga rollback: if `onChargeFinished` aborts with `e`, the enclosing
-`finishWithM` transaction aborts with `e` so neither the job row nor the order commits partially. -/
+`finishWith` transaction aborts with `e` so neither the job row nor the order commits partially. -/
 theorem onChargeFinished_atomic (config : Config) (id lease now_ms : Int64) (v : Verdict)
     (m : Moment) (ids : Nat → Int64) (i : Nat) (db : ShopDb) {raw : JobRow} {j : Job Charge}
     {ending : Ending Charge} {e : ShopError}
@@ -147,25 +147,25 @@ theorem onChargeFinished_atomic (config : Config) (id lease now_ms : Int64) (v :
     (habort : (onChargeFinished config ending).run m ids i
       { db with charges := (db.charges.update id (fun _ => charges.encodeJobRow (config.jobs.finished now_ms j v))).2 } =
       .error e) :
-    (charges.finishWithM config.jobs (onChargeFinished config) id lease now_ms v).run m ids i db =
+    (charges.finishWith config.jobs (onChargeFinished config) id lease now_ms v).run m ids i db =
       .error e :=
-  charges.finishWithM_abort config.jobs (onChargeFinished config)
+  charges.finishWith_abort config.jobs (onChargeFinished config)
     id lease now_ms v m ids i db hget hdec hmatch hid hadmit hclash hend habort
 
-/-- Lease-fencing of `onChargeAnswered`: when `charges.finishWithM` returns `false` (for example on
-a stale lease), `Lease.finishM` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying
+/-- Lease-fencing of `onChargeAnswered`: when `charges.finishWith` returns `false` (for example on
+a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying
 `orders` (`db₁.orders = db.orders`). -/
 theorem onChargeAnswered_fenced (config : Config) (job : Job Charge) (verdict : Verdict)
     (intent : String) (st : Payments.Status)
     {m : Moment} {ids : Nat → Int64} {i i₁ : Nat} {db db₁ : ShopDb}
-    (hfalse : (charges.finishWithM config.jobs (onChargeFinished config) job.id job.lease
+    (hfalse : (charges.finishWith config.jobs (onChargeFinished config) job.id job.lease
       (Int64.ofNat m.now_ms) verdict).run m ids i db = .ok (false, db₁, i₁)) :
-    (Lease.finishM charges config.jobs (onChargeFinished config) job verdict
+    (Lease.finish charges config.jobs (onChargeFinished config) job verdict
       (some (.made intent st)) onChargeAnswered).run m ids i db = .ok (false, db₁, i₁) ∧
       db₁.orders = db.orders := by
-  refine ⟨Lease.finishM_uncounted charges config.jobs (onChargeFinished config) job verdict
+  refine ⟨Lease.finish_uncounted charges config.jobs (onChargeFinished config) job verdict
     (some (.made intent st)) onChargeAnswered hfalse, ?_⟩
-  rcases charges.finishWithM_run hfalse with ⟨-, rfl, -⟩ | ⟨_, _, _, _, _, _, _, _, _, htrue⟩
+  rcases charges.finishWith_run hfalse with ⟨-, rfl, -⟩ | ⟨_, _, _, _, _, _, _, _, _, htrue⟩
   · rfl
   · cases htrue
 

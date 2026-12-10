@@ -35,7 +35,7 @@ theorem valid_service {X R D OE : Type} [BEq X]
   Service.invariant app hdb fun x => by
     obtain ⟨observe, request, draws, h⟩ := htask x
     rw [h]
-    exact (routes config draws).task_keeps observe (cmdHandler_preserves_valid config) _
+    exact (routes config draws).task_preserves observe (cmdHandler_preserves_valid config) _
 
 /-- **`Valid` holds across `Service.ofApp` (`Rookery.valid_ofApp`).** -/
 theorem valid_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
@@ -115,7 +115,7 @@ row it adds or changes holds the Argon2id encoding of the request's password und
 theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
     (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (observe : Http.Response → R) :
     let salt := (Service.Routes.drawNext 16 draws).1
-    Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
+    Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
           ∃ password phc, ctx.request.field? "password" = some password ∧
             ctx.env.settings.password.hash salt.val salt.property password = some phc ∧
@@ -126,7 +126,7 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
   cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
   | error msg =>
     simp only [Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo,
-      Db.Program.Of.fold, Service.Routes.finishResult, Service.Front]
+      Db.Program.Of.fold, Service.Routes.finishResult, Service.NoCalls]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
@@ -137,10 +137,10 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
       simp only [Option.map_none, Db.Program.Of.map, Db.Program.Of.fold,
-        Service.Routes.finishResult, Service.Front]
+        Service.Routes.finishResult, Service.NoCalls]
     | some phc =>
-      simp only [Option.map_some, Http.RouteProgram.withTxn, Db.Program.Of.map,
-        Db.Program.Of.fold, Service.Front]
+      simp only [Option.map_some, Http.RouteProgram.withCmd, Db.Program.Of.map,
+        Db.Program.Of.fold, Service.NoCalls]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -151,14 +151,14 @@ the password was checked against. -/
 theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArray)
     (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (name : Name) (password : String)
     (stored : Option String) (observe : Http.Response → R) :
-    Service.Front (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
+    Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         (db.members.get name.val).map (·.hash) = stored)
       ((routes config draws).task observe
         ((Web.logInAgainst ctx csrf name password stored).map .response)) := by
   let salt := (Service.Routes.drawNext 16 draws).1
   simp only [Web.logInAgainst, Bind.bind, Pure.pure, Http.RouteProgram.randomBytes,
-    Http.RouteProgram.compute, Http.RouteProgram.withTxn, Db.Program.Of.bind, Db.Program.Of.map,
-    Service.Routes.task, Service.Routes.foldGo, Db.Program.Of.fold, routes, Service.Front]
+    Http.RouteProgram.compute, Http.RouteProgram.withCmd, Db.Program.Of.bind, Db.Program.Of.map,
+    Service.Routes.task, Service.Routes.foldGo, Db.Program.Of.fold, routes, Service.NoCalls]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1

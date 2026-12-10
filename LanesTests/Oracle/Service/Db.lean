@@ -106,7 +106,7 @@ inductive Out where
   | flag (b : Bool)
   deriving DecidableEq, Repr, Hashable
 
-def runGet (t : Table) (k : Row) : TxnM Db String (Option Row) :=
+def runGet (t : Table) (k : Row) : TxnM Raw String (Option Row) :=
   let sql := SqlOp.get t k
   if sql.valid then
     DbM.read (.unstored {
@@ -114,7 +114,7 @@ def runGet (t : Table) (k : Row) : TxnM Db String (Option Row) :=
       eval := fun db => (sql.onRows (db.rows t.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
 
-def runScan (sc : RichScan) : TxnM Db String (List Row) :=
+def runScan (sc : RichScan) : TxnM Raw String (List Row) :=
   let sql := SqlOp.scan sc
   if sql.valid then
     DbM.read (.unstored {
@@ -122,7 +122,7 @@ def runScan (sc : RichScan) : TxnM Db String (List Row) :=
       eval := fun db => (sql.onRows (db.rows sc.table.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {sc.table.name} that the schema does not admit"
 
-def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db String Bool :=
+def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Raw String Bool :=
   if sql.valid then
     DbM.write rfl (.unstored {
       sql, decode := fun | .bool b => .ok b | _ => .error "bool"
@@ -131,7 +131,7 @@ def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Db String Bool :=
         (hRet ▸ r, db.setRows sql.table.name rows') }) .pure
   else DbM.abort s!"a SQL operation on {sql.table.name} that the schema does not admit"
 
-def Step.run : Step → TxnM Db String Out
+def Step.run : Step → TxnM Raw String Out
   | .get t k => .row <$> runGet (table t) k
   | .scan t i eq lo hi desc limit => .rows <$> runScan (Step.scanOf t i eq lo hi desc limit)
   | .insert t r => .flag <$> runWriteBool (.insert (table t) r) rfl
@@ -152,7 +152,7 @@ def Step.run : Step → TxnM Db String Out
     discard <| runWriteBool (.upsert pairs (taken id)) rfl
     return .flag false
 
-def stepsTxn (steps : List Step) : TxnM Db String (List Out) :=
+def stepsTxn (steps : List Step) : TxnM Raw String (List Out) :=
   steps.mapM Step.run
 
 /-! ## Calls at random -/
@@ -329,7 +329,7 @@ def runJson (name : String) (events : List Event) : Json :=
   Json.mkObj [("run", name), ("events", .arr (events.map eventJson).toArray)]
 
 /-- Whether the model allows the run, from the empty tables. -/
-def allows (events : List Event) : Bool := StoreTrace.allows stepsTxn (Db.empty schema) events
+def allows (events : List Event) : Bool := StoreTrace.allows stepsTxn (Raw.empty schema) events
 
 /-! ## Against PostgreSQL -/
 
@@ -338,10 +338,10 @@ def reset (cfg : Lanes.Postgres.Client.Config) : IO (List String) :=
     for t in schema do
       discard <| Lanes.Postgres.Script.statement
         { sql := s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote t.name}" }
-    Lanes.Postgres.Typed.create schema).block
+    Lanes.Postgres.create schema).block
 
 /-- A database on `pool` whose calls are tried up to 20 times. -/
-def openOn (pool : Lanes.Postgres.Pool) (source : Option Lanes.Postgres.Typed.Source := none) :
+def openOn (pool : Lanes.Postgres.Pool) (source : Option Lanes.Postgres.Source := none) :
     IO Lanes.Postgres.Database :=
   Lanes.Postgres.Database.open { pool, source, attempts_max := 20 }
 
@@ -352,7 +352,7 @@ answers differ. -/
 def sequential (pg : Lanes.Postgres.Database) (seed calls : Nat) :
     IO (List Event × List String) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Db.empty schema
+  let mut db := Raw.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
   for id in [0:calls + 1] do
@@ -381,10 +381,10 @@ def concurrent (pg : Lanes.Postgres.Database) (seed rounds : Nat) : IO (List Eve
     for t in tasks do discard <| IO.wait t
   events.get
 
-/-- Run `Typed.DbMLiveStage` until `COMMIT` (holding the open transaction) and return an IO action that
+/-- Run `Postgres.LiveStage` until `COMMIT` (holding the open transaction) and return an IO action that
 sends the final `COMMIT`, closes the session, and returns the `Outcome`. -/
 def stepUntilCommit (s : Wire) :
-    Nat → Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out) →
+    Nat → Lanes.Postgres.LiveStage.Step .write Raw String (List Out) →
     IO (IO (Outcome String (List Out)))
   | 0, next => finish s next
   | _ + 1, next@(.send _ (.commit ..)) => finish s next
@@ -395,7 +395,7 @@ def stepUntilCommit (s : Wire) :
     stepUntilCommit s fuel (stage.next .serializable {} [] false false reply)
 where
   finish (s : Wire)
-      (next : Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out)) :
+      (next : Lanes.Postgres.LiveStage.Step .write Raw String (List Out)) :
       IO (IO (Outcome String (List Out))) :=
     return do
       let attempt ← match next with
@@ -421,7 +421,7 @@ def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) 
     IO (Outcome String (List Out) × Outcome String (List Out)) := do
   let begun := fun (steps : List Step) => do
     let s ← Wire.connect cfg.host cfg.port
-    stepUntilCommit s (steps.length + 1) (Lanes.Postgres.Typed.DbMLiveStage.begin .serializable {} [] (stepsTxn steps))
+    stepUntilCommit s (steps.length + 1) (Lanes.Postgres.LiveStage.begin .serializable {} [] (stepsTxn steps))
   let finishA ← begun first
   let finishB ← begun second
   return (← finishA, ← finishB)
@@ -467,9 +467,9 @@ def migrated (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) :
     for sql in ["DROP SCHEMA IF EXISTS lanes_migrations CASCADE", "CREATE SCHEMA lanes_migrations",
         "SET search_path TO lanes_migrations"] do
       discard <| Lanes.Postgres.Script.statement { sql }
-    let errors ← Lanes.Postgres.Typed.migrate files
-    let diff ← Lanes.Postgres.Typed.checkSchema schema
-    let found ← Lanes.Postgres.Typed.checkSchema short
+    let errors ← Lanes.Postgres.migrate files
+    let diff ← Lanes.Postgres.checkSchema schema
+    let found ← Lanes.Postgres.checkSchema short
     discard <| Lanes.Postgres.Script.statement { sql := "DROP SCHEMA lanes_migrations CASCADE" }
     discard <| Lanes.Postgres.Script.statement { sql := "RESET search_path" }
     return (errors, diff, found)).block
@@ -511,10 +511,10 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
     for sql in [s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote marks.name}",
         s!"DROP SEQUENCE IF EXISTS {Lanes.Postgres.Sql.quote idsSequence.name}"] do
       discard <| Lanes.Postgres.Script.statement { sql }
-    let missing ← Lanes.Postgres.Typed.checkSequences [idsSequence]
-    let errors ← Lanes.Postgres.Typed.create [marks] [idsSequence]
-    let declared ← Lanes.Postgres.Typed.checkSequences [idsSequence]
-    let other ← Lanes.Postgres.Typed.checkSequences [{ idsSequence with block := 4 }]
+    let missing ← Lanes.Postgres.checkSequences [idsSequence]
+    let errors ← Lanes.Postgres.create [marks] [idsSequence]
+    let declared ← Lanes.Postgres.checkSequences [idsSequence]
+    let other ← Lanes.Postgres.checkSequences [{ idsSequence with block := 4 }]
     return (missing, errors, declared, other)).block
   admin.close.block
   let .ok (missing, errors, declared, other) := checked | return [("typed store ids: connects", false)]
@@ -543,7 +543,7 @@ local instance (priority := high) : Lanes.Db.Tables Unit := .unstored _
 
 def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   let pg ← Lanes.Postgres.Database.open { pool := ← Lanes.Postgres.Pool.new cfg }
-  let initRaw : Lanes.Db.Db := Lanes.Db.Db.empty [items, pairs]
+  let initRaw : Lanes.Db.Raw := Lanes.Db.Raw.empty [items, pairs]
   let okReset ← (reset cfg).toBaseIO
   unless okReset matches .ok [] do
     pg.close.block

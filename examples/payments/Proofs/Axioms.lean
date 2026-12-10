@@ -23,14 +23,14 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.charged_sql_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.charged_sql_always
 
-/-- info: 'Shop.pruneTasks_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.pruneTasks_keep
+/-- info: 'Shop.pruneTasks_preserve' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.pruneTasks_preserve
 
-/-- info: 'Shop.spec_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.spec_keeps
+/-- info: 'Shop.spec_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.spec_preserves
 
-/-- info: 'Shop.spec_stepKeeps_paid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.spec_stepKeeps_paid
+/-- info: 'Shop.spec_stepPreserves_paid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.spec_stepPreserves_paid
 
 /-- info: 'Shop.paid_step_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.paid_step_sql
@@ -44,8 +44,8 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.cmdHandler_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.cmdHandler_safe
 
-/-- info: 'Shop.route_front' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.route_front
+/-- info: 'Shop.route_noCalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.route_noCalls
 
 /-- info: 'Shop.classify_fatal' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Shop.classify_fatal

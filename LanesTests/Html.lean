@@ -13,7 +13,7 @@ namespace LanesTests.Html
 open Lanes
 open scoped Lanes.Html
 
-def checkoutRoute : Http.TypedRoute Unit := .post (.seg "checkout")
+def checkoutRoute : Http.Route Unit := .post (.seg "checkout")
 
 def Row (label : String) (count : Nat) : Html :=
   <li class="row" data-count={count}>{label}</li>
@@ -140,7 +140,7 @@ def tests : List (String × Bool) :=
       (<a class={Html.classes [("btn", true), ("active", false), ("wide", true)]}/>).render
         == "<a class=\"btn wide\"></a>"),
     ("htmx: the attribute name and the URL both come from the route",
-      let transfer : Http.TypedRoute Nat := .post ("transfer" /> .nat)
+      let transfer : Http.Route Nat := .post ("transfer" /> .nat)
       (<form {Hx.request transfer 7} {Hx.target "#result"} {Hx.swap .outerHTML}/>).render
         == "<form hx-post=\"/transfer/7\" hx-target=\"#result\" hx-swap=\"outerHTML\"></form>"),
     ("htmx: triggers render in htmx's syntax",
@@ -150,8 +150,8 @@ def tests : List (String × Bool) :=
       (<td {Hx.trigger [.event "saved[alert(1)]", .every 0]}/>).render
         == "<td hx-trigger=\"savedalert1, every 1s\"></td>"),
     ("route: a link is matched by its own route and by no other",
-      let account : Http.TypedRoute Nat := .get ("accounts" /> .nat)
-      let transfer : Http.TypedRoute Unit := .post (.seg "transfer")
+      let account : Http.Route Nat := .get ("accounts" /> .nat)
+      let transfer : Http.Route Unit := .post (.seg "transfer")
       let request : Http.Request := { method := .get, path := ["accounts", "42"] }
       account.link 42 == "/accounts/42"
         && (account.match? request).map Prod.fst == some 42
@@ -160,14 +160,14 @@ def tests : List (String × Bool) :=
         && (account.match? { request with path := ["accounts", "x"] }).isNone
         && (account.match? { request with method := .post }).isNone),
     ("route: a link escapes what a segment may not carry",
-      let file : Http.TypedRoute Http.Slug := .get ("files" /> .slug)
+      let file : Http.Route Http.Slug := .get ("files" /> .slug)
       (Http.Slug.ofString? "a b c%é~").map file.link == some "/files/a%20b%20c%25%C3%A9~"
         && Http.percentDecode (Http.percentEncode "a/b c%é~") == some "a/b c%é~"),
     ("route: empty, dot, or slash segments are not slugs",
       ["", ".", "..", "a/b", "a\\b", "../etc"].all (fun s => (Http.Slug.ofString? s).isNone)
-        && ((Http.TypedRoute.get ("files" /> .slug)).match?
+        && ((Http.Route.get ("files" /> .slug)).match?
             { method := .get, path := ["files", ".."] }).isNone
-        && ((Http.TypedRoute.get ("files" /> .slug)).match?
+        && ((Http.Route.get ("files" /> .slug)).match?
             { method := .get, path := ["files", "a/b"] }).isNone),
     ("html: bare hx-on and data-hx-on attributes are blocked",
       ["hx-on", "hx-on:click", "hx-on-click", "data-hx-on", "data-hx-on:click", "data-hx-on-click",
@@ -185,7 +185,7 @@ def tests : List (String × Bool) :=
           data := "line1\nline2\nline3" }
       parsed == [expected]),
     ("route: a number has one spelling",
-      let account : Http.TypedRoute Nat := .get ("accounts" /> .nat)
+      let account : Http.Route Nat := .get ("accounts" /> .nat)
       (account.match? { method := .get, path := ["accounts", "7"] }).map Prod.fst == some 7
         && (account.match? { method := .get, path := ["accounts", "007"] }).isNone
         && (account.match? { method := .get, path := ["accounts", "1_000"] }).isNone),
@@ -209,11 +209,11 @@ def tests : List (String × Bool) :=
         == "<form hx-confirm=\"Sure?\" hx-boost=\"true\" hx-push-url=\"true\" "
           ++ "hx-indicator=\"#spin\"></form>"),
     ("htmx: a stream of events names its route's link and the message it swaps in",
-      let feed : Http.TypedRoute Unit := .get ("timeline" /> .seg "events")
+      let feed : Http.Route Unit := .get ("timeline" /> .seg "events")
       (<div {Hx.events feed ()}/>).render
         == "<div hx-ext=\"sse\" sse-connect=\"/timeline/events\" sse-swap=\"message\"></div>"),
     ("htmx: a request htmx made is told apart, and a redirect names the route's link",
-      let account : Http.TypedRoute Nat := .get ("accounts" /> .nat)
+      let account : Http.Route Nat := .get ("accounts" /> .nat)
       Http.Request.isHtmx { method := .get, path := [], headers := [("hx-request", "true")] }
         && !Http.Request.isHtmx { method := .get, path := [] }
         && (Http.Response.empty.hxRedirect account 4).headers == [("hx-redirect", "/accounts/4")]),
@@ -226,12 +226,12 @@ def tests : List (String × Bool) :=
         && Http.Response.empty.noFraming.headers
           == [("content-security-policy", "frame-ancestors 'none'")]),
     ("route: put, patch and delete routes take their methods, and a path appended to another reads both",
-      let item : Http.TypedRoute (Nat × Http.Slug) := .put (("items" /> .nat).append .slug)
+      let item : Http.Route (Nat × Http.Slug) := .put (("items" /> .nat).append .slug)
       let request (method : Http.Method) : Http.Request := { method, path := ["items", "3", "x"] }
       ((item.match? (request .put)).map fun ((n, s), _) => (n, toString s)) == some (3, "x")
         && (item.match? (request .get)).isNone
-        && (Http.TypedRoute.patch (.seg "a")).method == .patch
-        && (Http.TypedRoute.delete (.seg "a")).method == .delete),
+        && (Http.Route.patch (.seg "a")).method == .patch
+        && (Http.Route.delete (.seg "a")).method == .delete),
     ("html: colon/dot attributes, hyphenated custom elements, qualified components, and Int64 render",
       let id : Int64 := 42
       let el : Html :=
@@ -397,10 +397,10 @@ def tests : List (String × Bool) :=
         && cbFallbackOn.toOption == some true
         && cbFallbackOff.toOption == some false),
     ("form: plain HTML PUT/PATCH/DELETE forms emit _method and overrideMethod only overrides POST",
-      let putR : Http.TypedRoute Nat := .put ("items" /> .nat)
-      let patchR : Http.TypedRoute Nat := .patch ("items" /> .nat)
-      let delR : Http.TypedRoute Nat := .delete ("items" /> .nat)
-      let postR : Http.TypedRoute Unit := .post (.seg "items")
+      let putR : Http.Route Nat := .put ("items" /> .nat)
+      let patchR : Http.Route Nat := .patch ("items" /> .nat)
+      let delR : Http.Route Nat := .delete ("items" /> .nat)
+      let postR : Http.Route Unit := .post (.seg "items")
       let postDelReq : Http.Request :=
         { method := .post, path := ["items", "1"], body := "_method=delete".toUTF8 }
       let postPutReq : Http.Request :=
@@ -431,8 +431,8 @@ def tests : List (String × Bool) :=
         && (<div {Hx.trigger [.click, .every 5]}/> : Html).render
           == "<div hx-trigger=\"click, every 5s\"></div>"),
     ("form: Form.form never injects CSRF hidden input on GET routes (plain or htmx)",
-      let getR : Http.TypedRoute Unit := .get (.seg "search")
-      let postR : Http.TypedRoute Unit := .post (.seg "search")
+      let getR : Http.Route Unit := .get (.seg "search")
+      let postR : Http.Route Unit := .post (.seg "search")
       let getPlain := Form.form getR () (csrf := some "secret-tok") (htmx := false)
       let getHtmx := Form.form getR () (csrf := some "secret-tok") (htmx := true)
       let postPlain := Form.form postR () (csrf := some "secret-tok") (htmx := false)

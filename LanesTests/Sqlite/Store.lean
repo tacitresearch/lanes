@@ -187,7 +187,7 @@ def ids : IO (List (String × Bool)) := do
 def locked : IO (List (String × Bool)) := do
   let path ← tempFile "locked.db"
   let db ← Sqlite.Database.open path [("0001_counts.sql", migration counts.table)]
-    (cfg := { busy_ms := 0, attempts_max := 2, backoff_ms := 1, backoffMax_ms := 1 })
+    (cfg := { busy_ms := 0, attempts_max := 2, backoff_ms := 1, backoff_max_ms := 1 })
   unless (← prepare db StoreSchema.schema).isEmpty do return [("sqlite store: starts on a file", false)]
   let holder ← Sqlite.Session.open path 0
   discard <| holder.ask (.begin false)
@@ -302,7 +302,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
 passed, and commits once the lock is let go. -/
 def retriedOnLoops : IO (List (String × Bool)) := do
   let some (path, countsRef, running) ← onLoops "retried.db"
-      { busy_ms := 0, attempts_max := 50, backoff_ms := 20, backoffMax_ms := 40 }
+      { busy_ms := 0, attempts_max := 50, backoff_ms := 20, backoff_max_ms := 40 }
       { port := 0, cores := 2 }
     | return [("sqlite on loops, retried: it is served", false)]
   let holder ← Sqlite.Session.open path 0
@@ -557,7 +557,7 @@ def freshIdAcrossRetries : IO (List (String × Bool)) := do
   -- 2. Lazy: a TxnM without freshId does not advance lanes_ids
   let path ← tempFile "fresh_id_lazy.db"
   let mig := Migration.ofOps "0001_id_items" [.createTable id_items.table]
-  let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoffMax_ms := 20 })
+  let fileDb ← Sqlite.Database.openMigrations path [mig] (cfg := { block := 4, busy_ms := 0, attempts_max := 20, backoff_ms := 10, backoff_max_ms := 20 })
   let fProbs ← (fileDb.prepareSchema [id_items.table]).block
   let noIdRes ← ((fileDb.store _ _).txn "txn" (← Moment.read) (ref.insert (E := String) { id := 999, v := "manual" })).block
   let nextBefore ← (fileDb.onConnection fun s => s.ask (.statement { sql := "SELECT next FROM lanes_ids WHERE id = 0" })).block
@@ -605,7 +605,7 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
     name := "day-test"
     migrations := [MemoryStore.DayOne.m1]
     spec := { handler := { run := fun | .insert item => MemoryStore.DayOne.ItemDb.itemsRef.insert item } }
-    stores := [Sqlite.App.backend]
+    stores := [Sqlite.App.store]
     liveTables := []
     env := some env }
   let exit1 ← App.withStore cfg1 [] fun client => do
@@ -617,7 +617,7 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
     name := "day-test"
     migrations := [MemoryStore.DayOne.m1, MemoryStore.DayTwo.m2]
     spec := App.Spec.unit
-    stores := [Sqlite.App.backend]
+    stores := [Sqlite.App.store]
     liveTables := []
     env := some env }
   let exit2 ← App.withStore cfg2 [] fun client => do

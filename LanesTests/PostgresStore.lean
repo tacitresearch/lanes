@@ -109,11 +109,11 @@ def other (cfg : Client.Config) : IO Oracle.Service.Wire :=
 
 /-- A database on `pool`, its runner holding all of its connections, its calls tried as `flow`
 says. -/
-def openOn (pool : Pool) (source : Option Typed.Source := none) (counts : Option Counts := none)
+def openOn (pool : Pool) (source : Option Postgres.Source := none) (counts : Option Counts := none)
     (flow : CallFlow.Config := {}) (checkout_ms : Nat := 10000) : IO Database :=
   Database.open { pool, runner_max := pool.policy.max, source, counts, checkout_ms,
                   attempts_max := flow.attempts_max,
-                  backoff_ms := flow.backoff_ms, backoffMax_ms := flow.backoffMax_ms }
+                  backoff_ms := flow.backoff_ms, backoff_max_ms := flow.backoff_max_ms }
 
 /-- How long the other transaction stays prepared: less than the driver's first waits together. -/
 def held_ms : Nat := 30
@@ -171,7 +171,7 @@ def modeTxn : TxnM PgStoreDb String String :=
 /-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
 def writeInQuery (db : Database) : Async (Option String) := do
   let written ← db.script do
-    discard <| Script.exec (.begin (Typed.isolationOf .read))
+    discard <| Script.exec (.begin (Postgres.isolationOf .read))
     let reply ← Script.statement (Sql.sqlOpStatement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩)))
     discard <| Script.exec .rollback
     return reply
@@ -269,7 +269,7 @@ def reset (cfg : Client.Config) : Async (List String) :=
         s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}",
         "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"] do
       discard <| sql text
-    let errors ← Typed.create [tallies.table, blobs.table, marks.table] [ids]
+    let errors ← Postgres.create [tallies.table, blobs.table, marks.table] [ids]
     discard <| sql "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
     return errors
 
@@ -309,12 +309,12 @@ including `updateWhere`, duplicate-col `SetClause`, `LIKE`/`ILIKE` `ESCAPE ''`, 
 `pg_constraint` FK verification, and the runner's slice. -/
 def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   let pool ← Pool.new cfg { max := 2, waiting_max := 8 }
-  let src : Typed.Source := ⟨widgetSeq⟩
+  let src : Postgres.Source := ⟨widgetSeq⟩
   let counts ← Lanes.Db.Counts.new
   let db ← openOn pool (some src) (some counts)
   let setup ← db.problems do
     discard <| sql "DROP TABLE IF EXISTS widget_codes; DROP TABLE IF EXISTS widgets; DROP SEQUENCE IF EXISTS lanes_widget_ids"
-    Typed.create [widgets.table, widget_codes.table] [widgetSeq]
+    Postgres.create [widgets.table, widget_codes.table] [widgetSeq]
   unless setup.isEmpty do
     db.close
     return [("postgres dbm: schema created", false)]
@@ -433,7 +433,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
   let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
   let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
-  let srcSmall : Typed.Source := ⟨seqSmall⟩
+  let srcSmall : Postgres.Source := ⟨seqSmall⟩
   let small ← openOn pool1 (some srcSmall)
   discard <| small.script do
     discard <| sql "DROP SEQUENCE IF EXISTS lanes_widget_small_ids"
@@ -454,9 +454,9 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
   noSource.close
   let freshRefillOk :=
     (match fiveRes with | .ok xs => xs.length == 5 && xs.eraseDups.length == 5 && xs.all (0 < ·) | _ => false)
-    && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Typed.Source" | _ => false)
+    && (match noSrcRes with | .failed why => why.describe.contains "Postgres.Source" | _ => false)
   -- 7b. Concurrent ID-block allocation: 8 tasks x 10 freshIds on block=4 yields 80 distinct positive IDs
-  let srcConc : Typed.Source := ⟨{ name := "test_widgets_ids_conc", block := 4 }⟩
+  let srcConc : Postgres.Source := ⟨{ name := "test_widgets_ids_conc", block := 4 }⟩
   let conc ← openOn pool (some srcConc)
   discard <| conc.script do
     discard <| sql "DROP SEQUENCE IF EXISTS test_widgets_ids_conc"

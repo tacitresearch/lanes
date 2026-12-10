@@ -10,9 +10,6 @@ open scoped Lanes.Html
 abbrev Router :=
   Http.Router RookeryDb Cmd RookeryError
 
-abbrev Eff :=
-  Http.RouteProgram RookeryDb Cmd RookeryError Http.Response
-
 /-- Application config and deployment settings carried by the router and read from `ctx.env`. -/
 structure AppEnv where
   config : Config
@@ -134,7 +131,7 @@ def onApiOutcome {α : Type} (render : α → Http.Response) :
 /-! ## Route policies -/
 
 def browserPolicy (s : Settings) : RoutePolicy :=
-  { maxBodyBytes := some s.maxBody_bytes }
+  { body_max := some s.maxBody_bytes }
 
 /-! ## Sign-up and log-in -/
 
@@ -149,7 +146,8 @@ def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
     page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
   | .error _ => unavailable
 
-def signUp (ctx : Ctx AppEnv) (csrf : Option String) : Eff :=
+def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
+    RouteProgram RookeryDb Cmd RookeryError Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) => do
@@ -159,7 +157,7 @@ def signUp (ctx : Ctx AppEnv) (csrf : Option String) : Eff :=
     match hash? with
     | none => return unavailable
     | some hash =>
-      RouteProgram.withTxn ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
+      RouteProgram.withCmd ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩ fun res =>
         return signedUp ctx csrf res
 
 def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
@@ -175,14 +173,15 @@ def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (password : String)
-    (stored : Option String) : Eff := do
+    (stored : Option String) : RouteProgram RookeryDb Cmd RookeryError Http.Response := do
   let salt ← RouteProgram.randomBytes 16
   let checked ← RouteProgram.compute fun () =>
     check ctx.env.settings salt.val salt.property password stored
-  RouteProgram.withTxn ⟨name, .logIn ctx.now_s checked⟩ fun res =>
+  RouteProgram.withCmd ⟨name, .logIn ctx.now_s checked⟩ fun res =>
     return loggedIn ctx name csrf res
 
-def logIn (ctx : Ctx AppEnv) (csrf : Option String) : Eff :=
+def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
+    RouteProgram RookeryDb Cmd RookeryError Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
@@ -193,14 +192,14 @@ def logIn (ctx : Ctx AppEnv) (csrf : Option String) : Eff :=
 /-! ## Browser and API sub-routers -/
 
 def browserActionEndpoint (policy : RoutePolicy) (name : String)
-    (route : TypedRoute Unit Unit) (form : Form.Parser Action)
+    (route : Route Unit Unit) (form : Form.Parser Action)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
     Endpoint RookeryDb Cmd BrowserUser RookeryError AppEnv :=
   .write name route .required policy (fun () () ctx me => do
     match Form.runFirst form ctx.request with
     | .error msg => return prgNotice ctx (Routes.home.link ()) msg true
     | .ok op =>
-      RouteProgram.withTxn ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
+      RouteProgram.withCmd ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
         | .ok (some r) => return encodeActPrg ctx r
         | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
         | .error _ => return unavailable) false (.inr _hmethod)
@@ -235,7 +234,7 @@ def browserSubRouter (config : Config) (s : Settings) :
         logIn ctx (auth.map (·.csrfToken)),
       .write "logout" Routes.logOut .required pol fun () () ctx me => do
         let s := ctx.env.settings
-        RouteProgram.withTxn ⟨me.user.name, .logOut ctx.now_s me.user.session⟩ fun
+        RouteProgram.withCmd ⟨me.user.name, .logOut ctx.now_s me.user.session⟩ fun
           | .ok true =>
             return Flash.set s.keys s.flash ctx.arrived_s "Logged out."
               ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
@@ -243,7 +242,7 @@ def browserSubRouter (config : Config) (s : Settings) :
           | .error _ => return unavailable,
       .write "token" Routes.token .required pol fun () () ctx me => do
         let s := ctx.env.settings
-        RouteProgram.withTxn ⟨me.user.name, .newToken ctx.now_s me.user.session⟩ fun
+        RouteProgram.withCmd ⟨me.user.name, .newToken ctx.now_s me.user.session⟩ fun
           | .ok (some gen) =>
             let tok := apiToken s me.user.name gen ctx.arrived_s
             return prgNotice ctx (Routes.home.link ()) s!"Authorization: Bearer {tok}"
@@ -279,19 +278,19 @@ def browserSubRouter (config : Config) (s : Settings) :
     ] }
 
 def apiMutationEndpoint (policy : RoutePolicy) (name : String)
-    (route : TypedRoute Unit Unit) (op : Change → Option Action)
+    (route : Route Unit Unit) (op : Change → Option Action)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
     Endpoint RookeryDb Cmd BotUser RookeryError AppEnv :=
   .write name route .required policy (fun () () ctx me => do
     match parseApiChange ctx.request op with
     | .error resp => return resp
     | .ok (seq, act) =>
-      let out ← RouteProgram.runTxn ⟨me.user.name, .api ctx.now_s me.user.generation seq act⟩
+      let out ← RouteProgram.runCmd ⟨me.user.name, .api ctx.now_s me.user.generation seq act⟩
       return onApiOutcome encodeActJson out) false (.inr _hmethod)
 
 def apiSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb Cmd BotUser RookeryError AppEnv :=
-  let apiPol := RoutePolicy.api (maxBodyBytes := some s.maxBody_bytes)
+  let apiPol := RoutePolicy.api (body_max := some s.maxBody_bytes)
   { prefixSegs := ["api"]
     auth := apiAuthScheme s
     formatError := fun _ st msg => jsonError msg st

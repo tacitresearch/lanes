@@ -10,7 +10,7 @@ mounted browser and API sub-routers, on-loop `Site.serve`).
 ```bash
 cd examples/rookery
 lake build --wfail                                     # library, proofs, tests, and binary
-lake test                                              # DbM model checks, Find.Typed, loopback, Memory & SQLite
+lake test                                              # DbM model checks, Find.Db, loopback, Memory & SQLite
 ../../scripts/with-postgres env LANES_REQUIRE=postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080 rookery.secrets         # in-memory quick start
 DATABASE_URL=sqlite:rookery.db lake exe rookery 8080 rookery.secrets
@@ -29,7 +29,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/timeline
 
 `seq` is a number the bot increases with each change it asks for (a clock in milliseconds will
 do); the same change with the same `seq` again is answered as the first time and changes
-nothing (`Keys.onceM`), another change with that `seq` is refused (`422`), and an older `seq`
+nothing (`Keys.once`), another change with that `seq` is refused (`422`), and an older `seq`
 than the last acted on is refused (`409`).
 
 ## How it works
@@ -75,7 +75,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 - `Tests/Service.lean`: requests as `Web.router` decides them, every way their steps interleave
   in `Check.Service.model`: two log-ins at once, and `Valid` at its bounds with crashes and store
   calls failed or not answered.
-- `Tests/Main.lean`: `Find.Typed` counterexample search over `RookeryDb` checking bounds,
+- `Tests/Main.lean`: `Find.Db` counterexample search over `RookeryDb` checking bounds,
   foreign keys, and API keys across every kind of command.
 - `Tests/Web.lean`: pure `Http.Loopback` tests covering SSR, PRG `303` + `Flash` notices,
   HTMX fragments, live timeline tokens and expiry/idle checks, API Bearer auth, idempotency

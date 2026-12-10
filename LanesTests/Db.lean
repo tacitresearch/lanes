@@ -28,7 +28,7 @@ def row (k : Int64) (v : String) (n : Option Int64 := none) : Row :=
 
 /-- Apply `SqlOp`s in order from the empty table; render each result. -/
 def answers (ops : List SqlOp) : List String :=
-  let step := fun (acc : List String × Db) (o : SqlOp) =>
+  let step := fun (acc : List String × Raw) (o : SqlOp) =>
     match o.exec acc.2 with
     | .ok (res, db) =>
       let shown := match res with
@@ -40,7 +40,7 @@ def answers (ops : List SqlOp) : List String :=
         | .unit => "()"
       (acc.1 ++ [shown], db)
     | .error _ => (acc.1 ++ ["error"], acc.2)
-  (ops.foldl step ([], Db.empty [kv])).1
+  (ops.foldl step ([], Raw.empty [kv])).1
 
 def scanAll (orderBy : List OrderSpec := []) (limit : Nat := 10) : SqlOp :=
   .scan { table := kv, orderBy, limit }
@@ -87,7 +87,7 @@ def meaningTests : List (String × Bool) :=
       let bigBytes : Row := [.int 1, .bytes ⟨Array.replicate ((Table.rowBytes_max - 54) / 2 + 1) 0⟩]
       textTbl.admits okText && !textTbl.admits bigText
         && bytesTbl.admits okBytes && !bytesTbl.admits bigBytes
-        && ((SqlOp.insert textTbl bigText).exec (Db.empty [textTbl]) matches .error _)),
+        && ((SqlOp.insert textTbl bigText).exec (Raw.empty [textTbl]) matches .error _)),
     ("typed store: Table.admits bounds primary key, composite key, and secondary index bytes at Table.indexBytes_max",
       let pkText : Table :=
         { name := "pk_t", key := 1,
@@ -170,7 +170,7 @@ def sqlTests : List (String × Bool) :=
     ("typed store retry: backoff_ms caps exponent shift for huge attempt counts",
       Retry.backoff_ms 10 60000 1000000000 0 == 30000
         && Retry.backoff_ms 10 60000 1000000000 99999 ≤ 60000),
-    ("typed store jobs: listDueM lists valid due ids even when a row has an undecodable payload",
+    ("typed store jobs: listDue lists valid due ids even when a row has an undecodable payload",
       let q : Lanes.Db.Jobs.Queue (LanesTests.Standalone.JobsDb "jobs") Int64 :=
         { ref := LanesTests.Standalone.jobsRef "jobs", payload := .int64 }
       let badRow : Jobs.JobRow :=
@@ -181,7 +181,7 @@ def sqlTests : List (String × Bool) :=
           attempts := 0, lease := 0, every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
       let db : LanesTests.Standalone.JobsDb "jobs" :=
         { jobs := (TableMap.empty.upsert 1 badRow).upsert 2 goodRow }
-      match (q.listDueM (E := String) 10 10).runQuery {} db with
+      match (q.listDue (E := String) 10 10).runQuery {} db with
       | .ok ids => ids == [1, 2]
       | .error _ => false),
     ("typed store migrations: the catalog the schema expects agrees with it, and a column missing is named",

@@ -5,7 +5,7 @@ A [Lanes](https://github.com/tacitresearch/lanes) application built on the v0.1 
 
 ```bash
 lake build --wfail
-lake test                                    # model check, Find.Typed, Loopback, proofs, Memory & SQLite
+lake test                                    # model check, Find.Db, Loopback, proofs, Memory & SQLite
 LANES_POSTGRES=127.0.0.1:5432 lake test      # also runs PostgreSQL + 2-instance stateless live test
 lake test -- --json                          # JSON report
 lake exe check find                          # typed counterexample search alone
@@ -21,14 +21,14 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
 - **`{{Name}}/Domain.lean`**: typed tables (`lanes_data structure`), schema (`lanes_data schema {{Name}}Db`),
   append-only migrations (`migrations`, `Db.Migration.ofOps`),
   typed domain errors (`{{Name}}Error`), pure `QueryM` / `TxnM` operations (`readCount`,
-  `incrementTxn`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
+  `increment`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
   Pure: no IO, no HTTP/HTML, no theorems.
-- **`{{Name}}/Web.lean`**: typed `Http.Router` (`TypedRoute`, `Http.SubRouter`, `AuthScheme`) whose
+- **`{{Name}}/Web.lean`**: typed `Http.Router` (`Http.Route`, `Http.SubRouter`, `AuthScheme`) whose
   routes issue `Cmd`s, HTML views with `<form route={...}>`, `Hx.*`, and a live region
   (`live={...}` / `data-lanes-live`), served directly on per-core event loops via `Http.Site.serve`
   over any `Db.Store`.
 - **`Main.lean`**: calls `Lanes.App.run` on `spec` (everything the application writes with) and
-  `migrations`, with independent `Postgres.App.backend` and `Sqlite.App.backend`, reading
+  `migrations`, with independent `Postgres.App.store` and `Sqlite.App.store`, reading
   environment config once (`Environment.load`), verifying `{{Name}}Db.schema` before listening,
   and wiring `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
 - **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: the application as `Check.Service.model` runs
@@ -37,7 +37,7 @@ Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the applicati
   (every SQL run of every transaction of `spec`, `App.Spec.invariant_sql`), and
   `Web.router_enforces_csrf`, gated on Lean's three standard axioms. A route can only write
   through `cmdHandler`, and the application only through `spec`, so what is proved is what runs.
-- **`Tests/Main.lean`**: the model check of `service` with faults, `Find.Typed` counterexample
+- **`Tests/Main.lean`**: the model check of `service` with faults, `Find.Db` counterexample
   search, pure `Http.Loopback` tests, proof axiom gate build, and live `Site.serve`
   tests on Memory, SQLite, and PostgreSQL (including a 2-instance stateless live query test
   sharing only PostgreSQL and `Live.Options.keys`).

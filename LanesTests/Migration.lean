@@ -30,10 +30,10 @@ def notesV2 : Table := { notesV1 with columns := notesV1.columns ++ [{ name := "
 def addStars : Db.Migration := .addColumn "0002_stars.sql" notesV1 { name := "stars", ty := .int } (.int 0)
 
 /-- Every note has its two columns. -/
-def Before (db : Db) : Prop := ∀ r ∈ db.rows "notes", r.length = 2
+def Before (db : Raw) : Prop := ∀ r ∈ db.rows "notes", r.length = 2
 
 /-- Every note has its three columns, and stars of 0. -/
-def After (db : Db) : Prop := ∀ r ∈ db.rows "notes", r.length = 3 ∧ r[2]? = some (.int 0)
+def After (db : Raw) : Prop := ∀ r ∈ db.rows "notes", r.length = 3 ∧ r[2]? = some (.int 0)
 
 instance : DecidablePred Before := fun db => inferInstanceAs (Decidable (∀ r ∈ db.rows "notes", _))
 instance : DecidablePred After := fun db => inferInstanceAs (Decidable (∀ r ∈ db.rows "notes", _))
@@ -47,12 +47,12 @@ theorem addStars_keeps : addStars.Keeps Before After := by
   rw [List.getElem?_append_right (by omega), hl]
   rfl
 
-def before : Db.Invariant Db := { name := "every note has two columns", holds := Before }
-def after : Db.Invariant Db := { name := "every note has three columns, and stars of 0", holds := After }
+def before : Db.Invariant Raw := { name := "every note has two columns", holds := Before }
+def after : Db.Invariant Raw := { name := "every note has three columns, and stars of 0", holds := After }
 
-def aNote : Db.Invariant Db := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
+def aNote : Db.Invariant Raw := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
 
-def problem (m : Db.Migration) (reaches : List (Db.Invariant Db) := [aNote]) : Migration.Problem :=
+def problem (m : Db.Migration) (reaches : List (Db.Invariant Raw) := [aNote]) : Migration.Problem :=
   .of m [before] [after] [notesV1] (reaches := reaches)
 
 def kept : Report := (problem addStars).run
@@ -75,7 +75,7 @@ def unreached : Report :=
 /-- Notes whose bodies are unique: an index, and nothing else, added. -/
 def notesUnique : Table := { notesV1 with indexes := [{ name := "by_body", columns := [1], unique := true }] }
 
-def uniqueBodies : Db.Invariant Db where
+def uniqueBodies : Db.Invariant Raw where
   name := "no two notes have one body"
   holds db := ((db.rows "notes").map (·[1]?)).eraseDups.length == (db.rows "notes").length
 
@@ -177,8 +177,8 @@ def runCmdV1 : ∀ {R : Type}, CmdV1 R → TxnM NotesV1Db String R
 def specV1 : App.Spec NotesV1Db String CmdV1 where
   handler := { run := runCmdV1 }
 
-theorem specV1_keeps : specV1.Keeps InvV1 := by
-  refine App.Spec.Keeps.of_commands rfl rfl ?_
+theorem specV1_preserves : specV1.Preserves InvV1 := by
+  refine App.Spec.Preserves.of_commands rfl rfl ?_
   intro _ cmd m db hinv
   cases cmd with
   | add body =>
@@ -223,8 +223,8 @@ def runCmdV2 : ∀ {R : Type}, CmdV2 R → TxnM NotesV2Db String R
 def specV2 : App.Spec NotesV2Db String CmdV2 where
   handler := { run := runCmdV2 }
 
-theorem specV2_keeps : specV2.Keeps InvV2 := by
-  refine App.Spec.Keeps.of_commands rfl rfl ?_
+theorem specV2_preserves : specV2.Preserves InvV2 := by
+  refine App.Spec.Preserves.of_commands rfl rfl ?_
   intro _ cmd m db hinv
   cases cmd with
   | add body =>
@@ -305,13 +305,13 @@ theorem addStars_typed_keeps :
     obtain ⟨hid, hlen⟩ := hinv₁ k' n₁ hget₁
     exact ⟨hid, hlen, Int.le_refl 0⟩
 
-theorem notesV2_invariant_sql_after_migration {w₀ : DbM.Store.Snapshot Db}
-    (hreach₁ : (DbM.Store.sqlSpec specV1.alphabet (Db.empty NotesV1Db.schema)).Reachable w₀) :
+theorem notesV2_invariant_sql_after_migration {w₀ : DbM.Store.Snapshot Raw}
+    (hreach₁ : (DbM.Store.sqlSpec specV1.alphabet (Raw.empty NotesV1Db.schema)).Reachable w₀) :
     (DbM.Store.sqlSpec specV2.alphabet (addStars.apply w₀.db)).Invariant
       (fun w => ∃ s₂ : NotesV2Db, Tables.Rep s₂ w.db ∧ InvV2 s₂) :=
   App.Spec.invariant_sql_after_migration
-    NotesV1Db.rep_empty (fun _ _ h => nomatch h) specV1_keeps
-    hreach₁ addStars_typed_keeps specV2_keeps
+    NotesV1Db.rep_empty (fun _ _ h => nomatch h) specV1_preserves
+    hreach₁ addStars_typed_keeps specV2_preserves
     (fun s h => by cases s; exact h)
     (fun s h => by cases s; exact h)
 
@@ -381,11 +381,11 @@ def tests : List (String × Bool) :=
             && gotOk
         | _ => false
       | _ => false),
-    ("migration: MigrationOp.createSequence compiles CREATE SEQUENCE for PostgreSQL and empty SQL for SQLite without altering schema or Db",
+    ("migration: MigrationOp.createSequence compiles CREATE SEQUENCE for PostgreSQL and empty SQL for SQLite without altering schema or Raw",
       let mSeq := Db.Migration.ofOps "0001_seq.sql" [.createSequence, .createSequence "custom_ids" 256]
       let pg := Db.Migration.postgresFiles [mSeq]
       let sq := Db.Migration.sqliteFiles [mSeq]
-      let seed : Db := { tables := [("notes", [[.int 1, .text "a"]])] }
+      let seed : Raw := { tables := [("notes", [[.int 1, .text "a"]])] }
       pg == [("0001_seq.sql",
         "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;\n" ++
         "CREATE SEQUENCE \"custom_ids\" AS bigint INCREMENT BY 256 MINVALUE 1 NO CYCLE;\n")]

@@ -297,9 +297,9 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
 - **Name things by what they are, never by what they replaced.** Avoid sibling qualifiers
   (`Typed`, `Untyped`, `New`, `Old`, `Legacy`, `Safe`, `Simple`, `2`); when a twin is deleted,
   drop the qualifier in the same PR.
-- **Let namespaces carry context.** Write `Postgres.Database`, `Db.Raw`, and `Chat.Cmd`, not
-  `Postgres.PostgresDatabase`, `Db.Db`, or `Chat.ChatCmd`. Avoid sharing a short name across
-  commonly co-opened namespaces for unrelated concepts.
+- **Let namespaces carry context.** Write `Postgres.Database`, `Db.Raw`, and `Chat.Cmd`, never
+  stuttering the namespace inside the identifier (`PostgresDatabase`, `ChatCmd`). Avoid sharing a
+  short name across commonly co-opened namespaces for unrelated concepts.
 - **Casing:** `UpperCamelCase` for types, structures, namespaces, and `Prop` predicates
   (`Preserves`, `Valid`); `lowerCamelCase` for values and functions; `snake_case` naming subject
   then property for theorems (`get_upsert`, `invariant_sql`); acronyms as words (`Http`, `Sql`,

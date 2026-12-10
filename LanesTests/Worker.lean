@@ -31,8 +31,8 @@ def jobsOf (db : JDb) : List (Job String) := db.jobs.rows.filterMap queue.decode
 def natPayload : Payload Nat := .nat
 
 def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : TxnM JDb String (List (Job String)) := do
-  let ids ← queue.listDueM now_ms limit
-  return (← ids.mapM (queue.claimM cfg (fun _ => pure ()) · now_ms)).filterMap id
+  let ids ← queue.listDue now_ms limit
+  return (← ids.mapM (queue.claim cfg (fun _ => pure ()) · now_ms)).filterMap id
 
 def outbox : KeyName := ⟨"outbox", by decide⟩
 
@@ -42,7 +42,7 @@ def runTxn0 {α : Type} (t : TxnM JDb String α) (db : JDb := start) (m : Moment
 
 structure OnceJobsDb where
   jobs : TableMap Int64 JobRow := TableMap.empty
-  keys : TableMap String Keys.KeyEntry := TableMap.empty
+  keys : TableMap String Keys.Entry := TableMap.empty
   deriving DecidableEq, Repr
 
 instance : Tables OnceJobsDb := .unstored _
@@ -61,7 +61,7 @@ def onceQueue : Queue OnceJobsDb String := { ref := onceJobsRef, payload }
 
 def enq (jobId : Int64) (key work : String) (due_ms : Int64) (every_ms : Int64 := 0)
     (created_at_ms : Int64 := 0) : TxnM JDb String Queue.Enqueued :=
-  queue.enqueueWithIdM { id := jobId, key, work, due_ms, every_ms, created_at_ms } (fun s => s)
+  queue.enqueueWithId { id := jobId, key, work, due_ms, every_ms, created_at_ms } (fun s => s)
 
 def transactionTests : List (String × Bool) :=
   let cfg : Jobs.Config := { batch_max := 2, attempts_max := 2, lease_ms := 100 }
@@ -75,10 +75,10 @@ def transactionTests : List (String × Bool) :=
     let _ ← enq 1 "b" "mail b" 5
     let _ ← enq 2 "c" "mail c" 50
     let first ← claimDue cfg 20 10
-    let ok ← queue.finishWithM cfg (fun _ => pure ()) 1 1 21 .ok
-    let again ← queue.finishWithM cfg (fun _ => pure ()) 1 1 21 .ok
-    let retry ← queue.finishWithM cfg (fun _ => pure ()) 0 1 22 (.retry "busy")
-    let stale ← queue.finishWithM cfg (fun _ => pure ()) 0 1 23 .ok
+    let ok ← queue.finishWith cfg (fun _ => pure ()) 1 1 21 .ok
+    let again ← queue.finishWith cfg (fun _ => pure ()) 1 1 21 .ok
+    let retry ← queue.finishWith cfg (fun _ => pure ()) 0 1 22 (.retry "busy")
+    let stale ← queue.finishWith cfg (fun _ => pure ()) 0 1 23 .ok
     pure (first.map (fun (j : Job String) => j.id), ok, again, retry, stale))
   let spent := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
@@ -89,41 +89,41 @@ def transactionTests : List (String × Bool) :=
   let recurring := runTxn0 (do
     let _ ← enq 0 "tick" "sweep" 0 (every_ms := 500)
     let _ ← claimDue cfg 0 10
-    let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 1 7 .ok
-    queue.findM "tick")
+    let _ ← queue.finishWith cfg (fun _ => pure ()) 0 1 7 .ok
+    queue.find "tick")
   let runs := runTxn0 (do
     let _ ← enq 0 "tick" "sweep" 0 (every_ms := 500)
-    let first ← queue.claimM cfg (fun _ => pure ()) 0 0
-    let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 1 7 (.retry "busy")
-    let retry ← queue.claimM cfg (fun _ => pure ()) 0 2000
-    let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 3 2001 .ok
-    let next ← queue.claimM cfg (fun _ => pure ()) 0 3000
+    let first ← queue.claim cfg (fun _ => pure ()) 0 0
+    let _ ← queue.finishWith cfg (fun _ => pure ()) 0 1 7 (.retry "busy")
+    let retry ← queue.claim cfg (fun _ => pure ()) 0 2000
+    let _ ← queue.finishWith cfg (fun _ => pure ()) 0 3 2001 .ok
+    let next ← queue.claim cfg (fun _ => pure ()) 0 3000
     pure ([first, retry, next].map fun (j : Option (Job String)) => j.map Job.run))
   let cancelled := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
     let first ← claimDue cfg 0 10
-    let c ← queue.cancelM (fun _ => pure ()) "a"
-    let late ← queue.finishWithM cfg (fun _ => pure ()) 0 1 5 .ok
+    let c ← queue.cancel (fun _ => pure ()) "a"
+    let late ← queue.finishWith cfg (fun _ => pure ()) 0 1 5 .ok
     let next ← claimDue cfg 10000 10
     pure (first.length, c, late, next.length))
   let twoWorkers := runTxn0 (do
     let _ ← enq 0 "a" "mail a" 0
-    let listedByOne ← queue.listDueM 5 10
-    let listedByOther ← queue.listDueM 6 10
-    let one ← queue.claimM cfg (fun _ => pure ()) 0 5
-    let other ← queue.claimM cfg (fun _ => pure ()) 0 6
-    let afterLease ← queue.claimM cfg (fun _ => pure ()) 0 105
+    let listedByOne ← queue.listDue 5 10
+    let listedByOther ← queue.listDue 6 10
+    let one ← queue.claim cfg (fun _ => pure ()) 0 5
+    let other ← queue.claim cfg (fun _ => pure ()) 0 6
+    let afterLease ← queue.claim cfg (fun _ => pure ()) 0 105
     let lease (j : Option (Job String)) := j.map Job.lease
     pure (listedByOne, listedByOther, lease one, lease other, lease afterLease))
-  let keysRef : TableRef OnceJobsDb String Keys.KeyEntry :=
-    { codec := Keys.KeyEntry.tableCodec "done_keys"
+  let keysRef : TableRef OnceJobsDb String Keys.Entry :=
+    { codec := Keys.Entry.tableCodec "done_keys"
       getMap := (·.keys), setMap := fun db m => { db with keys := m }
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let keys : Keys OnceJobsDb Nat := { ref := keysRef, payload := natPayload }
   let once := ((do
-    let first ← keys.onceM "charge-1" "h1" (do discard <| onceQueue.enqueueWithIdM { id := 0, key := "charge-1", work := "charge", due_ms := 0 } id; pure 7) "mismatch"
-    let again ← keys.onceM "charge-1" "h1" (do discard <| onceQueue.enqueueWithIdM { id := 1, key := "charge-1b", work := "charge", due_ms := 0 } id; pure 8) "mismatch"
+    let first ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 0, key := "charge-1", work := "charge", due_ms := 0 } id; pure 7) "mismatch"
+    let again ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 1, key := "charge-1b", work := "charge", due_ms := 0 } id; pure 8) "mismatch"
     let stored ← keysRef.get "charge-1"
     pure (first, again, stored) : TxnM OnceJobsDb String _).run { now_ms := 1234 } (fun i => Int64.ofNat i) 0 {})
   [ ("acts once: a second run under a key answers the first's, runs nothing, and keeps created_at_ms",
@@ -146,7 +146,7 @@ def transactionTests : List (String × Bool) :=
       | .ok (r, _) => r == ([0], [0], some 1, none, some 2)
       | .error _ => false),
     ("jobs: a claim of an id the table does not hold answers none",
-      match runTxn0 (queue.claimM cfg (fun _ => pure ()) 7 5) with
+      match runTxn0 (queue.claim cfg (fun _ => pure ()) 7 5) with
       | .ok (none, db) => db == start
       | _ => false),
     ("jobs: a job whose attempts are spent is failed by the next claim",
@@ -181,13 +181,13 @@ def transactionTests : List (String × Bool) :=
     ("jobs: created_at_ms is recorded on enqueue and preserved across claim, finish, and cancel",
       let res := runTxn0 (do
         let _ ← enq 0 "k" "work" 10 (every_ms := 500) (created_at_ms := 12345)
-        let j1 ← queue.claimM cfg (fun _ => pure ()) 0 10
-        let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 1 11 (.retry "busy")
-        let j2 ← queue.claimM cfg (fun _ => pure ()) 0 5000
-        let _ ← queue.finishWithM cfg (fun _ => pure ()) 0 3 5001 .ok
-        let j3 ← queue.findM "k"
-        let _ ← queue.cancelM (fun _ => pure ()) "k"
-        let j4 ← queue.findM "k"
+        let j1 ← queue.claim cfg (fun _ => pure ()) 0 10
+        let _ ← queue.finishWith cfg (fun _ => pure ()) 0 1 11 (.retry "busy")
+        let j2 ← queue.claim cfg (fun _ => pure ()) 0 5000
+        let _ ← queue.finishWith cfg (fun _ => pure ()) 0 3 5001 .ok
+        let j3 ← queue.find "k"
+        let _ ← queue.cancel (fun _ => pure ()) "k"
+        let j4 ← queue.find "k"
         pure ([j1, j2, j3, j4].map fun (j : Option (Job String)) => j.map Job.created_at_ms))
       match res with
       | .ok (ts, _) => ts == [some 12345, some 12345, some 12345, some 12345]
@@ -204,8 +204,8 @@ example : JobRow.table "jobs" =
         { name := "note", ty := .text }, { name := "created_at_ms", ty := .int },
         { name := "runs", ty := .int }] } := rfl
 
-example : Keys.KeyEntry.table "once_keys" =
-    { name := "once_keys", key := 1, indexes := [Keys.KeyEntry.byCreated],
+example : Keys.Entry.table "once_keys" =
+    { name := "once_keys", key := 1, indexes := [Keys.Entry.byCreated],
       columns := [{ name := "key", ty := .text }, { name := "request_hash", ty := .text },
         { name := "answer", ty := .text }, { name := "created_at_ms", ty := .int }] } := rfl
 
@@ -234,8 +234,8 @@ def endingTests : List (String × Bool) :=
   let once : Jobs.Config := { attempts_max := 1, lease_ms := 100 }
   let finish (cfg : Jobs.Config) (v : Verdict) (every_ms : Int64 := 0) : String := told do
     let _ ← enq 0 "a" "mail a" 0 (every_ms := every_ms)
-    let _ ← queue.claimM cfg quiet 0 0
-    queue.finishWithM cfg tell 0 1 1 v
+    let _ ← queue.claim cfg quiet 0 0
+    queue.finishWith cfg tell 0 1 1 v
   [ ("onEnd: a finish recorded ok is told done", finish cfg .ok == "done"),
     ("onEnd: a fatal finish is told failed", finish cfg (.fatal "no") == "failed"),
     ("onEnd: a retry with attempts left is told nothing", finish cfg (.retry "busy") == "untold"),
@@ -243,24 +243,24 @@ def endingTests : List (String × Bool) :=
     ("onEnd: a periodic job's success is told nothing", finish cfg .ok (every_ms := 50) == "untold"),
     ("onEnd: a claim is told nothing", told (do
       let _ ← enq 0 "a" "mail a" 0
-      queue.claimM cfg tell 0 0) == "untold"),
+      queue.claim cfg tell 0 0) == "untold"),
     ("onEnd: a claim of a job with its attempts spent is told failed", told (do
       let _ ← enq 0 "a" "mail a" 0
-      let _ ← queue.claimM once quiet 0 0
-      queue.claimM once tell 0 200) == "failed"),
+      let _ ← queue.claim once quiet 0 0
+      queue.claim once tell 0 200) == "failed"),
     ("onEnd: a claim of a row whose payload does not read is told unreadable", told (do
       let _ ← enq 0 "a" "not a number" 0
-      natQueue.claimM cfg (fun e => DbM.abort (match e with
+      natQueue.claim cfg (fun e => DbM.abort (match e with
         | .unreadable _ => "unreadable"
         | .done _ | .failed _ | .cancelled _ => "readable")) 0 0) == "unreadable"),
     ("onEnd: a cancel is told cancelled", told (do
       let _ ← enq 0 "a" "mail a" 0
-      queue.cancelM tell "a") == "cancelled"),
+      queue.cancel tell "a") == "cancelled"),
     ("onEnd: a cancel of a finished job is told nothing", told (do
       let _ ← enq 0 "a" "mail a" 0
-      let _ ← queue.claimM cfg quiet 0 0
-      let _ ← queue.finishWithM cfg quiet 0 1 1 .ok
-      queue.cancelM tell "a") == "untold") ]
+      let _ ← queue.claim cfg quiet 0 0
+      let _ ← queue.finishWith cfg quiet 0 1 1 .ok
+      queue.cancel tell "a") == "untold") ]
 
 /-! ## A lease worker's configuration is checked when it is built -/
 
@@ -376,23 +376,23 @@ def onPostgres : IO (List (String × Bool)) := do
       for sql in texts do discard <| Script.statement { sql }
       then_).block
   let prepare (sequences : List Sql.Sequence) : IO (List String) :=
-    (Database.once cfg (Typed.prepare [liveQueue.table] [] sequences)).block
+    (Database.once cfg (Postgres.prepare [liveQueue.table] [] sequences)).block
   let made ← after ["DROP TABLE IF EXISTS lanes_outbox", "CREATE TABLE lanes_outbox (id bigint PRIMARY KEY)"]
     (pure [])
   unless made.isEmpty do return [("jobs worker on postgres: connects", false)]
   let differs ← prepare []
   let errors ← after ["DROP TABLE lanes_outbox", s!"DROP SEQUENCE IF EXISTS {Sql.quote liveIds.name}"]
-    (Typed.create [liveQueue.table] [liveIds])
+    (Postgres.create [liveQueue.table] [liveIds])
   unless errors.isEmpty do return [(s!"jobs worker on postgres: the table is created: {errors}", false)]
   let agrees ← prepare [liveIds]
   let otherBlock ← prepare [{ liveIds with block := 8 }]
   let noSequence ← prepare [{ name := "lanes_no_such_ids" }]
-  let src : Typed.Source := ⟨liveIds⟩
+  let src : Postgres.Source := ⟨liveIds⟩
   let db ← Database.open { pool := ← Pool.new cfg, source := some src }
   let mut enqueued : List (Db.Outcome String Queue.Enqueued) := []
   for key in ["a", "b", "flaky", "a"] do
-    enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM key key 0)).block]
-  discard <| ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM "sweep" "sweep" 0 (every_ms := 100))).block
+    enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueue key key 0)).block]
+  discard <| ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueue "sweep" "sweep" 0 (every_ms := 100))).block
   let performed ← IO.mkRef ([] : List (Run × String))
   let deadlines ← IO.mkRef ([] : List Nat)
   let perform (call : Lease.Call String) (deadline_ms : Nat) : Async (Rpc.Reply Bool) := do
@@ -441,7 +441,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker stop: declares schema on memory store", false)]
-  let enq ← ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueueM "left" "left" 0)).block
+  let enq ← ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueue "left" "left" 0)).block
   let started ← IO.Promise.new
   let release ← IO.mkRef false
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
@@ -463,7 +463,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   (worker.stop).block
   let stop_ms := (← IO.monoMsNow) - t0
   let status : IO (Option Status) := do
-    match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.findM (E := String) "left")).block with
+    match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.find (E := String) "left")).block with
     | .ok (some j) => return some j.status
     | _ => return none
   let atStop ← status
@@ -481,7 +481,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker conflict: declares schema on memory store", false)]
-  discard <| ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueueM "kept" "kept" 0)).block
+  discard <| ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueue "kept" "kept" 0)).block
   let attempts ← IO.mkRef 0
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     attempts.modify (· + 1)
@@ -494,7 +494,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg (fun _ => pure ()) ·)
     (onMemory mem failFirst) perform (poll_ms := 20)).block
   let status : IO (Option Status) := do
-    match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.findM (E := String) "kept")).block with
+    match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.find (E := String) "kept")).block with
     | .ok (some j) => return some j.status
     | _ => return none
   for _ in [0:150] do
@@ -547,7 +547,7 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
     | return [("jobs worker onEnd: declares schema", false)]
   let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
-    discard <| sagaQueue.enqueueM orderId work 0
+    discard <| sagaQueue.enqueue orderId work 0
   discard <| ((mem.store _ _).txn "txn" (← Moment.read) (enqueueOrder "ord-ok" "charge-ok")).block
   discard <| ((mem.store _ _).txn "txn" (← Moment.read) (enqueueOrder "ord-abort" "charge-abort")).block
   let onEnd : Ending String → TxnM SagaDb String Unit
@@ -569,8 +569,8 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
   IO.sleep 60
   (worker.stop).block
   let res ← ((mem.store _ _).query "query" (← Moment.read) (show QueryM SagaDb String _ from do
-    let jOk ← sagaQueue.findM "ord-ok"
-    let jAb ← sagaQueue.findM "ord-abort"
+    let jOk ← sagaQueue.find "ord-ok"
+    let jAb ← sagaQueue.find "ord-abort"
     let oOk ← sagaOrdersRef.get "ord-ok"
     let oAb ← sagaOrdersRef.get "ord-abort"
     return (jOk, jAb, oOk, oAb))).block
@@ -589,7 +589,7 @@ def onAnswerFencedSaga : IO (List (String × Bool)) := do
   let store := onMemory mem
   let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
-    discard <| sagaQueue.enqueueM orderId work 0
+    discard <| sagaQueue.enqueue orderId work 0
   discard <| (store.txn "txn" { now_ms := 100 } (enqueueOrder "ord-1" "charge-1")).block
   let answerCfg : Lease.Config String :=
     { jobs := { lease_ms := 100 }, attempt_ms := 40, classify := fun _ => .ok }
@@ -597,26 +597,26 @@ def onAnswerFencedSaga : IO (List (String × Bool)) := do
     if receipt == "abort" then DbM.abort "onAnswer rollback"
     else discard <| sagaOrdersRef.upsert { id := job.key, state := s!"receipt:{receipt}" }
   let .ok [claimed1] ← (store.txn "claim1" { now_ms := 100 }
-      (Lease.claimDueM sagaQueue answerCfg.jobs (fun _ => pure ()) 1)).block
+      (Lease.claimDue sagaQueue answerCfg.jobs (fun _ => pure ()) 1)).block
     | return [("jobs worker onAnswer: claims first lease", false)]
   -- Lease expires at t=200; a second worker reclaims under lease 2.
   let .ok [claimed2] ← (store.txn "claim2" { now_ms := 250 }
-      (Lease.claimDueM sagaQueue answerCfg.jobs (fun _ => pure ()) 1)).block
+      (Lease.claimDue sagaQueue answerCfg.jobs (fun _ => pure ()) 1)).block
     | return [("jobs worker onAnswer: reclaims expired lease", false)]
   -- Stale worker 1 finishes late with "pi_stale": counted = false, so onAnswer is fenced out.
   let staleFin ← (store.txn "stale" { now_ms := 260 }
-    (Lease.finishM sagaQueue answerCfg.jobs (fun _ => pure ()) claimed1 .ok (some "pi_stale") onAnswer)).block
+    (Lease.finish sagaQueue answerCfg.jobs (fun _ => pure ()) claimed1 .ok (some "pi_stale") onAnswer)).block
   let afterStale ← (store.query "q" { now_ms := 260 } (sagaOrdersRef.get (E := String) "ord-1")).block
   -- Active worker 2 aborts inside onAnswer: job stays pending and order stays "charging".
   let abortFin ← (store.txn "abort" { now_ms := 265 }
-    (Lease.finishM sagaQueue answerCfg.jobs (fun _ => pure ()) claimed2 .ok (some "abort") onAnswer)).block
+    (Lease.finish sagaQueue answerCfg.jobs (fun _ => pure ()) claimed2 .ok (some "abort") onAnswer)).block
   let afterAbort ← (store.query "q" { now_ms := 265 } (show QueryM SagaDb String _ from do
-    return (← sagaQueue.findM "ord-1", ← sagaOrdersRef.get "ord-1"))).block
+    return (← sagaQueue.find "ord-1", ← sagaOrdersRef.get "ord-1"))).block
   -- Active worker 2 finishes cleanly with "pi_live": job is .done and order records "receipt:pi_live".
   let liveFin ← (store.txn "live" { now_ms := 270 }
-    (Lease.finishM sagaQueue answerCfg.jobs (fun _ => pure ()) claimed2 .ok (some "pi_live") onAnswer)).block
+    (Lease.finish sagaQueue answerCfg.jobs (fun _ => pure ()) claimed2 .ok (some "pi_live") onAnswer)).block
   let afterLive ← (store.query "q" { now_ms := 270 } (show QueryM SagaDb String _ from do
-    return (← sagaQueue.findM "ord-1", ← sagaOrdersRef.get "ord-1"))).block
+    return (← sagaQueue.find "ord-1", ← sagaOrdersRef.get "ord-1"))).block
   let fencedOk := staleFin == .ok false && afterStale == .ok (some { id := "ord-1", state := "charging" })
   let rollbackOk := match abortFin, afterAbort with
     | .aborted "onAnswer rollback", .ok (some j, some o) => j.status == .pending && o.state == "charging"
@@ -625,9 +625,9 @@ def onAnswerFencedSaga : IO (List (String × Bool)) := do
     | .ok true, .ok (some j, some o) => j.status == .done && o.state == "receipt:pi_live"
     | _, _ => false
   return [
-    ("jobs worker: stale lease finishM returns false without running onAnswer", fencedOk),
+    ("jobs worker: stale lease finish returns false without running onAnswer", fencedOk),
     ("jobs worker: onAnswer abort rolls back job finish atomically", rollbackOk),
-    ("jobs worker: counted finishM persists typed answer via onAnswer", persistedOk) ]
+    ("jobs worker: counted finish persists typed answer via onAnswer", persistedOk) ]
 
 def live : IO (List (String × Bool)) := do
   return (← overHttp.block) ++ (← stopLeavesAttempts) ++ (← finishConflictRetried) ++

@@ -161,7 +161,7 @@ def check (keyed : Bool) (orders : List Nat) (mayCrash : Bool := false) :=
       .sometimes "a webhook is delivered twice" fun w =>
         w.2.2.server.inner.delivered.any (·.2 == 2),
       .sometimes "a stale webhook comes after the payment succeeded" (·.2.1.stale) ]
-    { maxStates := 400000 }
+    { states_max := 400000 }
 
 /-! Simulated HTTP/Stripe trace-replay oracle for `Effects`, `Idempotent`, and `Events`. -/
 

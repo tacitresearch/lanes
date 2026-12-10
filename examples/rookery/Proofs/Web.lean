@@ -8,12 +8,12 @@ namespace Rookery
 open Lanes Lanes.Db Lanes.Http
 
 /-- Unauthenticated requests to any protected browser or API route (any route with
-`policy.auth = .required`) return `.pure` (zero DB/crypto/ext effects). -/
+`auth = .required`) return `.done` (zero DB/crypto/ext effects). -/
 theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Request)
     (hprot : ∀ ep ∈ (Web.router config s).endpoints, ∀ r,
       (r = (Web.router config s).normalizeReq req ∨
         (req.method = .head ∧ r = { (Web.router config s).normalizeReq req with method := .get })) →
-      ep.matchesReq r = true → ep.policy.auth = .required)
+      ep.matchesReq r = true → ep.auth = .required)
     (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
     ((Web.router config s).decide req).isDone = true := by
@@ -39,7 +39,7 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
 /-- Rookery's router requires a logged-in user on exactly the endpoints named here: logging out,
 a token, the timeline, posting, deleting, following, and their `/api` calls. -/
 theorem router_protected (config : Config) (s : Web.Settings) :
-    ∀ ep ∈ (Web.router config s).endpoints, ep.policy.auth = .required ↔
+    ∀ ep ∈ (Web.router config s).endpoints, ep.auth = .required ↔
       ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
         "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"] := by
   simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
@@ -107,7 +107,7 @@ private theorem mounted_run_commandsHold {U Env : Type}
         (fun fn =>
           let ctx := sub.auth.context {} r sub.env
           let auth := sub.auth.authenticate r
-          (guard sub.auth ep.policy ep.authz sub.formatError ctx auth (fn ctx)).mapResponse
+          (guard sub.auth ep.auth ep.policy ep.authz sub.formatError ctx auth (fn ctx)).mapResponse
             (fun resp => Cors.applyOpt sub.cors r (sub.middleware r resp))) = some eff)
     (hfn : ∀ rest fn ctx auth',
       Http.Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
@@ -118,11 +118,11 @@ private theorem mounted_run_commandsHold {U Env : Type}
   simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
   obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
   exact RouteProgram.CommandsHold.mapResponse _
-    (guard_commandsHold _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ =>
+    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ =>
       hfn rest fn _ auth' hstrip hdb hm)
 
 private theorem apiMutationEndpoint_commandsHold (policy : RoutePolicy) (name : String)
-    (route : TypedRoute Unit Unit) (op : Web.Change → Option Action)
+    (route : Route Unit Unit) (op : Web.Change → Option Action)
     (hmethod : route.method ≠ .get ∧ route.method ≠ .head)
     {a : AuthenticatedAs Web.BotUser} {r' : Http.Request}
     {fn : Ctx Web.AppEnv → Option (AuthenticatedAs Web.BotUser) →
@@ -140,7 +140,7 @@ private theorem apiMutationEndpoint_commandsHold (policy : RoutePolicy) (name : 
     | error _ => trivial
     | ok pair =>
       rcases pair with ⟨seq, act⟩
-      dsimp only [Bind.bind, Pure.pure, RouteProgram.runTxn, Db.Program.Of.bind, Db.Program.Of.map]
+      dsimp only [Bind.bind, Pure.pure, RouteProgram.runCmd, Db.Program.Of.bind, Db.Program.Of.map]
       exact ⟨rfl, fun _ => trivial⟩
 
 /-- **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).**
@@ -177,16 +177,16 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
       · exact Endpoint.static_commandsHold _ _ _ hm ctx auth'
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm ctx auth'
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm ctx auth'
-      · simp [Endpoint.write, Web.Routes.signUp, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.logIn, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.logOut, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.token, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.write, Web.Routes.signUp, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.write, Web.Routes.logIn, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.write, Web.Routes.logOut, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.write, Web.Routes.token, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm ctx auth'
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm ctx auth'
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.post, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.delete, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.follow, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.unfollow, TypedRoute.post, TypedRoute.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.post, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.delete, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.follow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.unfollow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm ctx auth'
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm ctx auth'
     · refine mounted_run_commandsHold (Web.apiSubRouter config s) ep' _ hrun'
@@ -253,12 +253,12 @@ private theorem router_endpoint_rateLimit_none (config : Config) (s : Web.Settin
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, List.mem_map] at hmem
   rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
 
-private theorem send_eq_execEff (config : Config) (s : Web.Settings)
+private theorem send_eq_execProgram (config : Config) (s : Web.Settings)
     (lb : Loopback RookeryDb Cmd RookeryError) (req : Http.Request)
     (hrouter : lb.router = Web.router config s) :
     let baseReq : Http.Request :=
       { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms }
-    (lb.send req).2 = (lb.execEff ((Web.router config s).decide (Router.prepareRequest baseReq))).2 := by
+    (lb.send req).2 = (lb.execProgram ((Web.router config s).decide (Router.prepareRequest baseReq))).2 := by
   cases lb
   dsimp only at hrouter
   subst hrouter
@@ -376,13 +376,13 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   let baseReq : Http.Request :=
     { req with arrived_ms := if req.arrived_ms == 0 then lb₁.now_ms else req.arrived_ms }
   let preq : Http.Request := Router.prepareRequest baseReq
-  have hsend₁ := send_eq_execEff config s lb₁ req hrouter₁
-  have hsend₂ := send_eq_execEff config s lb₂ req hrouter₂
+  have hsend₁ := send_eq_execProgram config s lb₁ req hrouter₁
+  have hsend₂ := send_eq_execProgram config s lb₂ req hrouter₂
   dsimp only at hsend₁ hsend₂
   rw [← hnow] at hsend₂
   rw [hsend₁, hsend₂]
-  change (lb₁.execEff ((Web.router config s).decide preq)).2 =
-    (lb₂.execEff ((Web.router config s).decide preq)).2
+  change (lb₁.execProgram ((Web.router config s).decide preq)).2 =
+    (lb₂.execProgram ((Web.router config s).decide preq)).2
   have ⟨hpm, hpp⟩ := prepareRequest_get (r := baseReq) hmethod
   have hpp' : preq.path = ["u", slug.text] := hpp.trans hpath
   have hmatchProfile : Web.Routes.profile.match? preq =
@@ -393,34 +393,34 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   have hassetsNone : Static.serve Web.assets preq = none :=
     assets_serve_u preq slug.text hpp'
   have hmHome : Web.Routes.home.match? preq = none := by
-    simp [Web.Routes.home, TypedRoute.withQuery, TypedRoute.get, TypedRoute.match?, RoutePath.exact, Path.root, hpp']
+    simp [Web.Routes.home, Route.params, Route.get, Route.match?, RoutePath.exact, Path.root, hpp']
   have hmLoginPg : Web.Routes.login.match? preq = none := by
-    simp [Web.Routes.login, TypedRoute.get, TypedRoute.match?, RoutePath.exact, Path.seg, hpp']
+    simp [Web.Routes.login, Route.get, Route.match?, RoutePath.exact, Path.seg, hpp']
   have hmSignUp : Web.Routes.signUp.match? preq = none := by
-    simp [Web.Routes.signUp, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.signUp, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmLogIn : Web.Routes.logIn.match? preq = none := by
-    simp [Web.Routes.logIn, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.logIn, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmLogOut : Web.Routes.logOut.match? preq = none := by
-    simp [Web.Routes.logOut, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.logOut, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmToken : Web.Routes.token.match? preq = none := by
-    simp [Web.Routes.token, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.token, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmTimeline : Web.Routes.timeline.match? preq = none := by
-    simp [Web.Routes.timeline, TypedRoute.withQuery, TypedRoute.get, TypedRoute.match?, RoutePath.exact, Path.seg, hpp']
+    simp [Web.Routes.timeline, Route.params, Route.get, Route.match?, RoutePath.exact, Path.seg, hpp']
   have hmTimelineLive : Web.Routes.timelineLive.match? preq = none := by
-    simp [Web.Routes.timelineLive, TypedRoute.withQuery, TypedRoute.get, TypedRoute.match?, RoutePath.exact, Path.pre, hpp']
+    simp [Web.Routes.timelineLive, Route.params, Route.get, Route.match?, RoutePath.exact, Path.pre, hpp']
   have hmPost : Web.Routes.post.match? preq = none := by
-    simp [Web.Routes.post, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.post, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmDelete : Web.Routes.delete.match? preq = none := by
-    simp [Web.Routes.delete, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.delete, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmFollow : Web.Routes.follow.match? preq = none := by
-    simp [Web.Routes.follow, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.follow, Route.post, Route.match?, show preq.method = .get from hpm]
   have hmUnfollow : Web.Routes.unfollow.match? preq = none := by
-    simp [Web.Routes.unfollow, TypedRoute.post, TypedRoute.match?, show preq.method = .get from hpm]
+    simp [Web.Routes.unfollow, Route.post, Route.match?, show preq.method = .get from hpm]
   have hnormPreq : (Web.router config s).normalizeReq preq = preq := by cases preq; rfl
   have hcors : (Web.router config s).cors = none := rfl
   have hredir : (Web.router config s).trailingSlash.redirectTarget? preq = none := rfl
   let scheme := Web.browserAuth s
-  let pol : RoutePolicy := { Web.browserPolicy s with auth := .any }
+  let pol : RoutePolicy := Web.browserPolicy s
   let env : Web.AppEnv := { config, settings := s }
   let ctx := scheme.context {} preq env
   let runFn : Option (AuthenticatedAs Web.BrowserUser) →
@@ -437,7 +437,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
   have hdecide : (Web.router config s).decide preq =
       RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
-        (Http.guard scheme pol (fun _ => true) (fun r st msg => Http.formatError r st msg) ctx
+        (Http.guard scheme .any pol (fun _ => true) (fun r st msg => Http.formatError r st msg) ctx
           (scheme.authenticate preq) runFn) := by
     simp only [Router.decide, Router.route, hcors, hredir, hsubNone, Option.bind_none,
       Router.findEndpoint, hnormPreq]
@@ -453,12 +453,12 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     dsimp only [runFn]
     cases Web.Routes.cursorQuery.parse preq.query <;> rfl
   rw [hdecide]
-  have hmax : pol.maxBodyBytes = some s.maxBody_bytes := rfl
+  have hmax : pol.body_max = some s.maxBody_bytes := rfl
   unfold Http.guard
   rw [hmax]
   dsimp only
   by_cases hbig : s.maxBody_bytes < ctx.request.body.size
-  · simp [hbig, Loopback.execEff, RouteProgram.mapResponse,
+  · simp [hbig, Loopback.execProgram, RouteProgram.mapResponse,
       Db.Program.Of.map, Db.Program.Of.bind, RouteResult.mapResponse, RouteResult.answer]
   · simp only [hbig, ↓reduceIte]
     have hmutFalse : ctx.request.method.isMutating = false := by
@@ -466,7 +466,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
       simp [this, Method.isMutating]
     have hcheckDb : scheme.checkDb = none := rfl
     have hguardEq :
-        Http.guard.checkAuth scheme pol (fun _ => true) (fun r st msg => Http.formatError r st msg) ctx
+        Http.guard.checkAuth scheme .any pol (fun _ => true) (fun r st msg => Http.formatError r st msg) ctx
           (scheme.authenticate preq) runFn =
         RouteProgram.mapResponse (finalizeResponse scheme pol ctx) (runFn none) := by
       unfold Http.guard.checkAuth
@@ -476,7 +476,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     dsimp only [runFn]
     cases Web.Routes.cursorQuery.parse preq.query with
     | error msg =>
-      simp [Loopback.execEff, RouteProgram.mapResponse,
+      simp [Loopback.execProgram, RouteProgram.mapResponse,
         Db.Program.Of.map, Db.Program.Of.bind, RouteResult.mapResponse, RouteResult.answer]
     | ok cursor? =>
       let p : ReadProgram RookeryDb RookeryError Http.Response :=
@@ -486,13 +486,13 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
           RouteProgram.withQuery (profileQuery config name.val cursor?) fun
             | .ok (_, ps) => pure (Web.page (Web.ProfilePage slug ps))
             | .error _ => pure Web.unavailable
-      change (lb₁.execEff (RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
+      change (lb₁.execProgram (RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
           (RouteProgram.mapResponse (finalizeResponse scheme pol ctx)
             ((p.map RouteResult.response).mapCmd fun c => nomatch c)))).2 =
-        (lb₂.execEff (RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
+        (lb₂.execProgram (RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
           (RouteProgram.mapResponse (finalizeResponse scheme pol ctx)
             ((p.map RouteResult.response).mapCmd fun c => nomatch c)))).2
-      unfold Loopback.execEff
+      unfold Loopback.execProgram
       rw [read_mapResponse_bind_answer, read_mapResponse_bind_answer]
       refine Loopback.runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint
         (p.map _) (Loopback.NoWatch.map _ ?_) (Loopback.ReadQueriesAgree.map _ ?_)

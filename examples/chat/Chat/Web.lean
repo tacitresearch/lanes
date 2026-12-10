@@ -9,10 +9,10 @@ open scoped Lanes.Html
 
 namespace Routes
 
-def home : TypedRoute Unit Unit := .get .root
-def lines : TypedRoute Unit (Option Int64) :=
-  (TypedRoute.get (.seg "lines")).withQuery (QuerySpec.optInt64 "after")
-def say : TypedRoute Unit Unit := .post (.seg "say")
+def home : Route Unit Unit := .get .root
+def lines : Route Unit (Option Int64) :=
+  (Route.get (.seg "lines")).params (Query.optInt64 "after")
+def say : Route Unit Unit := .post (.seg "say")
 
 end Routes
 
@@ -64,10 +64,10 @@ def onSayResult (req : Http.Request) : Except ChatError ChatLine → Http.Respon
   | .error _ => .text "Nothing was said. Try again.\n" 503
 
 abbrev Router :=
-  Http.Router ChatDb ChatCmd ChatError
+  Http.Router ChatDb Cmd ChatError
 
 def subRouter (origin : String) :
-    Http.SubRouter ChatDb ChatCmd Unit ChatError where
+    Http.SubRouter ChatDb Cmd Unit ChatError where
   auth := { origin := some origin }
   endpoints := [
     .read "home" Routes.home .anon {} fun () () _ () =>
@@ -85,7 +85,7 @@ def subRouter (origin : String) :
       match line? ctx.request with
       | .error resp => return resp
       | .ok line =>
-        Http.RouteProgram.withTxn (ChatCmd.say line) fun res =>
+        Http.RouteProgram.withCmd (Cmd.say line) fun res =>
           return onSayResult ctx.request res
   ]
 
