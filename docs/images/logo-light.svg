@@ -1,0 +1,18 @@
+<svg width="820" height="126" viewBox="0 0 1119 172" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Lean on Lanes">
+  <g transform="translate(44,36)" stroke="#386EE0" stroke-width="2.48" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 0 0 V 100 H 127.7 V 0 H 63.8 M 63.8 50 H 127.7"/>
+    <path d="M 127.7 0 L 174.2 100 L 220.7 0 M 150.95 50 H 197.45"/>
+    <path d="M 220.7 100 V 0 L 301.9 100 V 0"/>
+  </g>
+  <g transform="translate(425.9,36)" stroke="#181D27" stroke-width="2.48" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="46" cy="50" rx="46" ry="50"/>
+    <path d="M 108 100 V 0 L 189.2 100 V 0"/>
+  </g>
+  <g transform="translate(695.1,36)" stroke="#386EE0" stroke-width="2.48" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 0 0 V 100 H 63.8"/>
+    <path d="M 48.0 0 L 94.5 100 L 141.0 0 M 71.25 50 H 117.75"/>
+    <path d="M 141.0 100 V 0 L 222.2 100 V 0"/>
+    <path d="M 237.2 0 H 301.1 V 100 H 237.2 M 237.2 50 H 301.1"/>
+    <path d="M 377.5 17.5 C 372.0 5.5, 361.0 0, 348.0 0 C 329.5 0, 317.5 10.2, 317.5 24.5 C 317.5 38.8, 329.5 44.8, 348.5 50.0 C 367.5 55.2, 380.0 61.2, 380.0 75.5 C 380.0 89.8, 367.5 100, 348.0 100 C 333.0 100, 321.0 93.5, 316.0 80.5"/>
+  </g>
+</svg>
