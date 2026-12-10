@@ -1,0 +1,18 @@
+<svg width="720" height="116" viewBox="0 0 720 116" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Lean on Lanes">
+  <g transform="translate(30,27)" stroke="#5B8DEF" stroke-width="2.15" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 0 0 V 62 H 100 V 0 H 50 M 50 31 H 100"/>
+    <path d="M 100 0 L 130 62 L 160 0 M 115 31 H 145"/>
+    <path d="M 160 62 V 0 L 210 62 V 0"/>
+  </g>
+  <g transform="translate(284,27)" stroke="#8B949E" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="19" cy="31" r="19"/>
+    <path d="M 49 50 V 12 L 80 50 V 12"/>
+  </g>
+  <g transform="translate(408,27)" fill="none" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 0 0 V 62 H 48" stroke="#E6EDF3"/>
+    <path d="M 46 0 L 76 62 L 106 0 M 61 31 H 91" stroke="#5B8DEF"/>
+    <path d="M 106 62 V 0 L 156 62 V 0" stroke="#E6EDF3"/>
+    <path d="M 170 0 H 220 V 62 H 170 M 170 31 H 220" stroke="#5B8DEF"/>
+    <path d="M 277.5 11.5 C 273.5 3.2, 265.5 0, 257 0 C 244 0, 236 6.4, 236 15.2 C 236 24.0, 244.5 27.8, 257 31 C 269.5 34.2, 278 38.0, 278 46.8 C 278 55.6, 270 62, 257 62 C 247 62, 238.8 58.2, 235 50" stroke="#E6EDF3"/>
+  </g>
+</svg>

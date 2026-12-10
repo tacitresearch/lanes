@@ -1,6 +1,12 @@
-# Lean on Lanes
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/logo-light.svg">
+    <img alt="Lean on Lanes" src="docs/images/logo-light.svg" width="100%">
+  </picture>
+</p>
 
-**Verifiable web services and full-stack applications in Lean 4.**
+<p align="center"><strong>Verifiable web services and full-stack applications in Lean 4.</strong></p>
 
 Lean on Lanes is a web framework, typed database layer, and verified runtime for building JSON
 APIs, backend microservices, transactional outbox workers, static or cookie-session sites, CLIs, and
