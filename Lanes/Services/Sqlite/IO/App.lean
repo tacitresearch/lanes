@@ -17,11 +17,14 @@ namespace Lanes.Sqlite.App
 
 /-- Open a SQLite database file, compile and run `migrations`, verify `schema`, run `body`, and
 always close the database on exit. -/
-def backend {S E : Type} [Db.Tables S] : Lanes.App.StoreBackend S E where
+def backend {S E : Type} [Db.Tables S]
+    (config : Sqlite.Config := {})
+    (allowExtraColumns : Bool := false) : Lanes.App.StoreBackend S E where
   serves := .sqlite
   withOpened path schema migrations liveTables counts _cores body := do
     let migs := Db.Migration.sqliteFiles migrations
-    let sq ← Sqlite.Database.open path migs (counts := some counts)
+    let cfg := { config with allowExtraColumns := config.allowExtraColumns || allowExtraColumns }
+    let sq ← Sqlite.Database.open path migs cfg (counts := some counts)
     let ps ← (sq.prepareSchema schema).block
     unless ps.isEmpty do
       sq.close

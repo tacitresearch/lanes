@@ -2,8 +2,9 @@
 
 Lanes is a web framework, database layer, and verified runtime for building software in Lean 4:
 pure `SERIALIZABLE` transactions over typed tables, typed routes and HTML, pure transition systems
-for protocols and model checking, a proved per-core runtime, proofs, models of external services,
-and the library applications need. This file sets the rules for agents and people.
+for protocols and model checking, proved protocol and gate state machines on a per-core runtime,
+proofs, models of external services, and the library applications need. This file sets the rules
+for agents and people.
 
 - `README.md` — front door and overview.
 - `docs/ARCHITECTURE.md` — execution model and package map.
@@ -81,8 +82,7 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
 
 ### What `lanes lint` checks
 
-`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs` and `names`, below). The other checks requiring the elaborator—`no-io-in-step`, `bounded`, `field-leak`,
-`fn-length`—are not implemented.
+`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs` and `names`, below). The other checks requiring the elaborator—`bounded`, `field-leak`, `fn-length`—are not implemented.
 
 - `no-sorry`: no `sorry`, `admit`, or `sorryAx`.
 - `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
@@ -91,6 +91,9 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
 - `trusted-size`: every trusted file matches its line count in `TRUSTED.md`.
 - `trusted-total`: `README.md`'s trusted-line total matches `lanes stats` to the nearest thousand.
 - `layering`: enforces one-way package imports (`LanesCli/Layers.lean`).
+- `pure-no-io`: under `Lanes/` outside `**/IO/**` and `Testing`, forbids `Std.Async` and `IO/`
+  imports and `IO` (except `IO.Error`), `BaseIO`, `EIO`, `Async`, `Mutex`, and `Promise` outside
+  the 9 shell-handle interface and OS crypto binding files (`LanesCli/Lint.lean`).
 - `links`: every backticked repository path in `*.md`, `docs/**/*.md`, `README.md` files, and Lean
   comments exists.
 - `claims`: every `proved:` name in `docs/CLAIMS.md` matches a `#guard_msgs in #print axioms` gate
@@ -252,14 +255,15 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   invariant lives in the database (`docs/DEPLOY.md`), updated in one pure `DbM` transaction, with
   external effects written to an outbox row in the same transaction. Applications refuse to start
   if database tables differ from their declared schema (`Postgres.Database.prepareSchema`).
-- **Core vs. Extensions.** Core holds `DbM`, PostgreSQL, HTTP, `TypedRoute`, HTML, `Router.decide`
-  (request security policy: auth, CSRF, CORS, body limits), the per-core runtime, and the checker.
-  Extensions (Jobs, Idempotency Keys, `Auth.Rows`/Sign-in, Live, SQLite, S3, Redis) are plain data
-  that plug into Core with zero new framework machinery: tables in `lanes_data schema`, `TxnM`
-  functions with composable `wp` lemmas, optional mounted `SubRouter`s, and optional `Db.Worker`
-  `Program`s. Extensions and services may import Core; Core never imports an extension or service
-  (enforced by `lanes lint`).
-- **Structural anti-actor checks (enforced in reviews and sweeps):**
+- **Core vs. Extensions.** Core holds `DbM`, HTTP, `TypedRoute`, HTML, `Router.decide` (request
+  security policy: auth, CSRF, CORS, body limits), opt-in live reactive queries (`Live`, disabled
+  unless `liveTables` is non-empty), the per-core runtime, and the checker. Extensions (`App.Spec`,
+  Jobs, Lease, Prune, Idempotency Keys, `Auth.Rows`, OAuth/Sign-in; `LanesCli/Layers.lean`) and
+  Services (PostgreSQL, SQLite, S3, Redis, OIDC) are plain data and clients that plug into Core with
+  zero new framework machinery: tables in `lanes_data schema`, `TxnM` functions with composable `wp`
+  lemmas, optional mounted `SubRouter`s, and optional `App.Worker` specs. Extensions and services may
+  import Core; Core never imports an extension or service (enforced by `lanes lint`).
+- **Structural checks (enforced in reviews and sweeps):**
   1. Every type parameter has at least two production instances.
   2. Every free monad has one interpreter, or a theorem tying its interpreters together.
   3. Every model event has a theorem that uses it.
@@ -437,15 +441,15 @@ Check every proved change against the four places bugs hide beside passing proof
 Reopen only with new evidence:
 
 - **Process memory is volatile.** Restarts wipe in-memory state; durable state lives in PostgreSQL
-  or SQLite (`docs/DEPLOY.md`). Lanes keeps no in-process journal, snapshot, or input replay.
-- **Stateless multi-instance deployment.** No in-process clustering; instances behind a load
-  balancer share only the database and propagate live changes through it (`docs/LIVE.md`).
+  or SQLite (`docs/DEPLOY.md`).
+- **Stateless multi-instance deployment.** Instances behind a load balancer share only the database
+  and propagate live changes through it (`docs/LIVE.md`).
 - **Per-core event loops.** Each core owns its socket loop, gate, and pool connections on one
   thread (`Lanes/Web/IO/Cores.lean`), offloading blocking work to bounded offload threads
   (`Lanes/Runtime/Offload.lean`).
-- **Pure transactions and atomic steps.** Pure `SERIALIZABLE` transactions and pure step functions
-  were chosen over interaction trees, shared-memory fibers, STM, session types, and ownership
-  types because Lean checks their guarantees directly today.
+- **Pure transactions and atomic transition steps.** Logic is written as total pure `SERIALIZABLE`
+  `DbM` transactions and pure `step` transition systems, keeping verification direct in Lean's
+  kernel.
 
 ## Parallel Branches & Docs
 

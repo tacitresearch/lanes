@@ -193,7 +193,7 @@ private theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Db
       · split
         · rfl
         · simp [hvd]
-  | addColumn table col _ =>
+  | addColumn table col _ _ =>
     simp only [applySchema, List.mem_map] at hu
     obtain ⟨v, hv, rfl⟩ := hu
     split <;> exact htab v hv
@@ -236,8 +236,9 @@ namespace Migration
 
 /-- The rows of the table a column is added to are its rows before, each with the column's
 value after them. -/
-theorem rows_addColumn (name : String) (before : Table) (c : Column) (value : Value) (db : Db) :
-    ((addColumn name before c value).apply db).rows before.name =
+theorem rows_addColumn (name : String) (before : Table) (c : Column) (value : Value)
+    {admits : c.admits value = true} (db : Db) :
+    ((addColumn name before c value admits).apply db).rows before.name =
       (db.rows before.name).map (· ++ [value]) := by
   simp only [addColumn, ofOps, apply, MigrationOp.applyAll, MigrationOp.applyAllGo, MigrationOp.applyDb]
   cases hh : db.holds before.name with
@@ -252,9 +253,10 @@ theorem rows_addColumn (name : String) (before : Table) (c : Column) (value : Va
     rfl
 
 /-- The other tables keep their rows. -/
-theorem rows_addColumn_other (name : String) (before : Table) (c : Column) (value : Value) (db : Db)
+theorem rows_addColumn_other (name : String) (before : Table) (c : Column) (value : Value)
+    {admits : c.admits value = true} (db : Db)
     {other : String} (hother : other ≠ before.name) :
-    ((addColumn name before c value).apply db).rows other = db.rows other := by
+    ((addColumn name before c value admits).apply db).rows other = db.rows other := by
   simp only [addColumn, ofOps, apply, MigrationOp.applyAll, MigrationOp.applyAllGo, MigrationOp.applyDb]
   cases hh : db.holds before.name with
   | true =>

@@ -242,6 +242,45 @@ offload, and cannot issue any database write transaction by type. -/
 abbrev ReadProgram (S : Type) [Tables S] (E : Type := String) :=
   RouteProgram S Db.NoCmd E
 
+namespace StreamSource
+
+/-- Interpret one `PullStep` inside `RouteProgram.Of S Cmd E C A ByteArray`. -/
+def evalPullProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A St : Type}
+    (onYield : ByteArray → St → RouteProgram.Of S Cmd E C A ByteArray) (acc : ByteArray) :
+    PullStep C A St → RouteProgram.Of S Cmd E C A ByteArray
+  | .done => .done acc
+  | .yield chunk next => onYield chunk next
+  | .call req deadline_ms k =>
+    .call req deadline_ms fun reply => evalPullProgram onYield acc (k reply)
+  | .compute f k =>
+    .offload (.compute f) fun b => evalPullProgram onYield acc (k b)
+
+def drainProgramGo {S : Type} [Tables S] {Cmd : Type → Type v} {E C A St : Type}
+    (step : St → PullStep C A St) :
+    Nat → St → ByteArray → RouteProgram.Of S Cmd E C A ByteArray
+  | 0, _, acc => .done acc
+  | fuel + 1, st, acc =>
+    evalPullProgram (fun chunk next => drainProgramGo step fuel next (acc ++ chunk)) acc (step st)
+
+/-- Drain `src` up to `maxChunks` chunks inside `RouteProgram.Of`, executing stream `.call` and
+`.compute` steps through the program's interpreter (`Loopback` and `Check.Service`). -/
+def drainProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+    (src : StreamSource C A) (maxChunks : Nat := 100000) :
+    RouteProgram.Of S Cmd E C A ByteArray :=
+  drainProgramGo src.step maxChunks src.init .empty
+
+end StreamSource
+
+/-- What a terminal `RouteResult` answers as a `RouteProgram.Of`: a stream drained whole up to
+`streamMaxChunks` chunks, executing stream `.call` and `.compute` steps inside the program. -/
+def RouteResult.answer {S : Type} [Tables S] {Cmd : Type → Type v}
+    {E C A : Type} (streamMaxChunks : Nat) :
+    RouteResult C A → RouteProgram.Of S Cmd E C A Response
+  | .response resp => .done resp
+  | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
+  | .streamPull status headers src =>
+    (src.drainProgram streamMaxChunks).map fun body => { status, headers, body }
+
 namespace RouteProgram
 
 variable {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}

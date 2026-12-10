@@ -60,6 +60,10 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
   proof or IO; every module and path they name exists.
+- `pure-no-io`, in Lanes itself: under `Lanes/` outside `**/IO/**` and `Testing`, no module
+  (beyond the fixed 9-file allow-list of shell-handle interfaces and OS crypto bindings) imports
+  `Std.Async` or an `IO` module, or mentions `IO` (other than `IO.Error`), `BaseIO`, `EIO`,
+  `Async`, `Mutex`, or `Promise`.
 
 Comments and string literals are ignored. `proved-runs` reads the built modules, not the text,
 and is `lake exe lanesReach` (`LanesReach/Main.lean`). The other checks that need the
@@ -432,6 +436,65 @@ def seamCatchAlls (path code : String) : List Nat :=
     let inSeam := (Seams.seamLines path (code.splitOn "\n")).toArray
     (Seams.catchAlls code).filter fun line => inSeam[line - 1]?.getD false
 
+/-- Shell-handle interfaces and OS crypto bindings allowed outside `IO/` directories under `Lanes/`. -/
+def pureNoIoAllowed : List String := [
+  "Lanes/Db/Backend.lean",
+  "Lanes/Db/Store.lean",
+  "Lanes/Lib/Crypto/Native.lean",
+  "Lanes/Lib/Crypto/Random.lean",
+  "Lanes/Lib/Log.lean",
+  "Lanes/Runtime/LoopPlace.lean",
+  "Lanes/Web/CoresTypes.lean",
+  "Lanes/Web/Http/Ops.lean",
+  "Lanes/Web/Http/SigV4.lean"
+]
+
+/-- Re-export umbrella modules under `Lanes/` allowed to `public import` `IO/` modules. -/
+def ioReexportUmbrellas : List String :=
+  "Lanes/Services.lean" :: Layers.productionEntries
+
+/-- Whether `relative` is a pure `Lanes/` module subject to `pure-no-io`. -/
+def isPureLanesModule (relative : String) : Bool :=
+  relative.startsWith "Lanes/"
+    && !Seams.inIO relative
+    && !isTestFile relative
+    && !pureNoIoAllowed.contains relative
+
+private def hasNonErrorIO (line : String) : Bool :=
+  (line.splitOn "IO").length > 1 && Id.run do
+    let parts := line.splitOn "IO"
+    let mut found := false
+    for k in [0:parts.length - 1] do
+      let before := parts[k]!.toList.getLast?
+      let afterStr := parts[k + 1]!
+      let after := afterStr.toList.head?
+      let startsOk := before.all (!isWordChar ·)
+      let endsOk := after.all fun c =>
+        !(c.isAlphanum || c == '_' || c == '\'' || c == '!' || c == '?')
+      let isIoError := afterStr.startsWith ".Error"
+        && (afterStr.drop 6).toString.toList.head?.all (!isStrictWordChar ·)
+      if startsOk && endsOk && !isIoError then found := true
+    return found
+
+def pureIoViolation? (relative text : String) : Option String :=
+  let t := text.trimAscii.toString
+  if isImportLine t then
+    match importedModule? t with
+    | some mod =>
+      if mod == "Std.Async" || mod.startsWith "Std.Async." then
+        some s!"import `{mod}` in pure `Lanes/` module (move IO/Async logic into `IO/`)"
+      else if !ioReexportUmbrellas.contains relative && (mod.splitOn ".").contains "IO" then
+        some s!"import `{mod}` in pure `Lanes/` module (pure modules may not import `IO/`)"
+      else none
+    | none => none
+  else
+    match ["BaseIO", "EIO", "Async", "Mutex", "Promise"].find? (hasStrictWord text ·) with
+    | some tok => some s!"`{tok}` in pure `Lanes/` module (move IO closures/handles into `IO/`)"
+    | none =>
+      if hasNonErrorIO text then
+        some "`IO` in pure `Lanes/` module (move IO closures/handles into `IO/`)"
+      else none
+
 /-- `trusted` is the files `TRUSTED.md` lists with a line count. With the findings, the lines of
 the file's catch-alls at a seam. -/
 def checkFile (root file : System.FilePath) (trusted : List String) :
@@ -450,6 +513,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
   let unproved := inFile ["sorry", "admit", "sorryAx"]
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
   let layer := appLayerOf relative
+  let checkPureIo := isPureLanesModule relative
   for (text, k) in (code.splitOn "\n").zipIdx do
     let line := k + 1
     for word in unproved do
@@ -462,6 +526,9 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
         findings := ⟨relative, line, "trusted-listed",
           s!"`{word}` in a file that TRUSTED.md does not list with its line count"⟩
           :: findings
+    if checkPureIo then
+      if let some msg := pureIoViolation? relative text then
+        findings := ⟨relative, line, "pure-no-io", msg⟩ :: findings
     if !isProofFile relative then
       let t := text.trimAscii.toString
       let downstream := !(relative == "Lanes.lean" || relative.startsWith "Lanes/")

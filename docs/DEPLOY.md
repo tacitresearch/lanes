@@ -44,7 +44,7 @@ on `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server:
   longer than a client retries.
 - Prune a jobs table only when no invariant needs its finished rows. `examples/payments` keeps
   every charge row, since each order has its charge, and prunes only its keys
-  (`Shop.Serve.pruneTasks`, kept by `Shop.pruneTasks_keep`). A charge row cannot go with its
+  (`Shop.pruneTasks`, kept by `Shop.pruneTasks_keep`). A charge row cannot go with its
   order either: the order's id could then be placed and charged again.
 - A prune task is a transaction of the application's `App.Spec`, so `App.Spec.invariant_sql`
   asks that it keep the invariant beside every command and worker transaction.

@@ -202,6 +202,7 @@ lanes_data inductive ActReply where
   | deleted
   | notYours
   | followed
+  | followLimit
   | unfollowed
   | noSuchAccount
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
@@ -349,11 +350,14 @@ def deleteTxn (n : String) (postId : Int64) : TxnM RookeryDb RookeryError ActRep
 
 def followTxn (n whom : String) : TxnM RookeryDb RookeryError ActReply := do
   if whom = n then return .followed
-  let ((me?, target?), existing?) ← DbM.liftQuery
-    (DbM.both (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.membersRef.get whom))
-      (RookeryDb.followsRef.get (n, whom)))
+  let (((me?, target?), existing?), current) ← DbM.liftQuery
+    (DbM.both
+      (DbM.both (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.membersRef.get whom))
+        (RookeryDb.followsRef.get (n, whom)))
+      (RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed))
   if existing?.isSome then return .followed
   if me?.isNone || target?.isNone then return .noSuchAccount
+  if current.length ≥ maxFollowed then return .followLimit
   RookeryDb.followsRef.insert_ { follower := n, followee := whom }
   return .followed
 

@@ -29,7 +29,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
   with the endpoint's secret, or signed more than five minutes before it arrived, is answered
   `400`.
-- `shop --worker-only [port]` starts the same `App.Spec` (`Serve.spec`: charge outbox worker,
+- `shop --worker-only [port]` starts the same pure `App.Spec` (`Shop.spec`: charge outbox worker,
   recurring schedule worker, and pruners) and `/healthz`, `/readyz`, `/metrics` with
   `Http.Router.empty`, exposing zero public HTTP routes.
 - `shop cli (status <order> | place <key> <order> <amount> | schedule <key> <every_ms>)` opens the
@@ -73,19 +73,18 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `requestHash` payload-mismatch rejection, recurring schedules (`Shop.scheduleJob`), and pure
   `DbM` transactions.
 - `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,
-  `Config.scheduleLease`), how it reads Stripe's answers (`classify`), `onChargeFinished` (saving
-  the charge's key on its order in the transaction that records the charge done), and `ShopCmd`:
-  every transaction the router or CLI commits, run by `cmdHandler`. `Config.create` is the
-  PaymentIntent of a charge, with the shop's name, the order and when it was placed in its metadata.
-  `Config.hook?` reads the charge back from a webhook's event, and reads nothing from a payment
-  without the shop's name.
+  `Config.scheduleLease`), how it reads Stripe's answers (`classify`), `onChargeFinished` and
+  `onChargeAnswered` (saving Stripe's PaymentIntent id or idempotency key on the order in one
+  lease-fenced transaction), `ShopCmd` / `cmdHandler`, `Shop.pruneTasks`, and the pure
+  `Shop.spec` (`App.Spec`). `Config.create` builds the PaymentIntent metadata, and `Config.hook?`
+  reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), validating orders with `Form.Parser` and
   mapping 4-way `Db.Outcome` (including `409` on `Idempotency-Key` payload mismatch). A webhook is
   verified (`Stripe.verified`) against the time the server stamped on the request.
-- `Shop/Serve.lean`: `Serve.spec` (`App.Spec`: `cmdHandler`, the Stripe charge worker, the
-  recurring schedule worker, and the pruner's tasks), `Serve.runCli` (`App.withStore`), and
-  `Serve.run` (`--worker-only` and normal serving). It decides nothing.
+- `Shop/Serve.lean`: `Serve.workerCall` (binding `stripePerform` and `schedulePerform` to pure
+  `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run` (`--worker-only` and normal
+  serving). It decides nothing.
 - `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`.
 
 ## The claims
@@ -95,10 +94,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
   crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_front`).
   Every order is placed with the charge of its id or not at all, whichever of the shop's
-  transactions commit: commands, the charge worker's with `onChargeFinished`, and the pruner's,
+  transactions commit: commands, the charge and schedule workers, and the pruner's,
   which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_keeps`,
   `Shop.pruneTasks_keep`, `Shop.charged_preserves`, `Shop.charged_store_always`,
-  `Shop.charged_sql_always`). Once an order is `paid`, no SQL commit or database crash ever
+  `Shop.charged_sql_always`, `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash ever
   deletes it, changes its `paid` status, or alters its amount (`Shop.spec_stepKeeps_paid`,
   `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`). Replaying `placeOrder` with the same key
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload

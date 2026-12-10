@@ -187,7 +187,7 @@ omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
 /-- A server read through an adapter records the replies that read as answers it records. -/
 theorem Records.read {T : Type}
     {srv : Model.Rpc.Server (Idempotent.State K Q A D) (Idempotent.Keyed K Q) A OE} {ok : A → Bool}
-    (h : Records srv ok) (read : T → Model.Rpc.Reply A) (picked : T → Bool)
+    (h : Records srv ok) (read : T → Rpc.Reply A) (picked : T → Bool)
     (hpicked : ∀ t, picked t = true → ∃ a, read t = .answer a ∧ ok a = true) :
     Records (srv.read read) picked where
   init := h.init
@@ -200,7 +200,7 @@ theorem Records.read {T : Type}
       obtain ⟨hbelow, hrouted, hanswered, hnew⟩ := h.answer hanswer
       refine ⟨hbelow, hrouted, hanswered, fun k hk ht => hnew k hk ?_⟩
       obtain ⟨a', hread', hok⟩ := hpicked t ht
-      rw [hread, Model.Rpc.Reply.answer.injEq] at hread'
+      rw [hread, Rpc.Reply.answer.injEq] at hread'
       exact hread' ▸ hok
     · next hread =>
       obtain rfl := Option.some.inj hanswer

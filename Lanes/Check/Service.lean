@@ -194,13 +194,9 @@ section Model
 
 /-- Whether the run of `t` reaches a write: one that does not leaves the database as it was
 (`run_of_not_wrote`). -/
-def wrote {eff : Effect} {S E α : Type} [Tables S] :
-    DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool
-  | .pure _, _, _, _, _ | .abort _, _, _, _, _ | .bothK .., _, _, _, _ => false
-  | .moment k, m, ids, i, db => wrote (k m) m ids i db
-  | .freshIdK _ k, m, ids, i, db => wrote (k (ids i)) m ids (i + 1) db
-  | .read op k, m, ids, i, db => wrote (k (op.eval db)) m ids i db
-  | .write .., _, _, _, _ => true
+abbrev wrote {eff : Effect} {S E α : Type} [Tables S] :
+    DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool :=
+  DbM.wrote
 
 variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
 
@@ -413,6 +409,8 @@ structure Routes (Cmd : Type → Type v) (S : Type) [Tables S]
   /-- Byte arrays consumed in order by `OffloadOp.randomBytes n` steps (zero-filled once empty). -/
   draws : List ByteArray := []
   streamMaxChunks : Nat := 100000
+  /-- Fallback timestamp stamped onto `request.arrived_ms` when `request.arrived_ms == 0`. -/
+  now_ms : Nat := 0
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
 
@@ -429,44 +427,29 @@ def Routes.withDraws {Cmd : Type → Type v} {S E OQ OA C A : Type}
     Routes Cmd S E OQ OA C A :=
   { rt with draws }
 
-/-- Fold a `RouteProgram` into a `Program S E OQ OA R`, threading remaining random `draws`. -/
+/-- Fold a `RouteProgram` into a `Program S E OQ OA R` via `Db.Program.Of.fold`, threading
+remaining random `draws`. -/
 def Routes.foldGo {Cmd : Type → Type v} {S E OQ OA C A R : Type} {α : Type w}
     [Tables S] (rt : Routes Cmd S E OQ OA C A)
-    (finish : α → List ByteArray → Program S E OQ OA R) :
-    RouteProgram.Of S Cmd E C A α → List ByteArray → Program S E OQ OA R
-  | .done a, ds => finish a ds
-  | .query q k, ds => .query q fun o => rt.foldGo finish (k o) ds
-  | .txn c k, ds => .txn (rt.cmd c) fun o => rt.foldGo finish (k o) ds
-  | .watch q k, ds => .watch q fun o => rt.foldGo finish (k o) ds
-  | .call req deadline_ms k, ds =>
-    .call (rt.liftCall req) deadline_ms fun reply => rt.foldGo finish (k (rt.projectReply reply)) ds
-  | .offload (.liveToken topic v spans) k, ds => rt.foldGo finish (k (rt.mint topic v spans)) ds
-  | .offload (.randomBytes n) k, ds =>
-    let (b, ds') := Routes.drawNext n ds
-    rt.foldGo finish (k b) ds'
-  | .offload (.compute f) k, ds => rt.foldGo finish (k (f ())) ds
+    (finish : α → List ByteArray → Program S E OQ OA R)
+    (p : RouteProgram.Of S Cmd E C A α) : List ByteArray → Program S E OQ OA R :=
+  p.fold finish fun ask go ds =>
+    match ask with
+    | .query q => .query q fun o => go o ds
+    | .txn c => .txn (rt.cmd c) fun o => go o ds
+    | .watch q => .watch q fun o => go o ds
+    | .call req deadline_ms =>
+      .call (rt.liftCall req) deadline_ms fun reply => go (rt.projectReply reply) ds
+    | .offload op =>
+      match op with
+      | .liveToken topic v spans => go (rt.mint topic v spans) ds
+      | .randomBytes n =>
+        let (b, ds') := Routes.drawNext n ds
+        go b ds'
+      | .compute f => go (f ()) ds
 
-/-- Interpret one `PullStep` inside `Program S E OQ OA ByteArray`. -/
-def Routes.evalPull {Cmd : Type → Type v} {S E OQ OA C A St : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A)
-    (onYield : ByteArray → St → Program S E OQ OA ByteArray) (acc : ByteArray) :
-    PullStep C A St → Program S E OQ OA ByteArray
-  | .done => .done acc
-  | .yield chunk next => onYield chunk next
-  | .call req deadline_ms k =>
-    .call (rt.liftCall req) deadline_ms fun reply => rt.evalPull onYield acc (k (rt.projectReply reply))
-  | .compute f k => rt.evalPull onYield acc (k (f ()))
-
-/-- Drain a `StreamSource C A` inside `Program S E OQ OA R` up to `fuel` chunks so outside `.call`s
-inside streams are also executed against the service model. -/
-def Routes.drainStream {Cmd : Type → Type v} {S E OQ OA C A : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A) {St : Type}
-    (step : St → PullStep C A St) : Nat → St → ByteArray → Program S E OQ OA ByteArray
-  | 0, _, acc => .done acc
-  | fuel + 1, st, acc =>
-    rt.evalPull (fun chunk next => rt.drainStream step fuel next (acc ++ chunk)) acc (step st)
-
-/-- Finish a terminal `RouteResult C A` inside `Program S E OQ OA R`. -/
+/-- Finish a terminal `RouteResult C A` inside `Program S E OQ OA R` (draining pull streams via
+`StreamSource.drainProgram` and `Routes.foldGo`). -/
 def Routes.finishResult {Cmd : Type → Type v} {S E OQ OA C A R : Type}
     [Tables S] (rt : Routes Cmd S E OQ OA C A) (observe : Response → R) :
     RouteResult C A → Program S E OQ OA R
@@ -474,8 +457,8 @@ def Routes.finishResult {Cmd : Type → Type v} {S E OQ OA C A R : Type}
   | .stream status headers chunks =>
     .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
   | .streamPull status headers src =>
-    (rt.drainStream src.step rt.streamMaxChunks src.init .empty).map fun body =>
-      observe { status, headers, body }
+    rt.foldGo (fun body _ => .done (observe { status, headers, body }))
+      (src.drainProgram (S := S) (Cmd := Cmd) (E := E) rt.streamMaxChunks) []
 
 /-- A route's program as a task of `Service.model`. -/
 def Routes.task {Cmd : Type → Type v} {S E OQ OA C A R : Type}
@@ -487,14 +470,147 @@ def Routes.task {Cmd : Type → Type v} {S E OQ OA C A R : Type}
 def Routes.decide {Cmd : Type → Type v} {S E OQ OA C A R : Type}
     [Tables S] (rt : Routes Cmd S E OQ OA C A) (router : Router S Cmd E C A) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
-  let request := Router.prepareRequest request
+  let baseReq : Request := { request with
+    arrived_ms := if request.arrived_ms == 0 then rt.now_ms else request.arrived_ms }
+  let request := Router.prepareRequest baseReq
   rt.task observe (router.decide request)
 
-/-- Build a `Service.Setup` for HTTP requests through `router` against `spec.handler`, defaulting
-`outside` to permissive `Model.Rpc.Server.any` so route-level `.call`s model-check and verify via
-`Service.ofApp_invariant` with zero boilerplate. (`App.Worker.call` is an `Async` IO closure, so
-multi-worker checks compose `Worker.program` with a vendor `Rpc.Server`, while `App.Spec.invariant_sql`
-covers routes, workers, and prunes together.) -/
+/-- Task identifier of `Service.ofApp`: an HTTP request, a worker round/attempt on
+`spec.workers[i]`, or a prune pass on `spec.prunes[i]` at `cutoff_ms`. -/
+inductive AppTask {S E : Type} [Tables S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) where
+  | request (req : Request)
+  | worker (i : Fin spec.workers.length) (workerIdx : Nat) (start : Lease.Start spec.workers[i].W)
+  | prune (i : Fin spec.prunes.length) (cutoff_ms : Int64)
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} :
+    DecidableEq (AppTask spec) := fun a b => by
+  cases a <;> cases b
+  · rename_i r₁ r₂
+    exact if h : r₁ = r₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hr; exact h hr
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · rename_i i₁ w₁ s₁ i₂ w₂ s₂
+    by_cases hi : i₁ = i₂
+    · subst hi
+      by_cases hw : w₁ = w₂
+      · subst hw
+        exact if hs : s₁ = s₂ then isTrue (hs ▸ rfl)
+          else isFalse fun heq => by injection heq with _ _ hs'; exact hs hs'
+      · exact isFalse fun heq => by injection heq with _ hw'; exact hw hw'
+    · exact isFalse fun heq => by injection heq with hi'; exact hi hi'
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · rename_i i₁ c₁ i₂ c₂
+    exact if h : i₁ = i₂ ∧ c₁ = c₂ then isTrue (by rw [h.1, h.2])
+      else isFalse fun heq => by injection heq with hi hc; exact h ⟨hi, hc⟩
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} :
+    Hashable (AppTask spec) where
+  hash
+    | .request req => mixHash 1 (hash req)
+    | .worker i wid start => mixHash 2 (mixHash (hash i.val) (mixHash (hash wid) (hash start)))
+    | .prune i cutoff => mixHash 3 (mixHash (hash i.val) (hash cutoff))
+
+/-- Terminal task result of `Service.ofApp`. -/
+inductive AppResult {S E : Type} [Tables S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) (R : Type) where
+  | response (r : R)
+  | worker (i : Fin spec.workers.length) (res : Lease.Result spec.workers[i].W)
+  | pruned (deleted : Nat)
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {R : Type}
+    [DecidableEq R] : DecidableEq (AppResult spec R) := fun a b => by
+  cases a <;> cases b
+  · rename_i r₁ r₂
+    exact if h : r₁ = r₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hr; exact h hr
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · rename_i i₁ res₁ i₂ res₂
+    by_cases hi : i₁ = i₂
+    · subst hi
+      exact if hr : res₁ = res₂ then isTrue (hr ▸ rfl)
+        else isFalse fun heq => by injection heq with _ hr'; exact hr hr'
+    · exact isFalse fun heq => by injection heq with hi'; exact hi hi'
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · rename_i n₁ n₂
+    exact if h : n₁ = n₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hn; exact h hn
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {R : Type}
+    [Hashable R] : Hashable (AppResult spec R) where
+  hash
+    | .response r => mixHash 1 (hash r)
+    | .worker i res => mixHash 2 (mixHash (hash i.val) (hash res))
+    | .pruned n => mixHash 3 (hash n)
+
+/-- Outside call of `Service.ofApp`: either a route-level call `C` or an attempt call from
+`spec.workers[i]`. -/
+inductive AppCall {S E : Type} [Tables S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) (C : Type) where
+  | route (req : C)
+  | worker (i : Fin spec.workers.length) (call : Lease.Call spec.workers[i].W)
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {C : Type}
+    [DecidableEq C] : DecidableEq (AppCall spec C) := fun a b => by
+  cases a <;> cases b
+  · rename_i c₁ c₂
+    exact if h : c₁ = c₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hc; exact h hc
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · rename_i i₁ c₁ i₂ c₂
+    by_cases hi : i₁ = i₂
+    · subst hi
+      exact if hc : c₁ = c₂ then isTrue (hc ▸ rfl)
+        else isFalse fun heq => by injection heq with _ hc'; exact hc hc'
+    · exact isFalse fun heq => by injection heq with hi'; exact hi hi'
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {C : Type}
+    [Hashable C] : Hashable (AppCall spec C) where
+  hash
+    | .route c => mixHash 1 (hash c)
+    | .worker i c => mixHash 2 (mixHash (hash i.val) (hash c))
+
+/-- Outside reply of `Service.ofApp`: either a route-level reply `A` or an attempt answer for
+`spec.workers[i]`. -/
+inductive AppReply {S E : Type} [Tables S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) (A : Type) where
+  | route (ans : A)
+  | worker (i : Fin spec.workers.length) (ans : spec.workers[i].A)
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {A : Type}
+    [DecidableEq A] : DecidableEq (AppReply spec A) := fun a b => by
+  cases a <;> cases b
+  · rename_i a₁ a₂
+    exact if h : a₁ = a₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with ha; exact h ha
+  · exact isFalse nofun
+  · exact isFalse nofun
+  · rename_i i₁ a₁ i₂ a₂
+    by_cases hi : i₁ = i₂
+    · subst hi
+      exact if ha : a₁ = a₂ then isTrue (ha ▸ rfl)
+        else isFalse fun heq => by injection heq with _ ha'; exact ha ha'
+    · exact isFalse fun heq => by injection heq with hi'; exact hi hi'
+
+instance {S E : Type} [Tables S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {A : Type}
+    [Hashable A] : Hashable (AppReply spec A) where
+  hash
+    | .route a => mixHash 1 (hash a)
+    | .worker i a => mixHash 2 (mixHash (hash i.val) (hash a))
+
+def workerDue {S : Type} [Tables S] {W : Type} (q : Jobs.Queue S W) (db : S) (now_ms : Nat) : Bool :=
+  ((q.ref.getMap db).rows.filterMap q.decodeJobRow).any fun j =>
+    j.status == .pending && j.due_ms.toInt ≤ now_ms
+
+def workerWake {S : Type} [Tables S] {W : Type} (q : Jobs.Queue S W) (db : S) (now_ms : Nat) : List Nat :=
+  let jobs := (q.ref.getMap db).rows.filterMap q.decodeJobRow
+  ((((jobs.filter (·.status == .pending)).map (·.due_ms.toInt.toNat)).filter (now_ms < ·)).min?).toList
+
+/-- Build a unified `Service.Setup` directly from pure `spec : App.Spec S E Cmd` and `router`:
+runs HTTP `requests` through `router` against `spec.handler`, `workersPerQueue` lease workers per
+entry in `spec.workers` (claiming due jobs, executing attempts against `outside`, and recording
+verdicts with `onEnd`/`onAnswer`), and one-shot `spec.prunes` passes for `pruneCutoffs`, defaulting
+`outside` to permissive `Model.Rpc.Server.any`. -/
 def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
     (spec : App.Spec S E Cmd) (router : Router S Cmd E C A)
     (initDb : S) (requests : List Request)
@@ -502,21 +618,65 @@ def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
     (draws : Request → List ByteArray := fun _ => [])
     (faults : Faults := {})
     {D : Type} {OE : Type}
-    (outside : Model.Rpc.Server D C A OE := by exact Model.Rpc.Server.any _ _)
-    (answers : D → Nat → List A := fun _ _ => [])
+    (outside : Model.Rpc.Server D (AppCall spec C) (AppReply spec A) OE :=
+      by exact Model.Rpc.Server.any _ _)
+    (answers : D → Nat → List (AppReply spec A) := fun _ _ => [])
     (clock : S → Nat → List Nat := fun _ _ => [])
-    (now_ms : Nat := 0) :
-    Setup Request S E C A R D OE where
-  task req :=
-    ({ cmd := fun c => spec.handler.run c
-       liftCall := id
-       projectReply := id
-       draws := draws req } : Routes Cmd S E C A C A).decide router observe req
+    (now_ms : Nat := 0)
+    (workersPerQueue : Nat := 1)
+    (pruneCutoffs : List Int64 := [])
+    (idleRounds : Bool := false) :
+    Setup (AppTask spec) S E (AppCall spec C) (AppReply spec A) (AppResult spec R) D OE where
+  task
+    | .request req =>
+      (({ cmd := fun c => spec.handler.run c
+          liftCall := .route
+          projectReply := fun
+            | .answer (.route a) => .answer a
+            | .answer (.worker ..) | .unknown => .unknown
+          draws := draws req
+          now_ms } :
+        Routes Cmd S E (AppCall spec C) (AppReply spec A) C A).decide router observe req).map .response
+    | .worker i _ start =>
+      ((spec.workers[i].program start).mapCall (AppCall.worker i)
+        (fun (r : Rpc.Reply (AppReply spec A)) =>
+          match r with
+          | .answer (.worker j ans) => if h : j = i then .answer (h ▸ ans) else .unknown
+          | .answer (.route _) | .unknown => .unknown)).map (.worker i)
+    | .prune i cutoff_ms =>
+      .txn (spec.prunes[i].run cutoff_ms) fun
+        | .ok n => .done (.pruned n)
+        | .aborted _ | .failed _ | .unknown _ => .done (.pruned 0)
+  follow
+    | .worker i wid _, .worker j res =>
+      if h : j = i then (Lease.follow (h ▸ res)).map (.worker i wid) else []
+    | _, _ => []
+  keep
+    | .request _ => true
+    | .worker .. | .prune .. => false
   db := initDb
-  todo := requests
+  todo :=
+    requests.map .request ++
+      (List.finRange spec.prunes.length).flatMap fun i => pruneCutoffs.map (.prune i)
+  recur db t inFlight :=
+    (List.finRange spec.workers.length).flatMap fun i =>
+      let w := spec.workers[i]
+      if idleRounds || workerDue w.queue db t then
+        (List.range workersPerQueue).flatMap fun wid =>
+          let mine := inFlight.filterMap fun
+            | .worker j wid' st =>
+              if h : j = i then if wid' = wid then some (h ▸ st) else none else none
+            | .request _ | .prune .. => none
+          ((Lease.next w.lease.jobs mine).map (.worker i wid)).toList
+      else []
+  tasks_max :=
+    let workerCap := (List.finRange spec.workers.length).foldl
+      (fun acc i => acc + workersPerQueue * (spec.workers[i].lease.jobs.batch_max + 1)) 0
+    max 8 (requests.length + spec.prunes.length * pruneCutoffs.length + workerCap)
   outside := outside
   answers := answers
-  clock := clock
+  clock db t :=
+    clock db t ++ (List.finRange spec.workers.length).flatMap fun i => workerWake spec.workers[i].queue db t
   now_ms := now_ms
   faults := faults
 

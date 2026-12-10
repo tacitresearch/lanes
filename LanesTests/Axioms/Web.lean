@@ -650,6 +650,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Serving.step_subscribed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_subscribed
 
+/-- info: 'Lanes.Http.Serving.enter_topRateLimit_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.enter_topRateLimit_refuses
+
 /-- info: 'Lanes.Http.Serving.enter_subRateLimit_cors' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.enter_subRateLimit_cors
 

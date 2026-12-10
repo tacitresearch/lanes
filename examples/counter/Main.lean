@@ -12,5 +12,6 @@ open Lanes Counter in
 def main (args : List String) : IO UInt32 :=
   App.run
     { name := "counter", migrations, spec := spec {}, router := Web.router
-      stores := [Postgres.App.backend, Sqlite.App.backend] }
+      stores := [Postgres.App.backend, Sqlite.App.backend]
+      liveTables := ["counts"] }
     args

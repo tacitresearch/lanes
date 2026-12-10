@@ -8,7 +8,7 @@ module
 
 @[expose] public section
 
-namespace Lanes.Model.Rpc
+namespace Lanes.Rpc
 
 /-- An outbound RPC call with caller-chosen id, deadline, and request payload. -/
 structure Call (Q : Type) where
@@ -23,10 +23,10 @@ inductive Reply (A : Type) where
   | unknown
   deriving DecidableEq, Repr, Hashable
 
-end Lanes.Model.Rpc
-
-namespace Lanes.Rpc
-
-export Lanes.Model.Rpc (Call Reply)
-
 end Lanes.Rpc
+
+namespace Lanes.Model.Rpc
+
+export Lanes.Rpc (Call Reply)
+
+end Lanes.Model.Rpc

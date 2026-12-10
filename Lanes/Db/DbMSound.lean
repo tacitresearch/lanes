@@ -35,7 +35,7 @@ def wp {eff : Effect} {Db E α : Type} [Tables Db] :
   | .write _ op k, post, m, db =>
     let (r, db') := op.eval db
     (k r).wp post m db'
-  | .bothK _ l r k, post, m, db =>
+  | .bothK l r k, post, m, db =>
     l.wp (fun a db₁ => r.wp (fun b db₂ => (k (a, b)).wp post m db₂) m db₁) m db
 
 /-- Total weakest precondition: `t` commits (never aborts) for every fresh-id stream and its
@@ -50,7 +50,7 @@ def wpTotal {eff : Effect} {Db E α : Type} [Tables Db] :
   | .write _ op k, post, m, db =>
     let (r, db') := op.eval db
     (k r).wpTotal post m db'
-  | .bothK _ l r k, post, m, db =>
+  | .bothK l r k, post, m, db =>
     l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => (k (a, b)).wpTotal post m db₂) m db₁) m db
 
 /-- Full typed-outcome weakest precondition: every run either commits with `postOk a db'` or
@@ -65,7 +65,7 @@ def wpResult {eff : Effect} {Db E α : Type} [Tables Db] :
   | .write _ op k, postOk, postErr, m, db =>
     let (r, db') := op.eval db
     (k r).wpResult postOk postErr m db'
-  | .bothK _ l r k, postOk, postErr, m, db =>
+  | .bothK l r k, postOk, postErr, m, db =>
     l.wpResult
       (fun a db₁ => r.wpResult (fun b db₂ => (k (a, b)).wpResult postOk postErr m db₂) postErr m db₁)
       postErr m db
@@ -97,7 +97,7 @@ theorem wp_sound {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E �
   | write _ op k ih =>
     intro ids i a' db' i' hrun
     exact ih (op.eval db).1 post (op.eval db).2 hwp ids i a' db' i' hrun
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     intro ids i a' db' i' hrun
     simp only [run] at hrun
     cases hl : l.run m ids i db with
@@ -135,7 +135,7 @@ theorem wpTotal_sound {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff D
   | write _ op k ih =>
     intro ids i
     exact ih (op.eval db).1 post (op.eval db).2 hwp ids i
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     intro ids i
     obtain ⟨a₁, db₁, i₁, hl, hp₁⟩ := ihl _ db hwp ids i
     obtain ⟨b₁, db₂, i₂, hr, hp₂⟩ := ihr _ db₁ hp₁ ids i₁
@@ -156,7 +156,7 @@ theorem wpResult_sound {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff 
   | freshIdK _ k ih => intro ids i; exact ih (ids i) postOk db (hwp (ids i)) ids (i + 1)
   | read op k ih => intro ids i; exact ih (op.eval db) postOk db hwp ids i
   | write _ op k ih => intro ids i; exact ih (op.eval db).1 postOk (op.eval db).2 hwp ids i
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     intro ids i
     simp only [run]
     have hl := ihl _ db hwp ids i
@@ -192,7 +192,7 @@ theorem wp_mono {eff : Effect} {Db E α : Type} [Tables Db] {t : DbM eff Db E α
   | freshIdK _ k ih => intro id; exact ih id (h id) himpl
   | read op k ih => exact ih (op.eval db) h himpl
   | write _ op k ih => exact ih (op.eval db).1 h himpl
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     exact ihl h fun a db₁ h₁ =>
       ihr h₁ fun b db₂ h₂ =>
         ihk (a, b) h₂ himpl
@@ -207,7 +207,7 @@ theorem wpTotal_mono {eff : Effect} {Db E α : Type} [Tables Db] {t : DbM eff Db
   | freshIdK _ k ih => intro id; exact ih id (h id) himpl
   | read op k ih => exact ih (op.eval db) h himpl
   | write _ op k ih => exact ih (op.eval db).1 h himpl
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     exact ihl h fun a db₁ h₁ =>
       ihr h₁ fun b db₂ h₂ =>
         ihk (a, b) h₂ himpl
@@ -223,7 +223,7 @@ theorem wpResult_mono {eff : Effect} {Db E α : Type} [Tables Db] {t : DbM eff D
   | freshIdK _ k ih => intro id; exact ih id (h id) hOk
   | read op k ih => exact ih (op.eval db) h hOk
   | write _ op k ih => exact ih (op.eval db).1 h hOk
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     exact ihl h (fun a db₁ h₁ =>
       ihr h₁ (fun b db₂ h₂ => ihk (a, b) h₂ hOk))
 
@@ -236,7 +236,7 @@ theorem wpTotal_implies_wp {eff : Effect} {Db E α : Type} [Tables Db] {t : DbM 
   | freshIdK _ k ih => intro id; exact ih id (h id)
   | read op k ih => exact ih (op.eval db) h
   | write _ op k ih => exact ih (op.eval db).1 h
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [wpTotal, wp] at h ⊢
     exact wp_mono (ihl h) fun a db₁ h₁ =>
       wp_mono (ihr h₁) fun b db₂ h₂ => ihk (a, b) h₂
@@ -254,7 +254,7 @@ theorem query_run_db_eq {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : M
   | freshIdK hw _ => cases hw
   | read op k ih => exact ih (op.eval db) i db h
   | write hw _ _ => cases hw
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [run] at h
     cases hl : l.run m ids i db with
     | error _ => simp [hl] at h
@@ -281,7 +281,7 @@ theorem query_wp_const {Db E α : Type} [Tables Db] (q : QueryM Db E α) (P : Db
   | freshIdK hw _ => cases hw
   | read op k ih => exact ih (op.eval db) db hp
   | write hw _ _ => cases hw
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [wp]
     exact wp_mono (ihl db hp) fun a db₁ h₁ =>
       wp_mono (ihr db₁ h₁) fun b db₂ h₂ =>
@@ -311,10 +311,10 @@ theorem query_wp_const {Db E α : Type} [Tables Db] (q : QueryM Db E α) (P : Db
     (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
     (DbM.write hw op k).wp post m db ↔ (k (op.eval db).1).wp post m (op.eval db).2 := .rfl
 
-@[simp] theorem wp_bothK {eff : Effect} {Db E α β γ : Type} [Tables Db] (hr : eff = .read) (l : DbM eff Db E β)
+@[simp] theorem wp_bothK {eff : Effect} {Db E α β γ : Type} [Tables Db] (l : DbM eff Db E β)
     (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α) (post : α → Db → Prop)
     (m : Moment) (db : Db) :
-    (DbM.bothK hr l r k).wp post m db ↔
+    (DbM.bothK l r k).wp post m db ↔
       l.wp (fun a db₁ => r.wp (fun b db₂ => (k (a, b)).wp post m db₂) m db₁) m db := .rfl
 
 theorem wp_bind {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff Db E α) (f : α → DbM eff Db E β)
@@ -329,7 +329,7 @@ theorem wp_bind {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff Db E
     exact forall_congr' fun id => ih id f db
   | read op k ih => exact ih (op.eval db) f db
   | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [bind, wp]
     constructor
     · intro h
@@ -381,7 +381,7 @@ theorem wp_true {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α
   | freshIdK _ _ ih => intro id; exact ih id db
   | read op _ ih => exact ih (op.eval db) db
   | write _ op _ ih => exact ih (op.eval db).1 (op.eval db).2
-  | bothK _ _ _ _ ihl ihr ihk =>
+  | bothK _ _ _ ihl ihr ihk =>
     simp only [wp]
     exact wp_mono (ihl db) fun a db₁ _ => wp_mono (ihr db₁) fun b db₂ _ => ihk (a, b) db₂
 
@@ -398,7 +398,7 @@ theorem run_bind {eff : Effect} {Db E α β : Type} [Tables Db] :
   | .freshIdK _ k, f, m, ids, i, db => run_bind (k (ids i)) f m ids (i + 1) db
   | .read op k, f, m, ids, i, db => run_bind (k (op.eval db)) f m ids i db
   | .write _ op k, f, m, ids, i, db => run_bind (k (op.eval db).1) f m ids i (op.eval db).2
-  | .bothK _ l r k, f, m, ids, i, db => by
+  | .bothK l r k, f, m, ids, i, db => by
     simp only [bind, run]
     cases hl : l.run m ids i db with
     | error e => rfl
@@ -435,7 +435,7 @@ theorem wp_mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E → E'
     exact forall_congr' fun id => ih id post db
   | read op k ih => exact ih (op.eval db) post db
   | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [mapError, wp]
     constructor
     · intro h
@@ -455,8 +455,8 @@ theorem wp_liftQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α) (post : �
   | freshIdK hw _ => cases hw
   | read op k ih => exact ih (op.eval db) post db
   | write hw _ _ => cases hw
-  | bothK _ l r k ihl ihr ihk =>
-    simp only [liftQuery, wp_bind, wp]
+  | bothK l r k ihl ihr ihk =>
+    simp only [liftQuery, wp]
     constructor
     · intro h
       exact (ihl _ db).mp (wp_mono h fun a db₁ h₁ =>
@@ -508,10 +508,10 @@ theorem wp_both3 {Db E α β γ : Type} [Tables Db] (a : QueryM Db E α) (b : Qu
     (op : WriteOp Db β) (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
     (DbM.write hw op k).wpTotal post m db ↔ (k (op.eval db).1).wpTotal post m (op.eval db).2 := .rfl
 
-@[simp] theorem wpTotal_bothK {eff : Effect} {Db E α β γ : Type} [Tables Db] (hr : eff = .read) (l : DbM eff Db E β)
+@[simp] theorem wpTotal_bothK {eff : Effect} {Db E α β γ : Type} [Tables Db] (l : DbM eff Db E β)
     (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α) (post : α → Db → Prop)
     (m : Moment) (db : Db) :
-    (DbM.bothK hr l r k).wpTotal post m db ↔
+    (DbM.bothK l r k).wpTotal post m db ↔
       l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => (k (a, b)).wpTotal post m db₂) m db₁) m db := .rfl
 
 theorem wpTotal_bind {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff Db E α) (f : α → DbM eff Db E β)
@@ -526,7 +526,7 @@ theorem wpTotal_bind {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff
     exact forall_congr' fun id => ih id f db
   | read op k ih => exact ih (op.eval db) f db
   | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [bind, wpTotal]
     constructor
     · intro h
@@ -577,7 +577,7 @@ theorem wpTotal_mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E �
     exact forall_congr' fun id => ih id post db
   | read op k ih => exact ih (op.eval db) post db
   | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [mapError, wpTotal]
     constructor
     · intro h
@@ -597,8 +597,8 @@ theorem wpTotal_liftQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α) (pos
   | freshIdK hw _ => cases hw
   | read op k ih => exact ih (op.eval db) post db
   | write hw _ _ => cases hw
-  | bothK _ l r k ihl ihr ihk =>
-    simp only [liftQuery, wpTotal_bind, wpTotal]
+  | bothK l r k ihl ihr ihk =>
+    simp only [liftQuery, wpTotal]
     constructor
     · intro h
       exact (ihl _ db).mp (wpTotal_mono h fun a db₁ h₁ =>
@@ -653,10 +653,10 @@ theorem wpTotal_both {Db E α β : Type} [Tables Db] (l : QueryM Db E α) (r : Q
     (DbM.write hw op k).wpResult postOk postErr m db ↔
       (k (op.eval db).1).wpResult postOk postErr m (op.eval db).2 := .rfl
 
-@[simp] theorem wpResult_bothK {eff : Effect} {Db E α β γ : Type} [Tables Db] (hr : eff = .read) (l : DbM eff Db E β)
+@[simp] theorem wpResult_bothK {eff : Effect} {Db E α β γ : Type} [Tables Db] (l : DbM eff Db E β)
     (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α) (postOk : α → Db → Prop)
     (postErr : E → Prop) (m : Moment) (db : Db) :
-    (DbM.bothK hr l r k).wpResult postOk postErr m db ↔
+    (DbM.bothK l r k).wpResult postOk postErr m db ↔
       l.wpResult (fun a db₁ => r.wpResult (fun b db₂ => (k (a, b)).wpResult postOk postErr m db₂)
         postErr m db₁) postErr m db := .rfl
 
@@ -674,7 +674,7 @@ theorem wpResult_bind {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM ef
     exact forall_congr' fun id => ih id f db
   | read op k ih => exact ih (op.eval db) f db
   | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [bind, wpResult]
     constructor
     · intro h
@@ -703,7 +703,7 @@ theorem wpResult_mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E 
     exact forall_congr' fun id => ih id postOk db
   | read op k ih => exact ih (op.eval db) postOk db
   | write _ op k ih => exact ih (op.eval db).1 postOk (op.eval db).2
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [mapError, wpResult]
     constructor
     · intro h
@@ -725,8 +725,8 @@ theorem wpResult_liftQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α)
   | freshIdK hw _ => cases hw
   | read op k ih => exact ih (op.eval db) postOk db
   | write hw _ _ => cases hw
-  | bothK _ l r k ihl ihr ihk =>
-    simp only [liftQuery, wpResult_bind, wpResult]
+  | bothK l r k ihl ihr ihk =>
+    simp only [liftQuery, wpResult]
     constructor
     · intro h
       exact (ihl _ db).mp (wpResult_mono h (fun a db₁ h₁ =>
@@ -811,7 +811,7 @@ theorem query_run_i_eq {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : Mo
   | freshIdK hw _ => cases hw
   | read op k ih => exact ih (op.eval db) i db h
   | write hw _ _ => cases hw
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [run] at h
     cases hl : l.run m ids i db with
     | error _ => simp [hl] at h
@@ -1472,7 +1472,7 @@ def refused {eff : Effect} {S E α : Type} [Tables S] :
     !op.sql.valid || op.fails db || (k (op.eval db)).refused m ids i db
   | .write _ op k, m, ids, i, db =>
     !op.sql.valid || (k (op.eval db).1).refused m ids i (op.eval db).2
-  | .bothK _ l r k, m, ids, i, db =>
+  | .bothK l r k, m, ids, i, db =>
     l.refused m ids i db ||
       match l.run m ids i db with
       | .error _ => false
@@ -1520,7 +1520,7 @@ theorem runViaSql_eq_run {eff : Effect} {S E α : Type} [Tables S] (t : DbM eff 
       obtain ⟨res, raw', hsql, hdec, hr'⟩ := op.sound s raw hr hv
       simp only [refused, hv, run, runViaSql, hsql, hdec, Bool.not_true, Bool.false_or]
       exact ih (op.eval s).1 i (op.eval s).2 raw' hr'
-  | bothK hr_eff l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     have hl := ihl i s raw hr
     simp only [refused, run, runViaSql]
     cases hlr : l.refused m ids i s with

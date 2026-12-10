@@ -47,6 +47,7 @@ structure Shell where
   onWake : IO.Ref (ReqId → BaseIO Unit)
   opts : Options
   keys : Auth.Keys
+  checkSession : Option (String → IO Bool) := none
   /-- Dedicated machine thread handle, joined in `Shell.stop`. -/
   machineTask : Option (Task (Except IO.Error Unit)) := none
   /-- Dedicated timer/lease/revocation thread handle, joined in `Shell.stop`. -/
@@ -88,12 +89,13 @@ private def revokeSession (r : Shell) (session : String) : BaseIO Nat := do
 
 /-- Start the indexed live machine, its timer/revocation checker, and a listener of `announcements`.
 If `announcements.listen` throws, stops and joins both background threads before rethrowing. -/
-@[no_expose] def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Shell := do
+@[no_expose] def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements)
+    (checkSession : Option (String → IO Bool) := none) : IO Shell := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
   let r : Shell := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}
                      nextConn := ← IO.mkRef ((← Random.randomNat 4) + 1)
                      stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ())
-                     onWake := ← IO.mkRef (fun _ => pure ()), opts, keys }
+                     onWake := ← IO.mkRef (fun _ => pure ()), opts, keys, checkSession }
   let machine : IO Unit := do
     let mut s : IndexedState := {}
     repeat
@@ -117,6 +119,8 @@ If `announcements.listen` throws, stops and joins both background threads before
   let timer : IO Unit := do
     let mut rechecked_ms ← IO.monoMsNow
     let mut authChecked_ms ← IO.monoMsNow
+    let authBusy ← IO.mkRef false
+    let mut authTask? : Option (Task (Except IO.Error Unit)) := none
     let mut leases : Array (Nat × Nat) := #[]
     while !(← r.stopping.get) do
       let jitter := (← Random.randomNat 2) % (opts.jitter_ms + 1)
@@ -130,16 +134,24 @@ If `announcements.listen` throws, stops and joins both background threads before
       if rechecked_ms + opts.recheck_ms ≤ now then
         if ← inbox.trySend .recheck then rechecked_ms := now
       discard <| inbox.trySend .tick
-      match opts.checkAuth with
+      match r.checkSession with
       | some check =>
         if authChecked_ms + opts.revocationCheck_ms ≤ now then
-          authChecked_ms := now
-          for sess in (← r.streams.get).activeSessions do
-            if ← r.stopping.get then break
-            match ← (check sess).toBaseIO with
-            | .ok true => pure ()
-            | .ok false => discard <| r.revokeSession sess
-            | .error _ => pure ()
+          let wasBusy ← authBusy.modifyGet fun b => (b, true)
+          if !wasBusy then
+            authChecked_ms := now
+            let sessions := (← r.streams.get).activeSessions
+            let poll : IO Unit := do
+              try
+                for sess in sessions do
+                  if ← r.stopping.get then break
+                  match ← (check sess).toBaseIO with
+                  | .ok true => pure ()
+                  | .ok false => discard <| r.revokeSession sess
+                  | .error _ => pure ()
+              finally
+                authBusy.set false
+            authTask? := some (← IO.asTask poll)
       | none => pure ()
       let added ← r.newConns.modifyGet fun m => (m, {})
       leases := added.fold (init := leases) fun h c dueAt => heapPush h (dueAt, c)
@@ -151,6 +163,7 @@ If `announcements.listen` throws, stops and joins both background threads before
         for c in stale do
           if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
             r.streams.modify fun st => { st with gone := st.gone.erase c }
+    if let some t := authTask? then discard <| IO.wait t
   let timerTask ← IO.asTask timer (prio := .dedicated)
   let r := { r with machineTask := some machineTask, timerTask := some timerTask }
   -- Sent blocking: an announcement is never dropped for a full inbox; the store holds the rest.
@@ -220,7 +233,7 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     | .ok ms => pure (ms / 1000)
     | .error _ => return SubResponse.toHttpResponse 503 (.err "unavailable" "wall clock unavailable")
   let session := r.opts.sessionOf req
-  match r.opts.checkAuth with
+  match r.checkSession with
   | some check =>
     match ← (check session).toBaseIO with
     | .ok true => pure ()

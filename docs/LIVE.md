@@ -118,10 +118,10 @@ The response to a live query carries up to three headers:
 - When `Live.Options.sessionOf` is configured (as `Http.Site.serve` wires automatically from
   the router's session), the caller's session identity is bound as AEAD associated data so a leaked
   token cannot be replayed by another session. Open streams re-check both the stateless `sessionOf`
-  identity and token expiry on each pull, and when `Live.Options.checkAuth` is configured, also
-  poll DB-backed session revocation (emitting `expired` immediately on revocation). When
-  `sessionOf` returns `""` (public routes), the token is a bearer credential until it expires,
-  though its payload remains encrypted.
+  identity and token expiry on each pull, and when `Http.Router.liveCheckSession` is configured,
+  also poll DB-backed session revocation via a pure `QueryM` query (emitting `expired` immediately
+  on revocation). When `sessionOf` returns `""` (public routes), the token is a bearer credential
+  until it expires, though its payload remains encrypted.
 
 ## Stateless subscriptions and the SSE stream
 

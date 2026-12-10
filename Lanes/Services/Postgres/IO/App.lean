@@ -30,7 +30,8 @@ the sequence (`MigrationOp.createSequence`). -/
 @[no_expose] def backend {S E : Type} [Db.Tables S]
     (sequence : Option Postgres.Sql.Sequence := some {})
     (live : Postgres.Live.Reader.Config := {})
-    (pool : Lanes.Pool.Config := {}) : Lanes.App.StoreBackend S E where
+    (pool : Lanes.Pool.Config := {})
+    (allowExtraColumns : Bool := false) : Lanes.App.StoreBackend S E where
   serves := .database
   named := fun s => Postgres.Client.named s
   naming := Postgres.Client.naming
@@ -42,7 +43,7 @@ the sequence (`MigrationOp.createSequence`). -/
     let max := Postgres.Typed.fitMax pool.max 1 cores
     let pg ← Postgres.Database.open
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo) { pool with max }
-        runner_max := 1, migrations := migs, source, counts := some counts, live }
+        runner_max := 1, migrations := migs, source, counts := some counts, live, allowExtraColumns }
     let ps ← (pg.prepareSchema schema liveTables).block
     unless ps.isEmpty do
       Lanes.block pg.close

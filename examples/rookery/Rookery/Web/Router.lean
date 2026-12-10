@@ -76,6 +76,7 @@ def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .deleted => prgNotice ctx (Routes.home.link ()) "Deleted."
   | .notYours => prgNotice ctx (Routes.home.link ()) "You have no post with that number." true
   | .followed => prgNotice ctx (Routes.home.link ()) "Following."
+  | .followLimit => prgNotice ctx (Routes.home.link ()) s!"You can follow at most {maxFollowed} accounts." true
   | .unfollowed => prgNotice ctx (Routes.home.link ()) "Not following."
   | .noSuchAccount => prgNotice ctx (Routes.home.link ()) "No such account." true
 
@@ -108,6 +109,7 @@ def encodeActJson : ActReply → Http.Response
   | .posted id => jsonOk [("id", toJson id.toInt)] 201
   | .deleted => jsonOk [("deleted", toJson true)]
   | .followed => jsonOk [("following", toJson true)]
+  | .followLimit => jsonError s!"follow limit ({maxFollowed}) reached" 422
   | .unfollowed => jsonOk [("following", toJson false)]
   | .rateLimited => jsonError "too many posts in this window; wait and try again" 429
   | .noSuchAccount => jsonError "no such account" 404

@@ -259,15 +259,17 @@ def serving (label : String)
   let sessTok := ((← get sessPort ["notes", "1"]).header? Live.tokenHeader).getD ""
   let sessEvents ← subWatch sessPort [sessTok] (fun es => !(named "denied" es).isEmpty) (timeout_ms := 4500)
   sessSrv.stop.block
-  -- DB-backed auth revocation (checkAuth): revoking a session emits `expired` on open SSE and returns 401 on POST.
-  let revokedRef ← IO.mkRef false
+  -- Pure QueryM DB-backed session revocation (Router.liveCheckSession): writing a revocation row in
+  -- the store emits `expired` on open SSE and rejects subsequent POST subscriptions with 401.
+  let revRouter : Router LiveNotesDb (TxnM LiveNotesDb String) :=
+    { router with
+      liveCheckSession := some fun sess => do
+        return ((← readQ (-99)).map (·.body) != some sess) }
+  discard <| (store.txn "clear-rev" (← Moment.read) (LiveNotesDb.notesRef.delete_ (-99))).block
   let revSrv ← Http.serve
-    (Site.serve router store id
+    (Site.serve revRouter store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000, revocationCheck_ms := 80
-                           sessionOf := fun _ => "sess-rev"
-                           checkAuth := some fun sess => do
-                             let rev ← revokedRef.get
-                             pure (!(rev && sess == "sess-rev")) }
+                           sessionOf := fun _ => "sess-rev" }
                  announcements := some ann }))
     { port := 0, poll_ms := 30 }
   let revPort := revSrv.port
@@ -280,7 +282,7 @@ def serving (label : String)
     subStream revPort revHandle (fun es => !(named "expired" es).isEmpty) (timeout_ms := 3000) fun e => do
       if e.event == some "watching" && !(← revFlipped.get) then
         revFlipped.set true
-        revokedRef.set true
+        discard <| (store.txn "revoke" (← Moment.read) (writeTxn (-99) "sess-rev")).block
   let revPostAfter ← postSub revPort (.create [{ id := 0, token := revTok }])
   revSrv.stop.block
   -- Shell.start cleans up background threads cleanly when announcements.listen throws.

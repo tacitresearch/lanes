@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.Script
+public import Lanes.Services.Postgres.IO.CoreState
 public import Lanes.Services.Postgres.IO.Engine
 public import Lanes.Db.Backend
 public import Lanes.Db.IO.Counts
@@ -12,8 +13,9 @@ public import Lanes.Lib.Time.IO.Clock
 
 /-!
 Thin IO shell for the typed PostgreSQL driver: `DbMCore` runs `DbM` attempts and `Script`s on a
-`Loop`, on each HTTP core (`onCores`) and on the thread of a database's `Runtime.Runner`. Pure state types,
-classifiers, and cancel/stop/deadline planners live in `Lanes/Services/Postgres/CoreState.lean`.
+`Loop`, on each HTTP core (`onCores`) and on the thread of a database's `Runtime.Runner`. Pure slice
+arithmetic and DDL builders live in `Lanes/Services/Postgres/CoreState.lean`, and on-loop job/step
+planners in `Lanes/Services/Postgres/IO/CoreState.lean`.
 -/
 
 public section

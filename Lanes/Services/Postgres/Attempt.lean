@@ -53,9 +53,9 @@ inductive DbFrontier (eff : Effect) (S E α : Type) [Tables S] where
   | batch (ops : List SqlOp) (resume : List SqlResult → Except String (DbM eff S E α))
 
 /-- Collect the next independent SQL batch from a `DbM` tree, coalescing nested read-only `bothK`
-branches up to `DbFrontier.batch_max` operations for 1-RTT extended-query pipelining while preserving
-exact left-to-right `freshId` slot ordering and abort precedence. `bothK` is statically restricted
-to `eff = .read`, and batching additionally checks that every op in both branches is read-only. -/
+branches up to `DbFrontier.batch_max` operations for 1-RTT extended-query pipelining (both in
+`QueryM` and when lifted into `TxnM` via `DbM.liftQuery`) while preserving exact left-to-right
+`freshId` slot ordering and abort precedence. -/
 def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
     DbM eff S E α → DbFrontier eff S E α
   | .pure a => .done (.ok a)
@@ -68,16 +68,16 @@ def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
   | .write _ op k => .batch [op.sql] fun
       | [res] => (op.decode res).map k
       | _ => .error "unexpected SQL result count"
-  | .bothK hr l r k =>
+  | .bothK l r k =>
     match collect m l with
     | .done (.error e) => .done (.error e)
     | .done (.ok a) =>
       match collect m r with
       | .done (.error e) => .done (.error e)
       | .done (.ok b) => collect m (k (a, b))
-      | .needId kr => .needId fun id => .bothK hr (.pure a) (kr id) k
-      | .batch opsR resR => .batch opsR fun rs => (resR rs).map fun r' => .bothK hr (.pure a) r' k
-    | .needId kl => .needId fun id => .bothK hr (kl id) r k
+      | .needId kr => .needId fun id => .bothK (.pure a) (kr id) k
+      | .batch opsR resR => .batch opsR fun rs => (resR rs).map fun r' => .bothK (.pure a) r' k
+    | .needId kl => .needId fun id => .bothK (kl id) r k
     | .batch opsL resL =>
       match collect m r with
       | .batch opsR resR =>
@@ -85,34 +85,34 @@ def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
           .batch (opsL ++ opsR) fun rs => do
             let l' ← resL (rs.take opsL.length)
             let r' ← resR (rs.drop opsL.length)
-            pure (.bothK hr l' r' k)
+            pure (.bothK l' r' k)
         else
-          .batch opsL fun rs => (resL rs).map fun l' => .bothK hr l' r k
-      | .done (.ok b) => .batch opsL fun rs => (resL rs).map fun l' => .bothK hr l' (.pure b) k
+          .batch opsL fun rs => (resL rs).map fun l' => .bothK l' r k
+      | .done (.ok b) => .batch opsL fun rs => (resL rs).map fun l' => .bothK l' (.pure b) k
       | .done (.error _) | .needId _ =>
-        .batch opsL fun rs => (resL rs).map fun l' => .bothK hr l' r k
+        .batch opsL fun rs => (resL rs).map fun l' => .bothK l' r k
 
 /-- Two batches of reads side by side go out as one batch when together they are at most
 `batch_max` operations. -/
 theorem DbFrontier.collect_both_fits {eff : Effect} {S E α β γ : Type} [Tables S] (m : Moment)
-    (hr : eff = .read) {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
+    {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
     {opsL opsR : List SqlOp} {resL : List SqlResult → Except String (DbM eff S E β)}
     {resR : List SqlResult → Except String (DbM eff S E γ)}
     (hl : collect m l = .batch opsL resL) (hrt : collect m r = .batch opsR resR)
     (hreadsL : opsL.all (!·.writes) = true) (hreadsR : opsR.all (!·.writes) = true)
     (hfit : opsL.length + opsR.length ≤ batch_max) :
-    ∃ resume, collect m (.bothK hr l r k) = .batch (opsL ++ opsR) resume := by
+    ∃ resume, collect m (.bothK l r k) = .batch (opsL ++ opsR) resume := by
   simp only [collect, hl, hrt, hreadsL, hreadsR, Bool.and_self, decide_eq_true hfit, ite_true]
   exact ⟨_, rfl⟩
 
 /-- Past `batch_max` operations together, the left batch goes out alone. -/
 theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [Tables S] (m : Moment)
-    (hr : eff = .read) {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
+    {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
     {opsL opsR : List SqlOp} {resL : List SqlResult → Except String (DbM eff S E β)}
     {resR : List SqlResult → Except String (DbM eff S E γ)}
     (hl : collect m l = .batch opsL resL) (hrt : collect m r = .batch opsR resR)
     (hover : batch_max < opsL.length + opsR.length) :
-    ∃ resume, collect m (.bothK hr l r k) = .batch opsL resume := by
+    ∃ resume, collect m (.bothK l r k) = .batch opsL resume := by
   simp only [collect, hl, hrt, decide_eq_false (Nat.not_le.mpr hover), Bool.and_false]
   exact ⟨_, rfl⟩
 

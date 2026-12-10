@@ -152,47 +152,47 @@ def finish (s : State) (id : ReqId) : RouteResult C A → State × List (Effect 
     ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
       [.hold id src, .answer id (Response.stream status headers)])
 
-/-- The program of `id` goes on: it ends, or asks. -/
+/-- The program of `id` goes on: one `Program.Of.step` (fast-forwarding `.watch` asks when the store
+does not watch queries). -/
 def run (watches : Bool) (s : State) (id : ReqId) :
     Program S Cmd E C A → State × List (Effect S Cmd E C A)
-  | .done result => finish s id result
-  | .query q k => (s, [.ask id (.query q) k false])
-  | .txn c k => (s, [.ask id (.txn c) k false])
   | .watch q k =>
     if watches then (s, [.ask id (.watch q) k false])
     else run watches s id (k (.failed (.refused "this store does not watch queries")))
-  | .call request deadline_ms k => (s, [.ask id (.call request deadline_ms) k true])
-  | .offload op k =>
-    (s, [.ask id (.offload op) k (offCore (S := S) (Cmd := Cmd) (E := E) (C := C) (A := A) (.offload op))])
+  | p =>
+    match p.step with
+    | .inl result => finish s id result
+    | .inr ⟨_, ask, k⟩ => (s, [.ask id ask k (offCore ask)])
 
 /-- The answer of a rate limit that refuses `request`, if `policy` refuses it. -/
 def limited (cfg : Config S Cmd E C A) (policy : RateLimitPolicy) (table : RateLimit.Table String)
     (request : Request) : Option Response × RateLimit.Table String :=
   (policy.forCore cfg.cores).check cfg.router.proxy table request
 
-/-- A request the gate admitted: a live subscription, the live stream, its preflight, or script, one
-a rate limit refuses, or one whose route's program runs. -/
+/-- A request the gate admitted: checked against the top-level rate limit first, then a live
+subscription, the live stream, its preflight, or script, a sub-router rate-limit refusal, or the
+matched route's program. -/
 def enter (cfg : Config S Cmd E C A) (s : State) (id : ReqId) (request : Request) :
     State × List (Effect S Cmd E C A) :=
-  if cfg.live && Live.isSubRequest request then
-    ({ s with running := s.running.insert id (request, "/live") },
-      [.subscribe id request cfg.liveOffCore])
-  else if cfg.live && request.method == .get && request.path == Live.streamPath then
-    ({ s with streams := s.streams.insert id .live },
-      [.answer id (Cors.applyOpt cfg.router.cors request (Response.events []))])
-  else match (if cfg.live && request.method == .options && request.path == Live.streamPath then
-      cfg.router.cors.bind (·.preflight? request) else none) with
-  | some response => (s, [.answer id response])
+  let (top?, top) := match cfg.router.rateLimit with
+    | some policy => limited cfg policy s.top request
+    | none => (none, s.top)
+  let s := { s with top }
+  match top? with
+  | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
   | none =>
-    match (if cfg.live then cfg.script request else none) with
+    if cfg.live && Live.isSubRequest request then
+      ({ s with running := s.running.insert id (request, "/live") },
+        [.subscribe id request cfg.liveOffCore])
+    else if cfg.live && request.method == .get && request.path == Live.streamPath then
+      ({ s with streams := s.streams.insert id .live },
+        [.answer id (Cors.applyOpt cfg.router.cors request (Response.events []))])
+    else match (if cfg.live && request.method == .options && request.path == Live.streamPath then
+        cfg.router.cors.bind (·.preflight? request) else none) with
     | some response => (s, [.answer id response])
     | none =>
-      let (top?, top) := match cfg.router.rateLimit with
-        | some policy => limited cfg policy s.top request
-        | none => (none, s.top)
-      let s := { s with top }
-      match top? with
-      | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
+      match (if cfg.live then cfg.script request else none) with
+      | some response => (s, [.answer id response])
       | none =>
         let routed := cfg.router.route request
         let (mounted?, s) := match routed.endpoint with

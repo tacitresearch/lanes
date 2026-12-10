@@ -415,6 +415,10 @@ structure Router (S : Type) [Tables S] (Cmd : Type → Type v)
   trailingSlash : TrailingSlashPolicy := .strict
   cors : Option Cors.Config := none
   rateLimit : Option RateLimitPolicy := none
+  /-- Optional pure `QueryM` session check for `/_lanes/live` (paired with `Live.Options.sessionOf`):
+  returning `false` or aborting revokes active SSE streams for that session and rejects new `POST`
+  subscriptions with `401`. -/
+  liveCheckSession : Option (String → QueryM S E Bool) := none
   notFound : Request → Response := fun req => Http.formatError req 404 "not found"
   onMethodNotAllowed : List Method → Request → Response := defaultMethodNotAllowed
 
@@ -432,8 +436,9 @@ def empty {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
     (cors : Option Cors.Config := none)
-    (rateLimit : Option RateLimitPolicy := none) : Router S Cmd E C A :=
-  { endpoints := [], proxy, trailingSlash, cors, rateLimit }
+    (rateLimit : Option RateLimitPolicy := none)
+    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S Cmd E C A :=
+  { endpoints := [], proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
 /-- Build a `Router` directly from a list of mounted endpoints (or `SubRouter.mount` lists). -/
 def of {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
@@ -441,8 +446,9 @@ def of {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
     (cors : Option Cors.Config := none)
-    (rateLimit : Option RateLimitPolicy := none) : Router S Cmd E C A :=
-  { endpoints, proxy, trailingSlash, cors, rateLimit }
+    (rateLimit : Option RateLimitPolicy := none)
+    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S Cmd E C A :=
+  { endpoints, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
 def mount {S : Type} [Tables S] {Cmd : Type → Type v} {E U Env C A : Type}
     (router : Router S Cmd E C A) (sub : SubRouter S Cmd U E Env C A) :
@@ -501,32 +507,33 @@ structure Routed (S : Type) [Tables S] (Cmd : Type → Type v) (E : Type)
   endpoint : Option (MountedEndpoint S Cmd E C A)
   eff : RouteProgram.Of S Cmd E C A (RouteResult C A)
 
-/-- Match `req` once and decide its `RouteProgram`: enforces top-level/sub-router CORS preflight,
-trailing-slash redirect (`308`), mounted endpoint policies, `405 Method Not Allowed` (`Allow`),
-and `404`. -/
+/-- Match `req` once and decide its `RouteProgram`: enforces top-level/sub-router CORS preflight and
+trailing-slash redirect (`308`) before running `findEndpoint` (so preflights and redirects leave
+`endpoint = none` without charging sub-router rate limits), then mounted endpoint policies,
+`405 Method Not Allowed` (`Allow`), and `404`. -/
 def route {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (router : Router S Cmd E C A) (req : Request) : Routed S Cmd E C A :=
-  let hit := router.findEndpoint req
-  { endpoint := hit.map (·.1)
-    eff :=
-      match router.cors.bind (·.preflight? req) with
-      | some resp => .done (.response resp)
+  match router.cors.bind (·.preflight? req) with
+  | some resp => { endpoint := none, eff := .done (.response resp) }
+  | none =>
+    match router.trailingSlash.redirectTarget? req with
+    | some target =>
+      { endpoint := none
+        eff := .done (.response (Cors.applyOpt router.cors req (Response.redirect target 308))) }
+    | none =>
+      match router.subPreflight? req with
+      | some resp => { endpoint := none, eff := .done (.response resp) }
       | none =>
-        match router.trailingSlash.redirectTarget? req with
-        | some target =>
-          .done (.response (Cors.applyOpt router.cors req (Response.redirect target 308)))
-        | none =>
-          match router.subPreflight? req with
-          | some resp => .done (.response resp)
+        let hit := router.findEndpoint req
+        let eff :=
+          match hit with
+          | some (_, e) => e
           | none =>
-            let eff :=
-              match hit with
-              | some (_, e) => e
-              | none =>
-                let allowed := router.allowedMethods req.path
-                if allowed.isEmpty then .done (.response (router.notFound req))
-                else .done (.response (router.onMethodNotAllowed allowed req))
-            match router.cors with
+            let allowed := router.allowedMethods req.path
+            if allowed.isEmpty then .done (.response (router.notFound req))
+            else .done (.response (router.onMethodNotAllowed allowed req))
+        { endpoint := hit.map (·.1)
+          eff := match router.cors with
             | none => eff
             | some cfg => eff.mapResponse (cfg.apply req) }
 

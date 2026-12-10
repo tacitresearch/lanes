@@ -105,4 +105,20 @@ def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
     | .webhook w => webhookTxn w
     | .schedule key work every_ms => scheduleJob key work every_ms
 
+/-- What the pruner deletes: placed keys and terminal schedule rows past their time. A charge row is
+never pruned, since every order keeps its charge (`Charged`). -/
+def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
+  [ Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms),
+    Db.PruneTask.jobs Shop.schedules (name := "prune.schedules") (retention_ms := config.key_ms) ]
+
+/-- Everything the shop writes with (100% pure): its router's commands, its Stripe charge worker,
+its recurring schedule worker, and the tasks of its pruner. -/
+def spec (config : Config) (poll_ms : Nat := 1000) : App.Spec ShopDb ShopError ShopCmd where
+  handler := cmdHandler
+  workers := [
+    { W := Charge, A := Stripe.Answer, queue := charges, lease := config.lease
+      onEnd := onChargeFinished config, onAnswer := onChargeAnswered, poll_ms },
+    { W := String, A := Unit, queue := schedules, lease := config.scheduleLease, poll_ms } ]
+  prunes := pruneTasks config
+
 end Shop

@@ -42,16 +42,21 @@ theorem valid_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
     (initDb : RookeryDb) (requests : List Http.Request) (observe : Http.Response → R)
     (draws : Http.Request → List ByteArray := fun _ => [])
     (faults : Service.Faults := {})
-    (outside : Model.Rpc.Server D Empty Empty OE := by exact Model.Rpc.Server.any Empty Empty)
-    (answers : D → Nat → List Empty := fun _ _ => [])
+    (outside : Model.Rpc.Server D (Service.AppCall (spec config) Empty)
+      (Service.AppReply (spec config) Empty) OE := by exact Model.Rpc.Server.any _ _)
+    (answers : D → Nat → List (Service.AppReply (spec config) Empty) := fun _ _ => [])
     (clock : RookeryDb → Nat → List Nat := fun _ _ => [])
     (now_ms : Nat := 0)
+    (workersPerQueue : Nat := 1)
+    (pruneCutoffs : List Int64 := [])
+    (idleRounds : Bool := false)
     (hinit : Valid config initDb) :
     (Service.model (Service.ofApp (spec config) (Web.router config settings) initDb requests
-        observe draws faults outside answers clock now_ms)).toSpec.Invariant
+        observe draws faults outside answers clock now_ms workersPerQueue pruneCutoffs
+        idleRounds)).toSpec.Invariant
       (fun s => Valid config s.db) :=
   Service.ofApp_invariant (spec config) (Web.router config settings) initDb requests observe
-    draws faults outside answers clock now_ms hinit
+    draws faults outside answers clock now_ms workersPerQueue pruneCutoffs idleRounds hinit
     (.of_commands rfl rfl (cmdHandler_preserves_valid config))
 
 /-- What the check says of a password is about the hash it was given, and a hash it says to store
@@ -121,20 +126,21 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
   cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
   | error msg =>
     simp only [Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo,
-      Service.Routes.finishResult, Service.Front]
+      Db.Program.Of.fold, Service.Routes.finishResult, Service.Front]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
     simp only [Bind.bind, Pure.pure, Http.RouteProgram.randomBytes, Http.RouteProgram.compute,
-      Db.Program.Of.bind, Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo, routes]
+      Db.Program.Of.bind, Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo,
+      Db.Program.Of.fold, routes]
     cases hh : ctx.env.settings.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp only [Option.map_none, Db.Program.Of.map, Service.Routes.foldGo,
+      simp only [Option.map_none, Db.Program.Of.map, Db.Program.Of.fold,
         Service.Routes.finishResult, Service.Front]
     | some phc =>
       simp only [Option.map_some, Http.RouteProgram.withTxn, Db.Program.Of.map,
-        Service.Routes.foldGo, Service.Front]
+        Db.Program.Of.fold, Service.Front]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -152,7 +158,7 @@ theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArra
   let salt := (Service.Routes.drawNext 16 draws).1
   simp only [Web.logInAgainst, Bind.bind, Pure.pure, Http.RouteProgram.randomBytes,
     Http.RouteProgram.compute, Http.RouteProgram.withTxn, Db.Program.Of.bind, Db.Program.Of.map,
-    Service.Routes.task, Service.Routes.foldGo, routes, Service.Front]
+    Service.Routes.task, Service.Routes.foldGo, Db.Program.Of.fold, routes, Service.Front]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1

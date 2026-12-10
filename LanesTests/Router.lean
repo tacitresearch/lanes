@@ -557,15 +557,19 @@ def ofAppSetup (requests : List Request) (faults : Check.Service.Faults := {}) :
   let C := String
   let A := String
   Check.Service.ofApp (C := C) (A := A) ofAppSpec ofAppRouter NotesDb.empty requests (·.status)
-    (faults := faults) (answers := fun _ _ => ["v1"])
+    (faults := faults) (answers := fun _ _ => [.route "v1"])
 
 theorem ofAppSetup_invariant (requests : List Request) (faults : Check.Service.Faults) :
     (Check.Service.model (ofAppSetup requests faults)).toSpec.Invariant (fun s => OfAppInv s.db) :=
   Check.Service.ofApp_invariant ofAppSpec ofAppRouter NotesDb.empty requests (·.status)
-    (fun _ => []) faults (Model.Rpc.Server.any _ _) (fun _ _ => ["v1"]) (fun _ _ => []) 0
+    (fun _ => []) faults (Model.Rpc.Server.any _ _) (fun _ _ => [.route "v1"]) (fun _ _ => [])
+    0 1 [] false
     (TableMap.every_empty _) ofAppSpec_keeps
 
-abbrev OfAppState := Check.Service.State Request NotesDb String Nat Unit
+abbrev OfAppState := Check.Service.State
+  (Check.Service.AppTask ofAppSpec) NotesDb
+  (Check.Service.AppReply ofAppSpec String)
+  (Check.Service.AppResult ofAppSpec Nat) Unit
 local instance : BEq OfAppState := instBEqOfDecidableEq
 
 def checkDbProofKitOk : Bool :=
@@ -613,13 +617,82 @@ def ofAppProofKitOk : Bool :=
   let setup := ofAppSetup reqs { storeFails := 1, callUnknowns := 1 }
   let props : List (Check.Property OfAppState) := [
     .always "every stored note body is ≤ 40 chars" (fun s => decide (OfAppInv s.db)),
-    .sometimes "tagged write commits with 201" (fun s => s.results.any (·.2 == 201)),
-    .sometimes "oversized tagged write aborts with 422" (fun s => s.results.any (·.2 == 422)),
-    .sometimes "store failure returns 503" (fun s => s.results.any (·.2 == 503)),
+    .sometimes "tagged write commits with 201" (fun s => s.results.any (·.2 == .response 201)),
+    .sometimes "oversized tagged write aborts with 422" (fun s => s.results.any (·.2 == .response 422)),
+    .sometimes "store failure returns 503" (fun s => s.results.any (·.2 == .response 503)),
     .sometimes "callUnknown fallback commits" (fun s => s.db.notes.entries.any (·.2.body == "fallback:ok"))
   ]
   let report := Check.search (Check.Service.model setup) props {} Check.Service.Label.kind
   report.ok
+
+def redirectRateLimitOk : Bool :=
+  let rl : RateLimitPolicy := {
+    config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, maxKeys := 8, sweep_ms := 60000 }
+    keyOf := fun _ _ => some "c1" }
+  let sub : SubRouter Unit (TxnM Unit String) Unit := {
+    rateLimit := some rl
+    endpoints := [Endpoint.read "items" (.get (.seg "items")) .anon RoutePolicy.api fun () () _ () =>
+      .done (Response.text "items")] }
+  let r : Router Unit (TxnM Unit String) := (Router.empty (trailingSlash := .redirect)).mount sub
+  let slashReq : Request := { method := .get, path := ["items", ""], arrived_ms := 1000 }
+  let cleanReq : Request := { method := .get, path := ["items"], arrived_ms := 1000 }
+  let routedSlash := r.route slashReq
+  let (lb1, r308a) := (Loopback.ofSchema r id ()).send slashReq
+  let (lb2, r308b) := lb1.send slashReq
+  let (lb3, r200) := lb2.send cleanReq
+  let (_, r429) := lb3.send cleanReq
+  routedSlash.endpoint.isNone && r308a.status == 308 && r308b.status == 308
+    && r200.status == 200 && r429.status == 429
+
+def servingTopRateLimitLiveOk : Bool :=
+  let rl : RateLimitPolicy := {
+    config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, maxKeys := 8, sweep_ms := 60000 }
+    keyOf := fun _ _ => some "c-live" }
+  let r : Router Unit (TxnM Unit String) := Router.empty (rateLimit := some rl)
+  let cfg : Serving.Config Unit (TxnM Unit String) String := {
+    router := r, cores := 1, live := true, liveOffCore := false
+    script := fun _ => none, watches := true }
+  let subReq : Request := { method := .post, path := Live.streamPath, arrived_ms := 1000 }
+  let sseReq : Request := { method := .get, path := Live.streamPath, arrived_ms := 1000 }
+  let (s1, eff1) := Serving.enter cfg {} 1 subReq
+  let (s2, eff2) := Serving.enter cfg s1 2 sseReq
+  let is429 : List (Serving.Effect Unit (TxnM Unit String) String) → Bool
+    | [.answer _ resp] => resp.status == 429
+    | _ => false
+  (eff1.any fun | .subscribe .. => true | _ => false)
+    && is429 eff2 && s2.streams.isEmpty
+
+def loopbackStreamAndNoopOk : Bool :=
+  let src : StreamSource String String := {
+    State := Nat
+    init := 0
+    step
+      | 0 => .call "s1" 100 fun
+        | .answer a => .yield a.toUTF8 1
+        | .unknown => .done
+      | 1 => .call "s2" 100 fun
+        | .answer a => .yield a.toUTF8 2
+        | .unknown => .done
+      | _ => .done }
+  let sub : SubRouter NotesDb (TxnM NotesDb String) Unit String Unit String String := {
+    endpoints := [
+      Endpoint.write "noop" (.post (.seg "noop")) .anon RoutePolicy.api fun () () _ () => do
+        let _ ← RouteProgram.runTxn (pure () : TxnM NotesDb String Unit)
+        return Response.text "noop",
+      Endpoint.read "stream" (.get (.seg "stream")) .anon RoutePolicy.api fun () () _ () =>
+        .call "h0" 100 fun r =>
+          let head := match r with | .answer a => a | .unknown => "?"
+          RouteProgram.streamPullResp 200 [("x-head", head)] src
+    ] }
+  let r : Router NotesDb (TxnM NotesDb String) String String String := Router.of sub.mount
+  let lb0 := Loopback.ofSchema r id NotesDb.empty
+    (runCall := fun cid req _ => .answer s!"{cid}:{req};")
+  let (lb1, noopResp) := lb0.send { method := .post, path := ["noop"] }
+  let (lb2, streamResp) := lb1.send { method := .get, path := ["stream"] }
+  noopResp.status == 200 && lb1.commits == 0
+    && streamResp.header? "x-head" == some "0:h0;"
+    && bodyText streamResp == "1:s1;2:s2;"
+    && lb2.nextCall == 3
 
 def tests : List (String × Bool) :=
   let lb0 := startNotesLb appRouter (now_ms := 200_000)
@@ -1493,6 +1566,12 @@ where
             && resp.header? "access-control-allow-credentials" == some "true")
           && (servedResp effBad).any (fun resp =>
             resp.status == 403 && (resp.header? "access-control-allow-origin").isNone)),
+      ("router: 308 trailing-slash redirect leaves endpoint = none and does not consume sub-router rate-limit budget",
+        redirectRateLimitOk),
+      ("serving: top-level router.rateLimit governs POST and GET /_lanes/live before subscription or stream allocation",
+        servingTopRateLimitLiveOk),
+      ("loopback: streamPull calls use post-program nextCall and advance nextCall per stream call, and no-op txns leave commits unchanged",
+        loopbackStreamAndNoopOk),
       ("access: default .required fails closed (401), .role enforces 401/403/200, .optional passes none/some, and .anon passes ()",
         let sub : SubRouter Unit Db.NoCmd (String × Bool) := {
           auth := {
