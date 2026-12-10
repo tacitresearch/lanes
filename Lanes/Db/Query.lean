@@ -10,7 +10,7 @@ public import Lanes.Db.TableMap
 /-!
 # The v0.1 SQL IR (`SqlCond`, `SqlWhere`, `RichScan`, `SqlOp`), and pure reference evaluation
 
-Each `SqlOp` has a pure reference evaluator (`SqlOp.exec`) over `Db`, compiled to PostgreSQL SQL
+Each `SqlOp` has a pure reference evaluator (`SqlOp.exec`) over `Raw`, compiled to PostgreSQL SQL
 (`Lanes/Services/Postgres/Sql.lean`) and SQLite SQL (`Lanes/Services/Sqlite/Sql.lean`), and
 compared against PostgreSQL in `LanesTests/Oracle/Service/Db.lean`.
 -/
@@ -374,7 +374,7 @@ def SqlOp.onRows : (o : SqlOp) → List Row → o.Ret × List Row
     | true => (removed, kept)
     | false => (removed.length, kept)
 
-def SqlOp.apply (o : SqlOp) (db : Db) : Except String (o.Ret × Db) :=
+def SqlOp.apply (o : SqlOp) (db : Raw) : Except String (o.Ret × Raw) :=
   if o.valid && db.holds o.table.name then
     if o.overflows (db.rows o.table.name) then .error s!"integer overflow in an aggregate of {o.table.name}"
     else
@@ -396,7 +396,7 @@ def SqlOp.toResult : (o : SqlOp) → o.Ret → SqlResult
 
 /-- Pure SQL reference evaluator returning uniform `SqlResult` for `DbM.runViaSql` and
 SQL-lowering soundness proofs. -/
-def SqlOp.exec (db : Db) (o : SqlOp) : Except String (SqlResult × Db) :=
+def SqlOp.exec (db : Raw) (o : SqlOp) : Except String (SqlResult × Raw) :=
   (o.apply db).map fun (r, db') => (o.toResult r, db')
 
 end Lanes.Db

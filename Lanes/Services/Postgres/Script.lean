@@ -8,9 +8,9 @@ public import Lanes.Services.Postgres.CoreState
 
 /-!
 A conversation on one PostgreSQL connection, as data (`Script`): a request, and what follows from
-its reply. `DbMCore` checks a connection out for a script, sends each request on it, and checks
-it in when the script is done. The schema's scripts (`Typed.migrateOnce`, `Typed.checkSchema`,
-`Typed.reset`) are values here.
+its reply. `Postgres.Core` checks a connection out for a script, sends each request on it, and checks
+it in when the script is done. The schema's scripts (`Postgres.migrateOnce`, `Postgres.checkSchema`,
+`Postgres.reset`) are values here.
 -/
 
 @[expose] public section
@@ -75,8 +75,6 @@ theorem run_exec (answer : Request → Reply) (r : Request) :
     run answer (exec r) = ([r], answer r) := rfl
 
 end Script
-
-namespace Typed
 
 open Lanes.Db
 
@@ -187,7 +185,5 @@ def ensureLiveTable : Script Bool := do
   let made ← Script.statement Live.create
   let ended ← Script.exec .commit
   return (Sql.rowsOf made).isSome && ended == .committed
-
-end Typed
 
 end Lanes.Postgres

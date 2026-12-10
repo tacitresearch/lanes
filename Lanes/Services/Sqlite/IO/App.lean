@@ -8,7 +8,7 @@ public import Lanes
 public import Lanes.Services.Sqlite.IO.Database
 
 /-!
-SQLite `Lanes.App.StoreBackend` for `Lanes.App.withStore` and `Lanes.App.run`.
+SQLite `Lanes.App.LinkedStore` for `Lanes.App.withStore` and `Lanes.App.run`.
 -/
 
 @[expose] public section
@@ -17,9 +17,9 @@ namespace Lanes.Sqlite.App
 
 /-- Open a SQLite database file, compile and run `migrations`, verify `schema`, run `body`, and
 always close the database on exit. -/
-def backend {S E : Type} [Db.Tables S]
+def store {S E : Type} [Db.Tables S]
     (config : Sqlite.Config := {})
-    (allowExtraColumns : Bool := false) : Lanes.App.StoreBackend S E where
+    (allowExtraColumns : Bool := false) : Lanes.App.LinkedStore S E where
   serves := .sqlite
   withOpened path schema migrations liveTables counts _cores body := do
     let migs := Db.Migration.sqliteFiles migrations

@@ -23,23 +23,23 @@ success. The attempts of one run share an idempotency key and two runs of a job 
 
 The transactions:
 
-- `enqueueM` adds a job in the requester's transaction, under a fresh id (`DbM.freshId`);
-  `enqueueWithIdM` takes the id from the requester. A key already in the table makes it a no-op,
+- `enqueue` adds a job in the requester's transaction, under a fresh id (`DbM.freshId`);
+  `enqueueWithId` takes the id from the requester. A key already in the table makes it a no-op,
   which answers the job that holds it: a request that enqueues twice enqueues once. It inserts
   first and looks the key up only when the insert wrote nothing, so that the read of "no job
   holds this key" and the write are one statement.
-- `listDueM` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
+- `listDue` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
   query, so it writes nothing and a driver may run it read only.
-- `claimM` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
+- `claim` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
   that it is due again `lease_ms` later if no answer comes, and its attempts are counted. A job
   whose attempts are all used is failed instead of being taken again. A listing may be stale by
   the time of the claim, so the claim reads the job again.
-- `finishWithM` records the answer to one attempt: done, failed, or due again after a backoff. The
+- `finishWith` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
-- `cancelM` stops a job that has not ended.
+- `cancel` stops a job that has not ended.
 
-Claims, finishes and cancels write a job through `writeM`, which tells the hook `onEnd` of every
+Claims, finishes and cancels write a job through `write`, which tells the hook `onEnd` of every
 job that ends, in the transaction that ends it (`Ending`): done, failed, cancelled, or a row
 whose work does not read.
 
@@ -369,7 +369,7 @@ def addMsSat (now_ms delta_ms : Int64) : Int64 :=
 
 /-- Effective attempt limit, normalized to at least `1` so `attempts_max := 0` never dead-letters a
 job before its first attempt. -/
-def attemptsMax : Nat :=
+def attemptsInt64 : Nat :=
   max 1 cfg.attempts_max
 
 /-- Backoff clamped to `[0, Int64.maxValue]`. -/
@@ -383,7 +383,7 @@ def clean (why : String) : String :=
 
 /-- Whether the job's attempts of this run are all used. -/
 def spent {W : Type} (j : Job W) : Bool :=
-  decide (j.attempts.toInt < 0 ∨ cfg.attemptsMax ≤ j.attempts.toInt.toNat)
+  decide (j.attempts.toInt < 0 ∨ cfg.attemptsInt64 ≤ j.attempts.toInt.toNat)
 
 /-- A due job, as a claim at `now_ms` leaves it: leased for another attempt, or failed if its
 attempts are spent (the last one's lease ran out with no answer recorded). The lease is clamped
@@ -526,7 +526,7 @@ structure Queue (Db W : Type) [Tables Db] where
   payload : Payload W
   layout : JobRow.Layout ref.codec := by job_layout
 
-/-- Options for `Queue.enqueueWithIdM`. -/
+/-- Options for `Queue.enqueueWithId`. -/
 structure EnqueueSpec (W : Type) where
   id : Int64
   key : String
@@ -586,7 +586,7 @@ private def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 
 /-- Enqueue a job with an explicit `id` inside `TxnM`, reserving `noteHeadroom_bytes` below
 `Table.rowBytes_max` and deduplicating on the unique `key`. -/
-def enqueueWithIdM {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
+def enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
     TxnM Db E Enqueued := do
   let job : Job W :=
     { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
@@ -604,16 +604,16 @@ def enqueueWithIdM {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
 
 /-- Enqueue a job allocating a fresh `id` via `DbM.freshId` and stamping `created_at_ms` from
 `DbM.nowMs`. -/
-def enqueueM {E : Type} (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
+def enqueue {E : Type} (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
     (onErr : String → E := by exact id) :
     TxnM Db E Enqueued := do
   let id ← DbM.freshId
   let created_at_ms ← DbM.nowMs
-  q.enqueueWithIdM { id, key, work, due_ms, every_ms, created_at_ms } onErr
+  q.enqueueWithId { id, key, work, due_ms, every_ms, created_at_ms } onErr
 
 /-- Read-only query listing up to `limit` pending job ids due by `now_ms`, earliest first.
 Because `JobRow` keeps `work` as raw text, unreadable poison-pill rows never block listing. -/
-def listDueM {E : Type} {eff : Effect} (now_ms : Int64) (limit : Nat) :
+def listDue {E : Type} {eff : Effect} (now_ms : Int64) (limit : Nat) :
     DbM eff Db E (List Int64) := do
   let colDue := JobRow.colDueMs q.layout
   let colSt := JobRow.colStatus q.layout
@@ -635,7 +635,7 @@ def ending? (r : JobRow) : Option (Ending W) :=
 
 /-- Write `r` over the row of its id, cut to fit, and tell `onEnd` in the same transaction if its
 job ended: the row written, if one was. Every transaction that changes a job writes through it. -/
-def writeM {E : Type} (onEnd : Ending W → TxnM Db E Unit) (r : JobRow) : TxnM Db E (Option JobRow) :=
+def write {E : Type} (onEnd : Ending W → TxnM Db E Unit) (r : JobRow) : TxnM Db E (Option JobRow) :=
   match q.fit r with
   | none => pure none
   | some rf => do
@@ -648,7 +648,7 @@ def writeM {E : Type} (onEnd : Ending W → TxnM Db E Unit) (r : JobRow) : TxnM 
 
 /-- Claim the job `id` at `now_ms`: lease it (`Config.claimed`), or fail it if its attempts are
 spent. A row whose work does not read is failed. -/
-def claimM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit) (id now_ms : Int64) :
+def claim {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit) (id now_ms : Int64) :
     TxnM Db E (Option (Job W)) := do
   match ← q.ref.get id with
   | none => pure none
@@ -657,7 +657,7 @@ def claimM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit) (id n
     | some j =>
       if j.status = .pending ∧ j.due_ms ≤ now_ms then
         let j' := cfg.claimed now_ms j
-        match ← q.writeM onEnd (q.encodeJobRow j') with
+        match ← q.write onEnd (q.encodeJobRow j') with
         | some rf =>
           let jw := { j' with note := rf.note }
           pure (if jw.status = .pending then some jw else none)
@@ -667,13 +667,13 @@ def claimM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit) (id n
       if raw.status = Status.pending.code ∧ raw.due_ms ≤ now_ms then do
         let dl := { raw with status := Status.failed.code, lease := raw.lease + 1,
                              note := cfg.clean "unreadable job payload" }
-        let _ ← q.writeM onEnd dl
+        let _ ← q.write onEnd dl
         pure none
       else pure none
 
 /-- Record the verdict `v` on the attempt `lease` of job `id` (`Config.finished`): whether it
 counted. -/
-def finishWithM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit)
+def finishWith {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit)
     (id lease now_ms : Int64) (v : Verdict) : TxnM Db E Bool := do
   match ← q.ref.get id with
   | none => pure false
@@ -682,27 +682,27 @@ def finishWithM {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit)
     | none => pure false
     | some j =>
       if j.status = .pending ∧ j.lease = lease then
-        return (← q.writeM onEnd (q.encodeJobRow (cfg.finished now_ms j v))).isSome
+        return (← q.write onEnd (q.encodeJobRow (cfg.finished now_ms j v))).isSome
       else pure false
 
 /-- Prune all terminal jobs (`.done`, `.failed`, `.cancelled`, including dead-lettered poison-pill
 rows) with `due_ms < cutoff_ms`, leaving every `.pending` job untouched. -/
-def pruneTerminalBeforeM {E : Type} (cutoff_ms : Int64) : TxnM Db E Nat :=
+def pruneTerminalBefore {E : Type} (cutoff_ms : Int64) : TxnM Db E Nat :=
   let colDue := JobRow.colDueMs q.layout
   let colSt := JobRow.colStatus q.layout
   q.ref.deleteWhereCount ((colSt.ne Status.pending.code).and (colDue.lt cutoff_ms))
 
 /-- Cancel the pending job under `key`, if any. -/
-def cancelM {E : Type} (onEnd : Ending W → TxnM Db E Unit) (key : String) : TxnM Db E Bool := do
+def cancel {E : Type} (onEnd : Ending W → TxnM Db E Unit) (key : String) : TxnM Db E Bool := do
   match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq key) .pk 1 with
   | r :: _ =>
     if r.status = Status.pending.code then
-      return (← q.writeM onEnd { r with status := Status.cancelled.code, lease := r.lease + 1 }).isSome
+      return (← q.write onEnd { r with status := Status.cancelled.code, lease := r.lease + 1 }).isSome
     else pure false
   | [] => pure false
 
 /-- Look up the job under `key`, if any. Works in both `QueryM` and `TxnM`. -/
-def findM {E : Type} {eff : Effect} (key : String) : DbM eff Db E (Option (Job W)) := do
+def find {E : Type} {eff : Effect} (key : String) : DbM eff Db E (Option (Job W)) := do
   match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq key) .pk 1 with
   | r :: _ => pure (q.decodeJobRow r)
   | [] => pure none

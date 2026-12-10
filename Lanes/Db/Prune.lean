@@ -25,22 +25,22 @@ structure PruneTask (S E : Type) [Tables S] where
   run : Int64 → TxnM S E Nat
 
 /-- Prune terminal jobs (`.done`, `.failed`, `.cancelled`) older than `retention_ms` via
-`Jobs.Queue.pruneTerminalBeforeM`. -/
+`Jobs.Queue.pruneTerminalBefore`. -/
 def PruneTask.jobs {S E W : Type} [Tables S] (q : Jobs.Queue S W)
     (name : String := "prune.jobs") (interval_ms : Nat := 60_000)
     (retention_ms : Nat := 7 * 24 * 60 * 60 * 1000) : PruneTask S E where
   name := name
   interval_ms := interval_ms
   retention_ms := retention_ms
-  run := fun cutoff_ms => q.pruneTerminalBeforeM cutoff_ms
+  run := fun cutoff_ms => q.pruneTerminalBefore cutoff_ms
 
-/-- Prune idempotency keys older than `retention_ms` via `Keys.pruneBeforeM`. -/
+/-- Prune idempotency keys older than `retention_ms` via `Keys.pruneBefore`. -/
 def PruneTask.keys {S E A : Type} [Tables S] (k : Keys S A)
     (name : String := "prune.keys") (interval_ms : Nat := 60_000)
     (retention_ms : Nat := 7 * 24 * 60 * 60 * 1000) : PruneTask S E where
   name := name
   interval_ms := interval_ms
   retention_ms := retention_ms
-  run := fun cutoff_ms => k.pruneBeforeM cutoff_ms
+  run := fun cutoff_ms => k.pruneBefore cutoff_ms
 
 end Lanes.Db

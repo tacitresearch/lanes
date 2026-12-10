@@ -367,32 +367,30 @@ theorem match?_link {α : Type} (rp : RoutePath α) (a : α) :
 end RoutePath
 
 /-- Typed query parameter extractor and printer. -/
-structure QuerySpec (β : Type) where
+structure Query (β : Type) where
   parse : List (String × String) → Except String β
   print : β → List (String × String)
 
-abbrev QueryParam := QuerySpec
+namespace Query
 
-namespace QuerySpec
-
-def unit : QuerySpec Unit where
+def unit : Query Unit where
   parse _ := .ok ()
   print _ := []
 
-def optString (key : String) : QuerySpec (Option String) where
+def optString (key : String) : Query (Option String) where
   parse qs := .ok ((qs.find? (·.1 == key)).map (·.2))
   print
     | none => []
     | some v => [(key, v)]
 
-def reqString (key : String) : QuerySpec String where
+def reqString (key : String) : Query String where
   parse qs :=
     match qs.find? (·.1 == key) with
     | some (_, v) => .ok v
     | none => .error s!"missing query parameter `{key}`"
   print v := [(key, v)]
 
-def optNat (key : String) : QuerySpec (Option Nat) where
+def optNat (key : String) : Query (Option Nat) where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .ok none
@@ -404,7 +402,7 @@ def optNat (key : String) : QuerySpec (Option Nat) where
     | none => []
     | some n => [(key, toString n)]
 
-def reqNat (key : String) : QuerySpec Nat where
+def reqNat (key : String) : Query Nat where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .error s!"missing query parameter `{key}`"
@@ -414,7 +412,7 @@ def reqNat (key : String) : QuerySpec Nat where
       | none => .error s!"invalid nat query parameter `{key}`"
   print n := [(key, toString n)]
 
-def optInt64 (key : String) : QuerySpec (Option Int64) where
+def optInt64 (key : String) : Query (Option Int64) where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .ok none
@@ -426,7 +424,7 @@ def optInt64 (key : String) : QuerySpec (Option Int64) where
     | none => []
     | some n => [(key, Path.printInt64 n)]
 
-def reqInt64 (key : String) : QuerySpec Int64 where
+def reqInt64 (key : String) : Query Int64 where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .error s!"missing query parameter `{key}`"
@@ -442,7 +440,7 @@ private def parseBool? (s : String) : Option Bool :=
   | "false" | "0" | "no" => some false
   | _ => none
 
-@[no_expose] def optBool (key : String) : QuerySpec (Option Bool) where
+@[no_expose] def optBool (key : String) : Query (Option Bool) where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .ok none
@@ -454,7 +452,7 @@ private def parseBool? (s : String) : Option Bool :=
     | none => []
     | some b => [(key, if b then "true" else "false")]
 
-@[no_expose] def reqBool (key : String) : QuerySpec Bool where
+@[no_expose] def reqBool (key : String) : Query Bool where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .error s!"missing query parameter `{key}`"
@@ -465,7 +463,7 @@ private def parseBool? (s : String) : Option Bool :=
   print b := [(key, if b then "true" else "false")]
 
 /-- Boolean query flag defaulting to `default` when absent. -/
-@[no_expose] def flag (key : String) (default : Bool := false) : QuerySpec Bool where
+@[no_expose] def flag (key : String) (default : Bool := false) : Query Bool where
   parse qs :=
     match qs.find? (·.1 == key) with
     | none => .ok default
@@ -477,12 +475,12 @@ private def parseBool? (s : String) : Option Bool :=
   print b := if b == default then [] else [(key, if b then "true" else "false")]
 
 /-- Multi-valued string query parameter (`?tag=a&tag=b`). -/
-def manyString (key : String) : QuerySpec (List String) where
+def manyString (key : String) : Query (List String) where
   parse qs := .ok (qs.filterMap fun (k, v) => if k == key then some v else none)
   print vs := vs.map (key, ·)
 
 /-- Multi-valued `Int64` query parameter (`?id=1&id=2`). -/
-def manyInt64 (key : String) : QuerySpec (List Int64) where
+def manyInt64 (key : String) : Query (List Int64) where
   parse qs :=
     let vals := qs.filterMap fun (k, v) => if k == key then some v else none
     vals.mapM fun v =>
@@ -492,7 +490,7 @@ def manyInt64 (key : String) : QuerySpec (List Int64) where
   print ns := ns.map fun n => (key, Path.printInt64 n)
 
 /-- Combine two query specs into a pair. -/
-def both {α β : Type} (a : QuerySpec α) (b : QuerySpec β) : QuerySpec (α × β) where
+def both {α β : Type} (a : Query α) (b : Query β) : Query (α × β) where
   parse qs := do
     let va ← a.parse qs
     let vb ← b.parse qs
@@ -500,7 +498,7 @@ def both {α β : Type} (a : QuerySpec α) (b : QuerySpec β) : QuerySpec (α ×
   print x := a.print x.1 ++ b.print x.2
 
 /-- Transform a query spec via a bijection or parser/printer pair. -/
-def map {α β : Type} (toB : α → β) (fromB : β → α) (q : QuerySpec α) : QuerySpec β where
+def map {α β : Type} (toB : α → β) (fromB : β → α) (q : Query α) : Query β where
   parse qs := (q.parse qs).map toB
   print b := q.print (fromB b)
 
@@ -509,7 +507,7 @@ private def encodeQuery (pairs : List (String × String)) : String :=
   if pairs.isEmpty then ""
   else "?" ++ "&".intercalate (pairs.map fun (k, v) => percentEncode k ++ "=" ++ percentEncode v)
 
-end QuerySpec
+end Query
 
 /-- How a router handles a trailing slash (decoded as a trailing `""` path segment). -/
 inductive TrailingSlashPolicy where
@@ -545,77 +543,77 @@ never protocol-relative (`//…`). Returns `none` otherwise. -/
     match req.path.reverse with
     | "" :: rest =>
       let clean := rest.reverse.dropWhile (· == "")
-      some ("/" ++ "/".intercalate (clean.map percentEncode) ++ QuerySpec.encodeQuery req.query)
+      some ("/" ++ "/".intercalate (clean.map percentEncode) ++ Query.encodeQuery req.query)
     | _ => none
   | .strict | .strip => none
 
 end TrailingSlashPolicy
 
 /-- A typed HTTP route combining method, `RoutePath` (exact or terminal catch-all), and typed
-`QuerySpec` parameters. -/
-structure TypedRoute (α : Type) (β : Type := Unit) where
+`Query` parameters. -/
+structure Route (α : Type) (β : Type := Unit) where
   method : Method
   path : RoutePath α
-  query : QuerySpec β
+  query : Query β
 
-namespace TypedRoute
+namespace Route
 
-def get {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.get, .exact p, .unit⟩
-def head {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.head, .exact p, .unit⟩
-def post {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.post, .exact p, .unit⟩
-def put {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.put, .exact p, .unit⟩
-def patch {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.patch, .exact p, .unit⟩
-def delete {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.delete, .exact p, .unit⟩
-def options {α : Type} (p : Path α) : TypedRoute α Unit := ⟨.options, .exact p, .unit⟩
+def get {α : Type} (p : Path α) : Route α Unit := ⟨.get, .exact p, .unit⟩
+def head {α : Type} (p : Path α) : Route α Unit := ⟨.head, .exact p, .unit⟩
+def post {α : Type} (p : Path α) : Route α Unit := ⟨.post, .exact p, .unit⟩
+def put {α : Type} (p : Path α) : Route α Unit := ⟨.put, .exact p, .unit⟩
+def patch {α : Type} (p : Path α) : Route α Unit := ⟨.patch, .exact p, .unit⟩
+def delete {α : Type} (p : Path α) : Route α Unit := ⟨.delete, .exact p, .unit⟩
+def options {α : Type} (p : Path α) : Route α Unit := ⟨.options, .exact p, .unit⟩
 
 /-- Terminal catch-all `GET` route (`/files/*path`). -/
-@[no_expose] def catchAllGet {α : Type} (p : Path α) : TypedRoute (α × List Slug) Unit :=
+@[no_expose] def catchAllGet {α : Type} (p : Path α) : Route (α × List Slug) Unit :=
   ⟨.get, .catchAll p, .unit⟩
 
 /-- Attach typed query parameter extraction to a route. -/
-def withQuery {α β : Type} (r : TypedRoute α Unit) (q : QuerySpec β) : TypedRoute α β :=
+def params {α β : Type} (r : Route α Unit) (q : Query β) : Route α β :=
   { method := r.method, path := r.path, query := q }
 
 /-- Prefix a route under a mounted sub-router's clean path segments (preserving `link`). -/
-@[no_expose] def under {α β : Type} (segs : List String) (r : TypedRoute α β)
-    (hc : ∀ s ∈ segs, Segment.Clean s := by decide) : TypedRoute α β :=
+@[no_expose] def under {α β : Type} (segs : List String) (r : Route α β)
+    (hc : ∀ s ∈ segs, Segment.Clean s := by decide) : Route α β :=
   { r with path := r.path.prefixList segs hc }
 
-def matchPath? {α β : Type} (r : TypedRoute α β) (segs : List String) : Option α :=
+def matchPath? {α β : Type} (r : Route α β) (segs : List String) : Option α :=
   r.path.parseExact segs
 
-def match? {α β : Type} (r : TypedRoute α β) (req : Request) : Option (α × Except String β) :=
+def match? {α β : Type} (r : Route α β) (req : Request) : Option (α × Except String β) :=
   if req.method = r.method then
     (r.path.parseExact req.path).map fun a => (a, r.query.parse req.query)
   else none
 
-def link {α β : Type} (r : TypedRoute α β) (a : α) : String :=
+def link {α β : Type} (r : Route α β) (a : α) : String :=
   r.path.link a
 
-@[no_expose] def linkWithQuery {α β : Type} (r : TypedRoute α β) (a : α) (b : β) : String :=
-  r.link a ++ QuerySpec.encodeQuery (r.query.print b)
+@[no_expose] def linkWithParams {α β : Type} (r : Route α β) (a : α) (b : β) : String :=
+  r.link a ++ Query.encodeQuery (r.query.print b)
 
-/-- **Any link printed by a `TypedRoute` (exact, `.catchAll`, or mounted `.under`) matches back
+/-- **Any link printed by a `Route` (exact, `.catchAll`, or mounted `.under`) matches back
 to the exact value it was printed from.** -/
-theorem match?_link {α β : Type} (r : TypedRoute α β) (a : α) (req : Request)
+theorem match?_link {α β : Type} (r : Route α β) (a : α) (req : Request)
     (hm : req.method = r.method) (hp : req.path = r.path.print a) :
     r.match? req = some (a, r.query.parse req.query) := by
   simp [match?, hm, hp, RoutePath.match?_link]
 
-/-- `TypedRoute.under` prepends the mount prefix to `TypedRoute.link`. -/
+/-- `Route.under` prepends the mount prefix to `Route.link`. -/
 theorem under_link {α β : Type} (segs : List String) (hc : ∀ s ∈ segs, Segment.Clean s)
-    (r : TypedRoute α β) (a : α) :
+    (r : Route α β) (a : α) :
     (r.under segs hc).link a =
       "/" ++ "/".intercalate ((segs ++ r.path.print a).map percentEncode) := by
   simp [under, link, RoutePath.link, RoutePath.prefixList_print]
 
 /-- The segments of a link decode to the path the route printed, whatever characters it has. -/
-theorem decode_link_segments {α β : Type} (r : TypedRoute α β) (a : α) :
+theorem decode_link_segments {α β : Type} (r : Route α β) (a : α) :
     ((r.path.print a).map percentEncode).mapM (percentDecode ·) = some (r.path.print a) := by
   induction r.path.print a with
   | nil => rfl
   | cons s rest ih => simp [List.mapM_cons, percentDecode_percentEncode, ih]
 
-end TypedRoute
+end Route
 
 end Lanes.Http

@@ -15,7 +15,7 @@ namespace Lanes.Db.Memory
 
 /-- The store's tracked run is `DbM.runViaSql` with the changes and the spans beside it. -/
 theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool)
-    (moment : Moment) (ids : Nat → Int64) (t : DbM eff S E α) (i : Nat) (db : Db) :
+    (moment : Moment) (ids : Nat → Int64) (t : DbM eff S E α) (i : Nat) (db : Raw) :
     (runDbMTracked trackChanges moment ids t i db).map (fun r => (r.1, r.2.1, r.2.2.1)) =
       t.runViaSql moment ids i db := by
   induction t generalizing i db with

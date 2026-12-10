@@ -18,7 +18,7 @@ namespace Lanes.Db.CallFlow
 structure Config where
   attempts_max : Nat := 5
   backoff_ms : Nat := 10
-  backoffMax_ms : Nat := 200
+  backoff_max_ms : Nat := 200
   deadline_ms : Option Nat := none
   deriving DecidableEq, Repr
 
@@ -51,7 +51,7 @@ def decide {E A : Type} (cfg : Config) (st : RetryState) (now_ms jitter : Nat) (
   match Retry.next cfg.attempts_max st.attempt a with
   | some r => .done r
   | none =>
-    let wait := Retry.backoff_ms cfg.backoff_ms cfg.backoffMax_ms st.attempt jitter
+    let wait := Retry.backoff_ms cfg.backoff_ms cfg.backoff_max_ms st.attempt jitter
     let overBudget := match cfg.deadline_ms with
       | none => false
       | some d => d ≤ (now_ms - st.started_ms) + wait
@@ -89,7 +89,7 @@ theorem decide_unknown {E A : Type} (cfg : Config) (st : RetryState) (now_ms jit
 theorem decide_wait_le {E A : Type} {cfg : Config} {st next : RetryState}
     {now_ms jitter wait : Nat} {a : Attempt E A}
     (h : decide cfg st now_ms jitter a = .retry wait next) :
-    wait ≤ cfg.backoffMax_ms ∧ st.attempt + 1 < cfg.attempts_max ∧ next.ids = st.ids := by
+    wait ≤ cfg.backoff_max_ms ∧ st.attempt + 1 < cfg.attempts_max ∧ next.ids = st.ids := by
   unfold decide at h
   cases hnext : Retry.next cfg.attempts_max st.attempt a with
   | some _ => simp [hnext] at h

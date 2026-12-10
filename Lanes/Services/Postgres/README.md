@@ -10,7 +10,7 @@ Status: **checked: model plus oracle**.
   read-only queries (`Script.lean`). IO, which only
   performs: `IO/Engine.lean` (`Loop`-backed transport, HA multi-host
   failover with `targetSessionAttrs`, `CancelRequest`), the one typed store driver `IO/Core.lean`
-  (`DbM` with 1-RTT pipelining and `Script` jobs, on HTTP core loops via `Typed.onCores` or on
+  (`DbM` with 1-RTT pipelining and `Script` jobs, on HTTP core loops via `Postgres.onCores` or on
   the runner a `Database` owns), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
   application's `main` chooses (`Database.store`, a `Db.Store`, `Lanes/Db/Backend.lean`).
 - **Model**: the typed `DbM` store, `Lanes/Db/DbMModel.lean`, for `Postgres.Database`. An application keeps

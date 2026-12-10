@@ -15,7 +15,7 @@ public import Lanes.Data.Secret
 Sign-in with another service: OAuth 2.0's authorization code flow with PKCE (RFC 6749 §4.1,
 RFC 7636), and OpenID Connect on it, as pure decisions. `Lanes/Web/IO/SignIn.lean` performs them:
 it draws the random bytes and calls the provider, while `Lanes/Web/Auth/Rows.lean` claims callback
-states durably in the store (`OAuthStates.claimM`).
+states durably in the store (`OAuthStates.claim`).
 
 A sign-in begun is a `Ticket`, a random `state` with its provider and expiry, which the browser
 keeps in a cookie under the server's tag: the server keeps nothing for it, so beginnings, however

@@ -56,12 +56,12 @@ structure Faults where
   statuses : List Payments.Status := [.succeeded]
   places : List Ask := [.place "k" 0 5]
 
-def fresh (d : Held) : IntentId := s!"pi_{d.inner.inner.things.length + 7}"
+def fresh (d : Held) : IntentId := s!"pi_{d.inner.inner.resources.length + 7}"
 
 def app (f : Faults) :=
   service config front 2 (fun d _ => .made (fresh d) .processing :: f.refusals) f.places
     (fun d =>
-      (d.inner.inner.things.flatMap fun t =>
+      (d.inner.inner.resources.flatMap fun t =>
         f.statuses.map fun st => (⟨t.id, st, t.params⟩, [.hook ⟨t.id, st, t.params⟩]))
       ++ d.inner.inner.unseen.map fun (_, p) =>
         (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]))
@@ -69,7 +69,7 @@ def app (f : Faults) :=
 
 def orders (s : St) : List Order := s.db.orders.entries.map (·.2)
 def jobs (s : St) : List (Job Charge) := Lease.jobs charges s.db
-def things (s : St) := s.outside.inner.inner.things
+def resources (s : St) := s.outside.inner.inner.resources
 def view (s : St) : Lease.View Charge (Payments.Answer IntentId) :=
   Lease.World.view charges s
 
@@ -83,7 +83,7 @@ def claims : List (Check.Property St) :=
     .always "every order has its charge job" fun s =>
       (orders s).all fun o => (jobs s).any fun j => j.id == o.id && j.work.order == o.id,
     .always "an order paid has a payment that succeeded" fun s =>
-      (orders s).all fun o => o.status != Status.paid || (things s).any fun t =>
+      (orders s).all fun o => o.status != Status.paid || (resources s).any fun t =>
         t.params.order == o.id && t.state == .succeeded ]
 
 def witnesses (f : Faults) : List (Check.Property St) :=
@@ -92,7 +92,7 @@ def witnesses (f : Faults) : List (Check.Property St) :=
       (jobs s).any (·.status == .done) && (orders s).any (·.stripeChargeId.isSome) ]
   ++ (if f.service.crashes > 0 || f.service.callUnknowns > 0 then
     [.sometimes "a second attempt calls under the first one's key, and no second payment is made"
-      fun s => s.nextCall == 2 && s.outside.slots.length == 1 && (things s).length == 1]
+      fun s => s.nextCall == 2 && s.outside.slots.length == 1 && (resources s).length == 1]
   else [])
   ++ (if f.service.storeUnknowns > 0 then
     [.sometimes "a call to the store is not answered, and commits late" fun s =>

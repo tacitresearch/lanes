@@ -35,7 +35,7 @@ def authTables : Schema :=
 
 def jobsTables : Schema := [Jobs.JobRow.table "jobs"]
 
-def onceTables : Schema := [Keys.KeyEntry.table "once_keys"]
+def onceTables : Schema := [Keys.Entry.table "once_keys"]
 
 def builtinTables : SchemaBuiltin → Schema
   | .auth => authTables

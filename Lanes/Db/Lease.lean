@@ -47,23 +47,23 @@ section Transactions
 variable {W Db E : Type} [Tables Db] (q : Queue Db W) (cfg : Jobs.Config)
   (onEnd : Ending W → TxnM Db E Unit)
 
-def claimEachM (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
+def claimEach (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
   | [] => pure []
   | id :: ids => do
-    let job ← q.claimM cfg onEnd id now_ms
-    return job.toList ++ (← claimEachM now_ms ids)
+    let job ← q.claim cfg onEnd id now_ms
+    return job.toList ++ (← claimEach now_ms ids)
 
 /-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first. -/
-def claimDueM (limit : Nat) : TxnM Db E (List (Job W)) := do
+def claimDue (limit : Nat) : TxnM Db E (List (Job W)) := do
   let now_ms ← DbM.nowMs
-  let ids ← q.listDueM now_ms (min limit cfg.batch_max)
-  claimEachM q cfg onEnd now_ms ids
+  let ids ← q.listDue now_ms (min limit cfg.batch_max)
+  claimEach q cfg onEnd now_ms ids
 
 /-- Record `verdict` for the attempt `job.lease` of `job.id` at the transaction's moment, and when
 counted (`true`) with `answer = some a`, run `onAnswer job a verdict` in the same transaction. -/
-def finishM {A : Type} (job : Job W) (verdict : Verdict) (answer : Option A := none)
+def finish {A : Type} (job : Job W) (verdict : Verdict) (answer : Option A := none)
     (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) : TxnM Db E Bool := do
-  let counted ← q.finishWithM cfg onEnd job.id job.lease (← DbM.nowMs) verdict
+  let counted ← q.finishWith cfg onEnd job.id job.lease (← DbM.nowMs) verdict
   match counted, answer with
   | true, some a =>
     onAnswer job a verdict
@@ -81,8 +81,8 @@ def cmdHandler {A : Type}
     (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
     CmdHandler Db E (Cmd W A) where
   run
-    | .claim limit => claimDueM q cfg onEnd limit
-    | .finish job verdict answer => finishM q cfg onEnd job verdict answer onAnswer
+    | .claim limit => claimDue q cfg onEnd limit
+    | .finish job verdict answer => finish q cfg onEnd job verdict answer onAnswer
 
 end Transactions
 
@@ -90,7 +90,7 @@ section Programs
 
 /-- What a finish that ended so leaves: its result, or `none` to try it again. Only a finish
 that may not have run for a passing reason is tried again: a conflict, a store that could not
-serve, or a lost `COMMIT` (a finish counts once, `Queue.finishWithM_once`). -/
+serve, or a lost `COMMIT` (a finish counts once, `Queue.finishWith_once`). -/
 def again {E W : Type} : Outcome E Bool → Option (Result W)
   | .ok counted => some (.finished counted)
   | .aborted _ => some .abandoned
@@ -109,7 +109,7 @@ def record (job : Job W) (verdict : Verdict) (tries : Nat) (answer : Option A :=
   match tries with
   | 0 => .done .abandoned
   | tries + 1 =>
-    .txn (finishM q cfg.jobs onEnd job verdict answer onAnswer) fun o =>
+    .txn (finish q cfg.jobs onEnd job verdict answer onAnswer) fun o =>
       match again o with
       | some result => .done result
       | none => record job verdict tries answer onAnswer
@@ -128,7 +128,7 @@ def program (start : Start W)
     Program Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>
-    .txn (claimDueM q cfg.jobs onEnd limit) fun
+    .txn (claimDue q cfg.jobs onEnd limit) fun
       | .ok jobs => .done (.claimed jobs)
       | .aborted _ | .failed _ | .unknown _ => .done (.claimed [])
   | .attempt job => attempt q cfg onEnd job onAnswer

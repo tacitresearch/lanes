@@ -24,7 +24,7 @@ open Lanes.Db Std.Async
 /-- Runtime options for serving a `Router S Cmd E C A` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
 `.call` and `.compute` offload off the core thread. -/
-structure ServeOptions (C : Type := Empty) (A : Type := Empty) where
+structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps; any durable
   idempotency key belongs inside `C`. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := fun _ _ => pure .unknown

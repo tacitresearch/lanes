@@ -12,7 +12,7 @@ namespace Shop
 open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 
 abbrev Held := Effects.Model Jobs.Run IntentId Payments.Status Charge
-abbrev Event := Effects.Report IntentId Payments.Status Charge
+abbrev Event := Effects.Event IntentId Payments.Status Charge
 
 /-- The payment service behind idempotency keys, its answers read as the shop reads Stripe's. -/
 def stripe (maxDeliveries : Nat := 1) :

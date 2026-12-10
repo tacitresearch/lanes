@@ -244,7 +244,7 @@ MUTANTS = [
      "        finish (Ops.answer endpoint (← ops.health p) \"\")",
      "        submit request fun _ => pure ()\n        finish (Ops.answer endpoint (← ops.health p) \"\")"),
     ("ops: a request id of any length is taken from the client", "Lanes/Web/IO/Ops.lean",
-     "(RequestId.accept? config.requestIdMax)", "(RequestId.accept? (config.requestIdMax + 1000))"),
+     "(RequestId.accept? config.requestId_max)", "(RequestId.accept? (config.requestId_max + 1000))"),
     ("ops: the response is not tagged with its request id", "Lanes/Web/IO/Ops.lean",
      "    answer (if config.requestIds then RequestId.tag id response else response)",
      "    answer response"),

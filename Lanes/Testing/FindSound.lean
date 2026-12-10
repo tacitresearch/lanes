@@ -12,13 +12,13 @@ public import Lanes.Testing.FindDb
 
 namespace Lanes.Find
 
-open Db
+open Lanes.Db
 
-namespace Typed
+namespace Db
 
 /-- **A typed counterexample is a real one**: the `DbM` handler does not preserve the invariant. -/
 theorem Counterexample.refutes {S E Q A : Type} [Lanes.Db.Tables S] {h : Moment → Q → DbM .write S E A}
-    {cs : List (Db.Invariant S)} (e : Counterexample h cs) :
+    {cs : List (Lanes.Db.Invariant S)} (e : Counterexample h cs) :
     ¬ ∀ m q db ids i a db' i', All cs db → (h m q).run m ids i db = .ok (a, db', i') → All cs db' :=
   fun hp => e.breaks (hp e.moment e.request e.before (idStream e.ids) 0 e.answer e.after e.nextId e.holds e.runs)
 
@@ -123,6 +123,6 @@ theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped =
 
 end Problem
 
-end Typed
+end Db
 
 end Lanes.Find

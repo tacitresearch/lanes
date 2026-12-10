@@ -69,7 +69,7 @@ structure OpsConfig where
   /-- Answer every request with an `X-Request-Id`: the client's if it is well formed, else a
   new one. The access log carries it either way. -/
   requestIds : Bool := false
-  requestIdMax : Nat := 64
+  requestId_max : Nat := 64
   /-- Extract a valid W3C `traceparent` header into the structured access log (arbitrary values are
   ignored so untrusted headers never enter the log). -/
   traceContext : Bool := false

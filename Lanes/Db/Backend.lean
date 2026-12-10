@@ -62,7 +62,7 @@ Answered committed only when it ran to its end and committed, and answered faile
 effect) only when it was refused a thread, threw, or ran to its end failed — never while it may
 still run (`expired` / `stopped` → `unknown`). -/
 def Offloaded.classify {E A : Type} (ran : Option (Outcome E A)) :
-    Runtime.Offload.Told Unit → Outcome E A
+    Runtime.Offload.Outcome Unit → Outcome E A
   | .done () =>
     match ran with
     | some out => out
@@ -73,12 +73,12 @@ def Offloaded.classify {E A : Type} (ran : Option (Outcome E A)) :
   | .stopped => .unknown "offloaded call interrupted by server stop"
 
 theorem Offloaded.classify_committed {E A : Type} {ran : Option (Outcome E A)}
-    {told : Runtime.Offload.Told Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
+    {told : Runtime.Offload.Outcome Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
     told = .done () ∧ ran = some (.ok a) := by
   cases told <;> cases ran <;> simp_all [Offloaded.classify]
 
 theorem Offloaded.classify_failed {E A : Type} {ran : Option (Outcome E A)}
-    {told : Runtime.Offload.Told Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
+    {told : Runtime.Offload.Outcome Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
     told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) := by
   cases told <;> cases ran <;> simp_all [Offloaded.classify]
 
@@ -113,7 +113,7 @@ def watch {β : Type} (store : Store S E) (kind : String) (moment : Moment) (q :
   | none => pure (.failed (.refused "this store watches no query"))
 
 /-- Pure zero-table driver over `[Tables S]` (`Db.Choice.none`), evaluating pure queries against an
-empty `Db` and refusing writes. -/
+empty `Raw` and refusing writes. -/
 def emptyDriver (S E : Type) [Tables S] : Driver S (fun R => String × TxnM S E R) E where
   query := fun _ _ moment q onDone =>
     let out : Outcome E _ := match q.runViaSql moment (fun n => Int64.ofNat (n + 1)) 0 {} with

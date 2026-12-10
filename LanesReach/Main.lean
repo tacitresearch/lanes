@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lean
 import LanesCli.Lint
-import LanesReach.Baseline
 import LanesReach.Graph
 import LanesReach.Names
 
@@ -30,7 +29,6 @@ structure Args where
   only : Option String := none
   /-- In the report, list the unused definitions too. -/
   unused : Bool := false
-  fix : Bool := false
   json : Bool := false
   /-- Run on `LanesReach/Fixture/` and compare with what is expected. -/
   fixture : Bool := false
@@ -42,7 +40,7 @@ structure Args where
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach --app <dir> [--fix] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
+  "lanesReach --app <dir> [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
   | [], a =>
@@ -53,7 +51,6 @@ def parseArgs : List String → Args → Except String Args
   | "--public-roots" :: rest, a => parseArgs rest { a with publicRoots := true }
   | "--only" :: path :: rest, a => parseArgs rest { a with only := some path }
   | "--unused" :: rest, a => parseArgs rest { a with unused := true }
-  | "--fix" :: rest, a => parseArgs rest { a with fix := true }
   | "--json" :: rest, a => parseArgs rest { a with json := true }
   | "--fixture" :: rest, a => parseArgs rest { a with fixture := true }
   | "--names" :: rest, a => parseArgs rest { a with names := true }
@@ -257,8 +254,8 @@ def Unrun.json (package : String) (module : Option Name) (v : Unrun) : String :=
   "{" ++ s!"\"name\":\"proved-runs\",\"kind\":\"check\",\"status\":\"failed\","
     ++ s!"\"detail\":{Lint.jsonString v.describe},\"data\":\{{data}}" ++ "}"
 
-/-- A finding that is no violation of the rule: a baseline line no one can read or that allows
-nothing, a gated theorem that was not read. -/
+/-- A finding that is no violation of `proved-runs`: a missing `main`, an unnamed Markdown
+reference, a gated theorem that was not read, or a write-set bypass. -/
 structure ListFinding where
   path : String
   message : String
@@ -308,8 +305,8 @@ def twinsFixture : List (String × Bool) :=
    ("twins: a comment that says code is kept, by line",
       Twins.keptLines "a\nLegacy fallback\nkept for existing tests\n\nDeprecated: use b\nkeeps" == [2, 3, 5])]
 
-/-- `lanes lint` on a small copy of this repository's shape: a pair outside the baseline and a
-comment over its count are findings, the baselines allow them, and `--fix` only removes. -/
+/-- `lanes lint` on a small copy of this repository's shape: every twin pair under `Lanes/` or
+`examples/` and every kept-code comment under `Lanes/` is a finding. -/
 def lintFixture : IO (List (String × Bool)) := do
   IO.FS.withTempDir fun root => do
     let write := fun (path text : String) => do
@@ -321,24 +318,17 @@ def lintFixture : IO (List (String × Bool)) := do
     write "Lanes.lean" ""
     write "LanesCli/Layers.lean" ""
     write "Lanes/A.lean" "namespace A\n/-- Legacy. -/\ndef step := 1\ndef stepTyped := 2\nend A\n"
-    let bare ← twins {}
-    write Twins.baselinePath "A.step A.stepTyped\nA.gone A.goneE\n"
-    write Twins.keptBaselinePath "Lanes/A.lean 3\n"
-    let stale ← twins {}
-    let fixed ← twins { fix := true }
-    let pairs ← IO.FS.readFile (root / Twins.baselinePath)
-    let counts ← IO.FS.readFile (root / Twins.keptBaselinePath)
-    write "Lanes/A.lean" "namespace A\n/-- Legacy. -/\ndef step := 1\ndef stepTyped := 2\ndef stepNew := 3\nend A\n"
-    let grown ← twins { fix := true }
+    write "examples/app/B.lean" "namespace B\n/-- Legacy. -/\ndef run := 1\ndef runNew := 2\nend B\n"
+    let found ← twins {}
+    let afterFix ← twins { fix := true }
+    write "Lanes/A.lean" "namespace A\ndef step := 1\nend A\n"
+    write "examples/app/B.lean" "namespace B\ndef run := 1\nend B\n"
+    let clean ← twins {}
     return [
-      ("lint twins: with no baseline the pair and the comment are findings",
-        bare == [("Lanes/A.lean", 4), ("Lanes/A.lean", 2)]),
-      ("lint twins: a baseline allows them, and one above the code is a finding of each list",
-        stale == [(Twins.baselinePath, 1), (Twins.keptBaselinePath, 1)]),
-      ("lint twins: --fix drops the pair that is gone and lowers the count",
-        fixed.isEmpty && pairs == "A.step A.stepTyped\n" && counts == "Lanes/A.lean 1\n"),
-      ("lint twins: --fix adds no pair",
-        grown == [("Lanes/A.lean", 5)])]
+      ("lint twins: twin pairs under `Lanes/` and `examples/` and kept-code comments under `Lanes/` are findings",
+        found == [("Lanes/A.lean", 4), ("examples/app/B.lean", 4), ("Lanes/A.lean", 2)]),
+      ("lint twins: `--fix` suppresses nothing, and deleting the predecessor and comment clears findings",
+        afterFix == found && clean.isEmpty)]
 
 def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
   for name in args.why do
@@ -432,10 +422,7 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   let facts ← load package
   let analysis := analyse facts package.roots package.gated
   explain args facts analysis
-  let (comments, entries, unreadable) :=
-    parse ((← Generated.readIfExists (root / baselinePath)).getD "")
-  let mut findings : List ListFinding := unreadable.map fun line =>
-    ⟨baselinePath, s!"line {line} is not `package name reason`, or gives a name again"⟩
+  let mut findings : List ListFinding := []
   unless facts.env.contains `main do findings := findings ++ [⟨dir, "it has no `main`"⟩]
   let docs ← (← Names.markdown (root / dir)).mapM fun (file : String) =>
     return (s!"{dir}/{file}", ← IO.FS.readFile (root / dir / file))
@@ -451,28 +438,16 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
     findings := findings ++ [⟨file, s!"write-set bypass: `{b.caller}` directly references `{b.target}` "
       ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Spec`"⟩]
   let unrun := analysis.unrun.toList
-  let listed := fun (name : String) => entries.any fun e => e.package == package.name && e.name == name
-  let open_ := unrun.filter fun v => !listed v.definition.toString
-  let gone := stale package.name entries fun name => unrun.any (·.definition.toString == name)
-  let mut fixed := []
-  unless gone.isEmpty do
-    if args.fix then
-      IO.FS.writeFile (root / baselinePath) (render comments (entries.filter (!gone.contains ·)))
-      fixed := [s!"{baselinePath}: {gone.length} lines that allow nothing now"]
-    else
-      findings := findings ++ gone.map fun e => ⟨baselinePath, s!"`{e.name}` allows nothing now: "
-        ++ s!"run `lake exe lanesReach --fix --app {dir}`"⟩
-  let failed := open_.length + findings.length
+  let failed := unrun.length + findings.length
   if args.json then
-    IO.println ("[" ++ ",".intercalate (open_.map (fun v =>
+    IO.println ("[" ++ ",".intercalate (unrun.map (fun v =>
       v.json package.name (moduleOf facts.env v.definition)) ++ findings.map (·.json)) ++ "]")
   else
-    for line in fixed do IO.println s!"fixed {line}"
-    for v in open_ do IO.println s!"[proved-runs] {v.describe}"
+    for v in unrun do IO.println s!"[proved-runs] {v.describe}"
     for f in findings do IO.println s!"[reach-lists] {f.path}: {f.message}"
     IO.println s!"lanesReach: {package.name}: {package.gated.length} gated theorems, \
       {analysis.reached.size} constants reached from `main`, \
-      {unrun.length - open_.length} violations baselined, {failed} findings, \
+      {failed} findings, \
       {(← IO.monoMsNow) - start} ms"
   return if failed == 0 then 0 else 1
 

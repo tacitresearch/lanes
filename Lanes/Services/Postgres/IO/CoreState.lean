@@ -11,13 +11,13 @@ public import Lanes.Services.Postgres.Script
 public import Lanes.Services.Postgres.EngineState
 public import Lanes.Runtime.LoopPlace
 
-/-! Type-erased on-loop `DbMCore` state (`Step`, `Job`, `Want`, `Use`, `LineOf`, `Todo`) holding
+/-! Type-erased on-loop `Postgres.Core` state (`Step`, `Job`, `Want`, `Use`, `LineOf`, `Todo`) holding
 `BaseIO` callbacks and per-call `IO.Ref CallFlow.RetryState`, plus cancel/deadline/stop planners for
 `Lanes/Services/Postgres/IO/Core.lean`. -/
 
 @[expose] public section
 
-namespace Lanes.Postgres.Typed.DbMCore
+namespace Lanes.Postgres.Core
 
 open Lanes.Db Lanes.Runtime
 
@@ -25,7 +25,7 @@ def collectStaleCancels (now : Nat) (cancels : Std.HashMap UInt32 Wire.Cancel) :
   cancels.fold (init := []) fun acc sock c =>
     if c.timedOut now then sock :: acc else acc
 
-/-- One type-erased step of an on-loop `DbM` attempt. Lives in `Type 0` so one `DbMCore` drives
+/-- One type-erased step of an on-loop `DbM` attempt. Lives in `Type 0` so one `Postgres.Core` drives
 any `QueryM S β`, `TxnM S R`, or `watchQuery` directly on the HTTP core's `Loop`. -/
 inductive Step where
   | send (request : Request) (onReply : Reply → Step) (isCommit : Bool)
@@ -178,4 +178,4 @@ def collectStopFinishes {S : Type} (lines : List (Nat × LineOf S))
     let (s', o') := addTodo seen out item; seen := s'; out := o'
   return (out.toList, clearedPrune)
 
-end Lanes.Postgres.Typed.DbMCore
+end Lanes.Postgres.Core

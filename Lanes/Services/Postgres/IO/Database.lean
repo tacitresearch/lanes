@@ -17,16 +17,16 @@ public section
 
 namespace Lanes.Postgres
 
-open Std.Async Lanes.Db Lanes.Postgres.Typed
+open Std.Async Lanes.Db
 
 /-- What a `Postgres.Database` is opened with (`Database.open`). -/
 structure Database.Config where
   pool : Pool
   /-- The connections of the pool's `max` the database's runner holds; the HTTP cores split the
-  rest (`Typed.coreSlice`). At least 1. -/
+  rest (`Postgres.coreSlice`). At least 1. -/
   runner_max : Nat := 1
   /-- Each a file's name and its text, run once each, in the order of their names
-  (`Typed.migrateOnce`). -/
+  (`Postgres.migrateOnce`). -/
   migrations : List (String × String) := []
   /-- Where transactions draw fresh ids (`DbM.freshId`). -/
   source : Option Source := none
@@ -37,9 +37,9 @@ structure Database.Config where
   /-- How long a call waits for a connection of the pool. -/
   checkout_ms : Nat := 10000
   /-- The longest wait before the second attempt, doubled for each later one up to
-  `backoffMax_ms` (`Retry.backoff_ms`). -/
+  `backoff_max_ms` (`Retry.backoff_ms`). -/
   backoff_ms : Nat := 10
-  backoffMax_ms : Nat := 200
+  backoff_max_ms : Nat := 200
   /-- How each instance reads the commits' changes (`Live.Reader`). -/
   live : Live.Reader.Config := {}
   /-- Accept extra nullable or defaulted columns during startup schema verification for rolling
@@ -51,21 +51,21 @@ call that is not on an HTTP core, from `Database.open` until `Database.close`. -
 structure Database extends Database.Config where
   private runner : Runtime.Runner
   /-- The core on `runner`'s thread, used by no other. -/
-  private core : DbMCore
+  private core : Core
 
 namespace Database
 
 def Config.flowConfig (c : Database.Config) : CallFlow.Config :=
-  { attempts_max := c.attempts_max, backoff_ms := c.backoff_ms, backoffMax_ms := c.backoffMax_ms }
+  { attempts_max := c.attempts_max, backoff_ms := c.backoff_ms, backoff_max_ms := c.backoff_max_ms }
 
 /-- Open `c`, starting the runner its calls off the HTTP cores run on; refused when the pool's
-`max` cannot give the runner `runner_max` (`Typed.sliceProblem`). -/
+`max` cannot give the runner `runner_max` (`Postgres.sliceProblem`). -/
 def «open» (c : Database.Config) : IO Database := do
   if let some why := sliceProblem c.pool.policy.max c.runner_max 0 then
     throw (IO.userError s!"lanes: PostgreSQL: {why}")
   let (runner, core) ← Runtime.Runner.start {}
-    (DbMCore.openOnPlace c.pool (runnerPool c.pool.policy c.runner_max) c.source c.counts c.flowConfig
-      c.checkout_ms c.live.announced_max) DbMCore.hooks
+    (Core.openOnPlace c.pool (runnerPool c.pool.policy c.runner_max) c.source c.counts c.flowConfig
+      c.checkout_ms c.live.announced_max) Core.hooks
   return { c with runner, core }
 
 /-- Open a `Postgres.Database` with typed `Migration`s (including `Migration.ofOps`), compiling
@@ -80,7 +80,7 @@ def openMigrations (cfg : Client.Config) (migrations : List Migration) (before :
 
 /-- Primary target address for a core's loop: multi-host configs and `targetSessionAttrs` are
 supported directly on loops by `Wire.dialPlan`. -/
-def address (cfg : Client.Config) : Except String Typed.Target :=
+def address (cfg : Client.Config) : Except String Database.Target :=
   match Address.of cfg.host with
   | .ip (.v4 n) => .ok (.address ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩)
   | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
@@ -124,11 +124,11 @@ def problems (db : Database) (s : Script (List String)) : Async (List String) :=
 `liveTables` is non-empty, also ensures `lanes_announced` exists. -/
 def prepareSchema (db : Database) (schema : Schema) (liveTables : List String := []) :
     Async (List String) := do
-  let problems ← db.problems (Typed.prepare schema db.migrations (db.source.map (·.sequence)).toList
+  let problems ← db.problems (Postgres.prepare schema db.migrations (db.source.map (·.sequence)).toList
     db.allowExtraColumns)
   unless problems.isEmpty do return problems
   if liveTables.isEmpty then return []
-  match ← db.script Typed.ensureLiveTable with
+  match ← db.script Postgres.ensureLiveTable with
   | .ok true => return []
   | .ok false | .failed _ | .unknown _ => return [s!"cannot create {Live.table}"]
   | .aborted e => nomatch e
@@ -137,10 +137,10 @@ def prepareSchema (db : Database) (schema : Schema) (liveTables : List String :=
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/
 def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
-  backend := Typed.onCores S E db.pool db.runner_max db.source db.counts liveTables db.flowConfig
+  backend := Postgres.onCores S E db.pool db.runner_max db.source db.counts liveTables db.flowConfig
     db.checkout_ms db.live.announced_max
   runner := db.runner
-  onRunner := DbMCore.driver S E db.core liveTables
+  onRunner := Core.driver S E db.core liveTables
 
 /-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard; what stops it
 returns once its last read has been told and its task has joined cleanly. -/

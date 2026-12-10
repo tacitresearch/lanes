@@ -10,7 +10,7 @@ public import Init.Data.List.Lemmas
 Work in IO that a core's loop runs off its thread (issues #415, #555): the decisions that
 `Lanes/Web/IO/Cores.lean` performs, and their spec as a world (`World`, `step`). A call's work
 waits in one queue of the cores for one of a fixed set of threads, within one bound across the
-cores; what its waiter is told is `Told`, whatever the work returns.
+cores; what its waiter is told is `Outcome`, whatever the work returns.
 `Lanes/Runtime/OffloadSound.lean` proves it.
 -/
 
@@ -47,19 +47,19 @@ def drop (p : Pool α) : List α × Pool α :=
   (p.flying.map (·.2), { p with flying := [] })
 
 /-- What a call's work gave. -/
-inductive Outcome (β : Type) where
+inductive Ran (β : Type) where
   | done (result : β)
   /-- The work threw. -/
   | failed
   deriving DecidableEq, Repr
 
-/-- What the work's IO gave, as an outcome. -/
-def outcome : Except ε β → Outcome β
+/-- What the work's IO gave. -/
+def ran : Except ε β → Ran β
   | .ok result => .done result
   | .error _ => .failed
 
 /-- What a call's waiter is told, once. -/
-inductive Told (β : Type) where
+inductive Outcome (β : Type) where
   | done (result : β)
   | failed
   /-- Its deadline passed first. -/
@@ -70,7 +70,7 @@ inductive Told (β : Type) where
   | refused
   deriving DecidableEq, Repr
 
-def Outcome.told : Outcome β → Told β
+def Ran.outcome : Ran β → Outcome β
   | .done result => .done result
   | .failed => .failed
 
@@ -87,7 +87,7 @@ structure World where
   /-- The calls whose work a thread runs. -/
   started : List Nat := []
   /-- What the calls whose work ended gave, in order, which the core has not yet taken. -/
-  landed : List (Nat × Outcome Unit) := []
+  landed : List (Nat × Ran Unit) := []
   stopped : Bool := false
   arrived : Nat := 0
   /-- Told `refused`, with no call started. -/
@@ -107,9 +107,9 @@ inductive Event where
   threads; `late`, its clock says the call's deadline passed or the server stops before the core
   has told the call's waiter. -/
   | begin (others : Nat) (late : Bool)
-  /-- A call's work is done with `outcome`, and its thread gives back its place: any number,
+  /-- A call's work is done with `ran`, and its thread gives back its place: any number,
   one started or not. -/
-  | done (id : Nat) (outcome : Outcome Unit)
+  | done (id : Nat) (ran : Ran Unit)
   /-- The core takes the first result that landed: its request, if it still waits, is served. -/
   | land
   /-- A call's request waits past its deadline: any number. -/
@@ -134,11 +134,11 @@ def step (max threads : Nat) (w : World) : Event → World
       else if runs (w.stopped || late) (id ∈ w.pool.flying.map (·.1)) then
         { w with queued := rest, started := id :: w.started }
       else { w with queued := rest, running := w.running.erase id }
-  | .done id outcome =>
+  | .done id ran =>
     if id ∉ w.started then w
     else
       { w with running := w.running.erase id, started := w.started.erase id
-               landed := w.landed ++ [(id, outcome)] }
+               landed := w.landed ++ [(id, ran)] }
   | .land =>
     match w.landed with
     | [] => w

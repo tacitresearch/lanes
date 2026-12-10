@@ -136,10 +136,6 @@ def updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec) : TxnM Db E (List V) :=
   .write rfl ⟨t.updateWhereOp w sets, .of_table t (t.updateWhere_sql_sound w sets)⟩ .pure
 
-abbrev updateWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) : TxnM Db E (List V) :=
-  t.updateWhere w sets
-
 /-- Bulk `UPDATE t SET <sets> WHERE <w>` returning the number of updated rows. -/
 def updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec) : TxnM Db E Nat :=
@@ -160,10 +156,6 @@ def deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E (List V) :=
   .write rfl ⟨t.deleteWhereOp w, .of_table t (t.deleteWhere_sql_sound w)⟩ .pure
 
-abbrev deleteWhereReturning {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
-    TxnM Db E (List V) :=
-  t.deleteWhere w
-
 /-- Bulk `DELETE FROM t WHERE <w>` returning the number of deleted rows. -/
 def deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E Nat :=
@@ -174,12 +166,12 @@ end TableRef
 /-- A table of a schema holding no rows represents the empty map. -/
 theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : Schema)
     (h : schema.any (·.name == c.table.name) = true) :
-    c.Represents ∅ (Lanes.Db.Db.empty schema) where
-  holds := by simpa [Lanes.Db.Db.holds, Lanes.Db.Db.empty, List.any_map] using h
+    c.Represents ∅ (Lanes.Db.Raw.empty schema) where
+  holds := by simpa [Lanes.Db.Raw.holds, Lanes.Db.Raw.empty, List.any_map] using h
   keysMatch := fun _ hkv => by cases hkv
   rowsPerm := by
-    have hrows : (Lanes.Db.Db.empty schema).rows c.table.name = [] := by
-      simp only [Lanes.Db.Db.rows, Lanes.Db.Db.empty]
+    have hrows : (Lanes.Db.Raw.empty schema).rows c.table.name = [] := by
+      simp only [Lanes.Db.Raw.rows, Lanes.Db.Raw.empty]
       induction schema with
       | nil => rfl
       | cons t rest ih =>

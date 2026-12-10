@@ -12,7 +12,7 @@ public import Std.Data.HashMap
 /-!
 A connection to SQLite and the statements it keeps prepared (`Session`), and an attempt run on
 it to its end (`Session.attempt`): each answer is told to its stage, which says what to send
-next (`DbMStage.next`, `Lanes/Services/Sqlite/Attempt.lean`). It decides nothing of an attempt.
+next (`Stage.next`, `Lanes/Services/Sqlite/Attempt.lean`). It decides nothing of an attempt.
 At most `statements_max` texts are kept prepared; past them every one is let go, and prepared again
 when it is next sent.
 -/
@@ -73,7 +73,7 @@ def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := 
 partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Session)
     (query trackLive : Bool) (moment : Moment)
     (memo : IO.Ref CallFlow.RetryState) (drawOne : BaseIO (Option Int64)) :
-    DbMNext eff S E α → IO (DbMOutcome E α)
+    Next eff S E α → IO (AttemptOutcome E α)
   | .done a => do
     unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
     pure (.done a)
@@ -84,16 +84,16 @@ partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Se
     match CallFlow.takeId (← memo.get) idIdx with
     | some id =>
       s.attemptDbM query trackLive moment memo drawOne
-        (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
+        (Stage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
     | none =>
       match ← drawOne with
       | some id =>
         memo.modify (CallFlow.recordId · id)
         s.attemptDbM query trackLive moment memo drawOne
-          (DbMStage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
+          (Stage.advance query trackLive moment inTxn (idIdx + 1) seen changes spans (k id))
       | none =>
         s.attemptDbM query trackLive moment memo drawOne
-          (DbMStage.abortForIds (eff := eff) (S := S) (E := E) inTxn)
+          (Stage.abortForIds (eff := eff) (S := S) (E := E) inTxn)
   | .send request stage => do
     s.attemptDbM query trackLive moment memo drawOne
       (stage.next query trackLive moment (← s.ask request))

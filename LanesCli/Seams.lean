@@ -3,22 +3,15 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 
-/-! Seams for `lanes lint`: where an IO or classification seam is, and what a catch-all looks like. -/
+/-! Seams for `lanes lint`: where an IO seam is, and what a catch-all looks like. -/
 
 namespace Lanes.Cli.Seams
-
-def names : List String :=
-  ["classify", "answer", "interpret", "again"]
 
 def inIO (path : String) : Bool :=
   (path.splitOn "/").dropLast.contains "IO"
 
 def modifiers : List String :=
   ["private", "protected", "noncomputable", "partial", "unsafe", "public", "local", "scoped", "meta"]
-
-def declKeywords : List String :=
-  ["def", "abbrev", "theorem", "lemma", "instance", "structure", "inductive", "class",
-    "opaque", "axiom", "end", "mutual"]
 
 /-- Strip leading whitespace, `@[...]` attribute blocks (including multi-word ones), and
 declaration modifiers, returning the remaining whitespace-separated tokens. -/
@@ -44,46 +37,8 @@ def stripAttrsAndMods (line : String) : List String := Id.run do
   let rest := String.ofList (cs.extract i cs.size).toList
   return (rest.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
 
-/-- Whether a line declares a function of `names`. -/
-def declares (line : String) : Bool :=
-  match stripAttrsAndMods line with
-  | keyword :: name :: _ =>
-    let base := String.ofList (name.toList.takeWhile fun c =>
-      c.isAlphanum || c == '_' || c == '\'' || c == '.')
-    (keyword == "def" || keyword == "abbrev")
-      && names.contains ((base.splitOn ".").getLast?.getD "")
-  | _ => false
-
-/-- Whether a line begins a declaration or closes a block (`mutual`/`end`). -/
-def startsDecl (line : String) : Bool :=
-  match stripAttrsAndMods line with
-  | keyword :: _ => declKeywords.contains keyword
-  | [] => false
-
 def indent (line : String) : Nat :=
   (line.toList.takeWhile (· == ' ')).length
-
-/-- For each line of `code`, whether it is in a seam: every line of a file in a directory `IO`,
-and elsewhere the lines of a declaration of `names` (top-level or indented inside `mutual`), up to
-the next line at column 0 or another declaration at the same or lesser indentation. -/
-def seamLines (path : String) (lines : List String) : List Bool :=
-  if inIO path then lines.map fun _ => true
-  else (lines.foldl (init := ((none : Option Nat), #[])) fun (seamCol, acc) line =>
-    let seamCol :=
-      if line.trimAscii.isEmpty then seamCol
-      else
-        let col := indent line
-        if col == 0 then
-          if declares line then some 0
-          else if seamCol == some 0 && line.startsWith "|" then some 0
-          else none
-        else if declares line then
-          some col
-        else match seamCol with
-          | some d =>
-            if col < d || (col == d && startsDecl line) then none else some d
-          | none => none
-    (seamCol, acc.push seamCol.isSome)).2.toList
 
 def constructors : List String :=
   ["none", "true", "false", "nil", "unit", "zero", "rfl"]
@@ -245,35 +200,5 @@ def catchAlls (code : String) : List Nat := Id.run do
         found := found.push (next - newlines pattern)
     | none, _ => pure ()
   return found.toList
-
-/-- `path count` lines: the catch-alls each seam may have (issue #468). `lanes lint --fix` lowers
-a count and never raises one. -/
-def baselinePath : String := "LanesCli/seams-baseline.txt"
-
-/-- The entries, and the lines, from 1, that are none or give a path again. -/
-def parseBaseline (text : String) : List (String × Nat) × List Nat := Id.run do
-  let mut entries := #[]
-  let mut unreadable := #[]
-  for (line, k) in (text.splitOn "\n").zipIdx do
-    if line.isEmpty then continue
-    match line.splitOn " " with
-    | [path, count] =>
-      match count.toNat? with
-      | some n =>
-        if entries.any (·.1 == path) then unreadable := unreadable.push (k + 1)
-        else entries := entries.push (path, n)
-      | none => unreadable := unreadable.push (k + 1)
-    | _ => unreadable := unreadable.push (k + 1)
-  return (entries.toList, unreadable.toList)
-
-def renderBaseline (entries : List (String × Nat)) : String :=
-  String.join (entries.map fun (path, count) => s!"{path} {count}\n")
-
-/-- The baseline with each count lowered to what its file has now, and a file with none left
-out. -/
-def lowered (baseline : List (String × Nat)) (actual : String → Nat) : List (String × Nat) :=
-  baseline.filterMap fun (path, count) =>
-    let now := min count (actual path)
-    if now == 0 then none else some (path, now)
 
 end Lanes.Cli.Seams

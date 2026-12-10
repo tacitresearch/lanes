@@ -27,7 +27,7 @@ lanes_data inductive Status where
   deriving DecidableEq, Repr, Hashable, Enum
 
 abbrev PayAnswer := Effects.Answer Nat Status
-abbrev Hook := Effects.Report Nat Status Nat
+abbrev Hook := Effects.Event Nat Status Nat
 
 def paySpec : Effects.Lifecycle Status where
   first st := st != .canceled
@@ -118,14 +118,14 @@ def statuses : List Status := [.processing, .succeeded]
 
 def samples (d : Told × Model) : List In :=
   let model := d.2.server
-  let things := model.inner.inner.things
-  let fresh := things.length + 7
+  let resources := model.inner.inner.resources
+  let fresh := resources.length + 7
   d.1.toPay.map .pay
     ++ d.2.pending.flatMap (fun id =>
       .reply id .unknown :: .reply id (.answer .refused) ::
-        ((fresh :: things.map (·.id)).flatMap fun r =>
+        ((fresh :: resources.map (·.id)).flatMap fun r =>
           statuses.map fun st => .reply id (.answer (.made r st))))
-    ++ things.flatMap (fun t => statuses.map fun st => .hook ⟨t.id, st, t.params⟩)
+    ++ resources.flatMap (fun t => statuses.map fun st => .hook ⟨t.id, st, t.params⟩)
     ++ model.inner.inner.unseen.flatMap fun (_, p) => statuses.map fun st => .hook ⟨fresh, st, p⟩
 
 def keysDistinct (w : PayState) : Bool :=
@@ -153,7 +153,7 @@ def check (keyed : Bool) (orders : List Nat) (mayCrash : Bool := false) :=
       .always "each order has at most one effect" onceEach,
       .always "each webhook is delivered at most twice" deliveriesBounded,
       .sometimes "a payment is first seen through a webhook" fun w =>
-        w.2.2.server.inner.inner.things.any fun t =>
+        w.2.2.server.inner.inner.resources.any fun t =>
           (w.2.2.server.slots[t.slot]?).any (·.result.isNone),
       .sometimes "a retry is answered as the first was" fun w =>
         w.2.2.server.routes.length > w.2.2.server.slots.length

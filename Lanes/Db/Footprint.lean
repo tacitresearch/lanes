@@ -134,7 +134,7 @@ def SqlResult.returned : SqlResult → List Row
 
 /-- The rows a write on `db` would return with `RETURNING`: the new row of each row a `patch` or
 an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/
-def SqlOp.returned (db : Db) : SqlOp → List Row
+def SqlOp.returned (db : Raw) : SqlOp → List Row
   | .patch t k sets _ => ((t.only (db.rows t.name) k).map (applySets · sets)).toList
   | .updateWhere t sets _ where_ =>
     let sc : RichScan := { table := t, where_ }
@@ -186,7 +186,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/
-def Db.Changed (cs : List Change) (db db' : Db) : Prop :=
+def Raw.Changed (cs : List Change) (db db' : Raw) : Prop :=
   ∀ name, db.holds name = db'.holds name ∧
     (db.rows name).filter (fun r => !cs.any (·.covers name r)) =
       (db'.rows name).filter (fun r => !cs.any (·.covers name r))

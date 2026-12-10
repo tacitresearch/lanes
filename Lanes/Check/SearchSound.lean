@@ -16,7 +16,7 @@ What a `Check.Report` claims, proved of `Check.search`.
   does. These hold for any `BEq` and `Hashable`, lawful or not, because a trace is made of the
   states that were stored.
 - `search_reached`: with no failure, every `sometimes` property has a witness of its own.
-- `search_states_le`: at most `maxStates` states are stored.
+- `search_states_le`: at most `states_max` states are stored.
 - `search_sound`: a complete search with no failure means every `always` property holds in
   every reachable state. This needs `==` on states to be an equivalence that the model
   respects (`Model.Respects`). Nothing is asked of the hash: the search compares hashes before
@@ -270,7 +270,7 @@ structure Sound (m : Model S L) (props : List (Property S)) (opts : Options S)
     path.Valid m opts.constraint ∧
       ∃ name p, props[i]? = some (.sometimes name p) ∧ p path.last = true
   failure : ∀ f, st.failure = some f → f.Found m props opts
-  size : st.queue.size ≤ opts.maxStates
+  size : st.queue.size ≤ opts.states_max
   slots : st.witnesses.length = props.length
 
 theorem Sound.add (h : st.Sound m props opts) {path : Path S L}
@@ -324,7 +324,7 @@ omit [BEq S] in
 /-- The successors are the transitions of the model within the constraint, unless the depth
 bound stops the state from being expanded. -/
 theorem mem_successors {v : Visited S L} {step : L × Hashed S} :
-    step ∈ successors m opts v ↔ opts.maxDepth.any (v.depth ≥ ·) = false ∧
+    step ∈ successors m opts v ↔ opts.depth_max.any (v.depth ≥ ·) = false ∧
       ∃ raw ∈ m.next v.path.last, opts.constraint raw.2 = true ∧ step = (raw.1, .of raw.2) := by
   unfold successors
   split
@@ -439,7 +439,7 @@ theorem run_add (a b : Nat) : st.run m props opts labelName (a + b) =
 
 /-- Fuel for one expansion per state that may be stored never runs out early. -/
 theorem run_done (fuel : Nat) (h : st.Sound m props opts)
-    (hfuel : opts.maxStates ≤ st.head + fuel) :
+    (hfuel : opts.states_max ≤ st.head + fuel) :
     (st.run m props opts labelName fuel).failure.isSome = true ∨
       (st.run m props opts labelName fuel).queue.size ≤
         (st.run m props opts labelName fuel).head := by
@@ -764,14 +764,14 @@ theorem Inv.run (fuel : Nat) (h : st.Inv m props opts) :
         exact ih (h.expand hv)
 
 theorem Inv.final :
-    ((Search.start m props opts actions).run m props opts labelName opts.maxStates).Inv
+    ((Search.start m props opts actions).run m props opts labelName opts.states_max).Inv
       m props opts :=
   Inv.run _ (Inv.start actions)
 
 end Equiv
 
 theorem Sound.final :
-    ((Search.start m props opts actions).run m props opts labelName opts.maxStates).Sound
+    ((Search.start m props opts actions).run m props opts labelName opts.states_max).Sound
       m props opts :=
   Sound.run _ (Sound.start actions)
 
@@ -779,11 +779,11 @@ theorem Sound.final :
 expanded, so a report is incomplete only when a bound left something out. -/
 theorem done_final :
     ((Search.start m props opts actions).run m props opts labelName
-        opts.maxStates).failure.isSome = true ∨
+        opts.states_max).failure.isSome = true ∨
       ((Search.start m props opts actions).run m props opts labelName
-          opts.maxStates).queue.size ≤
+          opts.states_max).queue.size ≤
         ((Search.start m props opts actions).run m props opts labelName
-          opts.maxStates).head :=
+          opts.states_max).head :=
   run_done _ (Sound.start actions) (by rw [head_start]; omega)
 
 /-- Once nothing is left to expand, every reachable state is stored, up to equality. -/
@@ -941,7 +941,7 @@ theorem search_reached (hfailure : (search m props opts labelName actions).failu
   exact ⟨path.toTrace, Search.mem_report_witnesses.mpr ⟨i, p, path, hprop, hslot, rfl⟩,
     hvalid.toTrace, by simpa using hvalid.reachable, by simpa using hp⟩
 
-theorem search_states_le : (search m props opts labelName actions).states ≤ opts.maxStates :=
+theorem search_states_le : (search m props opts labelName actions).states ≤ opts.states_max :=
   Search.Sound.final.size
 
 /--

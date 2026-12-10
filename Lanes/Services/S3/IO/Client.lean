@@ -72,7 +72,7 @@ def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Conf
 and closed here when none is given): each part is hashed once (`Flow.checksummed`), each call is
 the one `Flow.op` gives, made after the wait `Flow.wait_ms` gives. Returns where `flow` ended. -/
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
-    (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000)
+    (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoff_max_ms : Nat := 2000)
     (pool : Option Client.Pool := none) : Async Multipart.Phase := do
   if body.size != flow.plan.size then
     return .failed s!"upload body size {body.size} does not match plan size {flow.plan.size}"
@@ -83,7 +83,7 @@ def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : B
     let mut f := flow.checksummed body
     for _ in [0:flow.bound] do
       let some step := f.next | break
-      let wait_ms := f.wait_ms backoff_ms backoffMax_ms
+      let wait_ms := f.wait_ms backoff_ms backoff_max_ms
       if 0 < wait_ms then Async.sleep (.ofNat wait_ms)
       let outcome ← attempt b creds (f.op body step) config (pool := some activePool)
       f := f.answer outcome.answer?
@@ -113,8 +113,8 @@ def exchange (c : Client) (op : Op) (payload : Payload := .signed) : Async (Opti
   S3.exchange c.bucket c.creds op c.pool.config.client payload (pool := some c.pool)
 
 def upload (c : Client) (flow : Multipart.Flow) (body : ByteArray)
-    (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000) : Async Multipart.Phase :=
-  S3.upload c.bucket c.creds flow body c.pool.config.client backoff_ms backoffMax_ms (pool := some c.pool)
+    (backoff_ms : Nat := 100) (backoff_max_ms : Nat := 2000) : Async Multipart.Phase :=
+  S3.upload c.bucket c.creds flow body c.pool.config.client backoff_ms backoff_max_ms (pool := some c.pool)
 
 end Client
 end Lanes.S3

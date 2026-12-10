@@ -56,7 +56,7 @@ def leanExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E C
 /-- Commands of `h` run by `DbM.runViaSql` on the raw database; a refused or failed run is
 neither a commit nor a typed abort. -/
 def sqlExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
-    Exec Db E Cmd := fun cmd m ids raw =>
+    Exec Raw E Cmd := fun cmd m ids raw =>
   match (h.run cmd).runViaSql m ids 0 raw with
   | .ok (a, raw', _) => some (.ok (a, raw'))
   | .error (.aborted e) => some (.error e)
@@ -69,8 +69,8 @@ def spec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) 
   Tr := Step (leanExec h) Tables.clearUnlogged
 
 /-- SQL-level store `Spec` running every `DbM` command via `DbM.runViaSql` from raw `initRaw`. -/
-def sqlSpec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initRaw : Db) :
-    Spec (Snapshot Db) (Event Cmd) where
+def sqlSpec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initRaw : Raw) :
+    Spec (Snapshot Raw) (Event Cmd) where
   init w := w = { db := initRaw }
   Tr := Step (sqlExec h) (·.clearUnlogged (Tables.schema S))
 

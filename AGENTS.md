@@ -19,7 +19,7 @@ lake build --wfail         # library, warnings as errors (as CI builds it)
 lake test                  # pure tests and live runtime tests (~2 min)
 lake exe lanesCheck        # larger model checks, random runs, scale checks (~20 s; run once, not in a loop)
 lake exe lanes lint        # static checks below, and that generated files are up to date
-lake exe lanes lint --fix  # rewrite generated files: TRUSTED.md line counts, README total, lowered baselines
+lake exe lanes lint --fix  # rewrite generated files: TRUSTED.md line counts and README total
 lake exe lanesReach --app examples/<name>  # proved-runs and names, on a built example (~3 s)
 lake exe lanesReach --names                # the names the documents write (~1 s)
 lake exe lanes stats       # trusted-line total
@@ -82,7 +82,7 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
 
 ### What `lanes lint` checks
 
-`lanes lint` is text-based. `lanesReach` reads the built modules (`proved-runs` and `names`, below). The other checks requiring the elaborator—`bounded`, `field-leak`, `fn-length`—are not implemented.
+`lanes lint` is text-based; `lanesReach` reads the built modules (`proved-runs` and `names`, below).
 
 - `no-sorry`: no `sorry`, `admit`, or `sorryAx`.
 - `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
@@ -100,10 +100,8 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
   in `LanesTests/Axioms/` or an example's `Proofs/Axioms.lean` (single line before any `#exit`,
   expecting only the three standard axioms, in a module built by its lakefile), and every quoted
   `trusts:`/`trusted:` title matches a heading or assumption in `TRUSTED.md`.
-- `seams`: files under `IO/` and executable declarations named `classify`, `answer`, `interpret`,
-  or `again` may not add catch-all arms (`| _ =>`, `| x =>`, or `catch e =>` not ending in
-  `throw e`) beyond `LanesCli/seams-baseline.txt`. Name outcome-classifying functions with one of
-  those four names.
+- `seams`: files under `**/IO/**` may not add catch-all arms (`| _ =>`, `| x =>`, or `catch e =>`
+  not ending in `throw e`) (`LanesCli/Seams.lean`).
 - `block-discarded`: rejects `.block` discarded via `toBaseIO`, `toIO'`, or a `try` returning
   `()`, where Lean's compiler may drop the pure `Task.get` wait (issue #583). Use
   `IO.wait (← x.asTask)` to wait unconditionally.
@@ -112,10 +110,7 @@ Checkouts on the same machine share build outputs via hard links from `.lake/bui
 - `twins`: under `Lanes/` and `examples/`, no declaration beside one of its namespace named as its
   replacement: suffix `E`, `ME`, `Typed`, `Safe`, `With`, `2`, `New`, `Old`, `Legacy` (and `M`, `'`
   on a function), or prefix `Effect`, `Typed`, `Raw` (`LanesCli/Twins.lean`). Under `Lanes/`, no
-  comment saying `legacy`, `deprecated`, or `kept for`. `LanesCli/twins-baseline.txt` and
-  `LanesCli/kept-baseline.txt` hold what was there when the check began; `--fix` only removes.
-- `shapes`: under `Lanes/`, `LanesTests/`, and `examples/`, no shape the cleanup deleted
-  (`LanesCli/Shapes.lean` lists the names, issue #942) occurs as a whole name in code or comments.
+  comment saying `legacy`, `deprecated`, or `kept for`.
 
 ### What `lanesReach` checks
 
@@ -126,9 +121,6 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   after building the example. Every executable definition of the example's own in the statement
   of one of its gated theorems is reached from its `main`. The statement is read through `Prop`s,
   types, and models. Library definitions are not judged.
-- **Baseline**: `LanesCli/reach/proved-runs-baseline.txt`, lines of `package name reason`. `--fix`
-  removes lines that allow nothing; nothing adds one. A line marked `unreviewed` is work to do:
-  delete the definition, move its theorems to what runs, or replace the reason with a real one.
 - **The library has a report, not a gate**: `lake exe lanesReach --library` (every example
   built) prints the executable library definitions that gated theorems name and nothing reaches
   from `Lanes.Http.serve` or from what the examples' production code calls; `--unused` adds the
@@ -205,7 +197,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
     modules (checked transitively by `lanes lint`).
   - The library uses no Mathlib or CSLib (an application may use them in its proof files only).
 - **One concept, one name.** Use consistent names across code, specs, and docs, and encode units
-  and bounds in names (`timeout_ms`, `maxBatch`).
+  and bounds in names (`timeout_ms`, `batch_max`).
 - **Weigh reach against total cost.** Judge any library feature by what it enables for Lean users
   against its code, proofs, trusted lines, conceptual load, and coupling to non-users. Keep
   universal infrastructure protocols (PostgreSQL, SQLite, S3, Redis, HTTP, WebSockets, TLS,
@@ -242,7 +234,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   `SERIALIZABLE` `DbM` transaction (`TxnM`), never split across requests or shared mutable memory.
 - **Batch at the edges.** Adapters batch wire IO, pool queries, and worker rounds while pure
   handlers and steps process one request or event at a time.
-- **Back-pressure with bounded gates and queues.** Each core's gate (`maxPending`), offload queue
+- **Back-pressure with bounded gates and queues.** Each core's gate (`pending_max`), offload queue
   (`offload_max`), and connection pool (`Pool.Config.max`) are bounded and refuse excess work with
   `503`.
 - **An adapter decides nothing in IO.** Split every adapter into a pure function or machine that
@@ -255,7 +247,7 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   invariant lives in the database (`docs/DEPLOY.md`), updated in one pure `DbM` transaction, with
   external effects written to an outbox row in the same transaction. Applications refuse to start
   if database tables differ from their declared schema (`Postgres.Database.prepareSchema`).
-- **Core vs. Extensions.** Core holds `DbM`, HTTP, `TypedRoute`, HTML, `Router.decide` (request
+- **Core vs. Extensions.** Core holds `DbM`, HTTP, `Http.Route`, HTML, `Router.decide` (request
   security policy: auth, CSRF, CORS, body limits), opt-in live reactive queries (`Live`, disabled
   unless `liveTables` is non-empty), the per-core runtime, and the checker. Extensions (`App.Spec`,
   Jobs, Lease, Prune, Idempotency Keys, `Auth.Rows`, OAuth/Sign-in; `LanesCli/Layers.lean`) and
@@ -299,6 +291,34 @@ and types (`LanesReach/Graph.lean` has the spec). Theorems are not followed: a p
   moves to the task system. Keep hot state on one thread in an `IO.Ref` accessed via `modifyGet`.
 - Destructure pairs by pattern (`let (a, b) := f x`) when updating large state in the first
   component; projections (`.1`, `.2`) keep the pair and old state alive.
+
+### Naming
+
+- **Name things by what they are, never by what they replaced.** Avoid sibling qualifiers
+  (`Typed`, `Untyped`, `New`, `Old`, `Legacy`, `Safe`, `Simple`, `2`); when a twin is deleted,
+  drop the qualifier in the same PR.
+- **Let namespaces carry context.** Write `Postgres.Database`, `Db.Raw`, and `Chat.Cmd`, not
+  `Postgres.PostgresDatabase`, `Db.Db`, or `Chat.ChatCmd`. Avoid sharing a short name across
+  commonly co-opened namespaces for unrelated concepts.
+- **Casing:** `UpperCamelCase` for types, structures, namespaces, and `Prop` predicates
+  (`Preserves`, `Valid`); `lowerCamelCase` for values and functions; `snake_case` naming subject
+  then property for theorems (`get_upsert`, `invariant_sql`); acronyms as words (`Http`, `Sql`,
+  `Json`, `Sse`).
+- **Fixed suffixes:** `?` returns `Option`; units go last (`_ms`, `_s`, `_bytes`); bounds end in
+  `_max` / `_min` (`body_max`, `pending_max`, `backoff_max_ms`). Keep `M` on monad types (`DbM`,
+  `QueryM`, `TxnM`) and monadic lifts of pure combinators (`mapM`, `foldlM`), never on native
+  `DbM` actions or `Prop` invariants (`Queue.enqueue`, `Keys.once`, `Queue.Has`, not `enqueueM`).
+- **Canonical glossary (one concept, one word):**
+  - **command** (`Cmd`): a member of an application's closed `App.Spec` write alphabet
+    (`RouteProgram.runCmd` / `withCmd`).
+  - **transaction** (`TxnM`) / **query** (`QueryM`): pure `DbM` database computations.
+  - **store** (`Db.Store`, `App.LinkedStore`, `App.StoreHandle`): the database interface;
+    **database** (`Postgres.Database`, `Sqlite.Database`, `Memory.Database`): a concrete engine.
+    Keep `Backend` internal to per-core driver wiring.
+  - **route** (`Http.Route`, `Http.Path`, `Http.Query`) vs **endpoint** (`Http.Endpoint`, a route
+    bound to an `Access` policy and handler).
+  - **`Preserves` / `StepPreserves`**: single-schema invariant preservation; **`Migration.Keeps`**:
+    two-schema invariant transport across a migration.
 
 ### Comments
 
@@ -416,13 +436,13 @@ Check every proved change against the four places bugs hide beside passing proof
 
 ### Proof tactics and conventions
 
-- **Counterexample search first:** Declare `Find.Typed.Problem` (`Lanes/Testing/FindDb.lean`) or
+- **Counterexample search first:** Declare `Find.Db.Problem` (`Lanes/Testing/FindDb.lean`) or
   `Find.Migration.Problem` (`Lanes/Testing/FindMigration.lean`) as `Find.Search` via `toSearch` in
   the app's `Tests/Main.lean`. `lake test` runs them, or run them directly via
-  `find [name…] [--rows N] [--work N] [--json]` (`lake exe check find`,
-  `lake exe rookeryCheck find`; `Find.command`). A counterexample shows the invariant is not
-  inductive; a pass covers only the tried bounds (`docs/CLAIMS.md` lists limits) and is not a
-  proof; hitting a bound or running below declared bounds exits `2`.
+  `find [name…] [--rows N] [--work N] [--json]` (`lake exe check find`; `Find.command`). A
+  counterexample shows the invariant is not inductive; a pass covers only the tried bounds
+  (`docs/CLAIMS.md` lists limits) and is not a proof; hitting a bound or running below declared
+  bounds exits `2`.
 - **Transactions:** Prove `DbM` invariants with `DbM.wp_sound` / `db_wp` (`Lanes/Db/DbMSound.lean`,
   `LanesTests/DbM.lean`) and lift per-transaction preservation to all store histories via
   `DbM.Store.invariant_sql` (`Lanes/Db/DbMStoreSound.lean`).
@@ -472,10 +492,9 @@ Reopen only with new evidence:
   Because worktrees share one repository, remote refs move when another session fetches: never
   reset or rebase onto `origin/<branch>` after a merge—merge again, and verify
   `git diff origin/<branch>...HEAD --stat` before pushing.
-- Never type trusted line counts by hand: run `lake exe lanes lint --fix` to update `TRUSTED.md`,
-  `README.md`'s rounded trusted total, and lowered counts in `LanesCli/seams-baseline.txt` (add
-  new baseline entries manually). Resolve conflicts in generated counts by taking either side and
-  re-running `lint --fix`.
+- Never type trusted line counts by hand: run `lake exe lanes lint --fix` to update `TRUSTED.md`
+  and `README.md`'s rounded trusted total. Resolve conflicts in generated counts by taking either
+  side and re-running `lint --fix`.
 - Update `docs/CLAIMS.md` (with axiom gates for any `proved:` theorem) or `known-limit` issues in
   the same PR that changes behaviour.
 - Make small, reversible decisions yourself and note them in the PR; escalate only direction

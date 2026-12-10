@@ -12,7 +12,7 @@ public import Std.Data.String
 The data of the typed store: a table has typed columns,
 of 64-bit integers, bytes, text and booleans, each nullable or not; its primary key is its first
 `key` columns; it declares secondary indexes, unique or not. A row is a list of values, and a
-database (`Db`) the rows of each table, sorted by primary key.
+database (`Raw`) the rows of each table, sorted by primary key.
 
 The order of values is the one PostgreSQL gives the column types the driver creates
 (`Lanes/Services/Postgres/Sql.lean`): integers by value, bytes and text byte by byte (text is created
@@ -223,40 +223,40 @@ def Schema.valid (schema : Schema) : Bool :=
     && (schema.map (·.name)).eraseDups.length == schema.length
 
 /-- A database: the rows of each table, by its name, sorted by primary key, one per key. -/
-structure Db where
+structure Raw where
   tables : List (String × List Row) := []
   deriving DecidableEq, Hashable
 
-namespace Db
+namespace Raw
 
-def empty (schema : Schema) : Db := { tables := schema.map (·.name, []) }
+def empty (schema : Schema) : Raw := { tables := schema.map (·.name, []) }
 
-def rows (db : Db) (name : String) : List Row := (db.tables.lookup name).getD []
+def rows (db : Raw) (name : String) : List Row := (db.tables.lookup name).getD []
 
-def holds (db : Db) (name : String) : Bool := db.tables.any (·.1 == name)
+def holds (db : Raw) (name : String) : Bool := db.tables.any (·.1 == name)
 
 /-- The rows of the table `name`, replaced; a database that does not hold it is left as it was. -/
-def setRows (db : Db) (name : String) (rows : List Row) : Db :=
+def setRows (db : Raw) (name : String) (rows : List Row) : Raw :=
   { tables := db.tables.map fun (n, rs) => if n == name then (n, rows) else (n, rs) }
 
 /-- The database without table `name`. -/
-def drop (db : Db) (name : String) : Db :=
+def drop (db : Raw) (name : String) : Raw :=
   { tables := db.tables.filter (·.1 != name) }
 
 /-- The database with table `oldName` renamed to `newName`. If `oldName` is not held or equals
 `newName`, the database is left as it was. -/
-def rename (db : Db) (oldName newName : String) : Db :=
+def rename (db : Raw) (oldName newName : String) : Raw :=
   if oldName == newName || !db.holds oldName then db
   else
     { tables := (db.tables.filter (·.1 != newName)).map fun (n, rs) =>
         if n == oldName then (newName, rs) else (n, rs) }
 
 /-- The database after a crash: every table declared `unlogged` in `schema` is emptied. -/
-def clearUnlogged (db : Db) (schema : Schema) : Db :=
+def clearUnlogged (db : Raw) (schema : Schema) : Raw :=
   { tables := db.tables.map fun (n, rs) =>
       if schema.any (fun t => t.unlogged && t.name == n) then (n, []) else (n, rs) }
 
-theorem holds_clearUnlogged (db : Db) (schema : Schema) (name : String) :
+theorem holds_clearUnlogged (db : Raw) (schema : Schema) (name : String) :
     (db.clearUnlogged schema).holds name = db.holds name := by
   unfold clearUnlogged holds
   rw [List.any_map]
@@ -266,7 +266,7 @@ theorem holds_clearUnlogged (db : Db) (schema : Schema) (name : String) :
   dsimp only [Function.comp_apply]
   split <;> rfl
 
-theorem rows_clearUnlogged (db : Db) (schema : Schema) (name : String) :
+theorem rows_clearUnlogged (db : Raw) (schema : Schema) (name : String) :
     (db.clearUnlogged schema).rows name =
       if schema.any (fun t => t.unlogged && t.name == name) then [] else db.rows name := by
   unfold clearUnlogged rows
@@ -289,6 +289,6 @@ theorem rows_clearUnlogged (db : Db) (schema : Schema) (name : String) :
         simp only [List.map_cons, hu, ↓reduceIte, List.lookup_cons, hb]
         exact ih
 
-end Db
+end Raw
 
 end Lanes.Db

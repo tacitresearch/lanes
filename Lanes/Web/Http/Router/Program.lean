@@ -76,12 +76,12 @@ def LiveToken.applyHeaders (tok : LiveToken) (resp : Response) : Response :=
   | none => r
 
 /-- Allows `<div id="counter" live={(Routes.count, tok?)}>` in HTML templates. -/
-instance {β : Type} : ToAttr (TypedRoute Unit β × Option LiveToken) where
+instance {β : Type} : ToAttr (Route Unit β × Option LiveToken) where
   toAttr _ pair :=
     Hx.liveRegion pair.1 () (pair.2.bind (·.token)) (pair.2.bind (·.versionHeader))
 
 /-- Allows `<div id="room" live={(Routes.room, roomId, tok?)}>` in HTML templates. -/
-instance {α β : Type} : ToAttr (TypedRoute α β × α × Option LiveToken) where
+instance {α β : Type} : ToAttr (Route α β × α × Option LiveToken) where
   toAttr _ triple :=
     Hx.liveRegion triple.1 triple.2.1 (triple.2.2.bind (·.token)) (triple.2.2.bind (·.versionHeader))
 
@@ -146,10 +146,10 @@ def drainGo {C A S : Type} (evalCall : C → Nat → Rpc.Reply A)
     | none => acc
     | some (chunk, s') => drainGo evalCall step n s' (acc ++ chunk)
 
-/-- Drain a `StreamSource` purely up to `maxChunks` chunks (used by `Loopback`). -/
+/-- Drain a `StreamSource` purely up to `streamChunks_max` chunks (used by `Loopback`). -/
 def drain {C A : Type} (evalCall : C → Nat → Rpc.Reply A) (src : StreamSource C A)
-    (maxChunks : Nat := 100000) : ByteArray :=
-  drainGo evalCall src.step maxChunks src.init ByteArray.empty
+    (streamChunks_max : Nat := 100000) : ByteArray :=
+  drainGo evalCall src.step streamChunks_max src.init ByteArray.empty
 
 end StreamSource
 
@@ -262,24 +262,24 @@ def drainProgramGo {S : Type} [Tables S] {Cmd : Type → Type v} {E C A St : Typ
   | fuel + 1, st, acc =>
     evalPullProgram (fun chunk next => drainProgramGo step fuel next (acc ++ chunk)) acc (step st)
 
-/-- Drain `src` up to `maxChunks` chunks inside `RouteProgram.Of`, executing stream `.call` and
-`.compute` steps through the program's interpreter (`Loopback` and `Check.Service`). -/
+/-- Drain `src` up to `streamChunks_max` chunks inside `RouteProgram.Of`, executing stream `.call`
+and `.compute` steps through the program's interpreter (`Loopback` and `Check.Service`). -/
 def drainProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (src : StreamSource C A) (maxChunks : Nat := 100000) :
+    (src : StreamSource C A) (streamChunks_max : Nat := 100000) :
     RouteProgram.Of S Cmd E C A ByteArray :=
-  drainProgramGo src.step maxChunks src.init .empty
+  drainProgramGo src.step streamChunks_max src.init .empty
 
 end StreamSource
 
 /-- What a terminal `RouteResult` answers as a `RouteProgram.Of`: a stream drained whole up to
-`streamMaxChunks` chunks, executing stream `.call` and `.compute` steps inside the program. -/
+`streamChunks_max` chunks, executing stream `.call` and `.compute` steps inside the program. -/
 def RouteResult.answer {S : Type} [Tables S] {Cmd : Type → Type v}
-    {E C A : Type} (streamMaxChunks : Nat) :
+    {E C A : Type} (streamChunks_max : Nat) :
     RouteResult C A → RouteProgram.Of S Cmd E C A Response
   | .response resp => .done resp
   | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
   | .streamPull status headers src =>
-    (src.drainProgram streamMaxChunks).map fun body => { status, headers, body }
+    (src.drainProgram streamChunks_max).map fun body => { status, headers, body }
 
 namespace RouteProgram
 
@@ -307,7 +307,7 @@ def runLiveQuery {β : Type} (q : QueryM S E β) (topic : String) :
     | .failed why => .done (.failed why, none)
     | .unknown why => .done (.unknown why, none)
 
-def runTxn {R : Type} (c : Cmd R) : RouteProgram.Of S Cmd E C A (Db.Outcome E R) :=
+def runCmd {R : Type} (c : Cmd R) : RouteProgram.Of S Cmd E C A (Db.Outcome E R) :=
   .txn c .done
 
 /-- Make a single-attempt modelled outside call `request` with explicit `deadline_ms`. -/
@@ -322,11 +322,11 @@ def randomBytes (n : Nat) : RouteProgram.Of S Cmd E C A { b : ByteArray // b.siz
 def compute {β : Type} (f : Unit → β) : RouteProgram.Of S Cmd E C A β :=
   .offload (.compute f) .done
 
-def streamResp (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
+def streamResponse (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
     RouteProgram.Of S Cmd E C A (RouteResult C A) :=
   .done (.stream status headers chunks)
 
-def streamPullResp (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
+def streamPullResponse (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
     RouteProgram.Of S Cmd E C A (RouteResult C A) :=
   .done (.streamPull status headers source)
 
@@ -356,9 +356,9 @@ def withLiveQuery {β : Type} (q : QueryM S E β) (topic : String)
     | .failed _ => .done defaultFailedResponse
     | .unknown _ => .done defaultUnknownResponse
 
-/-- Run a transaction, answering `503` on `.failed` and `504` on `.unknown` automatically,
+/-- Run a command, answering `503` on `.failed` and `504` on `.unknown` automatically,
 passing only `Except E R` (`.ok` or `.aborted`) to `k`. -/
-def withTxn {R : Type} (c : Cmd R) (k : Except E R → RouteProgram.Of S Cmd E C A Response) :
+def withCmd {R : Type} (c : Cmd R) (k : Except E R → RouteProgram.Of S Cmd E C A Response) :
     RouteProgram.Of S Cmd E C A Response :=
   .txn c fun
     | .ok a => k (.ok a)
@@ -368,7 +368,7 @@ def withTxn {R : Type} (c : Cmd R) (k : Except E R → RouteProgram.Of S Cmd E C
 
 /-- Run an abort-free query (`E = Empty`), answering `503`/`504` automatically and passing `β`
 directly to `k`. -/
-def withRead {β : Type} (q : QueryM S Empty β) (k : β → RouteProgram.Of S Cmd Empty C A Response) :
+def withTotalQuery {β : Type} (q : QueryM S Empty β) (k : β → RouteProgram.Of S Cmd Empty C A Response) :
     RouteProgram.Of S Cmd Empty C A Response :=
   .query q fun
     | .ok a => k a

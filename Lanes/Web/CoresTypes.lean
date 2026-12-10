@@ -89,7 +89,7 @@ structure Place where
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
   /-- Run work off the core's thread, told on it what became of it; the action returned cancels it. -/
-  offloadCancellable : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO (BaseIO Unit)
+  offloadCancellable : IO Unit → (Offload.Outcome Unit → BaseIO Unit) → BaseIO (BaseIO Unit)
 
 /-- Project an HTTP core's `Place` to the HTTP-free `Runtime.LoopPlace` used by store backends. -/
 def Place.toLoopPlace (p : Place) : LoopPlace where

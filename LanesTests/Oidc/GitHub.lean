@@ -28,13 +28,13 @@ def unverified : Json := parse "[{\"email\":\"octocat@github.com\",\"verified\":
 
 /-- The name `read` gives the answers. -/
 def shown (answers : List Json) : Option String :=
-  ((GitHub.read answers).toOption.bind (·.name)).map (·.val)
+  ((Oidc.GitHub.read answers).toOption.bind (·.name)).map (·.val)
 
 def long : String := String.ofList (List.replicate 100 'x')
 
 def tests : List (String × Bool) :=
   [ ("github: the user is GitHub's number for them, with the primary address, verified",
-      (GitHub.read [user, emails]).toOption == some {
+      (Oidc.GitHub.read [user, emails]).toOption == some {
         issuer := "https://github.com", subject := "1", email := some "octocat@github.com",
         emailVerified := true, name := DisplayName.of? "monalisa octocat" }),
     ("github: with no name, the login is the name shown",
@@ -45,13 +45,13 @@ def tests : List (String × Bool) :=
           == some DisplayName.maxChars
         && shown [parse "{\"login\":\"o\",\"id\":1,\"name\":\" \"}", emails] == some "o"),
     ("github: an address GitHub has not verified is said to be unverified",
-      (GitHub.read [user, unverified]).toOption.any fun id => !id.emailVerified),
+      (Oidc.GitHub.read [user, unverified]).toOption.any fun id => !id.emailVerified),
     ("github: no primary address is no address",
-      (GitHub.read [user, parse "[]"]).toOption.any fun id => id.email.isNone && !id.emailVerified),
+      (Oidc.GitHub.read [user, parse "[]"]).toOption.any fun id => id.email.isNone && !id.emailVerified),
     ("github: answers of other shapes are refused",
       [ [user], [user, emails, emails], [parse "{\"id\":\"1\"}", emails],
         [parse "{\"login\":\"octocat\"}", emails], [user, parse "{}"], [parse "[]", emails] ].all
-        fun answers => (GitHub.read answers) matches .error _),
+        fun answers => (Oidc.GitHub.read answers) matches .error _),
     ("github: the token endpoint's answer is read, in JSON as asked",
       (Tokens.read 200 "{\"access_token\":\"gho_16C7e42F292c6912E7710c838347Ae178B4a\",\
         \"scope\":\"read:user,user:email\",\"token_type\":\"bearer\"}".toUTF8) matches .ok _),

@@ -259,7 +259,6 @@ Lanes.Ip.zeroRun
 Lanes.Json.Alts.ctor
 Lanes.Json.Fields.object
 Lanes.Json.Fields.readObject
-Lanes.Json.Fields.tagged
 Lanes.Json.Grammar.Digits
 Lanes.Json.Grammar.IntPart
 Lanes.Json.Grammar.IsDigit
@@ -302,9 +301,6 @@ Lanes.Json.Parser.valueUnique
 Lanes.Json.Parser.whole
 Lanes.Json.Plain
 Lanes.Json.Printable
-Lanes.Json.Typed.exact
-Lanes.Json.Typed.other
-Lanes.Json.Typed.read
 Lanes.Json.beq
 Lanes.Json.beqFieldList
 Lanes.Json.beqList
@@ -315,7 +311,6 @@ Lanes.Json.decEqFieldList
 Lanes.Json.decEqList
 Lanes.Json.dedupFields
 Lanes.Json.dedupFieldsGo
-Lanes.Json.dropNulls
 Lanes.Json.duplicateKey?
 Lanes.Json.escape
 Lanes.Json.escapeChar

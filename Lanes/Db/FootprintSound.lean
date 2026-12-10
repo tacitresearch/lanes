@@ -69,10 +69,10 @@ theorem Change.not_covers_range {c : Change} {t : String} {conds : List (Nat × 
         have := hr (n, cond) hn
         simp_all
 
-theorem Db.Changed.refl (cs : List Change) (db : Db) : Db.Changed cs db db := fun _ => ⟨rfl, rfl⟩
+theorem Raw.Changed.refl (cs : List Change) (db : Raw) : Raw.Changed cs db db := fun _ => ⟨rfl, rfl⟩
 
-theorem Db.Changed.trans {cs ds : List Change} {db db' db'' : Db} (h1 : Db.Changed cs db db')
-    (h2 : Db.Changed ds db' db'') : Db.Changed (cs ++ ds) db db'' := by
+theorem Raw.Changed.trans {cs ds : List Change} {db db' db'' : Raw} (h1 : Raw.Changed cs db db')
+    (h2 : Raw.Changed ds db' db'') : Raw.Changed (cs ++ ds) db db'' := by
   intro name
   refine ⟨(h1 name).1.trans (h2 name).1, ?_⟩
   have e := filter_not_any_append (fun (c : Change) r => c.covers name r) cs ds
@@ -158,11 +158,11 @@ def Table.UniqueKeys (t : Table) (rows : List Row) : Prop :=
 
 /-- Every entry `Seen.change` finds for a table `t` (with key width `keyOf t.name`) covers every
 row of `t` in `db` with that key. -/
-def Seen.Valid (keyOf : String → Nat) (s : Seen) (db : Db) : Prop :=
+def Seen.Valid (keyOf : String → Nat) (s : Seen) (db : Raw) : Prop :=
   ∀ t k c, t.key = keyOf t.name → s.change t k = some c →
     ∀ x ∈ db.rows t.name, t.hasKey k x = true → c.covers t.name x = true
 
-theorem Seen.empty_valid (keyOf : String → Nat) (db : Db) : Seen.Valid keyOf [] db := by
+theorem Seen.empty_valid (keyOf : String → Nat) (db : Raw) : Seen.Valid keyOf [] db := by
   intro _ _ _ _ h
   simp [Seen.change] at h
 
@@ -178,8 +178,8 @@ theorem Change.not_covers_wholeTable {c : Change} {name : String} {row : Row}
     exact hm (covers_table hc)
 
 /-- If no change in `cs` meets `.wholeTable name`, every row of `name` is identical in `db'` and `db`. -/
-theorem Db.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : Db}
-    (hc : Db.Changed cs db db') {name : String}
+theorem Raw.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : Raw}
+    (hc : Raw.Changed cs db db') {name : String}
     (hd : ∀ c ∈ cs, c.meets (.wholeTable name) = false) :
     db'.rows name = db.rows name := by
   have hkeep : ∀ r, (!cs.any (·.covers name r)) = true := by
@@ -193,8 +193,8 @@ theorem Db.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : D
 
 /-- Any query, aggregate, or predicate (`LIKE`, `!=`, `EXISTS`, join) depending only on `tables`
 whose `.wholeTable` spans are disjoint from `cs` sees the exact same table contents on `db'` as on `db`. -/
-theorem Db.Changed.tables_eq_of_disjoint_wholeTables {cs : List Change} {db db' : Db}
-    (hc : Db.Changed cs db db') {tables : List String}
+theorem Raw.Changed.tables_eq_of_disjoint_wholeTables {cs : List Change} {db db' : Raw}
+    (hc : Raw.Changed cs db db') {tables : List String}
     (hd : Disjoint cs (tables.map Span.wholeTable)) :
     ∀ name ∈ tables, db'.rows name = db.rows name ∧ db'.holds name = db.holds name := by
   intro name hn

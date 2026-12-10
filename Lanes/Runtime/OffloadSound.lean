@@ -199,8 +199,8 @@ private theorem sound_take {w : World} {id : Nat} {r : Nat} {served : List Nat}
     ((perm_filter knd h).append_right served).trans List.perm_middle.symm
   exact ⟨perm.nodup_iff.mp ond, fun x m => olt x (perm.mem_iff.mpr m)⟩
 
-private theorem sound_done (max threads : Nat) (w : World) (id : Nat) (outcome : Outcome Unit)
-    (h : w.Sound max threads) : (step max threads w (.done id outcome)).Sound max threads := by
+private theorem sound_done (max threads : Nat) (w : World) (id : Nat) (ran : Ran Unit)
+    (h : w.Sound max threads) : (step max threads w (.done id ran)).Sound max threads := by
   obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩ := h
   by_cases hs : id ∈ w.started
   · simp only [step, hs, not_true_eq_false, ↓reduceIte]

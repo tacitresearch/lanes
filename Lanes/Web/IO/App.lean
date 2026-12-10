@@ -9,7 +9,7 @@ public import Lanes.Db.IO.Prune
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
 
-/-! Starting a server or CLI binary: environment settings, the store backend, sealed `App.Client` (`App.withStore`), and `App.run` (serving store-backed, worker-only, and store-less `Db.Choice.none` shapes through one path). -/
+/-! Starting a server or CLI binary: environment settings, the linked store, sealed `App.StoreHandle` (`App.withStore`), and `App.run` (serving store-backed, worker-only, and store-less `Db.Choice.none` shapes through one path). -/
 
 public section
 
@@ -61,7 +61,7 @@ def defaultOrigin (server : ServerConfig) (origin : Option String) : Except Stri
 /-- A database a binary links (PostgreSQL, SQLite) for `Lanes.App.withStore` and `Lanes.App.run`,
 and the choice it serves. Services provide these independently so PostgreSQL-only apps never link
 SQLite. -/
-structure StoreBackend (S E : Type) [Db.Tables S] where
+structure LinkedStore (S E : Type) [Db.Tables S] where
   serves : Db.Linked
   named : String → IO Bool := fun _ => pure false
   naming : String := ""
@@ -77,17 +77,17 @@ exit. -/
 private def openStore {S E : Type} [Db.Tables S]
     (appName : String) (schema : Db.Schema) (migrations : List Db.Migration)
     (args : List String) (conninfo : String)
-    (stores : List (StoreBackend S E)) (liveTables : List String) (cores : Nat)
+    (stores : List (LinkedStore S E)) (liveTables : List String) (cores : Nat)
     (body : Db.Choice → List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) :
     IO UInt32 := do
   let fail (ps : List String) : IO UInt32 := do
     for p in ps do IO.eprintln s!"{appName}: {p}"
     return 1
-  let database := stores.find? (·.serves == .database)
-  let named ← match database with
+  let postgres := stores.find? (·.serves == .postgres)
+  let named ← match postgres with
     | some pg => pg.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
     | none => pure false
-  let naming := (database.map (·.naming)).getD ""
+  let naming := (postgres.map (·.naming)).getD ""
   let counts ← Db.Counts.new
   let storeless := schema.isEmpty && migrations.isEmpty && stores.isEmpty
   let linked (serves : Db.Linked) (location : String) (choice : Db.Choice) (rest : List String) :
@@ -111,7 +111,7 @@ private def openStore {S E : Type} [Db.Tables S]
       body .memory rest (mem.store S E liveTables) { listen := mem.listen } counts
     finally mem.close
   | .ok (.sqlite path, rest) => linked .sqlite path (.sqlite path) rest
-  | .ok (.database, rest) => linked .database conninfo .database rest
+  | .ok (.postgres, rest) => linked .postgres conninfo .postgres rest
 
 /-- Per-worker IO adapter for `spec.workers`, indexed by worker position. Defaults automatically
 when `spec.workers = []`. -/
@@ -123,7 +123,7 @@ abbrev WorkerCall {S E : Type} [Db.Tables S] {Cmd : Type → Type} (spec : Spec 
 runs. Stopping the server stops them. -/
 def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (spec : Spec S E Cmd) (router : Http.Router S Cmd E C A)
-    (store : Db.Store S E) (server : ServerConfig) (opts : ServeOptions C A := {})
+    (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A := {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (workerCall : WorkerCall spec := by intro ⟨_, h⟩; exact False.elim (Nat.not_lt_zero _ h)) : IO Running := do
   let workers ← (List.finRange spec.workers.length).mapM fun i =>
@@ -165,14 +165,14 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
   /-- The router for the public origin (defaults to `Router.empty` for worker-only binaries). -/
   router : String → Http.Router S Cmd E C A := fun _ => Http.Router.empty
   /-- The databases the binary links; the store in memory is always there. -/
-  stores : List (StoreBackend S E) := []
+  stores : List (LinkedStore S E) := []
   /-- Tables watched by `/_lanes/live` (`[]` by default unless marked `live` or listed explicitly). -/
   liveTables : List String := (schema.filter (·.live)).map (·.name)
   /-- The server's bounds; the environment sets `host` and `idle_ms`, and the arguments `port`
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
   /-- Applied to the options `App.run` makes (live keys, origin, cookieSecure, announcements, metrics). -/
-  options : OptionsContext → ServeOptions C A → ServeOptions C A := fun _ => id
+  options : OptionsContext → RouterOptions C A → RouterOptions C A := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
@@ -182,7 +182,7 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
 /-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
 exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Spec`, so every
 write preserves `App.Spec.invariant_sql` by type. -/
-structure Client (S E : Type) [Db.Tables S] (Cmd : Type → Type) where
+structure StoreHandle (S E : Type) [Db.Tables S] (Cmd : Type → Type) where
   choice : Db.Choice
   /-- Command-line arguments remaining after `--memory` flag extraction. -/
   args : List String
@@ -190,25 +190,25 @@ structure Client (S E : Type) [Db.Tables S] (Cmd : Type → Type) where
   command : {R : Type} → Cmd R → IO (Db.Outcome E R)
 
 /-- Open `cfg`'s selected store (`--memory`, `sqlite:PATH`, PostgreSQL, or `Choice.none`), run
-`cfg.migrations`, verify `cfg.schema`, and execute `body` with a sealed `App.Client S E Cmd`,
+`cfg.migrations`, verify `cfg.schema`, and execute `body` with a sealed `App.StoreHandle S E Cmd`,
 always closing the store on exit. -/
 def withStore {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String)
-    (body : Client S E Cmd → IO UInt32) : IO UInt32 := do
+    (body : StoreHandle S E Cmd → IO UInt32) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e
     | none => Environment.load envReader cfg.name
   let conninfo := (env.database.map (·.reveal)).getD ""
   openStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables 1
       fun choice rest store _ _ => do
-    let client : Client S E Cmd := {
+    let handle : StoreHandle S E Cmd := {
       choice
       args := rest
       query := fun q kind => do
         Lanes.block (store.query kind (← Moment.read) q)
       command := fun c => do
         Lanes.block (store.txn (cfg.kind c) (← Moment.read) (cfg.spec.handler.run c)) }
-    body client
+    body handle
 
 /-- Open the selected store (`Db.Choice.none`, `--memory`, `sqlite:PATH`, or PostgreSQL), run
 `cfg.migrations`, verify `cfg.schema`, and run `start` on it with the router `cfg.router` makes for
@@ -234,7 +234,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C 
     let given : List Auth.Signer := match env.liveKey with
       | some s => [⟨0, Hmac.Key.of s.reveal.toUTF8⟩]
       | none => []
-    let base : ServeOptions C A := cfg.options { choice, origin }
+    let base : RouterOptions C A := cfg.options { choice, origin }
       { live := { keys := given, origin := some origin, cookieSecure := origin.startsWith "https://" }
         announcements := some ann
         metrics := counts.metrics }
@@ -242,7 +242,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C 
       | .given => pure base.live.keys
       | .fresh => pure [⟨0, Hmac.Key.of (← Random.randomBytes 32)⟩]
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
-    let opts : ServeOptions C A := { base with live := { base.live with keys } }
+    let opts : RouterOptions C A := { base with live := { base.live with keys } }
     let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind cfg.workerCall
     IO.println s!"{cfg.name} listening on http://{env.host}:{running.port}"
     (← IO.getStdout).flush

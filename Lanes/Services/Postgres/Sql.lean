@@ -221,7 +221,7 @@ def expectedKeys (schema : Schema) : List (List (Option String)) :=
   ((schema.map (·.name)).mergeSort (fun a b => decide (a ≤ b))).flatMap fun name =>
     ((schema.find? (·.name == name)).map fun t => (t.columns.take t.key).map fun c => [some name, some c.name]).getD []
 
-/-- The table in which `Postgres.Typed.migrateOnce` records the migrations it ran. It belongs to
+/-- The table in which `Postgres.migrateOnce` records the migrations it ran. It belongs to
 no schema, and `catalogDiff` leaves it out. -/
 def migrationsTable : String := "lanes_migrations"
 

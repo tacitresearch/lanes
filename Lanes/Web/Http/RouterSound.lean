@@ -152,16 +152,16 @@ theorem forall_routes (router : Router S Cmd E C A) (req : Request)
         | some cfg => exact hmap (cfg.apply req) _ hbody
 
 /-- **Auth-guard theorem across all mounted sub-routers**: when a non-preflight, non-redirect
-request directly matches a mounted endpoint with `policy.auth = .required` and `verifyOk = false`
-(within `maxBodyBytes`), `router.decide req` returns `.done (.response ...)` without touching DB,
+request directly matches a mounted endpoint with `auth = .required` and `verifyOk = false`
+(within `body_max`), `router.decide req` returns `.done (.response ...)` without touching DB,
 crypto, HTTP, or outside calls. -/
 theorem decide_requires_auth (router : Router S Cmd E C A) (req : Request)
     {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
-    (hauth : ep.policy.auth = .required)
+    (hauth : ep.auth = .required)
     (hv : ep.verifyOk (router.normalizeReq req) = false)
-    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit)
+    (hbody : ∀ limit, ep.policy.body_max = some limit → req.body.size ≤ limit)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
     (hnotSubPre : router.subPreflight? req = none := by rfl) :
@@ -185,8 +185,8 @@ theorem decide_enforces_csrf (router : Router S Cmd E C A) (req : Request)
     (hcsrf : ep.policy.csrf = true)
     (hmut : req.method.isMutating = true)
     (hfail : ep.csrfOk (router.normalizeReq req) = false)
-    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit)
-    (hauth : ep.policy.auth = .required → ep.verifyOk (router.normalizeReq req) = true)
+    (hbody : ∀ limit, ep.policy.body_max = some limit → req.body.size ≤ limit)
+    (hauth : ep.auth = .required → ep.verifyOk (router.normalizeReq req) = true)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
     (hnotSubPre : router.subPreflight? req = none := by rfl) :
@@ -208,7 +208,7 @@ theorem decide_enforces_maxBody (router : Router S Cmd E C A) (req : Request)
     {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)} {limit : Nat}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
-    (hlim : ep.policy.maxBodyBytes = some limit)
+    (hlim : ep.policy.body_max = some limit)
     (hbig : limit < req.body.size)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
@@ -234,7 +234,7 @@ theorem decide_enforces_authz (router : Router S Cmd E C A) (req : Request)
     (hdb : ep.hasCheckDb = false)
     (hv : ep.verifyOk (router.normalizeReq req) = true)
     (hdeny : ep.authzOk (router.normalizeReq req) = false)
-    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit)
+    (hbody : ∀ limit, ep.policy.body_max = some limit → req.body.size ≤ limit)
     (hcsrf : ep.policy.csrf = true → req.method.isMutating = true →
       ep.csrfOk (router.normalizeReq req) = true)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
@@ -256,7 +256,7 @@ theorem decide_enforces_authz (router : Router S Cmd E C A) (req : Request)
 When a matched endpoint uses `checkDb` (`hasCheckDb = true`, `verifyOk = true`, passing body-size
 and CSRF checks), `router.decide req` issues only the single read-only `checkDb` query `q` and its
 continuation immediately returns `onForbidden` (`403`) whenever `checkDbVerdict = .forbidden`,
-`onUnauthenticated` (`401`) whenever `checkDbVerdict = .revoked` under `policy.auth = .required`,
+`onUnauthenticated` (`401`) whenever `checkDbVerdict = .revoked` under `auth = .required`,
 and `503`/`504` on store `.failed`/`.unknown`, never running the handler or any write command. -/
 theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Request)
     {ep : MountedEndpoint S Cmd E C A} {eff : RouteProgram.Of S Cmd E C A (RouteResult C A)}
@@ -264,7 +264,7 @@ theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Reque
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hdb : ep.hasCheckDb = true)
     (hv : ep.verifyOk (router.normalizeReq req) = true)
-    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit)
+    (hbody : ∀ limit, ep.policy.body_max = some limit → req.body.size ≤ limit)
     (hcsrf : ep.policy.csrf = true → req.method.isMutating = true →
       ep.csrfOk (router.normalizeReq req) = true)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
@@ -279,7 +279,7 @@ theorem decide_enforces_authz_checkDb (router : Router S Cmd E C A) (req : Reque
             (ep.postProcess (router.normalizeReq req) (ep.onForbidden (router.normalizeReq req)))))
         | .error e => k (.aborted e) = .done (.response (Cors.applyOpt router.cors req
             (ep.postProcess (router.normalizeReq req) (ep.onForbidden (router.normalizeReq req)))))) ∧
-      (∀ db m, ep.policy.auth = .required →
+      (∀ db m, ep.auth = .required →
         ep.checkDbVerdict db m (router.normalizeReq req) = .revoked →
         match q.runQuery m db with
         | .ok b => k (.ok b) = .done (.response (Cors.applyOpt router.cors req
@@ -364,9 +364,9 @@ theorem forall_routes_auth_pure (router : Router S Cmd E C A) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
       ep.matchesReq r = true →
-      ep.policy.auth = .required ∧
+      ep.auth = .required ∧
       ep.verifyOk r = false ∧
-      (∀ limit, ep.policy.maxBodyBytes = some limit → r.body.size ≤ limit)) :
+      (∀ limit, ep.policy.body_max = some limit → r.body.size ≤ limit)) :
     (router.decide req).isDone = true := by
   refine forall_routes router req (fun e => e.isDone = true) (fun _ => rfl)
     (fun f e h => by rw [RouteProgram.mapResponse_isDone]; exact h) ?_
@@ -396,7 +396,7 @@ theorem forall_protected_routes (router : Router S Cmd E C A) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
       ep.matchesReq r = true →
-      ep.policy.auth = .required ∧ ep.verifyOk r = false) :
+      ep.auth = .required ∧ ep.verifyOk r = false) :
     (router.decide req).isDone = true := by
   refine forall_routes router req (fun e => e.isDone = true) (fun _ => rfl)
     (fun f e h => by rw [RouteProgram.mapResponse_isDone]; exact h) ?_
@@ -408,7 +408,7 @@ theorem forall_protected_routes (router : Router S Cmd E C A) (req : Request)
     have hm : ep.matchesReq r = true := by
       rw [← ep.run_some_iff router.proxy, hrun']; rfl
     obtain ⟨hauth, hv⟩ := hroutes ep hmem r hr hm
-    cases hlim : ep.policy.maxBodyBytes with
+    cases hlim : ep.policy.body_max with
     | none =>
       have hreq := ep.run_requires_auth router.proxy r hm hauth hv (fun _ h => by simp [hlim] at h)
       rw [hrun'] at hreq; cases hreq; rfl
@@ -432,7 +432,7 @@ theorem forall_mutating_routes (router : Router S Cmd E C A) (req : Request)
     (hmut : req.method.isMutating = true)
     (hroutes : ∀ ep ∈ router.endpoints,
       ep.matchesReq (router.normalizeReq req) = true →
-      (ep.policy.auth = .required ∧ ep.verifyOk (router.normalizeReq req) = false) ∨
+      (ep.auth = .required ∧ ep.verifyOk (router.normalizeReq req) = false) ∨
       (ep.policy.csrf = true ∧ ep.csrfOk (router.normalizeReq req) = false)) :
     (router.decide req).isDone = true := by
   refine forall_routes router req (fun e => e.isDone = true) (fun _ => rfl)
@@ -447,9 +447,9 @@ theorem forall_mutating_routes (router : Router S Cmd E C A) (req : Request)
     simpa [r, Router.normalizeReq, TrailingSlashPolicy.normalize] using hmut
   have hm : ep.matchesReq r = true := by
     rw [← ep.run_some_iff router.proxy, hdirect]; rfl
-  have hbodyOrPure : (∀ limit, ep.policy.maxBodyBytes = some limit → r.body.size ≤ limit) ∨
+  have hbodyOrPure : (∀ limit, ep.policy.body_max = some limit → r.body.size ≤ limit) ∨
       eff.isDone = true := by
-    cases hlim : ep.policy.maxBodyBytes with
+    cases hlim : ep.policy.body_max with
     | none => exact .inl fun _ h => by simp at h
     | some limit =>
       by_cases hbig : limit < r.body.size
@@ -461,10 +461,10 @@ theorem forall_mutating_routes (router : Router S Cmd E C A) (req : Request)
   · rcases hroutes ep hmem hm with ⟨hauth, hv⟩ | ⟨hcsrf, hfail⟩
     · have hreq := ep.run_requires_auth router.proxy r hm hauth hv hbody
       rw [hdirect] at hreq; cases hreq; rfl
-    · by_cases hneed : ep.policy.auth = .required ∧ ep.verifyOk r = false
+    · by_cases hneed : ep.auth = .required ∧ ep.verifyOk r = false
       · have hreq := ep.run_requires_auth router.proxy r hm hneed.1 hneed.2 hbody
         rw [hdirect] at hreq; cases hreq; rfl
-      · have hauth : ep.policy.auth = .required → ep.verifyOk r = true := fun ha => by
+      · have hauth : ep.auth = .required → ep.verifyOk r = true := fun ha => by
           cases hv : ep.verifyOk r with
           | true => rfl
           | false => exact absurd ⟨ha, hv⟩ hneed
@@ -636,10 +636,10 @@ theorem stripPrefix_eq_some (segs path rest : List String) :
       · have hbeq : (s == p) = false := beq_eq_false_iff_ne.mpr h
         simp [hbeq, Ne.symm h]
 
-/-- `RateLimitPolicy.check` keeps the token-bucket table bounded by `rl.config.maxKeys`. -/
+/-- `RateLimitPolicy.check` keeps the token-bucket table bounded by `rl.config.keys_max`. -/
 theorem rateLimit_check_bounded (rl : RateLimitPolicy) (proxy : TrustedProxyConfig)
-    {tab : RateLimit.Table String} (h : tab.buckets.size ≤ rl.config.maxKeys) (req : Request) :
-    (rl.check proxy tab req).2.buckets.size ≤ rl.config.maxKeys := by
+    {tab : RateLimit.Table String} (h : tab.buckets.size ≤ rl.config.keys_max) (req : Request) :
+    (rl.check proxy tab req).2.buckets.size ≤ rl.config.keys_max := by
   unfold RateLimitPolicy.check
   dsimp only
   split

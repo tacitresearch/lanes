@@ -33,7 +33,7 @@ inductive Choice where
   stores (`Store.withUnit`). -/
   | none
   | memory
-  | database
+  | postgres
   /-- SQLite, at the path a `sqlite:` URL names: a file, or `:memory:`. -/
   | sqlite (path : String)
   deriving DecidableEq, Repr
@@ -41,12 +41,12 @@ inductive Choice where
 /-- A store a binary links for `Choice.of` to choose: every one but the store in memory, which
 every binary has. -/
 inductive Linked where
-  | database
+  | postgres
   | sqlite
   deriving DecidableEq, Repr
 
 def Linked.name : Linked → String
-  | .database => "PostgreSQL"
+  | .postgres => "PostgreSQL"
   | .sqlite => "SQLite"
 
 /-- The path a `sqlite:` URL names. -/
@@ -66,7 +66,7 @@ def Choice.of (args : List String) (url : String) (databaseNamed : Bool) (databa
   let both := s!"both --memory and {database} are given: give one"
   match args.contains "--memory", sqlite? url, databaseNamed with
   | true, Option.none, false => .ok (.memory, rest)
-  | false, Option.none, true => .ok (.database, rest)
+  | false, Option.none, true => .ok (.postgres, rest)
   | false, some path, false =>
     if path.isEmpty then .error "sqlite: names no path: give sqlite:PATH, or sqlite::memory:"
     else .ok (.sqlite path, rest)

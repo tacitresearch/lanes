@@ -259,12 +259,12 @@ def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E : Type}
       fun _ why _ => refusedResponse why) :
     Http.SubRouter S Cmd Unit E Unit Call CallReply :=
   let baseName := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs
-  let policy : Http.RoutePolicy := { auth := .any, csrf := false }
+  let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
   { prefixSegs
     prefixClean
     endpoints := [
-      Http.Endpoint.read s!"{baseName}.begin" (Http.TypedRoute.get .slug) .anon policy
+      Http.Endpoint.read s!"{baseName}.begin" (Http.Route.get .slug) .anon policy
         fun slug () ctx () =>
           match cfg.providers.find? (·.1.name == slug.text) with
           | none => .done (Http.Response.text "not found\n" 404)
@@ -273,7 +273,7 @@ def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E : Type}
             let (url, ticket) := OAuth.begin cfg.settings cfg.key p c ctx.request.arrived_ms seed.val
             return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
       Http.Endpoint.write s!"{baseName}.callback"
-        (Http.TypedRoute.get (Http.Path.post .slug "callback")) .anon policy
+        (Http.Route.get (Http.Path.post .slug "callback")) .anon policy
         (allowGet := true)
         fun slug () ctx () =>
           match cfg.providers.find? (·.1.name == slug.text) with
@@ -284,7 +284,7 @@ def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E : Type}
             match Callback.validate cfg.key p.name c now_ms cookie ctx.request.query with
             | .error why => .done (clear (onRefused p.name why ctx))
             | .ok x =>
-              Http.RouteProgram.withTxn
+              Http.RouteProgram.withCmd
                 (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms)) fun
                 | .error e => .done (onAbort e)
                 | .ok false => .done (clear (onRefused p.name .used ctx))

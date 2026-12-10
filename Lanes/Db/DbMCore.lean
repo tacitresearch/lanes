@@ -600,18 +600,18 @@ end ColOf
 
 /-- The raw database holds the table of `c`, and its rows are those of `m` in some order. -/
 structure TableCodec.Represents {K V : Type} (c : TableCodec K V) (m : TableMap K V)
-    (raw : Lanes.Db.Db) : Prop where
+    (raw : Lanes.Db.Raw) : Prop where
   holds : raw.holds c.table.name = true
   keysMatch : ∀ kv ∈ m.entries, kv.1 = c.keyOf kv.2
   rowsPerm : (raw.rows c.table.name).Perm (m.entries.map fun kv => c.toRow kv.2)
 
 theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m : TableMap K V}
-    {raw : Lanes.Db.Db} (schema : Schema)
+    {raw : Lanes.Db.Raw} (schema : Schema)
     (hmatch : schema.any (fun t => t.unlogged && t.name == c.table.name) = c.table.unlogged)
     (hr : c.Represents m raw) :
     c.Represents (if c.table.unlogged then TableMap.empty else m) (raw.clearUnlogged schema) where
   holds := by
-    rw [Lanes.Db.Db.holds_clearUnlogged]
+    rw [Lanes.Db.Raw.holds_clearUnlogged]
     exact hr.holds
   keysMatch := by
     cases c.table.unlogged
@@ -621,7 +621,7 @@ theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m
       intro _ h
       cases h
   rowsPerm := by
-    rw [Lanes.Db.Db.rows_clearUnlogged, hmatch]
+    rw [Lanes.Db.Raw.rows_clearUnlogged, hmatch]
     cases c.table.unlogged
     · simp only [Bool.false_eq_true, ↓reduceIte]
       exact hr.rowsPerm
@@ -631,10 +631,10 @@ theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m
 /-- A typed database state `S`, its schema and crash reset `clearUnlogged`, and the relation tying
 it to the raw tables that store it. -/
 class Tables (S : Type) where
-  Rep : S → Lanes.Db.Db → Prop
+  Rep : S → Lanes.Db.Raw → Prop
   schema : Schema := []
   clearUnlogged : S → S := id
-  rep_clearUnlogged : ∀ {s : S} {raw : Lanes.Db.Db},
+  rep_clearUnlogged : ∀ {s : S} {raw : Lanes.Db.Raw},
     Rep s raw → Rep (clearUnlogged s) (raw.clearUnlogged schema)
 
 instance : Tables Unit where
@@ -853,10 +853,10 @@ def wrote {eff : Effect} {Db E α : Type} [Tables Db] :
 def runQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : Moment) (db : Db) : Except E α :=
   (q.run m (fun _ => 0) 0 db).map (·.1)
 
-/-- Execute a `DbM` purely through `op.sql` and `op.decode` on a raw `Db` (ignoring `op.eval`
+/-- Execute a `DbM` purely through `op.sql` and `op.decode` on a raw `Raw` (ignoring `op.eval`
 completely), proving end-to-end SQL executability for PostgreSQL and SQLite drivers. -/
 def runViaSql {eff : Effect} {S E α : Type} [Tables S] :
-    DbM eff S E α → Moment → (Nat → Int64) → Nat → Db → Except (SqlError E) (α × Db × Nat)
+    DbM eff S E α → Moment → (Nat → Int64) → Nat → Raw → Except (SqlError E) (α × Raw × Nat)
   | .pure a, _, _, i, db => .ok (a, db, i)
   | .abort e, _, _, _, _ => .error (.aborted e)
   | .moment k, m, ids, i, db => (k m).runViaSql m ids i db
@@ -883,8 +883,8 @@ def runViaSql {eff : Effect} {S E α : Type} [Tables S] :
       | .error e => .error e
       | .ok (b, db₂, i₂) => (k (a, b)).runViaSql m ids i₂ db₂
 
-/-- Run a read-only `QueryM` purely via `op.sql` + `op.decode` on a raw `Db`. -/
-def runQueryViaSql {S E α : Type} [Tables S] (q : QueryM S E α) (m : Moment) (db : Db) :
+/-- Run a read-only `QueryM` purely via `op.sql` + `op.decode` on a raw `Raw`. -/
+def runQueryViaSql {S E α : Type} [Tables S] (q : QueryM S E α) (m : Moment) (db : Raw) :
     Except (SqlError E) α :=
   (q.runViaSql m (fun _ => 0) 0 db).map (·.1)
 

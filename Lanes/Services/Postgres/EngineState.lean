@@ -112,7 +112,7 @@ structure LineOf (S : Type) where
   sent : Nat := 0
   lastClosing : Option Closing := none
 
-/-- High-level outcomes emitted by `Wire.run` to its owner (`DbMCore`). -/
+/-- High-level outcomes emitted by `Wire.run` to its owner (`Postgres.Core`). -/
 inductive Signal where
   | opened
   | reply (id : Nat) (reply : Reply)

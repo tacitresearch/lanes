@@ -13,11 +13,11 @@ public import Lanes.Db.Migration
 
 namespace Lanes.Find.Migration
 
-open Db
+open Lanes.Db
 
 /-- A database the old invariants hold of, which the migration makes one the new do not. -/
-structure Counterexample (m : Db.Migration) (before after : List (Db.Invariant Db)) where
-  db : Db
+structure Counterexample (m : Lanes.Db.Migration) (before after : List (Lanes.Db.Invariant Lanes.Db.Raw)) where
+  db : Lanes.Db.Raw
   holds : All before db
   breaks : ¬ All after (m.apply db)
 
@@ -43,24 +43,24 @@ def keyedRows (t : Table) : List Row → Bool
 /-- Every table in `schema` is held by `db`, every row of each table is one the table admits,
 no two rows share a primary key or unique index value, and `db` holds no stray table absent from
 `schema`. -/
-def fits (schema : Schema) (db : Db) : Bool :=
+def fits (schema : Schema) (db : Lanes.Db.Raw) : Bool :=
   schema.all (fun t => db.holds t.name && (db.rows t.name).all t.admits && keyedRows t (db.rows t.name)) &&
     db.tables.all (fun entry => schema.any (·.name == entry.1))
 
-def fitsClause (schema : Schema) : Db.Invariant Db where
+def fitsClause (schema : Schema) : Lanes.Db.Invariant Lanes.Db.Raw where
   name := "the rows fit the tables after the migration"
   holds db := fits schema db = true
 
 /-- A search for a migration's obligation, among the databases made of the
 candidate rows of the tables before it. -/
 structure Problem where
-  migration : Db.Migration
-  before : List (Db.Invariant Db)
-  after : List (Db.Invariant Db)
+  migration : Lanes.Db.Migration
+  before : List (Lanes.Db.Invariant Lanes.Db.Raw)
+  after : List (Lanes.Db.Invariant Lanes.Db.Raw)
   /-- The candidate rows of each table before the migration. -/
   tables : List Group
   /-- Each must hold of some migrated database: what the search shows is reached. -/
-  reaches : List (Db.Invariant Db) := []
+  reaches : List (Lanes.Db.Invariant Lanes.Db.Raw) := []
   /-- The most rows in a database, over all its tables. -/
   rows_max : Nat := 3
   work_max : Nat := 200000
@@ -81,13 +81,13 @@ abbrev Found := Tally (Counterexample p.migration p.before p.after)
 def candidates : List (List Row) := p.tables.map fun g => g.cells.map (·.row)
 
 /-- The database of one selection. -/
-def dbOf (sel : List (List Row)) : Db :=
+def dbOf (sel : List (List Row)) : Lanes.Db.Raw :=
   { tables := (p.tables.zip sel).map fun (g, rows) => (g.table.name, rows) }
 
 def keyedSel (sel : List (List Row)) : Bool :=
   !p.keyed || (p.tables.zip sel).all fun (g, rows) => keyedRows g.table rows
 
-def reachKind (c : Db.Invariant Db) : String := s!"reaches: {c.name}"
+def reachKind (c : Lanes.Db.Invariant Lanes.Db.Raw) : String := s!"reaches: {c.name}"
 
 /-- The migration, on one database. -/
 def leaf (t : p.Found) (sel : List (List Row)) : p.Found :=
@@ -168,8 +168,8 @@ end Problem
 /-- The search for a migration: the candidate rows of each table before it are the pools'
 values for each column's type, or those `only` gives a column by name, or those `tables` gives
 a table. The invariants after it include that its rows fit the tables after it (`fitsClause`). -/
-def Problem.of (m : Db.Migration) (before after : List (Db.Invariant Db)) (schema : Schema)
-    (reaches : List (Db.Invariant Db) := []) (only : List (String × List (String × List Value)) := [])
+def Problem.of (m : Lanes.Db.Migration) (before after : List (Lanes.Db.Invariant Lanes.Db.Raw)) (schema : Schema)
+    (reaches : List (Lanes.Db.Invariant Lanes.Db.Raw) := []) (only : List (String × List (String × List Value)) := [])
     (tables : List Group := []) (pools : Pools := {}) (rewrites : Bool := true) : Problem :=
   { migration := m, before, after := after ++ [fitsClause (m.schema schema)], reaches, pools, rewrites
     tables := schema.map fun t => (tables.find? (·.table.name == t.name)).getD

@@ -342,11 +342,11 @@ def fieldError (d : Data) (field : String) : Html :=
   | some msg => .element "span" [⟨"class", some "error"⟩, ⟨"role", some "alert"⟩] [.text msg]
   | none => .empty
 
-/-- Build a `<form>` targeting a typed `route` (`Route α` or `TypedRoute α β`), automatically
+/-- Build a `<form>` targeting a typed `route` (`Route α β`), automatically
 setting `method`/`action` (or `Hx.request` when `htmx := true`), prepending `csrfField` on non-`GET`
 routes when `csrf` is provided (never on `GET`, which would leak tokens into URLs/logs/history), and
 adding a hidden `_method` input for `PUT`/`PATCH`/`DELETE` routes when `htmx := false`. -/
-def form {α β : Type} (route : TypedRoute α β) (a : α) (csrf : Option String := none)
+def form {α β : Type} (route : Route α β) (a : α) (csrf : Option String := none)
     (htmx : Bool := false) (attrs : List Html.Attr := []) (children : List Html := [])
     (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
   let m := route.method
@@ -363,13 +363,13 @@ def form {α β : Type} (route : TypedRoute α β) (a : α) (csrf : Option Strin
   .element "form" (targetAttrs ++ attrs) (csrfNodes ++ methodNodes ++ children)
 
 /-- Allows `<form route={Routes.increment}>` in HTML templates, expanding to `method` and `action`. -/
-instance {β : Type} : ToAttr (TypedRoute Unit β) where
+instance {β : Type} : ToAttr (Route Unit β) where
   toAttr _ route :=
     let methodStr := match route.method with | .get => "get" | _ => "post"
     [⟨"method", some methodStr⟩, ⟨"action", some (route.link ())⟩]
 
 /-- Allows `<form route={(Routes.delete, id)}>` in HTML templates for parameterized routes. -/
-instance {α β : Type} : ToAttr (TypedRoute α β × α) where
+instance {α β : Type} : ToAttr (Route α β × α) where
   toAttr _ pair :=
     let methodStr := match pair.1.method with | .get => "get" | _ => "post"
     [⟨"method", some methodStr⟩, ⟨"action", some (pair.1.link pair.2)⟩]

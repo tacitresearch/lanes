@@ -10,10 +10,10 @@ public import Lanes.Web.Auth.Rows
 /-!
 What the `DbM` rows of `Lanes/Web/Auth/Rows.lean` keep:
 
-- **Failed log-ins stay within their limit (`Failures.failedM_bounded`).**
+- **Failed log-ins stay within their limit (`Failures.failed_bounded`).**
 - **A locked account unlocks automatically after `lockout_s` (`Failures.auto_unlock_after_window`).**
-- **A closed session is refused (`Sessions.closeM_refuses`).**
-- **An OAuth state claimed once is refused on every subsequent claim (`OAuthStates.claimM_once`).**
+- **A closed session is refused (`Sessions.close_refuses`).**
+- **An OAuth state claimed once is refused on every subsequent claim (`OAuthStates.claim_once`).**
 -/
 
 @[expose] public section
@@ -58,58 +58,58 @@ theorem auto_unlock_after_window (r : AttemptsRow) (now_s : Int64)
 
 /-- **Failed log-ins stay within their limit (`DbM`).** Every row in `ref.getMap db` satisfies
 `Auth.Attempts.Bounded cfg.limit.toInt.toNat`. -/
-def BoundedM {S : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
+def Bounded {S : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
   ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit.toInt.toNat r.attempts
 
-theorem wp_readRowM {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S String AttemptsRow)
+theorem wp_readRow {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S String AttemptsRow)
     (user : String) (post : AttemptsRow → S → Prop) (m : Moment) (db : S) :
-    (readRowM (E := E) (eff := eff) ref user).wp post m db ↔
+    (readRow (E := E) (eff := eff) ref user).wp post m db ↔
       post ((((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})) db := by
-  unfold readRowM
+  unfold readRow
   db_wp
 
-theorem wp_lockedM {S E : Type} [Tables S] {eff : Effect} (cfg : Config)
+theorem wp_locked {S E : Type} [Tables S] {eff : Effect} (cfg : Config)
     (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (lockedM (E := E) (eff := eff) cfg ref user now_s).wp post m db ↔
+    (locked (E := E) (eff := eff) cfg ref user now_s).wp post m db ↔
       post (isLocked cfg ((((ref.getMap db).get user).map fun r => { r with user }).getD
         (AttemptsRow.of user {})) now_s) db := by
-  unfold lockedM
-  rw [DbM.bind_eq, DbM.wp_bind, wp_readRowM]
+  unfold locked
+  rw [DbM.bind_eq, DbM.wp_bind, wp_readRow]
   rfl
 
-theorem wp_failedM {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
+theorem wp_failed {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
     (user : String) (now_s : Int64) (post : Attempts → S → Prop) (m : Moment) (db : S) :
-    (failedM (E := E) cfg ref user now_s).wp post m db ↔
+    (failed (E := E) cfg ref user now_s).wp post m db ↔
       let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
       let next := failRow cfg user cur now_s
       if ref.clashes (ref.getMap db) next then post next.attempts db
       else post next.attempts (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
-  unfold failedM
-  rw [DbM.bind_eq, DbM.wp_bind, wp_readRowM]
+  unfold failed
+  rw [DbM.bind_eq, DbM.wp_bind, wp_readRow]
   db_wp
 
-theorem wp_succeededM {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
+theorem wp_succeeded {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
     (user : String) (now_s : Int64) (post : Unit → S → Prop) (m : Moment) (db : S) :
-    (succeededM (E := E) cfg ref user now_s).wp post m db ↔
+    (succeeded (E := E) cfg ref user now_s).wp post m db ↔
       let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
       let next := succeedRow cfg user cur now_s
       if cur != next then
         if ref.clashes (ref.getMap db) next then post () db
         else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next))
       else post () db := by
-  unfold succeededM
-  rw [DbM.bind_eq, DbM.wp_bind, wp_readRowM]
+  unfold succeeded
+  rw [DbM.bind_eq, DbM.wp_bind, wp_readRow]
   dsimp only
   split <;> db_wp
 
-theorem wp_unlockM {S E : Type} [Tables S] (ref : TableRef S String AttemptsRow) (user : String)
+theorem wp_unlock {S E : Type} [Tables S] (ref : TableRef S String AttemptsRow) (user : String)
     (post : Unit → S → Prop) (m : Moment) (db : S) :
-    (unlockM (E := E) ref user).wp post m db ↔
+    (unlock (E := E) ref user).wp post m db ↔
       let next := AttemptsRow.of user Auth.Attempts.unlock
       if ref.clashes (ref.getMap db) next then post () db
       else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
-  unfold unlockM
+  unfold unlock
   db_wp
 
 private theorem run_discard_upsert {S E α : Type} [Tables S] (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
@@ -123,14 +123,14 @@ private theorem run_discard_upsert {S E α : Type} [Tables S] (ref : TableRef S 
   rw [DbM.run_bind]
   rfl
 
-theorem failedM_bounded {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
+theorem failed_bounded {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S String AttemptsRow)
     (hkey : ∀ r : AttemptsRow, ref.codec.keyOf r = r.user)
     (user : String) (now_s : Int64)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {a : Attempts} {i' : Nat}
-    (hB : BoundedM cfg ref db)
-    (hrun : (failedM (E := E) cfg ref user now_s).run m ids i db = .ok (a, db', i')) :
-    BoundedM cfg ref db' := by
-  unfold failedM readRowM at hrun
+    (hB : Bounded cfg ref db)
+    (hrun : (failed (E := E) cfg ref user now_s).run m ids i db = .ok (a, db', i')) :
+    Bounded cfg ref db' := by
+  unfold failed readRow at hrun
   rw [DbM.bind_eq, DbM.run_bind, DbM.bind_eq, DbM.run_bind] at hrun
   simp only [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run] at hrun
   rw [run_discard_upsert] at hrun
@@ -156,27 +156,27 @@ end Failures
 
 namespace Sessions
 
-theorem wp_openM {S E : Type} [Tables S] (ref : TableRef S Int64 SessionRow)
+theorem wp_create {S E : Type} [Tables S] (ref : TableRef S Int64 SessionRow)
     (id : Int64) (user : String) (now_s : Int64)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (openM (E := E) ref id user now_s).wp post m db ↔
+    (create (E := E) ref id user now_s).wp post m db ↔
       let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
       if ref.clashes (ref.getMap db) row then post false db
       else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
         (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
   TableRef.wp_insert _ _ _ _ _
 
-theorem wp_closeM {S E : Type} [Tables S] (ref : TableRef S Int64 SessionRow) (id : Int64)
+theorem wp_close {S E : Type} [Tables S] (ref : TableRef S Int64 SessionRow) (id : Int64)
     (post : Unit → S → Prop) (m : Moment) (db : S) :
-    (closeM (E := E) ref id).wp post m db ↔
+    (close (E := E) ref id).wp post m db ↔
       post () (ref.setMap db ((ref.getMap db).deleteReturning id).2) := by
-  unfold closeM
+  unfold close
   db_wp
 
-/-- Composable weakest precondition for `Sessions.acceptsM`: every path either leaves `db`
+/-- Composable weakest precondition for `Sessions.accepts`: every path either leaves `db`
 unchanged, updates only the session table via `ref.setMap`, or closes the expired session via
 `ref.setMap`. -/
-theorem wp_acceptsM {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
+theorem wp_accepts {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (id now_s : Int64) (post : Option String → S → Prop) (m : Moment) (db : S)
     (hnone : (ref.getMap db).get id = none → post none db)
     (hlive : ∀ r, (ref.getMap db).get id = some r →
@@ -188,8 +188,8 @@ theorem wp_acceptsM {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int
     (hexpired : ∀ r, (ref.getMap db).get id = some r →
       SessionRow.live cfg r (max now_s r.used_s) = false →
       post none (ref.setMap db ((ref.getMap db).deleteReturning id).2)) :
-    (acceptsM (E := E) cfg ref id now_s).wp post m db := by
-  unfold acceptsM
+    (accepts (E := E) cfg ref id now_s).wp post m db := by
+  unfold accepts
   rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get]
   cases hget : (ref.getMap db).get id with
   | none => exact hnone hget
@@ -206,50 +206,50 @@ theorem wp_acceptsM {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int
           exact (hlive r hget hlv).2 (Bool.eq_false_iff.mpr hcl)
       · exact (hlive r hget hlv).1
     | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.wp_bind, wp_closeM,
+      simp only [Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.wp_bind, wp_close,
         DbM.pure_eq, DbM.wp_pure]
       exact hexpired r hget hlv
 
-theorem wp_holderM {S E : Type} [Tables S] {eff : Effect} (cfg : Config)
+theorem wp_holder {S E : Type} [Tables S] {eff : Effect} (cfg : Config)
     (ref : TableRef S Int64 SessionRow) (id now_s : Int64)
     (post : Option String → S → Prop) (m : Moment) (db : S) :
-    (holderM (E := E) (eff := eff) cfg ref id now_s).wp post m db ↔
+    (holder (E := E) (eff := eff) cfg ref id now_s).wp post m db ↔
       match (ref.getMap db).get id with
       | some r => post (if SessionRow.live cfg r (max now_s r.used_s) then some r.user else none) db
       | none => post none db := by
-  unfold holderM
+  unfold holder
   db_wp
   cases (ref.getMap db).get id <;> rfl
 
-theorem wp_ofUserM {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S Int64 SessionRow)
+theorem wp_ofUser {S E : Type} [Tables S] {eff : Effect} (ref : TableRef S Int64 SessionRow)
     (user : String) (limit : Nat)
     (hget : ∀ s, (ref.codec.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
     (hset : ∀ s u, (ref.codec.toRow s).set 1 (.text u) =
       ref.codec.toRow { s with user := u } := by intro s u; rfl)
     (hvalid : 1 < ref.table.columns.length := by decide)
     (post : List SessionRow → S → Prop) (m : Moment) (db : S) :
-    (ofUserM (E := E) (eff := eff) ref user limit hget hset hvalid).wp post m db ↔
+    (ofUser (E := E) (eff := eff) ref user limit hget hset hvalid).wp post m db ↔
       post ((ref.getMap db).scanInOrder ((colUser hget hset hvalid).eq user).eval
         (OrderBy.pk (t := ref.codec)).before limit) db :=
   TableRef.wp_scanWhere _ _ _ _ _ _ _
 
-/-- **A closed session is refused (`DbM`).** After `closeM ref id` commits, `acceptsM` and
-`holderM` both return `none` for `id` at any timestamp `now_s` and leave `db'` untouched. -/
-theorem closeM_refuses {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
+/-- **A closed session is refused (`DbM`).** After `close ref id` commits, `accepts` and
+`holder` both return `none` for `id` at any timestamp `now_s` and leave `db'` untouched. -/
+theorem close_refuses {S E : Type} [Tables S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (id now_s : Int64) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S}
-    (hclose : (closeM (E := E) ref id).run m ids i db = .ok ((), db', i')) :
-    (acceptsM (E := E) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) ∧
-    (holderM (E := E) (eff := .read) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) := by
-  unfold closeM at hclose
+    (hclose : (close (E := E) ref id).run m ids i db = .ok ((), db', i')) :
+    (accepts (E := E) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) ∧
+    (holder (E := E) (eff := .read) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) := by
+  unfold close at hclose
   change ((ref.delete id).bind fun _ => DbM.pure ()).run m ids i db = _ at hclose
   rw [DbM.run_bind] at hclose
   simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hclose
   obtain ⟨-, rfl, -⟩ := hclose
   constructor
-  · unfold acceptsM
+  · unfold accepts
     rw [DbM.bind_eq, DbM.run_bind]
     simp [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run, TableRef.get_set]
-  · unfold holderM
+  · unfold holder
     rw [DbM.bind_eq, DbM.run_bind]
     simp [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run, TableRef.get_set]
 
@@ -257,62 +257,62 @@ end Sessions
 
 namespace OAuthStates
 
-theorem wp_claimM {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+theorem wp_claim {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
     (state : String) (expires_ms : Int64)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (claimM (E := E) ref state expires_ms).wp post m db ↔
+    (claim (E := E) ref state expires_ms).wp post m db ↔
       let row : OAuthStateRow := { state, expires_ms }
       if ref.clashes (ref.getMap db) row then post false db
       else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
         (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
   TableRef.wp_insert _ _ _ _ _
 
-theorem wp_pruneBeforeM {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+theorem wp_pruneBefore {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
     (cutoff_ms : Int64)
     (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
     (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
       ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
     (hvalid : 1 < ref.table.columns.length := by decide)
     (post : Nat → S → Prop) (m : Moment) (db : S) :
-    (pruneBeforeM (E := E) ref cutoff_ms hget hset hvalid).wp post m db ↔
+    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).wp post m db ↔
       post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
         (ref.setMap db
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
 attribute [db_wp_simps]
-  Failures.wp_readRowM Failures.wp_lockedM Failures.wp_failedM Failures.wp_succeededM Failures.wp_unlockM
-  Sessions.wp_openM Sessions.wp_closeM Sessions.wp_holderM Sessions.wp_ofUserM
-  OAuthStates.wp_claimM OAuthStates.wp_pruneBeforeM
+  Failures.wp_readRow Failures.wp_locked Failures.wp_failed Failures.wp_succeeded Failures.wp_unlock
+  Sessions.wp_create Sessions.wp_close Sessions.wp_holder Sessions.wp_ofUser
+  OAuthStates.wp_claim OAuthStates.wp_pruneBefore
 
-/-- Any `claimM` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
+/-- Any `claim` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
 unchanged. -/
-theorem claimM_refuses_of_contains {S E : Type} [Tables S]
+theorem claim_refuses_of_contains {S E : Type} [Tables S]
     (ref : TableRef S String OAuthStateRow)
     (hkey : ∀ r : OAuthStateRow, ref.codec.keyOf r = r.state := by intro r; rfl)
     (state : String) (expires_ms : Int64)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S}
     (hhas : (ref.getMap db).contains state = true) :
-    (claimM (E := E) ref state expires_ms).run m ids i db = .ok (false, db, i) := by
-  simp only [claimM, TableRef.insert, TableRef.insertOp, DbM.run]
+    (claim (E := E) ref state expires_ms).run m ids i db = .ok (false, db, i) := by
+  simp only [claim, TableRef.insert, TableRef.insertOp, DbM.run]
   split
   · simp
   · rw [hkey]
     simp [TableMap.insert, hhas, TableRef.set_get]
 
-/-- **Durable OAuth state replay protection (`DbM`).** When `claimM ref state expires_ms` commits
+/-- **Durable OAuth state replay protection (`DbM`).** When `claim ref state expires_ms` commits
 with `true`, `state` was previously unclaimed (`contains state = false`), is now recorded in `db'`
-(`get state = some { state, expires_ms }`), and any subsequent `claimM` for `state` returns `false`
+(`get state = some { state, expires_ms }`), and any subsequent `claim` for `state` returns `false`
 without mutating `db'`. -/
-theorem claimM_once {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+theorem claim_once {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
     (hkey : ∀ r : OAuthStateRow, ref.codec.keyOf r = r.state := by intro r; rfl)
     (state : String) (expires_ms expires_ms' : Int64)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S}
-    (hclaim : (claimM (E := E) ref state expires_ms).run m ids i db = .ok (true, db', i')) :
+    (hclaim : (claim (E := E) ref state expires_ms).run m ids i db = .ok (true, db', i')) :
     (ref.getMap db).contains state = false ∧
     (ref.getMap db').get state = some { state, expires_ms } ∧
-    (claimM (E := E) ref state expires_ms').run m' ids' i₂ db' = .ok (false, db', i₂) := by
-  simp only [claimM, TableRef.insert, TableRef.insertOp, DbM.run] at hclaim
+    (claim (E := E) ref state expires_ms').run m' ids' i₂ db' = .ok (false, db', i₂) := by
+  simp only [claim, TableRef.insert, TableRef.insertOp, DbM.run] at hclaim
   split at hclaim
   · simp at hclaim
   · rw [hkey] at hclaim
@@ -332,11 +332,11 @@ theorem claimM_once {S E : Type} [Tables S] (ref : TableRef S String OAuthStateR
         rw [TableMap.contains_eq_isSome, hget']
         rfl
       exact ⟨rfl, hget',
-        claimM_refuses_of_contains ref hkey state expires_ms' m' ids' i₂ hhas'⟩
+        claim_refuses_of_contains ref hkey state expires_ms' m' ids' i₂ hhas'⟩
 
-/-- **Unexpired OAuth states survive pruning (`DbM`).** `pruneBeforeM ref cutoff_ms` preserves
+/-- **Unexpired OAuth states survive pruning (`DbM`).** `pruneBefore ref cutoff_ms` preserves
 every claimed state whose `expires_ms ≥ cutoff_ms`. -/
-theorem pruneBeforeM_preserves_unexpired {S E : Type} [Tables S]
+theorem pruneBefore_preserves_unexpired {S E : Type} [Tables S]
     (ref : TableRef S String OAuthStateRow) (cutoff_ms : Int64)
     (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
     (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
@@ -346,10 +346,10 @@ theorem pruneBeforeM_preserves_unexpired {S E : Type} [Tables S]
     {state : String} {row : OAuthStateRow}
     (hrow : (ref.getMap db).get state = some row)
     (hfresh : cutoff_ms ≤ row.expires_ms)
-    (hrun : (pruneBeforeM (E := E) ref cutoff_ms hget hset hvalid).run m ids i db =
+    (hrun : (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).run m ids i db =
       .ok (n, db', i')) :
     (ref.getMap db').get state = some row := by
-  simp only [pruneBeforeM, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
+  simp only [pruneBefore, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
     DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
   rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
