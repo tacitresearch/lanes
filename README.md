@@ -172,10 +172,18 @@ Every rung runs against your **real production definitions**:
 ## Architecture & performance
 
 ```text
-Client ◄── HTTP / HTML / JSON / SSE ──► [ Trusted IO Shell ◄─► Pure Core (Router · DbM) ]
-                                                    │                       │
-                                           HTTP · S3 · Redis     PostgreSQL / SQLite / Memory / ∅
-                                            (Outbox Workers)             (SERIALIZABLE)
+┌────────┐       ┌─────────────────────────────────┐       ┌──────────────┐
+│        │ HTTP/ │          Lanes Process          │       │   Database   │
+│ Client │ HTML/ │ ┌────────────┐   ┌────────────┐ │ TxnM /│  PostgreSQL  │
+│Browser │◄─────►│ │ Trusted IO │◄─►│ Pure Core  │ │◄─────►│  / SQLite /  │
+│ or API │ JSON/ │ │ loop · TLS │   │ (zero IO)  │ │QueryM │  Memory / ∅  │
+│        │ SSE   │ │ gate · SSE │   │ Router·DbM │ │       │ SERIALIZABLE │
+└────────┘       │ └────────────┘   └────────────┘ │       └──────┬───────┘
+                 └─────────────────────────────────┘              │ outbox
+                          ┌────────────────────────┐       ┌──────▼───────┐
+                          │   External Services    │◄──────┤ Outbox Worker│
+                          │  HTTP · S3 · Redis     │       │ leases·keys  │
+                          └────────────────────────┘       └──────────────┘
 ```
 
 - **Stateless & crash-only:** Replicas share only the database (`docs/DEPLOY.md`), validate the live
