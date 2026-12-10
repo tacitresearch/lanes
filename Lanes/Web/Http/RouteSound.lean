@@ -10,7 +10,7 @@ import all Lanes.Web.Http.Route
 
 /-!
 A link reaches the handler of its route. The server reads a link's target back to the segments
-the route printed (`TypedRoute.link_target`), so a request for it with the route's method is matched by
+the route printed (`Route.link_target`), so a request for it with the route's method is matched by
 the route with the value the link was printed from (`Route.match?_target`), and `dispatch` hands it
 to that route's handler unless a handler before it answers (`dispatch_link`).
 -/
@@ -49,16 +49,16 @@ theorem link_target (rp : RoutePath α) (a : α) :
 
 end RoutePath
 
-namespace TypedRoute
+namespace Route
 
-/-- The server reads a `TypedRoute`'s link (exact, catch-all, or mounted `.under`) as the path
+/-- The server reads a `Route`'s link (exact, catch-all, or mounted `.under`) as the path
 it printed, with no query. -/
-theorem link_target {α β : Type} (r : TypedRoute α β) (a : α) :
+theorem link_target {α β : Type} (r : Route α β) (a : α) :
     Request.target? (r.link a).toList = .ok (r.path.print a, []) :=
   r.path.link_target a
 
-/-- A request for a `TypedRoute`'s link, with the route's method, matches back to `a`. -/
-theorem match?_target {α β : Type} (r : TypedRoute α β) (a : α) {request : Request}
+/-- A request for a `Route`'s link, with the route's method, matches back to `a`. -/
+theorem match?_target {α β : Type} (r : Route α β) (a : α) {request : Request}
     (hmethod : request.method = r.method)
     (htarget : Request.target? (r.link a).toList = .ok (request.path, request.query)) :
     r.match? request = some (a, r.query.parse request.query) := by
@@ -69,38 +69,38 @@ theorem match?_target {α β : Type} (r : TypedRoute α β) (a : α) {request : 
   exact match?_link r a request hmethod hpath
 
 /-- Two typed routes never match the same request. -/
-def Disjoint {α₁ β₁ α₂ β₂ : Type} (r₁ : TypedRoute α₁ β₁) (r₂ : TypedRoute α₂ β₂) : Prop :=
+def Disjoint {α₁ β₁ α₂ β₂ : Type} (r₁ : Route α₁ β₁) (r₂ : Route α₂ β₂) : Prop :=
   ∀ request, r₁.match? request = none ∨ r₂.match? request = none
 
-theorem Disjoint.symm {α₁ β₁ α₂ β₂ : Type} {r₁ : TypedRoute α₁ β₁} {r₂ : TypedRoute α₂ β₂}
+theorem Disjoint.symm {α₁ β₁ α₂ β₂ : Type} {r₁ : Route α₁ β₁} {r₂ : Route α₂ β₂}
     (h : r₁.Disjoint r₂) : r₂.Disjoint r₁ :=
   fun request => (h request).symm
 
 /-- Typed routes with different HTTP methods never match the same request. -/
-theorem disjoint_of_method {α₁ β₁ α₂ β₂ : Type} {r₁ : TypedRoute α₁ β₁} {r₂ : TypedRoute α₂ β₂}
+theorem disjoint_of_method {α₁ β₁ α₂ β₂ : Type} {r₁ : Route α₁ β₁} {r₂ : Route α₂ β₂}
     (h : r₁.method ≠ r₂.method) : r₁.Disjoint r₂ := by
   intro request
   by_cases hm : request.method = r₁.method
-  · right; simp [TypedRoute.match?, hm, h]
-  · left; simp [TypedRoute.match?, hm]
+  · right; simp [Route.match?, hm, h]
+  · left; simp [Route.match?, hm]
 
 /-- Typed routes starting with distinct fixed prefix segments never match the same request. -/
 theorem disjoint_of_pre {α₁ β₁ α₂ β₂ : Type} {m₁ m₂ : Method} {s₁ s₂ : String}
     {h₁ : Segment.Clean s₁} {h₂ : Segment.Clean s₂} {p₁ : Path α₁} {p₂ : Path α₂}
-    {q₁ : QuerySpec β₁} {q₂ : QuerySpec β₂} (hne : s₁ ≠ s₂) :
-    Disjoint (TypedRoute.mk m₁ (.exact (Path.pre s₁ p₁ h₁)) q₁)
-             (TypedRoute.mk m₂ (.exact (Path.pre s₂ p₂ h₂)) q₂) := by
+    {q₁ : Query β₁} {q₂ : Query β₂} (hne : s₁ ≠ s₂) :
+    Disjoint (Route.mk m₁ (.exact (Path.pre s₁ p₁ h₁)) q₁)
+             (Route.mk m₂ (.exact (Path.pre s₂ p₂ h₂)) q₂) := by
   intro request
   cases h : request.path with
-  | nil => left; simp [TypedRoute.match?, RoutePath.exact, Path.pre, h]
+  | nil => left; simp [Route.match?, RoutePath.exact, Path.pre, h]
   | cons s rest =>
     by_cases hs : s = s₁
     · right
       have hne' : s ≠ s₂ := hs ▸ hne
-      simp [TypedRoute.match?, RoutePath.exact, Path.pre, h, hne']
-    · left; simp [TypedRoute.match?, RoutePath.exact, Path.pre, h, hs]
+      simp [Route.match?, RoutePath.exact, Path.pre, h, hne']
+    · left; simp [Route.match?, RoutePath.exact, Path.pre, h, hs]
 
-end TypedRoute
+end Route
 
 namespace TrailingSlashPolicy
 
@@ -142,7 +142,7 @@ theorem redirectTarget?_not_protocolRelative (policy : TrailingSlashPolicy) (req
       | nil =>
         have hempty : "/".intercalate ([] : List String) = "" :=
           String.ext (by rw [String.toList_intercalate]; rfl)
-        simp only [List.map_nil, hempty, QuerySpec.encodeQuery]
+        simp only [List.map_nil, hempty, Query.encodeQuery]
         cases req.query.isEmpty <;>
           simp [String.toList_append, show "/".toList = ['/'] from rfl,
             show "?".toList = ['?'] from rfl]

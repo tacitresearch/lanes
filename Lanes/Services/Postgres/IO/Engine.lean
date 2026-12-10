@@ -18,7 +18,7 @@ public import Lanes.Runtime.IO.Socket
 
 /-!
 Thin IO shell for the `Loop`-backed PostgreSQL transport (`Wire`) and the shared DNS `HostBook`. All pure state transitions live in
-`Lanes/Services/Postgres/EngineState.lean`; `DbMCore` (`Lanes/Services/Postgres/IO/Core.lean`)
+`Lanes/Services/Postgres/EngineState.lean`; `Postgres.Core` (`Lanes/Services/Postgres/IO/Core.lean`)
 runs them.
 -/
 
@@ -401,7 +401,7 @@ def awaitPromise {α : Type} (p : IO.Promise α) (fallback : α) : Async α := d
 /-! ## A pool: its server, its limits, and the resolvers its loops share -/
 
 /-- A server, how many connections its `Database` and loops hold between them (split by
-`Typed.Slices`), and the resolvers they share. -/
+`Postgres.coreSlice`), and the resolvers they share. -/
 structure Pool where
   cfg : Client.Config
   policy : Lanes.Pool.Config

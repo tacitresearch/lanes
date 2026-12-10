@@ -30,9 +30,9 @@ def fresh (path : String := ":memory:") : IO Session := do
       let .rows _ ← s.ask (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
   return s
 
-def attemptTxn {α : Type} (s : Session) (t : TxnM Db String α) : IO (Attempt String α) := do
+def attemptTxn {α : Type} (s : Session) (t : TxnM Raw String α) : IO (Attempt String α) := do
   let memo ← IO.mkRef ({} : CallFlow.RetryState)
-  match ← s.attemptDbM false false {} memo (pure none) (DbMStage.begin false false {} t) with
+  match ← s.attemptDbM false false {} memo (pure none) (Stage.begin false false {} t) with
   | .done a => return a.map (·.1)
   | .needRefill => return .dropped
 
@@ -43,7 +43,7 @@ def attempt (s : Session) (steps : List Step) : IO (Attempt String (List Out)) :
 def sequential (seed calls : Nat) : IO (List String) := do
   let s ← fresh
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Db.empty schema
+  let mut db := Raw.empty schema
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
@@ -90,8 +90,8 @@ def noteOp (g : Gen) : IO SqlOp := do
       if byOwner then [{ column := 1, order }, { column := 0, order }] else [{ column := 0, order }]
     return .scan { table := notes, where_, orderBy, limit := ← g.below 7 }
 
-/-- A `SqlOp` as a `TxnM Db String` answering its result's text. -/
-def opTxn (o : SqlOp) : TxnM Db String String :=
+/-- A `SqlOp` as a `TxnM Raw String` answering its result's text. -/
+def opTxn (o : SqlOp) : TxnM Raw String String :=
   if o.valid then
     if o.writes then
       DbM.write rfl (.unstored {
@@ -114,7 +114,7 @@ def ties (seed n : Nat) : IO Bool := do
   let s ← Session.open ":memory:" 0
   for sql in Sql.create notes do discard <| s.ask (.statement { sql })
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Db.empty [notes]
+  let mut db := Raw.empty [notes]
   let mut same := true
   for _ in [0:n] do
     let o ← noteOp g
@@ -149,9 +149,9 @@ def busy : IO (List (String × Bool)) := do
   -- A statement answered busy inside a transaction is rolled back, and the attempt is a conflict.
   let get1 : SqlOp := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
   let decRow : SqlResult → Except String (Option Row) := fun | .row r => .ok r | _ => .error "row"
-  let kDone : Option Row → TxnM Db String (List Out) := fun _ => .pure []
-  let opStage : DbMStage .write Db String (List Out) := .op get1 decRow kDone 0 [] [] []
-  let begunStage : DbMStage .write Db String (List Out) := .begun get1 decRow kDone 0 [] [] []
+  let kDone : Option Row → TxnM Raw String (List Out) := fun _ => .pure []
+  let opStage : Stage .write Raw String (List Out) := .op get1 decRow kDone 0 [] [] []
+  let begunStage : Stage .write Raw String (List Out) := .begun get1 decRow kDone 0 [] [] []
   let midway := opStage.next false false {} (.error "database is locked" 5)
   let unavailableCodes : List UInt32 := [10, 13, 7, 14, 15, 266]
   let opDropped := unavailableCodes.all fun code =>
@@ -161,7 +161,7 @@ def busy : IO (List (String × Bool)) := do
   let beginBusy := begunStage.next false false {} (.error "" 5) matches .done .conflict
   let opError := opStage.next false false {} (.error "no such table" 1)
     matches .send .rollback (.rollback (.error "1"))
-  let commitStage : DbMStage .write Db String Nat := .commit 1 [] []
+  let commitStage : Stage .write Raw String Nat := .commit 1 [] []
   let atCommit := commitStage.next false false {} (.error "database is locked" 5)
   let lostCommit := commitStage.next false false {} (.error "disk I/O error" 10)
   return [("sqlite attempt: BEGIN answered busy is a conflict, and leaves no transaction open",
@@ -194,7 +194,7 @@ def overflow : IO (List (String × Bool)) := do
     discard <| s.ask (.statement { sql := "DELETE FROM notes" })
     let rows : List Row := owners.zipIdx.map fun (o, i) => [.int (Int64.ofNat i), .int o, .text s!"t{i}"]
     for r in rows do discard <| attemptTxn s (opTxn (.insert notes r))
-    let db := (Db.empty [notes]).setRows notes.name rows
+    let db := (Raw.empty [notes]).setRows notes.name rows
     [AggFn.sum, .avg].allM fun fn => do
       let got ← attemptTxn s (opTxn (agg fn))
       return match (agg fn).exec db with

@@ -74,16 +74,16 @@ def sayLine (line : Line) : TxnM ChatDb ChatError ChatLine := do
     DbM.abort (.idTaken nextId)
 
 /-- What the room commits. -/
-lanes_data inductive ChatCmd : Type → Type where
-  | say (line : Line) : ChatCmd ChatLine
+lanes_data inductive Cmd : Type → Type where
+  | say (line : Line) : Cmd ChatLine
   deriving CmdKind
 
-def cmdHandler : CmdHandler ChatDb ChatError ChatCmd where
+def cmdHandler : CmdHandler ChatDb ChatError Cmd where
   run
     | .say line => sayLine line
 
 /-- Everything the room writes with: its commands, and no worker or prune task. -/
-def spec : App.Spec ChatDb ChatError ChatCmd where
+def spec : App.Spec ChatDb ChatError Cmd where
   handler := cmdHandler
 
 /-- Every line stored is valid. -/

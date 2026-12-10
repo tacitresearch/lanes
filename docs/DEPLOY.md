@@ -33,18 +33,18 @@ run's number at a later one.
 
 ## Finished jobs and idempotency keys are pruned periodically
 
-A worker's round claims and finishes, and `Keys.onceM` only adds. To bound table growth, list
+A worker's round claims and finishes, and `Keys.once` only adds. To bound table growth, list
 `PruneTask.jobs` and `PruneTask.keys` in the application's `App.Spec.prunes`; `App.run` runs them
 on `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server:
 
-- `Queue.pruneTerminalBeforeM ref cutoff_ms` deletes the jobs done, failed or cancelled whose
+- `Queue.pruneTerminalBefore ref cutoff_ms` deletes the jobs done, failed or cancelled whose
   `due_ms` is before `cutoff_ms`, and no pending job.
-- `Keys.pruneBeforeM ref cutoff_ms` deletes the keys recorded before `cutoff_ms`, and none
+- `Keys.pruneBefore ref cutoff_ms` deletes the keys recorded before `cutoff_ms`, and none
   recorded at or after it. A request repeated under a pruned key runs again, so keep keys for
   longer than a client retries.
 - Prune a jobs table only when no invariant needs its finished rows. `examples/payments` keeps
   every charge row, since each order has its charge, and prunes only its keys
-  (`Shop.pruneTasks`, kept by `Shop.pruneTasks_keep`). A charge row cannot go with its
+  (`Shop.pruneTasks`, proved by `Shop.pruneTasks_preserve`). A charge row cannot go with its
   order either: the order's id could then be placed and charged again.
 - A prune task is a transaction of the application's `App.Spec`, so `App.Spec.invariant_sql`
   asks that it keep the invariant beside every command and worker transaction.
@@ -77,7 +77,7 @@ A live route's watch tokens and stateless `/_lanes/live` subscription cookies ar
 authenticated with `Auth.box` by whichever instance answers the request and decrypted by whichever
 instance takes `POST /_lanes/live` or `GET /_lanes/live` (`docs/LIVE.md`).
 
-- `Live.Options.keys` (`ServeOptions.live`) comes from the secret store, the same on every instance, like a
+- `Live.Options.keys` (`RouterOptions.live`) comes from the secret store, the same on every instance, like a
   cookie's key.
 - `App.run` reads it from `LANES_LIVE_KEY`. On PostgreSQL with `liveTables` watched, it refuses to
   start without one and says so (`Live.startKey`). On the store in memory or SQLite, which one
@@ -218,14 +218,14 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
     thread started by `Postgres.Database.open`, used by migrations, the live poller, jobs workers,
     and every `Db.Store.txn` and `Db.Store.query` called off the HTTP cores.
   - Each of `cores` HTTP loops holds `(max - runner_max) / cores`, and the first
-    `(max - runner_max) % cores` loops one more (`Typed.coreSlice`, adding up to `max` by
-    `Typed.slices_sum`).
+    `(max - runner_max) % cores` loops one more (`Postgres.coreSlice`, adding up to `max` by
+    `Postgres.slices_sum`).
   - `Database.open` refuses a `runner_max` of 0 or above `max`, and the server refuses to start
-    when `max < runner_max + cores`, saying so (`Typed.sliceProblem`). So `max` must be at least
+    when `max < runner_max + cores`, saying so (`Postgres.sliceProblem`). So `max` must be at least
     `runner_max + cores`: 10 serves at most 9 loops.
-  - What `lanes new` writes (`App.run` with `Postgres.App.backend`) serves a loop on every CPU
+  - What `lanes new` writes (`App.run` with `Postgres.App.store`) serves a loop on every CPU
     the process may use (`Cores.count`: on Linux its affinity mask, not a CPU quota) and opens
-    the pool with `max` raised to `1 + cores` when 10 is too few (`Typed.fitMax`). On a large
+    the pool with `max` raised to `1 + cores` when 10 is too few (`Postgres.fitMax`). On a large
     host, that many connections per process count against `max_connections`: give the process
     fewer CPUs (`taskset`, `docker run --cpuset-cpus`), or fewer cores (below).
   - A loop whose slice is busy makes a call wait for it (`waiting_max / cores` calls at most,
@@ -234,15 +234,15 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
     with room for whatever else connects.
 - **An application on `App.run`** sets its server's bounds in `App.Config.server`, starting from
   `App.serverConfig` (which turns on `/readyz`, `/healthz`, `/metrics` and the access log), and
-  its pool in `Postgres.App.backend`. The environment still sets `host` and `idle_ms`, and the
+  its pool in `Postgres.App.store`. The environment still sets `host` and `idle_ms`, and the
   arguments the port:
 
   ```lean
   App.run
     { name := "shop", schema := ShopDb.schema, spec, router := Web.router
-      stores := [Postgres.App.backend (pool := { max := 20, waiting_max := 200 })]
+      stores := [Postgres.App.store (pool := { max := 20, waiting_max := 200 })]
       server := { App.serverConfig with
-        cores := 4, gate := { maxPending := 2048 }, offload_max := 128 } }
+        cores := 4, gate := { pending_max := 2048 }, offload_max := 128 } }
     args
   ```
 
@@ -318,7 +318,7 @@ log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
 `App.run` counts them. A `main` of its own makes the counts with `Db.Counts.new`, passes them as
-`Database.Config.counts`, and sets `ServeOptions.metrics := counts.metrics`. The page then holds,
+`Database.Config.counts`, and sets `RouterOptions.metrics := counts.metrics`. The page then holds,
 for each kind:
 
 - `lanes_store_calls_total`: calls begun.

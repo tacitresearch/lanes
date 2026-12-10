@@ -209,7 +209,7 @@ def enter (cfg : Config S Cmd E C A) (s : State) (id : ReqId) (request : Request
         | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
         | none =>
           let kind := (routed.endpoint.map (·.name)).getD "query"
-          run cfg.watches { s with running := s.running.insert id (request, kind) } id routed.eff
+          run cfg.watches { s with running := s.running.insert id (request, kind) } id routed.program
 
 /-- The answer to a pull no stream answers: the response is cut short. -/
 def unpulled : Response := .text "no one answers this stream\n" 500

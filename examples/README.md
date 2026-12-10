@@ -19,7 +19,7 @@ test` runs them beside a PostgreSQL made for the run).
    and live region (`Hx.liveRegion`), one command type (`Cmd`, `cmdHandler`) that the router
    issues and the store runs, an invariant proved per command with `db_wp` and lifted to every
    state `Check.Service.model` reaches of requests through the router and to every SQL run of its
-   `App.Spec` with `App.Spec.invariant_sql`, the model check of that service, `Find.Typed` counterexample search, pure
+   `App.Spec` with `App.Spec.invariant_sql`, the model check of that service, `Find.Db` counterexample search, pure
    `Http.Loopback` tests, the store's calls counted by kind on the metrics page, and a
    production `Dockerfile`. At the start it runs its migrations and refuses to start on tables
    other than the declared ones. `lake test` fails if it and the template differ.
@@ -29,7 +29,7 @@ test` runs them beside a PostgreSQL made for the run).
    (`Auth.box` / `Auth.unbox?`), pure `Http.Loopback.ofUnit` tests and proofs, and `--export <dir>`
    static HTML generation.
 3. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
-   (`Keys.onceM` with payload-mismatch detection) with its charge in an outbox, charged by the
+   (`Keys.once` with payload-mismatch detection) with its charge in an outbox, charged by the
    worker at Stripe (`examples/payments/Shop/Services/Stripe.lean`), whose answers may be late,
    lost or `unknown` and whose webhooks come late and out of order, plus scheduled recurring work,
    `--worker-only` execution (`Http.Router.empty`), and a sealed `App.withStore` `cli` subcommand.
@@ -55,7 +55,7 @@ test` runs them beside a PostgreSQL made for the run).
 | Weakest-precondition transaction proofs (`db_wp`, `DbM.wp_sound`) | `counter`, `chat`, `payments`, `rookery` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
 | Work due later, scheduled work, an outbox retried with backoff, worker-only mode (`--worker-only`), and a sealed CLI (`App.withStore`) | `payments` |
-| Acting once across restarts with payload-mismatch detection (`Lanes.Db.Keys.onceM`) | `payments`, `rookery` |
+| Acting once across restarts with payload-mismatch detection (`Lanes.Db.Keys.once`) | `payments`, `rookery` |
 | Lazy retry-memoized row ids drawn from a sequence (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
@@ -77,7 +77,7 @@ test` runs them beside a PostgreSQL made for the run).
 ```bash
 cd examples/rookery
 lake build
-lake test                               # model checks, Find.Typed, loopback, Memory & SQLite
+lake test                               # model checks, Find.Db, loopback, Memory & SQLite
 ../../scripts/with-postgres lake test   # and a person and a bot over HTTP on PostgreSQL
 ```
 
@@ -105,12 +105,12 @@ own, as `examples/rookery/Tests/Live.lean` does.
 
 - **An invariant once.** Write the `Prop` the proofs are about, then a `Db.Invariant` naming it
   (`Counter.within`, `Rookery.invariants`). `inv.always (·.db)` is the model checker's property
-  (`Db.Invariant.always_holds`), and `Find.Typed.Problem` takes the invariants themselves.
+  (`Db.Invariant.always_holds`), and `Find.Db.Problem` takes the invariants themselves.
 - **No outside calls, no outside model.** An application that calls nothing outside is a
   `Check.Service.Closed`: leave out `outside` (`examples/chat/Tests/Service.lean`).
-- **Requests from the routes.** `TypedRoute.requests` (`Lanes/Testing/Route.lean`) makes every
+- **Requests from the routes.** `Http.Route.requests` (`Lanes/Testing/Route.lean`) makes every
   request of a route over small lists of its path values, query values, header lists and bodies,
-  each matched by the route with those values (`TypedRoute.match?_request`).
+  each matched by the route with those values (`Http.Route.match?_request`).
 - **Results as reports.** `Testing.Result.check`, `.live` and `.dst` take the reports of
   `Check.search`, `Check.live` and `Check.dstWithRole`.
 - **A response computed from the database.** State the handler's response, run in

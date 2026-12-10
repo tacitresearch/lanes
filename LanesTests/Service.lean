@@ -46,15 +46,15 @@ def status : Db.Outcome String α → Http.Response
 /-- Reads, then writes what it read plus one: two of these may write the same value. -/
 def readThenWrite : Eff := do
   match ← RouteProgram.runQuery read with
-  | .ok value => return status (← RouteProgram.runTxn (write (value + 1)))
+  | .ok value => return status (← RouteProgram.runCmd (write (value + 1)))
   | .aborted e => return status (.aborted e : Db.Outcome String Unit)
   | .failed why => return status (.failed why : Db.Outcome String Unit)
   | .unknown why => return status (.unknown why : Db.Outcome String Unit)
 
-def inOne : Eff := do return status (← RouteProgram.runTxn add)
+def inOne : Eff := do return status (← RouteProgram.runCmd add)
 
 /-- A transaction that reads and writes nothing. -/
-def look : Eff := do return status (← RouteProgram.runTxn (DbM.liftQuery read))
+def look : Eff := do return status (← RouteProgram.runCmd (DbM.liftQuery read))
 
 def routes : Service.Routes Cmd CounterDb String Unit Nat where
   cmd c := c

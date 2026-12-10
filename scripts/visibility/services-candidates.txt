@@ -1,10 +1,6 @@
 # The definitions of Lanes/Services proposed as internal, one name a line: the output of
 # `scripts/visibility/plan.py candidates Lanes.Services` less the names below it that stay
 # public by hand. The planner dropped those that something pinned names.
-GitHub.issuer
-GitHub.read
-GitHub.yes
-Google.issuers
 Lanes.Multipart.Listed
 Lanes.Multipart.Parts
 Lanes.Multipart.Sent
@@ -15,6 +11,10 @@ Lanes.Multipart.State.mayBeGone
 Lanes.Multipart.State.readable
 Lanes.Multipart.State.valid
 Lanes.Multipart.ordered
+Lanes.Oidc.GitHub.issuer
+Lanes.Oidc.GitHub.read
+Lanes.Oidc.GitHub.yes
+Lanes.Oidc.Google.issuers
 Lanes.Postgres.Backend.body
 Lanes.Postgres.Backend.decode
 Lanes.Postgres.Backend.decodeAuth

@@ -97,7 +97,7 @@ def observe (ops : Ops) (request : Request) (answer : Response → BaseIO Unit) 
   let start ← IO.monoNanosNow
   let tagged := config.requestIds || config.accessLog.isOn
   let id ← if !tagged then pure "" else
-    match (request.header? "x-request-id").bind (RequestId.accept? config.requestIdMax) with
+    match (request.header? "x-request-id").bind (RequestId.accept? config.requestId_max) with
     | some id => pure id
     | none => freshId
   let traceparent := traceParentOf? config request

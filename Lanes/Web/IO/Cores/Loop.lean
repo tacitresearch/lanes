@@ -237,7 +237,7 @@ private def broke (core : Core) (line : Line) : BaseIO Line := do
 def probe (core : Core) : BaseIO Ops.Probe :=
   core.shared.probe
 
-def offload {β : Type} (core : Core) : IO β → (Offload.Told β → BaseIO Unit) → BaseIO Unit :=
+def offload {β : Type} (core : Core) : IO β → (Offload.Outcome β → BaseIO Unit) → BaseIO Unit :=
   offloadWith core.shared.phase core.shared.offloaded core.shared.jobs core.config.offload_max
     core.gate.requestTimeout_ms core.stopped core.now_ms core.calls core.callDeadlines core.landed
     core.wake core.waker core.holders
@@ -726,7 +726,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
       active := ← IO.mkRef {}, streams := ← IO.mkRef {}, entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
       conn := config.conn
-      gate := { config.gate with maxPending := config.perCoreMaxPending cores }
+      gate := { config.gate with pending_max := config.perCorePending_max cores }
       ops := ← root.part, served := ← make place
       waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}
       deadlines := ← IO.mkRef TimerQueue.empty, deadlineAt := ← IO.mkRef {}

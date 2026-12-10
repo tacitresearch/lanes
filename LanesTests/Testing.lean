@@ -115,8 +115,8 @@ def formTests : List (String × Bool) :=
           == "AccessDenied") ]
 
 def browserTests : List (String × Bool) :=
-  let parse := Kept.parse "site.test" true 1000
-  let site : Kept := { name := "s", value := "1", domain := "site.test" }
+  let parse := Browser.Cookie.parse "site.test" true 1000
+  let site : Browser.Cookie := { name := "s", value := "1", domain := "site.test" }
   [ ("kit browser: a set-cookie keeps its name, value, path and expiry, and Max-Age=0 clears",
       parse "s=abc; Path=/sign-in; Max-Age=600; HttpOnly"
           == some ({ site with value := "abc", path := "/sign-in", expires_ms := some 601000 }, false)
@@ -126,7 +126,7 @@ def browserTests : List (String × Bool) :=
           == some ({ site with name := "__Host-lanes-sign-in", value := "t.v",
                                expires_ms := some 601000, secure := true }, false)),
     ("kit browser: Expires is an HTTP date, one past clears, and Max-Age wins over it",
-      (Kept.parse "site.test" true 0 "s=1; Expires=Thu, 01 Jan 1970 00:00:10 GMT").map (·.1.expires_ms)
+      (Browser.Cookie.parse "site.test" true 0 "s=1; Expires=Thu, 01 Jan 1970 00:00:10 GMT").map (·.1.expires_ms)
           == some (some 10000)
         && (parse "s=1; Expires=Thu, 01 Jan 1970 00:00:01 GMT").map (·.2) == some true
         && (parse "s=1; Max-Age=5; Expires=Thu, 01 Jan 1970 00:00:01 GMT").map (·.2) == some false),
@@ -138,20 +138,20 @@ def browserTests : List (String × Bool) :=
           && c.goesTo "a.site.test" true 1000 [] && c.goesTo "site.test" true 1000 []
           && !c.goesTo "othersite.test" true 1000 [])
         && parse "s=1; Domain=other.test" == none
-        && (Kept.parse "a.site.test" true 1000 "s=1; Domain=site.test").isSome
-        && Kept.parse "127.0.0.1" true 1000 "s=1; Domain=0.0.1" == none),
+        && (Browser.Cookie.parse "a.site.test" true 1000 "s=1; Domain=site.test").isSome
+        && Browser.Cookie.parse "127.0.0.1" true 1000 "s=1; Domain=0.0.1" == none),
     ("kit browser: a cookie without Domain goes to its host alone",
       (parse "s=1").any fun (c, _) => c.goesTo "site.test" true 1000 [] && !c.goesTo "a.site.test" true 1000 []),
     ("kit browser: Secure is kept and sent over a secure channel only, and the prefixes need it",
-      Kept.parse "site.test" false 1000 "s=1; Secure" == none
+      Browser.Cookie.parse "site.test" false 1000 "s=1; Secure" == none
         && (parse "s=1; Secure").any (fun (c, _) =>
           c.goesTo "site.test" true 1000 [] && !c.goesTo "site.test" false 1000 [])
         && parse "__Secure-s=1" == none && parse "__Host-s=1; Secure; Domain=site.test" == none
         && parse "__Host-s=1; Secure; Path=/a" == none && (parse "__Secure-s=1; Secure; Path=/a").isSome),
     ("kit browser: a cookie goes where its path covers the request",
-      let c : Kept := { name := "s", value := "v", path := "/sign-in" }
+      let c : Browser.Cookie := { name := "s", value := "v", path := "/sign-in" }
       c.covers ["sign-in", "id", "callback"] && c.covers ["sign-in"] && !c.covers ["sign-inx"]
-        && !c.covers [] && ({ c with path := "/" } : Kept).covers []),
+        && !c.covers [] && ({ c with path := "/" } : Browser.Cookie).covers []),
     ("kit browser: the channel is secure over HTTPS and on a loopback host",
       secureOrigin "https://site.test" && secureOrigin "http://127.0.0.1:80"
         && secureOrigin "http://localhost:3000" && !secureOrigin "http://site.test"
@@ -225,7 +225,7 @@ def counting : Check.Model Nat Unit where
 def runTests : List (String × Bool) :=
   let below := [Check.Property.always "below four" fun n => n < 4]
   let complete := Check.search counting below
-  let bounded := Check.search counting below { maxDepth := some 1 }
+  let bounded := Check.search counting below { depth_max := some 1 }
   let failed := Check.search counting [.always "below two" fun n => n < 2]
   let results := [Result.check "all" complete, Result.check "cut" bounded "the report"]
   [ ("kit runner: a complete pass passes, a search cut by a bound is bounded, a violation fails",
@@ -281,7 +281,7 @@ def runnerTests : IO (List (String × Bool)) := do
   let complete := Check.search counting [.always "below four" fun n => n < 4]
   let code ← Testing.print ["--json"] [Result.check "all" complete] (print := print)
   let json ← printed.get
-  let bounded ← Testing.print [] [Result.check "cut" (Check.search counting [] { maxDepth := some 1 })]
+  let bounded ← Testing.print [] [Result.check "cut" (Check.search counting [] { depth_max := some 1 })]
     (print := print)
   let before ← skips.get
   let none ← skip "kit runner: a test that cannot run" .network

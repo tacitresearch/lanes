@@ -11,8 +11,8 @@ import Lanes.Testing.Unstored
 What the oracles of the typed store's model share (`oracles/postgres`): a schema with every
 column type as a key, an index column and a nullable column; the steps of a call; calls at
 random over values at the edges of each type; a run as JSON; and a call run on a `Wire` one
-round trip at a time, by the pure functions the driver follows (`Typed.DbMLiveStage.begin`,
-`Typed.DbMLiveStage.next`, `Typed.DbMLiveStage.advance`, `Retry.next`).
+round trip at a time, by the pure functions the driver follows (`Postgres.LiveStage.begin`,
+`Postgres.LiveStage.next`, `Postgres.LiveStage.advance`, `Retry.next`).
 
 A call is a list of steps: an operation of the query subset, or a transaction that writes what
 depends on what it read (`incr`, `tally`, `branch`, and the outbox's `enqueue`, `claim`,
@@ -160,7 +160,7 @@ inductive Step where
   | job (j : JobStep)
   deriving DecidableEq, Repr, Hashable
 
-def runOp : Op → TxnM Db String Out
+def runOp : Op → TxnM Raw String Out
   | .get t k => .row <$> runGet t k
   | .getForUpdate t k =>
     let sql := SqlOp.get t k
@@ -192,7 +192,7 @@ def runOp : Op → TxnM Db String Out
 
 def intRow (key a : Int64) : Row := [.int key, .int a, .null, .null, .null, .null]
 
-def JobStep.run : JobStep → TxnM Db String (List Out)
+def JobStep.run : JobStep → TxnM Raw String (List Out)
   | .enqueue id key due_ms => do
     let job : Jobs.Job String :=
       { id, key, work := "w", due_ms, status := .pending, attempts := 0, lease := 0 }
@@ -254,7 +254,7 @@ def JobStep.run : JobStep → TxnM Db String (List Out)
       | none => return [.flag false]
     | [] => return [.flag false]
 
-def Step.run : Step → TxnM Db String (List Out)
+def Step.run : Step → TxnM Raw String (List Out)
   | .op o => do return [← runOp o]
   | .incr key => do
     match ← runGet ints [.int key] with
@@ -274,10 +274,10 @@ def Step.run : Step → TxnM Db String (List Out)
     if a == .flag expect then return [a, ← runOp second] else return [a]
   | .job j => j.run
 
-def stepsTxn (steps : List Step) : TxnM Db String (List Out) :=
+def stepsTxn (steps : List Step) : TxnM Raw String (List Out) :=
   List.flatten <$> steps.mapM Step.run
 
-def runSteps (steps : List Step) (db : Db) : Except String (List Out × Db) :=
+def runSteps (steps : List Step) (db : Raw) : Except String (List Out × Raw) :=
   ((stepsTxn steps).run {} (fun _ => 0) 0 db).map fun (outs, db', _) => (outs, db')
 
 /-- Whether every step only reads, so that its call may run read only. -/
@@ -512,7 +512,7 @@ def readRun (j : Json) : Option (String × List Event) := do
   return (← str? j "run", ← (← (j.getObjVal? "events" >>= Json.getArr?).toOption).toList.mapM readEvent)
 
 /-- Whether the model allows the run, from the database `start`. -/
-def allowsFrom (start : Db) (events : List Event) : Bool :=
+def allowsFrom (start : Raw) (events : List Event) : Bool :=
   StoreTrace.allows stepsTxn start <| events.map fun
     | .inl c => .inl c
     | .inr r => .inr { id := r.id, outcome := match r.outcome with
@@ -521,7 +521,7 @@ def allowsFrom (start : Db) (events : List Event) : Bool :=
       | .unknown why => .unknown why }
 
 /-- Whether the model allows the run, from the empty tables. -/
-def allows (events : List Event) : Bool := allowsFrom (Db.empty schema) events
+def allows (events : List Event) : Bool := allowsFrom (Raw.empty schema) events
 
 /-! ## Tables of several pages -/
 
@@ -530,9 +530,9 @@ def fillerRows : Nat := 2000
 def fillerKey (g : Nat) : Int64 := Int64.ofNat (10 * g + 5)
 
 /-- `fillerRows` rows in `ints` and in `uniques`, under keys no generated step uses. -/
-def filler : Db :=
+def filler : Raw :=
   let gs := List.range fillerRows
-  ((Db.empty schema).setRows ints.name (gs.map fun g => intRow (fillerKey g) (Int64.ofNat (g % 7)))).setRows
+  ((Raw.empty schema).setRows ints.name (gs.map fun g => intRow (fillerKey g) (Int64.ofNat (g % 7)))).setRows
     uniques.name (gs.map fun g => [.int (fillerKey g), .text s!"f{g}",
       .bytes ⟨#[(g / 16777216).toUInt8, (g / 65536).toUInt8, (g / 256).toUInt8, g.toUInt8]⟩, .bool true,
       .int (Int64.ofNat (g % 7))])
@@ -545,27 +545,27 @@ def fill (w : Wire) : IO Unit := do
 /-- Every row of every table, by its key. -/
 def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Lanes.Db.Scan.limit_max })
 
-/-! ## A call on a wire, one round trip at a time (`Typed.DbMLiveStage`) -/
+/-! ## A call on a wire, one round trip at a time (`Postgres.LiveStage`) -/
 
-/-- Type-erased `Typed.DbMLiveStage` stepper (`Type 0`) so `Client` can hold it in an `IO.Ref`. -/
+/-- Type-erased `Postgres.LiveStage` stepper (`Type 0`) so `Client` can hold it in an `IO.Ref`. -/
 inductive WireStep where
   | send (request : Lanes.Postgres.Request) (onReply : Lanes.Postgres.Reply → WireStep) (isCommit : Bool)
   | ended (a : Attempt String (List Out))
 
 def eraseStep (iso : Lanes.Postgres.Isolation) :
-    Nat → Lanes.Postgres.Typed.DbMLiveStage.Step .write Db String (List Out) → WireStep
+    Nat → Lanes.Postgres.LiveStage.Step .write Raw String (List Out) → WireStep
   | 0, _ => .ended (.refused "step fuel exhausted")
   | _fuel + 1, .done a => .ended (a.map (·.1))
   | fuel + 1, .needId _ k inTx changed seen spans version =>
     eraseStep iso fuel
-      (Lanes.Postgres.Typed.DbMLiveStage.advance iso {} [] false inTx 0 changed seen spans version (k 0))
+      (Lanes.Postgres.LiveStage.advance iso {} [] false inTx 0 changed seen spans version (k 0))
   | fuel + 1, .send req stage =>
     .send req (fun reply => eraseStep iso fuel (stage.next iso {} [] false false reply)) stage.isCommit
 
 def beginStep (readOnly : Bool) (steps : List Step)
     (weaker : Option Lanes.Postgres.Isolation := none) : WireStep :=
   let iso := weaker.getD (if readOnly then .serializableReadOnly else .serializable)
-  eraseStep iso 1024 (Lanes.Postgres.Typed.DbMLiveStage.begin iso {} [] (stepsTxn steps))
+  eraseStep iso 1024 (Lanes.Postgres.LiveStage.begin iso {} [] (stepsTxn steps))
 
 inductive Doing where
   | idle

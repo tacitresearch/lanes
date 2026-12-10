@@ -12,7 +12,7 @@ public import Lanes.Db.IO.Counts
 public import Lanes.Lib.Time.IO.Clock
 
 /-!
-Thin IO shell for the typed PostgreSQL driver: `DbMCore` runs `DbM` attempts and `Script`s on a
+Thin IO shell for the typed PostgreSQL driver: `Postgres.Core` runs `DbM` attempts and `Script`s on a
 `Loop`, on each HTTP core (`onCores`) and on the thread of a database's `Runtime.Runner`. Pure slice
 arithmetic and DDL builders live in `Lanes/Services/Postgres/CoreState.lean`, and on-loop job/step
 planners in `Lanes/Services/Postgres/IO/CoreState.lean`.
@@ -20,7 +20,7 @@ planners in `Lanes/Services/Postgres/IO/CoreState.lean`.
 
 public section
 
-namespace Lanes.Postgres.Typed
+namespace Lanes.Postgres
 
 open Std Std.Async Lanes.Db Lanes.Runtime
 
@@ -29,15 +29,15 @@ open Std Std.Async Lanes.Db Lanes.Runtime
 structure Source where
   sequence : Sql.Sequence
 
-/-! ## Real ON-LOOP `DbM` per-core driver (`DbMCore`, `onCores`) -/
+/-! ## Real ON-LOOP `DbM` per-core driver (`Core`, `onCores`) -/
 
-abbrev DbMCore.Line := DbMCore.LineOf Tls.Session
+abbrev Core.Line := Core.LineOf Tls.Session
 
 /-- Per-core PostgreSQL `DbM` driver running `QueryM`, `watchQuery`, and `TxnM` directly on the
 HTTP core's `Loop` with zero offload hops, on its own slice of the pool's connections
 (`corePool`), sharing `HostBook`, `Wire`, 1-RTT `both` pipelining, lazy `freshId`,
 `lanes_announced`, and Gate `504` `CancelRequest`. -/
-structure DbMCore where
+structure Core where
   pool : Pool
   source : Option Source
   flowCfg : CallFlow.Config
@@ -49,29 +49,29 @@ structure DbMCore where
   policy : Lanes.Pool.Config
   counts : Option Counts
   poolState : IO.Ref Lanes.Pool.State
-  lines : IO.Ref (Std.HashMap Nat DbMCore.Line)
+  lines : IO.Ref (Std.HashMap Nat Core.Line)
   sockets : IO.Ref (Std.HashMap UInt32 Nat)
   cancels : IO.Ref (Std.HashMap UInt32 Wire.Cancel)
   opening : IO.Ref (List Nat)
-  clients : IO.Ref (Std.HashMap Nat (DbMCore.Want × Nat))
+  clients : IO.Ref (Std.HashMap Nat (Core.Want × Nat))
   fresh : IO.Ref Nat
-  retries : IO.Ref (Array (Nat × DbMCore.Todo))
+  retries : IO.Ref (Array (Nat × Core.Todo))
   supply : IO.Ref Ids.Supply
-  todo : IO.Ref (Array DbMCore.Todo)
+  todo : IO.Ref (Array Core.Todo)
   moreReadable : IO.Ref (Array (UInt32 × UInt64))
   announcedWrites : IO.Ref Nat
   pruning : IO.Ref Bool
   /-- Why the last connection that failed to open closed. -/
   lastFailure : IO.Ref (Option Closing)
 
-namespace DbMCore
+namespace Core
 
 private partial def eraseStep {eff : Effect} {S E α : Type} [Tables S]
     (iso : Isolation) (m : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit) :
-    DbMLiveStage.Step eff S E α → Step
+    LiveStage.Step eff S E α → Step
   | .done (.committed v) => .done (.committed ()) (onCommit v)
   | .done (.aborted e) => .done (.aborted ()) (onAbort e)
   | .done (.refused why) => .done (.refused why) (pure ())
@@ -82,43 +82,43 @@ private partial def eraseStep {eff : Effect} {S E α : Type} [Tables S]
   | .needId slot k inTx changed seen spans version =>
     .needId slot (fun id =>
       eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort
-        (DbMLiveStage.advance iso m liveTables trackChanges inTx (slot + 1)
+        (LiveStage.advance iso m liveTables trackChanges inTx (slot + 1)
           changed seen spans version (k id))) inTx
   | .send req stage =>
     .send req (fun reply =>
       eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort
         (stage.next iso m liveTables trackChanges trackSpans reply)) stage.isCommit
 
-def push (core : DbMCore) (item : Todo) : BaseIO Unit :=
+def push (core : Core) (item : Todo) : BaseIO Unit :=
   core.todo.modify (·.push item)
 
-def number (core : DbMCore) : BaseIO Nat :=
+def number (core : Core) : BaseIO Nat :=
   core.fresh.modifyGet fun n => (n, n + 1)
 
-def count (core : DbMCore) (call : CallKind) (f : Tally → Tally) : BaseIO Unit := do
+def count (core : Core) (call : CallKind) (f : Tally → Tally) : BaseIO Unit := do
   if let (some c, some kind) := (core.counts, call.counted?) then c.count kind f
 
-def takeLine (core : DbMCore) (id : Nat) : BaseIO (Option Line) :=
+def takeLine (core : Core) (id : Nat) : BaseIO (Option Line) :=
   core.lines.modifyGet fun lines => (lines[id]?, lines.erase id)
 
-private def putLine (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit :=
+private def putLine (core : Core) (id : Nat) (line : Line) : BaseIO Unit :=
   core.lines.modify (·.insert id line)
 
-private def closeSocket (core : DbMCore) (sock : UInt32) : BaseIO Unit := do
+private def closeSocket (core : Core) (sock : UInt32) : BaseIO Unit := do
   core.sockets.modify (·.erase sock)
   core.place.close sock
 
-private def fireCancel (core : DbMCore) (line : Line) : BaseIO Unit := do
+private def fireCancel (core : Core) (line : Line) : BaseIO Unit := do
   if let some bytes := line.wire.conn.cancelBytes then
     if let some c ← Wire.startCancel core.place.watch line.wire.peerAddr line.wire.peerPort bytes (← core.place.now_ms) then
       core.cancels.modify (·.insert c.socket c)
 
-private def checkin (core : DbMCore) (id : Nat) (reusable : Bool) : BaseIO Unit :=
+private def checkin (core : Core) (id : Nat) (reusable : Bool) : BaseIO Unit :=
   core.push (.pool (.checkin id reusable))
 
 /-- Try to obtain a lazy `freshId` without a wire round-trip (from `job.rstate` memo or
 `core.supply`). Fails closed (`.error none`) when `core.source = none`. -/
-private def tryDrawLocalId (core : DbMCore) (job : Job) (slot : Nat) :
+private def tryDrawLocalId (core : Core) (job : Job) (slot : Nat) :
     BaseIO (Except (Option Source) Int64) := do
   if let some cached := CallFlow.takeId (← job.rstate.get) slot then
     return .ok cached
@@ -134,7 +134,7 @@ private def tryDrawLocalId (core : DbMCore) (job : Job) (slot : Nat) :
 
 mutual
 
-private partial def advanceOnLine (core : DbMCore) (id : Nat) (line : Line) (job : Job) :
+private partial def advanceOnLine (core : Core) (id : Nat) (line : Line) (job : Job) :
     Step → BaseIO Line
   | .send request onReply isCommit => do
     let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
@@ -151,14 +151,14 @@ private partial def advanceOnLine (core : DbMCore) (id : Nat) (line : Line) (job
       let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
         core.pool.cfg core.trusted core.hosts line.wire .rollback
       let failStep : Reply → Step := fun _ =>
-        .done (.error "freshId requires a configured Postgres.Typed.Source") (pure ())
+        .done (.error "freshId requires a configured Postgres.Source") (pure ())
       handleSignals core id { wire := w', use := .attempt job failStep false num } moreSigs
   | .done attempt deliver => do
     core.checkin id line.wire.conn.reusable
     core.push (.ended job attempt deliver)
     return { line with use := .idle }
 
-private partial def handleSignals (core : DbMCore) (id : Nat) (line : Line) (sigs : Array Wire.Signal) :
+private partial def handleSignals (core : Core) (id : Nat) (line : Line) (sigs : Array Wire.Signal) :
     BaseIO Line := do
   let mut line := line
   for sig in sigs do
@@ -221,14 +221,14 @@ private partial def handleSignals (core : DbMCore) (id : Nat) (line : Line) (sig
 
 end
 
-private def runSignals (core : DbMCore) (id : Nat) (line : Line) (sigs : Array Wire.Signal) :
+private def runSignals (core : Core) (id : Nat) (line : Line) (sigs : Array Wire.Signal) :
     BaseIO Line :=
   handleSignals core id line sigs
 
-def keep (core : DbMCore) (id : Nat) (line : Line) : BaseIO Unit := do
+def keep (core : Core) (id : Nat) (line : Line) : BaseIO Unit := do
   unless line.wire.closed && !line.wire.opened do core.putLine id line
 
-private def open_ (core : DbMCore) : BaseIO Unit := do
+private def open_ (core : Core) : BaseIO Unit := do
   let cfg := core.pool.cfg
   match ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms) cfg core.hosts cfg.dialPlan with
   | none => core.push (.pool .failed)
@@ -240,20 +240,20 @@ private def open_ (core : DbMCore) : BaseIO Unit := do
       cfg core.trusted core.hosts w initActs
     core.keep id (← core.runSignals id { wire := w' } sigs)
 
-private def drop (core : DbMCore) (id : Nat) : BaseIO Unit := do
+private def drop (core : Core) (id : Nat) : BaseIO Unit := do
   if let some line ← core.takeLine id then
     let (w', _) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
       core.pool.cfg core.trusted core.hosts { line.wire with opened := false } .stop
     discard <| Wire.shutSocket (core.closeSocket) w'
 
-def submit (core : DbMCore) (id : Nat) (request : Request) (use : Nat → Use) : BaseIO Bool := do
+def submit (core : Core) (id : Nat) (request : Request) (use : Nat → Use) : BaseIO Bool := do
   let some line ← core.takeLine id | return false
   let (w', num, sigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
     core.pool.cfg core.trusted core.hosts line.wire request
   core.keep id (← core.runSignals id { wire := w', use := use num } sigs)
   return true
 
-def ready (core : DbMCore) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
+def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if let some c ← core.cancels.modifyGet fun m => (m[socket]?, m.erase socket) then
     if let some c' ← c.step core.place.close flags then
       core.cancels.modify (·.insert socket c')
@@ -266,16 +266,16 @@ def ready (core : DbMCore) (socket : UInt32) (flags : UInt64) : BaseIO Unit := d
     core.moreReadable.modify (·.push (w'.socket, flags))
   core.keep id (← core.runSignals id { line with wire := w' } sigs)
 
-def checkout (core : DbMCore) (want : Want) : BaseIO Unit := do
+def checkout (core : Core) (want : Want) : BaseIO Unit := do
   let client ← core.number
   core.clients.modify (·.insert client (want, (← core.place.now_ms) + core.checkout_ms))
   core.push (.pool (.checkout client))
 
-def refused (core : DbMCore) : Want → BaseIO Unit
+def refused (core : Core) : Want → BaseIO Unit
   | .ids job .. | .attempt job .. => core.push (.ended job .dropped (pure ()))
   | .prune => core.pruning.set false
 
-def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
+def pooled (core : Core) (event : Lanes.Pool.Event) : BaseIO Unit := do
   let actions ← core.poolState.modifyGet fun state =>
     let (state, actions) := Lanes.Pool.step core.policy state event
     (actions, state)
@@ -302,7 +302,7 @@ def pooled (core : DbMCore) (event : Lanes.Pool.Event) : BaseIO Unit := do
         core.refused want
     | .close conn => core.drop conn
 
-private def stepJob (core : DbMCore) (job : Job) (s : Step) : BaseIO Unit := do
+private def stepJob (core : Core) (job : Job) (s : Step) : BaseIO Unit := do
   match s with
   | .done attempt deliver => core.push (.ended job attempt deliver)
   | .send req onReply isCommit => core.checkout (.attempt job req onReply isCommit)
@@ -311,9 +311,9 @@ private def stepJob (core : DbMCore) (job : Job) (s : Step) : BaseIO Unit := do
     | .ok freshId => core.push (.step job (onId freshId))
     | .error (some _) => core.checkout (.ids job slot onId)
     | .error none =>
-      core.push (.ended job (.error "freshId requires a configured Postgres.Typed.Source") (pure ()))
+      core.push (.ended job (.error "freshId requires a configured Postgres.Source") (pure ()))
 
-def ended (core : DbMCore) (job : Job) (attempt : Attempt Unit Unit) (deliver : BaseIO Unit) :
+def ended (core : Core) (job : Job) (attempt : Attempt Unit Unit) (deliver : BaseIO Unit) :
     BaseIO Unit := do
   core.count job.call (·.attempted attempt)
   let now ← core.place.now_ms
@@ -339,7 +339,7 @@ def ended (core : DbMCore) (job : Job) (attempt : Attempt Unit Unit) (deliver : 
     job.rstate.set next
     core.retries.modify (·.push (now + wait, .start job))
 
-def drain (core : DbMCore) : BaseIO Unit := do
+def drain (core : Core) : BaseIO Unit := do
   repeat
     let todo ← core.todo.modifyGet fun t => (t, #[])
     if todo.isEmpty then break
@@ -350,15 +350,15 @@ def drain (core : DbMCore) : BaseIO Unit := do
       | .step job next => core.stepJob job next
       | .ended job attempt deliver => core.ended job attempt deliver
 
-private def start (core : DbMCore) (reqId : ReqId) (call : CallKind)
+private def start (core : Core) (reqId : ReqId) (call : CallKind)
     (step : Step) (onFinalFailure : Outcome Empty Empty → BaseIO Unit) : BaseIO Unit := do
   core.count call Tally.called
   let rstate ← IO.mkRef ({ started_ms := ← core.place.now_ms } : CallFlow.RetryState)
   core.push (.start { reqId, call, startStep := pure step, onFinalFailure, rstate })
   core.drain
 
-def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (liveTables : List String)
-    (reqId : ReqId) (kind : String) (moment : Moment) (watch : Bool) (start : DbMLiveStage.Step eff S E α)
+def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : Core) (liveTables : List String)
+    (reqId : ReqId) (kind : String) (moment : Moment) (watch : Bool) (start : LiveStage.Step eff S E α)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit)
     (onFinalFailure : Outcome Empty Empty → BaseIO Unit) : BaseIO Unit := do
@@ -368,23 +368,23 @@ def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : DbMCore) (liveTabl
     (eraseStep iso moment liveTables trackChanges watch onCommit onAbort start) onFinalFailure
 
 /-- Run `s` on one connection checked out for it, attempted again as `CallFlow` decides. -/
-def script {E α : Type} (core : DbMCore) (reqId : ReqId) (kind : Option String)
+def script {E α : Type} (core : Core) (reqId : ReqId) (kind : Option String)
     (s : Script (Attempt E α)) (onDone : Outcome E α → BaseIO Unit) : BaseIO Unit :=
   core.start reqId (match kind with | some k => .counted k | none => .uncounted) (Step.ofScript onDone s) fun outcome => onDone (unanswered outcome)
 
-def query {S E β : Type} [Tables S] (core : DbMCore) (liveTables : List String) (reqId : ReqId)
+def query {S E β : Type} [Tables S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E β → BaseIO Unit) (kind : String := "query") : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment false
-    (DbMLiveStage.begin (isolationOf .read) moment liveTables q)
+    (LiveStage.begin (isolationOf .read) moment liveTables q)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (liveTables : List String) (reqId : ReqId)
+def watchQuery {S E β : Type} [Tables S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) (kind : String := "watch") : BaseIO Unit :=
-  core.enqueue liveTables reqId kind moment true (DbMLiveStage.beginWatch q)
+  core.enqueue liveTables reqId kind moment true (LiveStage.beginWatch q)
     (fun (a, ver?, spans) =>
       match ver? with
       | some v => onDone (liveChecked liveTables (.ok (a, v, spans)))
@@ -392,19 +392,19 @@ def watchQuery {S E β : Type} [Tables S] (core : DbMCore) (liveTables : List St
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def txn {S E R : Type} [Tables S] (core : DbMCore) (liveTables : List String) (reqId : ReqId)
+def txn {S E R : Type} [Tables S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (kind : String) (moment : Moment)
     (t : TxnM S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment false
-    (DbMLiveStage.begin (isolationOf .write) moment liveTables t)
+    (LiveStage.begin (isolationOf .write) moment liveTables t)
     (fun (a, _, _) => onDone (.ok a))
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def tick (core : DbMCore) : BaseIO Unit := do
+def tick (core : Core) : BaseIO Unit := do
   let now ← core.place.now_ms
   for (sock, flags) in ← core.moreReadable.modifyGet fun a => (a, #[]) do core.ready sock flags
-  for sock in DbMCore.collectStaleCancels now (← core.cancels.get) do
+  for sock in Core.collectStaleCancels now (← core.cancels.get) do
     core.cancels.modify (·.erase sock)
     core.place.close sock
   unless (← core.retries.get).isEmpty do
@@ -421,7 +421,7 @@ def tick (core : DbMCore) : BaseIO Unit := do
       core.keep id (← core.runSignals id { line with wire := w' } sigs)
   core.drain
 
-def wakeAt (core : DbMCore) : BaseIO (Option Nat) := do
+def wakeAt (core : Core) : BaseIO (Option Nat) := do
   let now ← core.place.now_ms
   if !(← core.moreReadable.get).isEmpty then return some now
   let due := [nextRetryAt (← core.retries.get),
@@ -431,7 +431,7 @@ def wakeAt (core : DbMCore) : BaseIO (Option Nat) := do
     | some e, some a => some (min e a)
     | none, a | a, none => a) none
 
-def cancel (core : DbMCore) (reqId : ReqId) : BaseIO Unit := do
+def cancel (core : Core) (reqId : ReqId) : BaseIO Unit := do
   core.retries.modify (filterRetriesForCancel reqId)
   core.todo.modify (filterTodoForCancel reqId)
   let waiting := clientsMatchingReq reqId (← core.clients.get)
@@ -439,7 +439,7 @@ def cancel (core : DbMCore) (reqId : ReqId) : BaseIO Unit := do
   for line in activeLinesMatchingReq reqId (← core.lines.get) do core.fireCancel line
   unless waiting.isEmpty do core.drain
 
-def stop (core : DbMCore) : BaseIO Unit := do
+def stop (core : Core) : BaseIO Unit := do
   let lines := (← core.lines.get).toList
   let (finishes, clearedPrune) := collectStopFinishes lines (← core.clients.get).toList
     (← core.retries.get) (← core.todo.get)
@@ -460,7 +460,7 @@ def stop (core : DbMCore) : BaseIO Unit := do
 
 def openOnPlace (pool : Pool) (policy : Lanes.Pool.Config) (source : Option Source)
     (counts : Option Counts) (flowCfg : CallFlow.Config) (checkout_ms : Nat)
-    (announced_max : Nat) (place : LoopPlace) : IO DbMCore := do
+    (announced_max : Nat) (place : LoopPlace) : IO Core := do
   let cfg := pool.cfg
   let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
   let hosts ← HostBook.acquire pool.resolvers cfg
@@ -474,7 +474,7 @@ def openOnPlace (pool : Pool) (policy : Lanes.Pool.Config) (source : Option Sour
     announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false, lastFailure := ← IO.mkRef none }
 
 /-- The hooks a `Runtime.Runner` calls of a core on its thread. -/
-def hooks (core : DbMCore) : Runtime.Runner.Hooks where
+def hooks (core : Core) : Runtime.Runner.Hooks where
   ready := fun socket flags => do core.ready socket flags; core.drain
   tick := core.tick
   wakeAt := core.wakeAt
@@ -483,7 +483,7 @@ def hooks (core : DbMCore) : Runtime.Runner.Hooks where
 
 /-- The core's driver of `QueryM S E`, `watchQuery` and `TxnM S E`, each counted under the kind it
 is given. -/
-def driver (S E : Type) [Tables S] (core : DbMCore) (liveTables : List String) :
+def driver (S E : Type) [Tables S] (core : Core) (liveTables : List String) :
     Db.Driver S (fun R => String × TxnM S E R) E where
   query := fun id kind moment q onDone => core.query liveTables id moment q onDone kind
   watchQuery := some fun id kind moment q onDone => core.watchQuery liveTables id moment q onDone kind
@@ -494,7 +494,7 @@ def driver (S E : Type) [Tables S] (core : DbMCore) (liveTables : List String) :
   wakeAt := core.wakeAt
   stop := core.stop
 
-end DbMCore
+end Core
 
 /-- The store on each core's loop: `QueryM S E`, `watchQuery` and `TxnM S E` with the kind it
 is counted under, with no offload thread. -/
@@ -503,12 +503,12 @@ def onCores (S E : Type) [Tables S] (pool : Pool) (runner_max : Nat) (source : O
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :
     Db.Backend S (fun R => String × TxnM S E R) E where
-  State := DbMCore
+  State := Core
   openCore := fun place => do
     if let some why := sliceProblem pool.policy.max runner_max place.cores then
       throw (IO.userError s!"lanes: PostgreSQL: {why}")
-    DbMCore.openOnPlace pool (corePool pool.policy runner_max place.cores place.index) source
+    Core.openOnPlace pool (corePool pool.policy runner_max place.cores place.index) source
       counts flowCfg checkout_ms announced_max place
-  driver := fun core => DbMCore.driver S E core liveTables
+  driver := fun core => Core.driver S E core liveTables
 
-end Lanes.Postgres.Typed
+end Lanes.Postgres

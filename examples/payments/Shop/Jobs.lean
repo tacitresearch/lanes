@@ -93,13 +93,13 @@ def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
 /-- Every transaction the shop's HTTP router or CLI commits: placing an order, handling a Stripe
 webhook, or enqueuing a recurring schedule. Worker transactions (`claim`/`finish`) live in
 `Lease.Cmd`. -/
-lanes_data inductive ShopCmd : Type → Type where
-  | place (key : String) (order amount : Int64) : ShopCmd Reply
-  | webhook (w : Webhook) : ShopCmd Reply
-  | schedule (key work : String) (every_ms : Int64) : ShopCmd Reply
+lanes_data inductive Cmd : Type → Type where
+  | place (key : String) (order amount : Int64) : Cmd Reply
+  | webhook (w : Webhook) : Cmd Reply
+  | schedule (key work : String) (every_ms : Int64) : Cmd Reply
   deriving CmdKind
 
-def cmdHandler : CmdHandler ShopDb ShopError ShopCmd where
+def cmdHandler : CmdHandler ShopDb ShopError Cmd where
   run
     | .place key order amount => placeOrder key order amount
     | .webhook w => webhookTxn w
@@ -113,7 +113,7 @@ def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
 
 /-- Everything the shop writes with (100% pure): its router's commands, its Stripe charge worker,
 its recurring schedule worker, and the tasks of its pruner. -/
-def spec (config : Config) (poll_ms : Nat := 1000) : App.Spec ShopDb ShopError ShopCmd where
+def spec (config : Config) (poll_ms : Nat := 1000) : App.Spec ShopDb ShopError Cmd where
   handler := cmdHandler
   workers := [
     { W := Charge, A := Stripe.Answer, queue := charges, lease := config.lease

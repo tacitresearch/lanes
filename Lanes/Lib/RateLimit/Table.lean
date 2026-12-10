@@ -8,7 +8,7 @@ public import Lanes.Lib.RateLimit
 public import Std.Data.HashMap.Lemmas
 
 /-!
-A token bucket per key (a user, an address), at most `maxKeys` of them. A key the
+A token bucket per key (a user, an address), at most `keys_max` of them. A key the
 table does not hold has a full bucket, so a bucket that is full again is dropped without changing
 any answer: a full bucket and a fresh one hold the same credit at every later moment.
 
@@ -18,7 +18,7 @@ scan the table; if no room is made, the request is refused. Refusing, not forget
 is still in debt, keeps every key's limit: a flood of new keys can only shut out other new keys,
 until buckets fill again (at most `burst / rate` after the flood stops).
 
-Proved: the table never holds more than `maxKeys` buckets (`size_allow_le`), and each key is
+Proved: the table never holds more than `keys_max` buckets (`size_allow_le`), and each key is
 limited as one bucket is: in any window of `w` milliseconds at most `burst + rate · w` tokens go
 to a key (`allowed_le`, from `RateLimit.allowed_le`), whatever the table held before.
 -/
@@ -29,7 +29,7 @@ namespace Lanes.RateLimit
 
 structure Table.Config where
   bucket : RateLimit.Config
-  maxKeys : Nat
+  keys_max : Nat
   /-- The least time between two sweeps for room. -/
   sweep_ms : Nat
   deriving DecidableEq, Repr
@@ -76,7 +76,7 @@ def sweep (c : Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
   ⟨kept, some next⟩
 
 def makeRoom (c : Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
-  if tab.buckets.size < c.maxKeys ∨ tab.nextSweep_ms.any (t_ms < ·) then tab
+  if tab.buckets.size < c.keys_max ∨ tab.nextSweep_ms.any (t_ms < ·) then tab
   else tab.sweep c t_ms
 
 /-- `RateLimit.allow` on `k`'s bucket. A new key when the table is full and no room is made is
@@ -88,7 +88,7 @@ def allow (c : Config) (tab : Table κ) (k : κ) (t_ms n : Nat) : Bool × Table 
     (r.1, { tab with buckets := tab.buckets.insert k r.2 })
   | none =>
     let tab := makeRoom c tab t_ms
-    if tab.buckets.size < c.maxKeys then
+    if tab.buckets.size < c.keys_max then
       let r := RateLimit.allow c.bucket (full c.bucket) t_ms n
       (r.1, if r.1 then { tab with buckets := tab.buckets.insert k r.2 } else tab)
     else (false, tab)
@@ -106,9 +106,9 @@ theorem size_makeRoom_le [LawfulBEq κ] (c : Config) (tab : Table κ) (t : Nat) 
   · exact Nat.le_refl _
   · exact Std.HashMap.size_filter_le_size
 
-/-- The table never holds more than `maxKeys` buckets. -/
-theorem size_allow_le [LawfulBEq κ] (c : Config) {tab : Table κ} (h : tab.buckets.size ≤ c.maxKeys)
-    (k : κ) (t n : Nat) : (allow c tab k t n).2.buckets.size ≤ c.maxKeys := by
+/-- The table never holds more than `keys_max` buckets. -/
+theorem size_allow_le [LawfulBEq κ] (c : Config) {tab : Table κ} (h : tab.buckets.size ≤ c.keys_max)
+    (k : κ) (t n : Nat) : (allow c tab k t n).2.buckets.size ≤ c.keys_max := by
   unfold allow
   split
   · rename_i b hb

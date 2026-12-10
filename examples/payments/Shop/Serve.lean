@@ -48,11 +48,11 @@ def workerCall (config : Config) (stripe : Stripe.Account) (http : Client.Config
   | ⟨1, _⟩ => schedulePerform onSchedule
 
 def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settings)
-    (stores : List (App.StoreBackend ShopDb ShopError) := [])
+    (stores : List (App.LinkedStore ShopDb ShopError) := [])
     (env : Option App.EnvConfig := none)
     (poll_ms : Nat := 1000)
     (onSchedule : Db.Lease.Call String → Async Unit := fun _ => pure ()) :
-    App.Config ShopDb ShopError ShopCmd :=
+    App.Config ShopDb ShopError Cmd :=
   { name := "shop"
     schema := ShopDb.schema
     migrations
@@ -78,7 +78,7 @@ private def printOutcome (out : String → IO Unit) : Db.Outcome ShopError Reply
 
 /-- Sealed admin CLI executed over `App.withStore` (`client.query` and `client.command`), preserving
 `ShopInv` (`AllKeyed ∧ Charged`) by type. -/
-def runCli (cfg : App.Config ShopDb ShopError ShopCmd) (args : List String)
+def runCli (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
     (out : String → IO Unit := IO.println) : IO UInt32 :=
   App.withStore cfg args fun client =>
     match client.args with
@@ -109,7 +109,7 @@ def runCli (cfg : App.Config ShopDb ShopError ShopCmd) (args : List String)
 - `shop --worker-only [port]` runs background workers, pruners, and ops endpoints with zero public
   routes (`Http.Router.empty`);
 - `shop [port]` runs the full HTTP server + workers + pruners. -/
-def run (cfg : App.Config ShopDb ShopError ShopCmd) (args : List String)
+def run (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
     (out : String → IO Unit := IO.println) : IO UInt32 :=
   match args with
   | "cli" :: rest => runCli cfg rest out

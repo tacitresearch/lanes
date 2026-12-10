@@ -50,15 +50,15 @@ def failTxn : TxnM StoreSchema String Int64 := do
 def router : Router StoreSchema (TxnM StoreSchema String) :=
   (Router.empty (S := StoreSchema) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
-        Endpoint.write "add" (TypedRoute.get (.seg "add")) .anon
+        Endpoint.write "add" (Route.get (.seg "add")) .anon
           { csrf := false, securityHeaders := false }
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runTxn addTxn with
+            match ← RouteProgram.runCmd addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.read "read" (TypedRoute.get (.seg "read")) .anon
+        Endpoint.read "read" (Route.get (.seg "read")) .anon
           { csrf := false, securityHeaders := false }
           (fun () () _ () => do
             match ← RouteProgram.runQuery readQuery with
@@ -220,7 +220,7 @@ def tallyAndWatch : IO (List (String × Bool)) := do
 
 lanes_data schema PruneTestDb where
   jobs : Rows (Jobs.JobRow.tableCodec "prune_jobs")
-  keys : Rows (Keys.KeyEntry.tableCodec "prune_keys")
+  keys : Rows (Keys.Entry.tableCodec "prune_keys")
 
 private def pruneTestQueue : Jobs.Queue PruneTestDb String :=
   { ref := PruneTestDb.jobsRef, payload := Jobs.Payload.json }
@@ -231,7 +231,7 @@ private def pruneTestKeys : Keys PruneTestDb String :=
 private def pruner : IO (List (String × Bool)) := do
   let mig := Migration.ofOps "0001_prune"
     [.createTable (Jobs.JobRow.tableCodec "prune_jobs").table,
-     .createTable (Keys.KeyEntry.tableCodec "prune_keys").table]
+     .createTable (Keys.Entry.tableCodec "prune_keys").table]
   let counts ← Counts.new
   let db ← Memory.Database.openMigrations [mig] (counts := some counts)
   let _ ← db.declareSchema PruneTestDb.schema
@@ -371,7 +371,7 @@ def tests : List (String × Bool) :=
   [ ("store choice: --memory and no database is the store in memory, the flag taken from the arguments",
       Choice.of ["8080", "--memory"] "" false naming matches .ok (.memory, ["8080"])),
     ("store choice: a database named and no flag is the database",
-      Choice.of ["8080"] "" true naming matches .ok (.database, ["8080"])),
+      Choice.of ["8080"] "" true naming matches .ok (.postgres, ["8080"])),
     ("store choice: neither is refused, naming both choices",
       match Choice.of ["8080"] "" false naming with
       | .error why => (why.splitOn "--memory").length > 1 && (why.splitOn naming).length > 1
@@ -380,7 +380,7 @@ def tests : List (String × Bool) :=
       (Choice.of ["8080"] "" false naming (storeless := true) matches .ok (.none, ["8080"]))
         && (Choice.of ["8080", "--memory"] "" false naming (storeless := true) matches .ok (.memory, ["8080"]))
         && (Choice.of ["8080"] "sqlite::memory:" false naming (storeless := true) matches .ok (.sqlite ":memory:", ["8080"]))
-        && (Choice.of ["8080"] "" true naming (storeless := true) matches .ok (.database, ["8080"]))
+        && (Choice.of ["8080"] "" true naming (storeless := true) matches .ok (.postgres, ["8080"]))
         && (Choice.of ["--memory"] "" true naming (storeless := true) matches .error _)),
     ("store choice: both is refused",
       Choice.of ["--memory"] "" true naming matches .error _),
@@ -399,16 +399,16 @@ def tests : List (String × Bool) :=
         && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _),
     ("live key: on the database with tables watched and no key, the server is not started, "
       ++ "and why names LANES_LIVE_KEY",
-      match Live.startKey .database true false with
+      match Live.startKey .postgres true false with
       | .refused why => (why.splitOn "LANES_LIVE_KEY").length > 1
       | .given | .fresh => false),
     ("live key: keys given are used on every store; Choice.none, the store in memory, SQLite, or the database "
       ++ "with nothing watched makes one",
-      Live.startKey .database true true == .given && Live.startKey .memory true true == .given
+      Live.startKey .postgres true true == .given && Live.startKey .memory true true == .given
         && Live.startKey .none false true == .given
         && Live.startKey .none false false == .fresh
         && Live.startKey .memory true false == .fresh
         && Live.startKey (.sqlite "x.db") true false == .fresh
-        && Live.startKey .database false false == .fresh) ]
+        && Live.startKey .postgres false false == .fresh) ]
 
 end LanesTests.MemoryStore

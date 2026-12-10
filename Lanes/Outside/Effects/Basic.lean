@@ -10,24 +10,24 @@ public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 
 /-!
-# A service that holds things which change on their own
+# A service that holds resources which change on their own
 
 A payment, a sent email, a shipment: the caller asks the service to make one, with a request
 under an idempotency key, and the service then moves it through the states of its `Lifecycle`
 (made, pending, then succeeded, failed or canceled) as the world outside both of them decides,
-and reports each move with an event. The caller learns of a thing from the answer to its request
+and reports each move with an event. The caller learns of a resource from the answer to its request
 or from an event, whichever comes first, and may learn of it only from an event: the answer may
 have been `unknown`.
 
-`server lifecycle` is the model of the things alone: a request sent is a thing that may exist;
+`server lifecycle` is the model of the resources alone: a request sent is a resource that may exist;
 an answer or an event that names it shows it does, in a state its lifecycle allows. An event
-about a state the thing may have passed through on the way to the one it is in may still come.
+about a state the resource may have passed through on the way to the one it is in may still come.
 `service` puts it behind keys (`Idempotent.server`) with its events late, repeated and out of
 order (`Events.bounded`).
 
 Of a state that no move leaves (`Lifecycle.Terminal`), such as a payment that succeeded, the
 model keeps what it was told (`Sound`, kept by every call, answer and event: `Sound.receive`,
-`Sound.answer`, `Sound.event`): an answer or an event that a thing is in it shows a thing in
+`Sound.answer`, `Sound.event`): an answer or an event that a resource is in it shows a resource in
 it, of the request the answer's call made (`Sound.shows_answer`, `Sound.shows_event`), and it
 stays (`Keeps`).
 -/
@@ -48,9 +48,9 @@ def Phase.final : Phase → Bool
   | .succeeded | .failed | .canceled => true
   | .created | .pending => false
 
-/-- The states a thing goes through, as the service documents them. -/
+/-- The states a resource goes through, as the service documents them. -/
 structure Lifecycle (St : Type) where
-  /-- The states a thing may be in when the request that makes it is answered. -/
+  /-- The states a resource may be in when the request that makes it is answered. -/
   first : St → Bool
   /-- The moves the service may make on its own. -/
   next : St → St → Bool
@@ -60,7 +60,7 @@ structure Lifecycle (St : Type) where
 
 variable {St : Type} [DecidableEq St] [Enum St]
 
-/-- A thing in a final phase does not move. -/
+/-- A resource in a final phase does not move. -/
 def Lifecycle.Final (lifecycle : Lifecycle St) : Prop :=
   ∀ a b, lifecycle.next a b = true → (lifecycle.phase a).final = false
 
@@ -76,7 +76,7 @@ where
 def Lifecycle.reaches (lifecycle : Lifecycle St) (a b : St) : Bool :=
   (lifecycle.reachable a).contains b
 
-/-- The states a thing may be in when it is first seen, through an event. -/
+/-- The states a resource may be in when it is first seen, through an event. -/
 def Lifecycle.seen (lifecycle : Lifecycle St) (st : St) : Bool :=
   (Enum.all (α := St)).any fun a => lifecycle.first a && lifecycle.reaches a st
 
@@ -90,71 +90,71 @@ def Answer.isRefused {R : Type} : Answer R St → Bool
   | .refused => true
   | .made .. => false
 
-/-- An event: thing `id`, made by a request with parameters `params`, is in state `state`. -/
-lanes_data structure Report (R St P : Type) where
+/-- An event: resource `id`, made by a request with parameters `params`, is in state `state`. -/
+lanes_data structure Event (R St P : Type) where
   id : R
   state : St
   params : P
   deriving DecidableEq, Repr, Hashable, Sample
 
-/-- A thing that has been seen, made by the request of slot `slot`. -/
-structure Thing (R St P : Type) where
+/-- A resource that has been seen, made by the request of slot `slot`. -/
+structure Resource (R St P : Type) where
   id : R
   slot : Nat
   params : P
   state : St
   deriving DecidableEq, Repr, Hashable
 
-/-- The requests sent whose thing nobody has seen, which may or may not exist, and the things
-seen. -/
+/-- The requests sent whose resource nobody has seen, which may or may not exist, and the
+resources seen. -/
 structure State (R St P : Type) where
   unseen : List (Nat × P)
-  things : List (Thing R St P)
+  resources : List (Resource R St P)
   deriving DecidableEq, Repr, Hashable
 
 variable {R P : Type} [DecidableEq R] [DecidableEq P]
 
-def ids (d : State R St P) : List R := d.things.map (·.id)
+def ids (d : State R St P) : List R := d.resources.map (·.id)
 
-/-- The thing made by slot `n` seen in `st` as the answer to its request, if the lifecycle
+/-- The resource made by slot `n` seen in `st` as the answer to its request, if the lifecycle
 allows. -/
 def answered (lifecycle : Lifecycle St) (d : State R St P) (n : Nat) (id : R) (st : St) :
     Option (State R St P) :=
-  match d.things.find? (·.slot == n) with
+  match d.resources.find? (·.slot == n) with
   | some t => if t.id = id ∧ lifecycle.first st ∧ lifecycle.reaches st t.state then some d else none
   | none =>
     match d.unseen.lookup n with
     | some p =>
       if lifecycle.first st ∧ id ∉ ids d then
-        some ⟨d.unseen.erase (n, p), d.things ++ [⟨id, n, p, st⟩]⟩
+        some ⟨d.unseen.erase (n, p), d.resources ++ [⟨id, n, p, st⟩]⟩
       else none
     | none => none
 
 /-- `t` reported in `st`: a state it was in, may have passed through, or moves to now. -/
-def moved (lifecycle : Lifecycle St) (d : State R St P) (t : Thing R St P) (st : St) :
+def moved (lifecycle : Lifecycle St) (d : State R St P) (t : Resource R St P) (st : St) :
     Option (State R St P) :=
   if lifecycle.reaches st t.state then some d
   else if lifecycle.next t.state st then
-    some { d with things := d.things.map fun u => if u.id = t.id then { u with state := st } else u }
+    some { d with resources := d.resources.map fun u => if u.id = t.id then { u with state := st } else u }
   else none
 
-def reported (lifecycle : Lifecycle St) (d : State R St P) (e : Report R St P) :
+def reported (lifecycle : Lifecycle St) (d : State R St P) (e : Event R St P) :
     Option (State R St P) :=
   if !lifecycle.reported e.state then none
   else
-    match d.things.find? (·.id == e.id) with
+    match d.resources.find? (·.id == e.id) with
     | some t => if t.params = e.params then moved lifecycle d t e.state else none
     | none =>
       match d.unseen.find? (·.2 == e.params) with
       | some (n, p) =>
         if lifecycle.seen e.state then
-          some ⟨d.unseen.erase (n, p), d.things ++ [⟨e.id, n, p, e.state⟩]⟩
+          some ⟨d.unseen.erase (n, p), d.resources ++ [⟨e.id, n, p, e.state⟩]⟩
         else none
       | none => none
 
-/-- The things alone, told each request as a call whose id is its slot. -/
+/-- The resources alone, told each request as a call whose id is its slot. -/
 def server (lifecycle : Lifecycle St) :
-    Rpc.Server (State R St P) P (Answer R St) (Report R St P) where
+    Rpc.Server (State R St P) P (Answer R St) (Event R St P) where
   init := ⟨[], []⟩
   receive d call := { d with unseen := d.unseen ++ [(call.id, call.request)] }
   answer d n
@@ -163,11 +163,11 @@ def server (lifecycle : Lifecycle St) :
   event := reported lifecycle
 
 abbrev Model (K R St P : Type) : Type :=
-  Idempotent.State K P (Answer R St) (Events.State (State R St P) (Report R St P))
+  Idempotent.State K P (Answer R St) (Events.State (State R St P) (Event R St P))
 
-/-- The things behind keys, with their events late, repeated and out of order. -/
+/-- The resources behind keys, with their events late, repeated and out of order. -/
 def service {K : Type} [DecidableEq K] (lifecycle : Lifecycle St) (maxDeliveries : Nat) :
-    Rpc.Server (Model K R St P) (Idempotent.Keyed K P) (Answer R St) (Report R St P) :=
+    Rpc.Server (Model K R St P) (Idempotent.Keyed K P) (Answer R St) (Event R St P) :=
   Idempotent.server (Events.bounded maxDeliveries (server lifecycle)) Answer.isRefused
 
 /-- A state no move leaves. -/
@@ -192,9 +192,9 @@ theorem Lifecycle.reaches_terminal {lifecycle : Lifecycle St} {f x : St}
 
 theorem answered_cases {lifecycle : Lifecycle St} {d d' : State R St P} {n : Nat} {id : R}
     {st : St} (h : answered lifecycle d n id st = some d') :
-    (d' = d ∧ ∃ t ∈ d.things, t.slot = n ∧ lifecycle.reaches st t.state = true) ∨
+    (d' = d ∧ ∃ t ∈ d.resources, t.slot = n ∧ lifecycle.reaches st t.state = true) ∨
       ∃ p, (n, p) ∈ d.unseen ∧ id ∉ ids d ∧
-        d' = ⟨d.unseen.erase (n, p), d.things ++ [⟨id, n, p, st⟩]⟩ := by
+        d' = ⟨d.unseen.erase (n, p), d.resources ++ [⟨id, n, p, st⟩]⟩ := by
   unfold answered at h
   split at h
   · next t ht =>
@@ -214,14 +214,14 @@ theorem answered_cases {lifecycle : Lifecycle St} {d d' : State R St P} {n : Nat
       · simp at h
     · simp at h
 
-theorem reported_cases {lifecycle : Lifecycle St} {d d' : State R St P} {e : Report R St P}
+theorem reported_cases {lifecycle : Lifecycle St} {d d' : State R St P} {e : Event R St P}
     (h : reported lifecycle d e = some d') :
-    (d' = d ∧ ∃ t ∈ d.things, t.params = e.params ∧ lifecycle.reaches e.state t.state = true) ∨
-      (∃ t ∈ d.things, t.params = e.params ∧ lifecycle.next t.state e.state = true ∧
-        d' = { d with things := d.things.map fun u =>
+    (d' = d ∧ ∃ t ∈ d.resources, t.params = e.params ∧ lifecycle.reaches e.state t.state = true) ∨
+      (∃ t ∈ d.resources, t.params = e.params ∧ lifecycle.next t.state e.state = true ∧
+        d' = { d with resources := d.resources.map fun u =>
           if u.id = t.id then { u with state := e.state } else u }) ∨
       ∃ n, (n, e.params) ∈ d.unseen ∧ e.id ∉ ids d ∧
-        d' = ⟨d.unseen.erase (n, e.params), d.things ++ [⟨e.id, n, e.params, e.state⟩]⟩ := by
+        d' = ⟨d.unseen.erase (n, e.params), d.resources ++ [⟨e.id, n, e.params, e.state⟩]⟩ := by
   unfold reported at h
   split at h
   · simp at h
@@ -256,24 +256,24 @@ section Sound
 
 variable {K : Type} [DecidableEq K] {f : St}
 
-/-- The service holds a thing, made by a request with parameters `p`, in state `f`. -/
+/-- The service holds a resource, made by a request with parameters `p`, in state `f`. -/
 def Shows (d : Model K R St P) (f : St) (p : P) : Prop :=
-  ∃ t ∈ d.inner.inner.things, t.params = p ∧ t.state = f
+  ∃ t ∈ d.inner.inner.resources, t.params = p ∧ t.state = f
 
-/-- What the things behind keys keep, about a state `f` that no move leaves: each thing is of
-the request of its slot, an answer that gave `f` and an event about `f` delivered left a thing
+/-- What the resources behind keys keep, about a state `f` that no move leaves: each resource is of
+the request of its slot, an answer that gave `f` and an event about `f` delivered left a resource
 in `f`. -/
 structure Sound (f : St) (d : Model K R St P) : Prop where
   ids : (ids d.inner.inner).Nodup
-  params : ∀ t ∈ d.inner.inner.things, (d.slots[t.slot]?).map (·.request) = some t.params
+  params : ∀ t ∈ d.inner.inner.resources, (d.slots[t.slot]?).map (·.request) = some t.params
   unseen : ∀ q ∈ d.inner.inner.unseen, (d.slots[q.1]?).map (·.request) = some q.2
   answered : ∀ n slot id, d.slots[n]? = some slot → slot.result = some (.made id f) →
-    ∃ t ∈ d.inner.inner.things, t.slot = n ∧ t.state = f
+    ∃ t ∈ d.inner.inner.resources, t.slot = n ∧ t.state = f
   reported : ∀ e, 0 < Events.count d.inner.delivered e → e.state = f → Shows d f e.params
 
-/-- What the things of `d` in state `f` are, `d'` keeps. -/
+/-- What the resources of `d` in state `f` are, `d'` keeps. -/
 def Keeps (f : St) (d d' : State R St P) : Prop :=
-  ∀ t ∈ d.things, t.state = f → t ∈ d'.things
+  ∀ t ∈ d.resources, t.state = f → t ∈ d'.resources
 
 theorem keeps_answered {lifecycle : Lifecycle St} {d d' : State R St P} {n : Nat} {id : R}
     {st : St} (h : answered lifecycle d n id st = some d') : Keeps f d d' := by
@@ -315,7 +315,7 @@ private theorem getElem?_append_of_map {α β : Type} {l m : List α} {g : α �
   exact List.getElem?_append_left this
 
 theorem keeps_reported {lifecycle : Lifecycle St} (hf : lifecycle.Terminal f)
-    {d d' : State R St P} {e : Report R St P} (hids : (ids d).Nodup)
+    {d d' : State R St P} {e : Event R St P} (hids : (ids d).Nodup)
     (h : reported lifecycle d e = some d') : Keeps f d d' := by
   intro u hu hf'
   rcases reported_cases h with ⟨rfl, -⟩ | ⟨t, ht, -, hn, rfl⟩ | ⟨n, -, -, rfl⟩
@@ -342,9 +342,9 @@ section Sound
 variable {K : Type} [DecidableEq K] {f : St} {lifecycle : Lifecycle St} {maxDeliveries : Nat}
 
 omit [DecidableEq St] [Enum St] [DecidableEq R] [DecidableEq P] [DecidableEq K] in
-theorem nodup_ids_append {d : State R St P} {t : Thing R St P} {u : List (Nat × P)}
+theorem nodup_ids_append {d : State R St P} {t : Resource R St P} {u : List (Nat × P)}
     (h : (ids d).Nodup) (ht : t.id ∉ ids d) :
-    (ids (⟨u, d.things ++ [t]⟩ : State R St P)).Nodup := by
+    (ids (⟨u, d.resources ++ [t]⟩ : State R St P)).Nodup := by
   simp only [ids, List.map_append, List.map_cons, List.map_nil]
   refine List.nodup_append.mpr ⟨h, List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩, ?_⟩
   intro a ha b hb hab
@@ -462,8 +462,8 @@ section Sound
 variable {K : Type} [DecidableEq K] {f : St} {lifecycle : Lifecycle St} {maxDeliveries : Nat}
 
 omit [DecidableEq St] [Enum St] [DecidableEq R] [DecidableEq P] in
-theorem ids_map_state (d : State R St P) (g : Thing R St P → Prop) [DecidablePred g] (st : St) :
-    ids { d with things := d.things.map fun u => if g u then { u with state := st } else u } =
+theorem ids_map_state (d : State R St P) (g : Resource R St P → Prop) [DecidablePred g] (st : St) :
+    ids { d with resources := d.resources.map fun u => if g u then { u with state := st } else u } =
       ids d := by
   simp only [ids, List.map_map]
   congr 1
@@ -473,12 +473,12 @@ theorem ids_map_state (d : State R St P) (g : Thing R St P → Prop) [DecidableP
 
 omit [DecidableEq K] in
 theorem Sound.reported_inner (hf : lifecycle.Terminal f) {d : Model K R St P}
-    (h : Sound f d) {e : Report R St P} {x : State R St P}
+    (h : Sound f d) {e : Event R St P} {x : State R St P}
     (hx : Effects.reported lifecycle d.inner.inner e = some x) :
     (Effects.ids x).Nodup ∧
-      (∀ t ∈ x.things, (d.slots[t.slot]?).map (·.request) = some t.params) ∧
+      (∀ t ∈ x.resources, (d.slots[t.slot]?).map (·.request) = some t.params) ∧
       (∀ q ∈ x.unseen, (d.slots[q.1]?).map (·.request) = some q.2) ∧
-      (e.state = f → ∃ t ∈ x.things, t.params = e.params ∧ t.state = f) := by
+      (e.state = f → ∃ t ∈ x.resources, t.params = e.params ∧ t.state = f) := by
   rcases reported_cases hx with ⟨rfl, t, ht, hp, hr⟩ | ⟨t, ht, hp, -, rfl⟩ |
       ⟨n, hn, hid, rfl⟩
   · refine ⟨h.ids, h.params, h.unseen, fun hst => ⟨t, ht, hp, ?_⟩⟩
@@ -499,7 +499,7 @@ theorem Sound.reported_inner (hf : lifecycle.Terminal f) {d : Model K R St P}
     · exact h.unseen _ hn
 
 theorem Sound.event (hf : lifecycle.Terminal f) {d d' : Model K R St P} (h : Sound f d)
-    {e : Report R St P} (he : (service lifecycle maxDeliveries).event d e = some d') :
+    {e : Event R St P} (he : (service lifecycle maxDeliveries).event d e = some d') :
     Sound f d' ∧ Keeps f d.inner.inner d'.inner.inner := by
   simp only [service, Idempotent.server, Events.bounded] at he
   obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp he
@@ -560,7 +560,7 @@ theorem answer_made {d d' : Model K R St P} {call : Nat} {id : R} {st : St}
             have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
             exact ⟨{ slot with result := some (.made id st) }, by simp [hlt], rfl, rfl⟩
 
-/-- An answer that a thing is in `f` shows the request of the call's slot made a thing now
+/-- An answer that a resource is in `f` shows the request of the call's slot made a resource now
 in `f`. -/
 theorem Sound.shows_answer {d d' : Model K R St P} (h' : Sound f d') {call : Nat} {id : R}
     (ha : (service lifecycle maxDeliveries).answer d call (.made id f) = some d') :
@@ -575,8 +575,8 @@ theorem Sound.shows_answer {d d' : Model K R St P} (h' : Sound f d') {call : Nat
   simpa [hreq] using this.symm
 
 omit [Enum St] [DecidableEq K] in
-/-- An event that a thing is in `f` shows a thing of its parameters now in `f`. -/
-theorem Sound.shows_event {d' : Model K R St P} (h' : Sound f d') {e : Report R St P}
+/-- An event that a resource is in `f` shows a resource of its parameters now in `f`. -/
+theorem Sound.shows_event {d' : Model K R St P} (h' : Sound f d') {e : Event R St P}
     (hst : e.state = f) (hpos : 0 < Events.count d'.inner.delivered e) : Shows d' f e.params :=
   h'.reported e hpos hst
 

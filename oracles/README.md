@@ -185,8 +185,8 @@ What they run on:
   and ids.
 - `edges`, `histories` and `faults` run on a connection of their own
   (`LanesTests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.
-  They follow the same pure functions as the driver (`Typed.DbMLiveStage.begin`,
-  `Typed.DbMLiveStage.next`, `Typed.DbMLiveStage.advance`, `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
+  They follow the same pure functions as the driver (`Postgres.LiveStage.begin`,
+  `Postgres.LiveStage.next`, `Postgres.LiveStage.advance`, `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
 - Their schema (`LanesTests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
   column and as a nullable column, a key of four columns, a table of key columns only, two
   unique indexes on one table, and a jobs table.
@@ -267,7 +267,7 @@ What they run on:
   where a condition holds.
 - From every database of at most three candidate rows of the tables before it (two for two of
   them), keyed, with integers -1, 0, 1 and 2^63 − 1 and texts empty, `a` and `é`, the SQL runs in
-  a schema of its own inside a transaction that is rolled back (`Postgres.Typed.runMigration`,
+  a schema of its own inside a transaction that is rolled back (`Postgres.runMigration`,
   which refuses a statement that ends or opens one). The catalog is compared with the tables
   after it, and every table's rows with what the function gives (`Postgres.Migration.differs`):
   761 runs.
@@ -289,7 +289,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`LanesTests/Oidc/GitHub.lean`); none is recorded from GitHub |
 | `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`LanesTests/Oidc/Google.lean`) |
 | `Lanes/Services/Postgres.lean` | | Imports the modules below |
-| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Typed.DbMLiveStage.next`, which the drivers run, against PostgreSQL itself (`LanesTests/Oracle/Service/Db.lean`); proved (`Postgres.Typed.DbMLiveStage.next_committed`) and checked under every reply (`LanesTests/PostgresAttempt.lean`) |
+| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Postgres.LiveStage.next`, which the drivers run, against PostgreSQL itself (`LanesTests/Oracle/Service/Db.lean`); proved (`Postgres.LiveStage.next_committed`) and checked under every reply (`LanesTests/PostgresAttempt.lean`) |
 | `Lanes/Services/Postgres/Bytes.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`LanesTests/Postgres/`) |
 | `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`LanesTests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
 | `Lanes/Services/Postgres/Conn.lean` | `LanesTests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |
@@ -321,7 +321,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
 | `Lanes/Services/Sqlite.lean` | | Imports the modules below |
-| `Lanes/Services/Sqlite/Attempt.lean` | `LanesTests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Sqlite.DbMStage.next` against SQLite itself; proved (`Sqlite.DbMStage.next_committed`) |
+| `Lanes/Services/Sqlite/Attempt.lean` | `LanesTests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Sqlite.Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
 | `Lanes/Services/Sqlite/Basic.lean` | `LanesTests/Sqlite/Binding.lean` | SQLite's values and result codes, as the SQLite linked gives them; where a reply stops against its Lean reference (`Answer.bounded`) |
 | `Lanes/Services/Sqlite/Store.lean` | `oracles/sqlite/sqlite.jsonl` | The store's own tables and the catalog's columns, not a format: against SQLite itself (`LanesTests/Sqlite/Store.lean`) |
 | `Lanes/Services/Sqlite/Sql.lean` | `LanesTests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `SqlOp.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |

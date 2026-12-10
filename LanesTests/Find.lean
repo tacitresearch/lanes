@@ -6,7 +6,7 @@ module
 
 public import LanesTests.FindFixture
 
-/-! Counterexample search (`Find.Typed.Problem`) on `DbM` handlers that keep or break invariants. -/
+/-! Counterexample search (`Find.Db.Problem`) on `DbM` handlers that keep or break invariants. -/
 
 @[expose] public section
 
@@ -23,15 +23,15 @@ def candidateVotes : List ((Int64 × String) × Vote) :=
    ((1, "a"), { story := 1, voter := "a" })]
 
 def forumDbs (maxStories maxVotes : Nat) : List ForumDb :=
-  (Find.Typed.tableMaps candidateStories maxStories).flatMap fun st =>
-    (Find.Typed.tableMaps candidateVotes maxVotes).map fun vt =>
+  (Find.Db.tableMaps candidateStories maxStories).flatMap fun st =>
+    (Find.Db.tableMaps candidateVotes maxVotes).map fun vt =>
       { stories := st, votes := vt }
 
 def sampleRequests : List Request :=
   [.submit, .vote 0 "a", .vote 1 "a", .remove 0, .remove 1, .front]
 
 def problem (f : Faults) (cs : List (Db.Invariant ForumDb)) (maxStories : Nat := 2) (maxVotes : Nat := 2)
-    (work_max : Nat := 20000) : Find.Typed.Problem ForumDb Request Answer where
+    (work_max : Nat := 20000) : Find.Db.Problem ForumDb Request Answer where
   handler := handler f
   invariants := cs
   dbs := forumDbs maxStories maxVotes
@@ -92,7 +92,7 @@ def tests : List (String × Bool) := [
     summary votedTwice "vote" == some (true, ["a story's score is the number of its votes"])),
   ("find: removing a story with votes breaks Linked",
     summary votedRemoved "remove" == some (true, ["a vote's story exists"])),
-  ("find: seed-dependent handler bug is caught because Find.Typed samples seed",
+  ("find: seed-dependent handler bug is caught because Find.Db samples seed",
     seedBugged.status == .failed && seedBugged.found.isSome),
   ("find: a bound on work hit is bounded, not a pass",
     let r := (problem {} [Linked, Counted] (work_max := 100)).run

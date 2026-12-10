@@ -53,8 +53,8 @@ At each limit and fault:
   with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
-  beside `Http.Site.serve`, which starts it when `Live.Options.keys` (`ServeOptions.live`) and
-  `ServeOptions.announcements` are configured.
+  beside `Http.Site.serve`, which starts it when `Live.Options.keys` (`RouterOptions.live`) and
+  `RouterOptions.announcements` are configured.
 - `Lanes/Web/Http/LiveWire.lean` holds the wire format of versions, spans, encrypted tokens, and
   `POST /_lanes/live` subscription handles, paths, headers, and bounds.
 - `Lanes/Web/IO/live.js` is the browser's client, served at `/_lanes/live.js` with SHA-256 ETag.
@@ -70,7 +70,7 @@ def liveTables : List String := [counts.table.name]
   Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
 -- In a main of its own (App.run does this): pass live keys and store announcements
-let opts : Http.ServeOptions :=
+let opts : Http.RouterOptions :=
   { live := { keys := [⟨1, Hmac.Key.of key⟩] }
     announcements := some { listen := db.listen } }
 let store := db.store AppDb AppError liveTables

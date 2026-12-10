@@ -6,4 +6,4 @@ module
 
 public import Lanes.Services.Postgres.Migration
 
-/-! PostgreSQL's test kit, which no binary that serves links: a migration's SQL against its function (`Typed.runMigration`). -/
+/-! PostgreSQL's test kit, which no binary that serves links: a migration's SQL against its function (`Postgres.runMigration`). -/

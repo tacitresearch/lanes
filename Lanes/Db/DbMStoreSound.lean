@@ -53,13 +53,13 @@ theorem invariant {S E : Type} [Tables S] {Cmd : Type → Type}
       exact hcrash w.db hI
 
 /-- The typed snapshot whose database the raw snapshot's database stores. -/
-def Stores {S : Type} [Tables S] (raw : Snapshot Db) (w : Snapshot S) : Prop :=
+def Stores {S : Type} [Tables S] (raw : Snapshot Raw) (w : Snapshot S) : Prop :=
   Tables.Rep w.db raw.db
 
 /-- What SQL commits, `DbM.run` commits, on the state the raw database stores. -/
 theorem leanExec_of_sqlExec_ok {S E : Type} [Tables S] {Cmd : Type → Type}
     {h : CmdHandler S E Cmd} {R : Type} {cmd : Cmd R} {m : Moment} {ids : Nat → Int64} {s : S}
-    {raw raw' : Db} {a : R} (hr : Tables.Rep s raw)
+    {raw raw' : Raw} {a : R} (hr : Tables.Rep s raw)
     (hexec : sqlExec h cmd m ids raw = some (.ok (a, raw'))) :
     ∃ s', leanExec h cmd m ids s = some (.ok (a, s')) ∧ Tables.Rep s' raw' := by
   unfold sqlExec at hexec
@@ -76,7 +76,7 @@ theorem leanExec_of_sqlExec_ok {S E : Type} [Tables S] {Cmd : Type → Type}
 /-- The store running SQL refines the store running `DbM.run`: every raw snapshot it reaches
 stores a typed snapshot `Store.spec` reaches. -/
 theorem sqlSpec_refines {S E : Type} [Tables S] {Cmd : Type → Type}
-    (h : CmdHandler S E Cmd) {initDb : S} {initRaw : Db} (hinit : Tables.Rep initDb initRaw) :
+    (h : CmdHandler S E Cmd) {initDb : S} {initRaw : Raw} (hinit : Tables.Rep initDb initRaw) :
     Refines (Store.sqlSpec h initRaw) (Store.spec h initDb) Stores where
   init raw hraw := by
     subst hraw
@@ -95,7 +95,7 @@ If the raw database `initRaw` stores `initDb`, `I initDb`, every command of `h` 
 every raw database `Store.sqlSpec h initRaw` reaches across every sequence of transactions committed
 by `DbM.runViaSql` and database crashes stores a typed state satisfying `I`. -/
 theorem invariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop}
+    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Raw} {I : S → Prop}
     (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (hpres : CmdPreserves h.run I)
     (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (Store.sqlSpec h initRaw).Invariant (fun w => ∃ s : S, Tables.Rep s w.db ∧ I s) :=
@@ -122,11 +122,11 @@ theorem stepInvariant {S E : Type} [Tables S] {Cmd : Type → Type}
 /-- Every single SQL store transition from `raw` storing `s` (`I s`) advances to a `raw'` storing
 some `s'` satisfying `I s' ∧ T s s'`. -/
 theorem step_sql_rel {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandler S E Cmd} {initRaw : Db} {I : S → Prop} {T : S → S → Prop}
+    {h : CmdHandler S E Cmd} {initRaw : Raw} {I : S → Prop} {T : S → S → Prop}
     (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
     (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s))
     (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s))
-    {raw raw' : Snapshot Db} {ev : Event Cmd}
+    {raw raw' : Snapshot Raw} {ev : Event Cmd}
     (htr : (Store.sqlSpec h initRaw).Tr raw ev raw')
     {s : S} (hR : Tables.Rep s raw.db) (hI : I s) :
     ∃ s' : S, Tables.Rep s' raw'.db ∧ I s' ∧ T s s' := by
@@ -142,7 +142,7 @@ theorem step_sql_rel {S E : Type} [Tables S] {Cmd : Type → Type}
 Every SQL store step `raw → raw'` from a reachable state relates pre/post typed states `(s, s')`
 satisfying `I s ∧ I s' ∧ T s s'`. -/
 theorem stepInvariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Db} {I : S → Prop} {T : S → S → Prop}
+    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Raw} {I : S → Prop} {T : S → S → Prop}
     (hrep : Tables.Rep initDb initRaw) (hinit : I initDb)
     (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
     (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h)
@@ -158,13 +158,13 @@ theorem stepInvariant_sql {S E : Type} [Tables S] {Cmd : Type → Type}
 SQL run `raw →* raw'` from `raw` storing `s` (`I s`) reaches `raw'` storing some `s'` with
 `I s' ∧ T s s'`. -/
 theorem mtr_sql_rel {S E : Type} [Tables S] {Cmd : Type → Type}
-    {h : CmdHandler S E Cmd} {initRaw : Db} {I : S → Prop} {T : S → S → Prop}
+    {h : CmdHandler S E Cmd} {initRaw : Raw} {I : S → Prop} {T : S → S → Prop}
     (hpres : CmdPreserves h.run I) (hstep : CmdStepPreserves h.run I T)
     (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s))
     (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s))
     (hrefl : ∀ s, I s → T s s)
     (htrans : ∀ a b c, T a b → T b c → T a c)
-    {raw raw' : Snapshot Db} {ls : List (Event Cmd)}
+    {raw raw' : Snapshot Raw} {ls : List (Event Cmd)}
     (hmtr : (Store.sqlSpec h initRaw).MTr raw ls raw')
     {s : S} (hR : Tables.Rep s raw.db) (hI : I s) :
     ∃ s' : S, Tables.Rep s' raw'.db ∧ I s' ∧ T s s' := by

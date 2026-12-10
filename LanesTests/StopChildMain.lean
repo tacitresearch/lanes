@@ -22,7 +22,8 @@ def slowRouter : Router Unit SlowCmd :=
     endpoints := [
       { name := "slow"
         method := .get
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ =>
           .txn .wait fun

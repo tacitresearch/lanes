@@ -9,7 +9,7 @@ public import Lanes.Runtime.LoopPlace
 public import Std.Data.TreeSet.Basic
 
 /-!
-The HTTP admission gate: tracks pending request ids up to `maxPending`, answers immediately on
+The HTTP admission gate: tracks pending request ids up to `pending_max`, answers immediately on
 back-pressure (`503`) or decode errors, arms and disarms per-request deadlines, and answers `504`
 when a deadline passes. `Gate.Pending` is the `O(log n)` ordered-set implementation used on the
 per-core server loops; `Lanes/Web/Http/GateSound.lean` proves it matches the list reference.
@@ -26,9 +26,9 @@ wait at once. -/
 structure GateConfig where
   requestTimeout_ms : Nat := 30000
   /-- Requests waiting at once. Beyond it a request gets `503`. -/
-  maxPending : Nat := 1024
+  pending_max : Nat := 1024
 
-/-- The answer when `GateConfig.maxPending` requests are already waiting, when the server is
+/-- The answer when `GateConfig.pending_max` requests are already waiting, when the server is
 overloaded, and to requests in flight when it stops. -/
 def busy : Response := .text "the system is busy\n" 503
 
@@ -49,7 +49,7 @@ inductive Gate.Act (α : Type) where
 def Gate.admit {α : Type} (config : GateConfig) (pending : List ReqId)
     (id : ReqId) (decoded : Except Response α) : List ReqId × List (Gate.Act α) :=
   if id ∈ pending then (pending, [])
-  else if pending.length ≥ config.maxPending then (pending, [.respond id busy])
+  else if pending.length ≥ config.pending_max then (pending, [.respond id busy])
   else
     match decoded with
     | .error response => (pending, [.respond id response])
@@ -72,11 +72,11 @@ disarmed. Who waited is answered by the core (`Waiting.drain`). -/
 def Gate.stop {α : Type} (pending : List ReqId) : List ReqId × List (Gate.Act α) :=
   ([], pending.map Gate.Act.disarm)
 
-/-- `Gate.admit` keeps the waiting list within `maxPending` and free of repeats. -/
+/-- `Gate.admit` keeps the waiting list within `pending_max` and free of repeats. -/
 theorem Gate.admit_bounded {α : Type} (config : GateConfig)
     {pending : List ReqId} (id : ReqId) (decoded : Except Response α)
-    (h : pending.length ≤ config.maxPending ∧ pending.Nodup) :
-    (Gate.admit config pending id decoded).1.length ≤ config.maxPending
+    (h : pending.length ≤ config.pending_max ∧ pending.Nodup) :
+    (Gate.admit config pending id decoded).1.length ≤ config.pending_max
       ∧ (Gate.admit config pending id decoded).1.Nodup := by
   obtain ⟨hlen, hnodup⟩ := h
   simp only [Gate.admit]
@@ -90,11 +90,11 @@ theorem Gate.admit_bounded {α : Type} (config : GateConfig)
       | error _ => exact ⟨hlen, hnodup⟩
       | ok _ => exact ⟨by simp only [List.length_cons]; omega, List.nodup_cons.mpr ⟨hnew, hnodup⟩⟩
 
-/-- `Gate.receive` keeps the waiting list within `maxPending` and free of repeats. -/
+/-- `Gate.receive` keeps the waiting list within `pending_max` and free of repeats. -/
 theorem Gate.receive_bounded {α : Type} (config : GateConfig)
     {pending : List ReqId} (answer : ReqId × Response)
-    (h : pending.length ≤ config.maxPending ∧ pending.Nodup) :
-    (Gate.receive (α := α) pending answer).1.length ≤ config.maxPending
+    (h : pending.length ≤ config.pending_max ∧ pending.Nodup) :
+    (Gate.receive (α := α) pending answer).1.length ≤ config.pending_max
       ∧ (Gate.receive (α := α) pending answer).1.Nodup := by
   obtain ⟨hlen, hnodup⟩ := h
   simp only [Gate.receive]
@@ -102,11 +102,11 @@ theorem Gate.receive_bounded {α : Type} (config : GateConfig)
   · exact ⟨Nat.le_trans (List.length_erase_le ..) hlen, hnodup.erase _⟩
   · exact ⟨hlen, hnodup⟩
 
-/-- `Gate.expire` keeps the waiting list within `maxPending` and free of repeats. -/
+/-- `Gate.expire` keeps the waiting list within `pending_max` and free of repeats. -/
 theorem Gate.expire_bounded {α : Type} (config : GateConfig)
     {pending : List ReqId} (id : ReqId)
-    (h : pending.length ≤ config.maxPending ∧ pending.Nodup) :
-    (Gate.expire (α := α) pending id).1.length ≤ config.maxPending
+    (h : pending.length ≤ config.pending_max ∧ pending.Nodup) :
+    (Gate.expire (α := α) pending id).1.length ≤ config.pending_max
       ∧ (Gate.expire (α := α) pending id).1.Nodup := by
   obtain ⟨hlen, hnodup⟩ := h
   simp only [Gate.expire]
@@ -157,7 +157,7 @@ def Gate.Pending.admit {α : Type} (config : GateConfig)
     (pending : Gate.Pending) (id : ReqId) (decoded : Except Response α) :
     Gate.Pending × List (Gate.Act α) :=
   if id ∈ pending then (pending, [])
-  else if pending.size ≥ config.maxPending then (pending, [.respond id busy])
+  else if pending.size ≥ config.pending_max then (pending, [.respond id busy])
   else
     match decoded with
     | .error response => (pending, [.respond id response])

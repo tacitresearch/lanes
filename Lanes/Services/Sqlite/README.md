@@ -16,7 +16,7 @@ model plus oracle**: every operation's answer on the SQLite linked is compared w
   tests. Its calls run on a core's loop, each attempt off the core's thread on one of the
   server's offload threads (`Cores.Place.offloadCancellable`), and every other call on the
   database's runner (`Lanes/Runtime/IO/Runner.lean`). What `lanes new` writes links it
-  (`Sqlite.App.backend`). `Store.lean` decides what it
+  (`Sqlite.App.store`). `Store.lean` decides what it
   sends: its tables of migrations and of ids, and the comparison of the file's tables with a
   declared schema.
 - **Model.** The typed `DbM` store's (`Lanes/Db/DbMModel.lean`), as for PostgreSQL.

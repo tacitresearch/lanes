@@ -9,7 +9,7 @@ outbox jobs, live-updating routes, auth, S3, and Redis built in. WebSocket route
 v0.1; the WebSocket protocol ships as a proved library.
 
 Because your application logic is pure and zero-IO, the **exact code you deploy** is type-checked,
-tested with a counterexample finder (`Find.Typed`), explored by a model checker (`Check.search`), and
+tested with a counterexample finder (`Find.Db`), explored by a model checker (`Check.search`), and
 proved correct by Lean's kernel (`db_wp`). It is built for software that agents write faster than
 people can review: invariants, authorization rules, and schema migrations are machine-checked
 alongside the code that runs.
@@ -83,12 +83,12 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
 def main (args : List String) : IO UInt32 :=
   App.run
     { name := "counter", migrations, spec := spec {}, router := Web.router
-      stores := [Postgres.App.backend, Sqlite.App.backend] }
+      stores := [Postgres.App.store, Sqlite.App.store] }
     args
 
 -- 3. Kernel proof over every transaction and SQL run (Proofs/Domain.lean)
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (spec config).alphabet (Db.Db.empty CounterDb.schema)).Invariant
+    (DbM.Store.sqlSpec (spec config).alphabet (Db.Raw.empty CounterDb.schema)).Invariant
       (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
   App.Spec.invariant_sql CounterDb.rep_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
@@ -131,7 +131,7 @@ edge, pure verified application logic, and a durable database:
 - **One `SERIALIZABLE` transaction, zero IO in logic:** Every write is one pure `TxnM` (`DbM`)
   over typed `lanes_data schema` tables (`TableMap`), retried automatically on serialization
   conflict with 1-RTT `DbM.both` pipelining and typed domain aborts (`Db.Outcome`). Because the
-  middle column performs no IO and sees serialized database state, `Http.Loopback`, `Find.Typed`,
+  middle column performs no IO and sees serialized database state, `Http.Loopback`, `Find.Db`,
   `Check.search`, and Lean's kernel (`db_wp`, `App.Spec.invariant_sql`) all run the exact code
   that serves traffic.
 - **Post-commit effects and stateless live UI:** External side effects (payments, emails, webhooks)
@@ -160,7 +160,7 @@ Verification runs from fastest feedback to strongest guarantee:
    time, and enforces exhaustive `match`es at protocol seams.
 2. **Pure loopback (`Http.Loopback`):** Drives full HTTP/HTML/JSON/DB flows in memory
    with zero sockets and deterministic clocks.
-3. **Counterexample finder, model checker, and DST (`Find.Typed`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dstWithRole`):**
+3. **Counterexample finder, model checker, and DST (`Find.Db`, `Find.Migration`, `Check.search`, `Check.live`, `Check.dstWithRole`):**
    Exhaustively tests transactions, migrations, and small state-machine interleavings (with lost
    commits, retries, and restarts), checks fair liveness (`Lasso`) on jobs workers, and runs
    seeded weighted/swarm deterministic simulation with verified trace shrinking
@@ -175,15 +175,15 @@ Every framework claim — with its theorem, check, test, and accepted limits —
 - **Proved in Lanes itself:** Whole-program `DbM` SQL simulation and store-contract lifting
   (`DbM.runViaSql_eq_run`, `DbM.Store.invariant`, `DbM.Store.invariant_sql`,
   `Check.Service.refines_store`), outbox safety
-  (`Lease.calls_claimed`, `Lease.claimedOnly_oncePerRun`, `Queue.claimM_deadLetters_poison`,
-  `Keys.onceM_mismatch`), live-route bounded recheck liveness
+  (`Lease.calls_claimed`, `Lease.claimedOnly_oncePerRun`, `Queue.claim_deadLetters_poison`,
+  `Keys.once_mismatch`), live-route bounded recheck liveness
   (`Live.recheck_notifies_within_interval`), HTML escaping and URL sanitization (`Html.lex_render`,
   `Html.safeUrl_scheme`), route round-trips and `Router` body/auth/authz/CSRF guards
-  (`TypedRoute.match?_link`, `Router.decide_enforces_maxBody`, `Router.decide_requires_auth`,
+  (`Route.match?_link`, `Router.decide_enforces_maxBody`, `Router.decide_requires_auth`,
   `Router.decide_enforces_csrf`, `Router.decide_enforces_authz`), HTTP wire parsing,
   bounded gate admission (`Gate.admit_bounded`, `Gate.receive_bounded`, `Gate.expire_bounded`),
   S3 multipart failure safety (`S3.Multipart.Flow.failed_makes_nothing`), OAuth single-use state
-  (`Auth.Rows.OAuthStates.claimM_once`), signed/encrypted tokens, WebSocket framing, and
+  (`Auth.Rows.OAuthStates.claim_once`), signed/encrypted tokens, WebSocket framing, and
   model-checker safety & fair-liveness soundness (`Check.search_sound`, `Check.live_sound`).
 - **Checked against oracles & mutants:** Parsers and service models are fuzzed and replayed against
   Go, Python, real PostgreSQL, Redis, SQLite, and Moto/S3 (`oracles/README.md`), and nightly
@@ -261,7 +261,7 @@ Dockerfile directly from the dependency, run `lake exe lanes new my-app --dir ..
   code).
 - `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`) — opt-in infrastructure
   drivers (`Lanes/Services/README.md`).
-- `import Lanes.Testing` — fakes, scripted browser, and `Find.Typed` / `Find.Migration`
+- `import Lanes.Testing` — fakes, scripted browser, and `Find.Db` / `Find.Migration`
   counterexample search (tests only).
 - `import Lanes.Proofs` / `import Lanes.Semantics` — framework soundness theorems and model/checker
   semantics for proof files.
@@ -273,10 +273,10 @@ order):
 
 | Example | What it shows |
 | --- | --- |
-| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Typed`, `db_wp` & `App.Spec.invariant_sql` proof, `Http.Router` HTML edge with live updates |
+| `examples/counter` | Minimal starter: `lanes_data schema`, `QueryM`/`TxnM`, one command type run by router, store and proofs, `Check.Service.model` check, `Find.Db`, `db_wp` & `App.Spec.invariant_sql` proof, `Http.Router` HTML edge with live updates |
 | `examples/site` | Store-less site (`App.Spec.unit`, `Db.Choice.none`): typed routes, `Lanes.Html`, static CSS, AEAD encrypted session-cookie preferences (`Auth.box`), and `--export` static HTML export with zero database |
 | `examples/chat` | Live-updating room: immediate read-your-writes `DbM` transactions, keyset pagination, full-SSR `data-lanes-live` across multiple instances |
-| `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.onceM` payload mismatch, `onEnd` hook, scheduled jobs, `--worker-only` & sealed `App.withStore` `cli` modes), proved against a payment model |
+| `examples/payments` | Transactional outbox charging Stripe at most once (`Jobs`, `Keys.once` payload mismatch, `onEnd` hook, scheduled jobs, `--worker-only` & sealed `App.withStore` `cli` modes), proved against a payment model |
 | `examples/rookery` | Flagship social network: mounted browser HTML + `live.js` timeline & JSON bot API `Http.SubRouter`s, Argon2id, CSRF, rate limits, and proved invariants on PostgreSQL |
 
 Run any example with `lake build && lake test` (or `../../scripts/with-postgres lake test` from

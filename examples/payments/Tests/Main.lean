@@ -44,14 +44,14 @@ def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.web
 def said (r : Response) : Nat × String :=
   (r.status, (String.fromUTF8? r.body).getD "")
 
-def postOrder (lb : Http.Loopback ShopDb ShopCmd ShopError)
+def postOrder (lb : Http.Loopback ShopDb Cmd ShopError)
     (fields : List (String × String)) (headers : List (String × String) := []) :=
   lb.send {
     method := .post, path := ["orders"]
     headers := ("content-type", "application/x-www-form-urlencoded") :: headers
     body := (encodeForm fields).toUTF8 }
 
-def getStatus (lb : Http.Loopback ShopDb ShopCmd ShopError)
+def getStatus (lb : Http.Loopback ShopDb Cmd ShopError)
     (order : Nat) :=
   lb.send { method := .get, path := ["orders", toString order] }
 
@@ -305,7 +305,7 @@ def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
   let [first] := migrations | return ["expected single initial migration"]
   let [(_, sql)] := Db.Migration.postgresFiles migrations | return ["expected single postgres migration file"]
   let db ← Postgres.Database.open { pool := ← Postgres.Pool.new pg { max := 1 } }
-  let result ← (db.script (Postgres.Typed.runMigration [] {} sql (first.schema []))).block
+  let result ← (db.script (Postgres.runMigration [] {} sql (first.schema []))).block
   db.close.block
   return match result with
     | .ok (.ok (catalog, got)) => catalog ++ Postgres.Migration.differs first {} got
@@ -323,7 +323,7 @@ def live : IO (List (String × Bool)) := do
     { host, port := port.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let errors ← (Postgres.Database.once pg
-    (Postgres.Typed.reset ShopDb.schema (migrations.map (·.name)) [{}])).block
+    (Postgres.reset ShopDb.schema (migrations.map (·.name)) [{}])).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   let differs ← firstCompared pg
   for d in differs.take 3 do IO.println s!"  {d}"
@@ -340,8 +340,8 @@ def opsTests : IO (List (String × Bool)) := do
   try
     let .ok () ← mem.declareSchema ShopDb.schema
       | return [("payments ops: memory schema declared", false)]
-    let sharedBackend : App.StoreBackend ShopDb ShopError :=
-      { serves := .database
+    let sharedBackend : App.LinkedStore ShopDb ShopError :=
+      { serves := .postgres
         named := fun _ => pure true
         naming := "shared-memory"
         withOpened := fun _ _ _ liveTables _ _ body =>

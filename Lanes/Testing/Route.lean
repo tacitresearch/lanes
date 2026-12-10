@@ -10,31 +10,31 @@ public import Lanes.Web.Http.Route
 
 @[expose] public section
 
-namespace Lanes.Http.TypedRoute
+namespace Lanes.Http.Route
 
 /-- The request of the route with path values `a` and query values `b`. -/
-def request {α β : Type} (r : TypedRoute α β) (a : α) (b : β) (headers : List (String × String) := [])
+def request {α β : Type} (r : Route α β) (a : α) (b : β) (headers : List (String × String) := [])
     (body : ByteArray := .empty) : Request :=
   { method := r.method, path := r.path.print a, query := r.query.print b, headers, body }
 
 /-- The route matches its request, with the values the request was made of. -/
-theorem match?_request {α β : Type} (r : TypedRoute α β) (a : α) (b : β)
+theorem match?_request {α β : Type} (r : Route α β) (a : α) (b : β)
     (headers : List (String × String)) (body : ByteArray) :
     r.match? (r.request a b headers body) = some (a, r.query.parse (r.query.print b)) :=
   r.match?_link a _ rfl rfl
 
 /-- Every request of the route over the domains given: each path value, query value, header list
 and body, in that order. -/
-def requests {α β : Type} (r : TypedRoute α β) (as : List α) (bs : List β)
+def requests {α β : Type} (r : Route α β) (as : List α) (bs : List β)
     (headers : List (List (String × String)) := [[]]) (bodies : List ByteArray := [.empty]) :
     List Request :=
   as.flatMap fun a => bs.flatMap fun b => headers.flatMap fun h =>
     bodies.map fun body => r.request a b h body
 
-theorem mem_requests {α β : Type} {r : TypedRoute α β} {as : List α} {bs : List β}
+theorem mem_requests {α β : Type} {r : Route α β} {as : List α} {bs : List β}
     {headers : List (List (String × String))} {bodies : List ByteArray} {req : Request} :
     req ∈ r.requests as bs headers bodies ↔
       ∃ a ∈ as, ∃ b ∈ bs, ∃ h ∈ headers, ∃ body ∈ bodies, r.request a b h body = req := by
   simp [requests]
 
-end Lanes.Http.TypedRoute
+end Lanes.Http.Route

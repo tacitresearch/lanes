@@ -45,7 +45,7 @@ def readCount : QueryM {{Name}}Db {{Name}}Error Count := do
 
 /-- Increment the counter while strictly below `config.limit`; otherwise abort cleanly with
 `{{Name}}Error.outOfBounds` (rolling back the transaction). -/
-def incrementTxn (config : Config) : TxnM {{Name}}Db {{Name}}Error Count := do
+def increment (config : Config) : TxnM {{Name}}Db {{Name}}Error Count := do
   let c ← readCount
   if c.value < config.limit then
     let next : Count := { name := "main", value := c.value + 1 }
@@ -61,7 +61,7 @@ lanes_data inductive Cmd : Type → Type where
 
 def cmdHandler (config : Config) : CmdHandler {{Name}}Db {{Name}}Error Cmd where
   run
-    | .increment => incrementTxn config
+    | .increment => increment config
 
 /-- Everything the application writes with: its commands, and no worker or prune task. -/
 def spec (config : Config) : App.Spec {{Name}}Db {{Name}}Error Cmd where

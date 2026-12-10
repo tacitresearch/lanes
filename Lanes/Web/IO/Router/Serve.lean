@@ -24,7 +24,7 @@ it sent off the core by request, and the sources of the streams it holds. -/
 private structure Shell (S : Type) [Tables S] (Cmd : Type → Type v) (E C A : Type) where
   cfg : Serving.Config S Cmd E C A
   driver : Cores.Driver S Cmd E
-  opts : ServeOptions C A
+  opts : RouterOptions C A
   live : Option Live.Shell
   place : Cores.Place
   state : IO.Ref Serving.State
@@ -185,7 +185,7 @@ end
 and each stream's source stepped on the core. Fails closed at startup if any two mounted endpoints
 share a name (`Router.duplicateNames`). -/
 def Site.serveBackend (router : Router S Cmd E C A) (backend : Cores.Backend S Cmd E)
-    (opts : ServeOptions C A := {})
+    (opts : RouterOptions C A := {})
     (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none) : Site where
   start _ wake := do
     let dups := router.duplicateNames
@@ -239,7 +239,7 @@ def Site.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind
     (router : Router S Cmd E C A) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (opts : ServeOptions C A := {}) : Site :=
+    (opts : RouterOptions C A := {}) : Site :=
   Site.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
     (runLiveQuery := some fun q => do Lanes.block (store.query "live.auth" (← Moment.read) q))
 

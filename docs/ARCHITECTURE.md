@@ -63,8 +63,8 @@ A request to a web application takes this path on per-core loops, as in what `la
 5. The store draws fresh row ids lazily via `DbM.freshId` from sequence blocks (memoized per
    retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`
-   for `QueryM`), on a connection of the core's own slice of the pool (`Typed.coreSlice`), each
-   attempt a `Postgres.Typed.DbMLiveStage` that sends `DbM.both` as 1-RTT pipelined batches.
+   for `QueryM`), on a connection of the core's own slice of the pool (`Postgres.coreSlice`), each
+   attempt a `Postgres.LiveStage` that sends `DbM.both` as 1-RTT pipelined batches.
    Read-only queries (`QueryM`) carry no write constructors by type.
 7. The store's `Db.Outcome` (`.ok`, `.aborted`, `.failed`, or `.unknown`) resumes the program,
    and its answer goes to the gate (`Gate.Pending.receive`). A call that `.failed` or `.aborted`
@@ -110,7 +110,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
 - A job is a row of an outbox, written by the request's transaction (`Lanes/Db/Jobs.lean`). A
   worker performs it under its run, the row's id and the number of its runs that succeeded, as
   the idempotency key (`Lanes/Web/IO/Jobs.lean`).
-- A key a client sends to act once is a row too (`Keys.onceM`).
+- A key a client sends to act once is a row too (`Keys.once`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
@@ -157,7 +157,7 @@ A store is behind an interface.
   `Lanes/Db/DbMStoreSound.lean`.
 - A migration takes the tables of an earlier version to the declared ones via a typed `MigrationOp`
   AST (`Db.Migration`, `Lanes/Db/Migration.lean`), compiling from one source of truth to PostgreSQL
-  SQL, SQLite SQL, and pure Lean `Db` transitions (`Migration.Keeps`).
+  SQL, SQLite SQL, and pure Lean `Db.Raw` transitions (`Migration.Keeps`).
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 - The store in memory implements it: `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), one
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a schema's

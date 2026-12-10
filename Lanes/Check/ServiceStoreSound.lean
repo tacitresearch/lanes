@@ -47,13 +47,13 @@ theorem Uses.map {h : CmdHandler S E Cmd} {R' : Type} (f : R → R') :
   | .call .., hu => fun reply => Uses.map f (hu reply)
 
 /-- A program whose transactions are commands of `h` keeps what every command preserves. -/
-theorem Uses.keeps {h : CmdHandler S E Cmd} {I : S → Prop} (hpres : CmdPreserves h.run I) :
-    ∀ {t : Program S E Q A R}, Uses h t → Keeps I t
+theorem Uses.preserves {h : CmdHandler S E Cmd} {I : S → Prop} (hpres : CmdPreserves h.run I) :
+    ∀ {t : Program S E Q A R}, Uses h t → Preserves I t
   | .done _, _ => trivial
-  | .query _ _, hu => fun o => Uses.keeps hpres (hu o)
-  | .txn _ _, hu => ⟨by obtain ⟨cmd, rfl⟩ := hu.1; exact hpres cmd, fun o => Uses.keeps hpres (hu.2 o)⟩
-  | .watch _ _, hu => fun o => Uses.keeps hpres (hu o)
-  | .call .., hu => fun reply => Uses.keeps hpres (hu reply)
+  | .query _ _, hu => fun o => Uses.preserves hpres (hu o)
+  | .txn _ _, hu => ⟨by obtain ⟨cmd, rfl⟩ := hu.1; exact hpres cmd, fun o => Uses.preserves hpres (hu.2 o)⟩
+  | .watch _ _, hu => fun o => Uses.preserves hpres (hu o)
+  | .call .., hu => fun reply => Uses.preserves hpres (hu reply)
 
 variable (app : Setup X S E Q A R D OE)
 

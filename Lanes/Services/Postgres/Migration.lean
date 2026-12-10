@@ -11,7 +11,7 @@ public import Lanes.Db.Migration
 A migration's SQL against its function (`Db.Migration`), pure: the statements that make the
 tables before it and write a database's rows (`seed`), the read of each table after it (`read`),
 and how what PostgreSQL holds then differs from what the function gives (`differs`), and the run
-itself (`Typed.runMigration`), a `Script` in one transaction that is rolled back.
+itself (`Postgres.runMigration`), a `Script` in one transaction that is rolled back.
 -/
 
 @[expose] public section
@@ -58,7 +58,7 @@ def leftOverQuery : String := s!"SELECT count(*)::text FROM pg_namespace WHERE n
 /-- Whether the run's schema outlived its rollback: a statement committed it. -/
 def leftOver (r : Rows) : Bool := r.rows != [[some "0"]]
 
-def seed (before : Schema) (db : Db) : List Statement :=
+def seed (before : Schema) (db : Raw) : List Statement :=
   before.flatMap Sql.create ++ before.flatMap fun t =>
     (db.rows t.name).map fun r => Sql.sqlOpStatement (.insert t r)
 
@@ -86,7 +86,7 @@ def sorted (t : Db.Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt
 
 /-- `none` is a reply that does not decode as the table. -/
-def differs (m : Db.Migration) (db : Db) (got : List (Db.Table × Option (List Row))) : List String :=
+def differs (m : Db.Migration) (db : Raw) (got : List (Db.Table × Option (List Row))) : List String :=
   got.filterMap fun (t, rows) =>
     let want := sorted t ((m.apply db).rows t.name)
     match rows with
@@ -96,20 +96,20 @@ def differs (m : Db.Migration) (db : Db) (got : List (Db.Table × Option (List R
       else some s!"{t.name}: PostgreSQL holds {repr rows}, the function gives {repr want}"
 
 /-- Compile a sequence of `Db.Migration`s (`MigrationOp`-backed) into `(name, sql)` pairs ready
-for `Postgres.Typed.migrateOnce` / `Postgres.Typed.prepare`. -/
+for `Postgres.migrateOnce` / `Postgres.prepare`. -/
 def files (ms : List Db.Migration) (before : Schema := []) : List (String × String) :=
   Db.Migration.postgresFiles ms before
 
 end Lanes.Postgres.Migration
 
-namespace Lanes.Postgres.Typed
+namespace Lanes.Postgres
 
 open Lanes.Db
 
 /-- A migration's SQL run from a database's rows, in one transaction that is rolled back: how its
 catalog differs from `after`, and the tables after it as PostgreSQL holds them. A migration's
 text that controls the transaction is refused unsent. -/
-def runMigration (before : Schema) (db : Db) (sql : String) (after : Schema) :
+def runMigration (before : Schema) (db : Raw) (sql : String) (after : Schema) :
     Script (Except String (List String × List (Db.Table × Option (List Row)))) := do
   let migration := MigrationText.statements sql
   if let some stmt := migration.find? Migration.controlsTransaction then
@@ -139,4 +139,4 @@ def runMigration (before : Schema) (db : Db) (sql : String) (after : Schema) :
     else return .ok (catalog, got)
   | .error e => return .error e
 
-end Lanes.Postgres.Typed
+end Lanes.Postgres

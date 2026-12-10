@@ -203,13 +203,13 @@ theorem mixedCrashHandler_preserves_unlogged :
     exact TableMap.every_upsert hinv (by dsimp; decide)
 
 theorem mixedCrash_logged_invariant_sql :
-    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Db.empty MixedCrashDb.schema)).Invariant
+    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Raw.empty MixedCrashDb.schema)).Invariant
       (fun w => ∃ s : MixedCrashDb, Tables.Rep s w.db ∧ LoggedNonNeg s) :=
   Store.invariant_sql MixedCrashDb.rep_empty (TableMap.every_empty _)
     mixedCrashHandler_preserves_logged
 
 theorem mixedCrash_unlogged_invariant_sql :
-    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Db.empty MixedCrashDb.schema)).Invariant
+    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Raw.empty MixedCrashDb.schema)).Invariant
       (fun w => ∃ s : MixedCrashDb, Tables.Rep s w.db ∧ UnloggedBounded s) :=
   Store.invariant_sql MixedCrashDb.rep_empty (TableMap.every_empty _)
     mixedCrashHandler_preserves_unlogged
@@ -280,7 +280,7 @@ def testRichSqlOp : Bool :=
     [ [.int 1, .text "Alice", .int 100, .text "vip"],
       [.int 2, .text "Bob", .int 250, .null],
       [.int 3, .text "alicia", .int 50, .text "vip"] ]
-  let db : Db := { tables := [(t.name, rows)] }
+  let db : Raw := { tables := [(t.name, rows)] }
   let scanNull : RichScan := { table := t, where_ := .atom 3 .isNull, limit := 10 }
   let scanILike : RichScan :=
     { table := t, where_ := .atom 1 (.ilike "ali%"), orderBy := [{ column := 2, order := .asc }], limit := 10 }
@@ -325,8 +325,8 @@ def testJobsHardening : Bool :=
   let jsonRt := emailQueue.payload.decode (emailQueue.payload.encode jobWork) == some jobWork
   -- 2. Enqueue headroom: reject row with < 800 bytes headroom below Table.rowBytes_max
   let huge := String.ofList (List.replicate (Table.rowBytes_max - 500) 'a')
-  let tooBig := runJ (emailQueue.enqueueWithIdM { id := 1, key := "big", work := (huge, 1), due_ms := 0 } id) db0
-  let fitsOk := runJ (emailQueue.enqueueWithIdM { id := 2, key := "small", work := jobWork, due_ms := 0 } id) db0
+  let tooBig := runJ (emailQueue.enqueueWithId { id := 1, key := "big", work := (huge, 1), due_ms := 0 } id) db0
+  let fitsOk := runJ (emailQueue.enqueueWithId { id := 2, key := "small", work := jobWork, due_ms := 0 } id) db0
   let headroomOk := (match tooBig with | .error _ => true | .ok _ => false)
     && (match fitsOk with | .ok (.added 2, _, _) => true | _ => false)
   let padded (n : Nat) : String × Int64 := (String.ofList (List.replicate n 'a'), 1)
@@ -335,7 +335,7 @@ def testJobsHardening : Bool :=
       lease := 0 }))
   let rowBytes_max := Table.rowBytes_max - 800
   let pad := rowBytes_max - rowBytes 0
-  let edge (n : Nat) := runJ (emailQueue.enqueueWithIdM { id := 3, key := "edge", work := padded n, due_ms := 0 } id) db0
+  let edge (n : Nat) := runJ (emailQueue.enqueueWithId { id := 3, key := "edge", work := padded n, due_ms := 0 } id) db0
   let headroomEdge := rowBytes pad == rowBytes_max
     && (match edge pad with | .ok (.added 3, _, _) => true | _ => false)
     && (match edge (pad + 1) with | .error _ => true | .ok _ => false)
@@ -349,32 +349,32 @@ def testJobsHardening : Bool :=
   let clampedAdd := Jobs.Config.addMsSat nearMax 100 == Int64.maxValue
   let clampedLease := Jobs.Config.clampMs (2 ^ 65) == Int64.maxValue
   let periodicSafe := (cfgZero.finished nearMax { jFresh with every_ms := 1000 } .ok).due_ms == Int64.maxValue
-  -- 5. Poison-pill dead-lettering in claimM (never aborts!)
+  -- 5. Poison-pill dead-lettering in claim (never aborts!)
   let corruptRow : Jobs.JobRow :=
     { id := 99, key := "bad", work := "{not-json", due_ms := 0,
       status := Jobs.Status.pending.code, attempts := 0, lease := 0,
       every_ms := 0, note := "", created_at_ms := 0, runs := 0 }
   let dbPoison : LanesTests.Standalone.JobsDb "email_jobs" := { jobs := TableMap.empty.upsert 99 corruptRow }
-  let poisonOk := match runJ (emailQueue.claimM {} (fun _ => Pure.pure ()) 99 10) dbPoison with
+  let poisonOk := match runJ (emailQueue.claim {} (fun _ => Pure.pure ()) 99 10) dbPoison with
     | .ok (none, db', _) =>
       match db'.jobs.get 99 with
       | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
       | none => false
     | _ => false
-  -- 6. finishWithM on an unreadable row records nothing, and the next job's finish still counts
+  -- 6. finishWith on an unreadable row records nothing, and the next job's finish still counts
   let validJob : Jobs.Job (String × Int64) := { jFresh with id := 10, lease := 1 }
   let dbBatch : LanesTests.Standalone.JobsDb "email_jobs" :=
     { jobs := (TableMap.empty.upsert 10 (emailQueue.encodeJobRow validJob)).upsert 99 corruptRow }
   let isolateOk := match runJ (do
-      let bad ← emailQueue.finishWithM {} (fun _ => Pure.pure ()) 99 0 50 .ok
-      let good ← emailQueue.finishWithM {} (fun _ => Pure.pure ()) 10 1 50 .ok
+      let bad ← emailQueue.finishWith {} (fun _ => Pure.pure ()) 99 0 50 .ok
+      let good ← emailQueue.finishWith {} (fun _ => Pure.pure ()) 10 1 50 .ok
       return [bad, good]) dbBatch with
     | .ok ([false, true], db', _) =>
       match (db'.jobs.entries.map (·.2)).filterMap emailQueue.decodeJobRow with
       | [j'] => j'.id == 10 && j'.status == .done
       | _ => false
     | _ => false
-  -- 7. pruneTerminalBeforeM deletes old terminal jobs and keeps pending jobs
+  -- 7. pruneTerminalBefore deletes old terminal jobs and keeps pending jobs
   let oldDone : Jobs.Job (String × Int64) := { jFresh with id := 20, key := "k20", due_ms := 10, status := .done }
   let oldFail : Jobs.Job (String × Int64) := { jFresh with id := 21, key := "k21", due_ms := 20, status := .failed }
   let oldPend : Jobs.Job (String × Int64) := { jFresh with id := 22, key := "k22", due_ms := 5, status := .pending }
@@ -382,7 +382,7 @@ def testJobsHardening : Bool :=
   let dbPrune : LanesTests.Standalone.JobsDb "email_jobs" :=
     { jobs := [oldDone, oldFail, oldPend, newDone].foldl
         (fun m j => m.upsert j.id (emailQueue.encodeJobRow j)) TableMap.empty }
-  let pruneJobsOk := match runJ (emailQueue.pruneTerminalBeforeM 50) dbPrune with
+  let pruneJobsOk := match runJ (emailQueue.pruneTerminalBefore 50) dbPrune with
     | .ok (2, db', _) =>
       let ids := ((db'.jobs.entries.map (·.2)).filterMap emailQueue.decodeJobRow).map (·.id)
       ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
@@ -391,8 +391,8 @@ def testJobsHardening : Bool :=
     && periodicSafe && poisonOk && isolateOk && pruneJobsOk
 
 def testOncePrune : Bool :=
-  let ref : TableRef (TableMap String Keys.KeyEntry) String Keys.KeyEntry := {
-    codec := Keys.KeyEntry.tableCodec "idem_keys"
+  let ref : TableRef (TableMap String Keys.Entry) String Keys.Entry := {
+    codec := Keys.Entry.tableCodec "idem_keys"
     getMap := id
     setMap := fun _ m => m
     get_set _ _ := rfl
@@ -400,15 +400,15 @@ def testOncePrune : Bool :=
     set_set _ _ _ := rfl
     rep_get _ _ h := h.elim
     rep_set _ _ _ _ h _ _ _ := h.elim }
-  let keys : Keys (TableMap String Keys.KeyEntry) String := { ref, payload := Jobs.Payload.text }
-  let entries : List Keys.KeyEntry :=
+  let keys : Keys (TableMap String Keys.Entry) String := { ref, payload := Jobs.Payload.text }
+  let entries : List Keys.Entry :=
     [ { key := "old1", requestHash := "h1", answer := "a", created_at_ms := 10 },
       { key := "old2", requestHash := "h2", answer := "b", created_at_ms := 49 },
       { key := "at_cut", requestHash := "h3", answer := "c", created_at_ms := 50 },
       { key := "fresh", requestHash := "h4", answer := "d", created_at_ms := 90 } ]
-  let db1 : TableMap String Keys.KeyEntry :=
+  let db1 : TableMap String Keys.Entry :=
     entries.foldl (fun m e => m.upsert e.key e) TableMap.empty
-  let prunedOk := match (keys.pruneBeforeM (E := String) 50).run {} (fun _ => 0) 0 db1 with
+  let prunedOk := match (keys.pruneBefore (E := String) 50).run {} (fun _ => 0) 0 db1 with
     | .ok (2, db', _) =>
       let rem := (db'.entries.map fun e => e.2.key).mergeSort (· ≤ ·)
       rem == ["at_cut", "fresh"]
@@ -457,7 +457,7 @@ def sameRowSet (a b : List Row) : Bool :=
 
 def testRefused : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
-  let rawInit : Db := LedgerDb.toRawDb init
+  let rawInit : Raw := LedgerDb.toRawDb init
   let m : Moment := {}
   let ids : Nat → Int64 := fun i => Int64.ofNat i
   let zeroByte : TxnM LedgerDb String Bool :=
@@ -510,7 +510,7 @@ def testSumOverflow : Bool :=
 
 def testRunViaSqlParity : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
-  let rawInit : Db := LedgerDb.toRawDb init
+  let rawInit : Raw := LedgerDb.toRawDb init
   let m : Moment := { now_ms := 12345, seed := 7 }
   let ids : Nat → Int64 := fun i => Int64.ofNat (2000 + i)
   let rReadPure := sqlParityReadTxn.runQuery m init
@@ -546,7 +546,7 @@ def testRunViaSqlParity : Bool :=
 
 def testCallFlow : Bool :=
   let cfg : CallFlow.Config := {
-    attempts_max := 3, backoff_ms := 10, backoffMax_ms := 25, deadline_ms := some 100 }
+    attempts_max := 3, backoff_ms := 10, backoff_max_ms := 25, deadline_ms := some 100 }
   let s0 : CallFlow.RetryState := { started_ms := 1000 }
   let d1 := CallFlow.decide cfg s0 1005 0 (.conflict : Attempt String Nat)
   let ok1 := match d1 with
@@ -555,7 +555,7 @@ def testCallFlow : Bool :=
   let s1 : CallFlow.RetryState := { started_ms := 1000, attempt := 1 }
   let d2 := CallFlow.decide cfg s1 1020 3 (.dropped : Attempt String Nat)
   let ok2 := match d2 with
-    | .retry w s2 => w ≤ cfg.backoffMax_ms && w == 13 && s2.attempt == 2
+    | .retry w s2 => w ≤ cfg.backoff_max_ms && w == 13 && s2.attempt == 2
     | .done _ => false
   -- At the attempts_max bound: 3rd attempt (attempt := 2) ends instead of retrying.
   let sAtBound : CallFlow.RetryState := { started_ms := 1000, attempt := cfg.attempts_max - 1 }
@@ -563,11 +563,11 @@ def testCallFlow : Bool :=
   let okBound := match dBound with
     | .done (.failed .conflict) => true
     | _ => false
-  -- Exponential wait past backoffMax_ms is clamped to backoffMax_ms.
-  let bigCfg : CallFlow.Config := { attempts_max := 10, backoff_ms := 20, backoffMax_ms := 30 }
+  -- Exponential wait past backoff_max_ms is clamped to backoff_max_ms.
+  let bigCfg : CallFlow.Config := { attempts_max := 10, backoff_ms := 20, backoff_max_ms := 30 }
   let dCap := CallFlow.decide bigCfg { started_ms := 0, attempt := 5 } 0 15 (.conflict : Attempt String Nat)
   let okCap := match dCap with
-    | .retry w _ => w == bigCfg.backoffMax_ms
+    | .retry w _ => w == bigCfg.backoff_max_ms
     | .done _ => false
   -- Deadline expiry stops retrying even with attempts remaining.
   let dExp := CallFlow.decide cfg s0 1100 0 (.conflict : Attempt String Nat)
@@ -588,7 +588,7 @@ def testCallFlow : Bool :=
     && CallFlow.isSerializationFailure "40P01" && !CallFlow.isSerializationFailure "23505"
   let okClamp := CallFlow.clampUInt32 50 == 50 && CallFlow.clampUInt32 (2 ^ 40) == 4294967295
   let defaultBounds := ({} : CallFlow.Config).attempts_max == 5
-    && ({} : CallFlow.Config).backoffMax_ms == 200
+    && ({} : CallFlow.Config).backoff_max_ms == 200
   ok1 && ok2 && okBound && okCap && okExp && okDone && okMemo && okSqlState && okClamp && defaultBounds
 
 /-! ## Typed abort `E` (`TxnM`, `wpResult`, `mapError`, `Runner`) -/
@@ -676,7 +676,7 @@ def uniqClashTxn : TxnM UniqDb String (Bool × Bool × Bool × Bool × Option Un
 def testAuditRegressions : Bool :=
   -- 1. Unique secondary index enforcement matches identically between DbM.run and DbM.runViaSql
   let uInit : UniqDb := { users := {} }
-  let uRaw : Db := UniqDb.toRawDb uInit
+  let uRaw : Raw := UniqDb.toRawDb uInit
   let m : Moment := { now_ms := 1, seed := 1 }
   let rPure := uniqClashTxn.run m (fun _ => 0) 0 uInit
   let rSql := uniqClashTxn.runViaSql m (fun _ => 0) 0 uRaw
@@ -745,47 +745,47 @@ def testJobsDbM : Bool :=
   let work2 : MailJob := { recipient := "b@x", priority := 2 }
   let enqTxn : TxnM (LanesTests.Standalone.JobsDb "mail_jobs") String
       (Jobs.Queue.Enqueued × Jobs.Queue.Enqueued × Jobs.Queue.Enqueued) := do
-    let e1 ← mailQueue.enqueueM "k1" work1 10
-    let e2 ← mailQueue.enqueueM "k1" work2 5
-    let e3 ← mailQueue.enqueueM "k2" work2 20
+    let e1 ← mailQueue.enqueue "k1" work1 10
+    let e2 ← mailQueue.enqueue "k1" work2 5
+    let e3 ← mailQueue.enqueue "k2" work2 20
     return (e1, e2, e3)
   match enqTxn.run m ids 0 ∅ with
   | .error _ => false
   | .ok ((e1, e2, e3), db1, _) =>
     let enqOk := e1 == .added 100 && e2 == .already 100 && e3 == .added 102
-    let dueOk := match (mailQueue.listDueM (E := String) 25 10).runQuery m db1 with
+    let dueOk := match (mailQueue.listDue (E := String) 25 10).runQuery m db1 with
       | .ok [100, 102] => true
       | _ => false
-    let findOk := match (mailQueue.findM (E := String) "k1").runQuery m db1 with
+    let findOk := match (mailQueue.find (E := String) "k1").runQuery m db1 with
       | .ok (some j) => j.work == work1 && j.created_at_ms == 50
       | _ => false
-    -- Poison pill row dead-lettered cleanly by claimM (never aborts!)
+    -- Poison pill row dead-lettered cleanly by claim (never aborts!)
     let poisonRow : Jobs.JobRow :=
       { id := 999, key := "bad", work := "{not-json", due_ms := 0,
         status := Jobs.Status.pending.code, attempts := 0, lease := 0 }
     let dbPoison := mailRef.setMap db1 ((mailRef.getMap db1).upsert 999 poisonRow)
-    let poisonOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 999 25).run m ids 0 dbPoison with
+    let poisonOk := match (mailQueue.claim (E := String) cfg (fun _ => Pure.pure ()) 999 25).run m ids 0 dbPoison with
       | .ok (none, dbP', _) =>
         match (mailRef.getMap dbP').get 999 with
         | some r => r.status == Jobs.Status.failed.code && r.note == "unreadable job payload"
         | none => false
       | _ => false
-    -- Claim 100, then verify finishWithM rolls back cleanly when onEnd aborts, and commits on ok
-    let claimFinishOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 100 25).run m ids 0 db1 with
+    -- Claim 100, then verify finishWith rolls back cleanly when onEnd aborts, and commits on ok
+    let claimFinishOk := match (mailQueue.claim (E := String) cfg (fun _ => Pure.pure ()) 100 25).run m ids 0 db1 with
       | .ok (some j100, dbClaimed, _) =>
         let abortHook : Jobs.Ending MailJob → TxnM (LanesTests.Standalone.JobsDb "mail_jobs") String Unit :=
           fun _ => .abort "saga rollback"
-        let rolledBack := match (mailQueue.finishWithM cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
+        let rolledBack := match (mailQueue.finishWith cfg abortHook j100.id j100.lease 30 .ok).run m ids 0 dbClaimed with
           | .error "saga rollback" => true
           | _ => false
         let finished := match (do
-            let counted ← mailQueue.finishWithM (E := String) cfg (fun _ => Pure.pure ()) j100.id j100.lease 30 .ok
-            let absent ← mailQueue.finishWithM cfg (fun _ => Pure.pure ()) 999 0 30 .ok
+            let counted ← mailQueue.finishWith (E := String) cfg (fun _ => Pure.pure ()) j100.id j100.lease 30 .ok
+            let absent ← mailQueue.finishWith cfg (fun _ => Pure.pure ()) 999 0 30 .ok
             return [counted, absent] : TxnM _ String _).run m ids 0 dbClaimed with
           | .ok ([true, false], dbDone, _) =>
-            let cancelled := match (mailQueue.cancelM (E := String) (fun _ => Pure.pure ()) "k2").run m ids 0 dbDone with
+            let cancelled := match (mailQueue.cancel (E := String) (fun _ => Pure.pure ()) "k2").run m ids 0 dbDone with
               | .ok (true, dbCan, _) =>
-                match (mailQueue.pruneTerminalBeforeM (E := String) 200).run m ids 0 dbCan with
+                match (mailQueue.pruneTerminalBefore (E := String) 200).run m ids 0 dbCan with
                 | .ok (2, dbPruned, _) => (mailRef.getMap dbPruned).size == 0
                 | _ => false
               | _ => false
@@ -794,7 +794,7 @@ def testJobsDbM : Bool :=
         j100.lease == 1 && rolledBack && finished
       | _ => false
     -- Saturating lease arithmetic near Int64.maxValue never wraps negative
-    let satOk := match (mailQueue.claimM (E := String) cfg (fun _ => Pure.pure ()) 100 (Int64.maxValue - 5)).run m ids 0 db1 with
+    let satOk := match (mailQueue.claim (E := String) cfg (fun _ => Pure.pure ()) 100 (Int64.maxValue - 5)).run m ids 0 db1 with
       | .ok (some jSat, _, _) => jSat.due_ms == Int64.maxValue
       | _ => false
     enqOk && dueOk && findOk && poisonOk && claimFinishOk && satOk
@@ -803,26 +803,26 @@ def testOnceAndAuthDbM : Bool :=
   let m : Moment := { now_ms := 1000, seed := 1 }
   let ids : Nat → Int64 := fun i => Int64.ofNat i
   -- 1. Db.Keys DbM API
-  let keyRef : TableRef (TableMap String Keys.KeyEntry) String Keys.KeyEntry :=
-    { codec := Keys.KeyEntry.tableCodec "idem_m"
+  let keyRef : TableRef (TableMap String Keys.Entry) String Keys.Entry :=
+    { codec := Keys.Entry.tableCodec "idem_m"
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
-  let keys : Keys (TableMap String Keys.KeyEntry) String := { ref := keyRef, payload := Jobs.Payload.text }
-  let onceTxn : TxnM (TableMap String Keys.KeyEntry) String (String × String × Keys.CheckResult String) := do
-    let r1 ← keys.onceM "req-1" "hash-A" (DbM.pure "ans-1") "mismatch"
-    let r2 ← keys.onceM "req-1" "hash-A" (DbM.pure "SHOULD-NOT-RUN") "mismatch"
-    let chk ← keys.checkM "req-1" "hash-B"
+  let keys : Keys (TableMap String Keys.Entry) String := { ref := keyRef, payload := Jobs.Payload.text }
+  let onceTxn : TxnM (TableMap String Keys.Entry) String (String × String × Keys.CheckResult String) := do
+    let r1 ← keys.once "req-1" "hash-A" (DbM.pure "ans-1") "mismatch"
+    let r2 ← keys.once "req-1" "hash-A" (DbM.pure "SHOULD-NOT-RUN") "mismatch"
+    let chk ← keys.check "req-1" "hash-B"
     return (r1, r2, chk)
   let onceOk := match onceTxn.run m ids 0 {} with
     | .ok (("ans-1", "ans-1", .mismatch), dbK, _) =>
-      let misAbort := match (keys.onceM "req-1" "hash-B" (DbM.pure "bad") "payload-mismatch").run m ids 0 dbK with
+      let misAbort := match (keys.once "req-1" "hash-B" (DbM.pure "bad") "payload-mismatch").run m ids 0 dbK with
         | .error "payload-mismatch" => true
         | _ => false
       let pruneOk :=
-        match (keys.recordM (E := String) "req-old" "h" "old" 100).run m ids 0 dbK with
+        match (keys.record (E := String) "req-old" "h" "old" 100).run m ids 0 dbK with
         | .ok (true, dbK2, _) =>
-          match (keys.pruneBeforeM (E := String) 500).run m ids 0 dbK2 with
+          match (keys.pruneBefore (E := String) 500).run m ids 0 dbK2 with
           | .ok (1, dbK3, _) => dbK3.contains "req-1" && !dbK3.contains "req-old"
           | _ => false
         | _ => false
@@ -837,13 +837,13 @@ def testOnceAndAuthDbM : Bool :=
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow) String
       (Bool × Bool × Option String × Option String × Nat × Option String) := do
-    let o1 ← Auth.Rows.Sessions.openM sessRef 1 "alice" 100
-    let oDup ← Auth.Rows.Sessions.openM sessRef 1 "bob" 100
-    let h1 ← Auth.Rows.Sessions.holderM sCfg sessRef 1 105
-    let a1 ← Auth.Rows.Sessions.acceptsM sCfg sessRef 1 120
-    let mine ← Auth.Rows.Sessions.ofUserM sessRef "alice" 10
-    Auth.Rows.Sessions.closeM sessRef 1
-    let afterClose ← Auth.Rows.Sessions.acceptsM sCfg sessRef 1 125
+    let o1 ← Auth.Rows.Sessions.create sessRef 1 "alice" 100
+    let oDup ← Auth.Rows.Sessions.create sessRef 1 "bob" 100
+    let h1 ← Auth.Rows.Sessions.holder sCfg sessRef 1 105
+    let a1 ← Auth.Rows.Sessions.accepts sCfg sessRef 1 120
+    let mine ← Auth.Rows.Sessions.ofUser sessRef "alice" 10
+    Auth.Rows.Sessions.close sessRef 1
+    let afterClose ← Auth.Rows.Sessions.accepts sCfg sessRef 1 125
     return (o1, oDup, h1, a1, mine.length, afterClose)
   let sessOk := match sessTxn.run m ids 0 {} with
     | .ok ((true, false, some "alice", some "alice", 1, none), dbS, _) => dbS.size == 0
@@ -856,15 +856,15 @@ def testOnceAndAuthDbM : Bool :=
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
   let failTxn : TxnM (TableMap String Auth.Rows.AttemptsRow) String (Bool × Bool × Bool × Bool × Bool) := do
-    let l0 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 10
-    let _ ← Auth.Rows.Failures.failedM fCfg failRef "alice" 10
-    let l1 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 11
-    let _ ← Auth.Rows.Failures.failedM fCfg failRef "alice" 12
-    let l2 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 15
-    Auth.Rows.Failures.succeededM fCfg failRef "alice" 15
-    let l2Still ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 15
-    Auth.Rows.Failures.unlockM failRef "alice"
-    let l3 ← Auth.Rows.Failures.lockedM fCfg failRef "alice" 16
+    let l0 ← Auth.Rows.Failures.locked fCfg failRef "alice" 10
+    let _ ← Auth.Rows.Failures.failed fCfg failRef "alice" 10
+    let l1 ← Auth.Rows.Failures.locked fCfg failRef "alice" 11
+    let _ ← Auth.Rows.Failures.failed fCfg failRef "alice" 12
+    let l2 ← Auth.Rows.Failures.locked fCfg failRef "alice" 15
+    Auth.Rows.Failures.succeeded fCfg failRef "alice" 15
+    let l2Still ← Auth.Rows.Failures.locked fCfg failRef "alice" 15
+    Auth.Rows.Failures.unlock failRef "alice"
+    let l3 ← Auth.Rows.Failures.locked fCfg failRef "alice" 16
     return (l0, l1, l2, l2Still, l3)
   let failOk := match failTxn.run m ids 0 {} with
     | .ok ((false, false, true, true, false), _, _) => true
@@ -910,7 +910,7 @@ def testServiceCheckAndDst : Bool :=
   let prop : Check.Property (Check.Service.State Int64 MiniDb Unit (Outcome String Bool) Unit) :=
     .always "balances non-negative" fun s => miniDbNonNeg s.db
   let app exec requests := Check.Service.transactions exec init requests { storeFails := 1, storeUnknowns := 1 }
-  let rep := Check.search (Check.Service.model (app soundExec [5, -3])) [prop] { maxStates := 5000 }
+  let rep := Check.search (Check.Service.model (app soundExec [5, -3])) [prop] { states_max := 5000 }
   let dst exec requests := Check.dstWithRole (Check.Service.model (app exec requests)) [prop]
     Check.Service.Label.role { runs := 40, maxSteps := 20 }
   rep.ok && (dst soundExec [5, -3]).failure.isNone && (dst buggyExec [-25]).failure.isSome
@@ -963,7 +963,7 @@ def live : IO (List (String × Bool)) := do
   let mut enqOk := true
   for i in [:totalJobs] do
     let w : MailJob := { recipient := s!"u{i}@example.com", priority := Int64.ofNat i }
-    let res ← ((mem.store _ String).txn "txn" (← Moment.read) (mailQueue.enqueueM s!"job-{i}" w 0)).block
+    let res ← ((mem.store _ String).txn "txn" (← Moment.read) (mailQueue.enqueue s!"job-{i}" w 0)).block
     match res with
     | .ok (.added _) => pure ()
     | _ => enqOk := false
@@ -987,7 +987,7 @@ def live : IO (List (String × Bool)) := do
   let elapsed_ms := (← IO.monoMsNow) - t0
   let _ ← IO.wait (← worker.stop.asTask)
   let finalDone ← doneCount.get
-  let remainingDue ← ((mem.store _ _).query "query" (← Moment.read) (mailQueue.listDueM (E := String) 9999999999999 64)).block
+  let remainingDue ← ((mem.store _ _).query "query" (← Moment.read) (mailQueue.listDue (E := String) 9999999999999 64)).block
   let noneDue := match remainingDue with
     | .ok [] => true
     | _ => false
@@ -1002,15 +1002,15 @@ def tests : List (String × Bool) :=
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),
     ("DbM.refused: a SUM or AVG is answered at each Int64 bound and refused one past it (#939)", testSumOverflow),
     ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
-    ("CallFlow: retry/backoff/deadline/takeId/clampUInt32 and attempts_max/backoffMax_ms bounds", testCallFlow),
+    ("CallFlow: retry/backoff/deadline/takeId/clampUInt32 and attempts_max/backoff_max_ms bounds", testCallFlow),
     ("DbM typed abort E: TxnM/wpResult/mapError/Memory.Held.txn roll back cleanly with domain error", testTypedAbort),
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
-    ("Jobs hardening: LawfulJson payload, headroom, attemptsMax, saturating Int64, poison-pill, isolation, prune",
+    ("Jobs hardening: LawfulJson payload, headroom, attemptsInt64, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),
     ("Db.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune),
-    ("Jobs DbM: lanes_data ToJson/FromJson payload, enqueueM/listDueM/claimM/poison-pill/finishWithM/pruneTerminalBeforeM",
+    ("Jobs DbM: lanes_data ToJson/FromJson payload, enqueue/listDue/claim/poison-pill/finishWith/pruneTerminalBefore",
       testJobsDbM),
-    ("Once & Auth.Rows DbM: requestHash mismatch, replay, pruneBeforeM, Sessions & Failures TableRef APIs",
+    ("Once & Auth.Rows DbM: requestHash mismatch, replay, pruneBefore, Sessions & Failures TableRef APIs",
       testOnceAndAuthDbM),
     ("Check.Service.model: model checking and reproducible DST with store failures",
       testServiceCheckAndDst),

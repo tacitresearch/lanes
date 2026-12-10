@@ -50,7 +50,7 @@ structure Loopback (S : Type) [Tables S] (Cmd : Type → Type v)
   rngCounter : Nat := 1
   /-- Mutating transactions committed: a live query reads at the version of this count. -/
   commits : Nat := 0
-  streamMaxChunks : Nat := 100000
+  streamChunks_max : Nat := 100000
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
   /-- Top-level rate-limit token-bucket table. -/
   rateLimitTable : RateLimit.Table String := {}
@@ -105,10 +105,10 @@ def runProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type} {α 
     (lb : Loopback S Cmd E C A) (p : RouteProgram.Of S Cmd E C A α) : Loopback S Cmd E C A × α :=
   p.fold (fun a lb => (lb, a)) (fun ask k lb => let (lb', g) := lb.answer ask; k g lb') lb
 
-def execEff {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
+def execProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (lb : Loopback S Cmd E C A)
-    (eff : RouteProgram.Of S Cmd E C A (RouteResult C A)) : Loopback S Cmd E C A × Response :=
-  lb.runProgram (eff.bind (RouteResult.answer lb.streamMaxChunks))
+    (p : RouteProgram.Of S Cmd E C A (RouteResult C A)) : Loopback S Cmd E C A × Response :=
+  lb.runProgram (p.bind (RouteResult.answer lb.streamChunks_max))
 
 def checkSubRateLimit {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (lb : Loopback S Cmd E C A) (endpoint : Option (MountedEndpoint S Cmd E C A))
@@ -127,7 +127,7 @@ def checkSubRateLimit {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Typ
 
 /-- Send one `Request` through shared `Router.prepareRequest` (lowercase headers, single-pass
 `parseMultipart`, `Form.overrideMethod`), top-level and sub-router `RateLimitPolicy` checks,
-`router.route`, and `execEff`. -/
+`router.route`, and `execProgram`. -/
 def send {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (lb : Loopback S Cmd E C A) (request : Request) : Loopback S Cmd E C A × Response :=
   let baseReq : Request := { request with
@@ -144,7 +144,7 @@ def send {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     let (subLim?, lb) := lb.checkSubRateLimit routed.endpoint req
     match subLim? with
     | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
-    | none => lb.execEff routed.eff
+    | none => lb.execProgram routed.program
 
 /-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`). -/
 def ofSchema {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}

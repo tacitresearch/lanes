@@ -91,10 +91,10 @@ structure Options (S : Type) where
   /-- States violating the constraint are dropped: neither counted, checked nor expanded. -/
   constraint : S → Bool := fun _ => true
   /-- States at this depth are not expanded. Initial states have depth 0. -/
-  maxDepth : Option Nat := none
+  depth_max : Option Nat := none
   /-- Store at most this many distinct states. States found beyond the limit are left out and
   the report is marked incomplete. -/
-  maxStates : Nat := 10000000
+  states_max : Nat := 10000000
   /-- Report a state with no successors as a deadlock, unless `terminal` holds of it. -/
   checkDeadlock : Bool := false
   terminal : S → Bool := fun _ => false
@@ -324,7 +324,7 @@ check the properties in it. Expects a search with no failure. -/
 def add (props : List (Property S)) (opts : Options S) (path : Path S L) (hash : UInt64)
     (depth : Nat) (st : Search S L) : Search S L :=
   if st.seen.contains ⟨path.last, hash⟩ then st
-  else if st.queue.size ≥ opts.maxStates then { st with complete := false }
+  else if st.queue.size ≥ opts.states_max then { st with complete := false }
   else
     { st with
       queue := st.queue.push { path, depth }
@@ -362,14 +362,14 @@ def visit (props : List (Property S)) (opts : Options S) (labelName : L → Stri
 part of an expansion that does not depend on what has been stored, so it can be computed ahead
 of its turn. -/
 def successors (m : Model S L) (opts : Options S) (v : Visited S L) : List (L × Hashed S) :=
-  if opts.maxDepth.any (v.depth ≥ ·) then []
+  if opts.depth_max.any (v.depth ≥ ·) then []
   else (m.next v.path.last).filterMap fun step =>
     if opts.constraint step.2 then some (step.1, .of step.2) else none
 
 /-- Expand the stored state `v`, which is the one at `head`, given its `successors`. -/
 def expandGiven (props : List (Property S)) (opts : Options S) (labelName : L → String)
     (st : Search S L) (v : Visited S L) (succs : List (L × Hashed S)) : Search S L :=
-  if opts.maxDepth.any (v.depth ≥ ·) then { st with complete := false, head := st.head + 1 }
+  if opts.depth_max.any (v.depth ≥ ·) then { st with complete := false, head := st.head + 1 }
   else if opts.checkDeadlock && succs.isEmpty && !opts.terminal v.path.last then
     { st with failure := some (.deadlock v.path.toTrace) }
   else
@@ -419,11 +419,11 @@ The search stops at the first violated `always` property or deadlock. `labelName
 for the coverage count; `actions` lists the label names expected to occur, so that names with a
 zero count show up in the coverage.
 
-`maxStates` units of fuel are enough: each expands one stored state, and no more are stored.
+`states_max` units of fuel are enough: each expands one stored state, and no more are stored.
 -/
 def search (m : Model S L) (props : List (Property S)) (opts : Options S := {})
     (labelName : L → String := fun _ => "step") (actions : List String := []) : Report S L :=
-  ((Search.start m props opts actions).run m props opts labelName opts.maxStates).report
+  ((Search.start m props opts actions).run m props opts labelName opts.states_max).report
     props
 
 end Lanes.Check

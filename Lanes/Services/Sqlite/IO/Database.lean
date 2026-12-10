@@ -20,7 +20,7 @@ again is `Retry.next`'s, which ids a call has is `Ids.Supply`'s, and connection 
 proved `Lanes.Pool.Shell` (`Lanes/Lib/Net/IO/Pool.lean`).
 
 - **Pooling & Threads.** Connections are managed by `Lanes.Pool.Shell` with explicit `connections`,
-  `waiting_max`, and bounded `checkoutTimeout_ms` (no unbounded channel waits, no waiting-counter
+  `waiting_max`, and bounded `checkout_ms` (no unbounded channel waits, no waiting-counter
   leaks, and no deficit deadlocks when a poisoned connection is discarded). On tasks, blocking
   SQLite work runs on Lean's shared task pool (`IO.asTask`) rather than spawning a `.dedicated` OS
   thread per attempt. On a core's loop, and on the database's runner, it runs on an offload
@@ -50,15 +50,15 @@ structure Config where
   /-- Maximum attempts waiting for a connection before answering `unavailable`. -/
   waiting_max : Nat := 1024
   /-- Maximum wait for a free connection from the pool before failing the attempt. -/
-  checkoutTimeout_ms : Nat := 5000
+  checkout_ms : Nat := 5000
   /-- How long a statement waits for a lock another connection holds. -/
   busy_ms : UInt32 := 5000
   /-- Attempts of one call, the first included. -/
   attempts_max : Nat := 5
   /-- The longest wait before the second attempt, doubled for each later one up to
-  `backoffMax_ms` (`Retry.backoff_ms`). -/
+  `backoff_max_ms` (`Retry.backoff_ms`). -/
   backoff_ms : Nat := 10
-  backoffMax_ms : Nat := 200
+  backoff_max_ms : Nat := 200
   /-- The ids `lanes_ids` gives at a time; no call may take more. -/
   block : Nat := 1024
   statements_max : Nat := 256
@@ -161,11 +161,11 @@ private def finishSession {α : Type} (db : Database) (ps : PooledSession)
     | .ok false, false | .error _, false => ps.reusable.set false
     return none
 
-/-- Run `job` on a pooled connection on Lean's shared task pool within `checkoutTimeout_ms`;
+/-- Run `job` on a pooled connection on Lean's shared task pool within `checkout_ms`;
 `none` if the pool is full, timed out, closed, or `job` threw. Always checks the session back in
 via `try/finally`. -/
 def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
-  match ← db.pool.checkout db.cfg.checkoutTimeout_ms with
+  match ← db.pool.checkout db.cfg.checkout_ms with
   | .error _ => return none
   | .ok (connId, ps) =>
     let settled ← IO.mkRef false
@@ -211,7 +211,7 @@ private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String
   let moment : Moment := {}
   let noIds : Attempt String α := .refused "unexpected freshId in store id transaction"
   for n in [0:db.cfg.attempts_max] do
-    let first := DbMStage.begin false false moment t
+    let first := Stage.begin false false moment t
     let a : Attempt String α ← match first with
       | .done res => pure (res.map (·.1))
       | .needRefill => pure noIds
@@ -222,7 +222,7 @@ private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String
         | none => pure .dropped
     if let some r := Retry.next db.cfg.attempts_max n a then return r
     let jitter ← Random.randomNat 4
-    Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
+    Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoff_max_ms n jitter))
   return .failed .unavailable
 
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
@@ -243,8 +243,8 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   let mut n := 0
   let mut refills := 0
   while n < db.cfg.attempts_max do
-    let first := DbMStage.begin query trackLive moment t
-    let outcome : DbMOutcome E α ← match first with
+    let first := Stage.begin query trackLive moment t
+    let outcome : AttemptOutcome E α ← match first with
       | .done a => pure (.done a)
       | .needRefill => pure .needRefill
       | .needId .. | .send .. =>
@@ -270,7 +270,7 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
         return ← ended (result.map fun (val, _, spans) => (val, spans))
       | none =>
         let jitter ← Random.randomNat 4
-        Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
+        Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoff_max_ms n jitter))
         n := n + 1
   ended (.failed .unavailable)
 

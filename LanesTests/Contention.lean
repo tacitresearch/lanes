@@ -64,20 +64,20 @@ def measure (store : Store CDb String) (counts : Counts) (r : Run) : IO Measured
     for i in [0:r.jobs_per_enqueuer] do
       repeat
         if ← late then break
-        match ← (store.txn "enqueue" (← Moment.read) (queue.enqueueM s!"e{e}-{i}" "work" 0)).block with
+        match ← (store.txn "enqueue" (← Moment.read) (queue.enqueue s!"e{e}-{i}" "work" 0)).block with
         | .ok _ => break
         | .aborted _ | .failed _ | .unknown _ => pure ()
   let finish (j : Job String) : IO Unit := do
     repeat
       if ← late then break
-      match ← (store.txn "finish" (← Moment.read) (Lease.finishM (A := Unit) queue cfg quiet j .ok)).block with
+      match ← (store.txn "finish" (← Moment.read) (Lease.finish (A := Unit) queue cfg quiet j .ok)).block with
       | .ok true => done.modify (· + 1); break
       | .ok false => break
       | .aborted _ | .failed _ | .unknown _ => pure ()
   let claim : IO Unit := do
     repeat
       if (← done.get) ≥ total || (← late) then break
-      match ← (store.txn "claim" (← Moment.read) (Lease.claimDueM queue cfg quiet r.batch_max)).block with
+      match ← (store.txn "claim" (← Moment.read) (Lease.claimDue queue cfg quiet r.batch_max)).block with
       | .ok [] => IO.sleep 1
       | .ok jobs => for j in jobs do finish j
       | .aborted _ | .failed _ | .unknown _ => pure ()
@@ -103,7 +103,7 @@ def onPostgres (r : Run) : IO (Option Measured) := do
   let errors ← (Postgres.Database.once cfg do
     for sql in [s!"DROP TABLE IF EXISTS {Sql.quote queue.name}", s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"] do
       discard <| Script.statement { sql }
-    Typed.create [queue.table] [ids]).block
+    Postgres.create [queue.table] [ids]).block
   unless errors.isEmpty do throw (IO.userError s!"contention: creates the table: {errors}")
   let counts ← Counts.new
   let db ← Postgres.Database.open

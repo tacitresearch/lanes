@@ -23,7 +23,7 @@ def client : Client :=
     redirect := "https://videos.example/sign-in/google/callback" }
 
 def tests : List (String × Bool) :=
-  let p := Google.provider
+  let p := Oidc.Google.provider
   let (url, _) := begin {} (.of ⟨#[0]⟩) p client 0 ⟨#[1]⟩
   let user (issuer : String) : Identity := { issuer, subject := "1", email := some "u@gmail.com" }
   match Discovery.read discovery, p.source with

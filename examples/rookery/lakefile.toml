@@ -1,7 +1,7 @@
 name = "rookery"
 version = "0.1.0"
-defaultTargets = ["Rookery", "Proofs", "rookeryCheck", "rookery"]
-testDriver = "rookeryCheck"
+defaultTargets = ["Rookery", "Proofs", "check", "rookery"]
+testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.
 enableArtifactCache = true
@@ -32,7 +32,7 @@ globs = ["Tests.+"]
 # Model checks, the router's tests, and with LANES_POSTGRES the application on PostgreSQL,
 # run by `lake test`.
 [[lean_exe]]
-name = "rookeryCheck"
+name = "check"
 root = "Tests.Main"
 
 # The web application: `rookery [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.

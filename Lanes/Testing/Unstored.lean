@@ -19,7 +19,7 @@ namespace Lanes.Db
   rep_clearUnlogged h := h.elim
 
 instance : Tables Schema := .unstored _
-instance : Tables Lanes.Db.Db := .unstored _
+instance : Tables Lanes.Db.Raw := .unstored _
 instance {K V : Type} : Tables (TableMap K V) := .unstored _
 
 def ReadOp.unstored {S β : Type} (spec : ReadSpec S β) : @ReadOp S β (.unstored S) :=

@@ -17,7 +17,7 @@ answers of other shapes rather than guess. The name shown is the user's `name`, 
 
 @[expose] public section
 
-namespace GitHub
+namespace Lanes.Oidc.GitHub
 
 open Lanes Lanes.OAuth
 
@@ -46,4 +46,4 @@ def provider : Provider where
   scopes := ["read:user", "user:email"]
   source := .userApi ["https://api.github.com/user", "https://api.github.com/user/emails"] read
 
-end GitHub
+end Lanes.Oidc.GitHub

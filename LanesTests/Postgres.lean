@@ -308,10 +308,10 @@ def replyTests : List (String × Bool) :=
              { columns := ["b"], rows := [[some "2"]], tag := "SELECT 1" }])]
         && c.status == .inTx),
     ("postgres: a pool of 10 with a runner of 1 gives 4 cores 3, 2, 2 and 2, and is refused for 10 cores or a runner of 0",
-      (List.range 4).map (Typed.coreSlice 10 1 4) == [3, 2, 2, 2]
-        && Typed.sliceProblem 10 1 9 == none && (Typed.sliceProblem 10 1 10).isSome
-        && (Typed.sliceProblem 10 0 0).isSome && (Typed.sliceProblem 1 2 0).isSome
-        && Typed.sliceProblem 1 1 0 == none),
+      (List.range 4).map (Postgres.coreSlice 10 1 4) == [3, 2, 2, 2]
+        && Postgres.sliceProblem 10 1 9 == none && (Postgres.sliceProblem 10 1 10).isSome
+        && (Postgres.sliceProblem 10 0 0).isSome && (Postgres.sliceProblem 1 2 0).isSome
+        && Postgres.sliceProblem 1 1 0 == none),
     ("postgres: a dial past its deadline is slow and its connection, told `.deadline`, asks to close: failed with no target left, dialled again with one; a request is slow at its own deadline, an idle or closed connection never; the loop wakes at the first deadline",
       let dial : Wire.LineOf Unit := {
         socket := 1, peerAddr := .empty, peerPort := 5432
@@ -320,13 +320,13 @@ def replyTests : List (String × Bool) :=
       let next : TargetSessionAttrs × Target := (.any, { host := "127.0.0.2", port := 5432, password := none })
       let client : Client.Config :=
         { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
-      let lines (line : Wire.LineOf Unit) (use : Typed.DbMCore.Use) :
-          Std.HashMap Nat (Typed.DbMCore.LineOf Unit) :=
+      let lines (line : Wire.LineOf Unit) (use : Core.Use) :
+          Std.HashMap Nat (Core.LineOf Unit) :=
         Std.HashMap.emptyWithCapacity.insert 7 { wire := line, use }
-      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Typed.DbMCore.Use := .idle) :=
-        Typed.DbMCore.collectSlowLines client now (lines line use)
-      let wake (line : Wire.LineOf Unit) (use : Typed.DbMCore.Use := .idle) :=
-        Typed.DbMCore.nextDeadline client {} (lines line use)
+      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Core.Use := .idle) :=
+        Core.collectSlowLines client now (lines line use)
+      let wake (line : Wire.LineOf Unit) (use : Core.Use := .idle) :=
+        Core.nextDeadline client {} (lines line use)
       let opened := { dial with opened := true }
       slow dial 599 == [] && slow dial 600 == [7]
         && slow { dial with dialRest := [next] } 600 == [7]
@@ -417,8 +417,8 @@ def sends (actions : List Conn.Action) : Bool := actions.any fun | .send _ => tr
 /-- Scripts run on answers given here (`Script.run`): what they send, in order, and what they
 answer. -/
 def scriptTests : List (String × Bool) :=
-  let lock := Request.statement { sql := s!"SELECT pg_advisory_lock({Typed.migrationsLock})" }
-  let unlock := Request.statement { sql := s!"SELECT pg_advisory_unlock({Typed.migrationsLock})" }
+  let lock := Request.statement { sql := s!"SELECT pg_advisory_lock({Postgres.migrationsLock})" }
+  let unlock := Request.statement { sql := s!"SELECT pg_advisory_unlock({Postgres.migrationsLock})" }
   let bad := Request.statement { sql := "CREATE TABLE b (id bigint);" }
   let answer (lost : Request) (r : Request) : Reply :=
     if r == lost then .unknown
@@ -426,8 +426,8 @@ def scriptTests : List (String × Bool) :=
       | .commit => .committed
       | _ => .rows { columns := ["name", "sha256"] }
   let files := [("0001_a.sql", "CREATE TABLE a (id bigint);\n"), ("0002_b.sql", "CREATE TABLE b (id bigint);\n")]
-  let (ran, ranErrors) := Script.run (answer .rollback) (Typed.migrateOnce files)
-  let (lost, lostErrors) := Script.run (answer bad) (Typed.migrateOnce files)
+  let (ran, ranErrors) := Script.run (answer .rollback) (Postgres.migrateOnce files)
+  let (lost, lostErrors) := Script.run (answer bad) (Postgres.migrateOnce files)
   [ ("postgres script: migrateOnce takes the advisory lock first and gives it back last",
       ranErrors.isEmpty && ran.head? == some lock && ran.getLast? == some unlock
         && ran.contains .commit),
@@ -626,21 +626,21 @@ def psqlTests : IO (List (String × Bool)) := do
     (← recorded "lanes-scram-wrong") []
   let rs1 ← IO.mkRef ({} : Db.CallFlow.RetryState)
   let rs2 ← IO.mkRef ({} : Db.CallFlow.RetryState)
-  let mkJob (id : Runtime.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Typed.DbMCore.Job :=
+  let mkJob (id : Runtime.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Core.Job :=
     { reqId := id, call := .counted "q"
       startStep := pure (.done .dropped (pure ()))
       onFinalFailure := fun _ => pure (), rstate := rs }
   let j1 := mkJob 10 rs1
   let j2 := mkJob 20 rs2
-  let items : Array Typed.DbMCore.Todo :=
+  let items : Array Core.Todo :=
     #[.pool (.opened 1), .start j1, .step j1 (.done .dropped (pure ())), .start j2,
       .ended j1 .dropped (pure ())]
-  let filtered := Typed.DbMCore.filterTodoForCancel 10 items
+  let filtered := Core.filterTodoForCancel 10 items
   let cancelFilterOk := filtered.size == 2
-    && (match filtered[0]? with | some (Typed.DbMCore.Todo.pool (.opened 1)) => true | _ => false)
-    && (match filtered[1]? with | some (Typed.DbMCore.Todo.start j) => j.reqId == 20 | _ => false)
+    && (match filtered[0]? with | some (Core.Todo.pool (.opened 1)) => true | _ => false)
+    && (match filtered[1]? with | some (Core.Todo.start j) => j.reqId == 20 | _ => false)
   return results ++ [
-    ("postgres: DbMCore.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
+    ("postgres: Core.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
       cancelFilterOk),
     ("postgres: this client's recorded sessions replayed send exactly the bytes recorded",
       lanesTrust && lanesScram && lanesMd5 && lanesWrong),

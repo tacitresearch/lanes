@@ -53,14 +53,14 @@ abbrev Offloaded.classify {E A : Type} := @Lanes.Db.Offloaded.classify E A
 
 /-- A call run off the core is answered committed only when it ran to its end and committed. -/
 theorem Offloaded.classify_committed {E A : Type} {ran : Option (Outcome E A)}
-    {told : Lanes.Runtime.Offload.Told Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
+    {told : Lanes.Runtime.Offload.Outcome Unit} {a : A} (h : Offloaded.classify ran told = .ok a) :
     told = .done () ∧ ran = some (.ok a) :=
   Lanes.Db.Offloaded.classify_committed h
 
 /-- A call run off the core is answered failed, which says it did not take effect, only when it
 was refused, threw, or ran to its end failed: never while it may still run. -/
 theorem Offloaded.classify_failed {E A : Type} {ran : Option (Outcome E A)}
-    {told : Lanes.Runtime.Offload.Told Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
+    {told : Lanes.Runtime.Offload.Outcome Unit} {why : Failure} (h : Offloaded.classify ran told = .failed why) :
     told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = some (.failed why)) :=
   Lanes.Db.Offloaded.classify_failed h
 
@@ -70,7 +70,7 @@ def kept {β : Type} (statements_max : Nat) (m : Std.HashMap String β) (sql : S
     Std.HashMap String β :=
   (if m.size < statements_max then m else {}).insert sql stmt
 
-/-! ## Typed `DbM` attempt (`DbMStage`) -/
+/-! ## Typed `DbM` attempt (`Stage`) -/
 
 /-- Eliminate `.bothK` structurally into sequential `DbM.bind` steps for local SQLite execution. -/
 def flattenDbM {eff : Effect} {S E α : Type} [Tables S] : DbM eff S E α → DbM eff S E α
@@ -84,12 +84,12 @@ def flattenDbM {eff : Effect} {S E α : Type} [Tables S] : DbM eff S E α → Db
     (flattenDbM l).bind fun a => (flattenDbM r).bind fun b => flattenDbM (k (a, b))
 
 /-- Result of running a `DbM` attempt on a SQLite session. -/
-inductive DbMOutcome (E A : Type) where
+inductive AttemptOutcome (E A : Type) where
   | done (attempt : Attempt E (A × List Change × List Span))
   | needRefill
 
 /-- What a `DbM` attempt waits for on a SQLite connection. -/
-inductive DbMStage (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
+inductive Stage (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
   | begun {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
       (k : β → DbM eff S E A) (idIdx : Nat) (seen : Seen) (changes : List Change) (spans : List Span)
   | op {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
@@ -99,25 +99,25 @@ inductive DbMStage (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
   | rollbackForIds
 
 /-- Next action for a `DbM` attempt on a SQLite connection. -/
-inductive DbMNext (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
-  | send (request : Request) (stage : DbMStage eff S E A)
+inductive Next (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
+  | send (request : Request) (stage : Stage eff S E A)
   | needId (inTxn : Bool) (k : Int64 → DbM eff S E A) (idIdx : Nat)
       (seen : Seen) (changes : List Change) (spans : List Span)
   | needRefill
   | done (attempt : Attempt E (A × List Change × List Span))
 
-namespace DbMStage
+namespace Stage
 
 variable {eff : Effect} {S E A : Type} [Tables S]
 
 def stopped (inTxn : Bool) (ended : Attempt E (A × List Change × List Span)) :
-    DbMNext eff S E A :=
+    Next eff S E A :=
   if inTxn then .send .rollback (.rollback ended) else .done ended
 
 /-- Advance a flattened `DbM` (no `.bothK`) until the next SQL request, lazy `freshId`, or end. -/
 def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : Nat)
     (seen : Seen) (changes : List Change) (spans : List Span) :
-    DbM eff S E A → DbMNext eff S E A
+    DbM eff S E A → Next eff S E A
   | .pure a =>
     if inTxn then .send .commit (.commit a changes spans)
     else .done (.committed (a, changes, spans))
@@ -145,12 +145,12 @@ def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : N
   | .bothK .. => stopped inTxn (.error "unflattened DbM.bothK")
 
 /-- Begin a `DbM` attempt (flattening `.bothK` up front). -/
-def begin (query trackLive : Bool) (moment : Moment) (t : DbM eff S E A) : DbMNext eff S E A :=
+def begin (query trackLive : Bool) (moment : Moment) (t : DbM eff S E A) : Next eff S E A :=
   advance query trackLive moment false 0 [] [] [] (flattenDbM t)
 
 /-- Cancel an open transaction before refilling `lanes_ids` (or return `needRefill` directly if no
 transaction is open yet). -/
-def abortForIds (inTxn : Bool) : DbMNext eff S E A :=
+def abortForIds (inTxn : Bool) : Next eff S E A :=
   if inTxn then .send .rollback .rollbackForIds else .needRefill
 
 def refused : Sql.Verdict → Attempt E (A × List Change × List Span)
@@ -160,7 +160,7 @@ def refused : Sql.Verdict → Attempt E (A × List Change × List Span)
   | .error code => .error code
 
 def next (query trackLive : Bool) (moment : Moment) :
-    DbMStage eff S E A → Answer → DbMNext eff S E A
+    Stage eff S E A → Answer → Next eff S E A
   | .begun sql decode k idIdx seen changes spans, answer =>
     match Sql.classify answer with
     | .rows _ =>
@@ -185,11 +185,11 @@ def next (query trackLive : Bool) (moment : Moment) :
   | .rollback ended, _ => .done ended
   | .rollbackForIds, _ => .needRefill
 
-def Open : DbMStage eff S E A → Prop
+def Open : Stage eff S E A → Prop
   | .rollback (.committed _) => False
   | _ => True
 
-def NextOpen : DbMNext eff S E A → Prop
+def NextOpen : Next eff S E A → Prop
   | .send _ stage => stage.Open
   | .needId .. | .needRefill | .done _ => True
 
@@ -228,7 +228,7 @@ theorem replySqlOp_error {o : SqlOp} {trackLive : Bool} {r : Answer}
     · cases h; simp
   all_goals (cases h; simp)
 
-theorem next_open (query trackLive : Bool) (moment : Moment) (stage : DbMStage eff S E A)
+theorem next_open (query trackLive : Bool) (moment : Moment) (stage : Stage eff S E A)
     (answer : Answer) : NextOpen (stage.next query trackLive moment answer) := by
   cases stage with
   | begun _ _ _ _ _ _ _ =>
@@ -275,7 +275,7 @@ theorem advance_inTxn_ne_committed (query trackLive : Bool) (moment : Moment)
     · simp [stopped]
   | bothK _ _ _ _ _ _ => simp [advance, stopped]
 
-theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMStage eff S E A}
+theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : Stage eff S E A}
     {answer : Answer} {p : A × List Change × List Span} (hopen : stage.Open)
     (h : stage.next query trackLive moment answer = .done (.committed p)) :
     stage = .commit p.1 p.2.1 p.2.2 ∧ ∃ rows, answer = .rows rows := by
@@ -284,7 +284,7 @@ theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMSt
     simp only [next] at h
     split at h
     · cases h
-    · simp only [DbMNext.done.injEq, refused] at h
+    · simp only [Next.done.injEq, refused] at h
       split at h <;> simp at h
   | op _ _ _ _ _ _ _ =>
     simp only [next] at h
@@ -297,7 +297,7 @@ theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMSt
     simp only [next] at h
     split at h
     · next p' hc =>
-      simp only [DbMNext.done.injEq, Attempt.committed.injEq] at h
+      simp only [Next.done.injEq, Attempt.committed.injEq] at h
       subst h
       cases answer with
       | rows rows =>
@@ -309,11 +309,11 @@ theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMSt
         split at hc <;> cases hc
     · simp [stopped] at h
   | rollback ended =>
-    simp only [next, DbMNext.done.injEq] at h
+    simp only [next, Next.done.injEq] at h
     subst h
     exact absurd hopen (by simp [Open])
   | rollbackForIds => simp [next] at h
 
-end DbMStage
+end Stage
 
 end Lanes.Sqlite

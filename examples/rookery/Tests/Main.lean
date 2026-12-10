@@ -54,7 +54,7 @@ abbrev Asked := Fin asks.length
 
 instance : Repr Asked := ⟨fun i _ => asks[i].1⟩
 
-def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
+def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
   let cfg := findConfig
   let memberRows : List (String × Member) :=
     [ ("ann", { name := "ann", hash := "h", bot := false, token := 1, lastSeq := 0 }),
@@ -71,18 +71,18 @@ def findProblem : Find.Typed.Problem RookeryDb Asked Unit RookeryError :=
       ("ann", { user := "ann", failures := 1, locked := true, lockedAt_s := 0 }) ]
   let sessRows : List (Int64 × Auth.Rows.SessionRow) :=
     [ (1, { id := 1, user := "ann", started_s := 0, used_s := 0 }) ]
-  let keyRows : List (String × Keys.KeyEntry) :=
+  let keyRows : List (String × Keys.Entry) :=
     [ (keyOf "bob" 1,
         { key := keyOf "bob" 1, requestHash := (Action.post hi).text,
           answer := apiKeysCodec.payload.encode (.posted 1), created_at_ms := 0 }) ]
   let dbs : List RookeryDb :=
-    (Find.Typed.tableMaps memberRows 2).flatMap fun members =>
-    (Find.Typed.tableMaps postRows 1).flatMap fun posts =>
-    (Find.Typed.tableMaps followRows 1).flatMap fun follows =>
-    (Find.Typed.tableMaps winRows 1).flatMap fun windows =>
-    (Find.Typed.tableMaps failRows 1).flatMap fun failures =>
-    (Find.Typed.tableMaps sessRows 1).flatMap fun sessions =>
-    (Find.Typed.tableMaps keyRows 1).map fun apiKeys =>
+    (Find.Db.tableMaps memberRows 2).flatMap fun members =>
+    (Find.Db.tableMaps postRows 1).flatMap fun posts =>
+    (Find.Db.tableMaps followRows 1).flatMap fun follows =>
+    (Find.Db.tableMaps winRows 1).flatMap fun windows =>
+    (Find.Db.tableMaps failRows 1).flatMap fun failures =>
+    (Find.Db.tableMaps sessRows 1).flatMap fun sessions =>
+    (Find.Db.tableMaps keyRows 1).map fun apiKeys =>
       { members, posts, follows, windows, apiKeys, failures, sessions }
   let allKinds : List String :=
     [ "signUp", "logIn", "logOut", "newToken",

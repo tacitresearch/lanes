@@ -37,11 +37,11 @@ def renderResult : Db.Outcome String A → Response
 def router : Router Unit CoreCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      Endpoint.write "commit" (TypedRoute.get (.seg "commit")) .anon
+      Endpoint.write "commit" (Route.get (.seg "commit")) .anon
         { csrf := false, securityHeaders := false }
         (allowGet := true)
         (fun _ _ _ () => .txn (.call true) fun o => .done (renderResult o)),
-      Endpoint.write "abort" (TypedRoute.get (.seg "abort")) .anon
+      Endpoint.write "abort" (Route.get (.seg "abort")) .anon
         { csrf := false, securityHeaders := false }
         (allowGet := true)
         (fun _ _ _ () => .txn (.call false) fun o => .done (renderResult o))] }
@@ -70,7 +70,8 @@ def holdRouter : Router Unit CoreCmd String Unit Unit :=
     endpoints := [
       { name := "hold"
         method := .get
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ => .call () 5000 fun _ => .done (.response (.text "ok\n")) }] }
 
@@ -154,7 +155,7 @@ def gated : IO (List (String × Bool)) := do
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
   let server ← Http.serve (Site.serveBackend router (backend calls held))
-      { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
+      { port := 0, cores := 1, gate := { pending_max := 1, requestTimeout_ms := 5000 }
         ops := LanesTests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -657,7 +658,7 @@ tells `Served.closed` before `Served.stop`. -/
 def shutdownAndHaltOrder : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef false
-  let opts : ServeOptions Unit Unit := { call := fun () _ => do
+  let opts : RouterOptions Unit Unit := { call := fun () _ => do
     started.set true
     discard <| IO.wait held.result?
     return .answer () }
@@ -704,12 +705,12 @@ def shutdownAndHaltOrder : IO (List (String × Bool)) := do
     ("cores: Running.inFlight includes open SSE streams and Core.halt closes streams before Served.stop",
       orderOk) ]
 
-/-- `ServerConfig.perCoreMaxPending`, `SO_REUSEPORT` multi-core serving, non-blocking `LogRing`
+/-- `ServerConfig.perCorePending_max`, `SO_REUSEPORT` multi-core serving, non-blocking `LogRing`
 with `ServerConfig.logRing_max`, and offloaded `/metrics`. -/
 def scalingReuseAndLogRing : IO (List (String × Bool)) := do
   let cfg64 : ServerConfig := { cores := 64 }
-  let perCore64 := cfg64.perCoreMaxPending 64
-  let perCoreSmall := ({ gate := { maxPending := 8 } } : ServerConfig).perCoreMaxPending 4
+  let perCore64 := cfg64.perCorePending_max 64
+  let perCoreSmall := ({ gate := { pending_max := 8 } } : ServerConfig).perCorePending_max 4
   let scalingOk := perCore64 ≥ cfg64.gateMinPerCore && perCore64 == 64 && perCoreSmall == 8
   -- SO_REUSEPORT multi-core serving (gracefully falls back to Acceptor on Windows).
   let reuseSrv ← Http.serve (.respond fun _ => .text "reused\n")
@@ -742,7 +743,7 @@ def scalingReuseAndLogRing : IO (List (String × Bool)) := do
     pure (r1.status == 200 && m.status == 200 && (mBody.splitOn "p3b_custom 42").length > 1,
       ls.size ≥ 2 && ls.any fun l => (l.splitOn "/hello").length > 1)
   return [
-    ("cores: ServerConfig.perCoreMaxPending applies gateMinPerCore floor on 64-core boxes", scalingOk),
+    ("cores: ServerConfig.perCorePending_max applies gateMinPerCore floor on 64-core boxes", scalingOk),
     ("cores: reusePort serves requests cleanly across multiple cores", reuseOk),
     ("cores: /metrics renders off the core loop and LogRing drains access logs bounded by ServerConfig.logRing_max",
       metricsOk && logsOk) ]
@@ -843,11 +844,11 @@ def appServeLive : IO (List (String × Bool)) := do
           return .text v,
       Endpoint.read "stream" (.get (.seg "stream")) .anon { csrf := false, securityHeaders := true }
         fun () () _ () =>
-          RouteProgram.streamResp 200 [("content-type", "text/html; charset=utf-8")]
+          RouteProgram.streamResponse 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
       Endpoint.read "pull" (.get (.seg "pull")) .anon { csrf := false, securityHeaders := true }
         fun () () _ () =>
-          RouteProgram.streamPullResp 200 [("content-type", "text/html; charset=utf-8")] {
+          RouteProgram.streamPullResponse 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
             init := 0
             step := fun n =>
@@ -918,7 +919,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   let rlSub : SubRouter Db.Schema (Db.TxnM Db.Schema String) Unit := {
     prefixSegs := ["rl"]
     rateLimit := some {
-      config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, maxKeys := 16, sweep_ms := 60000 }
+      config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, keys_max := 16, sweep_ms := 60000 }
       keyOf := fun info _ => info.clientIp.map Ip.print }
     endpoints := [
       Endpoint.read "peer" (.get (.seg "peer")) .anon { csrf := false, securityHeaders := false }
@@ -950,7 +951,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
       Endpoint.write "put" (.post ("kv" /> .int64)) .anon { csrf := false, securityHeaders := false }
         fun k () ctx () => do
           let body := ctx.request.text?.getD ""
-          let res ← RouteProgram.runTxn (putKv k body)
+          let res ← RouteProgram.runCmd (putKv k body)
           return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
       Endpoint.read "get" (.get ("kv" /> .int64)) .anon { csrf := false, securityHeaders := false }
         fun k () _ () => do

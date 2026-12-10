@@ -331,12 +331,12 @@ def start (key : Key) (plan : Plan) (contentType : Option String := none)
   { key, plan, contentType, maxAttempts, checksums }
 
 /-- How long the flow waits before the call now due: nothing before a first attempt, then
-`backoff_ms`, doubled with each attempt after it, up to `backoffMax_ms`. -/
-def wait_ms (f : Flow) (backoff_ms backoffMax_ms : Nat) : Nat :=
-  if f.attempts = 0 then 0 else min backoffMax_ms (backoff_ms * 2 ^ min (f.attempts - 1) 10)
+`backoff_ms`, doubled with each attempt after it, up to `backoff_max_ms`. -/
+def wait_ms (f : Flow) (backoff_ms backoff_max_ms : Nat) : Nat :=
+  if f.attempts = 0 then 0 else min backoff_max_ms (backoff_ms * 2 ^ min (f.attempts - 1) 10)
 
-theorem wait_ms_le (f : Flow) (backoff_ms backoffMax_ms : Nat) :
-    f.wait_ms backoff_ms backoffMax_ms ≤ backoffMax_ms := by
+theorem wait_ms_le (f : Flow) (backoff_ms backoff_max_ms : Nat) :
+    f.wait_ms backoff_ms backoff_max_ms ≤ backoff_max_ms := by
   unfold wait_ms
   split
   · exact Nat.zero_le _

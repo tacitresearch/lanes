@@ -104,7 +104,7 @@ structure Setup (X S : Type) [Tables S] (E Q A R D OE : Type) where
   db : S
   /-- The tables that store a database, which a live query's spans are read from; with none, a
   live query is answered with no spans. -/
-  raw : Option (S → Lanes.Db.Db) := none
+  raw : Option (S → Lanes.Db.Raw) := none
   /-- The tables a live query may read (`Db.liveChecked`). -/
   liveTables : List String := []
   /-- Tasks started once each, in any order. -/
@@ -408,7 +408,7 @@ structure Routes (Cmd : Type → Type v) (S : Type) [Tables S]
   projectReply : Model.Rpc.Reply OA → Model.Rpc.Reply A := fun _ => .unknown
   /-- Byte arrays consumed in order by `OffloadOp.randomBytes n` steps (zero-filled once empty). -/
   draws : List ByteArray := []
-  streamMaxChunks : Nat := 100000
+  streamChunks_max : Nat := 100000
   /-- Fallback timestamp stamped onto `request.arrived_ms` when `request.arrived_ms == 0`. -/
   now_ms : Nat := 0
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
@@ -458,7 +458,7 @@ def Routes.finishResult {Cmd : Type → Type v} {S E OQ OA C A R : Type}
     .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
   | .streamPull status headers src =>
     rt.foldGo (fun body _ => .done (observe { status, headers, body }))
-      (src.drainProgram (S := S) (Cmd := Cmd) (E := E) rt.streamMaxChunks) []
+      (src.drainProgram (S := S) (Cmd := Cmd) (E := E) rt.streamChunks_max) []
 
 /-- A route's program as a task of `Service.model`. -/
 def Routes.task {Cmd : Type → Type v} {S E OQ OA C A R : Type}

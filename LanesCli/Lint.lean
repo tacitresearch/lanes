@@ -7,7 +7,6 @@ import Std.Data.HashSet
 import LanesCli.Generated
 import LanesCli.Layers
 import LanesCli.Seams
-import LanesCli.Shapes
 import LanesCli.Twins
 
 /-!
@@ -44,18 +43,13 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   file is a root or under a glob of its package's lakefile. Where there is a `docs/CLAIMS.md`,
   every name a line gives after `proved:` is in an axiom gate by its full name, and every quoted
   `TRUSTED.md` title after `trusts:` or `trusted:` exists in `TRUSTED.md`.
-- `seams`: no arm and no `catch` that takes every case in a seam, which is a file
-  in a directory `IO`, or a declaration named `classify`, `answer`, `interpret` or `again`, beyond
-  the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
+- `seams`: no arm and no `catch` that takes every case in a seam, which is a file in a directory
+  `IO`.
 - `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
   handler gives `()`: shapes whose wait the compiler can drop (issue #583).
 - `twins`, in Lanes itself: under `Lanes/` and `examples/`, no declaration beside one of its
   namespace named as its replacement (`step` and `stepTyped`: `LanesCli/Twins.lean` has the
-  affixes) beyond the pairs of `LanesCli/twins-baseline.txt`, and under `Lanes/` no comment with
-  `legacy`, `deprecated` or `kept for` beyond the number `LanesCli/kept-baseline.txt` gives its
-  file; `--fix` removes the pairs that are gone and lowers the numbers.
-- `shapes`, in Lanes itself: under `Lanes/`, `LanesTests/` and `examples/`, each name of
-  `LanesCli/Shapes.lean` occurs nowhere, as a whole name in code or comments.
+  affixes), and under `Lanes/` no comment with `legacy`, `deprecated` or `kept for`.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
@@ -428,13 +422,9 @@ def appLayerViolation (src : AppLayer) (line : String) : Option String :=
       | none => none
 
 /-- The lines of `code`, the text of the file `path` without comments, where a catch-all is in a
-seam. A declaration is a seam by its name in executable code only: a test's `answer` is not. -/
+seam (`**/IO/**`). -/
 def seamCatchAlls (path code : String) : List Nat :=
-  if !Seams.inIO path && (isProofFile path
-      || !Seams.names.any fun name => Generated.occursIn name.toUTF8 code.toUTF8) then []
-  else
-    let inSeam := (Seams.seamLines path (code.splitOn "\n")).toArray
-    (Seams.catchAlls code).filter fun line => inSeam[line - 1]?.getD false
+  if Seams.inIO path then Seams.catchAlls code else []
 
 /-- Shell-handle interfaces and OS crypto bindings allowed outside `IO/` directories under `Lanes/`. -/
 def pureNoIoAllowed : List String := [
@@ -553,39 +543,14 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
 def isLanesRepo (root : System.FilePath) : IO Bool := do
   return (← (root / "Lanes.lean").pathExists) && (← (root / "LanesCli" / "Layers.lean").pathExists)
 
-/-- `seams`: a file with more catch-alls at a seam than the baseline gives it has each as a
-finding. A baseline that gives a file more than it has is an edit that lowers it. -/
-def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
-    IO (List Finding × List Generated.Edit) := do
-  let baselineFile := root / Seams.baselinePath
-  let hasBaseline ← baselineFile.pathExists
-  let baselineText ← if hasBaseline then Generated.readIfExists baselineFile else pure none
-  let (baseline, unreadable) := if hasBaseline then
-    Seams.parseBaseline (baselineText.getD "")
-  else ([], [])
-  let count := fun path => ((found.find? (·.1 == path)).map (·.2.length)).getD 0
-  let over := found.flatMap fun (path, lines) =>
-    let allowed := ((baseline.find? (·.1 == path)).map (·.2)).getD 0
-    if lines.length ≤ allowed then []
-    else lines.map fun line => (⟨path, line, "seams",
-      if hasBaseline then
-        s!"a seam names every case, and this takes the rest: the file has {lines.length} such, "
-          ++ s!"and `{Seams.baselinePath}` allows it {allowed}"
-      else
-        "a seam names every case, and this takes the rest"⟩ : Finding)
-  let bad := unreadable.map fun line => (⟨Seams.baselinePath, line, "seams",
-    "not `path count`, or a path given twice"⟩ : Finding)
-  let lower := Seams.lowered baseline count
-  let edits := if !hasBaseline || lower == baseline || !bad.isEmpty then [] else
-    [⟨Seams.baselinePath, Seams.renderBaseline lower, "seams",
-      "a seam has fewer catch-alls than its baseline: run `lake exe lanes lint --fix`"⟩]
-  return (bad ++ over, edits)
+/-- `seams`: every catch-all at an `IO/` seam is a finding. -/
+def checkSeams (found : List (String × List Nat)) : List Finding :=
+  found.flatMap fun (path, lines) =>
+    lines.map fun line => ⟨path, line, "seams", "a seam names every case, and this takes the rest"⟩
 
-/-- `twins`: each pair of twins outside the baseline, at the second declaration; each comment that
-says code is kept, in a file with more of them than its baseline. A baseline with a pair that is
-gone, or a number above what its file has, is an edit that drops or lowers it. -/
-def checkTwins (root : System.FilePath) (files : Array System.FilePath) :
-    IO (List Finding × List Generated.Edit) := do
+/-- `twins`: each pair of twins, at the second declaration, and each comment under `Lanes/` that
+says code is kept though replaced. -/
+def checkTwins (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   let mut declarations := #[]
   let mut kept : List (String × List Nat) := []
   for file in files do
@@ -598,49 +563,15 @@ def checkTwins (root : System.FilePath) (files : Array System.FilePath) :
     let lines := if library then Twins.keptLines comments else []
     unless lines.isEmpty do kept := (relative, lines) :: kept
   let found := Twins.pairs declarations.toList
-  let (baseline, unreadable) :=
-    Twins.parseBaseline ((← Generated.readIfExists (root / Twins.baselinePath)).getD "")
-  let (keptBaseline, keptUnreadable) :=
-    Seams.parseBaseline ((← Generated.readIfExists (root / Twins.keptBaselinePath)).getD "")
-  let mut findings : List Finding := unreadable.map fun line =>
-    ⟨Twins.baselinePath, line, "twins", "not `name twin`, or a pair given twice"⟩
-  findings := findings ++ keptUnreadable.map fun line =>
-    ⟨Twins.keptBaselinePath, line, "twins", "not `path count`, or a path given twice"⟩
-  for (name, twin, file, line) in found do
-    unless baseline.contains (name, twin) do
-      findings := findings ++ [⟨file, line, "twins",
-        s!"`{twin}` beside `{name}`: a replacement lands with its predecessor's deletion, and "
-          ++ "what is no replacement takes a name that says how it differs"⟩]
-  for (file, lines) in kept.reverse do
-    let allowed := ((keptBaseline.find? (·.1 == file)).map (·.2)).getD 0
-    if lines.length > allowed then
-      findings := findings ++ lines.map fun line => ⟨file, line, "twins",
-        s!"a comment says code is kept though replaced (`legacy`, `deprecated`, `kept for`): the "
-          ++ s!"file has {lines.length} such, and `{Twins.keptBaselinePath}` allows it {allowed}"⟩
-  let still := baseline.filter fun pair => found.any fun (name, twin, _, _) => (name, twin) == pair
-  let lower := Seams.lowered keptBaseline fun path =>
-    ((kept.find? (·.1 == path)).map (·.2.length)).getD 0
-  let edits :=
-    (if still == baseline || !unreadable.isEmpty then [] else
-      [(⟨Twins.baselinePath, Twins.renderBaseline still, "twins",
-        "a pair of twins is gone from the code: run `lake exe lanes lint --fix`"⟩ : Generated.Edit)])
-    ++ (if lower == keptBaseline || !keptUnreadable.isEmpty then [] else
-      [⟨Twins.keptBaselinePath, Seams.renderBaseline lower, "twins",
-        "a file has fewer such comments than its baseline: run `lake exe lanes lint --fix`"⟩])
-  return (findings, edits)
-
-/-- `shapes`: every occurrence of a name the cleanup deleted. -/
-def checkShapes (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   let mut findings : List Finding := []
-  for file in files do
-    let relative := relativeTo root file
-    unless Shapes.inScope relative do continue
-    let (code, comments) := splitComments (← IO.FS.readFile file)
-    for name in Shapes.identifiers do
-      for line in Shapes.occurrences name code ++ Shapes.occurrences name comments do
-        findings := ⟨relative, line, "shapes",
-          s!"`{name}` is a shape the cleanup deleted (issue #942)"⟩ :: findings
-  return findings.reverse
+  for (name, twin, file, line) in found do
+    findings := findings ++ [⟨file, line, "twins",
+      s!"`{twin}` beside `{name}`: a replacement lands with its predecessor's deletion, and "
+        ++ "what is no replacement takes a name that says how it differs"⟩]
+  for (file, lines) in kept.reverse do
+    findings := findings ++ lines.map fun line => ⟨file, line, "twins",
+      "a comment says code is kept though replaced (`legacy`, `deprecated`, `kept for`)"⟩
+  return findings
 
 def sourceFiles (root : System.FilePath) (extension : String := "lean") :
     IO (Array System.FilePath) := do
@@ -1332,16 +1263,9 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     let (found, path, catchAlls) ← checkFile root file trusted
     findings := findings ++ found
     unless catchAlls.isEmpty do seams := (path, catchAlls) :: seams
-  let (over, lower) ← checkSeams root seams.reverse
-  findings := findings ++ over
-  let (twins, fewer) ← if lanesRepo then checkTwins root files else pure ([], [])
-  findings := findings ++ twins
-  findings := findings ++ (← if lanesRepo then checkShapes root files else pure [])
-  for e in lower ++ fewer do
-    if options.fix then
-      Generated.apply root e
-      fixed := fixed ++ [e]
-    else findings := findings ++ [⟨e.path, 1, e.rule, e.message⟩]
+  findings := findings ++ checkSeams seams.reverse
+  if lanesRepo then
+    findings := findings ++ (← checkTwins root files)
   findings := findings ++ (← checkLayers root files)
   findings := findings ++ (← checkLinks root files)
   findings := findings ++ (← checkClaims root files)

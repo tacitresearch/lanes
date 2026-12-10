@@ -24,5 +24,5 @@ def main (args : List String) : IO UInt32 := do
   let env ← Environment.load chatEnvReader "chat"
   App.run
     { name := "chat", schema := ChatDb.schema, migrations, spec, router := Web.router
-      stores := [Postgres.App.backend, Sqlite.App.backend], liveTables, env := some env }
+      stores := [Postgres.App.store, Sqlite.App.store], liveTables, env := some env }
     args

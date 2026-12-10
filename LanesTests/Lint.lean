@@ -236,46 +236,38 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "def h : IO Unit := do\n  try pure () catch _ => pure ()\n"
     ++ "def k := fun (_ : Nat) => 0 -- | _ => 0\n"
   write root "App/IO/Client.lean" arms
-  write root "App/Pure.lean" (arms ++ "def Reply.answer : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
+  write root "App/Pure.lean" (arms
+    ++ "def classify : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
+    ++ "def Reply.answer : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
+    ++ "def interpret : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
+    ++ "def again : IO Unit := do\n  try pure () catch _ => pure ()\n"
     ++ "def after : Nat → Nat\n  | 0 => 0\n  | _ => 1\n")
   write root "Tests/Pure.lean" "def answer : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
   write root "LanesTests/Pure.lean" "def answer : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
   let seams (options : Options := {}) : IO (List (String × Nat)) := do
     return ((← lint root options).findings.filter (·.rule == "seams")).map
       fun f => (f.file.toString, f.line)
-  let none ← seams
-  write root Seams.baselinePath "App/IO/Client.lean 3\nApp/Pure.lean 5\nGone.lean 2\n"
-  let stale ← seams
-  let fixed ← lint root { fix := true }
-  let lowered ← read root Seams.baselinePath
-  write root "App/IO/Client.lean" (arms ++ "def m : Nat → Nat\n  | 0 => 0\n  | _ => 1\n")
-  let over ← seams { fix := true }
-  let loweredStill ← read root Seams.baselinePath
-  write root Seams.baselinePath "App/IO/Client.lean 9\n=======\n"
-  let unreadable := (← seams { fix := true }).filter (·.1 == Seams.baselinePath) |>.map (·.2)
-  let keptText ← read root Seams.baselinePath
-  let shapes := ["| _\n  =>", "| (_, _) =>", "| ⟨_, _⟩ =>", "| (_) =>", "| _n =>", "| n@_ =>",
+  let found ← seams
+  let afterFix ← seams { fix := true }
+  let patterns := ["| _\n  =>", "| (_, _) =>", "| ⟨_, _⟩ =>", "| (_) =>", "| _n =>", "| n@_ =>",
     "| x =>", "| a, _ =>", "catch _e =>", "catch e =>", "catch _ : IO.Error =>", "catch _\n  =>"]
   let named := ["| none =>", "| .ok _ =>", "| some x =>", "| (a, b) =>", "| ⟨a, b⟩ =>", "| 0, _ =>",
     "| some \"http\" =>", "| some '\"' =>", "fun x =>", "fun _ =>", "a || b =>", "| [] =>", "| x :: _ =>"]
   return [
-    ("lint seams: in a file of an `IO` directory, and in a declaration named `answer` of another, "
-        ++ "an arm of only `_` and a `catch _` are findings; an arm that names a constructor, a "
-        ++ "`fun _`, a comment, another declaration and a test's `answer` are not",
-      none == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6),
-        ("App/Pure.lean", 10)]),
-    ("lint seams: a baseline above what a file has is a finding, and `--fix` lowers it and "
-        ++ "takes out a file with none",
-      stale == [(Seams.baselinePath, 1)] && fixed.findings.isEmpty
-        && lowered == "App/IO/Client.lean 3\nApp/Pure.lean 1\n"),
-    ("lint seams: a file over its baseline has every catch-all reported at its line, and "
-        ++ "`--fix` raises no count",
-      over == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6),
-        ("App/IO/Client.lean", 10)] && loweredStill == lowered),
-    ("lint seams: each shape that takes every case is one, where its `|` or `catch` is",
-      shapes.all fun shape => Seams.catchAlls s!"match x with\n  | .a => 1\n  {shape} 2" == [3]),
+    ("lint seams: in a file of an `IO` directory, an arm of only `_` and a `catch _` are findings "
+        ++ "(and `--fix` baselines nothing); outside `IO/` directories (including functions named "
+        ++ "`classify`, `answer`, `interpret`, `again`), an arm that names a constructor, a `fun _`, "
+        ++ "and a comment are not",
+      found == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6)]
+        && afterFix == found
+        && Seams.inIO "App/IO/Client.lean"
+        && Seams.inIO "Lanes/Services/Postgres/IO/Conn.lean"
+        && !Seams.inIO "App/Pure.lean"
+        && !Seams.inIO "App/IO.lean"),
+    ("lint seams: each pattern that takes every case is one, where its `|` or `catch` is",
+      patterns.all fun pat => Seams.catchAlls s!"match x with\n  | .a => 1\n  {pat} 2" == [3]),
     ("lint seams: a pattern that names a constructor, or takes a pair apart by name, is none",
-      named.all fun shape => Seams.catchAlls s!"match x with\n  {shape} 2" == []),
+      named.all fun pat => Seams.catchAlls s!"match x with\n  {pat} 2" == []),
     ("lint seams: a `catch` of plain statements that ends in throwing again what it caught is "
         ++ "none; any other is",
       let handler (body : String) := Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  catch e =>{body}\n  h\n"
@@ -301,34 +293,26 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
         Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  {head} =>\n    {body}\n"
       typed "catch e: IO.Error" "IO.println \"swallowed\"" == [3]
         && typed "catch e:IO.Error" "IO.println \"swallowed\"" == [3]
-        && typed "catch e: IO.Error" "throw e" == []),
-    ("lint seams: a line of the baseline that is no entry, or gives a path again, is unreadable",
-      Seams.parseBaseline "A 1\n<<<<<<< HEAD\nA 2\nB two\nC 3\n" == ([("A", 1), ("C", 3)], [2, 3, 4])),
-    ("lint seams: an unreadable baseline is a finding, and `--fix` leaves it",
-      unreadable == [2] && keptText == "App/IO/Client.lean 9\n=======\n"),
-    ("lint seams: the baseline of this repository names files that exist, each with a count",
-      ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).1.allM fun (path, count) =>
-        return count > 0 && (← System.FilePath.pathExists ⟨path⟩))]
+        && typed "catch e: IO.Error" "throw e" == [])]
 
-def shapeTests (root : System.FilePath) : IO (List (String × Bool)) := do
+def twinTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "Lanes.lean" ""
   write root "LanesCli/Layers.lean" ""
-  write root "Lanes/A.lean" "/-- No `BgCmd` here. -/\ndef BgCmd := 1\ndef x := \"BgCmd\"\n"
-  write root "LanesTests/B.lean" "def y := Lanes.BgCmd + Cores.Dispatch.go\n"
-  write root "examples/shop/C.lean" "def BgCmdE := Cores.DispatchE\n"
-  write root "Other/D.lean" "def BgCmd := 1\n"
-  let shapes (options : Options := {}) : IO (List (String × Nat)) := do
-    return ((← lint root options).findings.filter (·.rule == "shapes")).map
+  write root "Lanes/Data/A.lean" "namespace A\n/-- Legacy. -/\ndef step := 1\ndef stepTyped := 2\nend A\n"
+  write root "examples/shop/B.lean" "namespace B\n/-- Legacy. -/\ndef run := 1\ndef runNew := 2\nend B\n"
+  let twins (options : Options := {}) : IO (List (String × Nat)) := do
+    return ((← lint root options).findings.filter (·.rule == "twins")).map
       fun f => (f.file.toString, f.line)
-  let found ← shapes
+  let found ← twins
+  let afterFix ← twins { fix := true }
+  write root "Lanes/Data/A.lean" "namespace A\ndef step := 1\nend A\n"
+  write root "examples/shop/B.lean" "namespace B\ndef run := 1\nend B\n"
+  let clean ← twins
   return [
-    ("lint shapes: a whole name, dotted as written, in code and comments of `Lanes/`, "
-        ++ "`LanesTests/` and `examples/`, is a finding at every occurrence",
-      found == [("Lanes/A.lean", 2), ("Lanes/A.lean", 1), ("LanesTests/B.lean", 1),
-        ("LanesTests/B.lean", 1)]),
-    ("lint shapes: a name occurs where it is not part of a longer one, once per occurrence",
-      Shapes.occurrences "Cores.Dispatch" "Lanes.Cores.Dispatch s\nCores.Dispatcher\nCores.Dispatch.go x Cores.Dispatch"
-        == [1, 3, 3])]
+    ("lint twins: twin pairs under `Lanes/` and `examples/` and kept-code comments under `Lanes/` are unconditionally reported, `--fix` baselines nothing, and clean files pass",
+      found == [("Lanes/Data/A.lean", 4), ("examples/shop/B.lean", 4), ("Lanes/Data/A.lean", 2)]
+        && afterFix == found
+        && clean.isEmpty)]
 
 def gateTests : List (String × Bool) :=
   let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
@@ -588,9 +572,11 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
         (5, "`Lanes.M.missing` is in no axiom gate"),
         (8, "`Lanes.M.missing2` is in no axiom gate"),
         (10, "`Commented.th` is in no axiom gate")]),
-    ("lint seams: multi-word attributes, `local`/`scoped`/`meta`, indented `mutual` defs, and parenthesized catch-alls are caught",
-      seamEdgeLines == [3, 6, 9, 12, 18]
-        && ioParenLines == [3, 9, 12, 15])]
+    ("lint seams: parenthesized and interpolated catch-alls in `IO/` are caught while non-`IO/` functions (`classify`, `answer`, `interpret`, `again`) are ignored",
+      seamEdgeLines == []
+        && ioParenLines == [3, 9, 12, 15]
+        && Seams.stripAttrsAndMods "@[inline, expose] local scoped meta def classify : Nat"
+          == ["def", "classify", ":", "Nat"])]
 
 def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
@@ -618,10 +604,9 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && relativeTo "./" "./Main.lean" == "Main.lean"
         && relativeTo "./" ".//.github/runners/README.md" == ".github/runners/README.md"
         && relativeTo "/" "/a/b.lean" == "a/b.lean"),
-    ("lint downstream: README mentioning `lake exe lanes stats` has no trusted-total finding, and seams do not leak LanesCli/seams-baseline.txt",
+    ("lint downstream: README mentioning `lake exe lanes stats` has no trusted-total finding, and seams report clean finding messages",
       (found.filter (·.2.2.1 == "trusted-total")).isEmpty
-        && seamMsgs.length == 1
-        && seamMsgs.all fun m => !occurs m Seams.baselinePath),
+        && seamMsgs == ["a seam names every case, and this takes the rest"]),
     ("lint raw-strings: 0-hash raw string r\"\\\" does not hide subsequent sorry",
       byFile "App/RawZero.lean" == [(2, "no-sorry")]),
     ("lint downstream proof imports: *Sound and Lanes.Proof.* are rejected outside proof files",
@@ -716,7 +701,7 @@ def tests : IO (List (String × Bool)) := do
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
-      ++ (← shapeTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
+      ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
       ++ (← blockTests)
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",

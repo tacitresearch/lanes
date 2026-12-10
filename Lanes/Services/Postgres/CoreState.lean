@@ -17,7 +17,7 @@ typed `DbM` PostgreSQL driver (`Lanes/Services/Postgres/IO/Core.lean`). -/
 
 @[expose] public section
 
-namespace Lanes.Postgres.Typed
+namespace Lanes.Postgres
 
 open Lanes.Db
 
@@ -33,7 +33,7 @@ def isolationOf : Effect → Isolation
   | .write => .serializable
 
 /-- Single-target descriptor for `Database.address`. -/
-inductive Target where
+inductive Database.Target where
   | address (bytes : ByteArray)
   | name (name : String)
 
@@ -112,4 +112,4 @@ theorem coreSlice_pos {max runner_max cores : Nat} (hcores : 0 < cores)
   have : 1 ≤ (max - runner_max) / cores := (Nat.le_div_iff_mul_le (by omega)).mpr (by omega)
   simp only [coreSlice]; omega
 
-end Lanes.Postgres.Typed
+end Lanes.Postgres

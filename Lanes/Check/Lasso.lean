@@ -149,14 +149,14 @@ namespace Graph
 
 variable {S L : Type}
 
-def store [BEq S] [Hashable S] (index : Std.HashMap (Hashed S) Nat) (maxStates : Nat)
+def store [BEq S] [Hashable S] (index : Std.HashMap (Hashed S) Nat) (states_max : Nat)
     (s : S) (parent : Option (Nat × L)) (depth : Nat) (g : Graph S L) :
     Option Nat × Std.HashMap (Hashed S) Nat × Graph S L :=
   let h := Hashed.of s
   match index.get? h with
   | some k => (some k, index, g)
   | none =>
-    if g.states.size ≥ maxStates then (none, index, { g with complete := false })
+    if g.states.size ≥ states_max then (none, index, { g with complete := false })
     else
       let k := g.states.size
       (some k, index.insert h k,
@@ -190,20 +190,20 @@ def exploreRaw [BEq S] [Hashable S] (m : Model S L) (opts : Options S) :
   let mut g : Graph S L := {}
   for s in m.init do
     if opts.constraint s then
-      let (_, index', g') := g.store index opts.maxStates s none 0
+      let (_, index', g') := g.store index opts.states_max s none 0
       index := index'
       g := g'
-  for k in [0:opts.maxStates] do
+  for k in [0:opts.states_max] do
     match g.states[k]?, g.depth[k]? with
     | some s, some d =>
-      if opts.maxDepth.any (d ≥ ·) then
+      if opts.depth_max.any (d ≥ ·) then
         g := { g with complete := false }
       else
         let mut out : List (L × Nat) := []
         for (l, s') in m.next s do
           if opts.constraint s' then
             g := { g with transitions := g.transitions + 1 }
-            let (k', index', g') := g.store index opts.maxStates s' (some (k, l)) (d + 1)
+            let (k', index', g') := g.store index opts.states_max s' (some (k, l)) (d + 1)
             index := index'
             g := g'
             if let some k' := k' then out := (l, k') :: out

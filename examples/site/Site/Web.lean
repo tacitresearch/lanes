@@ -64,9 +64,9 @@ def stylesheet : Http.Static.Asset :=
 
 namespace Routes
 
-def home : Http.TypedRoute Unit Unit := .get .root
-def guide : Http.TypedRoute Unit Unit := .get (.seg "guide")
-def theme : Http.TypedRoute Unit Unit := .post (.seg "theme")
+def home : Http.Route Unit Unit := .get .root
+def guide : Http.Route Unit Unit := .get (.seg "guide")
+def theme : Http.Route Unit Unit := .post (.seg "theme")
 
 end Routes
 

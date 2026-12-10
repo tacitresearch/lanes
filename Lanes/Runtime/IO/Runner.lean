@@ -91,18 +91,18 @@ private def push (phase : IO.Ref Phase) (wake : BaseIO Unit) (resume : IO.Ref (B
 /-- Run `work` off the thread, told on the thread what became of it, within `offload_max`; the
 action returned cancels it, and a cancelled work's waiter is told nothing. -/
 private def offload (push : Item → BaseIO Bool) (flying : IO.Ref Nat) (offload_max : Nat)
-    (work : IO Unit) (tell : Offload.Told Unit → BaseIO Unit) : BaseIO (BaseIO Unit) := do
+    (work : IO Unit) (tell : Offload.Outcome Unit → BaseIO Unit) : BaseIO (BaseIO Unit) := do
   let taken ← flying.modifyGet fun n => if n < offload_max then (true, n + 1) else (false, n)
   unless taken do
     tell .refused
     return pure ()
   let waits ← IO.mkRef true
-  let told (t : Offload.Told Unit) : BaseIO Unit := do
+  let told (t : Offload.Outcome Unit) : BaseIO Unit := do
     if ← waits.modifyGet fun w => (w, false) then tell t
   discard <| IO.asTask (prio := .dedicated) do
-    let outcome := Offload.outcome (← work.toBaseIO)
+    let ran := Offload.ran (← work.toBaseIO)
     -- Pushed before it is given back, so the thread does not park while its outcome is on the way.
-    discard <| push { run := fun _ => told outcome.told, refuse := told .stopped }
+    discard <| push { run := fun _ => told ran.outcome, refuse := told .stopped }
     flying.modify (· - 1)
   return waits.set false
 

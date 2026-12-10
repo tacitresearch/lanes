@@ -91,9 +91,9 @@ theorem stop_holds {set : Gate.Pending} {pending : List ReqId}
     Std.TreeSet.distinct_toList.imp fun hne heq => hne (Nat.compare_eq_eq.mpr heq)
   exact (List.perm_ext_iff_of_nodup hnodup h.1).2 fun a => by rw [Std.TreeSet.mem_toList, h.2.2 a]
 
-/-- A set that holds a list within `maxPending` holds no more ids than that. -/
+/-- A set that holds a list within `pending_max` holds no more ids than that. -/
 theorem Holds.size_le {set : Gate.Pending} {pending : List ReqId} (h : Holds set pending)
-    {config : GateConfig} (hle : pending.length ≤ config.maxPending) : set.size ≤ config.maxPending :=
+    {config : GateConfig} (hle : pending.length ≤ config.pending_max) : set.size ≤ config.pending_max :=
   h.2.1 ▸ hle
 
 end Lanes.Http.Gate.Pending

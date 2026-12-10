@@ -12,16 +12,16 @@ namespace Shop
 open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 
 abbrev Held := Effects.Model Jobs.Run IntentId Payments.Status Charge
-abbrev Event := Effects.Report IntentId Payments.Status Charge
+abbrev Event := Effects.Event IntentId Payments.Status Charge
 
 /-- The payment service behind idempotency keys, its answers read as the shop reads Stripe's. -/
 def stripe (maxDeliveries : Nat := 1) :
     Lanes.Model.Rpc.Server Held (Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
   (Effects.service Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
-/-- The transaction is a router command of the shop's (`ShopCmd`: an order placed or a webhook). -/
+/-- The transaction is a router command of the shop's (`Cmd`: an order placed or a webhook). -/
 def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
-  ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
+  ∃ cmd : Cmd β, t = cmdHandler.run cmd
 
 /-- The shop as `Check.Service.model` runs it: `workers` charge workers (the worker of `Shop.spec`) beside
 the shop's own tasks `front` and the payment service. -/
@@ -39,7 +39,7 @@ def service {F R : Type} (config : Config)
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
-    Service.Routes ShopCmd ShopDb ShopError (Lease.Call Charge) Stripe.Answer where
+    Service.Routes Cmd ShopDb ShopError (Lease.Call Charge) Stripe.Answer where
   cmd c := cmdHandler.run c
 
 /-- A request to the shop as a task: the router's own decision. -/
@@ -47,12 +47,12 @@ def route {R : Type} (config : Config) (settings : Web.Settings) (observe : Http
     (request : Http.Request) : Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R :=
   routes.decide (Web.router config settings) observe request
 
-/-- Whatever the request, its task commits only the shop's router commands (`ShopCmd`) and calls
+/-- Whatever the request, its task commits only the shop's router commands (`Cmd`) and calls
 nothing outside. -/
-theorem route_front {R : Type} (config : Config) (settings : Web.Settings)
+theorem route_noCalls {R : Type} (config : Config) (settings : Web.Settings)
     (observe : Http.Response → R) (request : Http.Request) :
-    Service.Front (fun {_} t => IsRequest t) (route config settings observe request) :=
-  routes.task_front observe _
+    Service.NoCalls (fun {_} t => IsRequest t) (route config settings observe request) :=
+  routes.task_noCalls observe _
 
 /-- **An order is charged at most once.** In every state `Check.Service.model` reaches of the
 shop's charge workers beside any tasks that commit only the shop's router commands and call nothing
@@ -63,7 +63,7 @@ the clock. -/
 theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     [LawfulBEq (F ⊕ Lease.Of Charge)] (config : Config)
     (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-    (hfront : ∀ f, Service.Front (fun {_} t => IsRequest t) (front f)) (workers : Nat)
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F)
     (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
     (idleRounds : Bool) (tasks_max : Nat) :
@@ -86,8 +86,8 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     refine hholds.at_most_once (·.order == order) run₀ ?_
     rintro ⟨key, work⟩ ⟨run, rfl, hhas⟩ hp
     have hwork : work.order = order := by simpa using hp
-    obtain ⟨raw, j, hget, hdec, hid, hw, hruns⟩ := (hasM_iff hK run work).mp hhas
-    obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, hw₀, hruns₀⟩ := (hasM_iff hK run₀ slot₀.request).mp hhas₀
+    obtain ⟨raw, j, hget, hdec, hid, hw, hruns⟩ := (has_iff hK run work).mp hhas
+    obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, hw₀, hruns₀⟩ := (has_iff hK run₀ slot₀.request).mp hhas₀
     have hjob : run.job = order := by
       rw [← hwork, ← hw]; exact ((hK _ raw hget).2 j hdec).2.2.symm
     have hjob₀ : run₀.job = order := by

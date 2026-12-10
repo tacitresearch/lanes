@@ -150,7 +150,7 @@ Trusted of every C file (`native/`):
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
-  `DbMStage.begin` and `DbMStage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
+  `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
 - **Trusted:**
   - The C reads its arguments without taking them over, and frees what it makes. Paths with
     embedded NUL bytes are rejected in `lanes_sqlite_open`. Each prepared statement retains a
@@ -288,7 +288,7 @@ Trusted of every C file (`native/`):
     thread alone. What it gives, its alerts among it, is written before the socket closes.
     A read of the socket is fed to the session whole, and the socket is read only when the
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
-  - *The path.* Each core has its own gate, with an equal share of `maxPending`, and its own
+  - *The path.* Each core has its own gate, with an equal share of `pending_max`, and its own
     request ids, a stride of 2^48 apart (`Runtime.idSpan`). Each call it starts is the one
     `Router.decide` returned, and each reply it hands the gate is rendered once for that
     call's id.
@@ -332,7 +332,7 @@ Trusted of every C file (`native/`):
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
   core's `Db.Driver`, a live token minted inline, `OffloadOp.randomBytes`, and the offloaded operations
-  (`OffloadOp.compute` and modelled `.call`s via `ServeOptions.call`) plus streaming pulls via
+  (`OffloadOp.compute` and modelled `.call`s via `RouterOptions.call`) plus streaming pulls via
   `Cores.Place.offloadCancellable`. `Db.Counts` applies
   `Tally` to its references with `modify`, which Lean makes atomic: a store's driver on a core
   writes that core's own (`Counts.part`), offloaded callers write one together, and `read` adds
@@ -344,7 +344,7 @@ Trusted of every C file (`native/`):
   `unavailable`, and calls still queued at the stop are answered `unavailable` unrun. Work it
   offloads runs on a thread of its own, at most `offload_max` at once, and its waiter is told on
   the runner's thread, once, and not at all once cancelled. Unless its hooks keep the thread
-  (`DbMCore.hooks`, whose connections the server may write to), the thread ends once nothing
+  (`Postgres.Core.hooks`, whose connections the server may write to), the thread ends once nothing
   has waited for `linger_ms`, and the next call starts another, so a memory or SQLite database
   left open does not keep its process from ending (Lean waits for every thread at exit).
 - **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.program`, its
@@ -453,7 +453,7 @@ Trusted of every C file (`native/`):
     configured `key`.
   - It calls the URLs of the provider it was configured with.
   - `OAuth.subRouter` validates the callback purely (`Callback.validate`) and claims `ticket.state`
-    in the application's store via its `TxnM` command (`OAuthStates.claimM`) *before* handing the
+    in the application's store via its `TxnM` command (`OAuthStates.claim`) *before* handing the
     code exchange off the core to `SignIn.performCall` (`SignIn.exchange`), which answers a verified
     `OAuth.Identity` or a `Refusal`; no authorization code, token or client secret enters the
     system.
@@ -613,10 +613,10 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 
-`IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
-(`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
-`Database.close` (`Runtime.Runner`, with `DbMCore.hooks`). Each holds its own slice of the pool's `max` (`Typed.corePool`,
-`Typed.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
+`IO/Core.lean` is the one typed-store driver (`Postgres.Core`). It runs on HTTP core loops
+(`Postgres.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
+`Database.close` (`Runtime.Runner`, with `Postgres.Core.hooks`). Each holds its own slice of the pool's `max` (`Postgres.corePool`,
+`Postgres.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
 (`Lanes/Services/Postgres/Script.lean`): migrations, the schema check,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
@@ -631,18 +631,18 @@ the store `main` chooses.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin, expiry, and its close (`Pool.Event.close`) at core stop, and opens a connection only
     when `Lanes.Pool.step` says `connect`, so a loop's connections stay within its slice.
-  - A core's driver refuses to open (`Typed.onCores`) and a database to open
-    (`Postgres.Database.open`) when `Typed.sliceProblem` names a problem.
+  - A core's driver refuses to open (`Postgres.onCores`) and a database to open
+    (`Postgres.Database.open`) when `Postgres.sliceProblem` names a problem.
   - The driver numbers connections and clients from one counter, so no number is used twice
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
   - A `Script` job sends each request on one connection and is given each reply in order; it
     ends when the script does or the connection is lost. Every `DbM` call runs at the `Moment`
-    its caller gives (`DbMCore.driver`).
+    its caller gives (`Postgres.Core.driver`).
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
     (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
   - An attempt of a transaction with no operation sends nothing and takes no connection
-    (`DbMLiveStage.begin`).
+    (`LiveStage.begin`).
   - It takes ids lazily per transaction via `DbM.freshId` with retry-memoization (`CallFlow.takeId`)
     from `Source`'s sequence blocks. A `nextval` on a sequence of increment `block` answers a value
     no other caller is given within `block`.
@@ -669,15 +669,15 @@ the store `main` chooses.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
     does what `Sql.plan` decides: it refuses, rolled back and running nothing, when a recorded
     migration's text changed (`LanesTests/PostgresMigrations.lean`).
-  - `Database.prepareSchema` runs migrations (`Typed.prepare`) and checks declared tables/sequences before serving.
+  - `Database.prepareSchema` runs migrations (`Postgres.prepare`) and checks declared tables/sequences before serving.
   - Nothing in an attempt throws once its `COMMIT` has been sent: a reply lost with its
     connection is answered `unknown`.
 - **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
   a request and of a connection that opens, the pool's refusal and a checkout that expires, a
   fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
   On tasks, no mutant covers these three.
-  - That a driver gives `isolationOf` of the transaction's effect to `DbMLiveStage`, whose first
-    request then opens at it (`DbMLiveStage.advance_begins`, `LanesTests/PostgresAttempt.lean`).
+  - That a driver gives `isolationOf` of the transaction's effect to `LiveStage`, whose first
+    request then opens at it (`LiveStage.advance_begins`, `LanesTests/PostgresAttempt.lean`).
     Read committed differs only when two calls interleave so that each writes what the other
     read. A test cannot arrange that through handlers whose transactions run whole, and the
     oracle's three calls at once find it only by chance.
@@ -696,7 +696,7 @@ the store `main` chooses.
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
-  managed by `Lanes.Pool.Shell` (bounded by `checkoutTimeout_ms`), each attempt on a free one off the
+  managed by `Lanes.Pool.Shell` (bounded by `checkout_ms`), each attempt on a free one off the
   thread that asked, its start, its calls and its ids. An attempt runs on Lean's managed task
   pool; on a core's loop and on the database's runner an offload thread waits for each call, its
   backoffs included (`Store.Calls.offloaded`), at the `Moment` its caller gives.
@@ -709,7 +709,7 @@ the store `main` chooses.
     it reached to a reference of its own before the core is told. The core reads it only when
     told, and what it answers is `Offloaded.classify`'s, so a call that may still run is answered
     `unknown`, never `failed`. A call still queued for a thread past its deadline is skipped and
-    so `unknown` too, though it never ran. Checkout waits are bounded by `checkoutTimeout_ms`.
+    so `unknown` too, though it never ran. Checkout waits are bounded by `checkout_ms`.
   - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a

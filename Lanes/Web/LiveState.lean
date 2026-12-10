@@ -41,7 +41,7 @@ def startKey (choice : Db.Choice) (watched keyed : Bool) : StartKey :=
   match keyed, choice with
   | true, _ => .given
   | false, .none | false, .memory | false, .sqlite _ => .fresh
-  | false, .database =>
+  | false, .postgres =>
     if watched then
       .refused "LANES_LIVE_KEY is not set: instances that share the database must sign live tokens with one key; set it to the same secret on every instance"
     else .fresh

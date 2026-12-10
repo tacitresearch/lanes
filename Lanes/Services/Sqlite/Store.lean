@@ -130,7 +130,7 @@ structure IdsDb where
       clear h
       cases raw with
       | mk ts =>
-        simp only [Db.clearUnlogged, List.any_nil, Bool.false_eq_true, ↓reduceIte, Db.mk.injEq]
+        simp only [Raw.clearUnlogged, List.any_nil, Bool.false_eq_true, ↓reduceIte, Raw.mk.injEq]
         induction ts with
         | nil => rfl
         | cons p rest ih => cases p; exact congrArg (_ :: ·) ih

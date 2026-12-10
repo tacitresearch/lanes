@@ -44,16 +44,16 @@ variable {q front workers cfg onEnd db outside answers todo events faults idleRo
 /-- The request is under a key, for a job of the table with that work, under one of its runs
 so far. -/
 def ClaimedFor (q : Queue S W) (db : S) (r : Option Run × W) : Prop :=
-  ∃ run, r.1 = some run ∧ q.HasM db run r.2
+  ∃ run, r.1 = some run ∧ q.Has db run r.2
 
 /-- A transaction keeps `I` and every job of the table, from a database in `I`. -/
 def Safe (I : S → Prop) (q : Queue S W) {β : Type}
     (t : TxnM S E β) : Prop :=
   ∀ m ids i db a db' i', I db → q.IdWell db → t.run m ids i db = .ok (a, db', i') →
-    I db' ∧ q.IdWell db' ∧ ∀ run w, q.HasM db run w → q.HasM db' run w
+    I db' ∧ q.IdWell db' ∧ ∀ run w, q.Has db run w → q.Has db' run w
 
 theorem Safe.of_keeps {I : S → Prop} {β : Type} {t : TxnM S E β} (hI : t.Preserves I)
-    (hkeeps : q.KeepsM t) : Safe I q t := fun m ids i db a db' i' hdb hwell hrun =>
+    (hkeeps : q.Keeps t) : Safe I q t := fun m ids i db a db' i' hdb hwell hrun =>
   ⟨hI.run_ok hdb hrun, hkeeps m ids i db a db' i' hwell hrun⟩
 
 /-- A `Safe` transaction that commits keeps `I`, the ids, and each call's job in the table. -/
@@ -62,7 +62,7 @@ theorem safe_commit {I : S → Prop} {β : Type} {t : TxnM S E β} {db db' : S} 
     (hworld : I db ∧ q.IdWell db ∧ Idempotent.Holds (ClaimedFor q db) d)
     (hrun : t.run moment ids 0 db = .ok (a, db', used)) :
     (I db' ∧ q.IdWell db' ∧ Idempotent.Holds (ClaimedFor q db') d) ∧
-      (∀ j : Job W, q.HasM db j.run j.work → q.HasM db' j.run j.work) ∧
+      (∀ j : Job W, q.Has db j.run j.work → q.Has db' j.run j.work) ∧
       ∀ (_ : Job W) (_ : Verdict), True → True :=
   have hkeep := htxn _ _ _ _ _ _ _ hworld.1 hworld.2.1 hrun
   ⟨⟨hkeep.1, hkeep.2.1, hworld.2.2.1, fun r hr =>
@@ -74,27 +74,27 @@ transactions keep `I` and every job of the table (`Safe`), the claim and the fin
 and the finish's hooks keep every job. -/
 def claimed [q.payload.Lawful] (I : S → Prop) (hI : I db)
     (hwell : q.IdWell db) (hslotted : Idempotent.Slotted outside)
-    (hfront : ∀ f, Service.Front (fun {_} t => Safe I q t) (front f))
-    (hclaim : ∀ limit, (claimDueM q cfg.jobs onEnd limit).Preserves I)
-    (hfinish : ∀ job verdict answer, (finishM q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
-    (honEnd : ∀ e, q.KeepsM (onEnd e))
-    (honAnswer : ∀ j a v, q.KeepsM (onAnswer j a v) := by intro _ _ _; exact Queue.KeepsM.pure _ ()) :
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => Safe I q t) (front f))
+    (hclaim : ∀ limit, (claimDue q cfg.jobs onEnd limit).Preserves I)
+    (hfinish : ∀ job verdict answer, (finish q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
+    (honEnd : ∀ e, q.Keeps (onEnd e))
+    (honAnswer : ∀ j a v, q.Keeps (onAnswer j a v) := by intro _ _ _; exact Queue.Keeps.pure _ ()) :
     Proof q front cfg onEnd db outside onAnswer where
   World db d _ := I db ∧ q.IdWell db ∧ Idempotent.Holds (ClaimedFor q db) d
-  Claimed db _ j := q.HasM db j.run j.work
+  Claimed db _ j := q.Has db j.run j.work
   Txn t := Safe I q t
   symm _ := trivial
   init := ⟨hI, hwell, by simp [Idempotent.Holds, Idempotent.requests, hslotted.init]⟩
   fronts := hfront
   claims limit := .of_keeps (hclaim limit)
-    (claimDueM_keeps q cfg.jobs honEnd limit)
+    (claimDue_keeps q cfg.jobs honEnd limit)
   commit htxn hworld hrun _ := safe_commit htxn hworld hrun
   finish _ hworld hrun _ :=
-    safe_commit (.of_keeps (hfinish _ _ _) (finishM_keeps q cfg.jobs honEnd _ _ _ onAnswer honAnswer))
+    safe_commit (.of_keeps (hfinish _ _ _) (finish_keeps q cfg.jobs honEnd _ _ _ onAnswer honAnswer))
       hworld hrun
   claim hworld hrun _ :=
     ⟨fun j hj =>
-      ⟨claimDueM_has q cfg.jobs honEnd _
+      ⟨claimDue_has q cfg.jobs honEnd _
         hworld.2.1 hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
   send hworld hjob :=
     ⟨⟨hworld.1, hworld.2.1, hslotted.receive hworld.2.2 ⟨_, rfl, hjob⟩⟩, trivial,
@@ -112,11 +112,11 @@ state of workers beside an application whose transactions keep `I` and the jobs 
 work under one of its runs so far, and no two effects are under one key. -/
 theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop) (hI : I db)
     (hwell : q.IdWell db) (hslotted : Idempotent.Slotted outside)
-    (hfront : ∀ f, Service.Front (fun {_} t => Safe I q t) (front f))
-    (hclaim : ∀ limit, (claimDueM q cfg.jobs onEnd limit).Preserves I)
-    (hfinish : ∀ job verdict answer, (finishM q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
-    (honEnd : ∀ e, q.KeepsM (onEnd e))
-    (honAnswer : ∀ j a v, q.KeepsM (onAnswer j a v) := by intro _ _ _; exact Queue.KeepsM.pure _ ()) :
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => Safe I q t) (front f))
+    (hclaim : ∀ limit, (claimDue q cfg.jobs onEnd limit).Preserves I)
+    (hfinish : ∀ job verdict answer, (finish q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
+    (honEnd : ∀ e, q.Keeps (onEnd e))
+    (honAnswer : ∀ j a v, q.Keeps (onAnswer j a v) := by intro _ _ _; exact Queue.Keeps.pure _ ()) :
     (Service.model (theApp)).toSpec.Invariant fun s =>
       I s.db ∧ q.IdWell s.db ∧ Idempotent.Holds (ClaimedFor q s.db) s.outside :=
   fun s hs =>
@@ -127,9 +127,9 @@ theorem calls_claimed [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of
 within `lease_max`, with every job held still not ahead of its row. -/
 theorem leaseSafe_commit {β : Type} {t : TxnM S E β} {db db' : S} {moment : Moment}
     {ids : Nat → Int64} {a : β} {used : Nat} (htxn : LeaseSafe q t)
-    (hworld : q.IdWell db ∧ q.KeyNoClashM db ∧ q.LeaseBoundM lease_max db)
+    (hworld : q.IdWell db ∧ q.KeyNoClash db ∧ q.LeaseBound lease_max db)
     (hrun : t.run moment ids 0 db = .ok (a, db', used)) (hfits : fits q db' = true) :
-    (q.IdWell db' ∧ q.KeyNoClashM db' ∧ q.LeaseBoundM lease_max db') ∧
+    (q.IdWell db' ∧ q.KeyNoClash db' ∧ q.LeaseBound lease_max db') ∧
       (∀ j : Job W, Leased q db j → Leased q db' j) ∧
       ∀ (_ : Job W) (_ : Verdict), True → True :=
   have h := htxn _ _ _ _ _ _ _ hworld.1 hworld.2.1 hworld.2.2 hrun
@@ -146,19 +146,19 @@ theorem apart_of_past {db : S} {j j₀ : Job W}
   omega
 
 /-- The proof that no two jobs held are one job under one lease. The application's transactions
-and the hooks keep the ids, the keys apart and every lease from going back (`q.LeaseKeepsM`), and
-`onEnd` keeps the leases within their bound (`q.BoundKeepsM`); the runs are those whose leases
+and the hooks keep the ids, the keys apart and every lease from going back (`q.LeaseKeeps`), and
+`onEnd` keeps the leases within their bound (`q.BoundKeeps`); the runs are those whose leases
 stay within `lease_max` (`fits`). -/
 def leased (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
       q.ref.clashes (m.update id (fun _ => r')).2 v = q.ref.clashes m v)
-    (hwell : q.IdWell db) (hnc : q.KeyNoClashM db)
-    (hlb : q.LeaseBoundM lease_max db)
-    (hfront : ∀ f, Service.Front (fun {_} t => q.LeaseKeepsM t) (front f))
-    (honEnd : ∀ e, q.LeaseKeepsM (onEnd e)) (hbound : ∀ e, q.BoundKeepsM (onEnd e))
-    (honAnswer : ∀ j a v, q.LeaseKeepsM (onAnswer j a v) :=
-      by intro _ _ _; exact Queue.LeaseKeepsM.pure _ ()) :
+    (hwell : q.IdWell db) (hnc : q.KeyNoClash db)
+    (hlb : q.LeaseBound lease_max db)
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => q.LeaseKeeps t) (front f))
+    (honEnd : ∀ e, q.LeaseKeeps (onEnd e)) (hbound : ∀ e, q.BoundKeeps (onEnd e))
+    (honAnswer : ∀ j a v, q.LeaseKeeps (onAnswer j a v) :=
+      by intro _ _ _; exact Queue.LeaseKeeps.pure _ ()) :
     Proof q front cfg onEnd db outside onAnswer where
-  World db _ _ := q.IdWell db ∧ q.KeyNoClashM db ∧ q.LeaseBoundM lease_max db
+  World db _ _ := q.IdWell db ∧ q.KeyNoClash db ∧ q.LeaseBound lease_max db
   Claimed db _ j := Leased q db j
   Pair := LeaseApart
   Txn t := LeaseSafe q t
@@ -167,14 +167,14 @@ def leased (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw
   init := ⟨hwell, hnc, hlb⟩
   fronts f := (hfront f).imp fun _ ht => .of_keeps ht
   claims limit := fun _ _ _ _ _ _ _ hwell hnc hlb hrun =>
-    have h := claimDueM_leases q hclash_same cfg.jobs honEnd hbound limit hwell hnc hlb hrun
+    have h := claimDue_leases q hclash_same cfg.jobs honEnd hbound limit hwell hnc hlb hrun
     ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
   commit htxn hworld hrun hfits := leaseSafe_commit htxn hworld hrun hfits
   finish _ hworld hrun hfits :=
-    leaseSafe_commit (finishM_leaseSafe q hclash_same cfg.jobs honEnd _ _ _ onAnswer honAnswer)
+    leaseSafe_commit (finish_leaseSafe q hclash_same cfg.jobs honEnd _ _ _ onAnswer honAnswer)
       hworld hrun hfits
   claim hworld hrun _ :=
-    have h := claimDueM_leases q hclash_same cfg.jobs honEnd hbound _ hworld.1 hworld.2.1 hworld.2.2 hrun
+    have h := claimDue_leases q hclash_same cfg.jobs honEnd hbound _ hworld.1 hworld.2.1 hworld.2.2 hrun
     ⟨fun j hj => ⟨(h.2.2.2.2.1 j hj).1, fun _ hheld => apart_of_past (h.2.2.2.2.1 j hj).2 hheld⟩,
       h.2.2.2.2.2⟩
   send hworld _ := ⟨hworld, trivial, fun _ h => h, fun _ _ h => h, fun _ _ h => h⟩
@@ -202,53 +202,53 @@ theorem apart_filter {l : List (Job W)} (h : l.Pairwise LeaseApart) (p : Job W �
 every job done. -/
 theorem answered_commit [q.payload.Lawful] {β : Type} {t : TxnM S E β} {db db' : S} {d : Held W M D}
     {n : Nat} {moment : Moment} {ids : Nat → Int64} {a : β} {used : Nat}
-    (hkeeps : q.KeepsM t)
-    (hdone : ∀ j, q.DoneM db' j → Answered d j.run)
-    (hworld : q.IdWell db ∧ Below d n ∧ ∀ j, q.DoneM db j → Answered d j.run)
+    (hkeeps : q.Keeps t)
+    (hdone : ∀ j, q.Done db' j → Answered d j.run)
+    (hworld : q.IdWell db ∧ Below d n ∧ ∀ j, q.Done db j → Answered d j.run)
     (hrun : t.run moment ids 0 db = .ok (a, db', used)) :
-    (q.IdWell db' ∧ Below d n ∧ ∀ j, q.DoneM db' j → Answered d j.run) ∧
-      (∀ j : Job W, q.HasM db j.run j.work → q.HasM db' j.run j.work) ∧
+    (q.IdWell db' ∧ Below d n ∧ ∀ j, q.Done db' j → Answered d j.run) ∧
+      (∀ j : Job W, q.Has db j.run j.work → q.Has db' j.run j.work) ∧
       ∀ (j : Job W) (v : Verdict),
-        q.HasM db j.run j.work ∧ (v = .ok → Answered d j.run) →
-        q.HasM db' j.run j.work ∧ (v = .ok → Answered d j.run) :=
+        q.Has db j.run j.work ∧ (v = .ok → Answered d j.run) →
+        q.Has db' j.run j.work ∧ (v = .ok → Answered d j.run) :=
   have hk := hkeeps _ _ _ _ _ _ _ hworld.1 hrun
   ⟨⟨hk.1, hworld.2.1, hdone⟩, fun _ h => hk.2 _ _ h, fun _ _ h => ⟨hk.2 _ _ h.1, h.2⟩⟩
 
 /-- The proof that a job recorded done had the call of its run answered. The application's
 transactions and the finish's hooks keep every job of the table and record none done, and the
 outside records the answers the worker reads as `ok` (`Records`). -/
-def answered [q.payload.Lawful] (hwell : q.IdWell db) (hnone : ∀ j, ¬ q.DoneM db j)
+def answered [q.payload.Lawful] (hwell : q.IdWell db) (hnone : ∀ j, ¬ q.Done db j)
     (hrecords : Records outside fun a => decide (cfg.classify a = .ok))
-    (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM t ∧ q.KeepsDoneM t) (front f))
-    (honEnd : ∀ e, q.KeepsM (onEnd e))
-    (hhook : ∀ e, q.KeepsDoneM (onEnd e))
-    (honAnswer : ∀ j a v, q.KeepsM (onAnswer j a v) := by intro _ _ _; exact Queue.KeepsM.pure _ ())
-    (honAnswerDone : ∀ j a v, q.KeepsDoneM (onAnswer j a v) :=
-      by intro _ _ _; exact Queue.KeepsDoneM.pure _ ()) :
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => q.Keeps t ∧ q.KeepsDone t) (front f))
+    (honEnd : ∀ e, q.Keeps (onEnd e))
+    (hhook : ∀ e, q.KeepsDone (onEnd e))
+    (honAnswer : ∀ j a v, q.Keeps (onAnswer j a v) := by intro _ _ _; exact Queue.Keeps.pure _ ())
+    (honAnswerDone : ∀ j a v, q.KeepsDone (onAnswer j a v) :=
+      by intro _ _ _; exact Queue.KeepsDone.pure _ ()) :
     Proof q front cfg onEnd db outside onAnswer where
-  World db d n := q.IdWell db ∧ Below d n ∧ ∀ j, q.DoneM db j → Answered d j.run
-  Claimed db _ j := q.HasM db j.run j.work
+  World db d n := q.IdWell db ∧ Below d n ∧ ∀ j, q.Done db j → Answered d j.run
+  Claimed db _ j := q.Has db j.run j.work
   Sent d id j := Routed d id j.run
-  May db d j v := q.HasM db j.run j.work ∧ (v = .ok → Answered d j.run)
-  Txn t := q.KeepsM t ∧ q.KeepsDoneM t
+  May db d j v := q.Has db j.run j.work ∧ (v = .ok → Answered d j.run)
+  Txn t := q.Keeps t ∧ q.KeepsDone t
   symm _ := trivial
   init := ⟨hwell, by simp [Below, hrecords.init], fun j hj => absurd hj (hnone j)⟩
   fronts := hfront
   claims limit :=
-    ⟨claimDueM_keeps q cfg.jobs honEnd limit,
-      claimDueM_keepsDone q cfg.jobs hhook limit⟩
+    ⟨claimDue_keeps q cfg.jobs honEnd limit,
+      claimDue_keepsDone q cfg.jobs hhook limit⟩
   commit htxn hworld hrun _ :=
     answered_commit htxn.1 (fun j hj =>
       let ⟨j₀, hj₀, hsame⟩ := htxn.2 _ _ _ _ _ _ _ hrun j hj
       hsame ▸ hworld.2.2 j₀ hj₀) hworld hrun
   finish hmay hworld hrun _ :=
-    answered_commit (finishM_keeps q cfg.jobs honEnd _ _ _ onAnswer honAnswer) (fun j hj =>
-      match finishM_done q cfg.jobs hhook _ _ _ onAnswer honAnswerDone hmay.1 hrun hj with
+    answered_commit (finish_keeps q cfg.jobs honEnd _ _ _ onAnswer honAnswer) (fun j hj =>
+      match finish_done q cfg.jobs hhook _ _ _ onAnswer honAnswerDone hmay.1 hrun hj with
       | .inl ⟨j₀, hj₀, hsame⟩ => hsame ▸ hworld.2.2 j₀ hj₀
       | .inr ⟨hv, hsame⟩ => hsame ▸ hmay.2 hv) hworld hrun
   claim hworld hrun _ :=
     ⟨fun j hj =>
-      ⟨claimDueM_has q cfg.jobs honEnd _
+      ⟨claimDue_has q cfg.jobs honEnd _
         hworld.1 hrun j hj, fun _ _ => trivial⟩, List.pairwise_of_forall fun _ _ => trivial⟩
   send hworld _ :=
     have h := hrecords.receive hworld.2.1
@@ -275,11 +275,11 @@ received is for a job of the table under one of its runs so far, and the outside
 one effect for each run. -/
 theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)] (I : S → Prop) (hI : I db)
     (hwell : q.IdWell db) (hslotted : Idempotent.Slotted outside)
-    (hfront : ∀ f, Service.Front (fun {_} t => Safe I q t) (front f))
-    (hclaim : ∀ limit, (claimDueM q cfg.jobs onEnd limit).Preserves I)
-    (hfinish : ∀ job verdict answer, (finishM q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
-    (honEnd : ∀ e, q.KeepsM (onEnd e))
-    (honAnswer : ∀ j a v, q.KeepsM (onAnswer j a v) := by intro _ _ _; exact Queue.KeepsM.pure _ ()) :
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => Safe I q t) (front f))
+    (hclaim : ∀ limit, (claimDue q cfg.jobs onEnd limit).Preserves I)
+    (hfinish : ∀ job verdict answer, (finish q cfg.jobs onEnd job verdict answer onAnswer).Preserves I)
+    (honEnd : ∀ e, q.Keeps (onEnd e))
+    (honAnswer : ∀ j a v, q.Keeps (onAnswer j a v) := by intro _ _ _; exact Queue.Keeps.pure _ ()) :
     (Service.model (theApp)).toSpec.Invariant fun s =>
       ClaimedOnly (World.view q s) = true ∧ OncePerRun (World.view q s) = true := by
   intro s hs
@@ -287,7 +287,7 @@ theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq 
     calls_claimed (workers := workers) (answers := answers) (todo := todo) (events := events)
       (faults := faults) (idleRounds := idleRounds) (tasks_max := tasks_max) (onAnswer := onAnswer)
       I hI hwell hslotted hfront hclaim hfinish honEnd honAnswer s hs
-  have hslot : ∀ slot ∈ s.outside.slots, ∃ run, slot.key = some run ∧ q.HasM s.db run slot.request :=
+  have hslot : ∀ slot ∈ s.outside.slots, ∃ run, slot.key = some run ∧ q.Has s.db run slot.request :=
     fun slot hmem => hgood (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hmem, rfl⟩)
   refine ⟨?_, ?_⟩
   · simp only [ClaimedOnly, World.view, List.all_eq_true, List.any_eq_true]
@@ -329,12 +329,12 @@ two hold one lease of one job, whatever the row has. -/
 theorem oneLease [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
     (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
       q.ref.clashes (m.update id (fun _ => r')).2 v = q.ref.clashes m v)
-    (hwell : q.IdWell db) (hnc : q.KeyNoClashM db)
-    (hlb : q.LeaseBoundM lease_max db)
-    (hfront : ∀ f, Service.Front (fun {_} t => q.LeaseKeepsM t) (front f))
-    (honEnd : ∀ e, q.LeaseKeepsM (onEnd e)) (hbound : ∀ e, q.BoundKeepsM (onEnd e))
-    (honAnswer : ∀ j a v, q.LeaseKeepsM (onAnswer j a v) :=
-      by intro _ _ _; exact Queue.LeaseKeepsM.pure _ ()) :
+    (hwell : q.IdWell db) (hnc : q.KeyNoClash db)
+    (hlb : q.LeaseBound lease_max db)
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => q.LeaseKeeps t) (front f))
+    (honEnd : ∀ e, q.LeaseKeeps (onEnd e)) (hbound : ∀ e, q.BoundKeeps (onEnd e))
+    (honAnswer : ∀ j a v, q.LeaseKeeps (onAnswer j a v) :=
+      by intro _ _ _; exact Queue.LeaseKeeps.pure _ ()) :
     ((Service.model (theApp)).constrainedSpec fun s => fits q s.db).Invariant fun s =>
       OneLease (World.view q s) = true ∧ LeasesApart (World.view q s) = true := by
   intro s hs
@@ -375,14 +375,14 @@ whose transactions keep every job of the table and record none done, with an out
 records the answers the worker reads as `ok`: a job recorded done had the call of its run
 answered, whatever crashes, fails, is not answered or commits late. -/
 theorem doneAnswered [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq (F ⊕ Of W)]
-    (hwell : q.IdWell db) (hnone : ∀ j, ¬ q.DoneM db j)
+    (hwell : q.IdWell db) (hnone : ∀ j, ¬ q.Done db j)
     (hrecords : Records outside fun a => decide (cfg.classify a = .ok))
-    (hfront : ∀ f, Service.Front (fun {_} t => q.KeepsM t ∧ q.KeepsDoneM t) (front f))
-    (honEnd : ∀ e, q.KeepsM (onEnd e))
-    (hhook : ∀ e, q.KeepsDoneM (onEnd e))
-    (honAnswer : ∀ j a v, q.KeepsM (onAnswer j a v) := by intro _ _ _; exact Queue.KeepsM.pure _ ())
-    (honAnswerDone : ∀ j a v, q.KeepsDoneM (onAnswer j a v) :=
-      by intro _ _ _; exact Queue.KeepsDoneM.pure _ ()) :
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => q.Keeps t ∧ q.KeepsDone t) (front f))
+    (honEnd : ∀ e, q.Keeps (onEnd e))
+    (hhook : ∀ e, q.KeepsDone (onEnd e))
+    (honAnswer : ∀ j a v, q.Keeps (onAnswer j a v) := by intro _ _ _; exact Queue.Keeps.pure _ ())
+    (honAnswerDone : ∀ j a v, q.KeepsDone (onAnswer j a v) :=
+      by intro _ _ _; exact Queue.KeepsDone.pure _ ()) :
     (Service.model (theApp)).toSpec.Invariant fun s => DoneAnswered (World.view q s) = true := by
   intro s hs
   have hworld := (((answered (front := front) (onAnswer := onAnswer) hwell hnone hrecords hfront

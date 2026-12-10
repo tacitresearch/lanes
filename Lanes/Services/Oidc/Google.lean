@@ -16,7 +16,7 @@ first (`OAuth.Identity.under`). The scope `profile` is asked for by default, for
 
 @[expose] public section
 
-namespace Google
+namespace Lanes.Oidc.Google
 
 open Lanes.OAuth
 
@@ -29,4 +29,4 @@ def provider (scopes : List String := ["openid", "email", "profile"]) : Provider
   scopes
   source := .idToken issuers "https://www.googleapis.com/oauth2/v3/certs"
 
-end Google
+end Lanes.Oidc.Google

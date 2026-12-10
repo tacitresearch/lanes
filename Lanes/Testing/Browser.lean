@@ -29,7 +29,7 @@ namespace Lanes.Testing
 open Lanes.Http Std Std.Async
 
 /-- A cookie the browser keeps. -/
-structure Kept where
+structure Browser.Cookie where
   name : String
   value : String
   path : String := "/"
@@ -75,7 +75,7 @@ structure Browser where
   /-- Whether the site is reached over a secure channel, where `Secure` cookies are kept and
   sent. -/
   secure : Bool
-  cookies : IO.Ref (List Kept)
+  cookies : IO.Ref (List Browser.Cookie)
   timeout_ms : Nat := 15000
   /-- How many redirects within the site a request follows. -/
   redirects : Nat := 0
@@ -113,8 +113,8 @@ def expiry (attrs : List String) (now_ms : Nat) : Option Int :=
 and whether it expires at once, so that one the browser has is dropped. `none` when a browser
 ignores it: no name, a `Domain` `host` is not under, `Secure` over a channel that is not, or a
 `__Secure-` or `__Host-` name without what its prefix requires. -/
-def Kept.parse (host : String) (secure : Bool) (now_ms : Nat) (header : String) :
-    Option (Kept × Bool) := do
+def Browser.Cookie.parse (host : String) (secure : Bool) (now_ms : Nat) (header : String) :
+    Option (Browser.Cookie × Bool) := do
   let parts := (header.splitOn ";").map (·.trimAscii.toString)
   let first ← parts.head?
   let name := (first.takeWhile (· != '=')).toString
@@ -131,26 +131,27 @@ def Kept.parse (host : String) (secure : Bool) (now_ms : Nat) (header : String) 
   if (name.startsWith "__Secure-" || name.startsWith "__Host-") && !isSecure then none
   if name.startsWith "__Host-" && (!hostOnly || path != "/") then none
   let expires := expiry attrs now_ms
-  let kept : Kept :=
+  let cookie : Browser.Cookie :=
     { name, value, path, domain, hostOnly, expires_ms := expires.map Int.toNat, secure := isSecure }
-  return (kept, expires.any (· ≤ (now_ms : Int)))
+  return (cookie, expires.any (· ≤ (now_ms : Int)))
 
 /-- Whether a cookie of `path` goes with a request for `segments`. -/
-def Kept.covers (c : Kept) (segments : List String) : Bool :=
+def Browser.Cookie.covers (c : Browser.Cookie) (segments : List String) : Bool :=
   let target := "/" ++ "/".intercalate segments
   c.path == "/" || target == c.path || target.startsWith (c.path ++ "/")
 
-def Kept.live (c : Kept) (now_ms : Nat) : Bool := c.expires_ms.all (now_ms < ·)
+def Browser.Cookie.live (c : Browser.Cookie) (now_ms : Nat) : Bool := c.expires_ms.all (now_ms < ·)
 
 /-- Whether the cookie goes with a request for `segments` to `host` at `now_ms`, over a channel
 `secure` or not. -/
-def Kept.goesTo (c : Kept) (host : String) (secure : Bool) (now_ms : Nat)
+def Browser.Cookie.goesTo (c : Browser.Cookie) (host : String) (secure : Bool) (now_ms : Nat)
     (segments : List String) : Bool :=
   (if c.hostOnly then c.domain == host else domainMatch host c.domain)
     && (secure || !c.secure) && c.live now_ms && c.covers segments
 
 /-- The same cookie: one of that name, domain and path replaces it. -/
-def Kept.same (c d : Kept) : Bool := c.name == d.name && c.domain == d.domain && c.path == d.path
+def Browser.Cookie.same (c d : Browser.Cookie) : Bool :=
+  c.name == d.name && c.domain == d.domain && c.path == d.path
 
 /-- The value of a cookie of that name the browser holds and that has not expired. -/
 def Browser.cookie (b : Browser) (name : String) : IO (Option String) := do
@@ -159,7 +160,7 @@ def Browser.cookie (b : Browser) (name : String) : IO (Option String) := do
 
 /-- Keeps a cookie as if the site had set it, replacing the same one; an empty `domain` is the
 browser's site. -/
-def Browser.keep (b : Browser) (c : Kept) : IO Unit := do
+def Browser.keep (b : Browser) (c : Browser.Cookie) : IO Unit := do
   let c := if c.domain.isEmpty then { c with domain := b.site } else c
   b.cookies.modify fun cs => cs.filter (!·.same c) ++ [c]
 
@@ -170,7 +171,7 @@ def Browser.record (b : Browser) (r : Response) : IO Unit := do
   let now ← b.clock
   for (n, v) in r.headers do
     if n == "set-cookie" then
-      if let some (c, cleared) := Kept.parse b.site b.secure now v then
+      if let some (c, cleared) := Browser.Cookie.parse b.site b.secure now v then
         if cleared then b.cookies.modify (·.filter (!·.same c))
         else b.keep c
 

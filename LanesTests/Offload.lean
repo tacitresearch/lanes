@@ -101,7 +101,7 @@ private instance : BEq (Pool Nat) where
 private instance : Hashable (Pool Nat) where
   hash p := mixHash (hash p.next) (hash p.flying)
 
-private instance : Hashable (Outcome Unit) where
+private instance : Hashable (Ran Unit) where
   hash
     | .done () => 1
     | .failed => 2
@@ -165,6 +165,7 @@ def tests (_ : Unit) : List (String × Bool) :=
     ("offload: a thread runs a call's work only before the stop and while its request waits",
       runs false true && !runs true true && !runs false false && !runs true false),
     ("offload: the work's result and its error are each the outcome they name",
-      outcome (.ok 1 : Except Unit Nat) == .done 1 && outcome (.error () : Except Unit Nat) == .failed) ]
+      ran (.ok 1 : Except Unit Nat) == .done 1 && ran (.error () : Except Unit Nat) == .failed
+        && (Ran.done 1).outcome == .done 1 && (Ran.failed : Ran Nat).outcome == .failed) ]
 
 end LanesTests.Offload

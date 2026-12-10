@@ -15,13 +15,13 @@ import all Lanes.Db.Migration
 
 namespace Lanes.Db
 
-private theorem holds_append (db : Db) (more : List (String × List Row)) (name : String) :
-    ({ tables := db.tables ++ more } : Db).holds name = (db.holds name || more.any (·.1 == name)) := by
-  simp [Db.holds, List.any_append]
+private theorem holds_append (db : Raw) (more : List (String × List Row)) (name : String) :
+    ({ tables := db.tables ++ more } : Raw).holds name = (db.holds name || more.any (·.1 == name)) := by
+  simp [Raw.holds, List.any_append]
 
-private theorem rows_append (db : Db) (names : List String) (name : String) :
-    ({ tables := db.tables ++ names.map (·, []) } : Db).rows name = db.rows name := by
-  unfold Db.rows
+private theorem rows_append (db : Raw) (names : List String) (name : String) :
+    ({ tables := db.tables ++ names.map (·, []) } : Raw).rows name = db.rows name := by
+  unfold Raw.rows
   rw [List.lookup_append]
   cases h : db.tables.lookup name with
   | some _ => rfl
@@ -58,9 +58,9 @@ private theorem lookup_replace {α : Type} (l : List (String × α)) (n m : Stri
       · simp only [hmk]
         exact ih
 
-theorem Db.rows_setRows {db : Db} {n : String} (hn : db.holds n = true) (m : String)
+theorem Raw.rows_setRows {db : Raw} {n : String} (hn : db.holds n = true) (m : String)
     (rows : List Row) : (db.setRows n rows).rows m = if m = n then rows else db.rows m := by
-  unfold Db.setRows Db.rows
+  unfold Raw.setRows Raw.rows
   rw [lookup_replace]
   have ha : db.tables.any (·.1 == n) = true := hn
   by_cases hmn : m = n
@@ -68,16 +68,16 @@ theorem Db.rows_setRows {db : Db} {n : String} (hn : db.holds n = true) (m : Str
   · have hmn' : (m == n) = false := beq_false_of_ne hmn
     simp [hmn, hmn']
 
-theorem Db.rows_setRows_not_held {db : Db} {n : String} (hn : db.holds n = false) (m : String)
+theorem Raw.rows_setRows_not_held {db : Raw} {n : String} (hn : db.holds n = false) (m : String)
     (rows : List Row) : (db.setRows n rows).rows m = db.rows m := by
-  unfold Db.setRows Db.rows
+  unfold Raw.setRows Raw.rows
   rw [lookup_replace]
   have ha : db.tables.any (·.1 == n) = false := hn
   simp [ha]
 
-theorem Db.holds_create (db : Db) (schema : Schema) (name : String) :
+theorem Raw.holds_create (db : Raw) (schema : Schema) (name : String) :
     (db.create schema).holds name = (db.holds name || schema.any (·.name == name)) := by
-  unfold Db.create
+  unfold Raw.create
   rw [holds_append]
   cases h : db.holds name with
   | true => simp
@@ -92,18 +92,18 @@ theorem Db.holds_create (db : Db) (schema : Schema) (name : String) :
     · rintro ⟨t, ht, rfl⟩
       exact ⟨t.name, ⟨⟨t, ht, rfl⟩, h⟩, rfl⟩
 
-theorem Db.rows_create (db : Db) (schema : Schema) (name : String) :
+theorem Raw.rows_create (db : Raw) (schema : Schema) (name : String) :
     (db.create schema).rows name = db.rows name :=
   rows_append _ _ _
 
-private theorem Db.rows_mapRows {name : String} (f : Row → Row) {db : Db} (hn : db.holds name = true)
+private theorem Raw.rows_mapRows {name : String} (f : Row → Row) {db : Raw} (hn : db.holds name = true)
     (other : String) :
-    (Db.mapRows name f db).rows other = if other = name then (db.rows name).map f else db.rows other :=
-  Db.rows_setRows hn other _
+    (Raw.mapRows name f db).rows other = if other = name then (db.rows name).map f else db.rows other :=
+  Raw.rows_setRows hn other _
 
-theorem Db.holds_drop (db : Db) (dropped name : String) :
+theorem Raw.holds_drop (db : Raw) (dropped name : String) :
     (db.drop dropped).holds name = (name != dropped && db.holds name) := by
-  unfold Db.drop Db.holds
+  unfold Raw.drop Raw.holds
   apply Bool.eq_iff_iff.mpr
   simp only [List.any_eq_true, List.mem_filter, bne_iff_ne, beq_iff_eq, Bool.and_eq_true]
   constructor
@@ -112,13 +112,13 @@ theorem Db.holds_drop (db : Db) (dropped name : String) :
   · rintro ⟨hne, ⟨⟨k, rs⟩, hmem, rfl⟩⟩
     exact ⟨(k, rs), ⟨hmem, hne⟩, rfl⟩
 
-theorem Db.holds_rename (db : Db) (oldName newName name : String) :
+theorem Raw.holds_rename (db : Raw) (oldName newName name : String) :
     (db.rename oldName newName).holds name =
       if oldName == newName || !db.holds oldName then db.holds name
       else if name == newName then true
       else if name == oldName then false
       else db.holds name := by
-  unfold Db.rename
+  unfold Raw.rename
   split
   · rfl
   · rename_i hcond
@@ -128,7 +128,7 @@ theorem Db.holds_rename (db : Db) (oldName newName name : String) :
       cases h : db.holds oldName
       · exact absurd h hcond.2
       · rfl
-    unfold Db.holds
+    unfold Raw.holds
     simp only [List.any_map]
     apply Bool.eq_iff_iff.mpr
     simp only [List.any_eq_true, List.mem_filter, Function.comp_apply, bne_iff_ne, beq_iff_eq]
@@ -159,26 +159,26 @@ theorem Db.holds_rename (db : Db) (oldName newName name : String) :
 
 namespace MigrationOp
 
-private theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Db}
+private theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Raw}
     (htab : ∀ u ∈ schema, db.holds u.name = true) :
     ∀ u ∈ applySchema schema op, (applyLayout db op).holds u.name = true := by
   intro u hu
   cases op with
   | createTable t =>
     simp only [applySchema, List.mem_append, List.mem_filter, List.mem_singleton] at hu
-    simp only [applyLayout, Db.holds_create]
+    simp only [applyLayout, Raw.holds_create]
     rcases hu with ⟨hu, -⟩ | rfl
     · rw [htab u hu, Bool.true_or]
     · simp
   | dropTable name =>
     simp only [applySchema, List.mem_filter, bne_iff_ne] at hu
-    simp only [applyLayout, Db.holds_drop, Bool.and_eq_true, bne_iff_ne]
+    simp only [applyLayout, Raw.holds_drop, Bool.and_eq_true, bne_iff_ne]
     exact ⟨hu.2, htab u hu.1⟩
   | renameTable oldName newName =>
     simp only [applySchema, List.mem_map] at hu
     obtain ⟨v, hv, rfl⟩ := hu
     have hvd := htab v hv
-    simp only [applyLayout, Db.holds_rename]
+    simp only [applyLayout, Raw.holds_rename]
     by_cases hvo : v.name = oldName
     · simp only [hvo, beq_self_eq_true, ↓reduceIte]
       have ho : db.holds oldName = true := hvo ▸ hvd
@@ -220,7 +220,7 @@ private theorem tabled_applyLayout (op : MigrationOp) {schema : Schema} {db : Db
   | rawSql _ _ _ => exact htab u hu
   | createSequence _ _ => exact htab u hu
 
-theorem tabled_applyLayoutAll (ops : List MigrationOp) {schema : Schema} {db : Db}
+theorem tabled_applyLayoutAll (ops : List MigrationOp) {schema : Schema} {db : Raw}
     (htab : ∀ u ∈ schema, db.holds u.name = true) :
     ∀ u ∈ applySchemaAll ops schema, (applyLayoutAll ops db).holds u.name = true := by
   unfold applySchemaAll applyLayoutAll
@@ -237,33 +237,33 @@ namespace Migration
 /-- The rows of the table a column is added to are its rows before, each with the column's
 value after them. -/
 theorem rows_addColumn (name : String) (before : Table) (c : Column) (value : Value)
-    {admits : c.admits value = true} (db : Db) :
+    {admits : c.admits value = true} (db : Raw) :
     ((addColumn name before c value admits).apply db).rows before.name =
       (db.rows before.name).map (· ++ [value]) := by
   simp only [addColumn, ofOps, apply, MigrationOp.applyAll, MigrationOp.applyAllGo, MigrationOp.applyDb]
   cases hh : db.holds before.name with
   | true =>
-    rw [Db.rows_mapRows _ hh]
+    rw [Raw.rows_mapRows _ hh]
     simp
   | false =>
-    rw [Db.mapRows, Db.rows_setRows_not_held hh]
-    unfold Db.rows
+    rw [Raw.mapRows, Raw.rows_setRows_not_held hh]
+    unfold Raw.rows
     have hn : db.tables.any (·.1 == before.name) = false := hh
     rw [Lanes.lookup_none hn]
     rfl
 
 /-- The other tables keep their rows. -/
 theorem rows_addColumn_other (name : String) (before : Table) (c : Column) (value : Value)
-    {admits : c.admits value = true} (db : Db)
+    {admits : c.admits value = true} (db : Raw)
     {other : String} (hother : other ≠ before.name) :
     ((addColumn name before c value admits).apply db).rows other = db.rows other := by
   simp only [addColumn, ofOps, apply, MigrationOp.applyAll, MigrationOp.applyAllGo, MigrationOp.applyDb]
   cases hh : db.holds before.name with
   | true =>
-    rw [Db.rows_mapRows _ hh]
+    rw [Raw.rows_mapRows _ hh]
     simp [hother]
   | false =>
-    rw [Db.mapRows, Db.rows_setRows_not_held hh]
+    rw [Raw.mapRows, Raw.rows_setRows_not_held hh]
 
 end Migration
 

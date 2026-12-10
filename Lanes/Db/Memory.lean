@@ -33,7 +33,7 @@ private def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
 def next_max : Nat := 2 ^ 55 - 8
 
 structure State where
-  db : Db
+  db : Raw
   /-- The number of the next call. A process's calls are numbered from where it begins, so that
   no other process gives their ids. -/
   next : Nat
@@ -79,7 +79,7 @@ end Held
 `Change`s and read `Span`s along with the number of `freshId`s consumed. -/
 def runDbMTracked {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool)
     (moment : Moment) (ids : Nat → Int64) :
-    DbM eff S E α → Nat → Db → Except (SqlError E) (α × Db × Nat × List Change × List Span)
+    DbM eff S E α → Nat → Raw → Except (SqlError E) (α × Raw × Nat × List Change × List Span)
   | .pure a, i, db => .ok (a, db, i, [], [])
   | .abort e, _, _ => .error (.aborted e)
   | .moment k, i, db => runDbMTracked trackChanges moment ids (k moment) i db
@@ -138,7 +138,7 @@ def Held.txn {S E α : Type} [Tables S] (trackChanges : Bool) (moment : Moment) 
 
 /-- A live query's one attempt on `db` after `commits` commits: its answer, the count as its
 version, and the spans it read. -/
-def watched {S E α : Type} [Tables S] (q : QueryM S E α) (moment : Moment) (db : Db) (commits : Nat) :
+def watched {S E α : Type} [Tables S] (q : QueryM S E α) (moment : Moment) (db : Raw) (commits : Nat) :
     Attempt E (α × Version × List Span) :=
   ended ((runDbMTracked false moment (fun _ => 0) q 0 db).map
     fun (a, _, _, _, spans) => (a, Version.ofCount commits, spans))

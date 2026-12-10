@@ -111,27 +111,4 @@ def keptLines (comments : String) : List Nat :=
     let lower := line.toLower
     if keptWords.any fun w => (lower.splitOn w).length > 1 then some (k + 1) else none
 
-/-- `X Y` lines: the twins that were there when the check began. `lanes lint --fix` removes a
-line whose pair is gone, and never adds one. -/
-def baselinePath : String := "LanesCli/twins-baseline.txt"
-
-/-- `path count` lines: the comments with `keptWords` each file of `Lanes/` may have. -/
-def keptBaselinePath : String := "LanesCli/kept-baseline.txt"
-
-/-- The pairs, and the lines, from 1, that are none or give a pair again. -/
-def parseBaseline (text : String) : List (String × String) × List Nat := Id.run do
-  let mut entries := #[]
-  let mut unreadable := #[]
-  for (line, k) in (text.splitOn "\n").zipIdx do
-    if line.isEmpty then continue
-    match line.splitOn " " with
-    | [a, b] =>
-      if entries.contains (a, b) then unreadable := unreadable.push (k + 1)
-      else entries := entries.push (a, b)
-    | _ => unreadable := unreadable.push (k + 1)
-  return (entries.toList, unreadable.toList)
-
-def renderBaseline (entries : List (String × String)) : String :=
-  String.join (entries.map fun (a, b) => s!"{a} {b}\n")
-
 end Lanes.Cli.Twins

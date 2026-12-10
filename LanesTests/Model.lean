@@ -88,7 +88,7 @@ private def counterProps : List (Lanes.Check.Property Nat) :=
 
 private def counterSearchReport : Lanes.Check.Report Nat Bool :=
   Lanes.Check.search counterModel counterProps
-    { maxStates := 5000 } (fun _ => "ev") []
+    { states_max := 5000 } (fun _ => "ev") []
 
 private theorem counter_search_sound_bridge
     (hf : counterSearchReport.failure = none) (hc : counterSearchReport.complete = true) :
@@ -108,7 +108,7 @@ private def boundedCounterReport : Lanes.Check.Report (Nat × Nat) Bool :=
   Lanes.Check.search boundedCounterModel
     [ .always "sum_le_budget" (fun wd => wd.1 + wd.2 ≤ 2),
       .sometimes "spent_all" (fun wd => wd.1 == 2 && wd.2 == 0) ]
-    { maxStates := 2000 }
+    { states_max := 2000 }
     (fun _ => "ev") []
 
 private def echoServer : Rpc.Server Nat String String Empty where

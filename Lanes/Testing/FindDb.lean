@@ -10,13 +10,13 @@ public import Lanes.Db.Columns
 public import Lanes.Db.DbM
 public import Std.Data.HashSet
 
-/-! Shared row-group helpers for migration checks (`FindMigration`) and typed `TableMap`/`DbM` counterexample search (`Find.Typed`). -/
+/-! Shared row-group helpers for migration checks (`FindMigration`) and typed `TableMap`/`DbM` counterexample search (`Find.Db`). -/
 
 @[expose] public section
 
 namespace Lanes.Find
 
-open Db
+open Lanes.Db
 
 /-- A row that may be in a table, and whether it is, once that is decided. -/
 structure Cell where
@@ -66,7 +66,7 @@ def firstByKey (t : Table) (rows : List Row) : List Row :=
     if seen.contains (t.keyOf r) then (seen, kept) else (seen.insert (t.keyOf r), r :: kept)).2.reverse
 
 /-- Without the rows that do not read back. -/
-def typed {K α : Type} (g : Group) (t : TableCodec K α) : Group :=
+def db {K α : Type} (g : Group) (t : TableCodec K α) : Group :=
   { g with cells := g.cells.filter fun c => (t.ofRow c.row).isSome }
 
 /-- The rows of these values. -/
@@ -95,13 +95,13 @@ def showKey (t : Table) (k : Row) : String := ", ".intercalate (k.map showValue)
 
 /-- The rows of a database. A row of `other` that is not in it is not printed, and one not in
 `other` is marked. -/
-def showDb (tables : List Group) (db : Db) (other : Db := db) : List String :=
+def showDb (tables : List Group) (db : Lanes.Db.Raw) (other : Lanes.Db.Raw := db) : List String :=
   tables.flatMap fun g => (db.rows g.table.name).map fun r =>
     (if (other.rows g.table.name).contains r then "" else "* ") ++ s!"{g.table.name} {showRow g.table r}"
 
 /-! ## Typed `TableMap` / `DbM` counterexample search -/
 
-namespace Typed
+namespace Db
 
 /-- Convert a finite list of candidate ids into a total id stream for `DbM.run`. -/
 def idStream (ids : List Int64) : Nat → Int64 :=
@@ -110,7 +110,7 @@ def idStream (ids : List Int64) : Nat → Int64 :=
 /-- A concrete typed database satisfying `cs` on which a `DbM .write` handler commits a post-state
 violating `cs`. -/
 structure Counterexample {S E Q A : Type} [Lanes.Db.Tables S] (h : Moment → Q → DbM .write S E A)
-    (cs : List (Db.Invariant S)) where
+    (cs : List (Lanes.Db.Invariant S)) where
   before : S
   moment : Moment
   ids : List Int64
@@ -122,11 +122,11 @@ structure Counterexample {S E Q A : Type} [Lanes.Db.Tables S] (h : Moment → Q 
   runs : (h moment request).run moment (idStream ids) 0 before = .ok (answer, after, nextId)
   breaks : ¬ All cs after
 
-/-- Generate every key-unique `TableMap K V` with at most `maxRows` entries chosen from
+/-- Generate every key-unique `TableMap K V` with at most `rows_max` entries chosen from
 `candidates`. -/
-def tableMaps {K V : Type} [DecidableEq K] (candidates : List (K × V)) (maxRows : Nat) :
+def tableMaps {K V : Type} [DecidableEq K] (candidates : List (K × V)) (rows_max : Nat) :
     List (TableMap K V) :=
-  go candidates TableMap.empty maxRows
+  go candidates TableMap.empty rows_max
 where
   go : List (K × V) → TableMap K V → Nat → List (TableMap K V)
     | [], acc, _ => [acc]
@@ -146,7 +146,7 @@ def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) 
 /-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`. -/
 structure Problem (S Q A : Type) [Lanes.Db.Tables S] (E : Type := String) where
   handler : Moment → Q → DbM .write S E A
-  invariants : List (Db.Invariant S)
+  invariants : List (Lanes.Db.Invariant S)
   dbs : List S
   requests : List Q
   moments : List Moment := sampleMoments
@@ -211,6 +211,6 @@ def toSearch [BEq S] [Repr Q] (name : String) : Search where
 
 end Problem
 
-end Typed
+end Db
 
 end Lanes.Find

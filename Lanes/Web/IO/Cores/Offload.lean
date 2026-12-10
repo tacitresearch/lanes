@@ -115,7 +115,7 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref 
     (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool OffloadWaiter))
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))
     (wake waker : UInt32) (holders : IO.Ref Nat) (work : IO β)
-    (tell : Offload.Told β → BaseIO Unit) : BaseIO (BaseIO Unit) := do
+    (tell : Offload.Outcome β → BaseIO Unit) : BaseIO (BaseIO Unit) := do
   let stopped ← stopped.get
   let taken ← offloaded.modifyGet fun n =>
     match Offload.take stopped max n with
@@ -126,8 +126,8 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref 
     return pure ()
   let due_ms := (← now_ms.get) + timeout_ms
   let cancelled ← IO.mkRef false
-  let outcome ← IO.mkRef (Offload.Outcome.failed : Offload.Outcome β)
-  let landedTell : BaseIO Unit := do tell (← outcome.get).told
+  let ran ← IO.mkRef (Offload.Ran.failed : Offload.Ran β)
+  let landedTell : BaseIO Unit := do tell (← ran.get).outcome
   let (id, pool) := Offload.start (landedTell, tell .expired, tell .stopped, cancelled) (← calls.get)
   calls.set pool
   callDeadlines.modify (·.push due_ms id)
@@ -136,7 +136,7 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref 
     due_ms
     cancelled
     run := do
-      outcome.set (Offload.outcome (← work.toBaseIO))
+      ran.set (Offload.ran (← work.toBaseIO))
       landed.modify (·.push id)
       -- Given back before the wake, so a request the result's answer lets the client send finds
       -- the place free.
@@ -163,7 +163,7 @@ def offloadWith {β : Type} (phase : IO.Ref Nat) (offloaded : IO.Ref Nat)
     (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool OffloadWaiter))
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))
     (wake waker : UInt32) (holders : IO.Ref Nat) (work : IO β)
-    (tell : Offload.Told β → BaseIO Unit) : BaseIO Unit :=
+    (tell : Offload.Outcome β → BaseIO Unit) : BaseIO Unit :=
   discard <| offloadCancellableWith phase offloaded jobs max timeout_ms stopped now_ms calls
     callDeadlines landed wake waker holders work tell
 

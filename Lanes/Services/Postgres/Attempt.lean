@@ -11,8 +11,8 @@ public import Lanes.Db.DbM
 public import Lanes.Db.Version
 public import Lanes.Db.LiveCodec
 
-/-! One attempt of a `DbM` transaction on a PostgreSQL connection (`Typed.DbMLiveStage`), which
-the typed store's driver, `DbMCore` in `Lanes/Services/Postgres/IO/Core.lean`, runs. -/
+/-! One attempt of a `DbM` transaction on a PostgreSQL connection (`Postgres.LiveStage`), which
+the typed store's driver, `Postgres.Core` in `Lanes/Services/Postgres/IO/Core.lean`, runs. -/
 
 @[expose] public section
 
@@ -116,9 +116,6 @@ theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [Table
   simp only [collect, hl, hrt, decide_eq_false (Nat.not_le.mpr hover), Bool.and_false]
   exact ⟨_, rfl⟩
 
-namespace Typed
-
-
 /-! ## Live tracking (`watchQuery` + `lanes_announced` via `RETURNING`) -/
 
 /-- Rewrite a write `SqlOp` on a live table to include `RETURNING` columns so exact row changes
@@ -166,7 +163,7 @@ private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
 /-- Live-capable `DbM` attempt stage: supports both regular `QueryM`/`TxnM` (announcing writes
 touching `liveTables` into `lanes_announced` before `COMMIT`) and `watchQuery` (capturing
 `pg_current_snapshot()` at `BEGIN` and read `Span`s) with typed domain abort `E`. -/
-inductive DbMLiveStage (eff : Effect) (S E α : Type) [Tables S] where
+inductive LiveStage (eff : Effect) (S E α : Type) [Tables S] where
   | snapshot (t : DbM eff S E α)
   | single (orig execOp : SqlOp) (resume : List SqlResult → Except String (DbM eff S E α))
       (slot : Nat) (changed : List Change) (seen : Option Seen) (spans : List Span)
@@ -178,21 +175,21 @@ inductive DbMLiveStage (eff : Effect) (S E α : Type) [Tables S] where
   | commit (a : α) (spans : List Span) (version : Option Version)
   | rollback (ended : Attempt E (α × Option Version × List Span))
 
-namespace DbMLiveStage
+namespace LiveStage
 
 inductive Step (eff : Effect) (S E α : Type) [Tables S] where
-  | send (request : Request) (stage : DbMLiveStage eff S E α)
+  | send (request : Request) (stage : LiveStage eff S E α)
   | needId (slot : Nat) (k : Int64 → DbM eff S E α) (inTx : Bool)
       (changed : List Change) (seen : Option Seen) (spans : List Span) (version : Option Version)
   | done (attempt : Attempt E (α × Option Version × List Span))
 
 def stageError {eff : Effect} {S E α : Type} [Tables S] :
-    DbMLiveStage eff S E α → Attempt E (α × Option Version × List Span)
+    LiveStage eff S E α → Attempt E (α × Option Version × List Span)
   | .commit .. => .unknown
   | .rollback ended => ended
   | .snapshot _ | .single .. | .batch .. | .announce .. => .dropped
 
-def isCommit {eff : Effect} {S E α : Type} [Tables S] : DbMLiveStage eff S E α → Bool
+def isCommit {eff : Effect} {S E α : Type} [Tables S] : LiveStage eff S E α → Bool
   | .commit .. => true
   | .snapshot _ | .single .. | .batch .. | .announce .. | .rollback _ => false
 
@@ -250,7 +247,7 @@ def beginWatch {S E α : Type} [Tables S] (t : QueryM S E α) : Step .read S E �
 
 def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)
     (liveTables : List String) (trackChanges trackSpans : Bool) :
-    DbMLiveStage eff S E α → Reply → Step eff S E α
+    LiveStage eff S E α → Reply → Step eff S E α
   | .snapshot t, reply =>
     match Stage.oneText (A := α × Option Version × List Span) reply with
     | .ok snap =>
@@ -288,7 +285,7 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
   | .rollback ended, _ => .done ended
 
 /-- No stage waits for the `ROLLBACK` of an attempt that committed. -/
-def Open {eff : Effect} {S E α : Type} [Tables S] : DbMLiveStage eff S E α → Prop
+def Open {eff : Effect} {S E α : Type} [Tables S] : LiveStage eff S E α → Prop
   | .rollback (.committed _) => False
   | _ => True
 
@@ -372,7 +369,7 @@ theorem advance_committed {iso : Isolation} {m : Moment} {liveTables : List Stri
 theorem advance_begins {iso : Isolation} {m : Moment} {liveTables : List String}
     {trackChanges : Bool} {slot : Nat} {changed : List Change} {seen : Option Seen}
     {spans : List Span} {version : Option Version} {t : DbM eff S E α}
-    {request : Request} {stage : DbMLiveStage eff S E α}
+    {request : Request} {stage : LiveStage eff S E α}
     (h : advance iso m liveTables trackChanges false slot changed seen spans version t
       = .send request stage) : Begins iso request := by
   revert h
@@ -431,7 +428,7 @@ private theorem replyBatch_error {E A : Type} {ops : List SqlOp} {r : Reply} {en
   all_goals (cases h; simp)
 
 theorem next_open (iso : Isolation) (m : Moment) (liveTables : List String)
-    (trackChanges trackSpans : Bool) (stage : DbMLiveStage eff S E α) (reply : Reply) :
+    (trackChanges trackSpans : Bool) (stage : LiveStage eff S E α) (reply : Reply) :
     (stage.next iso m liveTables trackChanges trackSpans reply).Open := by
   cases stage with
   | snapshot t =>
@@ -465,7 +462,7 @@ theorem next_open (iso : Isolation) (m : Moment) (liveTables : List String)
 
 /-- An attempt in a transaction ends committed only on reply `committed` to its `COMMIT`. -/
 theorem next_committed {iso : Isolation} {m : Moment} {liveTables : List String}
-    {trackChanges trackSpans : Bool} {stage : DbMLiveStage eff S E α} {reply : Reply}
+    {trackChanges trackSpans : Bool} {stage : LiveStage eff S E α} {reply : Reply}
     {v : α × Option Version × List Span} (hopen : stage.Open)
     (h : stage.next iso m liveTables trackChanges trackSpans reply = .done (.committed v)) :
     stage = .commit v.1 v.2.2 v.2.1 ∧ reply = .committed := by
@@ -518,11 +515,9 @@ theorem next_committed {iso : Isolation} {m : Moment} {liveTables : List String}
 /-- A `COMMIT` that is answered `committed` ends the attempt committed. -/
 theorem next_commit (iso : Isolation) (m : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool) (a : α) (spans : List Span) (version : Option Version) :
-    (DbMLiveStage.commit (eff := eff) (S := S) (E := E) a spans version).next iso m liveTables
+    (LiveStage.commit (eff := eff) (S := S) (E := E) a spans version).next iso m liveTables
       trackChanges trackSpans .committed = .done (.committed (a, version, spans)) := rfl
 
-end DbMLiveStage
-
-end Typed
+end LiveStage
 
 end Lanes.Postgres

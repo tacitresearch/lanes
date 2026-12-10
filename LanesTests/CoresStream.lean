@@ -30,7 +30,8 @@ def answering : Router Unit CoreCmd :=
     endpoints := [
       { name := "stream"
         method := .get
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
@@ -40,12 +41,13 @@ def answering : Router Unit CoreCmd :=
           | _ => none }] }).mount (U := Unit) {
     prefixSegs := ["sink"]
     rateLimit := some {
-      config := { bucket := { count := 3, period_ms := 600000, burst := 3 }, maxKeys := 8, sweep_ms := 600000 }
+      config := { bucket := { count := 3, period_ms := 600000, burst := 3 }, keys_max := 8, sweep_ms := 600000 }
       keyOf := fun _ _ => some "sink" }
     endpoints := [
       { name := "sink"
         method := .post
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun _ => some fun _ _ => .done (.response (.text "sunk\n")) }] }
 
@@ -111,7 +113,8 @@ def queried : Router Unit CoreCmd String Unit Unit :=
     endpoints := [
       { name := "queried"
         method := .get
-        policy := { auth := .any, csrf := false, securityHeaders := false }
+        auth := .any
+        policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
@@ -130,7 +133,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let release ← IO.Promise.new
-  let opts : ServeOptions Unit Unit := { call := fun () _ => do
+  let opts : RouterOptions Unit Unit := { call := fun () _ => do
     discard <| IO.wait release.result?
     return .answer () }
   let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
@@ -155,7 +158,7 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
 def pullFails : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
-  let opts : ServeOptions Unit Unit := { call := fun () _ => throw (IO.userError "lost") }
+  let opts : RouterOptions Unit Unit := { call := fun () _ => throw (IO.userError "lost") }
   let server ← Http.serve (Site.serveBackend queried (backend (← IO.mkRef []) held) opts)
     { port := 0, cores := 1, poll_ms := 20 }
   stopOnThrow server do
@@ -170,11 +173,11 @@ def pullFails : IO (List (String × Bool)) := do
         | none => false)]
 
 /-- The bytes of a body, refused or not, are never read as a request of their own: a body within
-`maxBodyBytes` is taken by its length and the request after it answered, and one past it is
+`body_max` is taken by its length and the request after it answered, and one past it is
 refused `413` and the connection closed. -/
 def smuggled : IO (List (String × Bool)) := do
   let server ← Http.serve (.respond fun r => .text ("/" ++ "/".intercalate r.path ++ "\n"))
-    { port := 0, cores := 1, maxBodyBytes := 64 }
+    { port := 0, cores := 1, body_max := 64 }
   stopOnThrow server do
     let inner := "GET /secret HTTP/1.1\r\nHost: x\r\n\r\n"
     let taken ← (Async.within 10000 (raw server.port

@@ -13,7 +13,7 @@ import LanesTests.PostgresLive
 A migration that ran may not change: each arm of `Postgres.Sql.plan` and the core's `Db.Migration.plan` it calls,
 schema-generated PostgreSQL & SQLite DDL (`Db.Ddl`), typed `MigrationOp` AST compilation, strict `indexesDiff`,
 opt-in `allowExtraColumns` rolling deploys, non-transactional migration planning (`-- lanes: no-transaction`),
-`lanes schema` CLI parsing/checking, and `Typed.migrateOnce` on a real PostgreSQL when `LANES_POSTGRES` names one.
+`lanes schema` CLI parsing/checking, and `Postgres.migrateOnce` on a real PostgreSQL when `LANES_POSTGRES` names one.
 -/
 
 namespace LanesTests.PostgresMigrations
@@ -75,7 +75,7 @@ private def ddlTests : List (String × Bool) :=
     ("ddl: the built-in DDL is of the tables the framework reads and writes",
       Lanes.Cli.Schema.builtinTables .all ==
           [(Auth.Rows.Failures.table {}).table, (Auth.Rows.Sessions.table {}).table,
-           Jobs.JobRow.table "jobs", Keys.KeyEntry.table "once_keys"]
+           Jobs.JobRow.table "jobs", Keys.Entry.table "once_keys"]
         && (Lanes.Cli.Schema.renderBuiltinDdl .postgres .once).contains "\"request_hash\""
         && fwPg.contains "\"login_attempts\""
         && fwPg.contains "\"sessions\""
@@ -102,8 +102,8 @@ private def migrationOpTests : List (String × Bool) :=
   let pgCompiled := MigrationOp.compilePostgres ops
   let sqCompiled := MigrationOp.compileSqlite ops
   let pgText := pgCompiled.text
-  -- Check Lean Db semantics across createTable, addColumn, dropColumn, renameTable, dropTable
-  let seedDb : Db := { tables := [("notes", [[.int 1, .text "hi"]])] }
+  -- Check Lean Raw semantics across createTable, addColumn, dropColumn, renameTable, dropTable
+  let seedDb : Raw := { tables := [("notes", [[.int 1, .text "hi"]])] }
   let mAddDrop := Db.Migration.ofOps "0002_evolve.sql"
     [ .addColumn "notes" { name := "stars", ty := .int } (.int 5),
       .transformRows "notes" (fun r => match r with | [id, body, .int s] => [id, body, .int (s + 1)] | other => other) "" "",
@@ -135,7 +135,7 @@ private def migrationOpTests : List (String × Bool) :=
         && sqCompiled.text.contains "DROP INDEX \"articles_by_stars\";"
         && sqCompiled.text.contains "ALTER TABLE \"articles\" DROP COLUMN \"stars\";"
         && sqCompiled.text.contains "DROP TABLE \"articles\";"),
-    ("migration op: Migration.ofOps applies addColumn, transformRows, renameTable, dropColumn, and dropTable to Lean Db and Memory.Held",
+    ("migration op: Migration.ofOps applies addColumn, transformRows, renameTable, dropColumn, and dropTable to Lean Raw and Memory.Held",
       !afterEvolve.holds "notes"
         && afterEvolve.holds "articles"
         && afterEvolve.rows "articles" == [[.int 1, .int 6]]
@@ -313,7 +313,7 @@ def made (db : Database) (table : String) : Async Bool := do
   return (← db.exec { sql := "SELECT to_regclass($1)::text", params := [some table] }) == some [[some table]]
 
 def lockTaken (cfg : Client.Config) : IO Bool := do
-  let sql := s!"SELECT pg_try_advisory_lock({Typed.migrationsLock}), pg_advisory_unlock_all()"
+  let sql := s!"SELECT pg_try_advisory_lock({Postgres.migrationsLock}), pg_advisory_unlock_all()"
   return match ← LanesTests.PostgresLive.onOne cfg (Script.statement { sql }) with
     | .ok (.rows r) => r.rows.head?.bind (·.head?) == some (some "t")
     | _ => false
@@ -328,7 +328,7 @@ def openMig (cfg : Client.Config) : IO Database := do
 
 def notOwnerStarts (cfg : Client.Config) : IO (List String) := do
   let db ← openMig cfg
-  let errors ← (db.problems (Typed.migrateOnce [one, two])).block
+  let errors ← (db.problems (Postgres.migrateOnce [one, two])).block
   db.close.block
   return errors
 
@@ -381,7 +381,7 @@ def live : IO (List (String × Bool)) := do
       "CREATE TABLE lanes_mig_a (id bigint PRIMARY KEY)",
       "INSERT INTO lanes_migrations (name) VALUES ('0001_a.sql')"] do
     run sql
-  let migrateOnce := fun files => (db.problems (Typed.migrateOnce files)).block
+  let migrateOnce := fun files => (db.problems (Postgres.migrateOnce files)).block
   let first ← migrateOnce [one, two]
   let afterFirst ← (recorded db).block
   let refused ← migrateOnce [edited, two, ("0003_c.sql", "CREATE TABLE lanes_mig_c (id bigint);\n")]
@@ -399,9 +399,9 @@ def live : IO (List (String × Bool)) := do
   run "CREATE UNLOGGED TABLE lanes_pers_unlogged (id bigint NOT NULL PRIMARY KEY)"
   let tLogged : Table := { name := "lanes_pers_logged", key := 1, columns := [{ name := "id", ty := .int }] }
   let tUnlogged : Table := { name := "lanes_pers_unlogged", key := 1, columns := [{ name := "id", ty := .int }], unlogged := true }
-  let persGood ← (db.problems (Typed.checkTables [tLogged, tUnlogged])).block
-  let persBad1 ← (db.problems (Typed.checkTables [{ tLogged with unlogged := true }])).block
-  let persBad2 ← (db.problems (Typed.checkTables [{ tUnlogged with unlogged := false }])).block
+  let persGood ← (db.problems (Postgres.checkTables [tLogged, tUnlogged])).block
+  let persBad1 ← (db.problems (Postgres.checkTables [{ tLogged with unlogged := true }])).block
+  let persBad2 ← (db.problems (Postgres.checkTables [{ tUnlogged with unlogged := false }])).block
   for sql in ["GRANT USAGE, CREATE ON SCHEMA lanes_mig TO lanes_clear",
       "GRANT SELECT, INSERT, UPDATE ON lanes_migrations TO lanes_clear"] do
     run sql

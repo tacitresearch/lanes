@@ -9,8 +9,8 @@ public import Lanes.Db.DbMSound
 
 /-!
 A run under a key that committed makes every later run under it, of any body, a no-op that
-answers the same (`Keys.onceM_replay`), rejects payload mismatches (`Keys.onceM_mismatch`), and
-keeps recent keys across pruning (`Keys.pruneBeforeM_preserves_recent`).
+answers the same (`Keys.once_replay`), rejects payload mismatches (`Keys.once_mismatch`), and
+keeps recent keys across pruning (`Keys.pruneBefore_preserves_recent`).
 -/
 
 @[expose] public section
@@ -21,9 +21,9 @@ variable {S A : Type} [Tables S] (k : Keys S A)
 
 /-! ## `DbM` / `TableRef` Idempotency & Payload-Mismatch Safety Theorems -/
 
-private theorem checkM_run {E : Type} {eff : Effect}
+private theorem check_run {E : Type} {eff : Effect}
     (key reqHash : String) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
-    (k.checkM (E := E) (eff := eff) key reqHash).run m ids i db =
+    (k.check (E := E) (eff := eff) key reqHash).run m ids i db =
       match (k.ref.getMap db).get key with
       | none => .ok (.fresh, db, i)
       | some entry =>
@@ -32,7 +32,7 @@ private theorem checkM_run {E : Type} {eff : Effect}
           | some a => .ok (.replay a, db, i)
           | none => .ok (.mismatch, db, i)
         else .ok (.mismatch, db, i) := by
-  unfold checkM
+  unfold check
   rw [DbM.bind_eq, DbM.run_bind]
   change (match (k.ref.getMap db).get key with
     | none => DbM.pure CheckResult.fresh
@@ -50,9 +50,9 @@ private theorem checkM_run {E : Type} {eff : Effect}
       cases k.payload.decode entry.answer <;> rfl
     · simp only [h]; rfl
 
-theorem wp_checkM {E : Type} {eff : Effect} (key reqHash : String)
+theorem wp_check {E : Type} {eff : Effect} (key reqHash : String)
     (post : CheckResult A → S → Prop) (m : Moment) (db : S) :
-    (k.checkM (E := E) (eff := eff) key reqHash).wp post m db ↔
+    (k.check (E := E) (eff := eff) key reqHash).wp post m db ↔
       match (k.ref.getMap db).get key with
       | none => post .fresh db
       | some entry =>
@@ -61,7 +61,7 @@ theorem wp_checkM {E : Type} {eff : Effect} (key reqHash : String)
           | some a => post (.replay a) db
           | none => post .mismatch db
         else post .mismatch db := by
-  unfold checkM
+  unfold check
   db_wp
   cases (k.ref.getMap db).get key with
   | none => rfl
@@ -71,34 +71,34 @@ theorem wp_checkM {E : Type} {eff : Effect} (key reqHash : String)
       cases k.payload.decode entry.answer <;> rfl
     · simp only [h]; rfl
 
-theorem wp_recordM {E : Type} (key reqHash : String) (answer : A) (now_ms : Int64)
+theorem wp_record {E : Type} (key reqHash : String) (answer : A) (now_ms : Int64)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (k.recordM (E := E) key reqHash answer now_ms).wp post m db ↔
-      let entry : KeyEntry :=
+    (k.record (E := E) key reqHash answer now_ms).wp post m db ↔
+      let entry : Entry :=
         { key, requestHash := reqHash, answer := k.payload.encode answer, created_at_ms := now_ms }
       if k.ref.clashes (k.ref.getMap db) entry then post false db
       else post ((k.ref.getMap db).insert key entry).1
         (k.ref.setMap db ((k.ref.getMap db).insert key entry).2) := by
-  unfold recordM
+  unfold record
   rw [TableRef.wp_insert, k.layout.keyOf_eq]
 
-/-- Composable weakest precondition for `Keys.onceM`: prove `post` on matching replay (unchanged
-`db`) and on fresh execution of `body` followed by inserting the recorded `KeyEntry`. -/
-theorem wp_onceM {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismatch : E)
+/-- Composable weakest precondition for `Keys.once`: prove `post` on matching replay (unchanged
+`db`) and on fresh execution of `body` followed by inserting the recorded `Entry`. -/
+theorem wp_once {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismatch : E)
     (post : A → S → Prop) (m : Moment) (db : S)
     (hreplay : ∀ entry a, (k.ref.getMap db).get key = some entry →
       entry.requestHash = reqHash → k.payload.decode entry.answer = some a → post a db)
     (hfresh : (k.ref.getMap db).get key = none →
       body.wp (fun a db₁ =>
-        let entry : KeyEntry :=
+        let entry : Entry :=
           { key, requestHash := reqHash, answer := k.payload.encode a,
             created_at_ms := Int64.ofNat m.now_ms }
         k.ref.clashes (k.ref.getMap db₁) entry = false →
         (k.ref.getMap db₁).contains key = false →
         post a (k.ref.setMap db₁ ((k.ref.getMap db₁).insert key entry).2)) m db) :
-    (k.onceM key reqHash body onMismatch).wp post m db := by
-  unfold onceM
-  rw [DbM.bind_eq, DbM.wp_bind, wp_checkM]
+    (k.once key reqHash body onMismatch).wp post m db := by
+  unfold once
+  rw [DbM.bind_eq, DbM.wp_bind, wp_check]
   cases hget : (k.ref.getMap db).get key with
   | some entry =>
     by_cases heq : (entry.requestHash == reqHash) = true
@@ -111,9 +111,9 @@ theorem wp_onceM {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismat
   | none =>
     simp only [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs]
     refine DbM.wp_mono (hfresh hget) fun a db₁ hpost => ?_
-    rw [wp_recordM]
+    rw [wp_record]
     dsimp only
-    let entry : KeyEntry :=
+    let entry : Entry :=
       { key, requestHash := reqHash, answer := k.payload.encode a,
         created_at_ms := Int64.ofNat m.now_ms }
     cases hcl : k.ref.clashes (k.ref.getMap db₁) entry with
@@ -126,26 +126,26 @@ theorem wp_onceM {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismat
         simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wp_pure]
         simpa [TableMap.insert, hc] using hpost hcl hc
 
-theorem wp_pruneBeforeM {E : Type} (cutoff_ms : Int64)
+theorem wp_pruneBefore {E : Type} (cutoff_ms : Int64)
     (post : Nat → S → Prop) (m : Moment) (db : S) :
-    (k.pruneBeforeM (E := E) cutoff_ms).wp post m db ↔
-      post ((k.ref.getMap db).deleteWhere ((KeyEntry.colCreatedAt k.layout).lt cutoff_ms).eval).1.length
+    (k.pruneBefore (E := E) cutoff_ms).wp post m db ↔
+      post ((k.ref.getMap db).deleteWhere ((Entry.colCreatedAt k.layout).lt cutoff_ms).eval).1.length
         (k.ref.setMap db
-          ((k.ref.getMap db).deleteWhere ((KeyEntry.colCreatedAt k.layout).lt cutoff_ms).eval).2) :=
+          ((k.ref.getMap db).deleteWhere ((Entry.colCreatedAt k.layout).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
-attribute [db_wp_simps] wp_checkM wp_recordM wp_pruneBeforeM
+attribute [db_wp_simps] wp_check wp_record wp_pruneBefore
 
-/-- **Idempotent replay (`DbM`).** Once `k.onceM key reqHash body onMismatch` commits with
-`(a, db')`, any subsequent `k.onceM key reqHash body' onMismatch'` on `db'` returns `a`
+/-- **Idempotent replay (`DbM`).** Once `k.once key reqHash body onMismatch` commits with
+`(a, db')`, any subsequent `k.once key reqHash body' onMismatch'` on `db'` returns `a`
 immediately without running `body'` and without mutating `db'`. -/
-theorem onceM_replay [k.payload.Lawful] {E : Type}
+theorem once_replay [k.payload.Lawful] {E : Type}
     (key reqHash : String) (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
-    (h : (k.onceM key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
-    (k.onceM key reqHash body' onMismatch').run m' ids' i₂ db' = .ok (a, db', i₂) := by
-  unfold onceM at h ⊢
-  rw [DbM.bind_eq, DbM.run_bind, checkM_run] at h ⊢
+    (h : (k.once key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
+    (k.once key reqHash body' onMismatch').run m' ids' i₂ db' = .ok (a, db', i₂) := by
+  unfold once at h ⊢
+  rw [DbM.bind_eq, DbM.run_bind, check_run] at h ⊢
   cases hget : (k.ref.getMap db).get key with
   | some entry =>
     simp only [hget] at h
@@ -164,7 +164,7 @@ theorem onceM_replay [k.payload.Lawful] {E : Type}
     | error e => simp [hbody] at h
     | ok res =>
       rcases res with ⟨a₀, db₁, i₁⟩
-      simp only [hbody, recordM, TableRef.insert, TableRef.insertOp, DbM.run] at h
+      simp only [hbody, record, TableRef.insert, TableRef.insertOp, DbM.run] at h
       split at h
       · simp [DbM.run] at h
       · have hke : k.ref.codec.keyOf
@@ -179,17 +179,17 @@ theorem onceM_replay [k.payload.Lawful] {E : Type}
           obtain ⟨rfl, rfl, -⟩ := h
           simp [TableRef.get_set, TableMap.get_upsert, Jobs.Payload.decode_encode, DbM.pure_eq, DbM.run]
 
-/-- **Payload-mismatch rejection (`DbM`).** Once `k.onceM key reqHash body onMismatch` commits
+/-- **Payload-mismatch rejection (`DbM`).** Once `k.once key reqHash body onMismatch` commits
 with `(a, db')`, replaying the same `key` with a different `reqHash' ≠ reqHash` aborts with
 `onMismatch'` without running `body'`. -/
-theorem onceM_mismatch {E : Type}
+theorem once_mismatch {E : Type}
     (key reqHash reqHash' : String) (hne : reqHash' ≠ reqHash)
     (body body' : TxnM S E A) (onMismatch onMismatch' : E)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {a : A}
-    (h : (k.onceM key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
-    (k.onceM key reqHash' body' onMismatch').run m' ids' i₂ db' = .error onMismatch' := by
-  unfold onceM at h ⊢
-  rw [DbM.bind_eq, DbM.run_bind, checkM_run] at h ⊢
+    (h : (k.once key reqHash body onMismatch).run m ids i db = .ok (a, db', i')) :
+    (k.once key reqHash' body' onMismatch').run m' ids' i₂ db' = .error onMismatch' := by
+  unfold once at h ⊢
+  rw [DbM.bind_eq, DbM.run_bind, check_run] at h ⊢
   cases hget : (k.ref.getMap db).get key with
   | some entry =>
     simp only [hget] at h
@@ -211,7 +211,7 @@ theorem onceM_mismatch {E : Type}
     | error e => simp [hbody] at h
     | ok res =>
       rcases res with ⟨a₀, db₁, i₁⟩
-      simp only [hbody, recordM, TableRef.insert, TableRef.insertOp, DbM.run] at h
+      simp only [hbody, record, TableRef.insert, TableRef.insertOp, DbM.run] at h
       split at h
       · simp [DbM.run] at h
       · have hke : k.ref.codec.keyOf
@@ -227,22 +227,22 @@ theorem onceM_mismatch {E : Type}
           have hne_b : (reqHash == reqHash') = false := beq_eq_false_iff_ne.mpr (Ne.symm hne)
           simp [TableRef.get_set, TableMap.get_upsert, hne_b, DbM.run]
 
-/-- **Recent idempotency keys survive pruning (`DbM`).** `k.pruneBeforeM cutoff_ms` preserves
+/-- **Recent idempotency keys survive pruning (`DbM`).** `k.pruneBefore cutoff_ms` preserves
 every key whose `created_at_ms ≥ cutoff_ms`. -/
-theorem pruneBeforeM_preserves_recent {E : Type}
+theorem pruneBefore_preserves_recent {E : Type}
     (cutoff_ms : Int64)
     (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
-    {key : String} {entry : KeyEntry}
+    {key : String} {entry : Entry}
     (hrow : (k.ref.getMap db).get key = some entry)
     (hrecent : cutoff_ms ≤ entry.created_at_ms)
-    (hrun : (k.pruneBeforeM (E := E) cutoff_ms).run m ids i db =
+    (hrun : (k.pruneBefore (E := E) cutoff_ms).run m ids i db =
       .ok (n, db', i')) :
     (k.ref.getMap db').get key = some entry := by
-  simp only [pruneBeforeM, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
+  simp only [pruneBefore, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
     DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
   rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
   have hnotlt : ¬ (entry.created_at_ms < cutoff_ms) := Int64.not_lt.mpr hrecent
-  simp [ColOf.lt, KeyEntry.colCreatedAt, ColOf.of, hnotlt]
+  simp [ColOf.lt, Entry.colCreatedAt, ColOf.of, hnotlt]
 
 end Lanes.Db.Keys

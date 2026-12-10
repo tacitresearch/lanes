@@ -1453,7 +1453,7 @@ macro_rules
 
 /-! ## Running as SQL agrees with running in Lean (`DbM.runViaSql_eq_run`) -/
 
-theorem SqlOp.exec_error_of_not_valid {o : SqlOp} (raw : Db) (h : o.valid = false) :
+theorem SqlOp.exec_error_of_not_valid {o : SqlOp} (raw : Raw) (h : o.valid = false) :
     ∃ e, o.exec raw = .error e := by
   cases o <;> simp_all [SqlOp.exec, SqlOp.apply, Except.map]
 
@@ -1485,7 +1485,7 @@ def refused {eff : Effect} {S E α : Type} [Tables S] :
 /-- Running any `DbM` as SQL on a raw database storing `s` is refused exactly when `refused`
 says so, and otherwise gives the answer, id index, typed abort and stored state of `DbM.run`. -/
 theorem runViaSql_eq_run {eff : Effect} {S E α : Type} [Tables S] (t : DbM eff S E α)
-    (m : Moment) (ids : Nat → Int64) (i : Nat) (s : S) (raw : Db) (hr : Tables.Rep s raw) :
+    (m : Moment) (ids : Nat → Int64) (i : Nat) (s : S) (raw : Raw) (hr : Tables.Rep s raw) :
     if t.refused m ids i s then ∃ msg, t.runViaSql m ids i raw = .error (.sql msg)
     else match t.run m ids i s with
       | .error e => t.runViaSql m ids i raw = .error (.aborted e)
@@ -1562,7 +1562,7 @@ theorem runViaSql_eq_run {eff : Effect} {S E α : Type} [Tables S] (t : DbM eff 
 
 /-- What SQL commits, `DbM.run` commits, to a state the raw database stores. -/
 theorem run_of_runViaSql_ok {eff : Effect} {S E α : Type} [Tables S] {t : DbM eff S E α}
-    {m : Moment} {ids : Nat → Int64} {i i' : Nat} {s : S} {raw raw' : Db} {a : α}
+    {m : Moment} {ids : Nat → Int64} {i i' : Nat} {s : S} {raw raw' : Raw} {a : α}
     (hr : Tables.Rep s raw) (h : t.runViaSql m ids i raw = .ok (a, raw', i')) :
     ∃ s', t.run m ids i s = .ok (a, s', i') ∧ Tables.Rep s' raw' := by
   have hsim := runViaSql_eq_run t m ids i s raw hr
@@ -1582,7 +1582,7 @@ theorem run_of_runViaSql_ok {eff : Effect} {S E α : Type} [Tables S] {t : DbM e
 
 /-- A typed abort of the SQL run is the typed abort of `DbM.run`. -/
 theorem run_of_runViaSql_aborted {eff : Effect} {S E α : Type} [Tables S] {t : DbM eff S E α}
-    {m : Moment} {ids : Nat → Int64} {i : Nat} {s : S} {raw : Db} {e : E}
+    {m : Moment} {ids : Nat → Int64} {i : Nat} {s : S} {raw : Raw} {e : E}
     (hr : Tables.Rep s raw) (h : t.runViaSql m ids i raw = .error (.aborted e)) :
     t.run m ids i s = .error e := by
   have hsim := runViaSql_eq_run t m ids i s raw hr
@@ -1601,7 +1601,7 @@ theorem run_of_runViaSql_aborted {eff : Effect} {S E α : Type} [Tables S] {t : 
 
 /-- A read-only query run as SQL is refused or answers as `runQuery` does. -/
 theorem runQueryViaSql_eq_runQuery {S E α : Type} [Tables S]
-    (q : QueryM S E α) (m : Moment) (s : S) (raw : Db) (hr : Tables.Rep s raw) :
+    (q : QueryM S E α) (m : Moment) (s : S) (raw : Raw) (hr : Tables.Rep s raw) :
     if q.refused m (fun _ => 0) 0 s then ∃ msg, q.runQueryViaSql m raw = .error (.sql msg)
     else q.runQueryViaSql m raw =
       match q.runQuery m s with

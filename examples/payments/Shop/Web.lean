@@ -21,9 +21,9 @@ structure Settings where
 
 namespace Routes
 
-def placeOrder : TypedRoute Unit Unit := .post (.seg "orders")
-def orderStatus : TypedRoute Int64 Unit := .get ("orders" /> .int64)
-def stripeWebhook : TypedRoute Unit Unit := .post ("stripe" /> .seg "webhook")
+def placeOrder : Route Unit Unit := .post (.seg "orders")
+def orderStatus : Route Int64 Unit := .get ("orders" /> .int64)
+def stripeWebhook : Route Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
 
@@ -69,23 +69,23 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except
   else .error (.text "the signature does not verify\n" 400)
 
 abbrev Router :=
-  Http.Router ShopDb ShopCmd ShopError
+  Http.Router ShopDb Cmd ShopError
 
 def subRouter (config : Config) (s : Settings) :
-    Http.SubRouter ShopDb ShopCmd Unit ShopError where
+    Http.SubRouter ShopDb Cmd Unit ShopError where
   endpoints := [
     .write "placeOrder" Routes.placeOrder .anon RoutePolicy.api fun () () ctx () => do
       match placeParams ctx.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
-        return onOutcome (← Http.RouteProgram.runTxn (ShopCmd.place key order amount)),
+        return onOutcome (← Http.RouteProgram.runCmd (Cmd.place key order amount)),
     .read "orderStatus" Routes.orderStatus .anon RoutePolicy.api fun order () _ () => do
       return onOutcome (← Http.RouteProgram.runQuery (statusQuery order)),
     .write "stripeWebhook" Routes.stripeWebhook .anon RoutePolicy.api fun () () ctx () => do
       match webhookEvent config s ctx with
       | .error resp => return resp
       | .ok w =>
-        return onOutcome (← Http.RouteProgram.runTxn (ShopCmd.webhook w))
+        return onOutcome (← Http.RouteProgram.runCmd (Cmd.webhook w))
   ]
 
 def router (config : Config) (s : Settings) : Router :=

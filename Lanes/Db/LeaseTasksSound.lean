@@ -61,19 +61,19 @@ structure Proof where
   fits : S → Bool := fun _ => true
   symm : ∀ {a b}, Pair a b → Pair b a
   init : World db outside.init 0
-  fronts : ∀ f, Service.Front Txn (front f)
+  fronts : ∀ f, Service.NoCalls Txn (front f)
   claims : ∀ limit,
-    Txn (claimDueM q cfg.jobs onEnd limit)
+    Txn (claimDue q cfg.jobs onEnd limit)
   commit : ∀ {db d n β} {t : TxnM S E β} {moment firstId a db' used}, Txn t → World db d n →
     t.run moment (Service.ids firstId) 0 db = .ok (a, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   finish : ∀ {db d n job verdict answer moment firstId counted db' used}, May db d job verdict →
     World db d n →
-    (finishM q cfg.jobs onEnd job verdict answer onAnswer).run moment (Service.ids firstId) 0 db =
+    (finish q cfg.jobs onEnd job verdict answer onAnswer).run moment (Service.ids firstId) 0 db =
       .ok (counted, db', used) → fits db' = true →
     World db' d n ∧ (∀ j, Claimed db d j → Claimed db' d j) ∧ ∀ j v, May db d j v → May db' d j v
   claim : ∀ {db d n limit moment firstId jobs db' used}, World db d n →
-    (claimDueM q cfg.jobs onEnd limit).run
+    (claimDue q cfg.jobs onEnd limit).run
       moment (Service.ids firstId) 0 db = .ok (jobs, db', used) → fits db' = true →
     (∀ j ∈ jobs, Claimed db' d j ∧ ∀ j₀, Claimed db d j₀ → Pair j j₀) ∧ jobs.Pairwise Pair
   send : ∀ {db d n job deadline_ms}, World db d n → Claimed db d job →
@@ -98,7 +98,7 @@ that may be recorded. -/
 inductive Late (db : S) (d : Held W M D) : ∀ {β : Type}, TxnM S E β → Prop
   | txn {β : Type} {t : TxnM S E β} : P.Txn t → Late db d t
   | finish {job : Job W} {verdict : Verdict} {answer : Option A} : P.May db d job verdict →
-    Late db d (finishM q cfg.jobs onEnd job verdict answer onAnswer)
+    Late db d (Lease.finish q cfg.jobs onEnd job verdict answer onAnswer)
 
 variable {P} in
 theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnM S E β}
@@ -112,7 +112,7 @@ start's; an attempt that waits on a call sent it, and one that records a verdict
 def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   (∀ j ∈ held seat, P.Claimed db d j) ∧
   match seat.start with
-  | .inl _ => ∃ p, Service.Front (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
+  | .inl _ => ∃ p, Service.NoCalls (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
   | .inr (_, .round limit) =>
     seat.left = (program q cfg onEnd (.round limit) onAnswer).map .inr
     ∨ ∃ jobs, seat.left = .done (.inr (.claimed jobs)) ∧ jobs.Pairwise P.Pair

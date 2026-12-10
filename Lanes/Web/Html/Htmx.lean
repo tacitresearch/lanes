@@ -33,7 +33,7 @@ def methodAttr : Method → String
   | .delete => "hx-delete"
   | .options => "hx-options"
 
-def request {α β : Type} (route : TypedRoute α β) (a : α) : List Html.Attr :=
+def request {α β : Type} (route : Route α β) (a : α) : List Html.Attr :=
   [⟨methodAttr route.method, some (route.link a)⟩]
 
 /-- A CSS selector, or one of htmx's `this`, `closest …`, `find …`, `next …`, `previous …`. -/
@@ -108,12 +108,12 @@ def indicator (selector : String) : List Html.Attr :=
 
 /-- The element's content is each event of the stream at `route`, as it comes (htmx's `sse`
 extension, whose script the page loads). -/
-def events {α β : Type} (route : TypedRoute α β) (a : α) : List Html.Attr :=
+def events {α β : Type} (route : Route α β) (a : α) : List Html.Attr :=
   [⟨"hx-ext", some "sse"⟩, ⟨"sse-connect", some (route.link a)⟩, ⟨"sse-swap", some "message"⟩]
 
 /-- Mark a container as a live-updating region backed by `route`, optionally carrying the initial
 watch token and snapshot version from SSR so `live.js` subscribes without an extra initial fetch. -/
-def liveRegion {α β : Type} (route : TypedRoute α β) (a : α)
+def liveRegion {α β : Type} (route : Route α β) (a : α)
     (token : Option String := none) (version : Option String := none) : List Html.Attr :=
   ⟨"data-lanes-live", some (route.link a)⟩
     :: (token.map fun t => ⟨"data-lanes-token", some t⟩).toList
@@ -132,7 +132,7 @@ def Response.trigger (r : Response) (event : String) : Response :=
   r.withHeader "hx-trigger" (Hx.eventName event)
 
 /-- Make the browser go to `route`, as a redirect does for a request htmx did not make. -/
-def Response.hxRedirect {α β : Type} (r : Response) (route : TypedRoute α β) (a : α) : Response :=
+def Response.hxRedirect {α β : Type} (r : Response) (route : Route α β) (a : α) : Response :=
   r.withHeader "hx-redirect" (route.link a)
 
 /-- Redirect to `location`: sends `HX-Redirect` (`200`) for htmx requests and a standard redirect
@@ -143,7 +143,7 @@ def Response.redirectPathFor (request : Request) (location : String) (status : N
   else Response.redirect location status
 
 /-- Redirect to a typed `route`: sends `HX-Redirect` for htmx requests and `303` otherwise. -/
-def Response.redirectFor {α β : Type} (request : Request) (route : TypedRoute α β) (a : α)
+def Response.redirectFor {α β : Type} (request : Request) (route : Route α β) (a : α)
     (status : Nat := 303) : Response :=
   Response.redirectPathFor request (route.link a) status
 

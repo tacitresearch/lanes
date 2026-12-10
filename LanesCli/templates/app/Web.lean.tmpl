@@ -13,9 +13,9 @@ open scoped Lanes.Html
 
 namespace Routes
 
-def home : Http.TypedRoute Unit Unit := .get .root
-def count : Http.TypedRoute Unit Unit := .get (.seg "count")
-def increment : Http.TypedRoute Unit Unit := .post (.seg "increment")
+def home : Http.Route Unit Unit := .get .root
+def count : Http.Route Unit Unit := .get (.seg "count")
+def increment : Http.Route Unit Unit := .post (.seg "increment")
 
 end Routes
 
@@ -66,7 +66,7 @@ def subRouter (origin : String) :
     .read "count" Routes.count .anon {} fun () () _ () =>
       serveCount fun view status _ => .html view.render status,
     .write "increment" Routes.increment .anon {} fun () () ctx () =>
-      Http.RouteProgram.withTxn Cmd.increment fun res =>
+      Http.RouteProgram.withCmd Cmd.increment fun res =>
         let (view, status) := renderResult res
         return Http.Response.view ctx.request (Page ·) view status
   ]

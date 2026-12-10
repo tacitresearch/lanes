@@ -29,8 +29,8 @@ structure ServerConfig where
   /-- `0` picks a free port. -/
   port : UInt16 := 8080
   /-- Larger request bodies are refused with `413`. -/
-  maxBodyBytes : Nat := 1048576
-  /-- The other limits of a request; its `body_max` is `maxBodyBytes`. -/
+  body_max : Nat := 1048576
+  /-- The other limits of a request; its `body_max` is `ServerConfig.body_max`. -/
   limits : Request.Limits := {}
   /-- Requests read from one connection whose responses are not yet written. -/
   inflight_max : Nat := 16
@@ -66,9 +66,9 @@ structure ServerConfig where
   (`Cores.count`). -/
   cores : Nat := 0
   /-- The gate's bounds. On high-core machines, each core receives at least
-  `min gate.maxPending gateMinPerCore` slots so dividing `1024 / 64` does not starve cores. -/
+  `min gate.pending_max gateMinPerCore` slots so dividing `1024 / 64` does not starve cores. -/
   gate : GateConfig := {}
-  /-- Minimum per-core gate slots (capped by `gate.maxPending`) on high-core machines. -/
+  /-- Minimum per-core gate slots (capped by `gate.pending_max`) on high-core machines. -/
   gateMinPerCore : Nat := 64
   /-- Use per-core `SO_REUSEPORT` listening sockets when supported (Linux/macOS); gracefully
   falls back to the single-listener `Acceptor` thread on Windows (`wepoll`). -/
@@ -82,15 +82,15 @@ structure ServerConfig where
   /-- Serve TLS with this certificate and key; with none, connections are in the clear. -/
   tls : Option TlsConfig := none
 
-/-- Per-core gate `maxPending` budget: divides `maxPending` across `cores` with a floor of
-`gateMinPerCore` (never exceeding `maxPending` itself, and at least 1 when `maxPending > 0`). -/
-def ServerConfig.perCoreMaxPending (config : ServerConfig) (cores : Nat) : Nat :=
-  if config.gate.maxPending == 0 then 0
-  else min config.gate.maxPending (max (max 1 config.gateMinPerCore) (config.gate.maxPending / max 1 cores))
+/-- Per-core gate `pending_max` budget: divides `pending_max` across `cores` with a floor of
+`gateMinPerCore` (never exceeding `pending_max` itself, and at least 1 when `pending_max > 0`). -/
+def ServerConfig.perCorePending_max (config : ServerConfig) (cores : Nat) : Nat :=
+  if config.gate.pending_max == 0 then 0
+  else min config.gate.pending_max (max (max 1 config.gateMinPerCore) (config.gate.pending_max / max 1 cores))
 
 /-- A connection's limits. -/
 def ServerConfig.conn (config : ServerConfig) : Conn.Config where
-  limits := { config.limits with body_max := config.maxBodyBytes }
+  limits := { config.limits with body_max := config.body_max }
   inflight_max := config.inflight_max
   idle_ms := config.idle_ms
   head_ms := config.head_ms
