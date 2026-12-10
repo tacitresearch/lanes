@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Std.Async
 public import Lanes.Data.Int64
 public import Lanes.Data.Moment
 public import Lanes.Db.Retry
@@ -685,8 +684,8 @@ inductive Effect where
 /-- Single effect-indexed monad for both read-only `QueryM` (`Effect.read`) and
 `SERIALIZABLE` `TxnM` (`Effect.write`), parameterized by typed abort error `E`.
 `freshIdK` and `write` carry `eff = .write` so they are statically excluded from read-only queries,
-while `bothK` carries `eff = .read` so applicative 1-RTT pipelining is statically restricted to
-read-only branches (lift into `TxnM` via `DbM.liftQuery`). -/
+while `DbM.both` / `DbM.both3` construct `bothK` over `QueryM` branches and `DbM.liftQuery`
+preserves `bothK` so 1-RTT pipelined reads also coalesce inside `TxnM`. -/
 inductive DbM (eff : Effect) (Db : Type) [Tables Db] (E : Type) : Type → Type 1 where
   | pure {α} : α → DbM eff Db E α
   | abort {α} : E → DbM eff Db E α
@@ -694,7 +693,7 @@ inductive DbM (eff : Effect) (Db : Type) [Tables Db] (E : Type) : Type → Type 
   | freshIdK {α} (hw : eff = .write) : (Int64 → DbM eff Db E α) → DbM eff Db E α
   | read {α β} (op : ReadOp Db β) (k : β → DbM eff Db E α) : DbM eff Db E α
   | write {α β} (hw : eff = .write) (op : WriteOp Db β) (k : β → DbM eff Db E α) : DbM eff Db E α
-  | bothK {α β γ} (hr : eff = .read) (left : DbM eff Db E β) (right : DbM eff Db E γ)
+  | bothK {α β γ} (left : DbM eff Db E β) (right : DbM eff Db E γ)
       (k : β × γ → DbM eff Db E α) : DbM eff Db E α
 
 abbrev QueryM (Db : Type) [Tables Db] (E α : Type) := DbM .read Db E α
@@ -717,7 +716,7 @@ def bind {eff : Effect} {Db E α β : Type} [Tables Db] :
   | .freshIdK hw k, f => .freshIdK hw fun id => bind (k id) f
   | .read op k, f => .read op fun r => bind (k r) f
   | .write hw op k, f => .write hw op fun r => bind (k r) f
-  | .bothK hr l r k, f => .bothK hr l r fun ab => bind (k ab) f
+  | .bothK l r k, f => .bothK l r fun ab => bind (k ab) f
 
 instance {eff : Effect} {Db E : Type} [Tables Db] : Monad (DbM eff Db E) where
   pure := DbM.pure
@@ -732,7 +731,7 @@ theorem bind_pure {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E 
   | freshIdK hw k ih => simp only [bind]; congr; funext id; exact ih id
   | read op k ih => simp only [bind]; congr; funext r; exact ih r
   | write hw op k ih => simp only [bind]; congr; funext r; exact ih r
-  | bothK hr l r k _ _ ihk => simp only [bind]; congr; funext ab; exact ihk ab
+  | bothK l r k _ _ ihk => simp only [bind]; congr; funext ab; exact ihk ab
 
 theorem bind_assoc {eff : Effect} {Db E α β γ : Type} [Tables Db] (t : DbM eff Db E α)
     (f : α → DbM eff Db E β) (g : β → DbM eff Db E γ) :
@@ -744,7 +743,7 @@ theorem bind_assoc {eff : Effect} {Db E α β γ : Type} [Tables Db] (t : DbM ef
   | freshIdK hw k ih => simp only [bind]; congr; funext id; exact ih id f
   | read op k ih => simp only [bind]; congr; funext r; exact ih r f
   | write hw op k ih => simp only [bind]; congr; funext r; exact ih r f
-  | bothK hr l r k _ _ ihk => simp only [bind]; congr; funext ab; exact ihk ab f
+  | bothK l r k _ _ ihk => simp only [bind]; congr; funext ab; exact ihk ab f
 
 instance {eff : Effect} {Db E : Type} [Tables Db] : LawfulMonad (DbM eff Db E) :=
   LawfulMonad.mk'
@@ -767,9 +766,10 @@ def mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E → E') :
   | .freshIdK hw k => .freshIdK hw fun id => mapError f (k id)
   | .read op k => .read op fun r => mapError f (k r)
   | .write hw op k => .write hw op fun r => mapError f (k r)
-  | .bothK hr l r k => .bothK hr (mapError f l) (mapError f r) fun ab => mapError f (k ab)
+  | .bothK l r k => .bothK (mapError f l) (mapError f r) fun ab => mapError f (k ab)
 
-/-- Embed a read-only `QueryM` into a read-write `TxnM`. -/
+/-- Embed a read-only `QueryM` into a read-write `TxnM`, preserving `bothK` so pipelined read
+batches coalesce into 1-RTT extended-query batches inside transactions. -/
 def liftQuery {Db E α : Type} [Tables Db] : QueryM Db E α → TxnM Db E α
   | .pure a => .pure a
   | .abort e => .abort e
@@ -777,8 +777,7 @@ def liftQuery {Db E α : Type} [Tables Db] : QueryM Db E α → TxnM Db E α
   | .freshIdK hw _ => nomatch hw
   | .read op k => .read op fun r => liftQuery (k r)
   | .write hw _ _ => nomatch hw
-  | .bothK _ l r k =>
-    (liftQuery l).bind fun a => (liftQuery r).bind fun b => liftQuery (k (a, b))
+  | .bothK l r k => .bothK (liftQuery l) (liftQuery r) fun ab => liftQuery (k ab)
 
 instance {Db E : Type} [Tables Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
   ⟨DbM.liftQuery⟩
@@ -802,12 +801,12 @@ Statically restricted to `QueryM` so writes can never race with pipelined reads;
 `TxnM` via `DbM.liftQuery`. -/
 def both {Db E α β : Type} [Tables Db] (left : QueryM Db E α) (right : QueryM Db E β) :
     QueryM Db E (α × β) :=
-  .bothK rfl left right .pure
+  .bothK left right .pure
 
 /-- Applicative pipelining of three read-only queries in one round trip. -/
 def both3 {Db E α β γ : Type} [Tables Db] (a : QueryM Db E α) (b : QueryM Db E β)
     (c : QueryM Db E γ) : QueryM Db E (α × β × γ) :=
-  .bothK rfl a (.bothK rfl b c .pure) .pure
+  .bothK a (.bothK b c .pure) .pure
 
 /-! ### Deterministic semantics (`run`) and pure SQL execution (`runViaSql`) -/
 
@@ -824,13 +823,31 @@ def run {eff : Effect} {Db E α : Type} [Tables Db] :
   | .write _ op k, m, ids, i, db =>
     let (r, db') := op.eval db
     (k r).run m ids i db'
-  | .bothK _ l r k, m, ids, i, db =>
+  | .bothK l r k, m, ids, i, db =>
     match l.run m ids i db with
     | .error e => .error e
     | .ok (a, db₁, i₁) =>
       match r.run m ids i₁ db₁ with
       | .error e => .error e
       | .ok (b, db₂, i₂) => (k (a, b)).run m ids i₂ db₂
+
+/-- Whether the run of `t` reaches a `.write` operation (`run_of_not_wrote`). -/
+def wrote {eff : Effect} {Db E α : Type} [Tables Db] :
+    DbM eff Db E α → Moment → (Nat → Int64) → Nat → Db → Bool
+  | .pure _, _, _, _, _ | .abort _, _, _, _, _ => false
+  | .moment k, m, ids, i, db => (k m).wrote m ids i db
+  | .freshIdK _ k, m, ids, i, db => (k (ids i)).wrote m ids (i + 1) db
+  | .read op k, m, ids, i, db => (k (op.eval db)).wrote m ids i db
+  | .write .., _, _, _, _ => true
+  | .bothK l r k, m, ids, i, db =>
+    l.wrote m ids i db ||
+      match l.run m ids i db with
+      | .error _ => false
+      | .ok (a, db₁, i₁) =>
+        r.wrote m ids i₁ db₁ ||
+          match r.run m ids i₁ db₁ with
+          | .error _ => false
+          | .ok (b, db₂, i₂) => (k (a, b)).wrote m ids i₂ db₂
 
 /-- Run a read-only `QueryM` (needs no id stream and returns only the answer or typed abort). -/
 def runQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : Moment) (db : Db) : Except E α :=
@@ -858,7 +875,7 @@ def runViaSql {eff : Effect} {S E α : Type} [Tables S] :
       match op.decode res with
       | .error e => .error (.sql e)
       | .ok v => (k v).runViaSql m ids i db'
-  | .bothK _ l r k, m, ids, i, db =>
+  | .bothK l r k, m, ids, i, db =>
     match l.runViaSql m ids i db with
     | .error e => .error e
     | .ok (a, db₁, i₁) =>

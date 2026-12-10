@@ -190,23 +190,4 @@ def ensureLiveTable : Script Bool := do
 
 end Typed
 
-namespace Typed.DbMCore
-
-open Lanes.Db
-
-/-- A script as the type-erased steps of one attempt: its answer is delivered once `CallFlow`
-says the call is done. -/
-def Step.ofScript {E α : Type} (deliver : Outcome E α → BaseIO Unit) :
-    Script (Attempt E α) → Step
-  | .done (.committed a) => .done (.committed ()) (deliver (.ok a))
-  | .done (.aborted e) => .done (.aborted ()) (deliver (.aborted e))
-  | .done (.refused why) => .done (.refused why) (pure ())
-  | .done .conflict => .done .conflict (pure ())
-  | .done .dropped => .done .dropped (pure ())
-  | .done (.error code) => .done (.error code) (pure ())
-  | .done .unknown => .done .unknown (pure ())
-  | .send req next => .send req (fun reply => Step.ofScript deliver (next reply)) (req == .commit)
-
-end Typed.DbMCore
-
 end Lanes.Postgres

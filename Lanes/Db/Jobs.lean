@@ -604,11 +604,12 @@ def enqueueWithIdM {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
 
 /-- Enqueue a job allocating a fresh `id` via `DbM.freshId` and stamping `created_at_ms` from
 `DbM.nowMs`. -/
-def enqueueM (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0) :
-    TxnM Db String Enqueued := do
+def enqueueM {E : Type} (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
+    (onErr : String → E := by exact id) :
+    TxnM Db E Enqueued := do
   let id ← DbM.freshId
   let created_at_ms ← DbM.nowMs
-  q.enqueueWithIdM { id, key, work, due_ms, every_ms, created_at_ms } (fun s => s)
+  q.enqueueWithIdM { id, key, work, due_ms, every_ms, created_at_ms } onErr
 
 /-- Read-only query listing up to `limit` pending job ids due by `now_ms`, earliest first.
 Because `JobRow` keeps `work` as raw text, unreadable poison-pill rows never block listing. -/

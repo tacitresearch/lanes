@@ -607,9 +607,10 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 512 lines\
+`Lanes/Services/Postgres/IO/CoreState.lean`, 181 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 53 lines
+`Lanes/Services/Postgres/IO/App.lean`, 54 lines
 
 `IO/Core.lean` is the one typed-store driver (`DbMCore`). It runs on HTTP core loops
 (`Typed.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -842,17 +843,16 @@ the store `main` chooses.
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
-`Lanes/Services/Postgres/CoreState.lean`, 268 lines\
 `Lanes/Web/LiveState.lean`, 515 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
 `Lanes/Web/ServerConfig.lean`, 106 lines
 
 - **Does:** Pure state structures, step transitions, and configuration types extracted from the
-  PostgreSQL engine/core loops, live-route server hub, and per-core HTTP runtime (`IO/` shells).
+  PostgreSQL engine loop, live-route server hub, and per-core HTTP runtime (`IO/` shells).
 - **Trusted:** These modules have no proved soundness theorems yet; they are exercised by the live
   PostgreSQL, live-route, and per-core HTTP test suites (`LanesTests/PostgresStore.lean`,
   `LanesTests/PostgresCores.lean`, `LanesTests/LiveServe.lean`, `LanesTests/CoresLive.lean`).
-- **Not tested:** Formal invariants over arbitrary interleavings of `EngineState`, `CoreState`, and
+- **Not tested:** Formal invariants over arbitrary interleavings of `EngineState` and
   `LiveState` transitions.
 
 ### What pure code decides is not listed

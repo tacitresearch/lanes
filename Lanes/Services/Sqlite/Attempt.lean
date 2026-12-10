@@ -80,7 +80,7 @@ def flattenDbM {eff : Effect} {S E α : Type} [Tables S] : DbM eff S E α → Db
   | .freshIdK hw k => .freshIdK hw fun id => flattenDbM (k id)
   | .read op k => .read op fun r => flattenDbM (k r)
   | .write hw op k => .write hw op fun r => flattenDbM (k r)
-  | .bothK _ l r k =>
+  | .bothK l r k =>
     (flattenDbM l).bind fun a => (flattenDbM r).bind fun b => flattenDbM (k (a, b))
 
 /-- Result of running a `DbM` attempt on a SQLite session. -/
@@ -215,7 +215,7 @@ theorem advance_open (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (
     split
     · cases inTxn <;> simp [NextOpen, Open]
     · exact stopped_open inTxn (ended := .refused _) (by simp)
-  | bothK _ _ _ _ _ _ _ => exact stopped_open inTxn (ended := .error _) (by simp)
+  | bothK _ _ _ _ _ _ => exact stopped_open inTxn (ended := .error _) (by simp)
 
 theorem replySqlOp_error {o : SqlOp} {trackLive : Bool} {r : Answer}
     {ended : Attempt E (A × List Change × List Span)}
@@ -273,7 +273,7 @@ theorem advance_inTxn_ne_committed (query trackLive : Bool) (moment : Moment)
     split
     · simp
     · simp [stopped]
-  | bothK _ _ _ _ _ _ _ => simp [advance, stopped]
+  | bothK _ _ _ _ _ _ => simp [advance, stopped]
 
 theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : DbMStage eff S E A}
     {answer : Answer} {p : A × List Change × List Span} (hopen : stage.Open)

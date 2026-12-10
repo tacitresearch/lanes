@@ -17,9 +17,10 @@ open Lanes.Db
 
 variable {X S E Q A R D OE : Type} [Tables S]
 
-/-- A transaction whose run reaches no write leaves the database as it was. -/
-theorem run_of_not_wrote {β : Type} (t : TxnM S E β) (m : Moment) (ids : Nat → Int64) (i : Nat)
-    (db : S) {a : β} {db' : S} {i' : Nat} (h : t.run m ids i db = .ok (a, db', i'))
+/-- A computation whose run reaches no write leaves the database as it was. -/
+theorem run_of_not_wrote {eff : Effect} {β : Type} (t : DbM eff S E β) (m : Moment)
+    (ids : Nat → Int64) (i : Nat) (db : S) {a : β} {db' : S} {i' : Nat}
+    (h : t.run m ids i db = .ok (a, db', i'))
     (hw : wrote t m ids i db = false) : db' = db := by
   induction t generalizing i db db' i' with
   | pure x =>
@@ -29,8 +30,23 @@ theorem run_of_not_wrote {β : Type} (t : TxnM S E β) (m : Moment) (ids : Nat �
   | moment k ih => exact ih m i db h hw
   | freshIdK _ k ih => exact ih (ids i) (i + 1) db h hw
   | read op k ih => exact ih (op.eval db) i db h hw
-  | write _ _ _ => simp [wrote] at hw
-  | bothK hr _ _ _ => cases hr
+  | write _ _ _ => simp [wrote, DbM.wrote] at hw
+  | bothK l r k ihl ihr ihk =>
+    simp only [DbM.run] at h
+    simp only [wrote, DbM.wrote, Bool.or_eq_false_iff] at hw
+    obtain ⟨hwl, hwrest⟩ := hw
+    cases hl : l.run m ids i db with
+    | error _ => simp [hl] at h
+    | ok rl =>
+      rcases rl with ⟨al, db₁, i₁⟩
+      simp only [hl, Bool.or_eq_false_iff] at h hwrest
+      obtain ⟨hwr, hwk⟩ := hwrest
+      cases hr : r.run m ids i₁ db₁ with
+      | error _ => simp [hr] at h
+      | ok rr =>
+        rcases rr with ⟨ar, db₂, i₂⟩
+        simp only [hr] at h hwk
+        exact (ihk (al, ar) i₂ db₂ h hwk).trans ((ihr i₁ db₁ hr hwr).trans (ihl i db hl hwl))
 
 /-- What a task after a step saw: nothing, or what a task before it saw and at most one thing
 more, which if a live query's answer is of the database and the commits before the step. -/

@@ -45,10 +45,14 @@ inductive MigrationOp where
   | dropTable (name : String)
   | renameTable (oldName newName : String)
   | addColumn (table : String) (col : Column) (default : Value := .null)
+      (admits : col.admits default = true := by decide)
   | dropColumn (table : String) (col : String)
   | addIndex (table : String) (idx : Index) (concurrently : Bool := false)
   | dropIndex (table : String) (name : String) (concurrently : Bool := false)
   | transformRows (table : String) (fn : Row → Row) (postgresSql : String) (sqliteSql : String)
+  /-- Row- or index-level raw SQL step over the tables currently in `schema` (use `.createTable`,
+  `.dropTable`, or `.renameTable` alongside `.rawSql` in `ops` to add, drop, or rename tables so
+  `applySchema` and `applyLayout` stay in lockstep). -/
   | rawSql (postgresSql : String) (sqliteSql : String) (leanStep : Db → Db)
   | createSequence (name : String := "lanes_ids") (block : Nat := 1024)
 
@@ -80,7 +84,7 @@ def applySchema (schema : Schema) : MigrationOp → Schema
   | .dropTable name => schema.filter (·.name != name)
   | .renameTable oldName newName =>
     schema.map fun t => if t.name == oldName then { t with name := newName } else t
-  | .addColumn table col _ =>
+  | .addColumn table col _ _ =>
     schema.map fun t => if t.name == table then { t with columns := t.columns ++ [col] } else t
   | .dropColumn table col =>
     schema.map fun t => if t.name == table then dropColumnFromTable t col else t
@@ -118,7 +122,7 @@ private def applyDb (schema : Schema) (db : Db) : MigrationOp → Db
   | .createTable t => db.create [t]
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
-  | .addColumn table _ default => Db.mapRows table (· ++ [default]) db
+  | .addColumn table _ default _ => Db.mapRows table (· ++ [default]) db
   | .dropColumn table col =>
     match (schema.find? (·.name == table)).bind fun t => t.columns.findIdx? (·.name == col) with
     | some pos => Db.mapRows table (·.eraseIdx pos) db
@@ -146,7 +150,7 @@ private def postgresStmts (schema : Schema) : MigrationOp → List String
   | .createTable t => Ddl.postgresTableStmts t
   | .dropTable name => [s!"DROP TABLE {Ddl.quote name}"]
   | .renameTable oldName newName => [s!"ALTER TABLE {Ddl.quote oldName} RENAME TO {Ddl.quote newName}"]
-  | .addColumn table col default =>
+  | .addColumn table col default _ =>
     let defClause := if default == .null then "" else s!" DEFAULT {Ddl.postgresLiteral default}"
     [s!"ALTER TABLE {Ddl.quote table} ADD COLUMN {Ddl.postgresColumn col}{defClause}"]
   | .dropColumn table col => [s!"ALTER TABLE {Ddl.quote table} DROP COLUMN {Ddl.quote col}"]
@@ -169,7 +173,7 @@ private def sqliteStmts (schema : Schema) : MigrationOp → List String
   | .createTable t => Ddl.sqliteTableStmts t
   | .dropTable name => [s!"DROP TABLE {Ddl.quote name}"]
   | .renameTable oldName newName => [s!"ALTER TABLE {Ddl.quote oldName} RENAME TO {Ddl.quote newName}"]
-  | .addColumn table col default =>
+  | .addColumn table col default _ =>
     let defClause := if default == .null then "" else s!" DEFAULT {Ddl.sqliteLiteral default}"
     let check := if col.ty == .bool then s!" CHECK ({Ddl.quote col.name} IN (0, 1))" else ""
     let notNull := if col.nullable then "" else " NOT NULL"
@@ -208,7 +212,7 @@ private theorem holds_applyDb (schema : Schema) (db : Db) (op : MigrationOp) (na
   | createTable t => rfl
   | dropTable n => rfl
   | renameTable o n => rfl
-  | addColumn table col default =>
+  | addColumn table col default _ =>
     simp only [applyDb, applyLayout, Db.mapRows, Db.setRows, Db.holds, List.any_map]
     congr 1
     funext p
@@ -412,8 +416,9 @@ def Keeps (before after : Db → Prop) : Prop := ∀ db, before db → after (m.
 
 /-- The migration that adds the column `c` to the table `before`, after its columns, holding
 `value` in every row: `ALTER TABLE … ADD COLUMN … DEFAULT …`. -/
-def addColumn (name : String) (before : Table) (c : Column) (value : Value) : Migration :=
-  ofOps name [.addColumn before.name c value] [before]
+def addColumn (name : String) (before : Table) (c : Column) (value : Value)
+    (admits : c.admits value = true := by decide) : Migration :=
+  ofOps name [.addColumn before.name c value admits] [before]
 
 theorem holds_apply (db : Db) (name : String) :
     (m.apply db).holds name = (m.applyLayout db).holds name :=

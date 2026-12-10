@@ -194,13 +194,9 @@ section Model
 
 /-- Whether the run of `t` reaches a write: one that does not leaves the database as it was
 (`run_of_not_wrote`). -/
-def wrote {eff : Effect} {S E α : Type} [Tables S] :
-    DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool
-  | .pure _, _, _, _, _ | .abort _, _, _, _, _ | .bothK .., _, _, _, _ => false
-  | .moment k, m, ids, i, db => wrote (k m) m ids i db
-  | .freshIdK _ k, m, ids, i, db => wrote (k (ids i)) m ids (i + 1) db
-  | .read op k, m, ids, i, db => wrote (k (op.eval db)) m ids i db
-  | .write .., _, _, _, _ => true
+abbrev wrote {eff : Effect} {S E α : Type} [Tables S] :
+    DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool :=
+  DbM.wrote
 
 variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
 

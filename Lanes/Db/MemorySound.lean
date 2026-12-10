@@ -49,7 +49,7 @@ theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [Tables S] (track
         dsimp only
         rw [← ih v i db₁]
         cases runDbMTracked trackChanges moment ids (k v) i db₁ <;> rfl
-  | bothK _ l r k ihl ihr ihk =>
+  | bothK l r k ihl ihr ihk =>
     simp only [runDbMTracked, DbM.runViaSql]
     rw [← ihl i db]
     cases runDbMTracked trackChanges moment ids l i db with

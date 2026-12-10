@@ -105,7 +105,7 @@ def runDbMTracked {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool
         let cs0 := if trackChanges then op.sql.changes old res (op.sql.returned db) else []
         (runDbMTracked trackChanges moment ids (k v) i db').map fun (a, db'', i', cs, sps) =>
           (a, db'', i', cs0 ++ cs, sps)
-  | .bothK _ l r k, i, db =>
+  | .bothK l r k, i, db =>
     match runDbMTracked trackChanges moment ids l i db with
     | .error e => .error e
     | .ok (a, db₁, i₁, cs₁, sp₁) =>
