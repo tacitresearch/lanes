@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Attempt
 import Lanes.Services.Postgres.Script
+import Lanes.Services.Postgres.IO.CoreState
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
 

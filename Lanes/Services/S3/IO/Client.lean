@@ -12,9 +12,8 @@ public import Lanes.Web.IO.SigV4
 /-!
 The S3 client's IO: credentials read at each call from a source (`SigV4.Source`), the time to
 sign with (`SigV4.now`), and calls made through `Http.Client.Pool` (or one-shot `Http.Client`).
-A system calls the store with an output and is told the answer, or `unknown`, with an input
-(`S3.handler`); what the answer means and what is signed are the pure `Lanes.Services.S3.Basic`.
-A multipart upload (`S3.upload`) makes the calls `Multipart.Flow` says, on a pooled connection.
+What each answer means and what is signed live in pure `Lanes.Services.S3.Basic`. A multipart
+upload (`S3.upload`) makes the calls `Multipart.Flow` decides, on a pooled connection.
 -/
 
 public section

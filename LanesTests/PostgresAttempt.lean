@@ -25,6 +25,7 @@ def sqlstate (code : String) : Reply := .error [{ code := 'C'.toNat.toUInt8, val
 def replies : List (String × Reply) :=
   [("a row", found ["1", "a"]), ("a count", found ["1"]), ("a snapshot", found ["10:12:10"]),
    ("no row", empty), ("two answers", .batchRows [{ rows := [[some "1", some "a"]] }, { rows := [] }]),
+   ("no rows", .batchRows [{ rows := [] }, { rows := [] }]),
    ("one answer", .batchRows [{ rows := [] }]), ("committed", .committed),
    ("rolled back", .rolledBack), ("a conflict", sqlstate "40001"), ("a lost server", sqlstate "08006"),
    ("an error", sqlstate "22000"), ("too large", .tooLarge), ("no reply", .unknown)]
@@ -139,6 +140,13 @@ def firstBatch (n : Nat) : Nat :=
   | .batch ops _ => ops.length
   | .done _ | .needId _ => 0
 
+/-- How many operations the first batch of `n` reads lifted into `TxnM` via `DbM.liftQuery` holds. -/
+def firstTxnBatch (n : Nat) : Nat :=
+  let txn : TxnM PgLiveDb String Unit := DbM.liftQuery (reads (n - 1))
+  match DbFrontier.collect {} txn with
+  | .batch ops _ => ops.length
+  | .done _ | .needId _ => 0
+
 def tests : List (String × Bool) :=
   [ (s!"postgres attempt: a write ends committed only by COMMIT's reply, under every reply ({write.states} states)",
       write.ok),
@@ -155,6 +163,8 @@ def tests : List (String × Bool) :=
     ("postgres attempt: batch_max reads side by side go out as one batch, and of one more the last waits",
       firstBatch (DbFrontier.batch_max - 1) == DbFrontier.batch_max - 1
         && firstBatch DbFrontier.batch_max == DbFrontier.batch_max
-        && firstBatch (DbFrontier.batch_max + 1) == DbFrontier.batch_max) ]
+        && firstBatch (DbFrontier.batch_max + 1) == DbFrontier.batch_max),
+    ("postgres attempt: DbM.liftQuery preserves DbM.both pipelining inside TxnM in a single batch",
+      firstTxnBatch 4 == 4 && firstTxnBatch DbFrontier.batch_max == DbFrontier.batch_max) ]
 
 end LanesTests.PostgresAttempt

@@ -441,7 +441,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker stop: declares schema on memory store", false)]
-  let enq ← ((mem.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM "left" "left" 0)).block
+  let enq ← ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueueM "left" "left" 0)).block
   let started ← IO.Promise.new
   let release ← IO.mkRef false
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
@@ -481,7 +481,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker conflict: declares schema on memory store", false)]
-  discard <| ((mem.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueueM "kept" "kept" 0)).block
+  discard <| ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueueM "kept" "kept" 0)).block
   let attempts ← IO.mkRef 0
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     attempts.modify (· + 1)

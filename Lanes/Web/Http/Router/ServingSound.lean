@@ -116,6 +116,17 @@ theorem step_subscribed (cfg : Config S Cmd E C A) (s : State) (id : ReqId)
         [.answer id (Cors.applyOpt cfg.router.cors request response)]) := by
   simp [step, runs]
 
+/-- The top-level router rate limit runs before `/_lanes/live` and route dispatch alike, answering
+with `429` (plus top-level CORS headers) and leaving `running` and `streams` untouched. -/
+theorem enter_topRateLimit_refuses (cfg : Config S Cmd E C A) (s : State) (id : ReqId)
+    (request : Request) {policy : RateLimitPolicy} {response : Response}
+    {table : RateLimit.Table String}
+    (hrl : cfg.router.rateLimit = some policy)
+    (hlim : limited cfg policy s.top request = (some response, table)) :
+    enter cfg s id request =
+      ({ s with top := table }, [.answer id (Cors.applyOpt cfg.router.cors request response)]) := by
+  simp [enter, hrl, hlim]
+
 /-- A mounted sub-router's rate-limit refusal in `enter` applies both the sub-router's CORS headers
 and the top-level router's CORS headers, keyed under `ep.bucketKey`. -/
 theorem enter_subRateLimit_cors (cfg : Config S Cmd E C A) (s : State) (id : ReqId)
@@ -136,9 +147,10 @@ theorem enter_subRateLimit_cors (cfg : Config S Cmd E C A) (s : State) (id : Req
       [.answer id (Cors.applyOpt cfg.router.cors request (Cors.applyOpt ep.cors request response))] ∧
     (enter cfg s id request).1.mounts = s.mounts.insert ep.bucketKey table := by
   unfold enter
-  simp only [hnotSub, Bool.false_eq_true, ↓reduceIte, hnotStream, hnotLivePre, hnotScript]
   cases htr : cfg.router.rateLimit with
   | none =>
+    dsimp only
+    simp only [hnotSub, Bool.false_eq_true, ↓reduceIte, hnotStream, hnotLivePre, hnotScript]
     simp [hep, hrl, hlim]
   | some topPol =>
     rw [htr] at htop
@@ -148,7 +160,9 @@ theorem enter_subRateLimit_cors (cfg : Config S Cmd E C A) (s : State) (id : Req
       rw [htl] at htop
       dsimp only at htop
       subst htop
-      simp [htl, hep, hrl, hlim]
+      dsimp only [htl]
+      simp only [htl, hnotSub, Bool.false_eq_true, ↓reduceIte, hnotStream, hnotLivePre, hnotScript]
+      simp [hep, hrl, hlim]
 
 /-- Stopping holds nothing, and lets go of every request that runs and every stream. -/
 theorem step_stop (cfg : Config S Cmd E C A) (s : State) :

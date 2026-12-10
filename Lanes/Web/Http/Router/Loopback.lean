@@ -38,13 +38,17 @@ structure Loopback (S : Type) [Tables S] (Cmd : Type → Type v)
     | .ok a => .ok a
     | .error e => .aborted e
   runCmd : ∀ {R : Type}, Moment → (Nat → Int64) → S → Cmd R → Lanes.Db.Outcome E (R × S × Nat)
+  /-- Whether `c` performed a database write on `(m, ids, db)` (controls whether a committed `c`
+  advances `commits`; `Loopback.ofSchema` sets this to `(runCmd c).wrote m ids 0 db`, matching
+  `Db.Memory` and `Check.Service`). -/
+  cmdWrote : ∀ {R : Type}, Moment → (Nat → Int64) → S → Cmd R → Bool := fun _ _ _ _ => true
   runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown
   db : S
   now_ms : Nat := 1_700_000_000_000
   nextId : Int64 := 1
   nextCall : Nat := 0
   rngCounter : Nat := 1
-  /-- Transactions committed: a live query reads at the version of this count. -/
+  /-- Mutating transactions committed: a live query reads at the version of this count. -/
   commits : Nat := 0
   streamMaxChunks : Nat := 100000
   mint : String → Version → List Span → LiveToken := RouteProgram.defaultMint
@@ -86,7 +90,8 @@ def answer {S : Type} [Tables S] {Cmd : Type → Type v} {E C A γ : Type}
     let ids : Nat → Int64 := fun n => lb.nextId + Int64.ofNat n
     match lb.runCmd lb.moment ids lb.db c with
     | .ok (r, db', used) =>
-      ({ lb with db := db', nextId := lb.nextId + Int64.ofNat used, commits := lb.commits + 1 }, .ok r)
+      let commits := if lb.cmdWrote lb.moment ids lb.db c then lb.commits + 1 else lb.commits
+      ({ lb with db := db', nextId := lb.nextId + Int64.ofNat used, commits }, .ok r)
     | .aborted e => (lb, .aborted e)
     | .failed why => (lb, .failed why)
     | .unknown why => (lb, .unknown why)
@@ -100,19 +105,10 @@ def runProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type} {α 
     (lb : Loopback S Cmd E C A) (p : RouteProgram.Of S Cmd E C A α) : Loopback S Cmd E C A × α :=
   p.fold (fun a lb => (lb, a)) (fun ask k lb => let (lb', g) := lb.answer ask; k g lb') lb
 
-/-- What a terminal result answers, as a program: a stream drained whole, as `Check.Service`
-takes it. -/
-def _root_.Lanes.Http.RouteResult.answer {S : Type} [Tables S] {Cmd : Type → Type v}
-    {E C A : Type} (evalCall : C → Nat → Rpc.Reply A) (streamMaxChunks : Nat) :
-    RouteResult C A → RouteProgram.Of S Cmd E C A Response
-  | .response resp => .done resp
-  | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
-  | .streamPull status headers src => .done { status, headers, body := src.drain evalCall streamMaxChunks }
-
 def execEff {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (lb : Loopback S Cmd E C A)
     (eff : RouteProgram.Of S Cmd E C A (RouteResult C A)) : Loopback S Cmd E C A × Response :=
-  lb.runProgram (eff.bind (RouteResult.answer (lb.runCall lb.nextCall) lb.streamMaxChunks))
+  lb.runProgram (eff.bind (RouteResult.answer lb.streamMaxChunks))
 
 def checkSubRateLimit {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
     (lb : Loopback S Cmd E C A) (endpoint : Option (MountedEndpoint S Cmd E C A))
@@ -165,6 +161,7 @@ def ofSchema {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
     match (runCmd c).run m ids 0 db with
     | .ok r => .ok r
     | .error e => .aborted e
+  cmdWrote m ids db c := (runCmd c).wrote m ids 0 db
   runCall := runCall
   db := init
 

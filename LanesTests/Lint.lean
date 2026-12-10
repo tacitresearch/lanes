@@ -700,7 +700,18 @@ def tests : IO (List (String × Bool)) := do
   let thirteenth ← LanesTests.Live.scratch "lint-11"
   let fourteenth ← LanesTests.Live.scratch "lint-12"
   let fifteenth ← LanesTests.Live.scratch "lint-13"
+  let sixteenth ← LanesTests.Live.scratch "lint-14"
   try
+    write sixteenth "Lanes/Db/Pure.lean"
+      ("public import Std.Async\npublic import Lanes.Web.IO.Client\n"
+        ++ "-- IO BaseIO Async in comment\ndef okErr (e : IO.Error) : String := toString e\n"
+        ++ "structure Bad where\n  cb : String → IO Bool\n  bg : Async Unit\n  ref : IO.Ref Nat\n")
+    write sixteenth "Lanes/Web/IO/Shell.lean"
+      "public import Std.Async\ndef run : IO Unit := pure ()\n"
+    write sixteenth "Lanes/Services/Redis.lean"
+      "public import Lanes.Services.Redis.IO.Client\n"
+    let pureIoHits := ((← lint sixteenth).findings.filter (·.rule == "pure-no-io")).map
+      fun f => (f.file.toString, f.line)
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
@@ -708,6 +719,13 @@ def tests : IO (List (String × Bool)) := do
       ++ (← shapeTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
       ++ (← blockTests)
     return results ++ [
+      ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",
+        pureIoHits == [
+          ("Lanes/Db/Pure.lean", 1),
+          ("Lanes/Db/Pure.lean", 2),
+          ("Lanes/Db/Pure.lean", 6),
+          ("Lanes/Db/Pure.lean", 7),
+          ("Lanes/Db/Pure.lean", 8)]),
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
       ("countless: an entry whose count a merge dropped is found, prose after a comma is not",
@@ -722,7 +740,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

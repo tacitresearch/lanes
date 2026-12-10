@@ -4,7 +4,7 @@ open Lake DSL System
 /-! A Lake file in Lean rather than TOML because TOML cannot build C. -/
 
 package lanes where
-  version := v!"0.0.4"
+  version := v!"0.1.0"
   description := "Full-stack, formally verified web applications in Lean 4: pure SERIALIZABLE transactions, typed HTML, a model checker, proofs, and a per-core runtime"
   keywords := #["software-verification", "web", "database", "model-checking", "distributed-systems"]
   license := "Apache-2.0"

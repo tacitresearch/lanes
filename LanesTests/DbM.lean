@@ -963,7 +963,7 @@ def live : IO (List (String × Bool)) := do
   let mut enqOk := true
   for i in [:totalJobs] do
     let w : MailJob := { recipient := s!"u{i}@example.com", priority := Int64.ofNat i }
-    let res ← ((mem.store _ _).txn "txn" (← Moment.read) (mailQueue.enqueueM s!"job-{i}" w 0)).block
+    let res ← ((mem.store _ String).txn "txn" (← Moment.read) (mailQueue.enqueueM s!"job-{i}" w 0)).block
     match res with
     | .ok (.added _) => pure ()
     | _ => enqOk := false

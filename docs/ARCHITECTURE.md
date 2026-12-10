@@ -49,16 +49,17 @@ A request to a web application takes this path on per-core loops, as in what `la
    (`Http.Ops`). The gate admits every other request and arms its deadline, or answers `503`
    (`Gate.Pending.admit`).
 3. The core's pure step (`Serving.step`, `Lanes/Web/Http/Router/Serving.lean`) takes the admitted
-   request: a live subscription or stream, a refusal by a rate limit (`RateLimitPolicy.forCore`),
-   or the router's decision. The router parses the request into a typed value, enforces body
-   size, CORS, authentication, role authorization, and CSRF rules (`Http.Router.decide`), and
-   gives the route's program (`Http.RouteProgram`, a `Db.Program.Of`).
-4. Each ask of the program is an effect of `Serving.step`, which the core's shell performs
-   (`Lanes/Web/IO/Router/Serve.lean`): a query, live query or transaction runs on the core's
-   `Db.Driver` under the request's id, at the `Moment` the core reads (wall clock and seed);
-   `Ext` effects run off the core
-   (`Cores.Place.offloadCancellable`). `Http.Loopback` and `Check.Service` fold the same program
-   (`Db.Program.Of.fold`).
+   request: enforces any top-level rate limit (`RateLimitPolicy.forCore`), then handles a live
+   subscription or stream, a sub-router rate-limit refusal, or the router's decision. The router
+   parses the request into a typed value, enforces body size, CORS, authentication, role
+   authorization, and CSRF rules (`Http.Router.decide`), and gives the route's program
+   (`Http.RouteProgram`, a `Db.Program.Of`).
+4. Each ask of the program (`Db.Program.Of.step`) is an effect of `Serving.step`, which the core's
+   shell performs (`Lanes/Web/IO/Router/Serve.lean`): a query, live query or transaction runs on
+   the core's `Db.Driver` under the request's id, at the `Moment` the core reads (wall clock and
+   seed); `OffloadOp.liveToken` and `OffloadOp.randomBytes` run on the core; outside `.call`s and
+   `OffloadOp.compute` run off the core (`Cores.Place.offloadCancellable`). `Http.Loopback`,
+   `Check.Service.Routes`, and `Db.Worker` fold the same program via `Db.Program.Of.fold`.
 5. The store draws fresh row ids lazily via `DbM.freshId` from sequence blocks (memoized per
    retry in `Lanes/Db/CallFlow.lean`).
 6. The store runs the `DbM` computation on PostgreSQL at `SERIALIZABLE` (or `SERIALIZABLE READ ONLY`

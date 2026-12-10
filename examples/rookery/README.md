@@ -38,9 +38,9 @@ than the last acted on is refused (`409`).
   `follows`, `windows`, `api_keys`, `login_attempts`, `sessions`), their pinned Day-1 migration
   (`migrations`), the queries (`QueryM`), the transactions (`TxnM`, aborting with `RookeryError`),
   and the commands: a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as
-  one transaction. `timelineQuery` reads at most `maxFollowed` (`Scan.in_max - 1`, i.e. `511`)
-  followed accounts ordered by primary key so the viewer plus followed authors fit `ColOf.anyOf`'s
-  `512`-element `Scan.in_max` filter bound.
+  one transaction. `followTxn` caps followed accounts at `maxFollowed` (`Scan.in_max - 1`, i.e.
+  `511`) and `timelineQuery` reads up to `maxFollowed` followed accounts so the viewer plus followed
+  authors always fit `ColOf.anyOf`'s `512`-element `Scan.in_max` filter bound.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
   `SubRouter`s. `browserSubRouter` has cookie sessions, `Request.sameOrigin` on anonymous
   `/signup` and `/login` (`anonCsrf = none`), `Request.sameOrigin` plus per-session

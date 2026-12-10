@@ -185,14 +185,26 @@ end
 and each stream's source stepped on the core. Fails closed at startup if any two mounted endpoints
 share a name (`Router.duplicateNames`). -/
 def Site.serveBackend (router : Router S Cmd E C A) (backend : Cores.Backend S Cmd E)
-    (opts : ServeOptions C A := {}) : Site where
+    (opts : ServeOptions C A := {})
+    (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none) : Site where
   start _ wake := do
     let dups := router.duplicateNames
     unless dups.isEmpty do
       throw (IO.userError s!"duplicate endpoint names in router: {", ".intercalate dups}")
+    let checkSession : Option (String → IO Bool) ← match router.liveCheckSession, runLiveQuery with
+      | some checkQ, some runQ =>
+        pure <| some fun sess => do
+          match ← runQ (checkQ sess) with
+          | .ok ok => return ok
+          | .aborted _ => return false
+          | .failed e => throw (IO.userError (toString (repr e)))
+          | .unknown why => throw (IO.userError why)
+      | some _, none =>
+        throw (IO.userError "router.liveCheckSession requires a store (use Site.serve or pass runLiveQuery)")
+      | none, _ => pure none
     let live : Option Live.Shell ←
       match opts.live.signing, opts.announcements with
-      | some keys, some heard => pure (some (← Live.Shell.start opts.live keys heard))
+      | some keys, some heard => pure (some (← Live.Shell.start opts.live keys heard checkSession))
       | some _, none | none, some _ | none, none => pure none
     if let some runner := live then runner.attachWake wake
     return {
@@ -204,7 +216,7 @@ def Site.serveBackend (router : Router S Cmd E C A) (backend : Cores.Backend S C
         let driver := backend.driver (← backend.openCore place.toLoopPlace)
         let sh : Shell S Cmd E C A := {
           cfg := { router, cores := place.cores, live := live.isSome
-                   liveOffCore := live.any (·.opts.checkAuth.isSome)
+                   liveOffCore := live.any (·.checkSession.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
           driver, opts, live, place
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {} }
@@ -229,5 +241,6 @@ def Site.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (opts : ServeOptions C A := {}) : Site :=
   Site.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
+    (runLiveQuery := some fun q => do Lanes.block (store.query "live.auth" (← Moment.read) q))
 
 end Lanes.Http

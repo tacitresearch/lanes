@@ -194,8 +194,9 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
     db.close
     return .error s!"prepareSchema failed: {problems}"
   let store := db.store ShopDb ShopError
-  let running ← App.start (Serve.spec d.config d.stripe (poll_ms := d.poll_ms))
+  let running ← App.start (Shop.spec d.config d.poll_ms)
     (Web.router d.config settings) store d.server
+    (workerCall := Serve.workerCall d.config d.stripe (poll_ms := d.poll_ms))
   let getOrder (id : Int64) : Async (Option Shop.Order) := do
     match ← store.query "query" (← Moment.read) (orderQuery id) with
     | .ok o => return o

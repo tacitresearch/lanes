@@ -38,26 +38,14 @@ def schedulePerform (onRun : Db.Lease.Call String → Async Unit := fun _ => pur
     onRun call
     return .answer ()
 
-/-- What the pruner deletes: placed keys and terminal schedule rows past their time. A charge row is
-never pruned, since every order keeps its charge (`Charged`). -/
-def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
-  [ Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms),
-    Db.PruneTask.jobs Shop.schedules (name := "prune.schedules") (retention_ms := config.key_ms) ]
-
-/-- Everything the shop writes with: its router's commands, its Stripe charge worker, its recurring
-schedule worker, and the tasks of its pruner. -/
-def spec (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
+/-- IO adapter for `Shop.spec`'s two workers: index `0` exchanges PaymentIntents with Stripe, and
+index `1` runs the recurring schedule callback. -/
+def workerCall (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
     (poll_ms : Nat := 1000)
     (onSchedule : Db.Lease.Call String → Async Unit := fun _ => pure ()) :
-    App.Spec ShopDb ShopError ShopCmd where
-  handler := cmdHandler
-  workers := [
-    { W := Charge, A := Stripe.Answer, queue := charges, lease := config.lease
-      onEnd := onChargeFinished config, onAnswer := onChargeAnswered
-      call := stripePerform config stripe http, poll_ms },
-    { W := String, A := Unit, queue := schedules, lease := config.scheduleLease
-      call := schedulePerform onSchedule, poll_ms } ]
-  prunes := pruneTasks config
+    App.WorkerCall (Shop.spec config poll_ms)
+  | ⟨0, _⟩ => stripePerform config stripe http
+  | ⟨1, _⟩ => schedulePerform onSchedule
 
 def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settings)
     (stores : List (App.StoreBackend ShopDb ShopError) := [])
@@ -68,7 +56,8 @@ def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settin
   { name := "shop"
     schema := ShopDb.schema
     migrations
-    spec := spec config stripe (poll_ms := poll_ms) (onSchedule := onSchedule)
+    spec := Shop.spec config poll_ms
+    workerCall := workerCall config stripe (poll_ms := poll_ms) (onSchedule := onSchedule)
     router := fun _ => Web.router config settings
     stores
     liveTables := []

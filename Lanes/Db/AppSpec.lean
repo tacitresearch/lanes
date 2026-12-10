@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Std.Async
 public import Lanes.Db.Lease
 public import Lanes.Db.Prune
 
@@ -14,19 +13,25 @@ public import Lanes.Db.Prune
 
 namespace Lanes.App
 
-open Lanes.Db Std.Async
+open Lanes.Db
 
-/-- A lease worker of one jobs table: its transactions are `handler`'s, and its attempts ask
-`call`. -/
+/-- Pure specification of a lease worker on one jobs table: its transactions are `handler`'s, and
+its attempts run `program`. The IO adapter performing outside calls is bound separately at
+`App.start` / `App.Config.workerCall`. -/
 structure Worker (S E : Type) [Tables S] where
   W : Type
   A : Type
+  [decW : DecidableEq W]
+  [hashW : Hashable W]
+  [decA : DecidableEq A]
+  [hashA : Hashable A]
   queue : Jobs.Queue S W
   lease : Lease.Config A
   onEnd : Jobs.Ending W → TxnM S E Unit := fun _ => pure ()
   onAnswer : Jobs.Job W → A → Jobs.Verdict → TxnM S E Unit := fun _ _ _ => pure ()
-  call : Lease.Call W → Nat → Async (Rpc.Reply A)
   poll_ms : Nat := 1000
+
+attribute [instance] Worker.decW Worker.hashW Worker.decA Worker.hashA
 
 namespace Worker
 

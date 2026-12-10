@@ -68,10 +68,7 @@ structure Options where
   inbox_max : Nat := 4096
   /-- Extracts the session binding for watch tokens from a request (`""` when unauthenticated). -/
   sessionOf : Request → String := fun _ => ""
-  /-- Optional database-backed session revocation check (`session → IO Bool`): returning `false`
-  immediately revokes all live streams for that session and rejects new POST subscriptions. -/
-  checkAuth : Option (String → IO Bool) := none
-  /-- How often the background timer polls `checkAuth` for active sessions. -/
+  /-- How often the background timer polls `Router.liveCheckSession` for active sessions. -/
   revocationCheck_ms : Nat := 1000
   /-- Whether to set the `Secure` attribute on the `Path=/_lanes/live` stateless subscription cookie. -/
   cookieSecure : Bool := false

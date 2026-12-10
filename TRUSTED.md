@@ -326,8 +326,8 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 233 lines\
-`Lanes/Web/IO/App.lean`, 243 lines
+`Lanes/Web/IO/Router/Serve.lean`, 246 lines\
+`Lanes/Web/IO/App.lean`, 254 lines
 
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -354,7 +354,7 @@ Trusted of every C file (`native/`):
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 386 lines\
+`Lanes/Web/IO/Live.lean`, 399 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One dedicated machine thread steps the indexed live machine (`Db.Live.Indexed.step`)
@@ -442,13 +442,14 @@ Trusted of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 235 lines
+`Lanes/Web/IO/SignIn.lean`, 132 lines
 
 - **Trusted:**
   - It prints no secrets.
   - When `secure = true`, `SignIn.start` rejects `http://` provider URLs so client secrets and
     Bearer tokens are never sent in cleartext.
-  - The state of each sign-in begun (`SignIn.begin`) is 32 random bytes, tagged under the
+  - The state of each sign-in begun (`OAuth.subRouter` drawing 32 bytes via
+    `RouteProgram.randomBytes` and calling `OAuth.begin`) is 32 random bytes, tagged under the
     configured `key`.
   - It calls the URLs of the provider it was configured with.
   - `OAuth.subRouter` validates the callback purely (`Callback.validate`) and claims `ticket.state`
@@ -608,7 +609,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/CoreState.lean`, 181 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 513 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 514 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 
@@ -691,7 +692,7 @@ the store `main` chooses.
 ### SQLite as a store
 
 `Lanes/Services/Sqlite/IO/Database.lean`, 390 lines\
-`Lanes/Services/Sqlite/IO/App.lean`, 32 lines
+`Lanes/Services/Sqlite/IO/App.lean`, 35 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`LanesTests/Sqlite/Store.lean` exercises it; what `lanes new` writes refuses it): its connections
@@ -765,7 +766,7 @@ the store `main` chooses.
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 121 lines
+`Lanes/Services/S3/IO/Client.lean`, 120 lines
 
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).
@@ -843,7 +844,7 @@ the store `main` chooses.
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
-`Lanes/Web/LiveState.lean`, 515 lines\
+`Lanes/Web/LiveState.lean`, 512 lines\
 `Lanes/Web/CoresTypes.lean`, 127 lines\
 `Lanes/Web/ServerConfig.lean`, 106 lines
 

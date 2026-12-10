@@ -263,20 +263,20 @@ private theorem send_eq_execEff (config : Config) (s : Web.Settings)
   dsimp only at hrouter
   subst hrouter
   intro baseReq
-  let preq := Router.prepareRequest baseReq
   have hrl : (Web.router config s).rateLimit = none := rfl
-  unfold Loopback.send Router.decide
-  dsimp only
-  rw [hrl]
-  dsimp only
-  simp only [Router.route, Loopback.checkSubRateLimit]
-  cases hf : (Web.router config s).findEndpoint preq with
+  have hcors : (Web.router config s).cors = none := rfl
+  have hts : ∀ r, ((Web.router config s).trailingSlash).redirectTarget? r = none := fun _ => rfl
+  unfold Loopback.send Router.decide Router.route Loopback.checkSubRateLimit
+  dsimp only [baseReq]
+  rw [hrl, hcors, hts, router_subPreflight_none config s]
+  dsimp only [Option.bind, Option.map]
+  cases hf : (Web.router config s).findEndpoint _ with
   | none => rfl
   | some pair =>
     rcases pair with ⟨ep, eff⟩
-    have hmem := (Router.findEndpoint_mem (Web.router config s) preq hf).1
-    simp only [Option.map_some, router_endpoint_rateLimit_none config s hmem]
-    rfl
+    have hmem := (Router.findEndpoint_mem (Web.router config s) _ hf).1
+    dsimp only [Option.map]
+    rw [router_endpoint_rateLimit_none config s hmem]
 
 private theorem assets_serve_u (r : Http.Request) (seg : String) (hp : r.path = ["u", seg]) :
     Static.serve Web.assets r = none := by
@@ -288,29 +288,29 @@ private theorem assets_serve_u (r : Http.Request) (seg : String) (hp : r.path = 
   · simp [List.find?, hstyle, hp]
 
 private theorem read_mapResponse_bind_answer
-    (evalCall : Empty → Nat → Rpc.Reply Empty) (maxChunks : Nat)
+    (maxChunks : Nat)
     (f g : Http.Response → Http.Response) :
     ∀ p : ReadProgram RookeryDb RookeryError Http.Response,
       (RouteProgram.mapResponse g
         (RouteProgram.mapResponse f
           ((p.map RouteResult.response).mapCmd (fun c => nomatch c : ∀ {β}, Db.NoCmd β → Cmd β)))).bind
-        (RouteResult.answer evalCall maxChunks) =
+        (RouteResult.answer maxChunks) =
       (p.map (fun r => g (f r))).mapCmd (fun c => nomatch c)
   | .done _ => rfl
   | .query q k => by
     unfold RouteProgram.mapResponse
     dsimp only [Db.Program.Of.map, Db.Program.Of.mapCmd, Db.Program.Of.bind]
-    exact congrArg (Db.Program.Of.query q) (funext fun o => read_mapResponse_bind_answer evalCall maxChunks f g (k o))
+    exact congrArg (Db.Program.Of.query q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
   | .watch q k => by
     unfold RouteProgram.mapResponse
     dsimp only [Db.Program.Of.map, Db.Program.Of.mapCmd, Db.Program.Of.bind]
-    exact congrArg (Db.Program.Of.watch q) (funext fun o => read_mapResponse_bind_answer evalCall maxChunks f g (k o))
+    exact congrArg (Db.Program.Of.watch q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
   | .txn c _ => nomatch c
   | .call c _ _ => nomatch c
   | .offload op k => by
     unfold RouteProgram.mapResponse
     dsimp only [Db.Program.Of.map, Db.Program.Of.mapCmd, Db.Program.Of.bind]
-    exact congrArg (Db.Program.Of.offload op) (funext fun b => read_mapResponse_bind_answer evalCall maxChunks f g (k b))
+    exact congrArg (Db.Program.Of.offload op) (funext fun b => read_mapResponse_bind_answer maxChunks f g (k b))
 
 private theorem tableMap_filter_and {K V : Type} (m : TableMap K V) (p q : V → Bool) :
     m.filter (fun v => p v && q v) = (m.filter p).filter q := by

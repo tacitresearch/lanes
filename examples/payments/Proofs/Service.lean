@@ -23,7 +23,7 @@ def stripe (maxDeliveries : Nat := 1) :
 def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
   ∃ cmd : ShopCmd β, t = cmdHandler.run cmd
 
-/-- The shop as `Check.Service.model` runs it: `workers` charge workers (the worker of `Serve.spec`) beside
+/-- The shop as `Check.Service.model` runs it: `workers` charge workers (the worker of `Shop.spec`) beside
 the shop's own tasks `front` and the payment service. -/
 def service {F R : Type} (config : Config)
     (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R) (workers : Nat)

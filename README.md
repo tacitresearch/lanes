@@ -14,7 +14,7 @@ proved correct by Lean's kernel (`db_wp`). It is built for software that agents 
 people can review: invariants, authorization rules, and schema migrations are machine-checked
 alongside the code that runs.
 
-> Status: preparing for `0.1.0` (clean-slate v0.1 stack). Open work is tracked in GitHub issues;
+> Status: `0.1.0`. Open work is tracked in GitHub issues;
 > accepted design limits live in `docs/CLAIMS.md`.
 > **Platform support:** Linux and macOS are primary platforms (full pure, PostgreSQL, SQLite, TLS,
 > and Redis suites). **Windows (`wepoll`) is experimental**: it builds and passes pure tests plus a
@@ -233,7 +233,7 @@ Add Lanes to `lakefile.toml`:
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
-rev = "v0.0.4"
+rev = "v0.1.0"
 ```
 
 Then fetch Lanes and verify:

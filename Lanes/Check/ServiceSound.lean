@@ -489,30 +489,15 @@ private theorem Keeps.map {OQ OA R R' : Type} (f : R → R') :
   | .call _ _ _, h => fun reply => Keeps.map f (h reply)
   | .offload op _, _ => nomatch op
 
-private theorem Routes.evalPull_keeps {Cmd : Type → Type v} {OQ OA C A St : Type}
-    (rt : Routes Cmd S E OQ OA C A)
-    {onYield : ByteArray → St → Program S E OQ OA ByteArray}
-    (hy : ∀ chunk next, Keeps I (onYield chunk next)) (acc : ByteArray) :
-    ∀ ps : PullStep C A St, Keeps I (rt.evalPull onYield acc ps)
-  | .done => trivial
-  | .yield chunk next => hy chunk next
-  | .call _ _ k => fun reply => rt.evalPull_keeps hy acc (k (rt.projectReply reply))
-  | .compute f k => rt.evalPull_keeps hy acc (k (f ()))
-
-private theorem Routes.drainStream_keeps {Cmd : Type → Type v} {OQ OA C A St : Type}
-    (rt : Routes Cmd S E OQ OA C A) (step : St → PullStep C A St) :
-    ∀ (fuel : Nat) (st : St) (acc : ByteArray),
-      Keeps I (rt.drainStream step fuel st acc)
-  | 0, _, _ => trivial
-  | fuel + 1, st, acc =>
-    rt.evalPull_keeps (fun chunk next => rt.drainStream_keeps step fuel next (acc ++ chunk)) acc (step st)
-
-private theorem Routes.finishResult_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes Cmd S E OQ OA C A) (observe : Response → R) :
-    ∀ res : RouteResult C A, Keeps I (rt.finishResult observe res)
-  | .response _ => trivial
-  | .stream .. => trivial
-  | .streamPull _ _ src => Keeps.map _ (rt.drainStream_keeps src.step rt.streamMaxChunks src.init .empty)
+private theorem Keeps.mapCall {OQ OA OQ' OA' R : Type}
+    (toCall : OQ → OQ') (fromReply : Rpc.Reply OA' → Rpc.Reply OA) :
+    ∀ {p : Program S E OQ OA R}, Keeps I p → Keeps I (p.mapCall toCall fromReply)
+  | .done _, _ => trivial
+  | .query _ _, h => fun o => Keeps.mapCall toCall fromReply (h o)
+  | .txn _ _, h => ⟨h.1, fun o => Keeps.mapCall toCall fromReply (h.2 o)⟩
+  | .watch _ _, h => fun o => Keeps.mapCall toCall fromReply (h o)
+  | .call _ _ _, h => fun reply => Keeps.mapCall toCall fromReply (h (fromReply reply))
+  | .offload op _, _ => nomatch op
 
 /-- A route program satisfying `RouteProgram.Keeps` (quantified over all `randomBytes` draws) folds
 to a `Service` task that keeps `I` for every `draws` sequence. -/
@@ -539,6 +524,16 @@ theorem Routes.fold_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
       exact ih (Routes.drawNext n ds).1 (hp (Routes.drawNext n ds).1) (Routes.drawNext n ds).2
     | compute f => exact ih (f ()) hp ds
 
+private theorem Routes.finishResult_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes Cmd S E OQ OA C A) (observe : Response → R)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
+    ∀ res : RouteResult C A, Keeps I (rt.finishResult observe res)
+  | .response _ => trivial
+  | .stream .. => trivial
+  | .streamPull status headers src =>
+    rt.fold_keeps hcmd (fun body _ => .done (observe { status, headers, body }))
+      (fun _ _ => trivial) (src.drainProgram rt.streamMaxChunks) []
+
 /-- A route's task keeps what every command of the application preserves, across all `randomBytes`
 draws and modelled `.call` replies. -/
 theorem Routes.task_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
@@ -546,36 +541,7 @@ theorem Routes.task_keeps {Cmd : Type → Type v} {OQ OA C A : Type}
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
     ∀ e : RouteProgram.Of S Cmd E C A (RouteResult C A), Keeps I (rt.task observe e) := by
   intro e
-  exact rt.fold_keeps hcmd _ (fun res _ => rt.finishResult_keeps observe res) e rt.draws
-
-private theorem Front.map {Txn : ∀ {β : Type}, TxnM S E β → Prop} {OQ OA R R' : Type}
-    (f : R → R') : ∀ {p : Program S E OQ OA R}, Front Txn p → Front Txn (p.map f)
-  | .done _, _ => trivial
-  | .query _ _, h => fun o => Front.map f (h o)
-  | .txn _ _, h => ⟨h.1, fun o => Front.map f (h.2 o)⟩
-  | .watch _ _, h => fun o => Front.map f (h o)
-  | .call .., h => h
-  | .offload op _, _ => nomatch op
-
-private theorem Routes.evalPull_front {Cmd : Type → Type v} {OQ OA A St : Type}
-    (rt : Routes Cmd S E OQ OA Empty A)
-    {Txn : ∀ {β : Type}, TxnM S E β → Prop}
-    {onYield : ByteArray → St → Program S E OQ OA ByteArray}
-    (hy : ∀ chunk next, Front Txn (onYield chunk next)) (acc : ByteArray) :
-    ∀ ps : PullStep Empty A St, Front Txn (rt.evalPull onYield acc ps)
-  | .done => trivial
-  | .yield chunk next => hy chunk next
-  | .call req _ _ => nomatch req
-  | .compute f k => rt.evalPull_front hy acc (k (f ()))
-
-private theorem Routes.drainStream_front {Cmd : Type → Type v} {OQ OA A St : Type}
-    (rt : Routes Cmd S E OQ OA Empty A) (step : St → PullStep Empty A St)
-    (Txn : ∀ {β : Type}, TxnM S E β → Prop) :
-    ∀ (fuel : Nat) (st : St) (acc : ByteArray),
-      Front Txn (rt.drainStream step fuel st acc)
-  | 0, _, _ => trivial
-  | fuel + 1, st, acc =>
-    rt.evalPull_front (fun chunk next => rt.drainStream_front step Txn fuel next (acc ++ chunk)) acc (step st)
+  exact rt.fold_keeps hcmd _ (fun res _ => rt.finishResult_keeps observe hcmd res) e rt.draws
 
 /-- A route program with `C = Empty` folded to a task calls nothing outside, and each of its
 transactions is a command of the application. -/
@@ -610,8 +576,9 @@ theorem Routes.task_front {Cmd : Type → Type v} {OQ OA A : Type}
   cases res with
   | response _ => trivial
   | stream _ _ _ => trivial
-  | streamPull _ _ src =>
-    exact Front.map _ (rt.drainStream_front src.step _ rt.streamMaxChunks src.init .empty)
+  | streamPull status headers src =>
+    exact rt.fold_front (fun body _ => .done (observe { status, headers, body }))
+      (fun _ _ => trivial) (src.drainProgram rt.streamMaxChunks) []
 
 /-- Routes as served mint a live query's token as the server does. -/
 theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}
@@ -619,24 +586,61 @@ theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}
     (now_s : Nat) (request : Request) :
     (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
 
+private theorem leaseRecord_keeps (w : App.Worker S E) (hw : w.Keeps I)
+    (job : Jobs.Job w.W) (verdict : Jobs.Verdict) (answer : Option w.A) :
+    ∀ tries : Nat,
+      Keeps I (Lease.record w.queue w.lease w.onEnd job verdict tries answer w.onAnswer)
+  | 0 => trivial
+  | tries + 1 =>
+    ⟨hw (.finish job verdict answer), fun o => by
+      dsimp only
+      cases Lease.again (W := w.W) o with
+      | some _ => trivial
+      | none => exact leaseRecord_keeps w hw job verdict answer tries⟩
+
+private theorem workerProgram_keeps (w : App.Worker S E) (hw : w.Keeps I) :
+    ∀ start : Lease.Start w.W, Keeps I (w.program start)
+  | .round limit =>
+    ⟨hw (.claim limit), fun o => by cases o <;> trivial⟩
+  | .attempt job => fun
+    | .answer a => leaseRecord_keeps w hw job (w.lease.classify a) (some a) (w.lease.finish_retries_max + 1)
+    | .unknown => leaseRecord_keeps w hw job (.retry "no answer") none (w.lease.finish_retries_max + 1)
+
 /-- **Single-obligation service invariant (`Service.ofApp_invariant`).**
 From `spec.Keeps I` and `I initDb`, `I` holds in every database state `Service.model` reaches
-running `ofApp spec router initDb requests ...` across all interleaved request steps, arbitrary
+running `ofApp spec router initDb requests ...` across all interleaved HTTP request steps,
+background `spec.workers` claim/attempt/finish rounds, `spec.prunes` passes, arbitrary
 `randomBytes` draws, outside `.call` replies, crashes, store failures, and late `COMMIT`s. -/
 theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
     (spec : App.Spec S E Cmd) (router : Router S Cmd E C A)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (draws : Request → List ByteArray := fun _ => [])
     (faults : Faults := {})
-    (outside : Model.Rpc.Server D C A OE)
-    (answers : D → Nat → List A := fun _ _ => [])
+    (outside : Model.Rpc.Server D (AppCall spec C) (AppReply spec A) OE)
+    (answers : D → Nat → List (AppReply spec A) := fun _ _ => [])
     (clock : S → Nat → List Nat := fun _ _ => [])
     (now_ms : Nat := 0)
+    (workersPerQueue : Nat := 1)
+    (pruneCutoffs : List Int64 := [])
+    (idleRounds : Bool := false)
     (hinit : I initDb) (hkeeps : spec.Keeps I) :
-    (model (ofApp spec router initDb requests observe draws faults outside answers clock now_ms)).toSpec.Invariant
-      (fun s => I s.db) :=
-  invariant _ hinit fun _ =>
-    Routes.task_keeps _ observe (fun c => hkeeps.commands c) _
+    (model (ofApp spec router initDb requests observe draws faults outside answers clock now_ms
+      workersPerQueue pruneCutoffs idleRounds)).toSpec.Invariant
+      (fun s => I s.db) := by
+  refine invariant _ hinit fun x => ?_
+  cases x with
+  | request req =>
+    dsimp only [ofApp]
+    exact Keeps.map (AppResult.response (spec := spec))
+      (Routes.task_keeps _ observe (fun c => hkeeps.commands c) _)
+  | worker i wid start =>
+    dsimp only [ofApp]
+    exact Keeps.map (AppResult.worker (spec := spec) (R := R) i)
+      (Keeps.mapCall _ _
+        (workerProgram_keeps spec.workers[i] (hkeeps.workers _ (List.getElem_mem i.isLt)) start))
+  | prune i cutoff_ms =>
+    dsimp only [ofApp]
+    exact ⟨hkeeps.prunes _ (List.getElem_mem i.isLt) cutoff_ms, fun o => by cases o <;> trivial⟩
 
 end Routes
 

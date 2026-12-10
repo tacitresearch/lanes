@@ -377,7 +377,8 @@ private theorem followTxn_stepOk {config} (n whom : String) (m : Moment) {db : R
   unfold followTxn; split
   · db_wp; exact stepOk_refl n h
   · db_wp [follows_keyOf]
-    refine ⟨fun _ => stepOk_refl n h, fun _ => ⟨fun _ => stepOk_refl n h, fun hboth => ?_⟩⟩
+    refine ⟨fun _ => stepOk_refl n h, fun _ => ⟨fun _ => stepOk_refl n h, fun hboth =>
+      ⟨fun _ => stepOk_refl n h, fun _ => ?_⟩⟩⟩
     have hme : (db.members.get n).isSome = true := by cases hg : db.members.get n <;> simp [hg] at hboth ⊢
     have hwh : (db.members.get whom).isSome = true := by cases hg : db.members.get whom <;> simp [hg] at hboth ⊢
     refine ⟨⟨h.1, h.2.1, fun k f hf => ?_, h.2.2.2⟩, fun _ ha => ha,
