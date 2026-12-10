@@ -47,11 +47,11 @@ def failTxn : TxnM StoreSchema String Int64 := do
   discard <| StoreSchema.countsRef.upsert { name := "n", value := 999 }
   DbM.abort "no"
 
-def router : Router StoreSchema (TxnM StoreSchema String) :=
-  (Router.empty (S := StoreSchema) (Cmd := TxnM StoreSchema String)).mount
+def router : Router StoreSchema String (TxnM StoreSchema String) :=
+  (Router.empty (S := StoreSchema) (E := String) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
         Endpoint.write "add" (Route.get (.seg "add")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
             match ← RouteProgram.runCmd addTxn with
@@ -59,13 +59,13 @@ def router : Router StoreSchema (TxnM StoreSchema String) :=
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.read "read" (Route.get (.seg "read")) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
             match ← RouteProgram.runQuery readQuery with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter StoreSchema (TxnM StoreSchema String) Unit)
+      SubRouter StoreSchema String (TxnM StoreSchema String) Unit)
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }

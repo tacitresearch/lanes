@@ -245,7 +245,6 @@ inductive SqlResult where
   | count (n : Nat)
   | bool (b : Bool)
   | agg (r : AggResult)
-  | unit
   deriving DecidableEq, Repr
 
 /-- Rich v0.1 SQL operation AST for direct compilation in PostgreSQL (`P3-A`) and SQLite (`P3-C`),

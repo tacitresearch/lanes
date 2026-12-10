@@ -49,11 +49,12 @@ A request to a web application takes this path on per-core loops, as in what `la
    (`Http.Ops`). The gate admits every other request and arms its deadline, or answers `503`
    (`Gate.Pending.admit`).
 3. The core's pure step (`Serving.step`, `Lanes/Web/Http/Router/Serving.lean`) takes the admitted
-   request: enforces any top-level rate limit (`RateLimitPolicy.forCore`), then handles a live
-   subscription or stream, a sub-router rate-limit refusal, or the router's decision. The router
-   parses the request into a typed value, enforces body size, CORS, authentication, role
-   authorization, and CSRF rules (`Http.Router.decide`), and gives the route's program
-   (`Http.RouteProgram`, a `Db.Program.Of`).
+   request: enforces any top-level rate limit (`RateLimitPolicy.forCore`) before parsing request
+   bodies (`Router.prepareRequest`), then handles a live subscription or stream, a sub-router
+   rate-limit refusal, or the router's decision. The router parses the request into a typed value,
+   enforces body size, CORS, authentication (`Auth.Verified`), role authorization
+   (`AuthScheme.resolve` / `AuthResolver`), and CSRF rules (`Http.Router.decide`), and gives the
+   route's program (`Http.RouteProgram`, a `Db.Program.Of`).
 4. Each ask of the program (`Db.Program.Of.step`) is an effect of `Serving.step`, which the core's
    shell performs (`Lanes/Web/IO/Router/Serve.lean`): a query, live query or transaction runs on
    the core's `Db.Driver` under the request's id, at the `Moment` the core reads (wall clock and
@@ -86,8 +87,8 @@ Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.l
 `Http.Site`: `Site.serve` (an `Http.Router` over a `Db.Store`) or `Site.respond` (a pure
 handler). `Site.serveBackend` is the layer under `Site.serve`, over a per-core `Db.Backend`; the
 server's own tests build backends by hand for it. `App.start` serves an `App.Spec`'s router and
-starts its workers and prune tasks, and `App.run` opens the store `main` chose and calls it.
-`ServerConfig` holds the server options. `serve` says on standard error where it serves
+starts its `App.BoundWorker`s and prune tasks, and `App.run` opens the store `main` chose and calls
+it. `ServerConfig` holds the server options. `serve` says on standard error where it serves
 (`Ops.startNotice`).
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
@@ -143,7 +144,8 @@ Invariants are proved per transaction.
 
 A store is behind an interface.
 
-- An application declares its tables with `lanes_data schema` and writes pure `QueryM`/`TxnM`
+- An application declares its tables with `lanes_data schema` (marking live tables with
+  `live table`) and writes pure `QueryM`/`TxnM`
   computations (`Lanes/Db/DbM.lean`) executed against a `Db.Store` (`Lanes/Db/Backend.lean`),
   the one interface the memory, PostgreSQL and SQLite databases each make with `Database.store`:
   a driver for each core's loop, and the same driver on the database's own thread
@@ -156,8 +158,9 @@ A store is behind an interface.
 - Its store contract is `DbM.Store.spec` (`Lanes/Db/DbMModel.lean`), proved in
   `Lanes/Db/DbMStoreSound.lean`.
 - A migration takes the tables of an earlier version to the declared ones via a typed `MigrationOp`
-  AST (`Db.Migration`, `Lanes/Db/Migration.lean`), compiling from one source of truth to PostgreSQL
-  SQL, SQLite SQL, and pure Lean `Db.Raw` transitions (`Migration.Keeps`).
+  AST (`Db.Migration`, `Db.Migration.ofSchema`, `Lanes/Db/Migration.lean`), compiling from one
+  source of truth to PostgreSQL SQL, SQLite SQL, and pure Lean `Db.Raw` transitions
+  (`Migration.Keeps`).
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 - The store in memory implements it: `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), one
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a schema's
@@ -256,9 +259,9 @@ the axiom gate that lists its theorems. The Lake libraries match the directory l
   each instance's live machine and subscribers that fetch again when told
   (`Lanes/Check/ServiceLiveSound.lean`). `Lanes/Check/`. Gate:
   `LanesTests/Axioms/Check.lean`.
-- **The proof layer**: `Lanes.Proofs` and `Lanes.Semantics` re-export soundness theorems,
-  `DbM` store-level invariants, refinement, and liveness. Nothing executable imports them. `Lanes/Proofs.lean`,
-  `Lanes/Semantics.lean`. Gates: `LanesTests/Axioms/Model.lean`, `LanesTests/Axioms/Db.lean`.
+- **The proof layer**: `Lanes.Proofs` re-exports soundness theorems, `DbM` store-level invariants,
+  refinement, and liveness. Nothing executable imports it. `Lanes/Proofs.lean`, `Lanes/Proof/`.
+  Gates: `LanesTests/Axioms/Model.lean`, `LanesTests/Axioms/Db.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits and logs, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `LanesTests/Axioms/Lib.lean`.

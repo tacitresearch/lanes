@@ -18,7 +18,7 @@ Lanes is built in one-way layers matching `lakefile.lean`'s libraries:
 - Verification layers (never imported by production):
   - `model` (`LanesModel`: `Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean`)
   - `check` (`LanesCheck`: `Lanes/Check/`, plus `*Check.lean`)
-  - `proofs` (`LanesProofs`: `Lanes/Proof/`, `Lanes/Proofs.lean`, `Lanes/Semantics.lean`, plus `*Sound.lean`)
+  - `proofs` (`LanesProofs`: `Lanes/Proof/`, `Lanes/Proofs.lean`, plus `*Sound.lean`)
 - Services & Testing:
   - `services` (`LanesServices` / `LanesSqlite`: `Lanes/Services/`)
   - `testing` (`LanesTesting`: `Lanes/Testing/`, plus service `*/Testing.lean` fakes)
@@ -95,7 +95,6 @@ def homes : List (String × Package) := [
   ("Lanes/Check.lean", .check),
   ("Lanes/Proof/", .proofs),
   ("Lanes/Proofs.lean", .proofs),
-  ("Lanes/Semantics.lean", .proofs),
   ("Lanes/Services/", .services),
   ("Lanes/Services.lean", .services),
   ("Lanes/Testing/", .testing),

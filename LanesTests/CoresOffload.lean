@@ -22,7 +22,7 @@ inductive Arrival where
   | answer (response : Response)
 
 /-- Every route first hands its path off the core, then makes the call or gives the answer. -/
-def arriving : Router Unit CoreCmd String (List String) Arrival :=
+def arriving : Router Unit String CoreCmd (List String) Arrival :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "arrive"
@@ -30,7 +30,7 @@ def arriving : Router Unit CoreCmd String (List String) Arrival :=
         auth := .any
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun r => some fun _ _ => .call r.path 5000 fun
+        match? := fun r => some fun _ _ _ => .call r.path 5000 fun
           | .unknown => .done (.response Serving.Lost.failed.response)
           | .answer (.answer response) => .done (.response response)
           | .answer (.call commit) => .txn (.call commit) fun o => .done (.response (renderResult o)) }] }

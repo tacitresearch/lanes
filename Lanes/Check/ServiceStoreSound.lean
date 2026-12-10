@@ -97,11 +97,12 @@ theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} 
 variable [BEq X]
 
 theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
-    s'.db = s.db ∨ ∃ (r : Running X S A) (β : Type) (c : TxnM S E β)
-      (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
-      app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
+    s'.db = s.db ∨ s'.db = Tables.clearUnlogged s.db ∨
+      ∃ (r : Running X S A) (β : Type) (c : TxnM S E β)
+        (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
+        app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
   simp only [Setup.next, List.mem_append] at h
-  rcases h with ((((h | h) | h) | h) | h) | h
+  rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
   · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
     rcases h with ⟨_, -, -, rfl⟩ | h
     · exact .inl rfl
@@ -111,7 +112,7 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     rcases stepTask_commits app h with hdb | ⟨β, c, k, a, used, heq, hrun⟩
     · exact .inl hdb
-    · exact .inr ⟨r, β, c, k, a, used, _, _, heq, hrun⟩
+    · exact .inr (.inr ⟨r, β, c, k, a, used, _, _, heq, hrun⟩)
   · unfold Setup.crashSteps at h
     split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
@@ -127,7 +128,7 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
         rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
       | ok res =>
         obtain ⟨a, db', used⟩ := res
-        refine .inr ⟨r, _, c, k, a, used, app.moment s, s.nextId, heq, ?_⟩
+        refine .inr (.inr ⟨r, _, c, k, a, used, app.moment s, s.nextId, heq, ?_⟩)
         simp only [Setup.commit]
         rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
@@ -139,11 +140,17 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
     · simp at h
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · unfold Setup.restartSteps at h
+    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨-, rfl⟩ := h; exact .inl rfl
+  · unfold Setup.dbCrashSteps at h
+    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨-, rfl⟩ := h; exact .inr (.inl rfl)
 
-/-- **The service refines the store.** When every transaction of every task is a command of
-`h`, each step of `Service.model` leaves the database as it was or is a committed command of
-`Store.spec h`: the model reaches no database the store's step relation does not. -/
-theorem refines_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x)) :
+/-- **Clock-aware services refine the store.** When every transaction of `app.runTask t x` is a
+command of `h`, each step of `Service.model` leaves the database as it was, resets unlogged tables
+on a database crash (`Store.Step.crash`), or is a committed command of `Store.spec h`. -/
+theorem refines_storeAt (h : CmdHandler S E Cmd) (huses : ∀ t x, Uses h (app.runTask t x)) :
     Refines (model app).toSpec (Store.spec h app.db)
       (fun s w => w.db = s.db) where
   init s hs := by
@@ -151,23 +158,44 @@ theorem refines_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task 
     subst hs
     exact ⟨{ db := app.db }, rfl, rfl⟩
   step s w l s' hR htr := by
-    rcases next_commits app htr with hsame | ⟨r, β, c, k, a, used, moment, firstId, heq, hrun⟩
+    rcases next_commits app htr with
+      hsame | hcrash | ⟨r, β, c, k, a, used, moment, firstId, heq, hrun⟩
     · exact ⟨[], w, .refl, hR.trans hsame.symm⟩
-    · have hu : Uses h (app.left r) := Uses.rest r.seen (huses r.start)
+    · exact ⟨[.crash], { db := Tables.clearUnlogged w.db }, .single .crash, by
+        dsimp; rw [hR, hcrash]⟩
+    · have hu : Uses h (app.left r) := Uses.rest r.seen (huses r.started_ms r.start)
       rw [heq] at hu
       obtain ⟨cmd, rfl⟩ := hu.1
       have hexec : Store.leanExec h cmd moment (ids firstId) w.db = some (.ok (a, s'.db)) := by
         simp [Store.leanExec, hR, hrun, Except.map]
       exact ⟨_, { db := s'.db }, .single (.commit hexec), rfl⟩
 
-/-- What every command of `h` preserves holds of the database in every state of a service whose
-transactions are commands of `h`: `Store.invariant`, carried along the refinement. -/
-theorem invariant_of_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x))
+/-- **The service refines the store.** When every transaction of every task is a command of
+`h`, each step of `Service.model` leaves the database as it was, resets unlogged tables on a
+database crash, or is a committed command of `Store.spec h`: the model reaches no database the
+store's step relation does not. -/
+theorem refines_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x))
+    (htaskAt : app.taskAt = none := by rfl) :
+    Refines (model app).toSpec (Store.spec h app.db)
+      (fun s w => w.db = s.db) :=
+  refines_storeAt app h fun _ x => by simp [Setup.runTask, htaskAt]; exact huses x
+
+theorem invariantAt_of_store (h : CmdHandler S E Cmd) (huses : ∀ t x, Uses h (app.runTask t x))
     {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I)
     (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
     (model app).toSpec.Invariant fun s => I s.db := fun s hs => by
   obtain ⟨w, hdb, hI⟩ :=
-    (refines_store app h huses).preserves_invariant (Store.invariant hinit hpres hcrash) s hs
+    (refines_storeAt app h huses).preserves_invariant (Store.invariant hinit hpres hcrash) s hs
   exact hdb ▸ hI
+
+/-- What every command of `h` preserves holds of the database in every state of a service whose
+transactions are commands of `h`: `Store.invariant`, carried along the refinement. -/
+theorem invariant_of_store (h : CmdHandler S E Cmd) (huses : ∀ x, Uses h (app.task x))
+    {I : S → Prop} (hinit : I app.db) (hpres : CmdPreserves h.run I)
+    (htaskAt : app.taskAt = none := by rfl)
+    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
+    (model app).toSpec.Invariant fun s => I s.db :=
+  invariantAt_of_store app h (fun _ x => by simp [Setup.runTask, htaskAt]; exact huses x)
+    hinit hpres hcrash
 
 end Lanes.Check.Service

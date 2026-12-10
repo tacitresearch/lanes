@@ -44,14 +44,14 @@ def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.web
 def said (r : Response) : Nat × String :=
   (r.status, (String.fromUTF8? r.body).getD "")
 
-def postOrder (lb : Http.Loopback ShopDb Cmd ShopError)
+def postOrder (lb : Http.Loopback ShopDb ShopError Cmd)
     (fields : List (String × String)) (headers : List (String × String) := []) :=
   lb.send {
     method := .post, path := ["orders"]
     headers := ("content-type", "application/x-www-form-urlencoded") :: headers
     body := (encodeForm fields).toUTF8 }
 
-def getStatus (lb : Http.Loopback ShopDb Cmd ShopError)
+def getStatus (lb : Http.Loopback ShopDb ShopError Cmd)
     (order : Nat) :=
   lb.send { method := .get, path := ["orders", toString order] }
 
@@ -196,7 +196,7 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
   let store := db.store ShopDb ShopError
   let running ← App.start (Shop.spec d.config d.poll_ms)
     (Web.router d.config settings) store d.server
-    (workerCall := Serve.workerCall d.config d.stripe (poll_ms := d.poll_ms))
+    (workers := Serve.workers d.config d.stripe (poll_ms := d.poll_ms))
   let getOrder (id : Int64) : Async (Option Shop.Order) := do
     match ← store.query "query" (← Moment.read) (orderQuery id) with
     | .ok o => return o

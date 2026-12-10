@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Proofs
-import Lanes.Semantics
 import Lanes.Services
 import Lanes.Services.Oidc
 import Lanes.Services.Postgres

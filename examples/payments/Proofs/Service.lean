@@ -39,7 +39,7 @@ def service {F R : Type} (config : Config)
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
-    Service.Routes Cmd ShopDb ShopError (Lease.Call Charge) Stripe.Answer where
+    Service.Routes ShopDb ShopError Cmd (Lease.Call Charge) Stripe.Answer where
   cmd c := cmdHandler.run c
 
 /-- A request to the shop as a task: the router's own decision. -/
@@ -72,13 +72,13 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
       ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 := by
   intro s hs order
   obtain ⟨⟨hK, -⟩, -, hholds⟩ :=
-    Lease.calls_claimed (q := charges) (cfg := config.lease) ShopInv
+    (Lease.calls_claimed (q := charges) (cfg := config.lease) ShopInv
       shopInv_empty (idWell_of_allKeyed shopInv_empty.1)
       ((Idempotent.slotted _ _).read _)
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
       (fun limit => workerHandler_preserves config (.claim limit))
       (fun job verdict answer => workerHandler_preserves config (.finish job verdict answer))
-      (onChargeFinished_keeps config) onChargeAnswered_keeps s hs
+      (onChargeFinished_keeps config) onChargeAnswered_keeps) s hs
   by_cases hsome : ∃ slot ∈ s.outside.slots, slot.request.order = order
   · obtain ⟨slot₀, hmem₀, horder₀⟩ := hsome
     have hgood₀ := hholds.2 (slot₀.key, slot₀.request) (List.mem_map.mpr ⟨slot₀, hmem₀, rfl⟩)

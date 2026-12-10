@@ -64,16 +64,16 @@ def onSayResult (req : Http.Request) : Except ChatError ChatLine → Http.Respon
   | .error _ => .text "Nothing was said. Try again.\n" 503
 
 abbrev Router :=
-  Http.Router ChatDb Cmd ChatError
+  Http.Router ChatDb ChatError Cmd
 
 def subRouter (origin : String) :
-    Http.SubRouter ChatDb Cmd Unit ChatError where
+    Http.SubRouter ChatDb ChatError Cmd where
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon {} fun () () _ () =>
+    .read "home" Routes.home .anon none fun () () _ () =>
       Http.RouteProgram.withLiveQuery recentLines (Routes.lines.link ()) fun res tok? =>
         return onLinesResult (fun ns => .html (Page ns tok?).document) res,
-    .read "lines" Routes.lines .anon {} fun () cursor? _ () =>
+    .read "lines" Routes.lines .anon none fun () cursor? _ () =>
       match cursor? with
       | some cursor =>
         Http.RouteProgram.withQuery (linesAfter cursor) fun res =>
@@ -81,7 +81,7 @@ def subRouter (origin : String) :
       | none =>
         Http.RouteProgram.withLiveQuery recentLines (Routes.lines.link ()) fun res _ =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res,
-    .write "say" Routes.say .anon {} fun () () ctx () =>
+    .write "say" Routes.say .anon none fun () () ctx () =>
       match line? ctx.request with
       | .error resp => return resp
       | .ok line =>

@@ -21,13 +21,13 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
-/-- Runtime options for serving a `Router S Cmd E C A` on per-core event loops.
+/-- Runtime options for serving a `Router S E Cmd C A` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
 `.call` and `.compute` offload off the core thread. -/
 structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps; any durable
   idempotency key belongs inside `C`. -/
-  call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := fun _ _ => pure .unknown
+  call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- Optional live subscription options (requires `announcements` to enable `/_lanes/live`). -/
   live : Live.Options := {}
   /-- Store commit announcements feeding `/_lanes/live` when `live.keys` is non-empty. -/

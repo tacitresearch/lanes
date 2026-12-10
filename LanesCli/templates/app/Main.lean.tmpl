@@ -12,6 +12,5 @@ open Lanes {{Name}} in
 def main (args : List String) : IO UInt32 :=
   App.run
     { name := "{{name}}", migrations, spec := spec {}, router := Web.router
-      stores := [Postgres.App.store, Sqlite.App.store]
-      liveTables := ["counts"] }
+      stores := [Postgres.App.store, Sqlite.App.store] }
     args

@@ -58,6 +58,9 @@ inductive MigrationOp where
 
 namespace MigrationOp
 
+/-- Create table `t`. -/
+def createTableOf (t : Table) : MigrationOp := .createTable t
+
 private def shiftColPos (removed : Nat) (n : Nat) : Nat :=
   if n > removed then n - 1 else n
 
@@ -364,6 +367,10 @@ for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
   { name, tables := before, ops }
 
+/-- Build a Day-1 migration creating every table in `schema` (followed by any `extraOps`). -/
+def ofSchema (name : String) (schema : Schema) (extraOps : List MigrationOp := []) : Migration :=
+  { name, ops := schema.map .createTable ++ extraOps }
+
 /-- Escape hatch: build a migration from raw PostgreSQL and SQLite SQL statements plus an explicit
 pure Lean `Raw → Raw` step via `MigrationOp.rawSql`. -/
 def ofRawSql (name pgSql sqSql : String) (leanStep : Raw → Raw) (before : Schema := []) :
@@ -397,6 +404,10 @@ def apply (db : Raw) : Raw :=
 /-- The schema after the migration. -/
 def schema (before : Schema) : Schema :=
   MigrationOp.applySchemaAll m.ops before
+
+/-- The schema after a sequence of `Migration`s, threading the evolving schema from `before`. -/
+def runSchema (ms : List Migration) (before : Schema := []) : Schema :=
+  ms.foldl (fun s mig => mig.schema s) before
 
 /-- Compile a sequence of `Migration`s into `(name, postgresSqlText)` pairs, threading the
 evolving schema from `before`. -/

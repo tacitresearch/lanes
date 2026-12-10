@@ -684,6 +684,43 @@ theorem wpResult_bind {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM ef
       exact wpResult_mono h (fun a db₁ h₁ =>
         wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂) fun _ he => he) fun _ he => he
 
+@[simp, db_wp_simps] theorem wpResult_map {eff : Effect} {Db E α β : Type} [Tables Db] (f : α → β)
+    (t : DbM eff Db E α) (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (f <$> t).wpResult postOk postErr m db ↔
+      t.wpResult (fun a db' => postOk (f a) db') postErr m db :=
+  wpResult_bind t (fun a => DbM.pure (f a)) postOk postErr m db
+
+@[simp, db_wp_simps] theorem wpResult_seq {eff : Effect} {Db E α β : Type} [Tables Db]
+    (tf : DbM eff Db E (α → β)) (u : Unit → DbM eff Db E α)
+    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (Seq.seq tf u).wpResult postOk postErr m db ↔
+      tf.wpResult (fun f db' => (u ()).wpResult (fun a db'' => postOk (f a) db'') postErr m db')
+        postErr m db := by
+  change (tf.bind fun f => f <$> u ()).wpResult postOk postErr m db ↔ _
+  simp only [wpResult_bind, wpResult_map]
+
+@[simp, db_wp_simps] theorem wpResult_seqLeft {eff : Effect} {Db E α β : Type} [Tables Db]
+    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (SeqLeft.seqLeft t u).wpResult postOk postErr m db ↔
+      t.wpResult (fun a db' => (u ()).wpResult (fun _ db'' => postOk a db'') postErr m db')
+        postErr m db := by
+  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpResult postOk postErr m db ↔ _
+  simp only [wpResult_bind, wpResult_pure]
+
+@[simp, db_wp_simps] theorem wpResult_seqRight {eff : Effect} {Db E α β : Type} [Tables Db]
+    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
+    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (SeqRight.seqRight t u).wpResult postOk postErr m db ↔
+      t.wpResult (fun _ db' => (u ()).wpResult postOk postErr m db') postErr m db :=
+  wpResult_bind t (fun _ => u ()) postOk postErr m db
+
+@[simp, db_wp_simps] theorem wpResult_discard {eff : Effect} {Db E α : Type} [Tables Db]
+    (t : DbM eff Db E α) (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (discard t : DbM eff Db E Unit).wpResult postOk postErr m db ↔
+      t.wpResult (fun _ db' => postOk () db') postErr m db :=
+  wpResult_map (fun _ => ()) t postOk postErr m db
+
 theorem wpResult_ite {eff : Effect} {Db E α : Type} [Tables Db] (c : Prop) [Decidable c]
     (t e : DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
@@ -756,6 +793,13 @@ theorem wpResult_both {Db E α β : Type} [Tables Db] (l : QueryM Db E α) (r : 
     (both l r).wpResult postOk postErr m db ↔
       l.wpResult (fun a db₁ => r.wpResult (fun b db₂ => postOk (a, b) db₂) postErr m db₁)
         postErr m db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_both3 {Db E α β γ : Type} [Tables Db]
+    (a : QueryM Db E α) (b : QueryM Db E β) (c : QueryM Db E γ)
+    (postOk : α × β × γ → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (both3 a b c).wpResult postOk postErr m db ↔
+      a.wpResult (fun x db₁ => b.wpResult (fun y db₂ =>
+        c.wpResult (fun z db₃ => postOk (x, y, z) db₃) postErr m db₂) postErr m db₁) postErr m db := .rfl
 
 /-! ### Invariant preservation & indexed write GADT interface (`Cmd`) -/
 
@@ -1228,12 +1272,73 @@ theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
       post ((t.getMap db).deleteWhere w.eval).1.length
         (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
 
-theorem wpResult_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+@[simp] theorem wpResult_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.get (eff := eff) (E := E) k).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).get k) db := .rfl
 
-theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+@[simp, db_wp_simps] theorem wpResult_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
+    (t : TableRef Db K V) (k : K) (postOk : Bool → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.contains (eff := eff) (E := E) k).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).contains k) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
+    (t : TableRef Db K V) (ks : List K) (postOk : List V → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.getMany (eff := eff) (E := E) ks).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).getMany ks) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (postOk : Nat → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.countWhere (eff := eff) (E := E) w).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).countWhere w.eval) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (postOk : Bool → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.existsWhere (eff := eff) (E := E) w).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).existsWhere w.eval) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (order : OrderBy t.codec) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanWhere (eff := eff) (E := E) w order limit).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (order : OrderBy t.codec)
+    (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanKeyset (eff := eff) (E := E) w order after? limit).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64) (henc : col.encode = ColumnOf.toValue)
+    (postOk : Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.sumWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).sumWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64) (henc : col.encode = ColumnOf.toValue)
+    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.minWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).minWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64) (henc : col.encode = ColumnOf.toValue)
+    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.maxWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).maxWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (col : ColOf t.codec Int64) (henc : col.encode = ColumnOf.toValue)
+    (postOk : Option (Int64 × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.avgWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).avgWhere w.eval col.get) db := .rfl
+
+@[simp] theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
@@ -1242,7 +1347,15 @@ theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
   simp only [insert, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
   split <;> rfl
 
-theorem wpResult_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+@[simp, db_wp_simps] theorem wpResult_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.insert_ (E := E) v).wpResult postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk () db
+      else postOk () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
+  simp only [insert_, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
+  split <;> rfl
+
+@[simp] theorem wpResult_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.upsert (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
@@ -1250,7 +1363,15 @@ theorem wpResult_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
   simp only [upsert, DbM.wpResult_write, DbM.wpResult_pure, upsertOp]
   split <;> rfl
 
-theorem wpResult_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+@[simp, db_wp_simps] theorem wpResult_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.upsert_ (E := E) v).wpResult postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk () db
+      else postOk () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
+  simp only [upsert_, DbM.wpResult_write, DbM.wpResult_pure, upsertOp]
+  split <;> rfl
+
+@[simp] theorem wpResult_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.replace (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
@@ -1259,18 +1380,89 @@ theorem wpResult_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) 
   simp only [replace, DbM.wpResult_write, DbM.wpResult_pure, replaceOp]
   split <;> rfl
 
-theorem wpResult_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+@[simp, db_wp_simps] theorem wpResult_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.replace_ (E := E) v).wpResult postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk () db
+      else postOk () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replace_, DbM.wpResult_write, DbM.wpResult_pure, replaceOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpResult_replaceReturning {E : Type} [BEq K] [LawfulBEq K]
+    (t : TableRef Db K V) (v : V) (postOk : Option V → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.replaceReturning (E := E) v).wpResult postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk none db
+      else postOk ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replaceReturning, DbM.wpResult_write, DbM.wpResult_pure, replaceReturningOp]
+  split <;> rfl
+
+@[simp] theorem wpResult_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (sets : SetClause t.codec) (postOk : Bool → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
     (t.patch (E := E) k sets).wpResult postOk postErr m db ↔
       postOk (t.patchMap (t.getMap db) k sets).1.isSome
         (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
 
-theorem wpResult_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+@[simp, db_wp_simps] theorem wpResult_patchReturning {E : Type} [BEq K] [LawfulBEq K]
+    (t : TableRef Db K V) (k : K) (sets : SetClause t.codec)
+    (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.patchReturning (E := E) k sets).wpResult postOk postErr m db ↔
+      postOk (t.patchMap (t.getMap db) k sets).1
+        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_updateWhere {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (sets : SetClause t.codec)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.updateWhere (E := E) w sets).wpResult postOk postErr m db ↔
+      if t.updateWhereClashes (t.getMap db) w sets then postOk [] db
+      else postOk (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
+        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
+  simp only [updateWhere, DbM.wpResult_write, DbM.wpResult_pure, updateWhereOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpResult_updateWhereCount {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (sets : SetClause t.codec)
+    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.updateWhereCount (E := E) w sets).wpResult postOk postErr m db ↔
+      if t.updateWhereClashes (t.getMap db) w sets then postOk 0 db
+      else postOk ((t.getMap db).updateWhere w.eval sets.apply).1.length
+        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
+  simp only [updateWhereCount, DbM.wpResult_write, DbM.wpResult_pure, updateWhereCountOp]
+  split <;> rfl
+
+@[simp] theorem wpResult_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.delete (E := E) k).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).deleteReturning k).1.isSome
         (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.delete_ (E := E) k).wpResult postOk postErr m db ↔
+      postOk () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_deleteReturning {E : Type} [BEq K] [LawfulBEq K]
+    (t : TableRef Db K V) (k : K) (postOk : Option V → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.deleteReturning (E := E) k).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).deleteReturning k).1
+        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_deleteWhere {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (postOk : List V → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.deleteWhere (E := E) w).wpResult postOk postErr m db ↔
+      postOk (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
+        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_deleteWhereCount {E : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (postOk : Nat → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.deleteWhereCount (E := E) w).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).deleteWhere w.eval).1.length
+        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
 
 theorem wpTotal_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Unit → Db → Prop) (m : Moment) (db : Db) :

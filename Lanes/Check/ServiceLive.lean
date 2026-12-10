@@ -59,6 +59,14 @@ def Client.take {R : Type} (k : Client R) (got : Option Got) (r : R) : Client R 
 def Client.dropped {R : Type} (k : Client R) : Client R :=
   { k with conn := none, unsent := k.token.isSome, due := true }
 
+/-- An in-flight fetch wiped by a whole-process restart or database crash is made due again. -/
+def Client.cutFetch {R : Type} (k : Client R) : Client R :=
+  if k.fetching then { k with fetching := false, due := true } else k
+
+def wipesTasks {X A OE : Type} : Service.Label X A OE → Bool
+  | .restart | .dbCrash => true
+  | .start _ | .step .. | .crash .. | .late .. | .event _ | .tick _ => false
+
 /-- An event of its stream: told, it fetches again; refused, it stops watching; with no room for
 its stream, it opens one again. -/
 def Client.told {R : Type} (k : Client R) (event : String) : Client R :=
@@ -201,7 +209,7 @@ def committed (s : Service.State X S A R D) : Service.Label X A OE → List Chan
       | .done _ | .query .. | .watch .. | .call .. => []
     | none => []
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
-  | .crash .. | .event _ | .tick _ => []
+  | .crash .. | .restart | .dbCrash | .event _ | .tick _ => []
 
 /-- The response a step ends a subscriber's fetch with. -/
 def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat × Option R)
@@ -213,7 +221,7 @@ def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat
         | .query .. | .txn .. | .watch .. | .call .. => none
   | .crash _ x => (lv.sub? x).map (·, none)
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
-  | .late .. | .event _ | .tick _ => none
+  | .restart | .dbCrash | .late .. | .event _ | .tick _ => none
 
 def _root_.Lanes.Check.Service.Live.State.setClient (s : State X S A R D) (c : Nat) (f : Client R → Client R) : State X S A R D :=
   { s with clients := s.clients.modify c f }
@@ -222,23 +230,32 @@ def _root_.Lanes.Check.Service.Live.State.setInstance (s : State X S A R D) (i :
   { s with instances := s.instances.modify i f }
 
 /-- A step of the service as the store's listeners see it: a commit is recorded, and announced
-when it changed a live table. -/
+when it changed a live table; a database crash tells every listener `lost` at the new version. -/
 def commits (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State X S A R D) :
     State X S A R D :=
   if b.commits == s.base.commits then { s with base := b }
   else
     let cs := lv.committed s.base l
     { s with base := b, history := s.history ++ [b.db]
-             announced := if cs.isEmpty then s.announced else s.announced ++ [(b.commits, cs)] }
+             announced := if cs.isEmpty then s.announced else s.announced ++ [(b.commits, cs)]
+             instances := match l with
+               | .dbCrash => s.instances.map fun k =>
+                 { k.hears lv.machine (.lost (.ofCount b.commits)) with
+                   heard := s.announced.length }
+               | .start _ | .step .. | .crash .. | .restart | .late ..
+               | .event _ | .tick _ => s.instances }
 
 /-- A step of the service `before` as the subscribers see it: a fetch that ended is taken, and
 one cut short is made again. -/
 def delivers (before : Service.State X S A R D) (l : Service.Label X A OE) (s : State X S A R D) :
     State X S A R D :=
-  match lv.fetched before l with
-  | some (c, some r) => s.setClient c (·.take (lv.got r) r)
-  | some (c, none) => s.setClient c ({ · with fetching := false, due := true })
-  | none => s
+  if wipesTasks l then
+    { s with clients := s.clients.map Client.cutFetch }
+  else
+    match lv.fetched before l with
+    | some (c, some r) => s.setClient c (·.take (lv.got r) r)
+    | some (c, none) => s.setClient c ({ · with fetching := false, due := true })
+    | none => s
 
 def observe (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State X S A R D) :
     State X S A R D :=
@@ -255,7 +272,8 @@ def baseSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
           some (.base l, (lv.commits s l b).setClient c ({ · with due := false, fetching := true }))
         else none
       | none => some (.base l, lv.observe s l b)
-    | .step .. | .crash .. | .late .. | .event _ | .tick _ => some (.base l, lv.observe s l b)
+    | .step .. | .crash .. | .restart | .dbCrash | .late .. | .event _ | .tick _ =>
+      some (.base l, lv.observe s l b)
 
 def instanceSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   s.instances.zipIdx.flatMap fun (k, i) =>
@@ -295,7 +313,7 @@ def watch (s : State X S A R D) (c : Nat) (k : Client R) : State X S A R D :=
   | none, some conn =>
     State.setClient (State.setInstance s i (·.feed lv.machine (.unwatch conn 0))) c ({ · with unsent := false })
   | some token, conn? =>
-    match Live.Shell.verifySubWatches lv.keys lv.now_s "" (max lv.opts.token_max Live.subToken_max)
+    match Live.Shell.verifySubWatches lv.keys lv.now_s none (max lv.opts.token_max Live.subToken_max)
         [⟨0, token⟩] with
     | some [(id, w, _)] =>
       match conn? with
@@ -404,12 +422,13 @@ def Honest [BEq R] (lv : Served X S E Q A R D OE) (s : State X S A R D) : Bool :
   (s.clients.zip lv.subs).all fun (k, x, _) =>
     k.shown.all fun (v, r) =>
       v == .ofCount (v.xmax - 1) && (s.history[v.xmax - 1]?).any fun db =>
-        answerAt lv.served (lv.app.moment s.base) db (v.xmax - 1) (lv.app.task x) == some r
+        answerAt lv.served (lv.app.moment s.base) db (v.xmax - 1)
+          (lv.app.runTask s.base.now_ms x) == some r
 
 /-- The spans a subscriber watches its route under. -/
 def watching (lv : Served X S E Q A R D OE) (k : Client R) : Option (List Span) :=
   k.token.bind fun token =>
-    (Live.Watch.ofTokenWithMax? lv.keys lv.now_s token "" (max lv.opts.token_max Live.subToken_max)).map
+    (Live.Watch.ofTokenWithMax? lv.keys lv.now_s token none (max lv.opts.token_max Live.subToken_max)).map
       (·.spans)
 
 /-- A commit announced that the version a subscriber shows did not see changed what its watch

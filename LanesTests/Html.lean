@@ -401,16 +401,22 @@ def tests : List (String × Bool) :=
       let patchR : Http.Route Nat := .patch ("items" /> .nat)
       let delR : Http.Route Nat := .delete ("items" /> .nat)
       let postR : Http.Route Unit := .post (.seg "items")
+      let formHdr := [("content-type", "application/x-www-form-urlencoded")]
       let postDelReq : Http.Request :=
-        { method := .post, path := ["items", "1"], body := "_method=delete".toUTF8 }
+        { method := .post, path := ["items", "1"], headers := formHdr, body := "_method=delete".toUTF8 }
       let postPutReq : Http.Request :=
-        { method := .post, path := ["items", "1"], body := "_method=PUT".toUTF8 }
+        { method := .post, path := ["items", "1"], headers := formHdr, body := "_method=PUT".toUTF8 }
       let postPatchReq : Http.Request :=
-        { method := .post, path := ["items", "1"], body := "_method=patch".toUTF8 }
+        { method := .post, path := ["items", "1"], headers := formHdr, body := "_method=patch".toUTF8 }
       let getAttackReq : Http.Request :=
-        { method := .get, path := ["items", "1"], body := "_method=DELETE".toUTF8 }
+        { method := .get, path := ["items", "1"], headers := formHdr, body := "_method=DELETE".toUTF8 }
       let postBadReq : Http.Request :=
-        { method := .post, path := ["items", "1"], body := "_method=GET".toUTF8 }
+        { method := .post, path := ["items", "1"], headers := formHdr, body := "_method=GET".toUTF8 }
+      let postJsonReq : Http.Request :=
+        { method := .post, path := ["items", "1"], headers := [("content-type", "application/json")],
+          body := "_method=DELETE".toUTF8 }
+      let postNoCtReq : Http.Request :=
+        { method := .post, path := ["items", "1"], headers := [], body := "_method=DELETE".toUTF8 }
       (Form.form putR 3).render
           == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"></form>"
         && (Form.form patchR 3 (methodField := "m")).render
@@ -421,7 +427,10 @@ def tests : List (String × Bool) :=
         && Form.overrideMethod postPutReq == .put
         && Form.overrideMethod postPatchReq == .patch
         && Form.overrideMethod getAttackReq == .get
-        && Form.overrideMethod postBadReq == .post),
+        && Form.overrideMethod postBadReq == .post
+        && Form.overrideMethod postJsonReq == .post
+        && postJsonReq.form == []
+        && Form.overrideMethod postNoCtReq == .post),
     ("html: hx-vals, hx-headers, and hx-trigger with [expr] filters are blocked at render time",
       ["hx-vals", "data-hx-vals", "HX-VALS", "hx-headers", "data-hx-headers", "HX-HEADERS"].all (fun name =>
           (Html.element "div" [⟨name, some "js:{a:alert(1)}"⟩] []).render == "<div></div>")

@@ -197,6 +197,6 @@ def liveResults : List Lanes.Testing.Result :=
 example (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
     (Service.Live.model (room asks windows instances faults live)).toSpec.Invariant fun s =>
       ValidDb s.base.db ∧ Service.Live.Recorded (room asks windows instances faults live) s :=
-  fun s hs => ⟨valid_live testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩) s hs, Service.Live.recorded _ s hs⟩
+  fun s hs => ⟨(valid_live testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩)) s hs, Service.Live.recorded _ s hs⟩
 
 end Chat.ServiceTests

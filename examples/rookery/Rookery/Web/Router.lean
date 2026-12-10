@@ -8,7 +8,7 @@ open Lanes Lanes.Db Lanes.Http
 open scoped Lanes.Html
 
 abbrev Router :=
-  Http.Router RookeryDb Cmd RookeryError
+  Http.Router RookeryDb RookeryError Cmd
 
 /-- Application config and deployment settings carried by the router and read from `ctx.env`. -/
 structure AppEnv where
@@ -147,7 +147,7 @@ def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
   | .error _ => unavailable
 
 def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
-    RouteProgram RookeryDb Cmd RookeryError Http.Response :=
+    RouteProgram RookeryDb RookeryError Cmd Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) => do
@@ -173,7 +173,7 @@ def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (password : String)
-    (stored : Option String) : RouteProgram RookeryDb Cmd RookeryError Http.Response := do
+    (stored : Option String) : RouteProgram RookeryDb RookeryError Cmd Http.Response := do
   let salt ← RouteProgram.randomBytes 16
   let checked ← RouteProgram.compute fun () =>
     check ctx.env.settings salt.val salt.property password stored
@@ -181,7 +181,7 @@ def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (passwo
     return loggedIn ctx name csrf res
 
 def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
-    RouteProgram RookeryDb Cmd RookeryError Http.Response :=
+    RouteProgram RookeryDb RookeryError Cmd Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => .done (page (LoginPage (some (Error msg)) csrf) 400)
   | .ok (name, password) =>
@@ -194,7 +194,7 @@ def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
 def browserActionEndpoint (policy : RoutePolicy) (name : String)
     (route : Route Unit Unit) (form : Form.Parser Action)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
-    Endpoint RookeryDb Cmd BrowserUser RookeryError AppEnv :=
+    Endpoint RookeryDb RookeryError Cmd BrowserUser AppEnv :=
   .write name route .required policy (fun () () ctx me => do
     match Form.runFirst form ctx.request with
     | .error msg => return prgNotice ctx (Routes.home.link ()) msg true
@@ -205,7 +205,7 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
         | .error _ => return unavailable) false (.inr _hmethod)
 
 def browserSubRouter (config : Config) (s : Settings) :
-    Http.SubRouter RookeryDb Cmd BrowserUser RookeryError AppEnv :=
+    Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
   let pol := browserPolicy s
   { prefixSegs := []
     auth := browserAuth s
@@ -277,11 +277,11 @@ def browserSubRouter (config : Config) (s : Settings) :
             | .error _ => return unavailable
     ] }
 
-def apiMutationEndpoint (policy : RoutePolicy) (name : String)
+def apiMutationEndpoint (name : String)
     (route : Route Unit Unit) (op : Change → Option Action)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
-    Endpoint RookeryDb Cmd BotUser RookeryError AppEnv :=
-  .write name route .required policy (fun () () ctx me => do
+    Endpoint RookeryDb RookeryError Cmd BotUser AppEnv :=
+  .write name route .required none (fun () () ctx me => do
     match parseApiChange ctx.request op with
     | .error resp => return resp
     | .ok (seq, act) =>
@@ -289,31 +289,31 @@ def apiMutationEndpoint (policy : RoutePolicy) (name : String)
       return onApiOutcome encodeActJson out) false (.inr _hmethod)
 
 def apiSubRouter (config : Config) (s : Settings) :
-    Http.SubRouter RookeryDb Cmd BotUser RookeryError AppEnv :=
-  let apiPol := RoutePolicy.api (body_max := some s.maxBody_bytes)
-  { prefixSegs := ["api"]
-    auth := apiAuthScheme s
-    formatError := fun _ st msg => jsonError msg st
-    env := { config, settings := s }
-    endpoints := [
-      .read "api-timeline" Routes.apiTimeline .required apiPol
-        fun () cursor? ctx me => do
-          let out ← RouteProgram.runQuery
-            (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
-          return onApiOutcome feedJson out,
-      apiMutationEndpoint apiPol "api-post" Routes.apiPost (fun c => c.text.map .post),
-      apiMutationEndpoint apiPol "api-delete" Routes.apiDelete (fun c =>
-        c.id.bind fun id => if 0 ≤ id then some (.delete id) else none),
-      apiMutationEndpoint apiPol "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
-      apiMutationEndpoint apiPol "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
-      .read "api-profile" Routes.apiProfile .anon apiPol
-        fun whom cursor? ctx () => do
-          match Name.ofString? whom.text with
-          | none => return jsonError "no such account" 404
-          | some name =>
-            let out ← RouteProgram.runQuery (profileQuery ctx.env.config name.val cursor?)
-            return onApiOutcome (fun (_, posts) => feedJson posts) out
-    ] }
+    Http.SubRouter RookeryDb RookeryError Cmd BotUser AppEnv where
+  prefixSegs := ["api"]
+  auth := apiAuthScheme s
+  defaultPolicy := some (RoutePolicy.api (body_max := some s.maxBody_bytes))
+  formatError := fun _ st msg => jsonError msg st
+  env := { config, settings := s }
+  endpoints := [
+    .read "api-timeline" Routes.apiTimeline .required none
+      fun () cursor? ctx me => do
+        let out ← RouteProgram.runQuery
+          (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
+        return onApiOutcome feedJson out,
+    apiMutationEndpoint "api-post" Routes.apiPost (fun c => c.text.map .post),
+    apiMutationEndpoint "api-delete" Routes.apiDelete (fun c =>
+      c.id.bind fun id => if 0 ≤ id then some (.delete id) else none),
+    apiMutationEndpoint "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
+    apiMutationEndpoint "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
+    .read "api-profile" Routes.apiProfile .anon none
+      fun whom cursor? ctx () => do
+        match Name.ofString? whom.text with
+        | none => return jsonError "no such account" 404
+        | some name =>
+          let out ← RouteProgram.runQuery (profileQuery ctx.env.config name.val cursor?)
+          return onApiOutcome (fun (_, posts) => feedJson posts) out
+  ]
 
 def router (config : Config) (s : Settings) : Router :=
   (Http.Router.empty).mount (browserSubRouter config s) |>.mount (apiSubRouter config s)

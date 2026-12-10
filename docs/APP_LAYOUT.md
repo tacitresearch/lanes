@@ -32,7 +32,7 @@ my-app/
 ├── Main.lean               # CLI entrypoint: env/flags → DB driver → Serve
 ├── migrations/             # Plain SQL migrations (or schema-generated DDL) run in order
 ├── assets/                 # (optional) static CSS/JS/images embedded via include_str
-├── Proofs/                 # Separate Lake library (imports MyApp + Lanes.Semantics)
+├── Proofs/                 # Separate Lake library (imports MyApp + Lanes.Proofs)
 │   ├── Invariants.lean     # (optional) shared state and authorization predicates
 │   ├── Domain.lean         # (or Proofs/*.lean mirroring MyApp/Domain/)
 │   ├── Web.lean            # (optional) RouterSound policy, auth, and CSRF proofs
@@ -95,7 +95,7 @@ checking, `tested` by unit/oracle/live runs):
 | --- | --- | --- |
 | HTML tokenization & foreign-content safety (`Html.lex_render`) | `proved` | Every shape rendering `Lanes.Html` (raw `<script>`/`<style>` escape closing tags and `<!--`, and `.raw` is omitted inside `<svg>`/`<math>`) |
 | Typed route link round-trip (`Http.Route.match?_link`) | `proved` | A link printed by `route.link` matches *that* `Http.Route` (does not by itself prove `route` is mounted in a `Router`) |
-| Body limits, fail-closed auth/role (including DB-backed `checkDb`), CSRF, CORS, read-only `GET`, principal → command write auth (`Http.Router.decide_requires_auth`, `Http.Router.decide_enforces_authz_checkDb`, `Http.Router.decide_enforces_csrf`, `Http.Router.commands_allowed`) | `proved` | Every HTTP shape using `Http.Router` (`Endpoint.read` forbids DB writes by `Db.NoCmd`; `Access.required` is the default) |
+| Body limits, fail-closed auth/role (`Auth.Verified`, including DB-backed `AuthScheme.resolve` / `AuthResolver`), CSRF, CORS, read-only `GET`, principal → command write auth (`Http.Router.decide_requires_auth`, `Http.Router.decide_enforces_authz_checkDb`, `Http.Router.decide_enforces_csrf`, `Http.Router.commands_allowed`) | `proved` | Every HTTP shape using `Http.Router` (`Endpoint.read` forbids DB writes by `Db.NoCmd`; `Access.required` is the default) |
 | Per-route read confidentiality (`Http.Loopback.runProgram_read_congr`, `Http.Loopback.withLiveQuery_congr`) | `proved` | Full `Http.Response` equality on non-live read routes whenever per-route `QueryM` reads agree on visible rows (`examples/rookery` `Rookery.profile_confidential`; live routes expose plaintext `lanes-version`) |
 | Signed & AEAD cookie integrity / expiry (`Auth.verify_eq_some`, `Auth.unbox?_box`) | `proved` | Session-cookie and store-backed web shapes (trusting HMAC-SHA-256 and ChaCha20-Poly1305 C bindings) |
 | Database invariants, two-state monotonicity, and Day-1 → Day-2 migration bridges across `SERIALIZABLE` SQL runs & crashes (`App.Spec.invariant_sql`, `App.Spec.stepInvariant_sql`, `App.Spec.mtr_sql`, `App.Spec.invariant_sql_after_migration`, `Check.Service.ofApp_invariant`) | `proved` | Every store-backed server, worker-only process, and `App.withStore` CLI running `App.Spec` (`lanesReach --app` enforces write-set closure; trusts SQL text generation in `TRUSTED.md` and PostgreSQL `SERIALIZABLE`) |
@@ -107,13 +107,13 @@ checking, `tested` by unit/oracle/live runs):
 | What you are adding | Where it goes |
 | --- | --- |
 | Typed `Config` or `Environment.Reader` | `MyApp/Config.lean` (or `MyApp/Schema.lean` / `Main.lean` in small apps) |
-| Schema (`lanes_data schema`), domain subtype, `Db.Migration` | `MyApp/Schema.lean` (or `MyApp/Domain.lean` in small apps) + `migrations/000N_*.sql` |
+| Schema (`lanes_data schema`, `live table`), domain subtype, `Db.Migration` (`Db.Migration.ofSchema`) | `MyApp/Schema.lean` (or `MyApp/Domain.lean` in small apps) + `migrations/000N_*.sql` |
 | Business transaction (`TxnM`) or read-only query (`QueryM`) | `MyApp/Domain.lean` or `MyApp/Domain/<Feature>.lean` |
 | Outbox worker, cron loop, verdict classifier | `MyApp/Jobs.lean` or `MyApp/Jobs/<Worker>.lean` |
 | External API client (e.g. Stripe) | `MyApp/Services/<Vendor>.lean` (its fake goes in `Tests/Fakes/<Vendor>.lean`) |
 | Route, `AuthScheme`, `Cors`, HTML view, JSON endpoint, `SubRouter` | `MyApp/Web.lean` or `MyApp/Web/{Auth,Layout,Views,Pages,Api,Router}.lean` |
 | Static CSS, JS, or small embedded assets | `assets/<file>` loaded via `Static.Asset` + `include_str` (with `[[input_dir]]` in `lakefile.toml`) |
-| `App.Spec` (commands, workers with their outside calls, prune tasks) | `MyApp/Domain.lean`, or `MyApp/Serve.lean` once workers call outside (store-generic over `Db.Store`, no DB driver import) |
+| `App.Spec` (commands, workers, prune tasks) & `App.BoundWorker` | `MyApp/Domain.lean` (`App.Spec`), paired with `App.BoundWorker` IO adapters in `MyApp/Serve.lean` or `Main.lean` |
 | Environment loading, DB driver choice, `main` | `Main.lean` |
 | Theorem (`DbM.Preserves`, `App.Spec.invariant_sql`, `Migration.Keeps`, `RouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
 | Model check, `Find.Db` search, `Http.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
@@ -158,7 +158,7 @@ MyApp.Config / MyApp.Schema → MyApp.Domain → MyApp.Jobs / MyApp.Web → MyAp
                                  Proofs             Tests
 ```
 
-- **Production code (`MyApp/`, `Main.lean`) never imports `Proofs.*`, `Tests.*`, `Lanes.Semantics`,
+- **Production code (`MyApp/`, `Main.lean`) never imports `Proofs.*`, `Tests.*`, `Lanes.Proofs`,
   or `Lanes.Testing`.** Because `MyApp`, `Proofs`, and `Tests` are separate `[[lean_lib]]` targets
   in `lakefile.toml`, the production binary links no proofs and no test fakes.
 - **Pure domain code (`MyApp/Schema.lean`, `MyApp/Domain.lean`, `MyApp/Domain/*`) never imports

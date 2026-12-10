@@ -53,20 +53,20 @@ def request (b : String) (parts : List Part) : Request :=
 def uploadRoute : Route Unit := Route.post (.seg "upload")
 
 /-- Answers a form with its text fields and the name, type and size of its file. -/
-def formRouter : Http.Router Unit (Db.TxnM Unit String) :=
-  (Http.Router.empty (S := Unit) (Cmd := Db.TxnM Unit String)).mount
+def formRouter : Http.Router Unit String (Db.TxnM Unit String) :=
+  (Http.Router.empty (S := Unit) (E := String) (Cmd := Db.TxnM Unit String)).mount
     ({ endpoints := [
         Http.Endpoint.write "upload" uploadRoute .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun () () ctx () =>
             let file := (ctx.request.file? "upload").map fun p =>
               s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
             .done (.text s!"{ctx.request.form} {file}"))] } :
-      Http.SubRouter Unit (Db.TxnM Unit String) Unit)
+      Http.SubRouter Unit String (Db.TxnM Unit String) Unit)
 
 def tests : List (String × Bool) :=
   let chromeParts := parse {} chromeBoundary chrome
-  let lb : Http.Loopback Unit (Db.TxnM Unit String) :=
+  let lb : Http.Loopback Unit String (Db.TxnM Unit String) :=
     Http.Loopback.ofSchema formRouter id ()
   let (lb, posted) := lb.send (request "LanesTestBoundary"
     [Part.field "title" "Hi", Part.file "upload" "a.bin" "application/octet-stream" ⟨#[0, 1, 2]⟩])

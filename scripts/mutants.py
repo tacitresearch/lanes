@@ -418,9 +418,9 @@ MUTANTS = [
     ("cores: a core that stops does not tell its gate", "Lanes/Web/IO/Cores/Loop.lean",
      "    let (pending, acts) := Gate.Pending.stop (α := ReqId × Request) pending\n",
      "    let (pending, acts) : Gate.Pending × List (Gate.Act (ReqId × Request)) := (pending, [])\n"),
-    ("cores: prepare is skipped before requests enter the gate", "Lanes/Web/IO/Cores/Loop.lean",
-     "core.enterPrepared (core.prepare request)",
-     "core.enterPrepared request"),
+    ("cores: prepare is skipped when forwarding admitted requests", "Lanes/Web/IO/Cores/Loop.lean",
+     "| .forward (id, request) => core.served.enter id (core.prepare request)",
+     "| .forward (id, request) => core.served.enter id request"),
     ("cores: acceptor ignores connections_max bound", "Lanes/Web/IO/Cores/Acceptor.lean",
      "  match decide a.connections_max held.toList with",
      "  match decide (a.connections_max + 1000) held.toList with"),
@@ -514,7 +514,7 @@ def sources(module):
     file = pathlib.Path(path)
     if path.endswith(("/Sound.lean", "/Proofs.lean")) and file.exists():
         imports = re.findall(r"^(?:public )?import (Lanes\.[\w.]+)", file.read_text(), re.M)
-        return sorted({p for m in imports if not m.startswith(("Lanes.Proof", "Lanes.Semantics"))
+        return sorted({p for m in imports if not m.startswith("Lanes.Proof")
                        for p in sources(m)})
     for suffix in ("Sound.lean", "Proofs.lean"):
         base = path[:-len(suffix)] + ".lean"

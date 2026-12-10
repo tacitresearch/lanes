@@ -64,11 +64,11 @@ def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
 local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
-def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
-  (Router.empty (S := LiveNotesDb) (Cmd := TxnM LiveNotesDb String)).mount
+def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
+  (Router.empty (S := LiveNotesDb) (E := String) (Cmd := TxnM LiveNotesDb String)).mount
     ({ endpoints := [
         Endpoint.read "note" (Route.get ("notes" /> .slug)) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun n () ctx () =>
             match n.text.toInt? with
             | some i => do
@@ -79,7 +79,7 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
         Endpoint.read "span" (Route.get ("span" /> .slug)) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (fun n () ctx () =>
             match n.text.toNat? with
             | some k => do
@@ -90,7 +90,7 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
         Endpoint.write "write" (Route.get ("write" /> (.append .slug .slug))) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun (n, body) () _ () =>
             match n.text.toInt? with
@@ -100,7 +100,7 @@ def router : Router LiveNotesDb (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404))] } :
-      SubRouter LiveNotesDb (TxnM LiveNotesDb String) Unit)
+      SubRouter LiveNotesDb String (TxnM LiveNotesDb String) Unit)
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 
@@ -251,7 +251,7 @@ def serving (label : String)
   let sessSrv ← Http.serve
     (Site.serve router store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000
-                           sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then "sess-1" else "" }
+                           sessionOf := fun req => if req.arrived_ms / 1000 < sessEnd then some "sess-1" else none }
                  announcements := some ann }))
     { port := 0, poll_ms := 50 }
   let sessPort := sessSrv.port
@@ -261,7 +261,7 @@ def serving (label : String)
   sessSrv.stop.block
   -- Pure QueryM DB-backed session revocation (Router.liveCheckSession): writing a revocation row in
   -- the store emits `expired` on open SSE and rejects subsequent POST subscriptions with 401.
-  let revRouter : Router LiveNotesDb (TxnM LiveNotesDb String) :=
+  let revRouter : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
     { router with
       liveCheckSession := some fun sess => do
         return ((← readQ (-99)).map (·.body) != some sess) }
@@ -269,7 +269,7 @@ def serving (label : String)
   let revSrv ← Http.serve
     (Site.serve revRouter store id
       (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000, revocationCheck_ms := 80
-                           sessionOf := fun _ => "sess-rev" }
+                           sessionOf := fun _ => some "sess-rev" }
                  announcements := some ann }))
     { port := 0, poll_ms := 30 }
   let revPort := revSrv.port
@@ -362,17 +362,24 @@ def tests : List (String × Bool) :=
         && Http.Live.Watch.decodeText? enc == some watch
         && Http.Live.Watch.decodeText? ("v2" ++ (enc.drop 2).toString) == none
         && Http.Live.Watch.decodeText? (enc.drop 3).toString == none),
-    ("live wire: a watch's token is encrypted, session-bound, rotatable, and expires (#653)",
-      let t := (watch.token signing 1000 "sess-a").getD ""
-      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000 "sess-a").getD ""
+    ("live wire: a watch's token is encrypted, session-bound (none vs some \"\"), rotatable, and expires (#653)",
+      let t := (watch.token signing 1000 (some "sess-a")).getD ""
+      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000 (some "sess-a")).getD ""
+      let anonTok := (watch.token signing 1000 none).getD ""
+      let emptySessTok := (watch.token signing 1000 (some "")).getD ""
       t.startsWith "v2." && !t.contains "notes" && !t.contains "alice"
-        && Http.Live.Watch.ofToken? signing 999 t "sess-a" == some watch
-        && Http.Live.Watch.ofToken? signing 999 before "sess-a" == some watch
-        && Http.Live.Watch.ofToken? signing 999 t "sess-b" == none
-        && Http.Live.Watch.ofToken? signing 999 t "" == none
-        && Http.Live.Watch.ofToken? other 999 t "sess-a" == none
-        && Http.Live.Watch.ofToken? signing 1001 t "sess-a" == none
-        && Http.Live.Watch.ofToken? signing 999 ("x" ++ t) "sess-a" == none),
+        && Http.Live.Watch.ofToken? signing 999 t (some "sess-a") == some watch
+        && Http.Live.Watch.ofToken? signing 999 before (some "sess-a") == some watch
+        && Http.Live.Watch.ofToken? signing 999 t (some "sess-b") == none
+        && Http.Live.Watch.ofToken? signing 999 t (some "") == none
+        && Http.Live.Watch.ofToken? signing 999 t none == none
+        && Http.Live.Watch.ofToken? signing 999 anonTok none == some watch
+        && Http.Live.Watch.ofToken? signing 999 anonTok (some "") == none
+        && Http.Live.Watch.ofToken? signing 999 emptySessTok (some "") == some watch
+        && Http.Live.Watch.ofToken? signing 999 emptySessTok none == none
+        && Http.Live.Watch.ofToken? other 999 t (some "sess-a") == none
+        && Http.Live.Watch.ofToken? signing 1001 t (some "sess-a") == none
+        && Http.Live.Watch.ofToken? signing 999 ("x" ++ t) (some "sess-a") == none),
     ("live wire: live.js serves only GET and answers 304 on matching ETag",
       let ok := Live.scriptResponse? { method := .get, path := Live.scriptPath }
       let notMod := Live.scriptResponse? {
@@ -396,17 +403,19 @@ def tests : List (String × Bool) :=
         && !Live.covered [.range "notes" [(0, .ge (.int 3))]] [.key "notes" [.int 2]]
         && !Live.covered [.key "notes" [.int 1]] [.key "other" [.int 1]]
         && !Live.covered [.key "notes" [.int 1]] [.range "notes" [(0, .eq (.int 1))]]),
-    ("live wire: eventId round-trips",
-      Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
+    ("live wire: eventId round-trips and Live.event emits Stream.Part.event",
+      Live.eventId? (Live.eventId 4096 7) == some (4096, 7)
+        && Live.event 4096 7 "changed" "0" == .event { data := "0", event := some "changed", id := some (Live.eventId 4096 7) }
+        && Live.event 0 0 "denied" "no" == .event { data := "no", event := some "denied", id := none }),
     ("live wire: undoing a failed upsert takes back only what it wrote on its handle (#937)",
       let w2 : Http.Live.Watch := { watch with route := "/other" }
       let ws (l : List (Nat × Http.Live.Watch × Nat)) : Std.HashMap Nat (Http.Live.Watch × Nat) :=
         Live.Shell.watchExpiryMap l
-      let st0 := ((({} : Live.StreamTable).createSub 4 1 "h1" "s" 0 100 (ws [(0, watch, 100)])).2.createSub
-        4 2 "h2" "s" 0 100 (ws [(0, watch, 100)])).2
-      let ((_, snap?), st1) := st0.upsertSub 8 60 1 10 "h1" "s" [(0, w2, 90), (5, w2, 90)]
+      let st0 := ((({} : Live.StreamTable).createSub 4 1 "h1" (some "s") 0 100 (ws [(0, watch, 100)])).2.createSub
+        4 2 "h2" (some "s") 0 100 (ws [(0, watch, 100)])).2
+      let ((_, snap?), st1) := st0.upsertSub 8 60 1 10 "h1" (some "s") [(0, w2, 90), (5, w2, 90)]
       -- Meanwhile another request upserts on h2 and the machine queues an event for h1.
-      let st2 := ((st1.upsertSub 8 60 1 10 "h2" "s" [(7, w2, 80)]).2.takeOut (.resync 1)).2
+      let st2 := ((st1.upsertSub 8 60 1 10 "h2" (some "s") [(7, w2, 80)]).2.takeOut (.resync 1)).2
       let watchesOf (st : Live.StreamTable) (c id : Nat) := (st.active.get? c).bind (·.watches.get? id)
       match snap? with
       | some (_, _, undo) =>
@@ -451,9 +460,10 @@ def tests : List (String × Bool) :=
       let ssub : Live.StatelessSub := {
         handle := "sub-1"
         watches := [{ id := 0, watch := watch, expires_s := 1000 }] }
-      let sTok := ssub.token signing 1000 "sess-a"
-      let sDec := sTok.bind (Live.StatelessSub.ofToken? signing 999 · "sess-a")
-      let sWrongSess := sTok.bind (Live.StatelessSub.ofToken? signing 999 · "sess-b")
+      let sTok := ssub.token signing 1000 (some "sess-a")
+      let sDec := sTok.bind (Live.StatelessSub.ofToken? signing 999 · (some "sess-a"))
+      let sWrongSess := sTok.bind (Live.StatelessSub.ofToken? signing 999 · (some "sess-b"))
+      let sAnonSess := sTok.bind (Live.StatelessSub.ofToken? signing 999 · none)
       let sCookie := Live.subCookie "tok123" (some 600) false
       reqs.all (fun r => (Live.SubRequest.ofJson? r.toJson).toOption == some r)
         && resps.all (fun r => (Live.SubResponse.ofJson? r.toJson).toOption == some r)
@@ -462,29 +472,31 @@ def tests : List (String × Bool) :=
         && Live.subHandle? { method := .get, path := Live.streamPath, query := [("sub", "bad/handle")] } == none
         && Live.subWatches_max == 64 && Live.subBody_max == 262144
         && opts.token_max == Live.subToken_max && ({} : Live.Options).token_max == Live.token_max
-        && sDec == some ssub && sWrongSess == none
+        && sDec == some ssub && sWrongSess == none && sAnonSess == none
         && sCookie.path == "/_lanes/live" && sCookie.httpOnly && sCookie.sameSite == .lax),
-    ("live wire: StreamTable.disconnect keeps POST handles valid across SSE detach and evicts stateless cookie streams immediately",
+    ("live wire: StreamTable.disconnect keeps POST handles valid across SSE detach, evicts stateless cookie streams immediately, and activeSessions skips anonymous slots",
       let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
-      let (created, st0) := ({} : Live.StreamTable).createSub 1 1 "h-post" "sess" 10 100 ws
-      let (att1, st1) := st0.attachSub "h-post" "sess" 12 20 (some 500)
+      let (created, st0) := ({} : Live.StreamTable).createSub 1 1 "h-post" (some "sess") 10 100 ws
+      let (_, stMix) := st0.createSub 2 2 "h-anon" none 10 100 ws
+      let (att1, st1) := st0.attachSub "h-post" (some "sess") 12 20 (some 500)
       let (evictedPost, st2) := st1.disconnect 500
-      let ((upLookup, _), st3) := st2.upsertSub 8 60 15 25 "h-post" "sess" [(1, watch, 120)]
-      let (att2, st4) := st3.attachSub "h-post" "sess" 16 25 (some 501)
-      let postOk := created && (att1 matches .ok 1 1 1) && st1.byHead.get? 500 == some 1
+      let ((upLookup, _), st3) := st2.upsertSub 8 60 15 25 "h-post" (some "sess") [(1, watch, 120)]
+      let (att2, st4) := st3.attachSub "h-post" (some "sess") 16 25 (some 501)
+      let postOk := created && stMix.activeSessions == ["sess"]
+        && (att1 matches .ok 1 1 1) && st1.byHead.get? 500 == some 1
         && evictedPost == none && st2.byHead.get? 500 == none
         && (st2.active.get? 1).any (·.headId == none) && st2.handles.get? "h-post" == some 1
         && (upLookup matches .ok 1 2) && (att2 matches .ok 1 2 2) && st4.byHead.get? 501 == some 1
       let ssub : Live.StatelessSub := {
         handle := "h-cookie"
         watches := [{ id := 0, watch := watch, expires_s := 100 }] }
-      let (hyd1, stc1) := ({} : Live.StreamTable).hydrateStateless 1 10 ssub "sess" 0 10 60 (some 700)
+      let (hyd1, stc1) := ({} : Live.StreamTable).hydrateStateless 1 10 ssub (some "sess") 0 10 60 (some 700)
         (registerHandle := false)
-      let (blockedOpen, _) := stc1.hydrateStateless 1 11 ssub "sess" 1 10 60 (some 701)
+      let (blockedOpen, _) := stc1.hydrateStateless 1 11 ssub (some "sess") 1 10 60 (some 701)
         (registerHandle := false)
       let (evictedCookie, stc2) := stc1.disconnect 700
       let stc2Cleared := { stc2 with gone := stc2.gone.erase 10 }
-      let (hyd2, _) := stc2Cleared.hydrateStateless 1 11 ssub "sess" 2 10 60 (some 701)
+      let (hyd2, _) := stc2Cleared.hydrateStateless 1 11 ssub (some "sess") 2 10 60 (some 701)
         (registerHandle := false)
       postOk && hyd1 && !blockedOpen && evictedCookie == some 10
         && !stc2.active.contains 10 && !stc2.byHead.contains 700 && stc2.gone.contains 10 && hyd2)]
@@ -609,8 +621,12 @@ def liveOriginEnforcement : IO (List (String × Bool)) := do
     throw e
 
 /-- 2-instance stateless Live test: Instance A mints an authenticated `__lanes_live` cookie scoped
-strictly to `Path=/_lanes/live` on `POST /_lanes/live`, and Instance B (zero shared RAM, sharing
-only `Auth.Keys` and the DB) hydrates the SSE stream and delivers live `changed` events on commit. -/
+strictly to `Path=/_lanes/live` on `POST /_lanes/live`. On Instance B (zero shared RAM, sharing
+only `Auth.Keys` and the DB), `POST /_lanes/live` (`upsert` and `remove`) returns `404` when the
+handle is not in Instance B's `StreamTable` even when the `__lanes_live` cookie is attached (so
+`live.js` resets its `EventSource` instead of leaking a headless slot), while
+`GET /_lanes/live?sub=<handle>` DOES hydrate cleanly from the `__lanes_live` cookie and delivers
+live `changed` events on commit. -/
 def statelessMultiInstance : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← mem.declareSchema LiveNotesDb.schema
@@ -630,6 +646,8 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     discard <| get portA ["write", "1", "init"]
     let rNote ← get portA ["notes", "1"]
     let watchTok := (rNote.header? Live.tokenHeader).getD ""
+    let rNote2 ← get portA ["notes", "2"]
+    let watchTok2 := (rNote2.header? Live.tokenHeader).getD ""
     let createRes ← postSub portA (.create [{ id := 0, token := watchTok }])
     let setCookie := (createRes.header? "set-cookie").getD ""
     let cookieScoped := setCookie.contains s!"{Live.subCookieName}="
@@ -640,6 +658,16 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     let cookiePair := (setCookie.splitOn ";").headD ""
     let subHandle := match parseSubResp createRes with | some (.subscribed h _ _ _) => h | _ => ""
     let hasJsonToken := match parseSubResp createRes with | some (.subscribed _ _ _ (some t)) => !t.isEmpty | _ => false
+    -- Before GET /_lanes/live?sub=<subHandle> hydrates srvB's StreamTable, POST upsert/remove on srvB
+    -- must return 404 even when the __lanes_live cookie is present!
+    let upsertMissB ← Client.fetch portB {
+      method := .post, path := Live.streamPath
+      headers := [("content-type", "application/json"), ("cookie", cookiePair)]
+      body := (Live.SubRequest.upsert subHandle [{ id := 1, token := watchTok2 }]).toJson.compress.toUTF8 }
+    let removeMissB ← Client.fetch portB {
+      method := .post, path := Live.streamPath
+      headers := [("content-type", "application/json"), ("cookie", cookiePair)]
+      body := (Live.SubRequest.remove subHandle [0]).toJson.compress.toUTF8 }
     let wrote ← IO.mkRef false
     let eventsB ← Client.events portB
       { method := .get, path := Live.streamPath
@@ -650,23 +678,32 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
         if e.event == some "watching" && !(← wrote.get) then
           wrote.set true
           discard <| get portA ["write", "1", "from-instance-a"])
-    let rNote2 ← get portA ["notes", "2"]
-    let watchTok2 := (rNote2.header? Live.tokenHeader).getD ""
     let upsertB ← Client.fetch portB {
       method := .post, path := Live.streamPath
       headers := [("content-type", "application/json"), ("cookie", cookiePair)]
       body := (Live.SubRequest.upsert subHandle [{ id := 1, token := watchTok2 }]).toJson.compress.toUTF8 }
     let upsertScoped := (upsertB.header? "set-cookie").any fun c =>
       c.contains s!"{Live.subCookieName}=" && c.contains "Path=/_lanes/live"
+    -- Direct Shell.opened / Shell.pulled / Shell.pull Stream.Part check
+    let shell ← Live.Shell.start liveOpts signing mem.announcements
+    let partMiss ← shell.pull { method := .get, path := ["other"] } 1 0 none
+    let partDenied ← shell.opened { method := .get, path := Live.streamPath }
+    let partDone ← shell.pulled { method := .get, path := Live.streamPath } none
+    shell.stop
+    let directPartsOk := partMiss == none
+      && (partDenied matches .event { event := some "denied", .. })
+      && partDone == .finish
     srvA.stop.block
     srvB.stop.block
     return [
       ("live stateless: POST /_lanes/live sets __lanes_live cookie strictly scoped to Path=/_lanes/live (never Path=/)",
         createRes.status == 200 && cookieScoped && hasJsonToken),
-      ("live stateless: Instance B (empty RAM) hydrates GET /_lanes/live and POST upsert from Instance A's signed cookie and delivers invalidations",
-        eventsB.any (·.event == some "watching")
+      ("live stateless: POST /_lanes/live upsert and remove return 404 on unhydrated Instance B even with __lanes_live cookie, while GET /_lanes/live?sub= hydrates cleanly and delivers invalidations",
+        upsertMissB.status == 404 && removeMissB.status == 404
+          && eventsB.any (·.event == some "watching")
           && eventsB.any (·.event == some "changed")
-          && upsertB.status == 200 && upsertScoped) ]
+          && upsertB.status == 200 && upsertScoped
+          && directPartsOk) ]
   catch e =>
     srvA.stop.block
     srvB.stop.block

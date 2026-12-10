@@ -73,6 +73,6 @@ public import Lanes.Web.Http.WireSound
 The framework's soundness theorems, verification models, and proof helpers: what the kernel, the
 checker, the database store and worker, the HTTP reader and server, HTML, tokens, JSON, URLs, and
 media types are proved to do. `import Lanes` leaves them out so that serving binaries stay lean;
-proof files import `Lanes.Proofs` or `Lanes.Semantics`. The services' soundness theorems are
+proof files import `Lanes.Proofs`. The services' soundness theorems are
 imported by `Lanes.Services`.
 -/

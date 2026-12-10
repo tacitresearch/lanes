@@ -66,8 +66,9 @@ structure Options where
   token_max : Nat := Live.token_max
   /-- Inputs waiting for the machine; a pull or a tick past it is refused. -/
   inbox_max : Nat := 4096
-  /-- Extracts the session binding for watch tokens from a request (`""` when unauthenticated). -/
-  sessionOf : Request → String := fun _ => ""
+  /-- Extracts the authenticated session binding for watch tokens from a request (`none` when
+  unauthenticated). -/
+  sessionOf : Request → Option String := fun _ => none
   /-- How often the background timer polls `Router.liveCheckSession` for active sessions. -/
   revocationCheck_ms : Nat := 1000
   /-- Whether to set the `Secure` attribute on the `Path=/_lanes/live` stateless subscription cookie. -/
@@ -98,7 +99,7 @@ stored atomically together so eviction, auth re-check, and delivery cannot race.
 structure StreamSlot where
   lastPulled_ms : Nat
   lastEvent : Nat
-  session : String := ""
+  session : Option String := none
   expires_s : Nat := 0
   pending : Pending := {}
   revoked : Bool := false
@@ -177,7 +178,7 @@ def minExpiry (ws : Std.HashMap Nat (Watch × Nat)) (fallback : Nat) : Nat :=
   | none => fallback
 
 /-- Verify all POST subscription watch tokens against `keys`, `now_s`, `session`, and `maxTokBytes`. -/
-def verifySubWatches (keys : Auth.Keys) (now_s : Nat) (session : String) (maxTokBytes : Nat)
+def verifySubWatches (keys : Auth.Keys) (now_s : Nat) (session : Option String) (maxTokBytes : Nat)
     (ws : List SubWatch) : Option (List (Nat × Watch × Nat)) :=
   ws.mapM fun sw =>
     (Watch.ofTokenWithExpiryMax? keys now_s sw.token session maxTokBytes).map fun (w, exp) =>
@@ -228,7 +229,7 @@ inductive AttachOutcome where
   | denied (c : Nat)
   | ok (c : Nat) (evId : Nat) (count : Nat)
 
-def AttachOutcome.response : AttachOutcome → Option Nat × Response
+def AttachOutcome.response : AttachOutcome → Option Nat × Stream.Part
   | .missing => (none, event 0 0 "denied" "unknown subscription handle")
   | .revoked c => (some c, event 0 0 "expired" "session revoked")
   | .denied c => (some c, event 0 0 "denied" "session or token expired")
@@ -241,11 +242,11 @@ inductive PullOutcome where
   | nothing
   | emit (evId : Nat) (name data : String)
 
-def PullOutcome.response (c : Nat) : PullOutcome → Bool × Response
-  | .finished => (false, Response.finished)
+def PullOutcome.response (c : Nat) : PullOutcome → Bool × Stream.Part
+  | .finished => (false, .finish)
   | .expired => (true, event 0 0 "expired" "session revoked")
   | .denied => (true, event 0 0 "denied" "session or token expired")
-  | .nothing => (false, Response.nothing)
+  | .nothing => (false, .nothing)
   | .emit evId name data => (false, event c evId name data)
 
 /-- A route as its client fetches it again: its path and query, percent-encoded. -/
@@ -299,16 +300,19 @@ def takeOut (st : StreamTable) (out : Out) : Option ReqId × StreamTable :=
 def revokeSession (st : StreamTable) (session : String) : (Nat × Array ReqId) × StreamTable :=
   let (count, wakeIds, active') := st.active.fold (init := (0, (#[] : Array ReqId), st.active))
     fun (n, ws, m) c slot =>
-      if slot.session == session && !slot.revoked then
+      if slot.session == some session && !slot.revoked then
         let ws' := match slot.headId with | some hid => ws.push hid | none => ws
         (n + 1, ws', m.insert c { slot with revoked := true, pending := {} })
       else (n, ws, m)
   ((count, wakeIds), { st with active := active' })
 
-/-- Distinct non-revoked session strings currently active in `st`. -/
-def activeSessions (st : StreamTable) : Array String :=
+/-- Distinct non-revoked authenticated session strings currently active in `st` (anonymous
+`none` streams are excluded so revocation polling never queries the database for them). -/
+def activeSessions (st : StreamTable) : List String :=
   (st.active.fold (init := (∅ : Std.HashSet String)) fun acc _ slot =>
-    if slot.revoked then acc else acc.insert slot.session).toArray
+    match slot.revoked, slot.session with
+    | false, some s => acc.insert s
+    | _, _ => acc).toList
 
 /-- Partition candidate lease expirations into `(staleConns, renewedLeases)` and evict stale streams. -/
 def expireCandidates (st : StreamTable) (candidates : Array Nat) (lease_ms now : Nat) :
@@ -325,7 +329,7 @@ def expireCandidates (st : StreamTable) (candidates : Array Nat) (lease_ms now :
   ((stale, renew), st')
 
 /-- Reserve a POST subscription slot if below `conns_max` and `handle` is unused. -/
-def createSub (st : StreamTable) (conns_max c : Nat) (handle session : String)
+def createSub (st : StreamTable) (conns_max c : Nat) (handle : String) (session : Option String)
     (now expires_s : Nat) (watchMap : Std.HashMap Nat (Watch × Nat)) : Bool × StreamTable :=
   if st.active.size + st.gone.size < conns_max && !st.handles.contains handle then
     let slot : StreamSlot := {
@@ -339,7 +343,7 @@ def rollbackSub (st : StreamTable) (c : Nat) (handle : String) : StreamTable :=
 
 /-- Hydrate a verified stateless subscription onto this instance (zero shared RAM across replicas). -/
 def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
-    (session : String) (now now_s token_s : Nat) (headId : Option ReqId)
+    (session : Option String) (now now_s token_s : Nat) (headId : Option ReqId)
     (registerHandle : Bool := true) : Bool × StreamTable :=
   if st.active.size + st.gone.size < conns_max then
     let watchMap := sub.watches.foldl (init := ({} : Std.HashMap Nat (Watch × Nat)))
@@ -360,7 +364,7 @@ def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
 /-- Insert or update watches on an existing POST subscription handle, returning the updated
 `(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/
 def upsertSub (st : StreamTable) (watches_max token_s now now_s : Nat)
-    (handle session : String) (verified : List (Nat × Watch × Nat)) :
+    (handle : String) (session : Option String) (verified : List (Nat × Watch × Nat)) :
     (SubLookup × Option (StatelessSub × Nat × UpsertUndo)) × StreamTable :=
   match st.handles.get? handle with
   | none => ((.missing, none), st)
@@ -401,7 +405,7 @@ def undoUpsert (st : StreamTable) (u : UpsertUndo) (sent : List Nat) : StreamTab
 /-- Remove watch ids from an existing POST subscription handle, returning the updated
 `(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/
 def removeSub (st : StreamTable) (token_s now now_s : Nat)
-    (handle session : String) (ids : List Nat) :
+    (handle : String) (session : Option String) (ids : List Nat) :
     (SubLookup × Option (StatelessSub × Nat)) × StreamTable :=
   match st.handles.get? handle with
   | none => ((.missing, none), st)
@@ -419,7 +423,7 @@ def removeSub (st : StreamTable) (token_s now now_s : Nat)
           { st with active := st.active.insert c slot' })
 
 /-- Close a POST subscription handle if owned by `session` or already revoked. -/
-def closeSub (st : StreamTable) (handle session : String) : Option Nat × StreamTable :=
+def closeSub (st : StreamTable) (handle : String) (session : Option String) : Option Nat × StreamTable :=
   match st.handles.get? handle with
   | none => (none, st)
   | some c =>
@@ -430,7 +434,7 @@ def closeSub (st : StreamTable) (handle session : String) : Option Nat × Stream
       else (none, st)
 
 /-- Attach an SSE stream (`headId`) to a POST subscription handle on its first pull. -/
-def attachSub (st : StreamTable) (handle session : String) (now now_s : Nat)
+def attachSub (st : StreamTable) (handle : String) (session : Option String) (now now_s : Nat)
     (headId : Option ReqId) : AttachOutcome × StreamTable :=
   match st.handles.get? handle with
   | none => (.missing, st)
@@ -455,7 +459,7 @@ def attachSub (st : StreamTable) (handle session : String) (now now_s : Nat)
 
 /-- Process a subsequent SSE pull on connection `c`: validate revocation/expiry/session, refresh
 lease + `headId`, and dequeue the next pending event if any. -/
-def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : String)
+def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : Option String)
     (headId : Option ReqId) : PullOutcome × StreamTable :=
   match st.active.get? c with
   | none => (.finished, st)

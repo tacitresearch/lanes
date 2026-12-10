@@ -17,7 +17,7 @@ lanes_data structure Count where
   name : String
   value : Int64
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-  table counts key name
+  live table counts key name
 
 lanes_data schema {{Name}}Db where
   counts : Rows counts

@@ -12,8 +12,8 @@ import all Lanes.Web.Http.ReadRequest
 /-!
 The client's reader of Server-Sent Events (`Sse.parse`) reads back what the server writes: the
 events of a stream, in order, each once, whatever comments to keep it open are between them
-(`Sse.parse_written`), for events that are `valid`; and an event made from a system's answer is
-valid (`Sse.Event.ofResponse_valid`).
+(`Sse.parse_written`), for events that are `valid`; and every sanitized event is valid
+(`Sse.Event.sanitize_valid`).
 -/
 
 @[expose] public section
@@ -415,22 +415,21 @@ theorem oneLine_ok (s : String) :
       ∧ '\x00' ∉ (Event.oneLine s).toList := by
   simp [Event.oneLine, String.toList_ofList]
 
-/-- An event a system gives as its answer to a pull is one the client reads back as it is. -/
-theorem Event.ofResponse_valid (r : Response) : (Event.ofResponse r).valid = true := by
+/-- Every sanitized event is valid, so the client's reader reads it back as it is. -/
+theorem Event.sanitize_valid (e : Event) : e.sanitize.valid = true := by
   refine valid_iff.mpr ⟨?_, ?_, ?_, ?_⟩
   · intro n hn
-    simp only [Event.ofResponse, Option.map_eq_some_iff] at hn
+    simp only [Event.sanitize, Option.map_eq_some_iff] at hn
     obtain ⟨v, -, rfl⟩ := hn
     exact ⟨(oneLine_ok v).1, (oneLine_ok v).2.1⟩
   · intro i hi
-    simp only [Event.ofResponse, Option.map_eq_some_iff] at hi
+    simp only [Event.sanitize, Option.map_eq_some_iff] at hi
     obtain ⟨v, -, rfl⟩ := hi
     exact oneLine_ok v
-  · simp only [Event.ofResponse, String.toList_ofList]
+  · simp only [Event.sanitize, String.toList_ofList]
     exact lf_noCR _
   · intro n hn
-    simp only [Event.ofResponse, Option.bind_eq_some_iff, Option.filter_eq_some_iff] at hn
-    obtain ⟨v, -, -, h⟩ := hn
-    simpa using h
+    simp only [Event.sanitize, Option.filter_eq_some_iff] at hn
+    simpa using hn.2
 
 end Lanes.Http.Sse

@@ -111,14 +111,27 @@ def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
   [ Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms),
     Db.PruneTask.jobs Shop.schedules (name := "prune.schedules") (retention_ms := config.key_ms) ]
 
+def chargeWorker (config : Config) (poll_ms : Nat := 1000) : App.Worker ShopDb ShopError where
+  W := Charge
+  A := Stripe.Answer
+  queue := charges
+  lease := config.lease
+  onEnd := onChargeFinished config
+  onAnswer := onChargeAnswered
+  poll_ms := poll_ms
+
+def scheduleWorker (config : Config) (poll_ms : Nat := 1000) : App.Worker ShopDb ShopError where
+  W := String
+  A := Unit
+  queue := schedules
+  lease := config.scheduleLease
+  poll_ms := poll_ms
+
 /-- Everything the shop writes with (100% pure): its router's commands, its Stripe charge worker,
 its recurring schedule worker, and the tasks of its pruner. -/
 def spec (config : Config) (poll_ms : Nat := 1000) : App.Spec ShopDb ShopError Cmd where
   handler := cmdHandler
-  workers := [
-    { W := Charge, A := Stripe.Answer, queue := charges, lease := config.lease
-      onEnd := onChargeFinished config, onAnswer := onChargeAnswered, poll_ms },
-    { W := String, A := Unit, queue := schedules, lease := config.scheduleLease, poll_ms } ]
+  workers := [chargeWorker config poll_ms, scheduleWorker config poll_ms]
   prunes := pruneTasks config
 
 end Shop

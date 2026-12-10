@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Semantics
+import Lanes.Proofs
 import Lanes.Lib.Encoding.CsvSound
 import Lanes.Lib.Encoding.DerSound
 import Lanes.Lib.Encoding.Base32

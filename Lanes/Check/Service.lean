@@ -75,6 +75,7 @@ def rest {S E Q A R : Type} [Tables S] : List (Seen S A) → Program S E Q A R �
 
 structure Running (X S A : Type) where
   start : X
+  started_ms : Nat := 0
   seen : List (Seen S A) := []
   /-- The outside call it waits on. -/
   call : Option Nat := none
@@ -83,6 +84,8 @@ structure Running (X S A : Type) where
 /-- The faults still to come: a run has finitely many. -/
 structure Faults where
   crashes : Nat := 0
+  restarts : Nat := 0
+  dbCrashes : Nat := 0
   storeFails : Nat := 0
   storeUnknowns : Nat := 0
   callUnknowns : Nat := 0
@@ -97,6 +100,9 @@ def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
 outside it calls: with none named, an outside that answers nothing (`Closed`). -/
 structure Setup (X S : Type) [Tables S] (E Q A R D OE : Type) where
   task : X → Program S E Q A R
+  /-- Optional clock-aware task builder receiving `s.now_ms` when the task starts; defaults to
+  ignoring the start timestamp and running `task`. -/
+  taskAt : Option (Nat → X → Program S E Q A R) := none
   /-- The tasks a finished task starts. -/
   follow : X → R → List X := fun _ _ => []
   /-- Whether properties may read the result of a task. -/
@@ -165,6 +171,8 @@ inductive Label (X A OE : Type) where
   | start (x : X)
   | step (i : Nat) (x : X) (how : How A)
   | crash (i : Nat) (x : X)
+  | restart
+  | dbCrash
   | late (i : Nat) (x : X)
   | event (e : OE)
   | tick (now_ms : Nat)
@@ -174,7 +182,7 @@ def Label.role {X A OE : Type} : Label X A OE → Dst.Role
   | .start _ | .event _ => .input
   | .step _ _ .ran | .step _ _ .sent | .step _ _ (.replied (.answer _)) => .progress
   | .step _ _ .failed | .step _ _ .unknown | .step _ _ (.replied .unknown) => .fault
-  | .crash .. | .late .. => .fault
+  | .crash .. | .restart | .dbCrash | .late .. => .fault
   | .tick _ => .clock
 
 def Label.kind {X A OE : Type} : Label X A OE → String
@@ -186,6 +194,8 @@ def Label.kind {X A OE : Type} : Label X A OE → String
   | .step _ _ (.replied (.answer _)) => "answered"
   | .step _ _ (.replied .unknown) => "unanswered"
   | .crash .. => "crash"
+  | .restart => "restart"
+  | .dbCrash => "db_crash"
   | .late .. => "late"
   | .event _ => "event"
   | .tick _ => "tick"
@@ -251,11 +261,16 @@ def reads {β : Type} (q : QueryM S E β) (moment : Moment) (db : S) (commits : 
 def watched {β : Type} (q : QueryM S E β) (s : State X S A R D) : Seen S A :=
   .watched s.db (app.moment s) (Version.ofCount s.commits) (app.reads q (app.moment s) s.db s.commits)
 
-def left (r : Running X S A) : Program S E Q A R := rest r.seen (app.task r.start)
+def runTask (t : Nat) (x : X) : Program S E Q A R :=
+  match app.taskAt with
+  | some f => f t x
+  | none => app.task x
+
+def left (r : Running X S A) : Program S E Q A R := rest r.seen (app.runTask r.started_ms r.start)
 
 def finish (s : State X S A R D) (i : Nat) (x : X) (result : R) : State X S A R D :=
   { s with
-    tasks := s.tasks.eraseIdx i ++ (app.follow x result).map ({ start := · })
+    tasks := s.tasks.eraseIdx i ++ (app.follow x result).map ({ start := ·, started_ms := s.now_ms })
     results := if app.keep x then s.results ++ [(x, result)] else s.results }
 
 def put (s : State X S A R D) (i : Nat) (r : Running X S A) : State X S A R D :=
@@ -267,10 +282,12 @@ def startable (s : State X S A R D) : List X :=
 
 def startSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   (s.todo.eraseDups.map fun x =>
-      (.start x, { s with todo := s.todo.erase x, tasks := s.tasks ++ [{ start := x }] }))
+      (.start x,
+        { s with todo := s.todo.erase x
+                 tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms }] }))
     ++ (if s.tasks.length < app.tasks_max then
       (app.recur s.db s.now_ms (s.tasks.map (·.start))).map fun x =>
-        (.start x, { s with tasks := s.tasks ++ [{ start := x }] })
+        (.start x, { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms }] })
     else [])
 
 def storeFaults (s : State X S A R D) (i : Nat) (r : Running X S A)
@@ -332,6 +349,23 @@ def crashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
                  faults := { s.faults with crashes := s.faults.crashes - 1 } })
   else []
 
+def restartSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+  if 0 < s.faults.restarts && !s.tasks.isEmpty then
+    [(.restart,
+      { s with tasks := []
+               faults := { s.faults with restarts := s.faults.restarts - 1 } })]
+  else []
+
+def dbCrashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+  if 0 < s.faults.dbCrashes then
+    [(.dbCrash,
+      { s with db := Tables.clearUnlogged s.db
+               commits := s.commits + 1
+               tasks := []
+               lost := []
+               faults := { s.faults with dbCrashes := s.faults.dbCrashes - 1 } })]
+  else []
+
 def lateSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   s.lost.zipIdx.map fun (r, i) =>
     let s' := { s with lost := s.lost.eraseIdx i }
@@ -343,7 +377,9 @@ def eventSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   (app.events s.outside).filterMap fun (e, xs) =>
     if s.tasks.length + xs.length ≤ app.tasks_max then
       (app.outside.event s.outside e).map fun d =>
-        (.event e, { s with outside := d, tasks := s.tasks ++ xs.map ({ start := · }) })
+        (.event e,
+          { s with outside := d
+                   tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }) })
     else none
 
 def tickSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
@@ -351,7 +387,7 @@ def tickSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
 
 def next (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   app.startSteps s ++ app.taskSteps s ++ crashSteps s ++ app.lateSteps s ++ app.eventSteps s
-    ++ app.tickSteps s
+    ++ app.tickSteps s ++ restartSteps s ++ dbCrashSteps s
 
 end Setup
 
@@ -380,7 +416,8 @@ def fairness (app : Setup X S E Q A R D OE) : Fairness (State X S A R D) (Label 
     | .start x, .start y | .step _ x _, .run y => x == y
     | .tick _, .tick => true
     | .start _, .run _ | .start _, .tick | .step .., .start _ | .step .., .tick
-    | .tick _, .start _ | .tick _, .run _ | .crash .., _ | .late .., _ | .event _, _ => false
+    | .tick _, .start _ | .tick _, .run _ | .crash .., _ | .restart, _ | .dbCrash, _
+    | .late .., _ | .event _, _ => false
 
 end Model
 
@@ -401,8 +438,8 @@ def Routes.drawNext (n : Nat) : List ByteArray → { b : ByteArray // b.size = n
 /-- How `Service.model` interprets a route program into a `Program S E OQ OA R`: maps commands `Cmd`
 to `TxnM S E`, lifts modelled route calls `(C, A)` into the service's outside `(OQ, OA)`, evaluates
 `compute` purely, mints live tokens, and draws `randomBytes` from `draws`. -/
-structure Routes (Cmd : Type → Type v) (S : Type) [Tables S]
-    (E OQ OA : Type) (C : Type := Empty) (A : Type := Empty) where
+structure Routes (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+    (OQ : Type := Empty) (OA : Type := Empty) (C : Type := Empty) (A : Type := Empty) where
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   liftCall : C → OQ := by intro c; exact Empty.elim c
   projectReply : Model.Rpc.Reply OA → Model.Rpc.Reply A := fun _ => .unknown
@@ -416,23 +453,23 @@ structure Routes (Cmd : Type → Type v) (S : Type) [Tables S]
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Shell.mint`). -/
-def Routes.serving {Cmd : Type → Type v} {S E OQ OA C A : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
-    (now_s : Nat) (request : Request) : Routes Cmd S E OQ OA C A :=
+def Routes.serving {S : Type} [Tables S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) : Routes S E Cmd OQ OA C A :=
   { rt with mint := Live.Shell.mint opts keys now_s request }
 
 /-- Override the random-byte draws consumed by `Routes.task` / `Routes.decide` for a request. -/
-def Routes.withDraws {Cmd : Type → Type v} {S E OQ OA C A : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A) (draws : List ByteArray) :
-    Routes Cmd S E OQ OA C A :=
+def Routes.withDraws {S : Type} [Tables S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A) (draws : List ByteArray) :
+    Routes S E Cmd OQ OA C A :=
   { rt with draws }
 
 /-- Fold a `RouteProgram` into a `Program S E OQ OA R` via `Db.Program.Of.fold`, threading
 remaining random `draws`. -/
-def Routes.foldGo {Cmd : Type → Type v} {S E OQ OA C A R : Type} {α : Type w}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A)
+def Routes.foldGo {S : Type} [Tables S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
+    {α : Type w} (rt : Routes S E Cmd OQ OA C A)
     (finish : α → List ByteArray → Program S E OQ OA R)
-    (p : RouteProgram.Of S Cmd E C A α) : List ByteArray → Program S E OQ OA R :=
+    (p : RouteProgram.Of S E Cmd C A α) : List ByteArray → Program S E OQ OA R :=
   p.fold finish fun ask go ds =>
     match ask with
     | .query q => .query q fun o => go o ds
@@ -450,25 +487,25 @@ def Routes.foldGo {Cmd : Type → Type v} {S E OQ OA C A R : Type} {α : Type w}
 
 /-- Finish a terminal `RouteResult C A` inside `Program S E OQ OA R` (draining pull streams via
 `StreamSource.drainProgram` and `Routes.foldGo`). -/
-def Routes.finishResult {Cmd : Type → Type v} {S E OQ OA C A R : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A) (observe : Response → R) :
+def Routes.finishResult {S : Type} [Tables S] {E : Type} {Cmd : Type → Type v}
+    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R) :
     RouteResult C A → Program S E OQ OA R
   | .response resp => .done (observe resp)
   | .stream status headers chunks =>
     .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
   | .streamPull status headers src =>
     rt.foldGo (fun body _ => .done (observe { status, headers, body }))
-      (src.drainProgram (S := S) (Cmd := Cmd) (E := E) rt.streamChunks_max) []
+      (src.drainProgram (S := S) (E := E) (Cmd := Cmd) rt.streamChunks_max) []
 
 /-- A route's program as a task of `Service.model`. -/
-def Routes.task {Cmd : Type → Type v} {S E OQ OA C A R : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A) (observe : Response → R)
-    (p : RouteProgram.Of S Cmd E C A (RouteResult C A)) :
+def Routes.task {S : Type} [Tables S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
+    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    (p : RouteProgram.Of S E Cmd C A (RouteResult C A)) :
     Program S E OQ OA R :=
   rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws
 
-def Routes.decide {Cmd : Type → Type v} {S E OQ OA C A R : Type}
-    [Tables S] (rt : Routes Cmd S E OQ OA C A) (router : Router S Cmd E C A) (observe : Response → R)
+def Routes.decide {S : Type} [Tables S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
+    (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A) (observe : Response → R)
     (request : Request) : Program S E OQ OA R :=
   let baseReq : Request := { request with
     arrived_ms := if request.arrived_ms == 0 then rt.now_ms else request.arrived_ms }
@@ -606,47 +643,56 @@ def workerWake {S : Type} [Tables S] {W : Type} (q : Jobs.Queue S W) (db : S) (n
   let jobs := (q.ref.getMap db).rows.filterMap q.decodeJobRow
   ((((jobs.filter (·.status == .pending)).map (·.due_ms.toInt.toNat)).filter (now_ms < ·)).min?).toList
 
+/-- Execution scenario parameters for `Service.ofApp` and `Service.ofApp_invariant`. -/
+structure Scenario (S : Type) where
+  draws : Request → List ByteArray := fun _ => []
+  faults : Faults := {}
+  clock : S → Nat → List Nat := fun _ _ => []
+  now_ms : Nat := 0
+  workersPerQueue : Nat := 1
+  pruneCutoffs : List Int64 := []
+  idleRounds : Bool := false
+
+def ofAppTaskAt {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
+    (spec : App.Spec S E Cmd) (router : Router S E Cmd C A)
+    (observe : Response → R) (draws : Request → List ByteArray) (now_ms : Nat) :
+    AppTask spec → Program S E (AppCall spec C) (AppReply spec A) (AppResult spec R)
+  | .request req =>
+    (({ cmd := fun c => spec.handler.run c
+        liftCall := .route
+        projectReply := fun
+          | .answer (.route a) => .answer a
+          | .answer (.worker ..) | .unknown => .unknown
+        draws := draws req
+        now_ms } :
+      Routes S E Cmd (AppCall spec C) (AppReply spec A) C A).decide router observe req).map .response
+  | .worker i _ start =>
+    ((spec.workers[i].program start).mapCall (AppCall.worker i)
+      (fun (r : Rpc.Reply (AppReply spec A)) =>
+        match r with
+        | .answer (.worker j ans) => if h : j = i then .answer (h ▸ ans) else .unknown
+        | .answer (.route _) | .unknown => .unknown)).map (.worker i)
+  | .prune i cutoff_ms =>
+    .txn (spec.prunes[i].run cutoff_ms) fun
+      | .ok n => .done (.pruned n)
+      | .aborted _ | .failed _ | .unknown _ => .done (.pruned 0)
+
 /-- Build a unified `Service.Setup` directly from pure `spec : App.Spec S E Cmd` and `router`:
-runs HTTP `requests` through `router` against `spec.handler`, `workersPerQueue` lease workers per
-entry in `spec.workers` (claiming due jobs, executing attempts against `outside`, and recording
-verdicts with `onEnd`/`onAnswer`), and one-shot `spec.prunes` passes for `pruneCutoffs`, defaulting
-`outside` to permissive `Model.Rpc.Server.any`. -/
+runs HTTP `requests` through `router` against `spec.handler`, `scenario.workersPerQueue` lease
+workers per entry in `spec.workers` (claiming due jobs, executing attempts against `outside`, and
+recording verdicts with `onEnd`/`onAnswer`), and one-shot `spec.prunes` passes for
+`scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`. -/
 def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
-    (spec : App.Spec S E Cmd) (router : Router S Cmd E C A)
-    (initDb : S) (requests : List Request)
-    (observe : Response → R)
-    (draws : Request → List ByteArray := fun _ => [])
-    (faults : Faults := {})
+    (spec : App.Spec S E Cmd) (router : Router S E Cmd C A)
+    (initDb : S) (requests : List Request) (observe : Response → R)
+    (scenario : Scenario S := {})
     {D : Type} {OE : Type}
     (outside : Model.Rpc.Server D (AppCall spec C) (AppReply spec A) OE :=
       by exact Model.Rpc.Server.any _ _)
-    (answers : D → Nat → List (AppReply spec A) := fun _ _ => [])
-    (clock : S → Nat → List Nat := fun _ _ => [])
-    (now_ms : Nat := 0)
-    (workersPerQueue : Nat := 1)
-    (pruneCutoffs : List Int64 := [])
-    (idleRounds : Bool := false) :
+    (answers : D → Nat → List (AppReply spec A) := fun _ _ => []) :
     Setup (AppTask spec) S E (AppCall spec C) (AppReply spec A) (AppResult spec R) D OE where
-  task
-    | .request req =>
-      (({ cmd := fun c => spec.handler.run c
-          liftCall := .route
-          projectReply := fun
-            | .answer (.route a) => .answer a
-            | .answer (.worker ..) | .unknown => .unknown
-          draws := draws req
-          now_ms } :
-        Routes Cmd S E (AppCall spec C) (AppReply spec A) C A).decide router observe req).map .response
-    | .worker i _ start =>
-      ((spec.workers[i].program start).mapCall (AppCall.worker i)
-        (fun (r : Rpc.Reply (AppReply spec A)) =>
-          match r with
-          | .answer (.worker j ans) => if h : j = i then .answer (h ▸ ans) else .unknown
-          | .answer (.route _) | .unknown => .unknown)).map (.worker i)
-    | .prune i cutoff_ms =>
-      .txn (spec.prunes[i].run cutoff_ms) fun
-        | .ok n => .done (.pruned n)
-        | .aborted _ | .failed _ | .unknown _ => .done (.pruned 0)
+  task := ofAppTaskAt spec router observe scenario.draws scenario.now_ms
+  taskAt := some (ofAppTaskAt spec router observe scenario.draws)
   follow
     | .worker i wid _, .worker j res =>
       if h : j = i then (Lease.follow (h ▸ res)).map (.worker i wid) else []
@@ -657,12 +703,12 @@ def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
   db := initDb
   todo :=
     requests.map .request ++
-      (List.finRange spec.prunes.length).flatMap fun i => pruneCutoffs.map (.prune i)
+      (List.finRange spec.prunes.length).flatMap fun i => scenario.pruneCutoffs.map (.prune i)
   recur db t inFlight :=
     (List.finRange spec.workers.length).flatMap fun i =>
       let w := spec.workers[i]
-      if idleRounds || workerDue w.queue db t then
-        (List.range workersPerQueue).flatMap fun wid =>
+      if scenario.idleRounds || workerDue w.queue db t then
+        (List.range scenario.workersPerQueue).flatMap fun wid =>
           let mine := inFlight.filterMap fun
             | .worker j wid' st =>
               if h : j = i then if wid' = wid then some (h ▸ st) else none else none
@@ -671,14 +717,15 @@ def ofApp {S E : Type} [Tables S] {Cmd : Type → Type} {C A R : Type}
       else []
   tasks_max :=
     let workerCap := (List.finRange spec.workers.length).foldl
-      (fun acc i => acc + workersPerQueue * (spec.workers[i].lease.jobs.batch_max + 1)) 0
-    max 8 (requests.length + spec.prunes.length * pruneCutoffs.length + workerCap)
+      (fun acc i => acc + scenario.workersPerQueue * (spec.workers[i].lease.jobs.batch_max + 1)) 0
+    max 8 (requests.length + spec.prunes.length * scenario.pruneCutoffs.length + workerCap)
   outside := outside
   answers := answers
   clock db t :=
-    clock db t ++ (List.finRange spec.workers.length).flatMap fun i => workerWake spec.workers[i].queue db t
-  now_ms := now_ms
-  faults := faults
+    scenario.clock db t ++
+      (List.finRange spec.workers.length).flatMap fun i => workerWake spec.workers[i].queue db t
+  now_ms := scenario.now_ms
+  faults := scenario.faults
 
 end Routes
 

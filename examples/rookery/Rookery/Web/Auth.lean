@@ -108,7 +108,8 @@ def jsonError (text : String) (status : Nat) : Http.Response :=
 def browserAuth (s : Settings) : AuthScheme RookeryDb BrowserUser RookeryError where
   verify now_s req :=
     (req.cookie? sessionCookie >>= Auth.verify s.keys { name := "session" } now_s >>= numbered?).map
-      fun (sid, name) => ({ name, session := sid }, sessionOf name sid, true)
+      fun (sid, name) =>
+        { cred := { name, session := sid }, sessionKey := sessionOf name sid, source := .cookie }
   keys := some s.keys
   origin := some s.origin
   flash := some s.flash
@@ -118,7 +119,8 @@ def browserAuth (s : Settings) : AuthScheme RookeryDb BrowserUser RookeryError w
 def apiAuthScheme (s : Settings) : AuthScheme RookeryDb BotUser RookeryError where
   verify now_s req :=
     (bearer? req >>= Auth.verify s.keys { name := "api" } now_s >>= numbered?).map
-      fun (gen, name) => ({ name, generation := gen }, "", false)
+      fun (gen, name) =>
+        { cred := { name, generation := gen }, sessionKey := "", source := .header }
   keys := some s.keys
   origin := some s.origin
   onUnauthenticated _ := jsonError "a token is missing or does not verify" 401

@@ -69,6 +69,12 @@ end Running
 
 namespace Cores
 
+/-- Lifecycle phase of the server loops, shared across the acceptor, cores, and offload workers. -/
+inductive Phase where
+  | serving
+  | stopping
+  deriving DecidableEq, Repr
+
 /-- Generational handle for an accepted connection: pairs an OS socket FD with a monotonic
 generation counter so stale events after FD reuse never hit a freshly accepted socket. -/
 structure ConnHandle where
@@ -108,7 +114,7 @@ structure Served where
   /-- A request the gate admitted under its id; its answer is given through `Place.answer`. -/
   enter : ReqId → Request → BaseIO Unit
   /-- The answer to pull `index` of the stream the answer to `id` opened. -/
-  pull : (id : ReqId) → (head : Request) → (index : Nat) → (after : Option String) → BaseIO Response
+  pull : (id : ReqId) → (head : Request) → (index : Nat) → (after : Option String) → BaseIO Stream.Part
   /-- No connection writes the stream of `id` any more. -/
   closed : ReqId → BaseIO Unit
   /-- The gate answered `id` itself, for taking too long or for stopping (`#323`). -/

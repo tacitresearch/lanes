@@ -80,18 +80,18 @@ def migration : String × String :=
     ++ "CREATE INDEX lanes_notes_lanes_notes_by_body ON lanes_notes (body);\n"
     ++ "CREATE TABLE lanes_secrets (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
 
-def router : Router PgLiveDb (TxnM PgLiveDb String) :=
-  (Router.empty (S := PgLiveDb) (Cmd := TxnM PgLiveDb String)).mount
+def router : Router PgLiveDb String (TxnM PgLiveDb String) :=
+  (Router.empty (S := PgLiveDb) (E := String) (Cmd := TxnM PgLiveDb String)).mount
     ({ endpoints := [
         Endpoint.write "write" (Route.get ("write" /> .slug)) .anon
-          { csrf := false, securityHeaders := false }
+          (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun n () _ () => do
             match ← RouteProgram.runCmd (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter PgLiveDb (TxnM PgLiveDb String) Unit)
+      SubRouter PgLiveDb String (TxnM PgLiveDb String) Unit)
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 10] do
@@ -467,24 +467,24 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let slowTable : Table := { name := "lanes_slow", key := 1, columns := [{ name := "id", ty := .int }] }
   let locker ← Oracle.Service.Wire.connect host port
   discard <| locker.sql s!"CREATE TABLE IF NOT EXISTS {slowTable.name} (id bigint PRIMARY KEY)"
-  let sub : SubRouter Schema (TxnM Schema String) Unit := {
+  let sub : SubRouter Schema String (TxnM Schema String) Unit := {
     endpoints := [
-      Endpoint.write "put" (.post ("put" /> .int64)) .anon { csrf := false, securityHeaders := false }
+      Endpoint.write "put" (.post ("put" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () ctx () => do
           let body := ctx.request.text?.getD ""
           let res ← RouteProgram.runCmd (putNote k body)
           return res.toResponse (fun _ => Response.text "ok" 201) (fun e => Response.text e 400),
-      Endpoint.read "get" (.get ("get" /> .int64)) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "get" (.get ("get" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () _ () => do
           let res ← RouteProgram.runQuery (getNote k)
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
-      Endpoint.write "abort" (.get (.seg "abort")) .anon { csrf := false, securityHeaders := false }
+      Endpoint.write "abort" (.get (.seg "abort")) .anon (some { csrf := false, securityHeaders := false })
         (allowGet := true)
         fun () () _ () => do
           let res ← RouteProgram.runCmd (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")
             (fun e => Response.text s!"aborted:{e}" 422),
-      Endpoint.read "live" (.get ("live" /> .int64)) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "live" (.get ("live" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () _ () => do
           let (res, tok?) ← RouteProgram.runLiveQuery (getNote k) s!"/live/{k.toInt}"
           return res.toResponse (fun v =>
@@ -492,7 +492,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
             match tok?.bind (·.token) with
             | some t => resp.withHeader Live.tokenHeader t
             | none => resp) (fun e => Response.text e 400),
-      Endpoint.read "slow" (.get (.seg "slow")) .anon { csrf := false, securityHeaders := false }
+      Endpoint.read "slow" (.get (.seg "slow")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
           let lockedQ : QueryM Schema String Unit :=
             DbM.read (.unstored {
@@ -503,7 +503,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
-  let effRouter : Router Schema (TxnM Schema String) := { endpoints := sub.mount }
+  let effRouter : Router Schema String (TxnM Schema String) := { endpoints := sub.mount }
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
     (Site.serve effRouter (db.store Schema String [notes.table.name]) id

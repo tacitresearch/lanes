@@ -25,7 +25,7 @@ def plain : String := String.ofList (List.replicate 4000 'a')
 
 /-- `called` is a call to the store that opens a stream of its answer, `orphan` a stream head no
 source answers, and `sink` is limited to three requests. -/
-def answering : Router Unit CoreCmd :=
+def answering : Router Unit String CoreCmd :=
   (Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "stream"
@@ -35,8 +35,8 @@ def answering : Router Unit CoreCmd :=
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
-          | ["orphan"] => some fun _ _ => .done Response.stream
-          | ["called"] => some fun _ _ => .txn (.call true) fun o =>
+          | ["orphan"] => some fun _ _ _ => .done Response.stream
+          | ["called"] => some fun _ _ _ => .txn (.call true) fun o =>
             .done (.stream 200 [] [(renderResult o).body])
           | _ => none }] }).mount (U := Unit) {
     prefixSegs := ["sink"]
@@ -49,7 +49,7 @@ def answering : Router Unit CoreCmd :=
         auth := .any
         policy := { csrf := false, securityHeaders := false }
         matchPath := fun _ => true
-        match? := fun _ => some fun _ _ => .done (.response (.text "sunk\n")) }] }
+        match? := fun _ => some fun _ _ _ => .done (.response (.text "sunk\n")) }] }
 
 /-- The streams a handler opens: their heads. -/
 def heads (r : Request) : Response :=
@@ -60,18 +60,18 @@ def heads (r : Request) : Response :=
 
 /-- What answers the pulls of the streams `heads` opened, and says that `endless` was pulled. -/
 def pulls (pulled : IO.Ref Bool) (head : Request) (index : Nat) (_after : Option String) :
-    BaseIO Response := do
+    BaseIO Stream.Part := do
   match head.path with
   | ["events"] =>
     return (if index < 3 then
-      Sse.Event.response { data := toString head.arrived_ms, id := some (toString index) }
-      else Response.finished)
-  | ["large"] => return (if index < 8 then Response.part (large index) else Response.finished)
-  | ["texts"] => return (if index < 1 then .text plain else Response.finished)
+      .event { data := toString head.arrived_ms, id := some (toString index) }
+      else .finish)
+  | ["large"] => return (if index < 8 then .data (large index) else .finish)
+  | ["texts"] => return (if index < 1 then .data plain.toUTF8 else .finish)
   | ["endless"] =>
     pulled.set true
-    return Response.nothing
-  | _ => return Serving.unpulled
+    return .nothing
+  | _ => return .cut
 
 def config : ServerConfig :=
   { port := 0, cores := 1, poll_ms := 20 }
@@ -108,7 +108,7 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
 
 /-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
 whose work waits off the core (`.call`), then `end`. -/
-def queried : Router Unit CoreCmd String Unit Unit :=
+def queried : Router Unit String CoreCmd Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
       { name := "queried"
@@ -118,7 +118,7 @@ def queried : Router Unit CoreCmd String Unit Unit :=
         matchPath := fun _ => true
         match? := fun r =>
           match r.path with
-          | ["queried"] => some fun _ _ => .txn (.call true) fun o =>
+          | ["queried"] => some fun _ _ _ => .txn (.call true) fun o =>
             .done (.streamPull 200 [] {
               State := Nat, init := 0
               step := fun

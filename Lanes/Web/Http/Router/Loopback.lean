@@ -26,13 +26,13 @@ end RouteProgram
 
 /-! ## Pure deterministic `Loopback` folding route programs -/
 
-/-- Unified pure deterministic interpreter for `Router S Cmd E C A`, running DB queries and
+/-- Unified pure deterministic interpreter for `Router S E Cmd C A`, running DB queries and
 transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, deterministic `randomBytes`,
 pure `compute`, modelled outside `.call`s, chunked & pull-based streaming, and rate-limit buckets,
 with zero sockets. -/
-structure Loopback (S : Type) [Tables S] (Cmd : Type → Type v)
-    (E : Type := String) (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
-  router : Router S Cmd E C A
+structure Loopback (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  router : Router S E Cmd C A
   runQuery : ∀ {β : Type}, Moment → S → QueryM S E β → Lanes.Db.Outcome E β := fun m db q =>
     match q.runQuery m db with
     | .ok a => .ok a
@@ -59,26 +59,26 @@ structure Loopback (S : Type) [Tables S] (Cmd : Type → Type v)
 
 namespace Loopback
 
-def moment {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (lb : Loopback S Cmd E C A) : Moment :=
+def moment {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) : Moment :=
   { now_ms := lb.now_ms, seed := UInt64.ofNat lb.rngCounter }
 
-def atTime {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (lb : Loopback S Cmd E C A) (now_ms : Nat) : Loopback S Cmd E C A :=
+def atTime {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (now_ms : Nat) : Loopback S E Cmd C A :=
   { lb with now_ms := max lb.now_ms now_ms }
 
 /-- Execute one `OffloadOp β` deterministically in `Loopback`. -/
-def evalOffload {S : Type} [Tables S] {Cmd : Type → Type v} {E C A β : Type}
-    (lb : Loopback S Cmd E C A) : OffloadOp β → Loopback S Cmd E C A × β
+def evalOffload {S E : Type} [Tables S] {Cmd : Type → Type v} {C A β : Type}
+    (lb : Loopback S E Cmd C A) : OffloadOp β → Loopback S E Cmd C A × β
   | .liveToken topic v spans => (lb, lb.mint topic v spans)
   | .randomBytes n =>
     ({ lb with rngCounter := lb.rngCounter + 1 }, OffloadOp.seededBytes lb.rngCounter n)
   | .compute f => (lb, f ())
 
 /-- `Loopback`'s answer to what a route program asks. -/
-def answer {S : Type} [Tables S] {Cmd : Type → Type v} {E C A γ : Type}
-    (lb : Loopback S Cmd E C A) :
-    Lanes.Db.Program.Ask (QueryM S E) Cmd OffloadOp E C A γ → Loopback S Cmd E C A × γ
+def answer {S E : Type} [Tables S] {Cmd : Type → Type v} {C A γ : Type}
+    (lb : Loopback S E Cmd C A) :
+    Lanes.Db.Program.Ask (QueryM S E) Cmd OffloadOp E C A γ → Loopback S E Cmd C A × γ
   | .query q => (lb, lb.runQuery lb.moment lb.db q)
   | .watch q =>
     match lb.runQuery lb.moment lb.db q with
@@ -101,18 +101,18 @@ def answer {S : Type} [Tables S] {Cmd : Type → Type v} {E C A γ : Type}
   | .offload op => lb.evalOffload op
 
 /-- Run a route program in `Loopback`: the fold over its steps, each answered by `answer`. -/
-def runProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type} {α : Type w}
-    (lb : Loopback S Cmd E C A) (p : RouteProgram.Of S Cmd E C A α) : Loopback S Cmd E C A × α :=
+def runProgram {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type} {α : Type w}
+    (lb : Loopback S E Cmd C A) (p : RouteProgram.Of S E Cmd C A α) : Loopback S E Cmd C A × α :=
   p.fold (fun a lb => (lb, a)) (fun ask k lb => let (lb', g) := lb.answer ask; k g lb') lb
 
-def execProgram {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (lb : Loopback S Cmd E C A)
-    (p : RouteProgram.Of S Cmd E C A (RouteResult C A)) : Loopback S Cmd E C A × Response :=
+def execProgram {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A)
+    (p : RouteProgram.Of S E Cmd C A (RouteResult C A)) : Loopback S E Cmd C A × Response :=
   lb.runProgram (p.bind (RouteResult.answer lb.streamChunks_max))
 
-def checkSubRateLimit {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (lb : Loopback S Cmd E C A) (endpoint : Option (MountedEndpoint S Cmd E C A))
-    (req : Request) : Option Response × Loopback S Cmd E C A :=
+def checkSubRateLimit {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (endpoint : Option (MountedEndpoint S E Cmd C A))
+    (req : Request) : Option Response × Loopback S E Cmd C A :=
   match endpoint with
   | none => (none, lb)
   | some ep =>
@@ -125,21 +125,21 @@ def checkSubRateLimit {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Typ
       (lim?.map (Cors.applyOpt ep.cors req),
         { lb with subRateLimitTables := lb.subRateLimitTables.insert bucketKey tab' })
 
-/-- Send one `Request` through shared `Router.prepareRequest` (lowercase headers, single-pass
-`parseMultipart`, `Form.overrideMethod`), top-level and sub-router `RateLimitPolicy` checks,
-`router.route`, and `execProgram`. -/
-def send {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
-    (lb : Loopback S Cmd E C A) (request : Request) : Loopback S Cmd E C A × Response :=
-  let baseReq : Request := { request with
+/-- Send one `Request` through `Router.lowercaseHeaders`, top-level `RateLimitPolicy` check,
+`Router.prepareRequest` (single-pass `parseMultipart`, `Form.overrideMethod`), `router.route`,
+sub-router `RateLimitPolicy` check, and `execProgram`, matching `Serving.enter`. -/
+def send {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (request : Request) : Loopback S E Cmd C A × Response :=
+  let baseReq := Router.lowercaseHeaders { request with
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
-  let req := Router.prepareRequest baseReq
   let (topLim?, topTab) := match lb.router.rateLimit with
     | none => (none, lb.rateLimitTable)
-    | some rl => rl.check lb.router.proxy lb.rateLimitTable req
+    | some rl => rl.check lb.router.proxy lb.rateLimitTable baseReq
   let lb := { lb with rateLimitTable := topTab }
   match topLim? with
-  | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
+  | some resp => (lb, Cors.applyOpt lb.router.cors baseReq resp)
   | none =>
+    let req := Router.prepareRequest baseReq
     let routed := lb.router.route req
     let (subLim?, lb) := lb.checkSubRateLimit routed.endpoint req
     match subLim? with
@@ -148,10 +148,10 @@ def send {S : Type} [Tables S] {Cmd : Type → Type v} {E C A : Type}
 
 /-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`). -/
 def ofSchema {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S Cmd E C A)
+    (router : Router S E Cmd C A)
     (runCmd : ∀ {β : Type}, Cmd β → TxnM S E β) (init : S)
     (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
-    Loopback S Cmd E C A where
+    Loopback S E Cmd C A where
   router := router
   runQuery m db q :=
     match q.runQuery m db with
@@ -165,12 +165,19 @@ def ofSchema {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
   runCall := runCall
   db := init
 
-/-- Construct a pure `Loopback` for a store-less or read-only `Router Unit Db.NoCmd E C A`. -/
+/-- Construct a pure `Loopback` for a store-less or read-only `Router Unit E Db.NoCmd C A`. -/
 def ofUnit {E : Type} {C A : Type}
-    (router : Router Unit Db.NoCmd E C A)
+    (router : Router Unit E Db.NoCmd C A)
     (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
-    Loopback Unit Db.NoCmd E C A :=
+    Loopback Unit E Db.NoCmd C A :=
   ofSchema router (fun c => nomatch c) () runCall
+
+/-- Construct a pure `Loopback` for a stateless `Router Unit E Db.NoCmd C A`. -/
+abbrev stateless {E : Type} {C A : Type}
+    (router : Router Unit E Db.NoCmd C A)
+    (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
+    Loopback Unit E Db.NoCmd C A :=
+  ofUnit router runCall
 
 end Loopback
 

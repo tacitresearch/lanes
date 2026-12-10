@@ -79,14 +79,17 @@ instance takes `POST /_lanes/live` or `GET /_lanes/live` (`docs/LIVE.md`).
 
 - `Live.Options.keys` (`RouterOptions.live`) comes from the secret store, the same on every instance, like a
   cookie's key.
-- `App.run` reads it from `LANES_LIVE_KEY`. On PostgreSQL with `liveTables` watched, it refuses to
-  start without one and says so (`Live.startKey`). On the store in memory or SQLite, which one
-  process serves, it makes a key at start when none is given.
+- `App.run` reads it from `LANES_LIVE_KEY` (deriving `App.Config.liveTables` automatically from
+  tables declared with `live table`). On PostgreSQL with `liveTables` watched, it refuses to start
+  without one and says so (`Live.startKey`). On the store in memory or SQLite, which one process
+  serves, it makes a key at start when none is given.
 - To rotate, put the new key first under a new id, and keep the old one after it under its own
   id for a day (`Live.Options.token_s`): a token names the id of the key that encrypted it.
 - Watch tokens ride in `POST /_lanes/live` bodies and an `HttpOnly`, `SameSite=Lax`,
   `Path=/_lanes/live`-scoped cookie (`__lanes_live`) rather than URL query strings, keeping tokens
-  out of proxy access logs and eliminating sticky-session requirements across replicas.
+  out of proxy access logs and letting any replica hydrate `GET /_lanes/live?sub=<handle>` without
+  sticky sessions (while an in-place `POST /_lanes/live` `upsert`/`remove` on another replica
+  answers `404` so `live.js` re-subscribes cleanly).
 - **HTTP/1.1 SSE connection limit and proxy buffering:** Lanes serves HTTP/1.1 only, and each
   browser tab with live routes holds one open `EventSource` connection. Browsers cap HTTP/1.1
   connections per origin at 6, so terminating HTTP/2 at the load balancer or reverse proxy in front
@@ -275,9 +278,9 @@ Not measured: Lanes behind a pooler.
 
 ## Migrations, at the start
 
-Migrations are plain SQL files in `migrations/` (or schema-generated DDL via
-`<Schema>.postgresDdl`), applied in the order of their names. At its start every instance runs
-`Postgres.Database.prepareSchema`, which:
+Migrations are structured `Db.Migration` definitions (such as `Db.Migration.ofSchema` for Day-1
+tables and indexes) or plain SQL files in `migrations/` (`<Schema>.postgresDdl`), applied in the
+order of their names. At its start every instance runs `Postgres.Database.prepareSchema`, which:
 
 1. runs the migrations that the table `lanes_migrations` does not record, in one transaction
    under an advisory lock, and records each with the SHA-256 of its text: instances started at

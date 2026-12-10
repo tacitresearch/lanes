@@ -63,6 +63,6 @@ def main (args : List String) : IO UInt32 := do
     { name := "rookery", schema := RookeryDb.schema, migrations, spec := spec config
       router := fun origin => Web.router config (mkSettings origin)
       stores := [Postgres.App.store (live := { poll_ms := 30 }), Sqlite.App.store]
-      liveTables, env := some env
+      env := some env
       options := fun ctx base => Serve.routerOptions (mkSettings ctx.origin) base }
     args

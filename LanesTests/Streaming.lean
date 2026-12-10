@@ -42,9 +42,9 @@ def opening (r : Request) : Response :=
   else if r.path == ["ev"] then Response.events
   else .text "got"
 
-def partOf (r : Request) (index : Nat) : Response :=
-  if r.path == ["ev"] then Sse.Event.response { data := s!"d{index}", id := some s!"e{index + 1}" }
-  else Response.part s!"p{index}".toUTF8
+def partOf (r : Request) (index : Nat) : Stream.Part :=
+  if r.path == ["ev"] then .event { data := s!"d{index}", id := some s!"e{index + 1}" }
+  else .data s!"p{index}".toUTF8
 
 structure World where
   conn : Conn := {}
@@ -121,9 +121,10 @@ def tell (w : World) (event : Conn.Event) : World :=
 def answers (w : World) : List (String × World) :=
   w.asks.flatMap fun (id, seq, kind, request) =>
     let w := { w with asks := w.asks.filter (·.1 != id) }
-    let say := fun (label : String) (w : World) (r : Response) => (label, tell w (kind.event seq r))
     match kind with
     | .whole =>
+      let say := fun (label : String) (w : World) (r : Response) =>
+        (label, tell w (Kind.whole.event seq r))
       let r := opening request
       let opened := if (Stream.mode? r).isSome then
           { w with heads := w.heads.enter w.conn.written seq id, entered := (seq, id) :: w.entered }
@@ -131,9 +132,11 @@ def answers (w : World) : List (String × World) :=
       [say "answered" opened r]
         ++ (if w.busy then [] else [say "refused: busy" { w with busy := true } busy])
     | .pull index =>
+      let say := fun (label : String) (w : World) (p : Stream.Part) =>
+        (label, tell w ((Kind.pull index).event seq p))
       (if index < 2 then [say "part" w (partOf request index)] else [])
         ++ (if w.emptied then [] else [say "nothing yet" { w with emptied := true } .nothing])
-        ++ (if 1 ≤ index then [say "finished" w .finished] else [])
+        ++ (if 1 ≤ index then [say "finished" w .finish] else [])
 
 def next (stream : ByteArray) (w : World) : List (String × World) :=
   if w.closed || (w.conn.closed && w.queued == 0) then []

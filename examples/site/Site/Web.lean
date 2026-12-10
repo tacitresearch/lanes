@@ -104,19 +104,19 @@ def GuidePage (prefs : SessionPrefs) : Html :=
       <p>"Served with Db.Choice.none, AEAD session cookies, and static export."</p>
     </>
 
-abbrev Router := Http.Router Unit Db.NoCmd String
+abbrev Router := Http.Router Unit String Db.NoCmd
 
 def subRouter (keys : Auth.Keys) (origin : String) :
-    Http.SubRouter Unit Db.NoCmd Unit String where
+    Http.SubRouter Unit String Db.NoCmd where
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon {} fun () () ctx () =>
+    .read "home" Routes.home .anon none fun () () ctx () =>
       let prefs := readPrefs keys ctx.arrived_s ctx.request
       return .html (HomePage prefs).document,
-    .read "guide" Routes.guide .anon {} fun () () ctx () =>
+    .read "guide" Routes.guide .anon none fun () () ctx () =>
       let prefs := readPrefs keys ctx.arrived_s ctx.request
       return .html (GuidePage prefs).document,
-    .write "theme" Routes.theme .anon {} fun () () ctx () =>
+    .write "theme" Routes.theme .anon none fun () () ctx () =>
       let cur := readPrefs keys ctx.arrived_s ctx.request
       let next : SessionPrefs := { theme := cur.theme.toggle }
       return writePrefsCookie keys origin ctx.arrived_s next (.html (HomePage next).document),

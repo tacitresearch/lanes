@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Semantics
+import Lanes.Proofs
 
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Check/`. -/
 
@@ -110,6 +110,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.Service.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.invariant
 
+/-- info: 'Lanes.Check.Service.invariantAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.invariantAt
+
 /-- info: 'Lanes.Check.Service.RouteProgram.preserves_of_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.RouteProgram.preserves_of_cmd
 
@@ -146,6 +149,9 @@ import Lanes.Semantics
 -- Lanes.Check.ServiceStoreSound
 /-- info: 'Lanes.Check.Service.refines_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.refines_store
+
+/-- info: 'Lanes.Check.Service.refines_storeAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.refines_storeAt
 
 /-- info: 'Lanes.Check.Service.invariant_of_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.invariant_of_store

@@ -18,8 +18,9 @@ text what Lean's own deriving handlers cannot give an application that imports o
 - `Sample`, the small values a search tries (`Lanes/Data/Sample.lean`);
 - `LawfulBEq`: a `BEq` field by field, with its law, for a structure holding a function on an
   `Enum` type;
-- a `TableOf`, for a structure, from a `table` line after `deriving`: the columns of
-  `Lanes/Db/Columns.lean`, whose laws give the round trip.
+- a `TableCodec` (with `ColOf` column handles and `Index` secondary indexes), for a structure,
+  from a `[unlogged] [live] table` line after `deriving`: the columns of `Lanes/Db/Columns.lean`,
+  whose laws give the round trip.
 
 Every other class in the `deriving` clause goes to Lean. The code a command writes names
 `Lanes.Json` and `Lanes.Db`, which this file does not import: a file that derives them imports
@@ -59,10 +60,13 @@ declare_syntax_cat lanesDataIndex (behavior := symbol)
 syntax ppLine &"index" ident (str)? &"on" ident,+ : lanesDataIndex
 /-- `unique index byEmail on email`: no two rows have the same values in these fields. -/
 syntax ppLine &"unique" &"index" ident (str)? &"on" ident,+ : lanesDataIndex
-/-- `[unlogged] table todos key id`: the table `todos`, whose primary key is these fields. -/
+/-- `[unlogged] [live] table todos key id`: the table `todos`, whose primary key is these fields. -/
 declare_syntax_cat lanesDataTable (behavior := symbol)
 syntax ppLine &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
+syntax ppLine &"live" &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
 syntax ppLine &"unlogged" &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
+syntax ppLine &"unlogged" &"live" &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
+syntax ppLine &"live" &"unlogged" &"table" ident (str)? &"key" ident,+ lanesDataIndex* : lanesDataTable
 
 syntax (name := lanesDataStructure) (docComment)? "lanes_data " "structure " ident
   bracketedBinder* " where" manyIndent(lanesDataField) (lanesDataDeriving)? (lanesDataTable)? :
@@ -481,19 +485,25 @@ meta def columnsOf (cols : Array (Ident × TSyntax `term)) : MacroM (TSyntax `te
   nest (fun c acc => `(_root_.Lanes.Db.Columns.pair $c $acc)) (← `(_root_.Lanes.Db.Columns.unit)) each
 
 set_option hygiene false in
-/-- The table a `table` line declares, its indexes (`table.index`), its typed column handles
-(`table.col.<field>`), and its typed secondary index handles (`table.<index>Key`). The columns are
-the key's fields, then the others in their order. A name in PostgreSQL is the Lean name in
-`snake_case`; a string after the Lean name gives another. -/
+/-- The table codec a `table` line declares, its secondary indexes, and its typed column handles
+(`table.col.<field>`). The columns are the key's fields, then the others in their order. A name in
+PostgreSQL is the Lean name in `snake_case`; a string after the Lean name gives another. -/
 meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term))
     (clause : TSyntax `lanesDataTable) : MacroM (Array (TSyntax `command)) := do
-  let (unlogged, name, sql, keys, indexes) ← match clause with
+  let (unlogged, live, name, sql, keys, indexes) ← match clause with
     | `(lanesDataTable| table $name $[$sql]? key $keys,* $indexes*) =>
-      pure (false, name, sql, keys, indexes)
+      pure (false, false, name, sql, keys, indexes)
+    | `(lanesDataTable| live table $name $[$sql]? key $keys,* $indexes*) =>
+      pure (false, true, name, sql, keys, indexes)
     | `(lanesDataTable| unlogged table $name $[$sql]? key $keys,* $indexes*) =>
-      pure (true, name, sql, keys, indexes)
+      pure (true, false, name, sql, keys, indexes)
+    | `(lanesDataTable| unlogged live table $name $[$sql]? key $keys,* $indexes*) =>
+      pure (true, true, name, sql, keys, indexes)
+    | `(lanesDataTable| live unlogged table $name $[$sql]? key $keys,* $indexes*) =>
+      pure (true, true, name, sql, keys, indexes)
     | _ => Macro.throwUnsupported
   let unloggedExpr ← if unlogged then `(true) else `(false)
+  let liveExpr ← if live then `(true) else `(false)
   unless p.args.isEmpty do
     Macro.throwErrorAt clause "lanes_data: a table's type has no parameters"
   let keys := keys.getElems
@@ -556,7 +566,8 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
       (_root_.Lanes.Db.Columns.map $product (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl) (fun _ => rfl))
       $(Syntax.mkStrLit sqlName) $(Syntax.mkNumLit (toString keys.size)) [$[$indexTerms],*]
-      $unloggedExpr $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs)) (fun _ => rfl)))
+      $unloggedExpr $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs)) (fun _ => rfl)
+      (live := $liveExpr)))
   let tableNameIdent := mkIdentFrom name (name.getId ++ `table_name)
   cmds := cmds.push (← `(@[simp, grind =] theorem $tableNameIdent :
     ($name).table.name = $(Syntax.mkStrLit sqlName) := rfl))

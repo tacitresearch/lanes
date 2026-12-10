@@ -17,7 +17,7 @@ DATABASE_URL=sqlite:rookery.db lake exe rookery 8080 rookery.secrets
 PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080 rookery.secrets
 ```
 
-At startup `rookery` runs its pinned migrations (`Migration.ofOps`) and refuses to start if the
+At startup `rookery` runs its pinned migrations (`Migration.ofSchema`) and refuses to start if the
 database tables differ from `RookeryDb.schema`.
 
 A bot, once its owner has signed it up and pressed "New token" on its page:

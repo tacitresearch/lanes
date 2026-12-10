@@ -113,26 +113,26 @@ private def openStore {S E : Type} [Db.Tables S]
   | .ok (.sqlite path, rest) => linked .sqlite path (.sqlite path) rest
   | .ok (.postgres, rest) => linked .postgres conninfo .postgres rest
 
-/-- Per-worker IO adapter for `spec.workers`, indexed by worker position. Defaults automatically
-when `spec.workers = []`. -/
-abbrev WorkerCall {S E : Type} [Db.Tables S] {Cmd : Type → Type} (spec : Spec S E Cmd) : Type :=
-  (i : Fin spec.workers.length) →
-    Db.Lease.Call spec.workers[i].W → Nat → Async (Rpc.Reply spec.workers[i].A)
+/-- Pure `App.Worker` paired with its runtime IO adapter. -/
+structure BoundWorker (S E : Type) [Db.Tables S] where
+  worker : Worker S E
+  call : Db.Lease.Call worker.W → Nat → Async (Rpc.Reply worker.A)
 
 /-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
 runs. Stopping the server stops them. -/
 def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (spec : Spec S E Cmd) (router : Http.Router S Cmd E C A)
-    (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A := {})
+    (spec : Spec S E Cmd) (router : Http.Router S E Cmd C A)
+    (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A := by exact {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (workerCall : WorkerCall spec := by intro ⟨_, h⟩; exact False.elim (Nat.not_lt_zero _ h)) : IO Running := do
-  let workers ← (List.finRange spec.workers.length).mapM fun i =>
-    let w := spec.workers[i]
-    Lanes.block (Db.Worker.start w.lease.jobs w.program store (workerCall i) w.poll_ms)
+    (workers : List (BoundWorker S E) := [])
+    (workers_eq : workers.map (·.worker) = spec.workers := by rfl) : IO Running := do
+  let _ := workers_eq
+  let runningWorkers ← workers.mapM fun bw =>
+    Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.program store bw.call bw.worker.poll_ms)
   let pruner ← Db.Pruner.start store spec.prunes
   let stopBg : Async Unit := do
     pruner.stop
-    for w in workers do w.stop
+    for w in runningWorkers do w.stop
   let stopped : BaseIO Unit := do discard <| IO.wait (← stopBg.toBaseIO)
   try
     return (← Http.serve (Site.serve router store spec.handler.run kind opts) server).alsoStop stopped
@@ -160,10 +160,13 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
   schema : Db.Schema := Db.Tables.schema S
   migrations : List Db.Migration := []
   spec : Spec S E Cmd
-  /-- IO adapter for each worker in `spec.workers` (automatic when `spec.workers = []`). -/
-  workerCall : WorkerCall spec := by intro ⟨_, h⟩; exact False.elim (Nat.not_lt_zero _ h)
+  /-- Paired `(worker, call)` bindings for `spec.workers` (automatic when `spec.workers = []`). -/
+  workers : List (BoundWorker S E) := []
+  workers_eq : workers.map (·.worker) = spec.workers := by rfl
   /-- The router for the public origin (defaults to `Router.empty` for worker-only binaries). -/
-  router : String → Http.Router S Cmd E C A := fun _ => Http.Router.empty
+  router : String → Http.Router S E Cmd C A := fun _ => Http.Router.empty
+  /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
+  call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- The databases the binary links; the store in memory is always there. -/
   stores : List (LinkedStore S E) := []
   /-- Tables watched by `/_lanes/live` (`[]` by default unless marked `live` or listed explicitly). -/
@@ -171,7 +174,7 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
   /-- The server's bounds; the environment sets `host` and `idle_ms`, and the arguments `port`
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
-  /-- Applied to the options `App.run` makes (live keys, origin, cookieSecure, announcements, metrics). -/
+  /-- Applied to the options `App.run` makes (`call`, live keys, origin, `cookieSecure`, announcements, metrics). -/
   options : OptionsContext → RouterOptions C A → RouterOptions C A := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
@@ -235,7 +238,8 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C 
       | some s => [⟨0, Hmac.Key.of s.reveal.toUTF8⟩]
       | none => []
     let base : RouterOptions C A := cfg.options { choice, origin }
-      { live := { keys := given, origin := some origin, cookieSecure := origin.startsWith "https://" }
+      { call := cfg.call
+        live := { keys := given, origin := some origin, cookieSecure := origin.startsWith "https://" }
         announcements := some ann
         metrics := counts.metrics }
     let keys ← match Live.startKey choice (!cfg.liveTables.isEmpty) (!base.live.keys.isEmpty) with
@@ -243,7 +247,7 @@ def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C 
       | .fresh => pure [⟨0, Hmac.Key.of (← Random.randomBytes 32)⟩]
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
     let opts : RouterOptions C A := { base with live := { base.live with keys } }
-    let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind cfg.workerCall
+    let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind cfg.workers cfg.workers_eq
     IO.println s!"{cfg.name} listening on http://{env.host}:{running.port}"
     (← IO.getStdout).flush
     match cfg.waitForStop with

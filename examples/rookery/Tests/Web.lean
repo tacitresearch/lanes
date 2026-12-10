@@ -23,7 +23,7 @@ theorem salt_size : salt.size = 16 := (OffloadOp.seededBytes 1 16).property
 
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
     (s : Settings := settings) (cfg : Config := Rookery.Check.config) :
-    Loopback RookeryDb Cmd RookeryError :=
+    Loopback RookeryDb RookeryError Cmd :=
   { Loopback.ofSchema (Web.router cfg s) (cmdHandler cfg).run db with now_ms }
 
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) : String :=

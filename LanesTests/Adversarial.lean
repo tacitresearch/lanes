@@ -200,20 +200,21 @@ private def rfcHeadSseDefaultsTest : Bool :=
     headers := [("origin", "https://example.com"), ("access-control-request-method", "HEAD")] }
   let preResp := corsCfg.preflight? preReq
   let getRoute : Route Unit := Route.get (.seg "items")
-  let router : Http.Router Unit (Db.TxnM Unit String) :=
-    ({ Http.Router.empty (S := Unit) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
+  let router : Http.Router Unit String (Db.TxnM Unit String) :=
+    ({ Http.Router.empty (S := Unit) (E := String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
       ({ endpoints := [
-          Http.Endpoint.read "items" getRoute .anon { csrf := false }
+          Http.Endpoint.read "items" getRoute .anon (some { csrf := false })
             (fun () () _ () => .done (Response.text "hello")),
           Http.Endpoint.static "static"
             [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
-        Http.SubRouter Unit (Db.TxnM Unit String) Unit)
-  let lb : Http.Loopback Unit (Db.TxnM Unit String) :=
+        Http.SubRouter Unit String (Db.TxnM Unit String) Unit)
+  let lb : Http.Loopback Unit String (Db.TxnM Unit String) :=
     Http.Loopback.ofSchema router id ()
   let (_, headGet) := lb.send { method := .head, path := ["items"] }
   let (_, headStatic) := lb.send { method := .head, path := ["static", "app.js"] }
-  let emptyEv := Sse.Event.response { data := "" }
-  let retryEv := Sse.Event.response { data := "", retry := some 3000 }
+  let dirtyEv : Sse.Event :=
+    { data := "a\r\nb", event := some "ev\n1", id := some "id\x001", retry := some (10 ^ 19) }
+  let cleanEv := dirtyEv.sanitize
   let srvCfg : ServerConfig := {}
   let connCfg : Conn.Config := {}
   preResp.any (fun r => r.status == 204 && !r.headers.any (·.1.toLower == "content-length"))
@@ -221,9 +222,9 @@ private def rfcHeadSseDefaultsTest : Bool :=
     && headStatic.status == 200
     && Ops.methodName .head == "HEAD"
     && !Method.isMutating .head
-    && Stream.part emptyEv == .data .empty
-    && Stream.part retryEv == .data .empty
-    && Stream.part Response.nothing == .nothing
+    && cleanEv.valid
+    && cleanEv.data == "a\nb"
+    && cleanEv.retry == none
     && srvCfg.idle_ms == 65000
     && connCfg.idle_ms == 65000
     && clampUInt32 0 == 0
@@ -244,6 +245,6 @@ def tests : List (String × Bool) :=
       xssAndCrlfTest),
     ("adversarial: Int64/Fin 2^63 and port numeric boundary checks", numericBoundsTest),
     ("adversarial: 200k-element flat inputs are stack-safe and bignum-capped", flatStackSafetyTest),
-    ("adversarial: RFC HEAD/CORS/SSE/Stream.part, idle_ms=65s, and clampUInt32", rfcHeadSseDefaultsTest) ]
+    ("adversarial: RFC HEAD/CORS/SSE sanitize, idle_ms=65s, and clampUInt32", rfcHeadSseDefaultsTest) ]
 
 end LanesTests.Adversarial

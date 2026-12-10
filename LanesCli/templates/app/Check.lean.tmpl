@@ -148,7 +148,7 @@ def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) :
 
 /-! ## Live `Site.serve` on Memory -/
 
-def liveTables : List String := {{Name}}Db.schema.map (·.name)
+def liveTables : List String := ({{Name}}Db.schema.filter (·.live)).map (·.name)
 def postgresMigrations : List (String × String) := Db.Migration.postgresFiles migrations
 def sqliteMigrations : List (String × String) := Db.Migration.sqliteFiles migrations
 

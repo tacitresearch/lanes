@@ -4,18 +4,19 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Http.Stream
+public import Lanes.Web.Http.ReadRequest
+public import Lanes.Web.Http.WireSpec
 
 /-!
 Server-Sent Events: what an event is, the bytes the server writes for one (`Sse.Event.encode`),
-how the system gives one as its answer to a pull (`Event.response`, `Event.ofResponse`), and a
-model of the client's reader of a stream of them (`Sse.parse`, after the WHATWG HTML standard,
-9.2.6), against which `Lanes.Web.Http.SseSound` proves that the reader reads what was written.
+how an event is normalized for the wire (`Event.sanitize`), and a model of the client's reader of a
+stream of them (`Sse.parse`, after the WHATWG HTML standard, 9.2.6), against which
+`Lanes.Web.Http.SseSound` proves that the reader reads what was written.
 
-The model splits lines at LF only: the writer writes no CR, and an event made from a response
-has none (`Event.ofResponse`). It gives each event the `id` and `retry` of its own block, where a
-browser keeps the last `id` for later events and takes `retry` as its time to reconnect, and it
-takes a `retry` of at most eighteen digits, where a browser takes any.
+The model splits lines at LF only: the writer writes no CR, and a sanitized event has none
+(`Event.sanitize`). It gives each event the `id` and `retry` of its own block, where a browser
+keeps the last `id` for later events and takes `retry` as its time to reconnect, and it takes a
+`retry` of at most eighteen digits, where a browser takes any.
 -/
 
 @[expose] public section
@@ -72,19 +73,13 @@ def valid (e : Event) : Bool :=
     && !e.data.toList.contains '\r'
     && e.retry.all (· < 10 ^ 18)
 
-/-- The event a system gives as its answer to a pull: its body is the data, and the headers
-`event`, `event-id` and `retry` its other fields. -/
-def ofResponse (r : Response) : Event where
-  data := String.ofList (lf ((String.fromUTF8? r.body).getD "").toList)
-  event := (r.header? "event").map oneLine
-  id := (r.header? "event-id").map oneLine
-  retry := (r.header? "retry").bind fun v => (decimal? v).filter (· < 10 ^ 18)
-
-def response (e : Event) : Response where
-  headers := ("content-type", "text/event-stream")
-    :: (e.event.map ("event", ·)).toList ++ (e.id.map ("event-id", ·)).toList
-    ++ (e.retry.map fun n => ("retry", toString n)).toList
-  body := e.data.toUTF8
+/-- Normalize an event so `valid` holds: CRLF/CR in `data` become LF, breaks and NUL are stripped
+from `event` and `id`, and `retry` values of more than eighteen digits are dropped. -/
+def sanitize (e : Event) : Event where
+  data := String.ofList (lf e.data.toList)
+  event := e.event.map oneLine
+  id := e.id.map oneLine
+  retry := e.retry.filter (· < 10 ^ 18)
 
 end Event
 

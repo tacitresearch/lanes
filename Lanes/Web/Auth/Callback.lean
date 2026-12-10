@@ -247,17 +247,17 @@ validates the callback ticket purely (`Callback.validate`), claims `ticket.state
 (`RouteProgram.call`), clears the binding cookie, and delegates session creation / redirect to
 `onSignedIn` (or refusal rendering to `onRefused`). Compose into a wider call algebra with
 `SubRouter.mapCall`. -/
-def subRouter {S : Type} [Db.Tables S] {Cmd : Type → Type v} {E : Type}
+def subRouter {S E : Type} [Db.Tables S] {Cmd : Type → Type v}
     (cfg : SignIn.Config)
     (prefixSegs : List String := ["sign-in"])
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
     (onSignedIn : String → Identity → Http.Ctx Unit →
-      Http.RouteProgram S Cmd E Http.Response)
+      Http.RouteProgram S E Cmd Http.Response)
     (onRefused : String → Refusal → Http.Ctx Unit → Http.Response :=
       fun _ why _ => refusedResponse why) :
-    Http.SubRouter S Cmd Unit E Unit Call CallReply :=
+    Http.SubRouter S E Cmd Unit Unit Call CallReply :=
   let baseName := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs
   let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r

@@ -173,6 +173,13 @@ def boundary? (r : Request) : Option String := do
   let m ← (r.header? "content-type").bind MediaType.parse
   if m.type == "multipart" && m.subtype == "form-data" then m.params.lookup "boundary" else none
 
+def isUrlEncodedForm (r : Request) : Bool :=
+  (r.header? "content-type").any fun ct =>
+    ct.trimAscii.toString.toLower.startsWith "application/x-www-form-urlencoded"
+
+def isFormBody (r : Request) : Bool :=
+  r.boundary?.isSome || r.isUrlEncodedForm
+
 /-- The parts of a `multipart/form-data` body, within `limits`. -/
 def parts (r : Request) (limits : Multipart.Limits := {}) :
     Except Multipart.Error (List Multipart.Part) :=
@@ -194,7 +201,8 @@ def parseMultipart (r : Request) (limits : Multipart.Limits := {}) : Request :=
       | .error _ => r
 
 /-- The text fields of a form: of a `multipart/form-data` body, its parts that are no file
-(`Multipart.fields`); of any other, `application/x-www-form-urlencoded` (`parseForm`).
+(`Multipart.fields`); when `Content-Type` is absent or `application/x-www-form-urlencoded`,
+`parseForm`; for any other explicit `Content-Type`, `[]`.
 Uses `r.parsedMultipart` when already populated by `parseMultipart`. -/
 def form (r : Request) : List (String × String) :=
   match r.boundary? with
@@ -206,9 +214,11 @@ def form (r : Request) : List (String × String) :=
       | .ok ps => Multipart.fields ps
       | .error _ => []
   | none =>
-    match r.text? with
-    | some s => parseForm s
-    | none => []
+    if (r.header? "content-type").isSome && !r.isUrlEncodedForm then []
+    else
+      match r.text? with
+      | some s => parseForm s
+      | none => []
 
 /-- The file a `multipart/form-data` form sent under `name`. Uses `r.parsedMultipart` when
 already populated by `parseMultipart`. -/
@@ -284,12 +294,18 @@ theorem header?_eq_lookup (r : Request) (name : String) :
 theorem field?_eq_lookup (r : Request) (key : String) : r.field? key = r.form.lookup key :=
   find?_lookup ..
 
-/-- A request whose body is a form `encodeForm` wrote, and which is not multipart, carries its
-fields. -/
+/-- A request whose body is a form `encodeForm` wrote, which is not multipart, and whose
+`Content-Type` is absent or `application/x-www-form-urlencoded`, carries its fields. -/
 theorem form_encodeForm {r : Request} {fields : List (String × String)}
-    (h : r.body = (encodeForm fields).toUTF8) (hb : r.boundary? = none) : r.form = fields := by
-  simp only [form, hb, text?, h, String.toUTF8_eq_toByteArray, String.fromUTF8?,
-    (encodeForm fields).isValidUTF8, String.fromUTF8, dite_true]
+    (h : r.body = (encodeForm fields).toUTF8) (hb : r.boundary? = none)
+    (hct : r.header? "content-type" = none ∨ r.isUrlEncodedForm = true) : r.form = fields := by
+  have hnot : ((r.header? "content-type").isSome && !r.isUrlEncodedForm) = false := by
+    rcases hct with hnone | hurl
+    · simp [hnone]
+    · simp [hurl]
+  simp only [form, hb, hnot, Bool.false_eq_true, ↓reduceIte, text?, h,
+    String.toUTF8_eq_toByteArray, String.fromUTF8?, (encodeForm fields).isValidUTF8,
+    String.fromUTF8, dite_true]
   exact parseForm_encodeForm fields
 
 end Request

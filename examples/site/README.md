@@ -15,7 +15,7 @@ lake exe site --export dist   # writes static HTML pages and CSS asset into dist
 ## Modules
 
 - `Site/Web.lean` — `SessionPrefs` encrypted via `Auth.box` / `Auth.unbox?`, `Http.Static.Asset`
-  stylesheet, typed `Http.Router Unit Db.NoCmd String`, and `Site.Web.exportFiles`.
+  stylesheet, typed `Http.Router Unit String Db.NoCmd`, and `Site.Web.exportFiles`.
 - `Site/Serve.lean` — `Site.Serve.appConfig` (`App.Spec.unit`), `Site.Serve.exportToDir`, and
   `Site.Serve.run`.
 - `Main.lean` — loads optional `SITE_COOKIE_KEY` (or draws 32 random bytes) and runs
