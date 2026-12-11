@@ -534,6 +534,7 @@ private def expireCalls (core : Core) : BaseIO Unit := do
     core.calls.set calls
     if let some (_, expired, _, cancelled) := waiter then
       cancelled.set true
+      core.ops.offloadExpired
       expired
 
 def drain (core : Core) : BaseIO Unit := do

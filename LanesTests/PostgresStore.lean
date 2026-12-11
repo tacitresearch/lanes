@@ -168,6 +168,40 @@ def modeQuery : QueryM PgStoreDb String String := do
 def modeTxn : TxnM PgStoreDb String String :=
   DbM.liftQuery modeQuery
 
+def isolationQuery : QueryM PgStoreDb String String := do
+  return ((← PgStoreDb.modesRef.get "iso").map (·.readOnly)).getD ""
+
+def isolationTxn : TxnM PgStoreDb String String :=
+  DbM.liftQuery isolationQuery
+
+/-- Classic write-skew check through `Postgres.Database`: two concurrent `TxnM` calls each read
+`ws_a` and `ws_b` and clear their own row only when `ws_a + ws_b ≥ 2`. Under `SERIALIZABLE`
+(PostgreSQL SSI), `ws_a + ws_b ≥ 1` holds after every round. -/
+def writeSkew (db : Database) : Async Bool := do
+  let initTxn : TxnM PgStoreDb String Unit := do
+    discard <| PgStoreDb.talliesRef.upsert { name := "ws_a", count := 1 }
+    discard <| PgStoreDb.talliesRef.upsert { name := "ws_b", count := 1 }
+  let clearIfBoth (mine : String) : TxnM PgStoreDb String Unit := do
+    let a : Int64 := ((← PgStoreDb.talliesRef.get "ws_a").map (·.count)).getD 0
+    let b : Int64 := ((← PgStoreDb.talliesRef.get "ws_b").map (·.count)).getD 0
+    if a + b ≥ (2 : Int64) then
+      discard <| PgStoreDb.talliesRef.upsert { name := mine, count := 0 }
+  let sumQuery : QueryM PgStoreDb String Int64 := do
+    let a : Int64 := ((← PgStoreDb.talliesRef.get "ws_a").map (·.count)).getD 0
+    let b : Int64 := ((← PgStoreDb.talliesRef.get "ws_b").map (·.count)).getD 0
+    return a + b
+  let mut ok := true
+  for _ in [0:10] do
+    unless (← PostgresLive.run db "ws_init" initTxn) == .ok () do ok := false
+    let t1 ← async (PostgresLive.run db "ws" (clearIfBoth "ws_a"))
+    let t2 ← async (PostgresLive.run db "ws" (clearIfBoth "ws_b"))
+    let _ ← await t1
+    let _ ← await t2
+    match ← PostgresLive.run db "ws_sum" sumQuery with
+    | .ok s => if s < 1 then ok := false
+    | _ => ok := false
+  return ok
+
 /-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
 def writeInQuery (db : Database) : Async (Option String) := do
   let written ← db.script do
@@ -267,7 +301,7 @@ def reset (cfg : Client.Config) : Async (List String) :=
     for text in ["ROLLBACK PREPARED 'lanes_store_test'", "DROP TABLE IF EXISTS tallies",
         "DROP TABLE IF EXISTS blobs", "DROP TABLE IF EXISTS marks", "DROP VIEW IF EXISTS modes",
         s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}",
-        "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"] do
+        "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only UNION ALL SELECT 'iso'::text AS name, current_setting('transaction_isolation') AS read_only"] do
       discard <| sql text
     let errors ← Postgres.create [tallies.table, blobs.table, marks.table] [ids]
     discard <| sql "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
@@ -522,6 +556,9 @@ def live : IO (List (String × Bool)) := do
   let a2 ← (PostgresLive.run countedDb "count" countQuery).block
   let a3 ← (PostgresLive.run countedDb "asked" modeQuery).block
   let a4 ← (PostgresLive.run countedDb "asked" modeTxn).block
+  let isoQ ← (PostgresLive.run countedDb "iso" isolationQuery).block
+  let isoT ← (PostgresLive.run countedDb "iso" isolationTxn).block
+  let wsOk ← (writeSkew db).block
   let refused ← (writeInQuery db).block
   let (refusedFirst, addedAfter) ← (refusedFirst db).block
   let inTurn ← (inTurn cfg).block
@@ -551,6 +588,8 @@ def live : IO (List (String × Bool)) := do
       [a1, a2] == [.ok "12", .ok "12"]),
     ("postgres store: a query's call runs in a read-only transaction, and a transaction's does not",
       [a3, a4] == [.ok "on", .ok "off"]),
+    ("postgres store: both queries and transactions run at SERIALIZABLE isolation, preventing write skew",
+      [isoQ, isoT] == [.ok "serializable", .ok "serializable"] && wsOk),
     ("postgres store: a query's call and its attempt are counted under its kind",
       counted.get "count" == { calls := 1, attempts := 1, committed := 1 }),
     ("postgres store: the server refuses a write in a transaction begun as a query's",
