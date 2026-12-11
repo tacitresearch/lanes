@@ -179,6 +179,71 @@ abbrev stateless {E : Type} {C A : Type}
     Loopback Unit E Db.NoCmd C A :=
   ofUnit router runCall
 
+/-- Active pure WebSocket connection inside `Loopback` (zero sockets, zero actors). -/
+structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
+    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  prog : WsProgram S E Cmd C A
+  state : prog.State
+  closed : Bool := false
+  closeCode : Option Nat := none
+  closeReason : String := ""
+
+/-- Connect to an `Endpoint.ws` route in `Loopback` (enforcing rate limits, RFC 6455 handshake,
+browser `Origin` CSWSH check, auth/authz, and `onConnect`). Returns `.error resp` on refusal, or
+`.ok (conn, initialSend)` on upgrade. -/
+def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (request : Request) :
+    Loopback S E Cmd C A × Except Response (WsConn S E Cmd C A × List WebSocket.Message) :=
+  let baseReq := Router.lowercaseHeaders { request with
+    arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
+  let (topLim?, topTab) := match lb.router.rateLimit with
+    | none => (none, lb.rateLimitTable)
+    | some rl => rl.check lb.router.proxy lb.rateLimitTable baseReq
+  let lb := { lb with rateLimitTable := topTab }
+  match topLim? with
+  | some resp => (lb, .error (Cors.applyOpt lb.router.cors baseReq resp))
+  | none =>
+    let req := Router.prepareRequest baseReq
+    match lb.router.routeWs req with
+    | none =>
+      let (lb', resp) := lb.send request
+      (lb', .error resp)
+    | some (ep, prog) =>
+      let (subLim?, lb) := lb.checkSubRateLimit (some ep) req
+      match subLim? with
+      | some resp => (lb, .error (Cors.applyOpt lb.router.cors req resp))
+      | none =>
+        let (lb', res) := lb.runProgram prog
+        match res with
+        | .error resp => (lb', .error resp)
+        | .ok wsProg => (lb', .ok ({ prog := wsProg, state := wsProg.init }, wsProg.initialSend))
+
+/-- Send one client frame on a `Loopback.WsConn`, running `onMessage` against `lb` and returning
+the updated `(lb, conn, sentFrames)`. -/
+def WsConn.send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (conn : WsConn S E Cmd C A) (lb : Loopback S E Cmd C A) (msg : WebSocket.Message) :
+    Loopback S E Cmd C A × WsConn S E Cmd C A × List WebSocket.Message :=
+  if conn.closed then (lb, conn, [])
+  else
+    let (lb', step) := lb.runProgram (conn.prog.onMessage conn.state msg)
+    match step with
+    | .reply state' frames => (lb', { conn with state := state' }, frames)
+    | .close code reason frames =>
+      (lb', { conn with closed := true, closeCode := some code, closeReason := reason }, frames)
+
+/-- Poll `prog.watch` once against `lb.db` (read-only), advancing `conn.state` and returning any
+server-pushed frames. -/
+def WsConn.pollWatch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (conn : WsConn S E Cmd C A) (lb : Loopback S E Cmd C A) :
+    WsConn S E Cmd C A × List WebSocket.Message :=
+  if conn.closed then (conn, [])
+  else match conn.prog.watch with
+    | none => (conn, [])
+    | some w =>
+      match lb.runQuery lb.moment lb.db (w conn.state) with
+      | .ok (state', frames) => ({ conn with state := state' }, frames)
+      | .aborted _ | .failed _ | .unknown _ => (conn, [])
+
 end Loopback
 
 end Lanes.Http

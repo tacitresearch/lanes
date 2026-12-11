@@ -13,6 +13,7 @@ def home : Route Unit Unit := .get .root
 def lines : Route Unit (Option Int64) :=
   (Route.get (.seg "lines")).params (Query.optInt64 "after")
 def say : Route Unit Unit := .post (.seg "say")
+def ws : Route Unit Unit := .get (.seg "ws")
 
 end Routes
 
@@ -86,7 +87,29 @@ def subRouter (origin : String) :
       | .error resp => return resp
       | .ok line =>
         Http.RouteM.withCmd (Cmd.say line) fun res =>
-          return onSayResult ctx.request res
+          return onSayResult ctx.request res,
+    .ws "ws" Routes.ws .anon none
+      (onConnect := fun () () _ () => do
+        match ← Http.RouteM.runQuery recentLines with
+        | .ok ns =>
+          let cursor := (ns.getLast?.map (·.id)).getD 0
+          return .accept cursor (ns.map fun l => .text (ToJson.toJson l).compress)
+        | .aborted _ | .failed _ | .unknown _ =>
+          return .reject (.text "Nothing was read. Try again.\n" 503))
+      (onMessage := fun cursor msg => do
+        match msg with
+        | .text raw =>
+          match Line.parse raw with
+          | .error (_, err) => return .reply cursor [.text err]
+          | .ok line =>
+            match ← Http.RouteM.runCmd (Cmd.say line) with
+            | .ok row => return .reply (max cursor row.id) [.text (ToJson.toJson row).compress]
+            | .aborted _ | .failed _ | .unknown _ => return .reply cursor [.text "Nothing was said. Try again.\n"]
+        | .binary _ => return .close 1003 "text frames only")
+      (watch := some fun cursor => do
+        let ns ← linesAfter cursor
+        let cursor' := (ns.getLast?.map (·.id)).getD cursor
+        return (cursor', ns.map fun l => .text (ToJson.toJson l).compress))
   ]
 
 def router (origin : String) : Router :=

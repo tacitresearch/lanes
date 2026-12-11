@@ -58,6 +58,28 @@ def front : List (String × Bool) :=
     headers := [("origin", testOrigin)], body := "a\nb".toUTF8 }
   let (lb12, noOrigin) := lb11.send { method := .post, path := ["say"], body := "cross".toUTF8 }
   let (_, missing) := lb12.send { method := .get, path := ["missing"] }
+  let wsReq (orig : Option String) : Http.Request :=
+    { method := .get, path := ["ws"]
+      headers :=
+        [("upgrade", "websocket"), ("connection", "Upgrade"),
+         ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13")]
+        ++ (orig.map fun o => [("origin", o)]).getD [] }
+  let (lb13, wsCross) := lb12.connectWs (wsReq (some "http://evil.example"))
+  let (lb14, wsNotUpgrade) := lb13.connectWs { method := .get, path := ["ws"], headers := [("origin", testOrigin)] }
+  let (lb15, wsA?) := lb14.connectWs (wsReq (some testOrigin))
+  let (lb16, wsB?) := lb15.connectWs (wsReq (some testOrigin))
+  let wsOk := match wsA?, wsB? with
+    | .ok (connA, initA), .ok (connB, initB) =>
+      let (lb17, connA, repliesA) := connA.send lb16 (.text "from-ws")
+      let (_, pushedB) := connB.pollWatch lb17
+      let (_, connA, badReply) := connA.send lb17 (.text "bad\nline")
+      let (_, connA, _) := connA.send lb17 (.binary "bin".toUTF8)
+      initA.length == 2 && initB.length == 2
+        && repliesA.any (fun | .text s => shows s "from-ws" | _ => false)
+        && pushedB.any (fun | .text s => shows s "from-ws" | _ => false)
+        && badReply.any (fun | .text s => shows s "one line" | _ => false)
+        && connA.closed && connA.closeCode == some 1003
+    | _, _ => false
   let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
   [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
       (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
@@ -75,6 +97,10 @@ def front : List (String × Bool) :=
     ("chat: a line that is empty, missing from form, longer than line_max or on two lines is refused, and cross-origin POST is 403",
       emptyBad.status == 400 && missingFormField.status == 400 && longBad.status == 413
         && multiBad.status == 400 && noOrigin.status == 403 && missing.status == 404),
+    ("chat: /ws rejects cross-origin (403) and non-upgrade (400), and runs bidirectional JSON frames + watch push",
+      (match wsCross with | .error r => r.status == 403 | .ok _ => false)
+        && (match wsNotUpgrade with | .error r => r.status == 400 | .ok _ => false)
+        && wsOk),
     ("chat: LinesView renders keyed <li> items and escapes HTML",
       rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
 

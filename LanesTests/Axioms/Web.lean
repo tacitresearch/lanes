@@ -1343,3 +1343,18 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Response.readHead_empty_body' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.readHead_empty_body
+-- Lanes.Web.Http.Router.WebSocketSound
+/-- info: 'Lanes.Http.guardWs_handshake' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guardWs_handshake
+
+/-- info: 'Lanes.Http.guardWs_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guardWs_origin
+
+/-- info: 'Lanes.Http.guardWs_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guardWs_requires_auth
+
+/-- info: 'Lanes.Http.Endpoint.ws_onConnect_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Endpoint.ws_onConnect_readOnly
+
+/-- info: 'Lanes.Http.WsProgram.commandsHold_mapCmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsProgram.commandsHold_mapCmd
