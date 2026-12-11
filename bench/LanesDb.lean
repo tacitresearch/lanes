@@ -30,7 +30,7 @@ lanes_data structure Count where
   table benchCounts key id
 
 lanes_data schema BenchDb where
-  counts : Rows benchCounts
+  counts : benchCounts
 
 def rows : Nat := 1100000
 def rowSpacing : Nat := 1000
@@ -92,16 +92,16 @@ def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
   let sub : Http.SubRouter BenchDb String BenchCmd := {
     endpoints := [
       .write "hello" helloRoute .anon p (fun () () _ () => do
-        return renderOutcome (← Http.RouteProgram.runCmd .hello)) (allowGet := true),
+        return renderOutcome (← Http.RouteM.runCmd .hello)) (allowGet := true),
       if live then
         .read "read" readRoute .anon p fun connection () _ () => do
-          let (res, tok?) ← Http.RouteProgram.runLiveQuery (readQ connection) (readRoute.link connection)
+          let (res, tok?) ← Http.RouteM.runLiveQuery (readQ connection) (readRoute.link connection)
           return withLiveHeaders (renderOutcome res) tok?
       else
         .read "read" readRoute .anon p fun connection () _ () => do
-          return renderOutcome (← Http.RouteProgram.runQuery (readQ connection)),
+          return renderOutcome (← Http.RouteM.runQuery (readQ connection)),
       .write "write" writeRoute .anon p (fun connection () _ () => do
-        return renderOutcome (← Http.RouteProgram.runCmd (.write connection))) (allowGet := true)
+        return renderOutcome (← Http.RouteM.runCmd (.write connection))) (allowGet := true)
     ]
   }
   Http.Router.empty.mount sub
