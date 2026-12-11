@@ -1,9 +1,8 @@
 # Working on Lanes
 
 Lanes is a web framework, typed database layer, and verified runtime in Lean 4 (`README.md`,
-`docs/ARCHITECTURE.md`, `docs/CLAIMS.md`, `TRUSTED.md`; fixable limits carry the `known-limit`
-issue label). Rules enforced mechanically by types, `lanes lint` (`LanesCli/Lint.lean`,
-`LanesCli/Layers.lean`), and `lanesReach` (`LanesReach/Graph.lean`) are omitted here.
+`docs/CLAIMS.md`, `TRUSTED.md`; fixable limits carry the `known-limit` issue label). Rules enforced
+mechanically by types, `lanes lint`, and `lanesReach` are omitted here.
 
 ## Build & Checks
 
@@ -22,19 +21,19 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
   test every package in `examples/*` (plus `lake exe lanesReach --app examples/<name>`) **and**
   build `bench/` (`lake build --wfail` in `bench/`). Run `lake exe lanes lint --fix` to update
   `TRUSTED.md` line counts — never edit them or `.lake/build` by hand.
-- **Templates, oracles, & HTTP tests:** After editing `LanesCli/templates/`, run `lake build lanes`,
-  regenerate `examples/counter` (`lake exe lanes new counter --dir examples/counter --lanes-path ../..`,
-  restoring `lake-manifest.json`), and build/test/`lanesReach --app examples/counter`. Check
-  protocol/model changes against `oracles/README.md` (`lake exe lanesOracle`, `oracles/*/run.sh`).
-  Test front ends via `Http.Loopback` and live servers via `Http.Client.fetch` — never hand-craft
-  raw HTTP strings.
+- **Templates, oracles, & HTTP tests:** After editing the `lanes new` project templates, run
+  `lake build lanes`, regenerate `examples/counter` (`lake exe lanes new counter --dir examples/counter --lanes-path ../..`,
+  restoring `lake-manifest.json`), and build, test, and run `lanesReach --app examples/counter`.
+  Check protocol/model changes against the external reference oracles (`lake exe lanesOracle`).
+  Test front ends via the in-memory loopback harness and live servers via the typed HTTP client —
+  never hand-craft raw HTTP strings.
 
 ## PR & CI Workflow
 
 1. **Create a GitHub issue *first*:** Line 1 of every PR description must start with `Closes #n`,
-   `Fixes #n`, or `Part of #n` (`scripts/pr_issue.py`; multiple as `Fixes #1, Fixes #2`).
+   `Fixes #n`, or `Part of #n` (multiple as `Fixes #1, Fixes #2`).
 2. **Declare renamed or replaced axiom gates:** List any renamed or replaced `#print axioms` gate
-   from `main` under a `## Gates replaced` heading in the PR description (`scripts/gates_kept.py`).
+   from `main` under a `## Gates replaced` heading in the PR description.
 3. **Sync docs in the same commit:** Update `docs/CLAIMS.md`, `known-limit` issues, `README.md`,
    and affected `docs/*.md` (checking code snippets, types, and argument orders; current state only).
 4. **Wait for green CI:** Watch `gh pr checks` until every required CI job passes before finishing
@@ -44,37 +43,38 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
 ## Design & Architecture Principles
 
 - **Functional core, imperative shell:** Write and model-check a small spec before implementing.
-  Pure total logic (`DbM`, `Router`, `step`) decides and returns effects as data; thin IO adapters
-  and per-core loops only perform. Parse wire bytes into typed requests once at the edge ("parse,
-  don't validate") and decide no policy in IO.
+  Pure total logic decides and returns effects as data; thin IO adapters and event loops only
+  perform. Parse wire bytes into typed requests once at the edge ("parse, don't validate") and
+  decide no policy in IO.
 - **Essential state durable, losable state in memory, crash-only recovery:** Specs and tables hold
   only what the problem requires. Process memory holds only state you can lose (caches, pools,
   watches, rate limits, socket state); anything durable, shared across replicas, or mentioned by an
-  invariant lives in the database (one atomic `SERIALIZABLE` `TxnM` transaction, with external side
+  invariant lives in the database (one atomic `SERIALIZABLE` transaction, with external side
   effects written to an outbox row in the same transaction) or authenticated client tokens. Every
   boot starts cold.
 - **Tiger Style — illegal states unrepresentable & everything bounded:** Use sum types carrying
   their own data and subtypes/`Fin` instead of boolean flags, sentinel strings for `Option`, or
-  positional tuples/tables. Pass one `structure Config` at startup. Bound every queue, map, retry,
-  and batch in its type or `Config` with explicit limit behaviour (`503`/refuse/shed). Outbound
-  calls carry an id, deadline, and endpoint idempotency or explicit repeat semantics.
+  positional tuples/tables. Pass one typed config record at startup. Bound every queue, map, retry,
+  and batch in its type or config with explicit limit behaviour (`503`/refuse/shed). Outbound calls
+  carry an id, deadline, and endpoint idempotency or explicit repeat semantics.
 - **Deep modules, one canonical way, every line earns its place:** Weigh library reach against
   code, proofs, trusted lines, and conceptual load (always consider the zero-line option; rewrite
   old code rather than layering workarounds). Delete replaced APIs and move their theorems in the
-  same PR — never leave two parallel ways to write the same thing, and **every new `DbM`, router,
-  or model combinator must ship with its `@[db_wp_simps]` or `*Sound` proof lemmas**.
+  same PR — never leave two parallel ways to write the same thing, and **every new database,
+  router, or model combinator must ship with its weakest-precondition simp lemmas and soundness
+  theorems**.
 
 ## Silent Lean Traps & Proof Discipline
 
-- **Lean traps:** Keep `DbM`, `Router`, and `step` functions total (`termination_by`) with one
-  top-level `match` and `Except`/sum-type errors failing closed. Scoped HTML
-  (`open scoped Lanes.Html`) requires `<tag>` with **no space** after `<` (`a < b` is comparison);
-  keep views and `main` on `import Lanes`. In `do` blocks, `(← action)` inside `a || b` / `a && b`
+- **Lean traps:** Keep pure core functions total (`termination_by`) with one top-level `match` and
+  `Except`/sum-type errors failing closed. Scoped HTML syntax requires `<tag>` with **no space**
+  after `<` (`a < b` is comparison). In `do` blocks, `(← action)` inside `a || b` / `a && b`
   executes **eagerly** before short-circuiting — bind first whenever the right side has effects.
-- **Prove mechanically, search first:** Run `Find.Db` / `Find.Migration` (`lake exe check find`)
-  and `Check.search` / `Check.live` on small bounds before proving. Split invariants with >3 clauses
-  into named `def`s, discharge `QueryM`/`TxnM` goals with `db_wp` (`@[db_wp_simps]`), and lift via
-  `App.Spec.invariant_sql`, extracting helper lemmas past ~30 tactic lines.
+- **Prove mechanically, search first:** Run bounded counterexample search and model checking on
+  small instances before proving — refuting a false invariant takes milliseconds, while debugging a
+  stuck proof wastes turns. Split invariants with >3 clauses into named `def`s, discharge
+  transaction goals via weakest-precondition tactics rather than unfolding internals by hand, and
+  extract helper lemmas past ~30 tactic lines.
 - **Two semantic traps linters cannot catch:** (1) *Spec weaker than its prose claim* — omitting a
   table from an isolation invariant, proving only return values instead of post-state, or proving
   safety without a positive behavioural theorem/witness (deleting the working line must break a
