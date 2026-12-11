@@ -31,7 +31,7 @@ subscriber was told to none.
 
 @[expose] public section
 
-namespace Lanes.PubSub
+namespace Lanes.Outside.PubSub
 
 structure Message (C M : Type) where
   channel : C
@@ -149,4 +149,4 @@ theorem deliverable_shrinks {d d' : State C M}
 theorem receive_deliverable (d : State C M) (call : Rpc.Call (Message C M)) :
     (server.receive d call).deliverable = d.sent.length :: d.deliverable := rfl
 
-end Lanes.PubSub
+end Lanes.Outside.PubSub

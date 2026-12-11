@@ -12,9 +12,11 @@ import Lanes.Testing.Unstored
 
 namespace LanesTests.PostgresLiveStore
 
-open Lanes Lanes.Db Lanes.Postgres Lanes.Http Std.Async LanesTests.PostgresLive
+open scoped Lanes.Testing.VacuousDb
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+open Lanes Lanes.Db Lanes.Db.Sql Lanes.Postgres Lanes.Http Std.Async LanesTests.PostgresLive
+
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 lanes_data structure PgNoteRow where
@@ -31,8 +33,8 @@ lanes_data structure PgSecretRow where
   table lanes_secrets key id
 
 lanes_data schema PgLiveDb where
-  notes : Rows lanes_notes
-  secrets : Rows lanes_secrets
+  notes : lanes_notes
+  secrets : lanes_secrets
 
 def notes : TableCodec Int64 (Int64 × String) where
   table := lanes_notes.table
@@ -87,7 +89,7 @@ def router : Router PgLiveDb String (TxnM PgLiveDb String) :=
           (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun n () _ () => do
-            match ← RouteProgram.runCmd (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
+            match ← RouteM.runCmd (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -433,7 +435,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let prepErrs ← (db.prepareSchema PgLiveDb.schema [notes.table.name]).block
   unless prepErrs.isEmpty do return [(s!"postgres dbm on-loop: prepareSchema: {prepErrs}", false)]
   let getNote (k : Int64) : QueryM Schema String (Option (Int64 × String)) :=
-    DbM.read (.unstored {
+    DbM.read (.vacuous {
       sql := .get notes.table [.int k]
       decode := fun
         | .row (some r) => .ok (notes.ofRow r)
@@ -441,7 +443,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
   let putNote (k : Int64) (body : String) : TxnM Schema String Bool :=
-    DbM.write rfl (.unstored {
+    DbM.write rfl (.vacuous {
       sql := .upsert notes.table (notes.toRow (k, body))
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
       eval := fun s => (true, s) }) .pure
@@ -472,21 +474,21 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
       Endpoint.write "put" (.post ("put" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () ctx () => do
           let body := ctx.request.text?.getD ""
-          let res ← RouteProgram.runCmd (putNote k body)
+          let res ← RouteM.runCmd (putNote k body)
           return res.toResponse (fun _ => Response.text "ok" 201) (fun e => Response.text e 400),
       Endpoint.read "get" (.get ("get" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () _ () => do
-          let res ← RouteProgram.runQuery (getNote k)
+          let res ← RouteM.runQuery (getNote k)
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
       Endpoint.write "abort" (.get (.seg "abort")) .anon (some { csrf := false, securityHeaders := false })
         (allowGet := true)
         fun () () _ () => do
-          let res ← RouteProgram.runCmd (show TxnM Schema String Unit from DbM.abort "domain-boom")
+          let res ← RouteM.runCmd (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")
             (fun e => Response.text s!"aborted:{e}" 422),
       Endpoint.read "live" (.get ("live" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () _ () => do
-          let (res, tok?) ← RouteProgram.runLiveQuery (getNote k) s!"/live/{k.toInt}"
+          let (res, tok?) ← RouteM.runLiveQuery (getNote k) s!"/live/{k.toInt}"
           return res.toResponse (fun v =>
             let resp := Response.text (v.map (·.2) |>.getD "none")
             match tok?.bind (·.token) with
@@ -495,11 +497,11 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
       Endpoint.read "slow" (.get (.seg "slow")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
           let lockedQ : QueryM Schema String Unit :=
-            DbM.read (.unstored {
+            DbM.read (.vacuous {
               sql := .get slowTable [.int 1]
               decode := fun | .row _ => .ok () | _ => .error "expected row"
               eval := fun _ => () }) .pure
-          let res ← RouteProgram.runQuery lockedQ
+          let res ← RouteM.runQuery lockedQ
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }

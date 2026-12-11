@@ -83,7 +83,7 @@ def problem (what : String) (st : Statement) : Script (Option String) := do
   let reply ← Script.statement st
   return if (Sql.rowsOf reply).isSome then none else some s!"{what}: {repr reply}"
 
-def create (schema : Schema) (sequences : List Sql.Sequence := []) : Script (List String) :=
+def create (schema : Db.Sql.Schema) (sequences : List Sql.Sequence := []) : Script (List String) :=
   (createStatements schema sequences).foldlM (init := []) fun errors stmt => do
     return errors ++ (← problem stmt.sql stmt).toList
 
@@ -146,11 +146,11 @@ def checkCatalog
   let some persistence := Sql.rowsOf d | return [s!"the catalog persistence: {repr d}"]
   return diff columns.rows keys.rows (some indexes.rows) (some persistence.rows)
 
-def checkSchema (schema : Schema) (allowExtraColumns : Bool := false) : Script (List String) :=
+def checkSchema (schema : Db.Sql.Schema) (allowExtraColumns : Bool := false) : Script (List String) :=
   checkCatalog fun cols keys idxs pers =>
     Sql.catalogDiff schema cols keys idxs allowExtraColumns pers
 
-def checkTables (schema : Schema) (allowExtraColumns : Bool := false) : Script (List String) :=
+def checkTables (schema : Db.Sql.Schema) (allowExtraColumns : Bool := false) : Script (List String) :=
   checkCatalog fun cols keys idxs pers =>
     Sql.tablesDiff schema cols keys idxs allowExtraColumns pers
 
@@ -162,14 +162,14 @@ def checkSequences (sequences : List Sql.Sequence) : Script (List String) := do
   | none => return [s!"the catalog: {repr reply}"]
 
 /-- The migrations run once each, then the tables and sequences compared with those declared. -/
-def prepare (schema : Schema) (files : List (String × String)) (sequences : List Sql.Sequence := [])
+def prepare (schema : Db.Sql.Schema) (files : List (String × String)) (sequences : List Sql.Sequence := [])
     (allowExtraColumns : Bool := false) : Script (List String) := do
   let errors ← migrateOnce files
   unless errors.isEmpty do return errors
   return (← checkTables schema allowExtraColumns) ++ (← checkSequences sequences)
 
 /-- The tables and sequences dropped, and the migrations `names` forgotten. -/
-def reset (schema : Schema) (names : List String) (sequences : List Sql.Sequence := []) :
+def reset (schema : Db.Sql.Schema) (names : List String) (sequences : List Sql.Sequence := []) :
     Script (List String) :=
   (resetStatements schema names sequences).foldlM (init := []) fun errors (sql, params) => do
     return errors ++ (← problem sql { sql, params }).toList

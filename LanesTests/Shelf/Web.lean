@@ -191,7 +191,7 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
       .read "home" Routes.home .anon openPolicy fun () () ctx () => do
         match member? s ctx.request with
         | some who =>
-          let res ← Http.RouteProgram.runQuery (list config who ctx.arrived_s)
+          let res ← Http.RouteM.runQuery (list config who ctx.arrived_s)
           return onOutcome s res
         | none => return page (SignedOut s),
       .read "script" Routes.script .anon openPolicy fun () () _ () =>
@@ -200,20 +200,20 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.RouteProgram.runCmd (.act (.begin who ctx.arrived_s))),
+          return onOutcome s (← Http.RouteM.runCmd (.act (.begin who ctx.arrived_s))),
       .write "uploaded" Routes.uploaded .anon openPolicy fun (file, ()) () ctx () => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          let size ← match ← Http.RouteProgram.runCall (.headObject file) 5000 with
+          let size ← match ← Http.RouteM.runCall (.headObject file) 5000 with
             | .answer (.headObject sz) => pure sz
             | .answer (.oauth _) | .unknown => pure none
-          return onOutcome s (← Http.RouteProgram.runCmd (.act (.seen who (Int64.ofNat file) size))),
+          return onOutcome s (← Http.RouteM.runCmd (.act (.seen who (Int64.ofNat file) size))),
       .write "delete" Routes.delete .anon openPolicy fun (file, ()) () ctx () => do
         match checkSigned s ctx.request with
         | .error resp => return resp
         | .ok who =>
-          return onOutcome s (← Http.RouteProgram.runCmd (.act (.delete who (Int64.ofNat file))))
+          return onOutcome s (← Http.RouteM.runCmd (.act (.delete who (Int64.ofNat file))))
     ]
   }
   let authSub := (OAuth.subRouter signIn

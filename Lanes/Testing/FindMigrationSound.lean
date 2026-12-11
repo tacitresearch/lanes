@@ -14,9 +14,10 @@ public import Lanes.Testing.FindMigration
 namespace Lanes.Find.Migration
 
 open Lanes.Db
+open Lanes.Db.Sql
 
 /-- **A counterexample is a real one**: the migration does not keep the invariants. -/
-theorem Counterexample.refutes {m : Lanes.Db.Migration} {before after : List (Lanes.Db.Invariant Lanes.Db.Raw)}
+theorem Counterexample.refutes {m : Lanes.Db.Migration} {before after : List (Lanes.Db.Invariant Lanes.Db.Sql.State)}
     (e : Counterexample m before after) : ¬ m.Keeps (All before) (All after) :=
   fun hk => e.breaks (hk e.db e.holds)
 

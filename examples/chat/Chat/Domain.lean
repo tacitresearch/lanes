@@ -13,7 +13,7 @@ lanes_data structure ChatLine where
   live table lines key id
 
 lanes_data schema ChatDb where
-  lines : Rows lines
+  lines
 
 def migrations : List Db.Migration :=
   [ Migration.ofOps "0001_initial"

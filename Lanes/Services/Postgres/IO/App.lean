@@ -27,7 +27,7 @@ verify `schema`, run `body`, and always close the pool on exit. `pool.max` is ra
 be, to one connection for each of the server's cores and one for the runner (`Postgres.fitMax`).
 `sequence` defaults to `some {}`, wiring `DbM.freshId` automatically whenever `migrations` creates
 the sequence (`MigrationOp.createSequence`). -/
-@[no_expose] def store {S E : Type} [Db.Tables S]
+@[no_expose] def store {S E : Type} [Db.DbState S]
     (sequence : Option Postgres.Sql.Sequence := some {})
     (live : Postgres.Live.Reader.Config := {})
     (pool : Lanes.Pool.Config := {})

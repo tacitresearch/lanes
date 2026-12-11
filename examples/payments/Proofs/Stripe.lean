@@ -6,14 +6,14 @@ import Lanes.Proofs
 import Shop.Services.Stripe
 
 /-!
-Abstract payment lifecycle model (`Effects.Lifecycle`) and theorems about Stripe's payment status
+Abstract payment lifecycle model (`Outside.Resource.Lifecycle`) and theorems about Stripe's payment status
 wire format and lifecycle for `examples/payments`. Lives under `Proofs/` so the serving `shop`
 binary links zero `Model`/`Proof` modules.
 -/
 
 namespace Shop.Payments
 
-open Lanes Lanes.Effects
+open Lanes Lanes.Outside.Resource
 
 /-- The moves Stripe makes a payment's status take. -/
 def Status.next : Status → Status → Bool
@@ -44,7 +44,7 @@ def lifecycle : Lifecycle Status where
   phase := Status.phase
   reported st := (Status.event st).isSome
 
-abbrev Answer (R : Type) : Type := Effects.Answer R Status
+abbrev Answer (R : Type) : Type := Outside.Resource.Answer R Status
 
 theorem Status.ofWire?_wire (st : Status) : Status.ofWire? (Status.wire st) = some st := by
   cases st <;> decide

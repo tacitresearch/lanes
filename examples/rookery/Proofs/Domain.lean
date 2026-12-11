@@ -124,7 +124,7 @@ private theorem apiKeys_delete_stepOk {config} {n : String} {db : RookeryDb} (h 
    fun _ _ hg _ => hg, fun _ _ hg _ => hg⟩
 
 private theorem apiKeys_insert_stepOk {config} {n : String} {db : RookeryDb} (h : Valid config db)
-    (seq : Int64) (e : Keys.Entry) (he : e.key = keyOf n seq) :
+    (seq : Int64) (e : IdempotencyKeys.Entry) (he : e.key = keyOf n seq) :
     StepOk config n db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.insert e.key e).2) :=
   ⟨h, fun _ ha => ha, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl,
    fun k hk => by simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_insert_snd, he]; simp [beq_eq_false_iff_ne.mpr (hk seq)],
@@ -527,20 +527,20 @@ theorem others_kept {β : Type} (c : Cmd β) (m : Moment) (ids : Nat → Int64) 
     SameOthers c.name.val db db' :=
   (DbM.wp_sound _ _ _ _ (cmd_stepOk config c m hvalid) ids i r db' i' hrun).2.2
 
-/-- All-runs domain validity across `DbM.Store.spec`. -/
-theorem valid_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => Valid config w.db) :=
-  DbM.Store.invariant (valid_empty config) (cmdHandler_preserves_valid config)
+/-- All-runs domain validity across `DbM.Semantics.spec`. -/
+theorem valid_always : (DbM.Semantics.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => Valid config w.db) :=
+  DbM.Semantics.invariant (valid_empty config) (cmdHandler_preserves_valid config)
 
 /-- Bounds across all runs: `WindowsWithin` and `FailuresBounded`. -/
-theorem bounded_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => Bounded config w.db) :=
+theorem bounded_always : (DbM.Semantics.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => Bounded config w.db) :=
   fun w hr => (valid_always config w hr).1
 
 /-- Foreign-key invariant (`posts → members`): every post's author exists in `members`. -/
-theorem postsForeignKey_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => PostsForeignKey w.db) :=
+theorem postsForeignKey_always : (DbM.Semantics.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => PostsForeignKey w.db) :=
   fun w hr => (valid_always config w hr).2.1
 
 /-- Foreign-key invariant (`follows → members`): both endpoints of every follow edge exist in `members`. -/
-theorem followsForeignKey_always : (DbM.Store.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => FollowsForeignKey w.db) :=
+theorem followsForeignKey_always : (DbM.Semantics.spec (cmdHandler config) RookeryDb.empty).Invariant (fun w => FollowsForeignKey w.db) :=
   fun w hr => (valid_always config w hr).2.2.1
 
 /-- Log-in hash binding: a committing `logInTxn` read for `n` the exact hash `checked.stored`. -/
@@ -600,9 +600,9 @@ theorem api_reused (at_s at_s' : Int64) (n : String) (mem mem' : Member) (seq : 
 /-- Every raw database the store reaches, running as SQL every transaction rookery writes with
 (`spec`), stores a `Valid` `RookeryDb`. -/
 theorem social_invariant_sql :
-    (DbM.Store.sqlSpec (spec config).alphabet (Db.Raw.empty RookeryDb.schema)).Invariant
-      (fun w => ∃ s : RookeryDb, Tables.Rep s w.db ∧ Valid config s) :=
-  App.Spec.invariant_sql RookeryDb.rep_empty (valid_empty config)
+    (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty RookeryDb.schema)).Invariant
+      (fun w => ∃ s : RookeryDb, DbState.Stores w.db s ∧ Valid config s) :=
+  App.Spec.invariant_sql RookeryDb.stores_empty (valid_empty config)
     (.of_commands rfl rfl (cmdHandler_preserves_valid config))
 
 end Rookery

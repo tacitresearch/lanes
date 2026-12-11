@@ -41,7 +41,7 @@ private def liveWatch10kTest : Bool := Id.run do
     watches_max := 20000
     recheck_max := 64
     log_max := 64 }
-  let fp : Db.Live.Footprint := {
+  let fp : Db.Live.Matcher := {
     touches := fun _ _ => true
     sees := Version.atLeast
     atLeast := Version.atLeast }
@@ -84,18 +84,18 @@ private def listDueSkipsCorruptPayloadTest : Bool :=
 
 private def richScanValidationTest : Bool :=
   let t := pairRows.table
-  let okScan : RichScan :=
+  let okScan : Sql.Scan :=
     { table := t, where_ := .and (.atom 0 (.eq (.int 1))) (.atom 1 (.le (.int 5))), limit := 10 }
-  let oobCol : RichScan := { table := t, where_ := .atom 3 (.eq (.int 1)), limit := 10 }
-  let tooBigLimit : RichScan := { table := t, limit := Scan.limit_max + 1 }
-  let badOrder : RichScan := { table := t, orderBy := [{ column := 9 }], limit := 10 }
-  let okAny : RichScan := {
+  let oobCol : Sql.Scan := { table := t, where_ := .atom 3 (.eq (.int 1)), limit := 10 }
+  let tooBigLimit : Sql.Scan := { table := t, limit := Sql.Scan.limit_max + 1 }
+  let badOrder : Sql.Scan := { table := t, orderBy := [{ column := 9 }], limit := 10 }
+  let okAny : Sql.Scan := {
     table := t
-    where_ := .atom 0 (.anyOf ((List.range Scan.in_max).map fun n => .int (Int64.ofNat n)))
+    where_ := .atom 0 (.anyOf ((List.range Sql.Scan.in_max).map fun n => .int (Int64.ofNat n)))
     limit := 10 }
-  let overAny : RichScan := {
+  let overAny : Sql.Scan := {
     table := t
-    where_ := .atom 0 (.anyOf ((List.range (Scan.in_max + 1)).map fun n => .int (Int64.ofNat n)))
+    where_ := .atom 0 (.anyOf ((List.range (Sql.Scan.in_max + 1)).map fun n => .int (Int64.ofNat n)))
     limit := 10 }
   okScan.valid && !oobCol.valid && !tooBigLimit.valid && !badOrder.valid && okAny.valid && !overAny.valid
 
@@ -239,7 +239,7 @@ def tests : List (String × Bool) :=
       jobsBackoffAndSpentTest),
     ("adversarial: Jobs.Queue.listDue skips corrupt payloads",
       listDueSkipsCorruptPayloadTest),
-    ("adversarial: RichScan.valid rejects OOB cols, over-limit, bad order, and over-in_max",
+    ("adversarial: Sql.Scan.valid rejects OOB cols, over-limit, bad order, and over-in_max",
       richScanValidationTest),
     ("adversarial: Html.sanitize blocks srcdoc/on*/javascript: and Response/WS reject CRLF headers",
       xssAndCrlfTest),

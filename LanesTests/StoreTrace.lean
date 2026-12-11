@@ -23,7 +23,7 @@ structure Reply (E A : Type) where
 
 abbrev Event (E Q A : Type) := Call Q ⊕ Reply E A
 
-variable {S E Q A : Type} [Tables S] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
+variable {S E Q A : Type} [DbState S] [DecidableEq S] [DecidableEq E] [DecidableEq Q] [DecidableEq A]
   [Hashable E] [Hashable A]
 
 abbrev St (S E Q A : Type) := Service.State (Call Q) S Unit (Outcome E A) Unit
@@ -80,7 +80,7 @@ def replied (reply : Reply E A) (s : St S E Q A) : List (St S E Q A) :=
 
 /-- The model beside a run: a state with how many of the run's events it has given. Before a
 reply the model takes any step no event shows; an event is one step that gives it. -/
-def beside (events : Array (Event E Q A)) : Check.Model (Nat × St S E Q A) Unit where
+def beside (events : Array (Event E Q A)) : Check.Machine (Nat × St S E Q A) Unit where
   init := [(0, app.init)]
   next := fun (k, s) =>
     let recorded id := events.findSome? fun

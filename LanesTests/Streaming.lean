@@ -158,7 +158,7 @@ def next (stream : ByteArray) (w : World) : List (String × World) :=
       ++ (if w.read == stream.size && !w.ended then [("the client leaves", tell { w with ended := true } .ended)] else [])
       ++ (if w.stopped then [] else [("stop", tell { w with stopped := true } .stop)])
 
-def model (stream : ByteArray) : Model World String where
+def model (stream : ByteArray) : Machine World String where
   init := [{}, { eager := true }]
   next := next stream
 

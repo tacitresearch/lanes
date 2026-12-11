@@ -10,10 +10,10 @@ public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 
 /-!
-# A service that holds resources which change on their own
+# A keyedServer that holds resources which change on their own
 
-A payment, a sent email, a shipment: the caller asks the service to make one, with a request
-under an idempotency key, and the service then moves it through the states of its `Lifecycle`
+A payment, a sent email, a shipment: the caller asks the keyedServer to make one, with a request
+under an idempotency key, and the keyedServer then moves it through the states of its `Lifecycle`
 (made, pending, then succeeded, failed or canceled) as the world outside both of them decides,
 and reports each move with an event. The caller learns of a resource from the answer to its request
 or from an event, whichever comes first, and may learn of it only from an event: the answer may
@@ -22,7 +22,7 @@ have been `unknown`.
 `server lifecycle` is the model of the resources alone: a request sent is a resource that may exist;
 an answer or an event that names it shows it does, in a state its lifecycle allows. An event
 about a state the resource may have passed through on the way to the one it is in may still come.
-`service` puts it behind keys (`Idempotent.server`) with its events late, repeated and out of
+`keyedServer` puts it behind keys (`Idempotent.server`) with its events late, repeated and out of
 order (`Events.bounded`).
 
 Of a state that no move leaves (`Lifecycle.Terminal`), such as a payment that succeeded, the
@@ -34,7 +34,7 @@ stays (`Keeps`).
 
 @[expose] public section
 
-namespace Lanes.Effects
+namespace Lanes.Outside.Resource
 
 lanes_data inductive Phase where
   | created
@@ -48,14 +48,14 @@ def Phase.final : Phase → Bool
   | .succeeded | .failed | .canceled => true
   | .created | .pending => false
 
-/-- The states a resource goes through, as the service documents them. -/
+/-- The states a resource goes through, as the keyedServer documents them. -/
 structure Lifecycle (St : Type) where
   /-- The states a resource may be in when the request that makes it is answered. -/
   first : St → Bool
-  /-- The moves the service may make on its own. -/
+  /-- The moves the keyedServer may make on its own. -/
   next : St → St → Bool
   phase : St → Phase
-  /-- The states the service sends an event about. -/
+  /-- The states the keyedServer sends an event about. -/
   reported : St → Bool
 
 variable {St : Type} [DecidableEq St] [Enum St]
@@ -162,12 +162,12 @@ def server (lifecycle : Lifecycle St) :
     | .refused => none
   event := reported lifecycle
 
-abbrev Model (K R St P : Type) : Type :=
+abbrev ComposedState (K R St P : Type) : Type :=
   Idempotent.State K P (Answer R St) (Events.State (State R St P) (Event R St P))
 
 /-- The resources behind keys, with their events late, repeated and out of order. -/
-def service {K : Type} [DecidableEq K] (lifecycle : Lifecycle St) (maxDeliveries : Nat) :
-    Rpc.Server (Model K R St P) (Idempotent.Keyed K P) (Answer R St) (Event R St P) :=
+def keyedServer {K : Type} [DecidableEq K] (lifecycle : Lifecycle St) (maxDeliveries : Nat) :
+    Rpc.Server (ComposedState K R St P) (Idempotent.Keyed K P) (Answer R St) (Event R St P) :=
   Idempotent.server (Events.bounded maxDeliveries (server lifecycle)) Answer.isRefused
 
 /-- A state no move leaves. -/
@@ -256,14 +256,14 @@ section Sound
 
 variable {K : Type} [DecidableEq K] {f : St}
 
-/-- The service holds a resource, made by a request with parameters `p`, in state `f`. -/
-def Shows (d : Model K R St P) (f : St) (p : P) : Prop :=
+/-- The keyedServer holds a resource, made by a request with parameters `p`, in state `f`. -/
+def Shows (d : ComposedState K R St P) (f : St) (p : P) : Prop :=
   ∃ t ∈ d.inner.inner.resources, t.params = p ∧ t.state = f
 
 /-- What the resources behind keys keep, about a state `f` that no move leaves: each resource is of
 the request of its slot, an answer that gave `f` and an event about `f` delivered left a resource
 in `f`. -/
-structure Sound (f : St) (d : Model K R St P) : Prop where
+structure Sound (f : St) (d : ComposedState K R St P) : Prop where
   ids : (ids d.inner.inner).Nodup
   params : ∀ t ∈ d.inner.inner.resources, (d.slots[t.slot]?).map (·.request) = some t.params
   unseen : ∀ q ∈ d.inner.inner.unseen, (d.slots[q.1]?).map (·.request) = some q.2
@@ -330,7 +330,7 @@ theorem keeps_reported {lifecycle : Lifecycle St} (hf : lifecycle.Terminal f)
   · exact List.mem_append_left _ hu
 
 omit [DecidableEq St] [Enum St] [DecidableEq R] [DecidableEq P] [DecidableEq K] in
-theorem Keeps.shows {d d' : Model K R St P} (h : Keeps f d.inner.inner d'.inner.inner) {p : P}
+theorem Keeps.shows {d d' : ComposedState K R St P} (h : Keeps f d.inner.inner d'.inner.inner) {p : P}
     (hs : Shows d f p) : Shows d' f p := by
   obtain ⟨t, ht, hp, hst⟩ := hs
   exact ⟨t, h t ht hst, hp, hst⟩
@@ -353,7 +353,7 @@ theorem nodup_ids_append {d : State R St P} {t : Resource R St P} {u : List (Nat
   exact ht ha
 
 omit [DecidableEq St] [Enum St] [DecidableEq R] [DecidableEq P] [DecidableEq K] in
-theorem requests_set {d : Model K R St P} {n k : Nat} {slot : Idempotent.Slot K P (Answer R St)}
+theorem requests_set {d : ComposedState K R St P} {n k : Nat} {slot : Idempotent.Slot K P (Answer R St)}
     {a : Answer R St} (h : d.slots[n]? = some slot) :
     ((d.slots.set n { slot with result := some a })[k]?).map (·.request) =
       (d.slots[k]?).map (·.request) := by
@@ -365,14 +365,14 @@ theorem requests_set {d : Model K R St P} {n k : Nat} {slot : Idempotent.Slot K 
     simp [hn, hslot]
   · rfl
 
-theorem sound_init : Sound f (service (K := K) (R := R) (P := P) lifecycle maxDeliveries).init := by
+theorem sound_init : Sound f (keyedServer (K := K) (R := R) (P := P) lifecycle maxDeliveries).init := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;>
-    simp [ids, service, Idempotent.server, Events.bounded, server, Events.count]
+    simp [ids, keyedServer, Idempotent.server, Events.bounded, server, Events.count]
 
-theorem Sound.receive {d : Model K R St P} (h : Sound f d) (call : Rpc.Call (Idempotent.Keyed K P)) :
-    Sound f ((service lifecycle maxDeliveries).receive d call) ∧
-      Keeps f d.inner.inner ((service lifecycle maxDeliveries).receive d call).inner.inner := by
-  simp only [service, Idempotent.server]
+theorem Sound.receive {d : ComposedState K R St P} (h : Sound f d) (call : Rpc.Call (Idempotent.Keyed K P)) :
+    Sound f ((keyedServer lifecycle maxDeliveries).receive d call) ∧
+      Keeps f d.inner.inner ((keyedServer lifecycle maxDeliveries).receive d call).inner.inner := by
+  simp only [keyedServer, Idempotent.server]
   split
   · exact ⟨⟨h.ids, h.params, h.unseen, h.answered, h.reported⟩, fun t ht _ => ht⟩
   · refine ⟨⟨h.ids, ?_, ?_, ?_, h.reported⟩, fun t ht _ => ht⟩
@@ -390,10 +390,10 @@ theorem Sound.receive {d : Model K R St P} (h : Sound f d) (call : Rpc.Call (Ide
       · exact h.answered n slot id hslot hres
       · simp at hres
 
-theorem Sound.answer (hf : lifecycle.Terminal f) {d d' : Model K R St P} (h : Sound f d)
-    {call : Nat} {a : Answer R St} (ha : (service lifecycle maxDeliveries).answer d call a = some d') :
+theorem Sound.answer (hf : lifecycle.Terminal f) {d d' : ComposedState K R St P} (h : Sound f d)
+    {call : Nat} {a : Answer R St} (ha : (keyedServer lifecycle maxDeliveries).answer d call a = some d') :
     Sound f d' ∧ Keeps f d.inner.inner d'.inner.inner := by
-  simp only [service, Idempotent.server] at ha
+  simp only [keyedServer, Idempotent.server] at ha
   split at ha
   · simp at ha
   · next r hr =>
@@ -472,10 +472,10 @@ theorem ids_map_state (d : State R St P) (g : Resource R St P → Prop) [Decidab
   split <;> rfl
 
 omit [DecidableEq K] in
-theorem Sound.reported_inner (hf : lifecycle.Terminal f) {d : Model K R St P}
+theorem Sound.reported_inner (hf : lifecycle.Terminal f) {d : ComposedState K R St P}
     (h : Sound f d) {e : Event R St P} {x : State R St P}
-    (hx : Effects.reported lifecycle d.inner.inner e = some x) :
-    (Effects.ids x).Nodup ∧
+    (hx : Resource.reported lifecycle d.inner.inner e = some x) :
+    (Resource.ids x).Nodup ∧
       (∀ t ∈ x.resources, (d.slots[t.slot]?).map (·.request) = some t.params) ∧
       (∀ q ∈ x.unseen, (d.slots[q.1]?).map (·.request) = some q.2) ∧
       (e.state = f → ∃ t ∈ x.resources, t.params = e.params ∧ t.state = f) := by
@@ -498,10 +498,10 @@ theorem Sound.reported_inner (hf : lifecycle.Terminal f) {d : Model K R St P}
     · exact h.params u hu
     · exact h.unseen _ hn
 
-theorem Sound.event (hf : lifecycle.Terminal f) {d d' : Model K R St P} (h : Sound f d)
-    {e : Event R St P} (he : (service lifecycle maxDeliveries).event d e = some d') :
+theorem Sound.event (hf : lifecycle.Terminal f) {d d' : ComposedState K R St P} (h : Sound f d)
+    {e : Event R St P} (he : (keyedServer lifecycle maxDeliveries).event d e = some d') :
     Sound f d' ∧ Keeps f d.inner.inner d'.inner.inner := by
-  simp only [service, Idempotent.server, Events.bounded] at he
+  simp only [keyedServer, Idempotent.server, Events.bounded] at he
   obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp he
   split at hs
   · split at hs
@@ -528,14 +528,14 @@ theorem Sound.event (hf : lifecycle.Terminal f) {d d' : Model K R St P} (h : Sou
           exact Keeps.shows (d := d) hkeeps (h.reported e' he' hst)
   · simp at hs
 
-/-- How the service answers a call `.made id st`: through the route of the call, to a request
+/-- How the keyedServer answers a call `.made id st`: through the route of the call, to a request
 whose slot is answered so from now on. -/
-theorem answer_made {d d' : Model K R St P} {call : Nat} {id : R} {st : St}
-    (ha : (service lifecycle maxDeliveries).answer d call (.made id st) = some d') :
+theorem answer_made {d d' : ComposedState K R St P} {call : Nat} {id : R} {st : St}
+    (ha : (keyedServer lifecycle maxDeliveries).answer d call (.made id st) = some d') :
     ∃ r, d.routes.find? (·.call == call) = some r ∧ r.same = true ∧
       ∃ slot, d.slots[r.slot]? = some slot ∧ ∃ slot', d'.slots[r.slot]? = some slot' ∧
         slot'.request = slot.request ∧ slot'.result = some (.made id st) := by
-  simp only [service, Idempotent.server] at ha
+  simp only [keyedServer, Idempotent.server] at ha
   split at ha
   · simp at ha
   · next r hr =>
@@ -562,8 +562,8 @@ theorem answer_made {d d' : Model K R St P} {call : Nat} {id : R} {st : St}
 
 /-- An answer that a resource is in `f` shows the request of the call's slot made a resource now
 in `f`. -/
-theorem Sound.shows_answer {d d' : Model K R St P} (h' : Sound f d') {call : Nat} {id : R}
-    (ha : (service lifecycle maxDeliveries).answer d call (.made id f) = some d') :
+theorem Sound.shows_answer {d d' : ComposedState K R St P} (h' : Sound f d') {call : Nat} {id : R}
+    (ha : (keyedServer lifecycle maxDeliveries).answer d call (.made id f) = some d') :
     ∃ r, d.routes.find? (·.call == call) = some r ∧ r.same = true ∧
       ∃ slot, d.slots[r.slot]? = some slot ∧ Shows d' f slot.request := by
   obtain ⟨r, hr, hsame, slot, hslot, slot', hslot', hreq, hres⟩ := answer_made ha
@@ -576,10 +576,10 @@ theorem Sound.shows_answer {d d' : Model K R St P} (h' : Sound f d') {call : Nat
 
 omit [Enum St] [DecidableEq K] in
 /-- An event that a resource is in `f` shows a resource of its parameters now in `f`. -/
-theorem Sound.shows_event {d' : Model K R St P} (h' : Sound f d') {e : Event R St P}
+theorem Sound.shows_event {d' : ComposedState K R St P} (h' : Sound f d') {e : Event R St P}
     (hst : e.state = f) (hpos : 0 < Events.count d'.inner.delivered e) : Shows d' f e.params :=
   h'.reported e hpos hst
 
 end Sound
 
-end Lanes.Effects
+end Lanes.Outside.Resource

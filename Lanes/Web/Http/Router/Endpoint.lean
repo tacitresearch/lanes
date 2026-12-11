@@ -19,7 +19,7 @@ universe v v' r
 /-! ## Typed endpoints, mounted sub-routers, and unified `Router` -/
 
 /-- One typed route inside a `SubRouter S E Cmd U Env C A Cred`. -/
-structure Endpoint (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty) :
     Type (max 1 v) where
   name : String
@@ -35,17 +35,17 @@ structure Endpoint (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
   authz : U → Bool := fun _ => true
   matchPath : List String → Bool
   match? : Request → Option ((Request → Nat → String → Response) → Ctx Env →
-    Option (AuthenticatedAs U) → RouteProgram.Of S E Cmd C A (RouteResult C A))
+    Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult C A))
 
 namespace Endpoint
 
-/-- Read-only route (`GET` or `HEAD`): enforces `ReadProgram` (`Cmd = Db.NoCmd`, so database writes
+/-- Read-only route (`GET` or `HEAD`): enforces `ReadRouteM` (`Cmd = Db.NoCmd`, so database writes
 are impossible by type) and `access` (defaulting to `.required`, fail-closed). Malformed typed query
 parameters return `400` via the enclosing `SubRouter.formatError`. -/
-def read {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env α β C A : Type}
+def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
     {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
     (access : Access U := .required) (policy : Option RoutePolicy := none)
-    (handle : α → β → Ctx Env → access.Cap → ReadProgram.Of S E C A R)
+    (handle : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A R)
     (_hmethod : route.method = .get ∨ route.method = .head := by decide) :
     Endpoint S E Cmd U Env C A where
   name := name
@@ -66,10 +66,10 @@ def read {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env α β C A : Type
 is explicitly set, e.g. for an OAuth callback; never matched by `HEAD` fallback): enforces `access`
 (defaulting to `.required`, fail-closed). Malformed typed query parameters return `400` via the
 enclosing `SubRouter.formatError`. -/
-def write {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env α β C A : Type}
+def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
     {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
     (access : Access U := .required) (policy : Option RoutePolicy := none)
-    (handle : α → β → Ctx Env → access.Cap → RouteProgram.Of S E Cmd C A R)
+    (handle : α → β → Ctx Env → access.Cap → RouteM.Of S E Cmd C A R)
     (allowGet : Bool := false)
     (_hmethod : allowGet = true ∨ (route.method ≠ .get ∧ route.method ≠ .head) := by decide) :
     Endpoint S E Cmd U Env C A where
@@ -87,9 +87,30 @@ def write {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env α β C A : Typ
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
 
+/-- Shorthand for an anonymous read-only route with no path or query parameters (`Route Unit Unit`),
+avoiding positional `none` and `fun () () ctx () =>` noise. -/
+def readAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+    {R : Type r} [RouteEnd C A R] (name : String) (route : Route Unit Unit)
+    (handle : Ctx Env → ReadRouteM.Of S E C A R)
+    (policy : Option RoutePolicy := none)
+    (_hmethod : route.method = .get ∨ route.method = .head := by decide) :
+    Endpoint S E Cmd U Env C A :=
+  Endpoint.read name route .anon policy (fun () () ctx () => handle ctx) _hmethod
+
+/-- Shorthand for an anonymous command-issuing route with no path or query parameters
+(`Route Unit Unit`), avoiding positional `none` and `fun () () ctx () =>` noise. -/
+def writeAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+    {R : Type r} [RouteEnd C A R] (name : String) (route : Route Unit Unit)
+    (handle : Ctx Env → RouteM.Of S E Cmd C A R)
+    (policy : Option RoutePolicy := none)
+    (allowGet : Bool := false)
+    (_hmethod : allowGet = true ∨ (route.method ≠ .get ∧ route.method ≠ .head) := by decide) :
+    Endpoint S E Cmd U Env C A :=
+  Endpoint.write name route .anon policy (fun () () ctx () => handle ctx) allowGet _hmethod
+
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, `Accept-Encoding`, and `405` on non-`GET`/`HEAD` requests to asset paths). -/
-def static {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A : Type}
+def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
     (name : String) (assets : List Static.Asset) : Endpoint S E Cmd U Env C A where
   name := name
   method := .get
@@ -100,13 +121,13 @@ def static {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A : Type}
   match? req := (Static.serve assets req).map fun resp _ _ _ => .done (.response resp)
 
 /-- Map every command issued by `ep` through `f`. -/
-def mapCmd {S E : Type} [Tables S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
     {U Env C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
     (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd' U Env C A :=
   { ep with match? := fun req => (ep.match? req).map fun fn fmt ctx auth => (fn fmt ctx auth).mapCmd f }
 
 /-- Map every outside call and reply in `ep` through `toCall` and `fromReply`. -/
-def mapCall {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
+def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
     (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd U Env C' A' :=
   { ep with
@@ -114,19 +135,19 @@ def mapCall {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A C' A' : T
       ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply) }
 
 /-- Every `Endpoint.read` route issues zero write commands, vacuously satisfying
-`RouteProgram.CommandsHold Allowed` for every predicate `Allowed`. -/
-theorem read_commandsHold {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env α β C A : Type}
+`RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
+theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
     {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
     (access : Access U) (policy : Option RoutePolicy)
-    (handle : α → β → Ctx Env → access.Cap → ReadProgram.Of S E C A R)
+    (handle : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A R)
     (hmethod : route.method = .get ∨ route.method = .head)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteProgram.Of S E Cmd C A (RouteResult C A)}
+      RouteM.Of S E Cmd C A (RouteResult C A)}
     (hm : (read name route access policy handle hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
-    RouteProgram.CommandsHold Allowed (fn fmt ctx auth) := by
+    RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
   simp only [read, Option.map_eq_some_iff] at hm
   obtain ⟨⟨a, eb⟩, _, rfl⟩ := hm
   dsimp only
@@ -137,19 +158,19 @@ theorem read_commandsHold {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env
   | ok cap =>
     cases eb with
     | error _ => trivial
-    | ok b => exact RouteProgram.CommandsHold.ofRead Allowed (fun c => nomatch c) _
+    | ok b => exact RouteM.CommandsHold.ofRead Allowed (fun c => nomatch c) _
 
 /-- Every `Endpoint.static` route issues zero write commands, vacuously satisfying
-`RouteProgram.CommandsHold Allowed`. -/
-theorem static_commandsHold {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A : Type}
+`RouteM.CommandsHold Allowed`. -/
+theorem static_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
     (name : String) (assets : List Static.Asset)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteProgram.Of S E Cmd C A (RouteResult C A)}
+      RouteM.Of S E Cmd C A (RouteResult C A)}
     (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A) name assets).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
-    RouteProgram.CommandsHold Allowed (fn fmt ctx auth) := by
+    RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
   simp only [static, Option.map_eq_some_iff] at hm
   obtain ⟨_, _, rfl⟩ := hm
   trivial
@@ -159,7 +180,7 @@ end Endpoint
 /-- A mounted sub-router owning its path prefix, `AuthScheme` (including pure or DB-backed
 `AuthResolver`), `defaultPolicy`, `Cors`, `RateLimit`, middleware, error formatter, typed user `U`,
 and optional app-level environment `Env` (defaulting to `Unit`, exposed as `ctx.env`). -/
-structure SubRouter (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+structure SubRouter (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty)
     (Cred : Type := U) : Type (max 1 v) where
   prefixSegs : List String := []
@@ -176,18 +197,18 @@ structure SubRouter (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
 namespace SubRouter
 
 /-- Prefix a `Route` under `sub`'s mount path so `Route.link` carries the full prefix. -/
-def under {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A Cred α β : Type}
+def under {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred α β : Type}
     (sub : SubRouter S E Cmd U Env C A Cred) (r : Route α β) : Route α β :=
   r.under sub.prefixSegs sub.prefixClean
 
 /-- Lift every command in `sub` into a wider command algebra `Cmd'`. -/
-def mapCmd {S E : Type} [Tables S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
     {U Env C A Cred : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
     (sub : SubRouter S E Cmd U Env C A Cred) : SubRouter S E Cmd' U Env C A Cred :=
   { sub with endpoints := sub.endpoints.map (·.mapCmd f) }
 
 /-- Lift every outside call and reply in `sub` into `(C', A')`. -/
-def mapCall {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type}
+def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
     (sub : SubRouter S E Cmd U Env C A Cred) : SubRouter S E Cmd U Env C' A' Cred :=
   { sub with endpoints := sub.endpoints.map (·.mapCall toCall fromReply) }
@@ -198,7 +219,7 @@ end SubRouter
 and proved policy theorems (`run_maxBody`, `run_requires_auth`, `run_enforces_csrf`,
 `run_enforces_authz`, `run_enforces_authz_checkDb`), allowing one `Router` to mount sub-routers with
 distinct user and credential types. -/
-structure MountedEndpoint (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   name : String
   prefixSegs : List String
@@ -222,7 +243,7 @@ structure MountedEndpoint (S : Type) [Tables S] (E : Type) (Cmd : Type → Type 
   onTooLarge : Request → Response
   onDbFailed : Request → Response
   onDbUnknown : Request → Response
-  run : TrustedProxyConfig → Request → Option (RouteProgram.Of S E Cmd C A (RouteResult C A))
+  run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A (RouteResult C A))
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
   run_maxBody :
     ∀ cfg req limit, matchesReq req = true → policy.body_max = some limit →
@@ -249,7 +270,7 @@ structure MountedEndpoint (S : Type) [Tables S] (E : Type) (Cmd : Type → Type 
       (∀ limit, policy.body_max = some limit → req.body.size ≤ limit) →
       (policy.csrf = true → req.method.isMutating = true → csrfOk req = true) →
       ∃ (β : Type) (q : QueryM S E β)
-        (k : Db.Outcome E β → RouteProgram.Of S E Cmd C A (RouteResult C A)),
+        (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult C A)),
         run cfg req = some (.query q k) ∧
         (∀ db m, checkDbVerdict db m req = .forbidden →
           match q.runQuery m db with
@@ -264,13 +285,13 @@ structure MountedEndpoint (S : Type) [Tables S] (E : Type) (Cmd : Type → Type 
 
 /-- Bucket table key isolating rate limits across distinct `Router.mount` calls even when two
 sub-routers share `prefixSegs`. -/
-def MountedEndpoint.bucketKey {S E : Type} [Tables S] {Cmd : Type → Type v}
+def MountedEndpoint.bucketKey {S E : Type} [DbState S] {Cmd : Type → Type v}
     {C A : Type} (ep : MountedEndpoint S E Cmd C A) : String :=
   if ep.mountKey.isEmpty then "/" ++ "/".intercalate ep.prefixSegs else ep.mountKey
 
 /-- Erase `U`, `Cred`, and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ
 enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint. -/
-def SubRouter.mount {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A Cred : Type}
+def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
     (sub : SubRouter S E Cmd U Env C A Cred)
     (mountKey : String := "/" ++ "/".intercalate sub.prefixSegs) :
     List (MountedEndpoint S E Cmd C A) :=
@@ -436,7 +457,7 @@ def SubRouter.mount {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A C
 /-- Unified application router composed from mounted `SubRouter`s, with trusted-proxy resolution,
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
 `404`, and automatic `405 Method Not Allowed` (`Allow`). -/
-structure Router (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+structure Router (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   endpoints : List (MountedEndpoint S E Cmd C A) := []
   proxy : TrustedProxyConfig := {}
@@ -466,7 +487,7 @@ def prepareRequest (req : Request) : Request :=
   let req := req.parseMultipart
   { req with method := Form.overrideMethod req }
 
-def empty {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def empty {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
     (cors : Option Cors.Config := none)
@@ -475,7 +496,7 @@ def empty {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
   { endpoints := [], proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
 /-- Build a `Router` directly from a list of mounted endpoints (or `SubRouter.mount` lists). -/
-def of {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (endpoints : List (MountedEndpoint S E Cmd C A))
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
@@ -484,7 +505,22 @@ def of {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
     (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
   { endpoints, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
-def mount {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A Cred : Type}
+/-- Build a single-router `Router` directly from an `AuthScheme`, `env`, and `List Endpoint`,
+without declaring an intermediate `SubRouter`. -/
+def ofEndpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
+    (auth : AuthScheme S U E Cred) (env : Env)
+    (endpoints : List (Endpoint S E Cmd U Env C A))
+    (defaultPolicy : RoutePolicy := {})
+    (cors : Option Cors.Config := none)
+    (rateLimit : Option RateLimitPolicy := none)
+    (proxy : TrustedProxyConfig := {})
+    (trailingSlash : TrailingSlashPolicy := .strict)
+    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
+  Router.of
+    ({ auth, env, endpoints, defaultPolicy, cors, rateLimit } : SubRouter S E Cmd U Env C A Cred).mount
+    (proxy := proxy) (trailingSlash := trailingSlash) (liveCheckSession := liveCheckSession)
+
+def mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
     (router : Router S E Cmd C A) (sub : SubRouter S E Cmd U Env C A Cred) :
     Router S E Cmd C A :=
   let tag := s!"{router.endpoints.length}:{"/" ++ "/".intercalate sub.prefixSegs}"
@@ -492,7 +528,7 @@ def mount {S E : Type} [Tables S] {Cmd : Type → Type v} {U Env C A Cred : Type
 
 /-- Duplicate endpoint names in `router`, if any. Checked at server startup so ambiguous metric
 or route names fail closed. -/
-def duplicateNames {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def duplicateNames {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) : List String :=
   let (_, dups) := router.endpoints.foldl (init := (([] : List String), ([] : List String)))
     fun (seen, dups) ep =>
@@ -503,15 +539,15 @@ def duplicateNames {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
   dups
 
 /-- Normalize a request's path according to `router.trailingSlash`. -/
-def normalizeReq {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (req : Request) : Request :=
   { req with path := router.trailingSlash.normalize req.path }
 
 /-- First mounted endpoint matching `req` (after trailing-slash normalization, with `HEAD` → `GET`
 fallback only onto `allowHead` read-only endpoints). -/
-def findEndpoint {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def findEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (req : Request) :
-    Option (MountedEndpoint S E Cmd C A × RouteProgram.Of S E Cmd C A (RouteResult C A)) :=
+    Option (MountedEndpoint S E Cmd C A × RouteM.Of S E Cmd C A (RouteResult C A)) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
   | some hit => some hit
@@ -524,30 +560,30 @@ def findEndpoint {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
 
 /-- Deduplicated HTTP methods allowed on `segs` across all mounted sub-routers (including `HEAD`
 whenever an `allowHead` `GET` endpoint matches `segs`). -/
-def allowedMethods {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def allowedMethods {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (segs : List String) : List Method :=
   let normSegs := router.trailingSlash.normalize segs
   dedupMethods ((router.endpoints.filter (·.matchPath normSegs)).flatMap fun ep =>
     if ep.allowHead && ep.method == .get then [.get, .head] else [ep.method])
 
 /-- Find a sub-router CORS preflight response for a path matching some mounted endpoint. -/
-def subPreflight? {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def subPreflight? {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (req : Request) : Option Response :=
   let normSegs := router.trailingSlash.normalize req.path
   router.endpoints.findSome? fun ep =>
     if ep.matchPath normSegs then ep.cors.bind (·.preflight? req) else none
 
 /-- What the router makes of a request: the endpoint that matched it, if one did, and the program. -/
-structure Routed (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+structure Routed (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   endpoint : Option (MountedEndpoint S E Cmd C A)
-  program : RouteProgram.Of S E Cmd C A (RouteResult C A)
+  program : RouteM.Of S E Cmd C A (RouteResult C A)
 
-/-- Match `req` once and decide its `RouteProgram`: enforces top-level/sub-router CORS preflight and
+/-- Match `req` once and decide its `Handler`: enforces top-level/sub-router CORS preflight and
 trailing-slash redirect (`308`) before running `findEndpoint` (so preflights and redirects leave
 `endpoint = none` without charging sub-router rate limits), then mounted endpoint policies,
 `405 Method Not Allowed` (`Allow`), and `404`. -/
-def route {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def route {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (req : Request) : Routed S E Cmd C A :=
   match router.cors.bind (·.preflight? req) with
   | some resp => { endpoint := none, program := .done (.response resp) }
@@ -573,13 +609,13 @@ def route {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
             | none => prog
             | some cfg => prog.mapResponse (cfg.apply req) }
 
-/-- The `RouteProgram` for `req`. -/
-def decide {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) : RouteProgram.Of S E Cmd C A (RouteResult C A) :=
+/-- The `Handler` for `req`. -/
+def decide {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) (req : Request) : RouteM.Of S E Cmd C A (RouteResult C A) :=
   (router.route req).program
 
 /-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
-def Routed.rateLimited {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+def Routed.rateLimited {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (routed : Routed S E Cmd C A) (router : Router S E Cmd C A) : Bool :=
   router.rateLimit.isSome || routed.endpoint.any (·.rateLimit.isSome)
 

@@ -12,6 +12,8 @@ public import Lanes.Db.Version
 
 namespace Lanes.Db
 
+open Lanes.Db.Sql
+
 namespace Version
 
 theorem sees_ofCount (n k : Nat) : (ofCount n).sees k = decide (k ≤ n) := by

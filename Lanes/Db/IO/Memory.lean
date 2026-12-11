@@ -24,7 +24,7 @@ function of it (`Memory.Held.txn`, `Memory.Held.declare`, `DbM`). It decides not
   `Migration.ofOps`).
 - `start` takes the program's tables as PostgreSQL's `start` compares them
   (`Memory.Held.declare`), and refuses a program whose calls take more ids than a block.
-- `store` runs typed `DbM` programs directly via `SqlOp` + `decode` with lazy `freshId`, live
+- `store` runs typed `DbM` programs directly via `Sql.Op` + `decode` with lazy `freshId`, live
   change capture, and `Counts` tallies.
 - Its calls run by its driver on each core's loop and on its runner's thread, each calling the
   same reference, at the moment the caller gives.
@@ -35,6 +35,8 @@ function of it (`Memory.Held.txn`, `Memory.Held.declare`, `DbM`). It decides not
 public section
 
 namespace Lanes.Db.Memory
+
+open Lanes.Db.Sql
 
 open Std.Async
 
@@ -117,13 +119,13 @@ private def finish {E α : Type} (counts : Option Counts) (kind : String) (attem
     c.count kind (Tally.ended outcome)
   return outcome
 
-private def runQuery (db : Database) {S E α : Type} [Tables S] (moment : Moment) (q : QueryM S E α)
+private def runQuery (db : Database) {S E α : Type} [DbState S] (moment : Moment) (q : QueryM S E α)
     (kind : String) (counts : Option Counts) : BaseIO (Outcome E α) := do
   let st ← db.held.get
   finish counts kind (some (ended ((runDbMTracked false moment (fun _ => 0) q 0 st.held.state.db).map (·.1))))
 
 /-- One `modifyGet` runs the transaction, takes its ids and keeps what listeners will hear. -/
-private def runTxn (db : Database) {S E α : Type} [Tables S] (moment : Moment) (t : TxnM S E α)
+private def runTxn (db : Database) {S E α : Type} [DbState S] (moment : Moment) (t : TxnM S E α)
     (kind : String) (liveTables : List String) (counts : Option Counts) : BaseIO (Outcome E α) := do
   let hasListeners := !(← db.listeners.isEmpty)
   let trackChanges := !liveTables.isEmpty || hasListeners
@@ -135,7 +137,7 @@ private def runTxn (db : Database) {S E α : Type} [Tables S] (moment : Moment) 
   db.notifyIf didAnnounce
   return outcome
 
-private def watchQuery (db : Database) {S E α : Type} [Tables S] (moment : Moment) (q : QueryM S E α)
+private def watchQuery (db : Database) {S E α : Type} [DbState S] (moment : Moment) (q : QueryM S E α)
     (liveTables : List String) (kind : String) (counts : Option Counts) :
     BaseIO (Outcome E (α × Version × List Span)) := do
   let st ← db.held.get
@@ -143,7 +145,7 @@ private def watchQuery (db : Database) {S E α : Type} [Tables S] (moment : Mome
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
 `db.declareSchema` before serving. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
+def store (db : Database) (S E : Type) [DbState S] (liveTables : List String := []) : Store S E :=
   let driver (counts : Option Counts) :
       Driver S E (fun R => String × TxnM S E R) := {
     query := fun _ kind moment q onDone => do onDone (← db.runQuery moment q kind counts)

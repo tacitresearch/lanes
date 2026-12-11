@@ -193,7 +193,7 @@ private structure AuthTestDb where
   sessions : Db.TableMap Int64 Rows.SessionRow := {}
   deriving DecidableEq
 
-private instance : Db.Tables AuthTestDb := .unstored _
+private instance : Db.DbState AuthTestDb := .vacuous _
 
 private def failuresRef (cfg : Rows.Failures.Config) : Db.TableRef AuthTestDb String Rows.AttemptsRow where
   codec := Rows.Failures.tableCodec cfg
@@ -202,8 +202,8 @@ private def failuresRef (cfg : Rows.Failures.Config) : Db.TableRef AuthTestDb St
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 private def sessionsRef (cfg : Rows.Sessions.Config) : Db.TableRef AuthTestDb Int64 Rows.SessionRow where
   codec := Rows.Sessions.tableCodec cfg
@@ -212,8 +212,8 @@ private def sessionsRef (cfg : Rows.Sessions.Config) : Db.TableRef AuthTestDb In
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 private def runAuth {eff : Db.Effect} {α : Type} (t : Db.DbM eff AuthTestDb String α)
     (db : AuthTestDb) : Except String (α × AuthTestDb) :=

@@ -58,7 +58,7 @@ def checkUnder (vars : Vars) : Bool :=
   match read config vars with
   | .error _ => false
   | .ok cfg =>
-    let script : Check.Model (Nat × Nat) Unit :=
+    let script : Check.Machine (Nat × Nat) Unit :=
       { init := [(0, 12)]
         next := fun (n, left) => if left > 0 then [((), (counterStep cfg n, left - 1))] else [] }
     (Check.search script

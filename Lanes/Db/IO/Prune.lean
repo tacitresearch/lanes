@@ -29,7 +29,7 @@ private def sleepStep_ms : UInt32 := 100
 Every prune runs as a normal `SERIALIZABLE` transaction with `cutoff_ms = now_ms - retention_ms`
 (clamped at `0`). Crash-only: holds no durable state in memory. Calling `Pruner.stop` stops the
 loop promptly and waits for any in-flight prune transaction to finish. -/
-def start {S E : Type} [Tables S] (store : Store S E) (tasks : List (PruneTask S E))
+def start {S E : Type} [DbState S] (store : Store S E) (tasks : List (PruneTask S E))
     (runImmediately : Bool := false) : IO Pruner := do
   if tasks.isEmpty then
     return { stop := pure () }

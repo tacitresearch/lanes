@@ -9,7 +9,7 @@ import Shop.Services.Stripe
 # A shop that charges each order once
 
 Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM` operations:
-- **Placing an order** (`placeOrder`) uses `Keys.once` with `requestHash` payload-mismatch
+- **Placing an order** (`placeOrder`) uses `IdempotencyKeys.once` with `requestHash` payload-mismatch
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnM`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
   with `ShopError.keyPayloadMismatch`.
@@ -54,10 +54,10 @@ lanes_data structure Order where
   table orders key id
 
 lanes_data schema ShopDb where
-  orders : Rows orders
-  charges : Rows (Jobs.JobRow.tableCodec "charges")
-  placed : Rows (Keys.Entry.tableCodec "placed")
-  schedules : Rows (Jobs.JobRow.tableCodec "schedules")
+  orders
+  charges : (Jobs.JobRow.tableCodec "charges")
+  placed : (IdempotencyKeys.Entry.tableCodec "placed")
+  schedules : (Jobs.JobRow.tableCodec "schedules")
 
 /-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, `placed`, and `schedules` tables. -/
 def migrations : List Db.Migration :=
@@ -68,8 +68,8 @@ def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := char
 
 @[simp] theorem charges_ref : charges.ref = ShopDb.chargesRef := rfl
 
-/-- The customers' idempotency keys (`Keys.once` with `requestHash` mismatch detection). -/
-def placed : Keys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.bool }
+/-- The customers' idempotency keys (`IdempotencyKeys.once` with `requestHash` mismatch detection). -/
+def placed : IdempotencyKeys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.bool }
 
 @[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
 

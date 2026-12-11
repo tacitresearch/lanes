@@ -9,7 +9,7 @@ Live HTTP tests for rookery on `Site.serve`:
   restart persistence).
 - `run`: runs against live PostgreSQL 16 when `LANES_POSTGRES` is set — exercises pinned
   `Migration.ofOps` DDL, PRG + `Flash` forms, HTML escaping, SQL-ordered timelines & keyset
-  pagination, bot API Bearer tokens + `Keys.once` idempotency (`201`, `422`, `409`, `429`), v0.1
+  pagination, bot API Bearer tokens + `IdempotencyKeys.once` idempotency (`201`, `422`, `409`, `429`), v0.1
   `/_lanes/live` SSE invalidation + cross-session denial, CSRF/auth rejections, `SIGKILL` restart
   persistence, Argon2id cost-change rehash via the store's `query`, and 5-failure lockout + expiry.
 -/

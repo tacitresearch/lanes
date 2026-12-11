@@ -70,7 +70,7 @@ def Session.withQueryOnly {α : Type} (s : Session) (action : IO α) : IO α := 
 
 /-- Run a typed `DbM` attempt to its end, its fresh ids those the call's earlier attempts drew
 (`CallFlow.takeId`), then drawn and recorded (`CallFlow.recordId`). -/
-partial def Session.attemptDbM {eff : Effect} {S E α : Type} [Tables S] (s : Session)
+partial def Session.attemptDbM {eff : Effect} {S E α : Type} [DbState S] (s : Session)
     (query trackLive : Bool) (moment : Moment)
     (memo : IO.Ref CallFlow.RetryState) (drawOne : BaseIO (Option Int64)) :
     Next eff S E α → IO (AttemptOutcome E α)

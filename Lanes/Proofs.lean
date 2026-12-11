@@ -35,7 +35,7 @@ public import Lanes.Db.LeaseSound
 public import Lanes.Db.LeaseTasksSound
 public import Lanes.Db.LeaseTxnSound
 public import Lanes.Db.MigrationSound
-public import Lanes.Db.OnceSound
+public import Lanes.Db.IdempotencySound
 public import Lanes.Lib.Encoding.DerSound
 public import Lanes.Lib.Encoding.Json.BasicSound
 public import Lanes.Lib.Encoding.Json.ParserSound

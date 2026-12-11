@@ -46,8 +46,8 @@ lanes_data structure OAuthDummyRow where
   table oauth_dummy key id
 
 lanes_data schema OAuthDummyDb where
-  dummy : Rows oauth_dummy
-  oauthStates : Rows (Auth.Rows.OAuthStates.tableCodec {})
+  dummy : oauth_dummy
+  oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
 
 lanes_data inductive OAuthCmd : Type → Type where
   | claimState (state : String) (expires_ms : Int64) : OAuthCmd Bool
@@ -590,7 +590,7 @@ def signInRecover (s : State) : State :=
 
 /-- Each input of `inputs` fed at most once, in any order, beside the outputs emitted so far. -/
 def check (inputs : List In) (reached : List (String × (State → List Out → Bool))) :=
-  let m : Check.Model (State × (List In × List Out)) (Option In) := {
+  let m : Check.Machine (State × (List In × List Out)) (Option In) := {
     init := [({}, (inputs, []))]
     next := fun (s, left, outs) =>
       let ins := left.eraseDups.map fun x =>

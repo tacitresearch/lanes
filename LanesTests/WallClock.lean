@@ -99,7 +99,7 @@ def World.allow {D : Type} (clock : Rpc.Server D Unit Nat Empty) (w : World D) (
 def World.see {D : Type} (clock : Rpc.Server D Unit Nat Empty) (w : World D) : Out → World D
   | .ask q => (w.1, w.2.1, (clock.step w.2.2 (.call ⟨q, 0, ()⟩)).getD w.2.2)
 
-def model {D : Type} (floor : Bool) (clock : Rpc.Server D Unit Nat Empty) : Check.Model (World D) In where
+def model {D : Type} (floor : Bool) (clock : Rpc.Server D Unit Nat Empty) : Check.Machine (World D) In where
   init := [({}, [], clock.start)]
   next w := (([.issue] : List In) ++ (List.range checks).map In.check
       ++ w.2.2.pending.flatMap fun q => times.map (In.time q)).filterMap fun (x : In) =>

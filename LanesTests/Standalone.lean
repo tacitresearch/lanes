@@ -21,11 +21,11 @@ structure JobsDb (_name : String) where
 
 instance {name : String} : EmptyCollection (JobsDb name) := ⟨⟨∅⟩⟩
 instance {name : String} : Inhabited (JobsDb name) := ⟨⟨∅⟩⟩
-instance {name : String} : Tables (JobsDb name) where
-  Rep db raw := (JobRow.tableCodec name).Represents db.jobs raw
+instance {name : String} : DbState (JobsDb name) where
+  Stores raw db := (JobRow.tableCodec name).Represents db.jobs raw
   schema := [(JobRow.tableCodec name).table]
   clearUnlogged := id
-  rep_clearUnlogged h :=
+  stores_clearUnlogged h :=
     TableCodec.Represents.clearUnlogged (c := JobRow.tableCodec name) [(JobRow.tableCodec name).table] rfl h
 
 def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow where
@@ -35,8 +35,8 @@ def jobsRef (name : String) : TableRef (JobsDb name) Int64 JobRow where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h
-  rep_set _ _ _ _ _ hm _ _ := hm
+  stores_get _ _ h := h
+  stores_set _ _ _ _ _ hm _ _ := hm
 
 theorem jobs_keyIndexed {W : Type} (name : String) (payload : Payload W) :
     Queue.KeyIndexed ({ ref := jobsRef name, payload } : Queue (JobsDb name) W) :=

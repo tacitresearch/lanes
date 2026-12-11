@@ -134,7 +134,7 @@ structure Config where
 variable (cfg : Config)
 
 /-- A user's sessions, so that an application can count and close them. -/
-def byUser : Index := { name := "by_user", columns := [1] }
+def byUser : Sql.Index := { name := "by_user", columns := [1] }
 
 def table : TableCodec Int64 SessionRow where
   table := { name := cfg.name, key := 1,
@@ -170,21 +170,21 @@ def colUser {K : Type} {t : TableCodec K SessionRow}
     (hget : ∀ s, (t.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
     (hset : ∀ s u, (t.toRow s).set 1 (.text u) = t.toRow { s with user := u } := by
       intro s u; rfl)
-    (hvalid : 1 < t.table.columns.length := by decide) : ColOf t String :=
-  ColOf.of t 1 "account" (·.user) (fun s u => { s with user := u }) hget hset hvalid
+    (hvalid : 1 < t.table.columns.length := by decide) : Column t String :=
+  Column.of t 1 "account" (·.user) (fun s u => { s with user := u }) hget hset hvalid
 
 /-- Create a session under `id`; returns `false` if `id` is already taken. -/
-def create {Db E : Type} [Tables Db] (ref : TableRef Db Int64 SessionRow)
+def create {Db E : Type} [DbState Db] (ref : TableRef Db Int64 SessionRow)
     (id : Int64) (user : String) (now_s : Int64) : TxnM Db E Bool :=
   ref.insert { id, user, started_s := now_s, used_s := now_s }
 
 /-- Close a session: its token lets nobody in again. -/
-def close {Db E : Type} [Tables Db] (ref : TableRef Db Int64 SessionRow) (id : Int64) : TxnM Db E Unit :=
+def close {Db E : Type} [DbState Db] (ref : TableRef Db Int64 SessionRow) (id : Int64) : TxnM Db E Unit :=
   discard <| ref.delete id
 
 /-- Return the user of an open, live session at `now_s`, updating `used_s` when past `touch_s`,
 or closing the row and returning `none` if the session has expired. -/
-def accepts {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db Int64 SessionRow)
+def accepts {Db E : Type} [DbState Db] (cfg : Config) (ref : TableRef Db Int64 SessionRow)
     (id : Int64) (now_s : Int64) : TxnM Db E (Option String) := do
   match ← ref.get id with
   | some r =>
@@ -200,14 +200,14 @@ def accepts {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db Int64 Se
 
 /-- Read-only check returning the user of an open, live session at `now_s` (marks nothing used and
 closes nothing). Works in both `QueryM` and `TxnM`. -/
-def holder {Db E : Type} [Tables Db] {eff : Effect} (cfg : Config) (ref : TableRef Db Int64 SessionRow)
+def holder {Db E : Type} [DbState Db] {eff : Effect} (cfg : Config) (ref : TableRef Db Int64 SessionRow)
     (id : Int64) (now_s : Int64) : DbM eff Db E (Option String) := do
   match ← ref.get id with
   | some r => return if SessionRow.live cfg r (max now_s r.used_s) then some r.user else none
   | none => return none
 
 /-- A user's open sessions, at most `limit`, ordered by primary key (`id`). -/
-def ofUser {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db Int64 SessionRow)
+def ofUser {Db E : Type} [DbState Db] {eff : Effect} (ref : TableRef Db Int64 SessionRow)
     (user : String) (limit : Nat)
     (hget : ∀ s, (ref.codec.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
     (hset : ∀ s u, (ref.codec.toRow s).set 1 (.text u) =
@@ -224,17 +224,17 @@ namespace Failures
 
 abbrev tableCodec (cfg : Config) : TableCodec String AttemptsRow := table cfg
 
-def readRow {Db E : Type} [Tables Db] {eff : Effect} (ref : TableRef Db String AttemptsRow)
+def readRow {Db E : Type} [DbState Db] {eff : Effect} (ref : TableRef Db String AttemptsRow)
     (user : String) : DbM eff Db E AttemptsRow := do
   return ((← ref.get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
 
 /-- Whether `user` is actively locked at `now_s`. Works in both `QueryM` and `TxnM`. -/
-def locked {Db E : Type} [Tables Db] {eff : Effect} (cfg : Config) (ref : TableRef Db String AttemptsRow)
+def locked {Db E : Type} [DbState Db] {eff : Effect} (cfg : Config) (ref : TableRef Db String AttemptsRow)
     (user : String) (now_s : Int64) : DbM eff Db E Bool := do
   return isLocked cfg (← readRow ref user) now_s
 
 /-- Record a failed log-in at `now_s` and return the resulting attempt counter. -/
-def failed {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db String AttemptsRow)
+def failed {Db E : Type} [DbState Db] (cfg : Config) (ref : TableRef Db String AttemptsRow)
     (user : String) (now_s : Int64) : TxnM Db E Attempts := do
   let r := failRow cfg user (← readRow ref user) now_s
   discard <| ref.upsert r
@@ -242,14 +242,14 @@ def failed {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db String At
 
 /-- Record a successful log-in at `now_s`: resets unlocked or expired rows while keeping an active
 lock intact. -/
-def succeeded {Db E : Type} [Tables Db] (cfg : Config) (ref : TableRef Db String AttemptsRow)
+def succeeded {Db E : Type} [DbState Db] (cfg : Config) (ref : TableRef Db String AttemptsRow)
     (user : String) (now_s : Int64) : TxnM Db E Unit := do
   let r ← readRow ref user
   let next := succeedRow cfg user r now_s
   if r != next then
     discard <| ref.upsert next
 
-def unlock {Db E : Type} [Tables Db] (ref : TableRef Db String AttemptsRow) (user : String) :
+def unlock {Db E : Type} [DbState Db] (ref : TableRef Db String AttemptsRow) (user : String) :
     TxnM Db E Unit :=
   discard <| ref.upsert (AttemptsRow.of user Auth.Attempts.unlock)
 
@@ -294,16 +294,16 @@ def colExpires {K : Type} {t : TableCodec K OAuthStateRow}
     (hget : ∀ r, (t.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
     (hset : ∀ r ms, (t.toRow r).set 1 (.int ms) = t.toRow { r with expires_ms := ms } := by
       intro r ms; rfl)
-    (hvalid : 1 < t.table.columns.length := by decide) : ColOf t Int64 :=
-  ColOf.of t 1 "expires_ms" (·.expires_ms) (fun r ms => { r with expires_ms := ms }) hget hset hvalid
+    (hvalid : 1 < t.table.columns.length := by decide) : Column t Int64 :=
+  Column.of t 1 "expires_ms" (·.expires_ms) (fun r ms => { r with expires_ms := ms }) hget hset hvalid
 
 /-- Atomically claim `state` until `expires_ms`; returns `true` iff `state` was unclaimed. -/
-def claim {Db E : Type} [Tables Db] (ref : TableRef Db String OAuthStateRow)
+def claim {Db E : Type} [DbState Db] (ref : TableRef Db String OAuthStateRow)
     (state : String) (expires_ms : Int64) : TxnM Db E Bool :=
   ref.insert { state, expires_ms }
 
 /-- Delete expired OAuth callback state rows with `expires_ms < cutoff_ms`. -/
-def pruneBefore {Db E : Type} [Tables Db] (ref : TableRef Db String OAuthStateRow)
+def pruneBefore {Db E : Type} [DbState Db] (ref : TableRef Db String OAuthStateRow)
     (cutoff_ms : Int64)
     (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
     (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
@@ -312,7 +312,7 @@ def pruneBefore {Db E : Type} [Tables Db] (ref : TableRef Db String OAuthStateRo
   ref.deleteWhereCount ((colExpires hget hset hvalid).lt cutoff_ms)
 
 /-- Background pruner task (`App.Spec.prunes`) deleting expired OAuth state rows. -/
-def pruneTask {S E : Type} [Tables S] (ref : TableRef S String OAuthStateRow)
+def pruneTask {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
     (name : String := "prune.oauth_states") (interval_ms : Nat := 60_000)
     (retention_ms : Nat := 0)
     (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)

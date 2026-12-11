@@ -73,7 +73,7 @@ def kept {β : Type} (statements_max : Nat) (m : Std.HashMap String β) (sql : S
 /-! ## Typed `DbM` attempt (`Stage`) -/
 
 /-- Eliminate `.bothK` structurally into sequential `DbM.bind` steps for local SQLite execution. -/
-def flattenDbM {eff : Effect} {S E α : Type} [Tables S] : DbM eff S E α → DbM eff S E α
+def flattenDbM {eff : Effect} {S E α : Type} [DbState S] : DbM eff S E α → DbM eff S E α
   | .pure a => .pure a
   | .abort e => .abort e
   | .moment k => .moment fun m => flattenDbM (k m)
@@ -89,17 +89,17 @@ inductive AttemptOutcome (E A : Type) where
   | needRefill
 
 /-- What a `DbM` attempt waits for on a SQLite connection. -/
-inductive Stage (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
-  | begun {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
+inductive Stage (eff : Effect) (S E A : Type) [DbState S] : Type 1 where
+  | begun {β : Type} (sql : Sql.Op) (decode : Sql.Result → Except String β)
       (k : β → DbM eff S E A) (idIdx : Nat) (seen : Seen) (changes : List Change) (spans : List Span)
-  | op {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β)
+  | op {β : Type} (sql : Sql.Op) (decode : Sql.Result → Except String β)
       (k : β → DbM eff S E A) (idIdx : Nat) (seen : Seen) (changes : List Change) (spans : List Span)
   | commit (a : A) (changes : List Change) (spans : List Span)
   | rollback (ended : Attempt E (A × List Change × List Span))
   | rollbackForIds
 
 /-- Next action for a `DbM` attempt on a SQLite connection. -/
-inductive Next (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
+inductive Next (eff : Effect) (S E A : Type) [DbState S] : Type 1 where
   | send (request : Request) (stage : Stage eff S E A)
   | needId (inTxn : Bool) (k : Int64 → DbM eff S E A) (idIdx : Nat)
       (seen : Seen) (changes : List Change) (spans : List Span)
@@ -108,7 +108,7 @@ inductive Next (eff : Effect) (S E A : Type) [Tables S] : Type 1 where
 
 namespace Stage
 
-variable {eff : Effect} {S E A : Type} [Tables S]
+variable {eff : Effect} {S E A : Type} [DbState S]
 
 def stopped (inTxn : Bool) (ended : Attempt E (A × List Change × List Span)) :
     Next eff S E A :=
@@ -172,7 +172,7 @@ def next (query trackLive : Bool) (moment : Moment) :
     | .ok (res, retRows) =>
       match decode res with
       | .ok v =>
-        let spans' := spans ++ SqlOp.spans sql
+        let spans' := spans ++ Sql.Op.spans sql
         let changes' := if trackLive then changes ++ sql.changes seen.change res retRows else changes
         let seen' := if trackLive then seen.after sql res retRows else seen
         advance query trackLive moment true idIdx seen' changes' spans' (k v)
@@ -217,7 +217,7 @@ theorem advance_open (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (
     · exact stopped_open inTxn (ended := .refused _) (by simp)
   | bothK _ _ _ _ _ _ => exact stopped_open inTxn (ended := .error _) (by simp)
 
-theorem replySqlOp_error {o : SqlOp} {trackLive : Bool} {r : Answer}
+theorem replySqlOp_error {o : Sql.Op} {trackLive : Bool} {r : Answer}
     {ended : Attempt E (A × List Change × List Span)}
     (h : Sql.replySqlOp o trackLive r = .error ended) : ∀ p, ended ≠ .committed p := by
   intro p

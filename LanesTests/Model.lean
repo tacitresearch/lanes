@@ -39,7 +39,7 @@ private theorem even_refines_nat_via_trans :
     Refines evenSpec natSpec (fun a c => ∃ b, (a % 2 = 0 ∧ b = a / 2) ∧ b = c) :=
   even_refines_nat.trans (Refines.id natSpec)
 
-/-! ### LeadsTo (WF1 + induction) -/
+/-! ### Lanes.Model.LeadsTo (WF1 + induction) -/
 
 private def countdownSpec : Spec Nat Unit where
   init _ := True
@@ -49,9 +49,9 @@ private def countdownDue (n : Nat) (_ : Unit) : Prop := n > 0
 private def countdownTakes (_ _ : Unit) : Prop := True
 
 private theorem countdown_step (k : Nat) :
-    LeadsTo countdownSpec countdownDue countdownTakes
+    Lanes.Model.LeadsTo countdownSpec countdownDue countdownTakes
       (fun n => n = k + 1) (fun n => n = k) :=
-  LeadsTo.ensures_of_invariant (I := fun _ => True) (fun _ _ => trivial) ()
+  Lanes.Model.LeadsTo.ensures_of_invariant (I := fun _ => True) (fun _ _ => trivial) ()
     (fun _ _ _ _ hP _ htr => by
       rcases htr with ⟨_, rfl⟩
       exact .inr (by omega))
@@ -61,15 +61,15 @@ private theorem countdown_step (k : Nat) :
       omega)
 
 private theorem countdown_reaches_zero :
-    LeadsTo countdownSpec countdownDue countdownTakes (fun _ => True) (fun n => n = 0) :=
-  LeadsTo.induction id fun k => by
+    Lanes.Model.LeadsTo countdownSpec countdownDue countdownTakes (fun _ => True) (fun n => n = 0) :=
+  Lanes.Model.LeadsTo.induction id fun k => by
     cases k with
     | zero =>
-      exact LeadsTo.of_invariant (I := fun _ => True) (fun _ _ => trivial)
+      exact Lanes.Model.LeadsTo.of_invariant (I := fun _ => True) (fun _ _ => trivial)
         (fun _ _ h => .inl h.2)
     | succ k =>
       have hstep := countdown_step k
-      refine LeadsTo.mono_of_invariant (I := fun _ => True) (fun _ _ => trivial)
+      refine Lanes.Model.LeadsTo.mono_of_invariant (I := fun _ => True) (fun _ _ => trivial)
         (fun _ _ h => h.2) (fun _ _ hn => .inr ⟨trivial, by dsimp; omega⟩) hstep
 
 /-! ### A model, searched -/
@@ -78,7 +78,7 @@ private def counterStep (s : Nat) : Bool → Nat × List Nat
   | true => (s + 1, [s + 1])
   | false => (s, [])
 
-private def counterModel : Lanes.Check.Model Nat Bool where
+private def counterModel : Lanes.Check.Machine Nat Bool where
   init := [0]
   next n := if n < 2 then [(true, n + 1)] else []
 
@@ -99,7 +99,7 @@ private theorem counter_search_sound_bridge
 /-! ### A component beside its environment, and a server's runs -/
 
 /-- The counter beside a budget that allows one more input while it is not spent. -/
-private def boundedCounterModel : Lanes.Check.Model (Nat × Nat) Bool where
+private def boundedCounterModel : Lanes.Check.Machine (Nat × Nat) Bool where
   init := [(0, 2)]
   next := fun (s, rem) =>
     if rem > 0 then [(true, ((counterStep s true).1, rem - 1))] else []
@@ -161,16 +161,16 @@ def tests : List (String × Bool) :=
 /-- info: 'Lanes.Model.LeadsTo.induction' depends on axioms: [Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Model.LeadsTo.induction
 
-/-- info: 'Lanes.Check.Model.reachable_iff_constrainedSpec' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_constrainedSpec
+/-- info: 'Lanes.Check.Machine.reachable_iff_constrainedSpec' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Check.Machine.reachable_iff_constrainedSpec
 
-/-- info: 'Lanes.Check.Model.reachable_iff_toSpec' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Check.Model.reachable_iff_toSpec
+/-- info: 'Lanes.Check.Machine.reachable_iff_toSpec' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Check.Machine.reachable_iff_toSpec
 
 /-- info: 'Lanes.Check.search_sound_toSpec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.search_sound_toSpec
 
-/-- info: 'Lanes.Check.Model.Run.fair_iff_toSpec' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Model.Run.fair_iff_toSpec
+/-- info: 'Lanes.Check.Machine.Run.fair_iff_toSpec' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Machine.Run.fair_iff_toSpec
 
 end LanesTests.Model

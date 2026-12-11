@@ -30,7 +30,7 @@ the runs are written by hand (`oracles/README.md`).
 
 @[expose] public section
 
-namespace Lanes.Idempotent
+namespace Lanes.Outside.Idempotent
 
 structure Keyed (K Q : Type) where
   key : Option K
@@ -47,7 +47,7 @@ structure Slot (K Q A : Type) where
 
 /-- How a call is answered: from slot `slot`, as the call that made it (`first`) or as a
 repeat, with the same request as the first (`same`) or another, which only a refusal answers. -/
-structure Route where
+structure CallSlot where
   call : Nat
   slot : Nat
   first : Bool
@@ -56,7 +56,7 @@ structure Route where
 
 structure State (K Q A S : Type) where
   slots : List (Slot K Q A)
-  routes : List Route
+  routes : List CallSlot
   inner : S
   deriving DecidableEq, Repr, Hashable
 
@@ -236,7 +236,7 @@ theorem Holds.at_most_once {good : Option K × Q → Prop} {d : State K Q A S} (
 /-- A repeat is answered as the first was, or refused: an answer the model allows to a call
 whose slot was answered before is that answer, or a refusal of a repeat. -/
 theorem answer_repeat (inner : Rpc.Server S Q A E) (refusal : A → Bool)
-    {d d' : State K Q A S} {call : Nat} {a first : A} {r : Route} {slot : Slot K Q A}
+    {d d' : State K Q A S} {call : Nat} {a first : A} {r : CallSlot} {slot : Slot K Q A}
     (hroute : d.routes.find? (·.call == call) = some r) (hslot : d.slots[r.slot]? = some slot)
     (hfirst : slot.result = some first)
     (h : (server inner refusal).answer d call a = some d') :
@@ -252,4 +252,4 @@ theorem answer_repeat (inner : Rpc.Server S Q A E) (refusal : A → Bool)
       · next heq => exact .inl heq
       · simp at h
 
-end Lanes.Idempotent
+end Lanes.Outside.Idempotent

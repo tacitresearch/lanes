@@ -20,7 +20,7 @@ runs the migration's function, and then refuses the table as it was before.
 
 namespace LanesTests.Migration
 
-open Lanes Lanes.Db Lanes.Find
+open Lanes Lanes.Db Lanes.Db.Sql Lanes.Find
 
 def notesV1 : Table :=
   { name := "notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
@@ -30,10 +30,10 @@ def notesV2 : Table := { notesV1 with columns := notesV1.columns ++ [{ name := "
 def addStars : Db.Migration := .addColumn "0002_stars.sql" notesV1 { name := "stars", ty := .int } (.int 0)
 
 /-- Every note has its two columns. -/
-def Before (db : Raw) : Prop := ∀ r ∈ db.rows "notes", r.length = 2
+def Before (db : Sql.State) : Prop := ∀ r ∈ db.rows "notes", r.length = 2
 
 /-- Every note has its three columns, and stars of 0. -/
-def After (db : Raw) : Prop := ∀ r ∈ db.rows "notes", r.length = 3 ∧ r[2]? = some (.int 0)
+def After (db : Sql.State) : Prop := ∀ r ∈ db.rows "notes", r.length = 3 ∧ r[2]? = some (.int 0)
 
 instance : DecidablePred Before := fun db => inferInstanceAs (Decidable (∀ r ∈ db.rows "notes", _))
 instance : DecidablePred After := fun db => inferInstanceAs (Decidable (∀ r ∈ db.rows "notes", _))
@@ -47,12 +47,12 @@ theorem addStars_keeps : addStars.Keeps Before After := by
   rw [List.getElem?_append_right (by omega), hl]
   rfl
 
-def before : Db.Invariant Raw := { name := "every note has two columns", holds := Before }
-def after : Db.Invariant Raw := { name := "every note has three columns, and stars of 0", holds := After }
+def before : Db.Invariant Sql.State := { name := "every note has two columns", holds := Before }
+def after : Db.Invariant Sql.State := { name := "every note has three columns, and stars of 0", holds := After }
 
-def aNote : Db.Invariant Raw := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
+def aNote : Db.Invariant Sql.State := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
 
-def problem (m : Db.Migration) (reaches : List (Db.Invariant Raw) := [aNote]) : Migration.Problem :=
+def problem (m : Db.Migration) (reaches : List (Db.Invariant Sql.State) := [aNote]) : Migration.Problem :=
   .of m [before] [after] [notesV1] (reaches := reaches)
 
 def kept : Report := (problem addStars).run
@@ -67,7 +67,7 @@ def oneKey : Report :=
             .transformRows notesV1.name (fun r => .int 0 :: r.drop 1) "" ""] }).run
 
 /-- A migration that changes no row of a database the old invariant holds of. -/
-def nothing : Report := (Migration.Problem.of { name := addStars.name, tables := [] } [before] [before] [notesV1]).run
+def nothing : Report := (Migration.Problem.of { name := addStars.name, before := [] } [before] [before] [notesV1]).run
 
 def unreached : Report :=
   (problem addStars [{ name := "nine notes", holds := fun db => (db.rows "notes").length ≥ 9 }]).run
@@ -75,7 +75,7 @@ def unreached : Report :=
 /-- Notes whose bodies are unique: an index, and nothing else, added. -/
 def notesUnique : Table := { notesV1 with indexes := [{ name := "by_body", columns := [1], unique := true }] }
 
-def uniqueBodies : Db.Invariant Raw where
+def uniqueBodies : Db.Invariant Sql.State where
   name := "no two notes have one body"
   holds db := ((db.rows "notes").map (·[1]?)).eraseDups.length == (db.rows "notes").length
 
@@ -143,7 +143,7 @@ lanes_data structure NoteV1 where
   table notesV1Table "notes" key id
 
 lanes_data schema NotesV1Db where
-  notes : Rows notesV1Table
+  notes : notesV1Table
 
 lanes_data structure NoteV2 where
   id : Int64
@@ -153,7 +153,7 @@ lanes_data structure NoteV2 where
   table notesV2Table "notes" key id
 
 lanes_data schema NotesV2Db where
-  notes : Rows notesV2Table
+  notes : notesV2Table
 
 theorem notesV1Table_eq : notesV1Table.table = notesV1 := rfl
 theorem notesV2Table_eq : notesV2Table.table = notesV2 := rfl
@@ -270,8 +270,8 @@ def evolveNotesDb (s₁ : NotesV1Db) : NotesV2Db where
 
 theorem addStars_typed_keeps :
     addStars.Keeps
-      (fun raw => ∃ s₁ : NotesV1Db, Tables.Rep s₁ raw ∧ InvV1 s₁)
-      (fun raw => ∃ s₂ : NotesV2Db, Tables.Rep s₂ raw ∧ InvV2 s₂) := by
+      (fun raw => ∃ s₁ : NotesV1Db, DbState.Stores raw s₁ ∧ InvV1 s₁)
+      (fun raw => ∃ s₂ : NotesV2Db, DbState.Stores raw s₂ ∧ InvV2 s₂) := by
   rintro raw ⟨s₁, hrep₁, hinv₁⟩
   refine ⟨evolveNotesDb s₁, ⟨⟨?_, ?_, ?_⟩⟩, ?_⟩
   · rw [notesV2Table.table_name, addStars.holds_apply]
@@ -305,12 +305,12 @@ theorem addStars_typed_keeps :
     obtain ⟨hid, hlen⟩ := hinv₁ k' n₁ hget₁
     exact ⟨hid, hlen, Int.le_refl 0⟩
 
-theorem notesV2_invariant_sql_after_migration {w₀ : DbM.Store.Snapshot Raw}
-    (hreach₁ : (DbM.Store.sqlSpec specV1.alphabet (Raw.empty NotesV1Db.schema)).Reachable w₀) :
-    (DbM.Store.sqlSpec specV2.alphabet (addStars.apply w₀.db)).Invariant
-      (fun w => ∃ s₂ : NotesV2Db, Tables.Rep s₂ w.db ∧ InvV2 s₂) :=
+theorem notesV2_invariant_sql_after_migration {w₀ : DbM.Semantics.Snapshot Sql.State}
+    (hreach₁ : (DbM.Semantics.sqlSpec specV1.alphabet (Sql.State.empty NotesV1Db.schema)).Reachable w₀) :
+    (DbM.Semantics.sqlSpec specV2.alphabet (addStars.apply w₀.db)).Invariant
+      (fun w => ∃ s₂ : NotesV2Db, DbState.Stores w.db s₂ ∧ InvV2 s₂) :=
   App.Spec.invariant_sql_after_migration
-    NotesV1Db.rep_empty (fun _ _ h => nomatch h) specV1_preserves
+    NotesV1Db.stores_empty (fun _ _ h => nomatch h) specV1_preserves
     hreach₁ addStars_typed_keeps specV2_preserves
     (fun s h => by cases s; exact h)
     (fun s h => by cases s; exact h)
@@ -381,18 +381,18 @@ def tests : List (String × Bool) :=
             && gotOk
         | _ => false
       | _ => false),
-    ("migration: MigrationOp.createSequence compiles CREATE SEQUENCE for PostgreSQL and empty SQL for SQLite without altering schema or Raw",
+    ("migration: MigrationOp.createSequence compiles CREATE SEQUENCE for PostgreSQL and empty SQL for SQLite without altering schema or Sql.State",
       let mSeq := Db.Migration.ofOps "0001_seq.sql" [.createSequence, .createSequence "custom_ids" 256]
       let pg := Db.Migration.postgresFiles [mSeq]
       let sq := Db.Migration.sqliteFiles [mSeq]
-      let seed : Raw := { tables := [("notes", [[.int 1, .text "a"]])] }
+      let seed : Sql.State := { tables := [("notes", [[.int 1, .text "a"]])] }
       pg == [("0001_seq.sql",
         "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;\n" ++
         "CREATE SEQUENCE \"custom_ids\" AS bigint INCREMENT BY 256 MINVALUE 1 NO CYCLE;\n")]
         && sq == [("0001_seq.sql", "")]
         && mSeq.schema [notesV1] == [notesV1]
         && mSeq.apply seed == seed),
-    ("migration: Db.Migration.ofSchema matches Tables.schema under runSchema and Memory.Held.declare",
+    ("migration: Db.Migration.ofSchema matches DbState.schema under runSchema and Memory.Held.declare",
       let m := Db.Migration.ofSchema "0001_init.sql" NotesV2Db.schema [.createSequence]
       let h := Memory.Held.migrate [m] { state := { db := {}, next := 0 } }
       Db.Migration.runSchema [m] == NotesV2Db.schema

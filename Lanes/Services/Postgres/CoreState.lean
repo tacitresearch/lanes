@@ -39,10 +39,10 @@ inductive Database.Target where
 
 def migrationsLock : Nat := 7406223
 
-def createStatements (schema : Schema) (sequences : List Sql.Sequence) : List Statement :=
+def createStatements (schema : Db.Sql.Schema) (sequences : List Sql.Sequence) : List Statement :=
   schema.flatMap Sql.create ++ sequences.map (·.create)
 
-def resetStatements (schema : Schema) (names : List String) (sequences : List Sql.Sequence) :
+def resetStatements (schema : Db.Sql.Schema) (names : List String) (sequences : List Sql.Sequence) :
     List (String × List (Option String)) :=
   let drops := (schema.map fun t => (s!"DROP TABLE IF EXISTS {Sql.quote t.name} CASCADE", []))
     ++ sequences.map fun q => (s!"DROP SEQUENCE IF EXISTS {Sql.quote q.name}", [])

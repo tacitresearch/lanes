@@ -14,6 +14,8 @@ public import Lanes.Lib.Encoding.Base64
 
 namespace Lanes.Db.Live
 
+open Lanes.Db.Sql
+
 open Lanes.Db
 
 def b64 (b : ByteArray) : String := Base64.encode .rawUrl b
@@ -52,7 +54,7 @@ def change? (s : String) : Option Change :=
   | table :: cells => do some { table, cells := ← cells.mapM cell? }
   | [] => none
 
-def cond : SqlCond → String
+def cond : Sql.Cond → String
   | .eq v => "e" ++ value v
   | .ne v => "N" ++ value v
   | .gt v => "g" ++ value v
@@ -65,7 +67,7 @@ def cond : SqlCond → String
   | .ilike p => "K" ++ b64 p.toUTF8
   | .anyOf vs => "m" ++ ",".intercalate (vs.map value)
 
-@[no_expose] def cond? (s : String) : Option SqlCond :=
+@[no_expose] def cond? (s : String) : Option Sql.Cond :=
   match s.toList with
   | 'e' :: v => .eq <$> value? (String.ofList v)
   | 'N' :: v => .ne <$> value? (String.ofList v)

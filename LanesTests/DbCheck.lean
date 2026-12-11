@@ -18,7 +18,7 @@ lanes_data structure CounterRow where
   table counters key name
 
 lanes_data schema CounterDb where
-  counters : Rows counters
+  counters
 
 deriving instance Hashable for CounterDb
 

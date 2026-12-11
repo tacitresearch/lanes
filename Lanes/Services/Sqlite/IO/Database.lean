@@ -41,7 +41,7 @@ public section
 
 namespace Lanes.Sqlite
 
-open Std.Async Lanes.Db
+open Std.Async Lanes.Db Lanes.Db.Sql
 
 /-- Every limit and wait of a database. -/
 structure Config where
@@ -227,7 +227,7 @@ private def runNoIdsTxn {α : Type} (db : Database) (t : TxnM Store.IdsDb String
 
 /-- Execute a typed `DbM` program on SQLite with `PRAGMA query_only = ON` on read-only runs,
 lazy retry-memoized `freshId` (`CallFlow.takeId`), conflict retry/backoff, and live announcements. -/
-private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (query : Bool)
+private def runDbM {eff : Effect} {S E α : Type} [DbState S] (db : Database) (query : Bool)
     (moment : Moment) (t : DbM eff S E α) (kind : String) (liveTables : List String) :
     Async (Outcome E (α × List Span)) := do
   let ended (outcome : Outcome E (α × List Span)) : BaseIO (Outcome E (α × List Span)) := do
@@ -275,7 +275,7 @@ private def runDbM {eff : Effect} {S E α : Type} [Tables S] (db : Database) (qu
   ended (.failed .unavailable)
 
 /-- The version is read before `BEGIN DEFERRED`, so the snapshot is at least it. -/
-private def watchQuery {S E α : Type} [Tables S] (db : Database) (moment : Moment) (q : QueryM S E α)
+private def watchQuery {S E α : Type} [DbState S] (db : Database) (moment : Moment) (q : QueryM S E α)
     (liveTables : List String) (kind : String) : Async (Outcome E (α × Version × List Span)) := do
   let ver := (← db.live.get).commits
   return liveChecked liveTables <|
@@ -370,7 +370,7 @@ def close (db : Database) : IO Unit := do
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
 `db.prepareSchema` before serving. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E :=
+def store (db : Database) (S E : Type) [DbState S] (liveTables : List String := []) : Store S E :=
   let calls : Store.Calls S E := {
     txn := fun kind moment t => do return (← db.runDbM false moment t kind liveTables).map (·.1)
     query := fun kind moment q => do return (← db.runDbM true moment q kind []).map (·.1)

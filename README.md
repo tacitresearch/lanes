@@ -72,7 +72,7 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
   defaultPolicy := some .api
   endpoints := [
     Http.Endpoint.read "get-profile" Routes.profile .required fun handle () _ me =>
-      Http.RouteProgram.withQuery (loadProfile me.user handle) (fun
+      Http.RouteM.withQuery (loadProfile me.user handle) (fun
         | .ok p    => pure (Http.Response.json (toJson p))
         | .error _ => pure (Http.Response.json (jsonObj [("error", "not_found")]) 404)),
     Http.Endpoint.write "create-post" Routes.createPost .required fun () () ctx me => ... ]
@@ -106,9 +106,9 @@ Fix it, prove local preservation per command with `db_wp`, and Lanes lifts it ac
 
 ```lean
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (spec config).alphabet (Db.Raw.empty CounterDb.schema)).Invariant
-      (fun w => ∃ db : CounterDb, Tables.Rep db w.db ∧ Within config db) :=
-  App.Spec.invariant_sql CounterDb.rep_empty first_keeps
+    (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty CounterDb.schema)).Invariant
+      (fun w => ∃ db : CounterDb, DbState.Stores db w.db ∧ Within config db) :=
+  App.Spec.invariant_sql CounterDb.stores_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
 ```
 

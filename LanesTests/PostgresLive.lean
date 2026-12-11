@@ -26,7 +26,7 @@ namespace LanesTests.PostgresLive
 open Lanes Lanes.Postgres Std.Async
 
 /-- A `DbM` call on `db`'s runner, at the moment read now. -/
-def run (db : Database) {eff : Db.Effect} {S E α : Type} [Db.Tables S] (kind : String)
+def run (db : Database) {eff : Db.Effect} {S E α : Type} [Db.DbState S] (kind : String)
     (t : Db.DbM eff S E α) : Async (Db.Outcome E α) := do
   let moment ← Moment.read
   match eff, t with

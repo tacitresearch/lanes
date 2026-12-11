@@ -19,7 +19,7 @@ Add `live table ...` for tables whose commits announce changes to `/_lanes/live`
 | Name | Type | Purpose |
 | --- | --- | --- |
 | `<t>` | `TableCodec K R` | Row + primary-key codec, SQL table metadata, and round-trip laws |
-| `<t>.col.<field>` | `ColOf <t> T` | Typed column handle for `WHERE`, `ORDER BY`, `SET`, and aggregates |
+| `<t>.col.<field>` | `Column <t> T` | Typed column handle for `WHERE`, `ORDER BY`, `SET`, and aggregates |
 | `<t>.<idx>` | `Index` | Secondary index metadata (for each `index` / `unique index` clause) |
 | `<t>.table_name` | `@[simp]` theorem | `(<t>).table.name = "<sql_name>"` |
 | `<t>.keyOf_eq` | `@[simp]` theorem | `(<t>).keyOf r = ...` |
@@ -30,7 +30,7 @@ Add `live table ...` for tables whose commits announce changes to `/_lanes/live`
 
 ```lean
 lanes_data schema CounterDb where
-  counts : Rows counts
+  counts
 ```
 
 Each field `<f> : Rows <codec>` stores a `TableMap K V` (the typed table contents for `<codec>`), where `Rows <codec>` is an `abbrev` for `TableMap (TableCodec.KeyType <codec>) (TableCodec.RowType <codec>)`. Pass `<S>.schema` to `Db.Migration.ofSchema "0001_initial" <S>.schema` to derive the Day-1 `CREATE TABLE` and `CREATE INDEX` migration directly from the schema declaration.
@@ -46,10 +46,10 @@ Each field `<f> : Rows <codec>` stores a `TableMap K V` (the typed table content
 | `<S>.<f>Ref_getMap` | `@[simp]` theorem | `(<S>.<f>Ref).getMap db = db.<f>` |
 | `<S>.<f>Ref_setMap` | `@[simp]` theorem | `(<S>.<f>Ref).setMap db m = { db with <f> := m }` |
 | `<S>.empty` | `<S>` | Empty database snapshot (`∅`) |
-| `<S>.Rep` | `<S> → Db.Raw → Prop` | Representation relation tying typed `<S>` to a raw SQL `Db.Raw` (backs `instance : Tables <S>`) |
-| `<S>.rep_empty` | theorem | `<S>.Rep <S>.empty (Db.Raw.empty <S>.schema)` |
+| `<S>.Rep` | `<S> → Db.Sql.State → Prop` | Representation relation tying typed `<S>` to a raw SQL `Db.Sql.State` (backs `instance : Tables <S>`) |
+| `<S>.stores_empty` | theorem | `<S>.Rep <S>.empty (Db.Sql.State.empty <S>.schema)` |
 | `<S>.schema` | `Schema` | List of SQL `Table` definitions |
-| `<S>.toRawDb` | `<S> → Db.Raw` | Encode typed `<S>` into a raw SQL `Db.Raw` |
+| `<S>.toSqlState` | `<S> → Db.Sql.State` | Encode typed `<S>` into a raw SQL `Db.Sql.State` |
 | `<S>.clearUnlogged` | `<S> → <S>` | Reset every `unlogged` table in `<S>` to `∅` (modelling a crash restart) |
 | `<S>.postgresDdl` | `... → String` | Generate PostgreSQL `CREATE TABLE` / `CREATE INDEX` DDL |
 | `<S>.sqliteDdl` | `... → String` | Generate SQLite `CREATE TABLE` / `CREATE INDEX` DDL |

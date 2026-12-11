@@ -26,7 +26,7 @@ are written by hand (`oracles/README.md`).
 
 @[expose] public section
 
-namespace Lanes.Events
+namespace Lanes.Outside.Events
 
 /-- The service's state, and how often each event has been delivered. -/
 structure State (S E : Type) where
@@ -125,4 +125,4 @@ theorem deliveries_le (maxDeliveries : Nat) (inner : Rpc.Server S Q A E)
       · simp [he, count_bump_of_ne _ (Ne.symm he), ih, hle]
     · simp at hs
 
-end Lanes.Events
+end Lanes.Outside.Events

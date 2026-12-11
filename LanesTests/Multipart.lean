@@ -50,7 +50,7 @@ abbrev Server := Rpc.Server Store Request (Multipart.Answer Range String) Empty
 the store may give. -/
 def beside {I S : Type} (store : Server) (step : S → I → S × List (Rpc.Call Request))
     (isStart : I → Bool) (reply : I → Option (Nat × Reply)) (init : S)
-    (samples : Bool × Rpc.State Store → List I) : Check.Model (S × (Bool × Rpc.State Store)) I where
+    (samples : Bool × Rpc.State Store → List I) : Check.Machine (S × (Bool × Rpc.State Store)) I where
   init := [(init, (false, store.start))]
   next := fun (s, booted, d) => (samples (booted, d)).filterMap fun x =>
     let allowed : Option (Bool × Rpc.State Store) :=

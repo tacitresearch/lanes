@@ -23,7 +23,7 @@ private structure NoisyState where
   noise : Nat
   deriving DecidableEq, Hashable
 
-private def noisyModel : Model NoisyState String where
+private def noisyModel : Machine NoisyState String where
   init := [{ stage := 0, noise := 0 }]
   next s :=
     let step := match s.stage with
@@ -55,7 +55,7 @@ private structure HealState where
   done : Bool := false
   deriving DecidableEq, Hashable
 
-private def healModel (chaosSteps : Nat) : Model HealState String where
+private def healModel (chaosSteps : Nat) : Machine HealState String where
   init := [{ phase := 0 }]
   next s :=
     if s.done then []
@@ -81,14 +81,14 @@ private def SimEv.role : SimEv → Dst.Role
   | .noop => .input
   | .fault => .fault
 
-private def simModel : Model Nat SimEv where
+private def simModel : Machine Nat SimEv where
   init := [0]
   next n := [(.go, n + 1), (.noop, n), (.fault, n)]
 
 /-! ## 4. Three jobs and every fault at once on the lease worker -/
 
 open LanesTests.LeaseModel in
-private def multiJobModel : Model LanesTests.LeaseModel.W LanesTests.LeaseModel.L :=
+private def multiJobModel : Machine LanesTests.LeaseModel.W LanesTests.LeaseModel.L :=
   Service.model (app { crashes := 2, storeFails := 2, storeUnknowns := 2, callUnknowns := 2 }
     (ids := [1, 2, 3]))
 
@@ -154,7 +154,7 @@ def tests (_ : Unit) : List (String × Bool) :=
     { runs := 90, maxSteps := 160, firstSeed := 0, swarm := true }
 
   -- 6. Generic `dstWithRole` on a bounded counter with crash/reset faults.
-  let counterModel : Model (Nat × Bool) SimEv := {
+  let counterModel : Machine (Nat × Bool) SimEv := {
     init := [(0, true)]
     next := fun (n, up) =>
       if !up then [(.go, (0, true))]
@@ -182,11 +182,11 @@ def tests (_ : Unit) : List (String × Bool) :=
   let edgeProps : List (Property Nat) :=
     [ .always "trivially true" (fun _ => true),
       .sometimes "witness" (fun n => n == 1) ]
-  let zeroRuns := Check.fuzzModel ({ init := [0], next := fun _ => [] } : Model Nat Unit)
+  let zeroRuns := Check.fuzzModel ({ init := [0], next := fun _ => [] } : Machine Nat Unit)
     edgeProps (runs := 0) (maxSteps := 10)
-  let emptyInit := Check.fuzzModel ({ init := [], next := fun _ => [] } : Model Nat Unit)
+  let emptyInit := Check.fuzzModel ({ init := [], next := fun _ => [] } : Machine Nat Unit)
     edgeProps (runs := 10) (maxSteps := 10)
-  let emptyInitAlwaysOnly := Check.fuzzModel ({ init := [], next := fun _ => [] } : Model Nat Unit)
+  let emptyInitAlwaysOnly := Check.fuzzModel ({ init := [], next := fun _ => [] } : Machine Nat Unit)
     [.always "trivially true" (fun _ => true)] (runs := 10) (maxSteps := 10)
   let fuzzEdgesOk :=
     zeroRuns.runs == 0 && zeroRuns.failure.isNone && zeroRuns.unreached == ["witness"]

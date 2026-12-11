@@ -21,7 +21,9 @@ depends on what it read (`incr`, `tally`, `branch`, and the outbox's `enqueue`, 
 
 namespace LanesTests.Oracle.Service.Pg
 
-open Lanes.Db
+open scoped Lanes.Testing.VacuousDb
+
+open Lanes.Db Lanes.Db.Sql
 open Lanes (Json)
 open LanesTests.Oracle.Service.Typed (Bound Out Gen valueJson readValue rowJson readRow boundJson readBound
   runGet runScan runWriteBool outcomeJson readOutcome)
@@ -62,8 +64,8 @@ private def pgJobsRef : TableRef (TableMap Int64 Jobs.JobRow) Int64 Jobs.JobRow 
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 def queue : Jobs.Queue (TableMap Int64 Jobs.JobRow) String :=
   { ref := pgJobsRef, payload := .text }
@@ -76,7 +78,7 @@ def tables : List Table := [ints, texts, blobs, mixed, uniques]
 
 def schema : Schema := tables ++ [queue.table]
 
-/-! ## Oracle scan & operation AST (compiled to v0.1 `SqlOp` / `DbM`) -/
+/-! ## Oracle scan & operation AST (compiled to v0.1 `Sql.Op` / `DbM`) -/
 
 structure Scan where
   table : Table
@@ -93,16 +95,16 @@ def Scan.columns (s : Scan) : List Nat :=
   | some ix => ix.columns
   | none => List.range s.table.key
 
-def Scan.toRichScan (s : Scan) : RichScan :=
+def Scan.toRichScan (s : Scan) : Sql.Scan :=
   let cols := s.columns
-  let eqConds := (cols.take s.eq.length).zip s.eq |>.map fun (c, v) => SqlWhere.atom c (.eq v)
+  let eqConds := (cols.take s.eq.length).zip s.eq |>.map fun (c, v) => Sql.Where.atom c (.eq v)
   let loCond := match cols[s.eq.length]?, s.lower with
-    | some c, some b => [SqlWhere.atom c (if b.inclusive then .ge b.value else .gt b.value)]
+    | some c, some b => [Sql.Where.atom c (if b.inclusive then .ge b.value else .gt b.value)]
     | _, _ => []
   let hiCond := match cols[s.eq.length]?, s.upper with
-    | some c, some b => [SqlWhere.atom c (if b.inclusive then .le b.value else .lt b.value)]
+    | some c, some b => [Sql.Where.atom c (if b.inclusive then .le b.value else .lt b.value)]
     | _, _ => []
-  let where_ := (eqConds ++ loCond ++ hiCond).foldl SqlWhere.and .true_
+  let where_ := (eqConds ++ loCond ++ hiCond).foldl Sql.Where.and .true_
   let keyTail := (List.range s.table.key).filter (!cols.contains ·)
   let orderBy := (cols ++ keyTail).map fun c => { column := c, order := s.order }
   { table := s.table, where_, orderBy, limit := s.limit }
@@ -111,7 +113,7 @@ def Scan.valid (s : Scan) : Bool :=
   s.index.all (s.table.indexes.contains ·)
     && s.eq.length ≤ s.columns.length
     && (s.lower.isNone && s.upper.isNone || s.eq.length < s.columns.length)
-    && (SqlOp.scan s.toRichScan).valid
+    && (Sql.Op.scan s.toRichScan).valid
 
 inductive Op where
   | get (table : Table) (key : Row)
@@ -130,14 +132,14 @@ def Op.writes : Op → Bool
   | .getForUpdate .. | .insert .. | .update .. | .upsert .. | .delete .. => true
 
 def Op.valid : Op → Bool
-  | .get t k => (SqlOp.get t k).valid
-  | .getForUpdate t k => (SqlOp.get t k).valid
+  | .get t k => (Sql.Op.get t k).valid
+  | .getForUpdate t k => (Sql.Op.get t k).valid
   | .scan s | .count s => s.valid
   | .scanCols s cols => s.valid && cols.all (· < s.table.columns.length)
-  | .insert t r => (SqlOp.insert t r).valid
-  | .update t r => (SqlOp.update t r false).valid
-  | .upsert t r => (SqlOp.upsert t r).valid
-  | .delete t k => (SqlOp.delete t k false).valid
+  | .insert t r => (Sql.Op.insert t r).valid
+  | .update t r => (Sql.Op.update t r false).valid
+  | .upsert t r => (Sql.Op.upsert t r).valid
+  | .delete t k => (Sql.Op.delete t k false).valid
 
 /-! ## Steps -/
 
@@ -160,12 +162,12 @@ inductive Step where
   | job (j : JobStep)
   deriving DecidableEq, Repr, Hashable
 
-def runOp : Op → TxnM Raw String Out
+def runOp : Op → TxnM Sql.State String Out
   | .get t k => .row <$> runGet t k
   | .getForUpdate t k =>
-    let sql := SqlOp.get t k
+    let sql := Sql.Op.get t k
     if sql.valid then
-      DbM.write rfl (.unstored {
+      DbM.write rfl (.vacuous {
         sql, decode := fun | .row r => .ok r | _ => .error "row"
         eval := fun db => (sql.onRows (db.rows t.name)).1 |> fun r => (r, db) }) fun r => .pure (.row r)
     else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
@@ -174,8 +176,8 @@ def runOp : Op → TxnM Raw String Out
     else DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
   | .count s =>
     if s.valid then
-      let sql := SqlOp.count s.toRichScan
-      DbM.read (.unstored {
+      let sql := Sql.Op.count s.toRichScan
+      DbM.read (.vacuous {
         sql, decode := fun | .count n => .ok n | _ => .error "count"
         eval := fun db => (sql.onRows (db.rows s.table.name)).1 }) fun n =>
         .pure (.row (some [.int (Int64.ofNat n)]))
@@ -192,7 +194,7 @@ def runOp : Op → TxnM Raw String Out
 
 def intRow (key a : Int64) : Row := [.int key, .int a, .null, .null, .null, .null]
 
-def JobStep.run : JobStep → TxnM Raw String (List Out)
+def JobStep.run : JobStep → TxnM Sql.State String (List Out)
   | .enqueue id key due_ms => do
     let job : Jobs.Job String :=
       { id, key, work := "w", due_ms, status := .pending, attempts := 0, lease := 0 }
@@ -200,20 +202,20 @@ def JobStep.run : JobStep → TxnM Raw String (List Out)
       if ← runWriteBool (.insert queue.table (Jobs.JobRow.toRow (queue.encodeJobRow job))) rfl then
         return [.row (some [.int id, .bool true])]
       else
-        let sc : RichScan :=
-          { table := queue.table, where_ := SqlWhere.atom 1 (.eq (.text key)),
+        let sc : Sql.Scan :=
+          { table := queue.table, where_ := Sql.Where.atom 1 (.eq (.text key)),
             orderBy := [{ column := 0, order := .asc }], limit := 1 }
         match ← runScan sc with
         | r :: _ => return [.row (some [r.getD 0 (.int 0), .bool false])]
         | [] => DbM.abort "the job's id is taken"
     else DbM.abort "the job row leaves no headroom for a failure note"
   | .due now_ms limit => do
-    let sc : RichScan :=
+    let sc : Sql.Scan :=
       { table := queue.table
-        where_ := (SqlWhere.atom 4 (.eq (.int Jobs.Status.pending.code))).and
-          (SqlWhere.atom 3 (.le (.int now_ms)))
+        where_ := (Sql.Where.atom 4 (.eq (.int Jobs.Status.pending.code))).and
+          (Sql.Where.atom 3 (.le (.int now_ms)))
         orderBy := [{ column := 3, order := .asc }, { column := 0, order := .asc }]
-        limit := min limit Lanes.Db.Scan.limit_max }
+        limit := min limit Lanes.Db.Sql.Scan.limit_max }
     let rs ← runScan sc
     return [.rows (rs.map fun r => [r.getD 0 (.int 0)])]
   | .claim id now_ms => do
@@ -240,7 +242,7 @@ def JobStep.run : JobStep → TxnM Raw String (List Out)
           return [.flag (← runWriteBool (.update queue.table (Jobs.JobRow.toRow (queue.encodeJobRow j')) false) rfl)]
         else return [.flag false]
   | .cancel key => do
-    let sc : RichScan :=
+    let sc : Sql.Scan :=
       { table := queue.table, where_ := .atom 1 (.eq (.text key)),
         orderBy := [{ column := 0, order := .asc }], limit := 1 }
     match ← runScan sc with
@@ -254,7 +256,7 @@ def JobStep.run : JobStep → TxnM Raw String (List Out)
       | none => return [.flag false]
     | [] => return [.flag false]
 
-def Step.run : Step → TxnM Raw String (List Out)
+def Step.run : Step → TxnM Sql.State String (List Out)
   | .op o => do return [← runOp o]
   | .incr key => do
     match ← runGet ints [.int key] with
@@ -274,10 +276,10 @@ def Step.run : Step → TxnM Raw String (List Out)
     if a == .flag expect then return [a, ← runOp second] else return [a]
   | .job j => j.run
 
-def stepsTxn (steps : List Step) : TxnM Raw String (List Out) :=
+def stepsTxn (steps : List Step) : TxnM Sql.State String (List Out) :=
   List.flatten <$> steps.mapM Step.run
 
-def runSteps (steps : List Step) (db : Raw) : Except String (List Out × Raw) :=
+def runSteps (steps : List Step) (db : Sql.State) : Except String (List Out × Sql.State) :=
   ((stepsTxn steps).run {} (fun _ => 0) 0 db).map fun (outs, db', _) => (outs, db')
 
 /-- Whether every step only reads, so that its call may run read only. -/
@@ -512,7 +514,7 @@ def readRun (j : Json) : Option (String × List Event) := do
   return (← str? j "run", ← (← (j.getObjVal? "events" >>= Json.getArr?).toOption).toList.mapM readEvent)
 
 /-- Whether the model allows the run, from the database `start`. -/
-def allowsFrom (start : Raw) (events : List Event) : Bool :=
+def allowsFrom (start : Sql.State) (events : List Event) : Bool :=
   StoreTrace.allows stepsTxn start <| events.map fun
     | .inl c => .inl c
     | .inr r => .inr { id := r.id, outcome := match r.outcome with
@@ -521,7 +523,7 @@ def allowsFrom (start : Raw) (events : List Event) : Bool :=
       | .unknown why => .unknown why }
 
 /-- Whether the model allows the run, from the empty tables. -/
-def allows (events : List Event) : Bool := allowsFrom (Raw.empty schema) events
+def allows (events : List Event) : Bool := allowsFrom (Sql.State.empty schema) events
 
 /-! ## Tables of several pages -/
 
@@ -530,9 +532,9 @@ def fillerRows : Nat := 2000
 def fillerKey (g : Nat) : Int64 := Int64.ofNat (10 * g + 5)
 
 /-- `fillerRows` rows in `ints` and in `uniques`, under keys no generated step uses. -/
-def filler : Raw :=
+def filler : Sql.State :=
   let gs := List.range fillerRows
-  ((Raw.empty schema).setRows ints.name (gs.map fun g => intRow (fillerKey g) (Int64.ofNat (g % 7)))).setRows
+  ((Sql.State.empty schema).setRows ints.name (gs.map fun g => intRow (fillerKey g) (Int64.ofNat (g % 7)))).setRows
     uniques.name (gs.map fun g => [.int (fillerKey g), .text s!"f{g}",
       .bytes ⟨#[(g / 16777216).toUInt8, (g / 65536).toUInt8, (g / 256).toUInt8, g.toUInt8]⟩, .bool true,
       .int (Int64.ofNat (g % 7))])
@@ -543,7 +545,7 @@ def fill (w : Wire) : IO Unit := do
   discard <| w.rows s!"INSERT INTO pg_uniques (k, u, v, w, x) SELECT 10 * g + 5, 'f' || g, int4send(g), true, g % 7 FROM {series}"
 
 /-- Every row of every table, by its key. -/
-def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Lanes.Db.Scan.limit_max })
+def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Lanes.Db.Sql.Scan.limit_max })
 
 /-! ## A call on a wire, one round trip at a time (`Postgres.LiveStage`) -/
 
@@ -553,7 +555,7 @@ inductive WireStep where
   | ended (a : Attempt String (List Out))
 
 def eraseStep (iso : Lanes.Postgres.Isolation) :
-    Nat → Lanes.Postgres.LiveStage.Step .write Raw String (List Out) → WireStep
+    Nat → Lanes.Postgres.LiveStage.Step .write Sql.State String (List Out) → WireStep
   | 0, _ => .ended (.refused "step fuel exhausted")
   | _fuel + 1, .done a => .ended (a.map (·.1))
   | fuel + 1, .needId _ k inTx changed seen spans version =>

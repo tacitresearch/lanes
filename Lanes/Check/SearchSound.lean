@@ -19,7 +19,7 @@ What a `Check.Report` claims, proved of `Check.search`.
 - `search_states_le`: at most `states_max` states are stored.
 - `search_sound`: a complete search with no failure means every `always` property holds in
   every reachable state. This needs `==` on states to be an equivalence that the model
-  respects (`Model.Respects`). Nothing is asked of the hash: the search compares hashes before
+  respects (`Machine.Respects`). Nothing is asked of the hash: the search compares hashes before
   states, so a hash that tells equal states apart makes it store them twice, and a pass is
   still a pass. `search_sound_of_lawful` is the case where `==` is equality, which needs no
   hypothesis.
@@ -31,7 +31,7 @@ gives the first two results. `Search.Inv` says that the stored states are closed
 steps taken from those already expanded; when nothing is left to expand, they contain every
 reachable state up to `==` (`Search.Closed.stored`).
 
-`Lanes.Check.BridgeSound` lifts `Check.Model` results to `Lanes.Model.Spec`.
+`Lanes.Check.BridgeSound` lifts `Check.Machine` results to `Lanes.Model.Spec`.
 -/
 
 @[expose] public section
@@ -41,18 +41,18 @@ namespace Lanes.Check
 variable {S L : Type}
 
 /-- Reachable from an initial state through states that all satisfy the constraint. -/
-inductive Model.Reachable (m : Model S L) (constraint : S → Bool) : S → Prop
+inductive Machine.Reachable (m : Machine S L) (constraint : S → Bool) : S → Prop
   | init {s : S} : s ∈ m.init → constraint s = true → Reachable m constraint s
   | step {s s' : S} {l : L} : Reachable m constraint s → (l, s') ∈ m.next s →
       constraint s' = true → Reachable m constraint s'
 
 /-- Each step is a transition of the model from the state before it, starting at `s`. -/
-def Model.Steps (m : Model S L) : S → List (L × S) → Prop
+def Machine.Steps (m : Machine S L) : S → List (L × S) → Prop
   | _, [] => True
   | s, step :: rest => step ∈ m.next s ∧ m.Steps step.2 rest
 
 /-- A trace is a path of the model from an initial state. -/
-def Trace.Valid (m : Model S L) (t : Trace S L) : Prop :=
+def Trace.Valid (m : Machine S L) (t : Trace S L) : Prop :=
   t.init ∈ m.init ∧ m.Steps t.init t.steps
 
 theorem Trace.last_cons {S L : Type} (s : S) (step : L × S) (rest : List (L × S)) :
@@ -82,9 +82,9 @@ theorem Trace.labels_map {S S' L : Type} (f : S → S') (t : Trace S L) :
 
 namespace Path
 
-variable {m : Model S L} {constraint : S → Bool}
+variable {m : Machine S L} {constraint : S → Bool}
 
-def Valid (m : Model S L) (constraint : S → Bool) : Path S L → Prop
+def Valid (m : Machine S L) (constraint : S → Bool) : Path S L → Prop
   | .init s => s ∈ m.init ∧ constraint s = true
   | .step parent l s =>
     parent.Valid m constraint ∧ (l, s) ∈ m.next parent.last ∧ constraint s = true
@@ -224,7 +224,7 @@ theorem unwitnessed_sublist (props : List (Property S)) (ws : List (Option (Path
 
 /-- What the search itself may report: a trace that is a path of the model, within the
 constraint, to a state that violates the property or is stuck. -/
-def Failure.Found (m : Model S L) (props : List (Property S)) (opts : Options S) :
+def Failure.Found (m : Machine S L) (props : List (Property S)) (opts : Options S) :
     Failure S L → Prop
   | .violated name t =>
     t.Valid m ∧ m.Reachable opts.constraint t.last ∧
@@ -259,11 +259,11 @@ end Hashed
 
 namespace Search
 
-variable [BEq S] [Hashable S] {m : Model S L} {props : List (Property S)} {opts : Options S}
+variable [BEq S] [Hashable S] {m : Machine S L} {props : List (Property S)} {opts : Options S}
   {labelName : L → String} {st : Search S L}
 
 /-- Everything a search has recorded is real, and it has kept to the bound on stored states. -/
-structure Sound (m : Model S L) (props : List (Property S)) (opts : Options S)
+structure Sound (m : Machine S L) (props : List (Property S)) (opts : Options S)
     (st : Search S L) : Prop where
   queue : ∀ v ∈ st.queue, v.path.Valid m opts.constraint
   witnesses : ∀ (i : Nat) path, st.witnesses[i]? = some (some path) →
@@ -465,14 +465,14 @@ end Search
 /-- State equality is invisible to the model: equal states have equal successors, up to
 equality and whatever the labels, and the constraint and the properties do not tell them
 apart. -/
-structure Model.Respects [BEq S] (m : Model S L) (constraint : S → Bool)
+structure Machine.Respects [BEq S] (m : Machine S L) (constraint : S → Bool)
     (props : List (Property S)) : Prop where
   next : ∀ a b, (a == b) = true → ∀ l a', (l, a') ∈ m.next a →
     ∃ l' b', (l', b') ∈ m.next b ∧ (a' == b') = true
   constraint : ∀ a b, (a == b) = true → constraint a = constraint b
   prop : ∀ p ∈ props, ∀ a b, (a == b) = true → p.holds a = p.holds b
 
-theorem Model.Respects.of_lawful [BEq S] [LawfulBEq S] (m : Model S L) (constraint : S → Bool)
+theorem Machine.Respects.of_lawful [BEq S] [LawfulBEq S] (m : Machine S L) (constraint : S → Bool)
     (props : List (Property S)) : m.Respects constraint props where
   next _ _ hab l a' ha' := ⟨l, a', eq_of_beq hab ▸ ha', BEq.rfl⟩
   constraint _ _ hab := eq_of_beq hab ▸ rfl
@@ -480,7 +480,7 @@ theorem Model.Respects.of_lawful [BEq S] [LawfulBEq S] (m : Model S L) (constrai
 
 namespace Search
 
-variable [BEq S] [Hashable S] {m : Model S L} {props : List (Property S)} {opts : Options S}
+variable [BEq S] [Hashable S] {m : Machine S L} {props : List (Property S)} {opts : Options S}
   {labelName : L → String} {actions : List String} {st st' st'' : Search S L}
 
 /-- A state equal to `s` is stored. -/
@@ -530,7 +530,7 @@ structure Checked (props : List (Property S)) (st : Search S L) : Prop where
 
 /-- Every initial state and every successor of an expanded state is stored, if within the
 constraint; and with deadlock checking on, no expanded state is stuck. -/
-structure Closed (m : Model S L) (opts : Options S) (st : Search S L) : Prop where
+structure Closed (m : Machine S L) (opts : Options S) (st : Search S L) : Prop where
   init : ∀ s ∈ m.init, opts.constraint s = true → st.Stored s
   next : ∀ (i : Nat) v, i < st.head → st.queue[i]? = some v → ∀ step ∈ m.next v.path.last,
     opts.constraint step.2 = true → st.Stored step.2
@@ -691,7 +691,7 @@ theorem addInit_spec (h : st.Checked props) (s : S) :
       fun hlive _ => stored_add (path := .init s) h hlive.1⟩
 
 /-- What holds of a search between expansions. -/
-structure Inv (m : Model S L) (props : List (Property S)) (opts : Options S)
+structure Inv (m : Machine S L) (props : List (Property S)) (opts : Options S)
     (st : Search S L) : Prop where
   checked : st.Checked props
   closed : st.Live → st.Closed m opts
@@ -896,7 +896,7 @@ end Search
 
 section SearchTheorems
 
-variable [BEq S] [Hashable S] {m : Model S L} {props : List (Property S)} {opts : Options S}
+variable [BEq S] [Hashable S] {m : Machine S L} {props : List (Property S)} {opts : Options S}
   {labelName : L → String} {actions : List String}
 
 /-- A reported violation is real: its trace is a path of the model through states that satisfy
@@ -1029,8 +1029,8 @@ end SearchTheorems
 
 /-! ## Soundness directly over `Lanes.Model.Spec` -/
 
-/-- Constrained reachability of `Check.Model` coincides with `Spec.Reachable` of `constrainedSpec`. -/
-theorem Model.reachable_iff_constrainedSpec (m : Model S L) (constraint : S → Bool) (s : S) :
+/-- Constrained reachability of `Check.Machine` coincides with `Spec.Reachable` of `constrainedSpec`. -/
+theorem Machine.reachable_iff_constrainedSpec (m : Machine S L) (constraint : S → Bool) (s : S) :
     m.Reachable constraint s ↔ (m.constrainedSpec constraint).Reachable s := by
   constructor
   · intro h
@@ -1044,10 +1044,10 @@ theorem Model.reachable_iff_constrainedSpec (m : Model S L) (constraint : S → 
     | refl => exact hr
     | step htr _ ih => exact ih (.step hr htr.1 htr.2)
 
-/-- Unconstrained reachability of `Check.Model` coincides with `Spec.Reachable` of `toSpec`. -/
-theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
+/-- Unconstrained reachability of `Check.Machine` coincides with `Spec.Reachable` of `toSpec`. -/
+theorem Machine.reachable_iff_toSpec (m : Machine S L) (s : S) :
     m.Reachable (fun _ => true) s ↔ m.toSpec.Reachable s := by
-  rw [Model.reachable_iff_constrainedSpec]
+  rw [Machine.reachable_iff_constrainedSpec]
   constructor
   · rintro ⟨s₀, ls, hinit, hmtr⟩
     refine ⟨s₀, ls, hinit.1, ?_⟩
@@ -1063,13 +1063,13 @@ theorem Model.reachable_iff_toSpec (m : Model S L) (s : S) :
     | step htr _ ih => exact .step ⟨htr, rfl⟩ ih
 
 /-- The constrained spec refines the unconstrained spec identically. -/
-theorem Model.constrainedSpec_refines_toSpec (m : Model S L) (constraint : S → Bool) :
+theorem Model.constrainedSpec_refines_toSpec (m : Machine S L) (constraint : S → Bool) :
     Lanes.Model.Refines (m.constrainedSpec constraint) m.toSpec Eq where
   init s hs := ⟨s, hs.1, rfl⟩
   step _ _ l s' hR htr := by subst hR; exact ⟨[l], s', .single htr.1, rfl⟩
 
 /-- Valid model step lists correspond to multi-step transitions of `toSpec`. -/
-theorem Model.steps_mtr {m : Model S L} :
+theorem Model.steps_mtr {m : Machine S L} :
     ∀ {s : S} {steps : List (L × S)}, m.Steps s steps →
       m.toSpec.MTr s (steps.map (·.1)) ((steps.getLast?.map (·.2)).getD s)
   | _, [], _ => .refl
@@ -1085,7 +1085,7 @@ theorem Model.steps_mtr {m : Model S L} :
       exact .step hstep ih
 
 /-- Every valid trace ends in a state reachable in `m.toSpec`. -/
-theorem Trace.Valid.reachable_toSpec {m : Model S L} {t : Trace S L} (h : t.Valid m) :
+theorem Trace.Valid.reachable_toSpec {m : Machine S L} {t : Trace S L} (h : t.Valid m) :
     m.toSpec.Reachable t.last := by
   refine ⟨t.init, t.labels, h.1, ?_⟩
   have hmtr := Model.steps_mtr h.2
@@ -1096,7 +1096,7 @@ theorem Trace.Valid.reachable_toSpec {m : Model S L} {t : Trace S L} (h : t.Vali
 
 /-- Complete `Check.search` soundness restated as a `Lanes.Model.Spec.Invariant`. -/
 theorem search_sound_toSpec [BEq S] [LawfulBEq S] [Hashable S]
-    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {m : Machine S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String}
     (hfailure : (search m props opts labelName actions).failure = none)
     (hcomplete : (search m props opts labelName actions).complete = true)
@@ -1108,7 +1108,7 @@ theorem search_sound_toSpec [BEq S] [LawfulBEq S] [Hashable S]
 /-- A complete PASS (`Report.ok = true`) of `Check.search` proves every `always` property as a
 `Lanes.Model.Spec.Invariant` over `m.constrainedSpec opts.constraint`. -/
 theorem search_ok_spec_invariant [BEq S] [LawfulBEq S] [Hashable S]
-    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {m : Machine S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String}
     (hok : (search m props opts labelName actions).ok = true)
     {name : String} {p : S → Bool} (hp : .always name p ∈ props) :
@@ -1119,7 +1119,7 @@ theorem search_ok_spec_invariant [BEq S] [LawfulBEq S] [Hashable S]
 /-- A violation reported by `Check.search` reaches a violating state in
 `m.constrainedSpec opts.constraint`. -/
 theorem search_violated_spec [BEq S] [Hashable S]
-    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {m : Machine S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String} {name : String} {t : Trace S L}
     (h : (search m props opts labelName actions).failure = some (.violated name t)) :
     t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧
@@ -1130,7 +1130,7 @@ theorem search_violated_spec [BEq S] [Hashable S]
 /-- A witness reported by `Check.search` reaches a witnessing state in
 `m.constrainedSpec opts.constraint`. -/
 theorem search_witness_spec [BEq S] [Hashable S]
-    {m : Model S L} {props : List (Property S)} {opts : Options S}
+    {m : Machine S L} {props : List (Property S)} {opts : Options S}
     {labelName : L → String} {actions : List String} {name : String} {t : Trace S L}
     (h : (name, t) ∈ (search m props opts labelName actions).witnesses) :
     t.Valid m ∧ (m.constrainedSpec opts.constraint).Reachable t.last ∧

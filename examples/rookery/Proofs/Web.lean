@@ -110,7 +110,7 @@ private theorem mounted_run_commandsHold {U Env : Type}
     (sub : SubRouter RookeryDb RookeryError Cmd U Env)
     (ep : Endpoint RookeryDb RookeryError Cmd U Env)
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
-    {r : Http.Request} {eff : RouteProgram RookeryDb RookeryError Cmd (RouteResult Empty Empty)}
+    {r : Http.Request} {eff : RouteM RookeryDb RookeryError Cmd (RouteResult Empty Empty)}
     (hrun :
       (((Http.Endpoint.stripPrefix sub.prefixSegs r.path).map fun rest => { r with path := rest }).bind
         ep.match?).map
@@ -124,11 +124,11 @@ private theorem mounted_run_commandsHold {U Env : Type}
       Http.Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
       (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
       ep.match? { r with path := rest } = some fn →
-      RouteProgram.CommandsHold Allowed (fn sub.formatError ctx auth')) :
-    RouteProgram.CommandsHold Allowed eff := by
+      RouteM.CommandsHold Allowed (fn sub.formatError ctx auth')) :
+    RouteM.CommandsHold Allowed eff := by
   simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
   obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
-  exact RouteProgram.CommandsHold.mapResponse _
+  exact RouteM.CommandsHold.mapResponse _
     (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ =>
       hfn rest fn _ auth' hstrip hdb hm)
 
@@ -138,10 +138,10 @@ private theorem apiMutationEndpoint_commandsHold (name : String)
     {a : AuthenticatedAs Web.BotUser} {r' : Http.Request}
     {fn : (Http.Request → Nat → String → Http.Response) → Ctx Web.AppEnv →
       Option (AuthenticatedAs Web.BotUser) →
-      RouteProgram RookeryDb RookeryError Cmd (RouteResult Empty Empty)}
+      RouteM RookeryDb RookeryError Cmd (RouteResult Empty Empty)}
     (hm : (Web.apiMutationEndpoint name route op hmethod).match? r' = some fn)
     (fmt : Http.Request → Nat → String → Http.Response) (ctx : Ctx Web.AppEnv) :
-    RouteProgram.CommandsHold (fun c => c.name = a.user.name) (fn fmt ctx (some a)) := by
+    RouteM.CommandsHold (fun c => c.name = a.user.name) (fn fmt ctx (some a)) := by
   simp only [Web.apiMutationEndpoint, Endpoint.write, Option.map_eq_some_iff] at hm
   obtain ⟨⟨_, eb⟩, _, rfl⟩ := hm
   dsimp only [Access.resolve]
@@ -152,7 +152,7 @@ private theorem apiMutationEndpoint_commandsHold (name : String)
     | error _ => trivial
     | ok pair =>
       rcases pair with ⟨seq, act⟩
-      dsimp only [Bind.bind, Pure.pure, RouteProgram.runCmd, Db.Program.Of.bind, Db.Program.Of.map]
+      dsimp only [Bind.bind, Pure.pure, RouteM.runCmd, Db.Workflow.Of.bind, Db.Workflow.Of.map]
       exact ⟨rfl, fun _ => trivial⟩
 
 /-- **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).**
@@ -162,7 +162,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
     (hapi : (Http.Endpoint.stripPrefix ["api"] req.path).isSome = true)
     {a : AuthenticatedAs Web.BotUser}
     (hauth : (Web.apiAuthScheme s).authenticate req = some a) :
-    RouteProgram.CommandsHold (fun c => c.name = a.user.name) ((Web.router config s).decide req) := by
+    RouteM.CommandsHold (fun c => c.name = a.user.name) ((Web.router config s).decide req) := by
   obtain ⟨rest, hstripReq⟩ := Option.isSome_iff_exists.mp hapi
   have hpathReq : req.path = "api" :: rest := (stripPrefix_eq_some ["api"] req.path rest).mp hstripReq
   have hnorm : (Web.router config s).normalizeReq req = req := by
@@ -174,7 +174,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
       r.path = "api" :: rest →
       (Web.apiAuthScheme s).authenticate r = some a →
       ep.run {} r = some eff →
-      RouteProgram.CommandsHold (fun c => c.name = a.user.name) eff := by
+      RouteM.CommandsHold (fun c => c.name = a.user.name) eff := by
     intro r hrpath hrauth hrun'
     simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
       SubRouter.mount, List.mem_map] at hmem
@@ -302,27 +302,27 @@ private theorem assets_serve_u (r : Http.Request) (seg : String) (hp : r.path = 
 private theorem read_mapResponse_bind_answer
     (maxChunks : Nat)
     (f g : Http.Response → Http.Response) :
-    ∀ p : ReadProgram RookeryDb RookeryError Http.Response,
-      (RouteProgram.mapResponse g
-        (RouteProgram.mapResponse f
+    ∀ p : ReadRouteM RookeryDb RookeryError Http.Response,
+      (RouteM.mapResponse g
+        (RouteM.mapResponse f
           ((p.map RouteResult.response).mapCmd (fun c => nomatch c : ∀ {β}, Db.NoCmd β → Cmd β)))).bind
         (RouteResult.answer maxChunks) =
       (p.map (fun r => g (f r))).mapCmd (fun c => nomatch c)
   | .done _ => rfl
   | .query q k => by
-    unfold RouteProgram.mapResponse
-    dsimp only [Db.Program.Of.map, Db.Program.Of.mapCmd, Db.Program.Of.bind]
-    exact congrArg (Db.Program.Of.query q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
+    unfold RouteM.mapResponse
+    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
+    exact congrArg (Db.Workflow.Of.query q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
   | .watch q k => by
-    unfold RouteProgram.mapResponse
-    dsimp only [Db.Program.Of.map, Db.Program.Of.mapCmd, Db.Program.Of.bind]
-    exact congrArg (Db.Program.Of.watch q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
+    unfold RouteM.mapResponse
+    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
+    exact congrArg (Db.Workflow.Of.watch q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
   | .txn c _ => nomatch c
   | .call c _ _ => nomatch c
   | .offload op k => by
-    unfold RouteProgram.mapResponse
-    dsimp only [Db.Program.Of.map, Db.Program.Of.mapCmd, Db.Program.Of.bind]
-    exact congrArg (Db.Program.Of.offload op) (funext fun b => read_mapResponse_bind_answer maxChunks f g (k b))
+    unfold RouteM.mapResponse
+    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
+    exact congrArg (Db.Workflow.Of.offload op) (funext fun b => read_mapResponse_bind_answer maxChunks f g (k b))
 
 private theorem tableMap_filter_and {K V : Type} (m : TableMap K V) (p q : V → Bool) :
     m.filter (fun v => p v && q v) = (m.filter p).filter q := by
@@ -436,19 +436,19 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   let env : Web.AppEnv := { config, settings := s }
   let ctx := scheme.context {} preq env
   let runFn : Option (AuthenticatedAs Web.BrowserUser) →
-      RouteProgram RookeryDb RookeryError Cmd (RouteResult Empty Empty) := fun _ =>
+      RouteM RookeryDb RookeryError Cmd (RouteResult Empty Empty) := fun _ =>
     match Web.Routes.cursorQuery.parse preq.query with
     | .ok cursor? =>
       (((match Name.ofString? slug.text with
         | none => pure (Web.page (Web.ProfilePage slug []) 404)
         | some name =>
-          RouteProgram.withQuery (profileQuery ctx.env.config name.val cursor?) fun
+          RouteM.withQuery (profileQuery ctx.env.config name.val cursor?) fun
             | .ok (_, ps) => pure (Web.page (Web.ProfilePage slug ps))
-            | .error _ => pure Web.unavailable : ReadProgram RookeryDb RookeryError Http.Response).map
+            | .error _ => pure Web.unavailable : ReadRouteM RookeryDb RookeryError Http.Response).map
           RouteResult.response).mapCmd fun c => nomatch c)
     | .error msg => .done (.response (Http.formatError ctx.request 400 msg))
   have hdecide : (Web.router config s).decide preq =
-      RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
+      RouteM.mapResponse (fun resp => Cors.applyOpt none preq resp)
         (Http.guard scheme .any pol (fun _ => true) (fun r st msg => Http.formatError r st msg) ctx
           (scheme.extract preq) runFn) := by
     simp only [Router.decide, Router.route, hcors, hredir, hsubNone, Option.bind_none,
@@ -470,8 +470,8 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   rw [hmax]
   dsimp only
   by_cases hbig : s.maxBody_bytes < ctx.request.body.size
-  · simp [hbig, Loopback.execProgram, RouteProgram.mapResponse,
-      Db.Program.Of.map, Db.Program.Of.bind, RouteResult.mapResponse, RouteResult.answer]
+  · simp [hbig, Loopback.execProgram, RouteM.mapResponse,
+      Db.Workflow.Of.map, Db.Workflow.Of.bind, RouteResult.mapResponse, RouteResult.answer]
   · simp only [hbig, ↓reduceIte]
     have hmutFalse : ctx.request.method.isMutating = false := by
       have : ctx.request.method = .get := hpm
@@ -481,7 +481,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     have hguardEq :
         Http.guard.checkAuth scheme .any pol (fun _ => true) (fun r st msg => Http.formatError r st msg) ctx
           (scheme.extract preq) runFn =
-        RouteProgram.mapResponse (finalizeResponse scheme pol ctx) (runFn none) := by
+        RouteM.mapResponse (finalizeResponse scheme pol ctx) (runFn none) := by
       unfold Http.guard.checkAuth
       rw [hres, hany]
       simp only [Bool.false_and, hmutFalse, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
@@ -490,21 +490,21 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     dsimp only [runFn]
     cases Web.Routes.cursorQuery.parse preq.query with
     | error msg =>
-      simp [Loopback.execProgram, RouteProgram.mapResponse,
-        Db.Program.Of.map, Db.Program.Of.bind, RouteResult.mapResponse, RouteResult.answer]
+      simp [Loopback.execProgram, RouteM.mapResponse,
+        Db.Workflow.Of.map, Db.Workflow.Of.bind, RouteResult.mapResponse, RouteResult.answer]
     | ok cursor? =>
-      let p : ReadProgram RookeryDb RookeryError Http.Response :=
+      let p : ReadRouteM RookeryDb RookeryError Http.Response :=
         match Name.ofString? slug.text with
         | none => pure (Web.page (Web.ProfilePage slug []) 404)
         | some name =>
-          RouteProgram.withQuery (profileQuery config name.val cursor?) fun
+          RouteM.withQuery (profileQuery config name.val cursor?) fun
             | .ok (_, ps) => pure (Web.page (Web.ProfilePage slug ps))
             | .error _ => pure Web.unavailable
-      change (lb₁.execProgram (RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
-          (RouteProgram.mapResponse (finalizeResponse scheme pol ctx)
+      change (lb₁.execProgram (RouteM.mapResponse (fun resp => Cors.applyOpt none preq resp)
+          (RouteM.mapResponse (finalizeResponse scheme pol ctx)
             ((p.map RouteResult.response).mapCmd fun c => nomatch c)))).2 =
-        (lb₂.execProgram (RouteProgram.mapResponse (fun resp => Cors.applyOpt none preq resp)
-          (RouteProgram.mapResponse (finalizeResponse scheme pol ctx)
+        (lb₂.execProgram (RouteM.mapResponse (fun resp => Cors.applyOpt none preq resp)
+          (RouteM.mapResponse (finalizeResponse scheme pol ctx)
             ((p.map RouteResult.response).mapCmd fun c => nomatch c)))).2
       unfold Loopback.execProgram
       rw [read_mapResponse_bind_answer, read_mapResponse_bind_answer]
@@ -523,7 +523,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
           · dsimp only
             rw [hq₁, hq₂,
               profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn)]
-          · dsimp only [RouteProgram.withQuery]
+          · dsimp only [RouteM.withQuery]
             cases lb₁.runQuery { now_ms := lb₁.now_ms, seed := UInt64.ofNat lb₁.rngCounter } lb₁.db
               (profileQuery config name.val cursor?) <;> trivial
 

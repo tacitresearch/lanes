@@ -17,7 +17,7 @@ namespace Lanes.Sqlite.App
 
 /-- Open a SQLite database file, compile and run `migrations`, verify `schema`, run `body`, and
 always close the database on exit. -/
-def store {S E : Type} [Db.Tables S]
+def store {S E : Type} [Db.DbState S]
     (config : Sqlite.Config := {})
     (allowExtraColumns : Bool := false) : Lanes.App.LinkedStore S E where
   serves := .sqlite

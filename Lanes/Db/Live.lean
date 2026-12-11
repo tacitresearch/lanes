@@ -33,7 +33,7 @@ def Config.interval (cfg : Config) : Nat := (cfg.watches_max + cfg.recheck - 1) 
 /-- What a commit wrote meets what a query read; what a response's version saw of a commit, every
 commit before it included; and whether one version is at least another.
 Each may answer `true` when unsure, but `atLeast`: the cost is a refetch. -/
-structure Footprint where
+structure Matcher where
   touches : List Change → List Span → Bool
   sees : Version → Version → Bool
   atLeast : Version → Version → Bool
@@ -90,7 +90,7 @@ inductive Out where
   | full (c : Nat)
   deriving DecidableEq, Repr, Hashable
 
-variable (cfg : Config) (fp : Footprint)
+variable (cfg : Config) (fp : Matcher)
 
 def Watch.is (c : Nat) (q : Nat) (w : Watch) : Bool := w.conn == c && w.query == q
 
@@ -166,7 +166,7 @@ def step (s : State) : In → State × List Out
 
 /-- Whether a client takes a response of version `v` for a query whose last taken had version
 `had`: never one older than what it shows. -/
-def accepts (fp : Footprint) (had : Option Version) (v : Version) : Bool :=
+def accepts (fp : Matcher) (had : Option Version) (v : Version) : Bool :=
   match had with
   | none => true
   | some h => fp.atLeast v h
@@ -176,7 +176,7 @@ def accepts (fp : Footprint) (had : Option Version) (v : Version) : Bool :=
 /-- Partitioning of reads and writes into index buckets so `commit` only visits
 candidate watches instead of scanning all watches. -/
 structure IndexSpec where
-  fp : Footprint
+  fp : Matcher
   readBuckets : List Span → List SpanBucket
   writeBuckets : List Change → List SpanBucket
 

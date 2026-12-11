@@ -29,7 +29,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/timeline
 
 `seq` is a number the bot increases with each change it asks for (a clock in milliseconds will
 do); the same change with the same `seq` again is answered as the first time and changes
-nothing (`Keys.once`), another change with that `seq` is refused (`422`), and an older `seq`
+nothing (`IdempotencyKeys.once`), another change with that `seq` is refused (`422`), and an older `seq`
 than the last acted on is refused (`409`).
 
 ## How it works
@@ -40,14 +40,14 @@ than the last acted on is refused (`409`).
   and the commands: a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as
   one transaction. `followTxn` caps followed accounts at `maxFollowed` (`Scan.in_max - 1`, i.e.
   `511`) and `timelineQuery` reads up to `maxFollowed` followed accounts so the viewer plus followed
-  authors always fit `ColOf.anyOf`'s `512`-element `Scan.in_max` filter bound.
+  authors always fit `Column.anyOf`'s `512`-element `Scan.in_max` filter bound.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
   `SubRouter`s. `browserSubRouter` has cookie sessions, `Request.sameOrigin` on anonymous
   `/signup` and `/login` (`anonCsrf = none`), `Request.sameOrigin` plus per-session
   `Auth.checkForm` CSRF tokens when logged in, `Form.Parser` validation, `Flash` notices, and the
   live timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
-  `Cmd`s. Passwords are salted, hashed, and checked off the loop (`RouteProgram.randomBytes`,
-  `RouteProgram.compute`).
+  `Cmd`s. Passwords are salted, hashed, and checked off the loop (`RouteM.randomBytes`,
+  `RouteM.compute`).
 - `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops (`App.run`) over
   PostgreSQL, SQLite, or memory, each running `spec`, whose writes are `cmdHandler`'s.
 
@@ -60,14 +60,14 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | --- | --- |
 | A command that commits changes only its account's rows across all seven tables (including `sessions`) | `others_kept` |
 | `Valid` (windows and failed log-ins within bounds, posts and follows name members, keyed `members` and `sessions`) in every state `Check.Service.model` reaches of requests through `Web.router` (including via `Check.Service.ofApp`) | `valid_service`, `valid_ofApp` |
-| `Valid` in every run of the store (`DbM.Store.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
+| `Valid` in every run of the store (`DbM.Semantics.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
 | `Valid` in every database the store holds running `spec` as SQL (`App.Spec.invariant_sql`) | `social_invariant_sql` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
 | An `apiChangeTxn` retried with its `(n, seq)` and action is answered as recorded and writes nothing; another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
 | The router requires a logged-in user on exactly the endpoints named in `router_protected`, and a request not logged in that only those match is answered before the database or the password work | `router_protected`, `router_protected_requires_auth`, `router_requires_auth` |
 | A browser `POST` failing CSRF — cross-origin (`Request.sameOrigin`) on anonymous `/signup` and `/login`, or cross-origin or missing its per-session form token (`Auth.checkForm`) when logged in — is answered before the database or the password work | `router_enforces_csrf` |
-| Every write command `.txn c` reachable in `((Web.router config s).decide req)` for a `/api` request authenticated as `a` (`Web.apiAuthScheme`) acts strictly as `a.user.name` (`RouteProgram.CommandsHold`) | `api_commands_as_caller` |
+| Every write command `.txn c` reachable in `((Web.router config s).decide req)` for a `/api` request authenticated as `a` (`Web.apiAuthScheme`) acts strictly as `a.user.name` (`RouteM.CommandsHold`) | `api_commands_as_caller` |
 | `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on `slug`'s member row and `slug`'s posts — even when `commits`, `sessions`, `failures`, `apiKeys`, `follows`, `windows`, and other accounts' `members` and `posts` differ — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
 
 ## What is checked

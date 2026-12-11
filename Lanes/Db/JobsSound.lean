@@ -22,7 +22,7 @@ instance Payload.json_lawful {W : Type} [ToJson W] [FromJson W] [LawfulJson W] [
     simp [Payload.json, Json.parse_compress_plain (toJson_plain w), Except.toOption,
       fromJson?_toJson]⟩
 
-variable {S W : Type} [Tables S] (q : Queue S W)
+variable {S W : Type} [DbState S] (q : Queue S W)
 
 namespace Queue
 
@@ -79,7 +79,7 @@ theorem addMsSat_gt (now delta : Int64) (h : 0 < delta.toInt)
 /-- A fresh job with `0` attempts is never considered spent, even if `attempts_max := 0`. -/
 theorem spent_zero_attempts_false (cfg : Config) (j : Job W) (h : j.attempts = 0) :
     cfg.spent j = false := by
-  simp only [Config.spent, Config.attemptsInt64, h, decide_eq_false_iff_not, not_or]
+  simp only [Config.spent, Config.attemptsLimit, h, decide_eq_false_iff_not, not_or]
   have h0 : (0 : Int64).toInt = 0 := rfl
   rw [h0]
   omega
@@ -305,7 +305,7 @@ theorem listDue_keeps {E : Type} (now_ms : Int64) (limit : Nat) :
 theorem listDue_run {E : Type} (now_ms : Int64) (limit : Nat)
     {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {a : List Int64} {i' : Nat}
     (hrun : (q.listDue (eff := .write) (E := E) now_ms limit).run m ids i db = .ok (a, db', i')) :
-    db' = db ∧ a.length ≤ Scan.limit_max := by
+    db' = db ∧ a.length ≤ Sql.Scan.limit_max := by
   unfold listDue at hrun
   rw [DbM.bind_eq, DbM.run_bind] at hrun
   simp only [TableRef.scanWhere, TableRef.scanWhereOp, DbM.pure_eq, DbM.run,
@@ -862,7 +862,7 @@ theorem claim_has [q.payload.Lawful] {E : Type}
 `now_ms` plus the clamped `lease_ms`. -/
 theorem claimed_pending (cfg : Config) (now_ms : Int64) (j : Job W)
     (hp : (cfg.claimed now_ms j).status = .pending) :
-    (cfg.claimed now_ms j).attempts.toInt ≤ cfg.attemptsInt64 ∧
+    (cfg.claimed now_ms j).attempts.toInt ≤ cfg.attemptsLimit ∧
       (cfg.claimed now_ms j).due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
   have hnotSpent : ¬ cfg.spent j := by
     intro hsp
@@ -874,8 +874,8 @@ theorem claimed_pending (cfg : Config) (now_ms : Int64) (j : Job W)
   unfold Config.spent at hsp
   simp only [decide_eq_true_eq, not_or] at hsp
   have hnonneg : 0 ≤ j.attempts.toInt := by omega
-  have hltNat : j.attempts.toInt.toNat < cfg.attemptsInt64 := by omega
-  have hltInt : j.attempts.toInt < (cfg.attemptsInt64 : Int) := by omega
+  have hltNat : j.attempts.toInt.toNat < cfg.attemptsLimit := by omega
+  have hltInt : j.attempts.toInt < (cfg.attemptsLimit : Int) := by omega
   by_cases hwrap : j.attempts.toInt + 1 < 2 ^ 63
   · have h1 : (j.attempts + 1).toInt = j.attempts.toInt + 1 := by
       rw [Int64.toInt_add]
@@ -902,13 +902,13 @@ theorem claim_stale {E : Type}
       hget, hdec, hnot]
 
 /-- **Safe lease clamping and attempt bound (`DbM`).** Whenever `claim` returns `some j'`, the
-claimed job is still `.pending`, its `attempts` stay within `cfg.attemptsInt64`, and its new
+claimed job is still `.pending`, its `attempts` stay within `cfg.attemptsLimit`, and its new
 `due_ms` uses saturating addition `Config.addMsSat now_ms (Config.clampMs cfg.lease_ms)`. -/
 theorem claim_leases_no_wrap {E : Type}
     (cfg : Config) (onEnd : Ending W → TxnM S E Unit) (id now_ms : Int64) (m : Moment)
     (ids : Nat → Int64) (i : Nat) {db db' : S} {j' : Job W} {i' : Nat}
     (h : (q.claim cfg onEnd id now_ms).run m ids i db = .ok (some j', db', i')) :
-    j'.status = .pending ∧ j'.attempts.toInt ≤ cfg.attemptsInt64 ∧
+    j'.status = .pending ∧ j'.attempts.toInt ≤ cfg.attemptsLimit ∧
       j'.due_ms = Config.addMsSat now_ms (Config.clampMs cfg.lease_ms) := by
   rcases q.claim_run h with ⟨h, -, -⟩ | ⟨raw, j, -, -, -, -, note, -, -, ho⟩ |
       ⟨-, -, -, -, -, -, -, -, h⟩
@@ -1408,7 +1408,7 @@ theorem KeyIndexed.of_codec {name : String} (h : q.ref.codec = JobRow.tableCodec
   have hidx : (JobRow.tableCodec name).table.indexes = [byKey, byDue] := rfl
   have hu : byDue.unique = false := rfl
   have hu' : byKey.unique = true := rfl
-  simp only [TableRef.clashes, TableRef.table, h, hrow, Table.clashes, hidx, List.any_map, hkey, hk,
+  simp only [TableRef.clashes, TableRef.table, h, hrow, Sql.Table.clashes, hidx, List.any_map, hkey, hk,
     hu, hu', List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false]
   congr 1; funext kv
   rw [Bool.eq_iff_iff]
@@ -1475,7 +1475,7 @@ theorem pruneTerminalBefore_preserves_pending {E : Type}
     DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
   obtain ⟨-, rfl, -⟩ := hrun
   rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hget]
-  simp [WhereClause.and, ColOf.ne, ColOf.lt, JobRow.colStatus, JobRow.colDueMs, ColOf.of, hpend]
+  simp [WhereClause.and, Column.ne, Column.lt, JobRow.colStatus, JobRow.colDueMs, Column.of, hpend]
 
 /-- Composable weakest precondition for `Queue.enqueueWithId`. -/
 theorem wp_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : String → E)

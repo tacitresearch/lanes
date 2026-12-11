@@ -14,10 +14,10 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-variable {X S E Q A R D OE : Type} [Tables S]
+variable {X S E Q A R D OE : Type} [DbState S]
 
 /-- Each entry of what a task saw answers the step its program was at. -/
-def Fed : List (Seen S A) → Program S E Q A R → Prop
+def Fed : List (Seen S A) → Workflow S E Q A R → Prop
   | [], _ => True
   | saw :: seen, t =>
     match t, saw with
@@ -36,7 +36,7 @@ def Fed : List (Seen S A) → Program S E Q A R → Prop
     | .call .., .failed | .call .., .unknown | .query .., .watched .. | .txn .., .watched ..
     | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched .. => False
 
-theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R}, Fed seen t →
+theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}, Fed seen t →
     rest (seen ++ more) t = rest more (rest seen t)
   | [], _, _, _ => rfl
   | saw :: seen, more, t, h => by
@@ -46,7 +46,7 @@ theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R},
       cases saw <;> simp only [Fed] at h <;>
         simp only [List.cons_append, rest] <;> exact rest_append seen more h
 
-theorem Fed.append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R}, Fed seen t →
+theorem Fed.append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}, Fed seen t →
     Fed more (rest seen t) → Fed (seen ++ more) t
   | [], _, _, _, h => h
   | saw :: seen, more, t, h, hmore => by
@@ -57,11 +57,11 @@ theorem Fed.append : ∀ (seen more : List (Seen S A)) {t : Program S E Q A R}, 
         simp only [List.cons_append, Fed, rest] at hmore ⊢ <;> exact Fed.append seen more h hmore
 
 /-- A task in flight as a proof reads it. -/
-structure Seat (X S E Q A R : Type) [Tables S] where
+structure Seat (X S E Q A R : Type) [DbState S] where
   start : X
   /-- The outside call it waits on. -/
   call : Option Nat
-  left : Program S E Q A R
+  left : Workflow S E Q A R
 
 def Setup.seat (app : Setup X S E Q A R D OE) (r : Running X S A) : Seat X S E Q A R :=
   ⟨r.start, r.call, app.left r⟩
@@ -126,7 +126,7 @@ structure Tasks (app : Setup X S E Q A R D OE) where
       ∀ z, Task db d n z → Apart ⟨x, none, app.runTask now_ms x⟩ z) ∧
     (xs.Pairwise fun y y' => Apart ⟨y, none, app.runTask now_ms y⟩ ⟨y', none, app.runTask now_ms y'⟩) ∧
     ∀ {γ : Type} (t : TxnM S E γ), Txn db d t → Txn db d' t
-  dbCrash : ∀ {db d n}, World db d n → World (Tables.clearUnlogged db) d n
+  dbCrash : ∀ {db d n}, World db d n → World (DbState.clearUnlogged db) d n
 
 namespace Tasks
 
@@ -520,7 +520,7 @@ theorem invariant :
     ((model app).constrainedSpec fun s => p.fits s.db).Invariant p.Holds := by
   refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
   · intro s hs
-    simp only [Model.constrainedSpec, model, List.mem_singleton] at hs
+    simp only [Machine.constrainedSpec, model, List.mem_singleton] at hs
     obtain ⟨rfl, -⟩ := hs
     exact { world := p.init, task := (fun _ hr => nomatch hr), apart := .nil,
             fed := (fun _ hr => nomatch hr), lost := (fun _ hr => nomatch hr),
@@ -532,7 +532,7 @@ theorem invariant :
 theorem invariant_all (hfits : ∀ db, p.fits db = true) : (model app).toSpec.Invariant p.Holds := by
   refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
   · intro s hs
-    simp only [Model.toSpec, model, List.mem_singleton] at hs
+    simp only [Machine.toSpec, model, List.mem_singleton] at hs
     subst hs
     exact { world := p.init, task := (fun _ hr => nomatch hr), apart := .nil,
             fed := (fun _ hr => nomatch hr), lost := (fun _ hr => nomatch hr),

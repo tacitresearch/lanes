@@ -19,7 +19,9 @@ attempt does when SQLite answers busy at `BEGIN`, at an operation and at `COMMIT
 
 namespace LanesTests.Sqlite.Sql
 
-open Lanes Lanes.Db Lanes.Sqlite
+open scoped Lanes.Testing.VacuousDb
+
+open Lanes Lanes.Db Lanes.Db.Sql Lanes.Sqlite
 open LanesTests.Oracle.Service.Typed (Step Out stepsTxn schema everything Gen)
 
 def fresh (path : String := ":memory:") : IO Session := do
@@ -30,7 +32,7 @@ def fresh (path : String := ":memory:") : IO Session := do
       let .rows _ ← s.ask (.statement { sql }) | throw (IO.userError s!"sqlite: {sql}")
   return s
 
-def attemptTxn {α : Type} (s : Session) (t : TxnM Raw String α) : IO (Attempt String α) := do
+def attemptTxn {α : Type} (s : Session) (t : TxnM Sql.State String α) : IO (Attempt String α) := do
   let memo ← IO.mkRef ({} : CallFlow.RetryState)
   match ← s.attemptDbM false false {} memo (pure none) (Stage.begin false false {} t) with
   | .done a => return a.map (·.1)
@@ -43,7 +45,7 @@ def attempt (s : Session) (steps : List Step) : IO (Attempt String (List Out)) :
 def sequential (seed calls : Nat) : IO (List String) := do
   let s ← fresh
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Raw.empty schema
+  let mut db := Sql.State.empty schema
   let mut wrong : List String := []
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
@@ -74,7 +76,7 @@ def notes : Table :=
 def note (g : Gen) : IO Row := do
   return [.int (Int64.ofNat (← g.below 6)), .int (Int64.ofNat (← g.below 2)), .text (← g.pick ["a", "b", "c", "d"])]
 
-def noteOp (g : Gen) : IO SqlOp := do
+def noteOp (g : Gen) : IO Sql.Op := do
   let r ← note g
   match ← g.below 6 with
   | 0 => return .insert notes r
@@ -84,24 +86,24 @@ def noteOp (g : Gen) : IO SqlOp := do
   | _ =>
     let byOwner := (← g.below 3) != 0
     let col := if byOwner then 1 else 0
-    let where_ : SqlWhere := if (← g.below 2) == 0 then .true_ else .atom col (.eq (r.getD col .null))
+    let where_ : Sql.Where := if (← g.below 2) == 0 then .true_ else .atom col (.eq (r.getD col .null))
     let order : Order := if (← g.below 2) == 0 then .asc else .desc
     let orderBy : List OrderSpec :=
       if byOwner then [{ column := 1, order }, { column := 0, order }] else [{ column := 0, order }]
     return .scan { table := notes, where_, orderBy, limit := ← g.below 7 }
 
-/-- A `SqlOp` as a `TxnM Raw String` answering its result's text. -/
-def opTxn (o : SqlOp) : TxnM Raw String String :=
+/-- A `Sql.Op` as a `TxnM Sql.State String` answering its result's text. -/
+def opTxn (o : Sql.Op) : TxnM Sql.State String String :=
   if o.valid then
     if o.writes then
-      DbM.write rfl (.unstored {
+      DbM.write rfl (.vacuous {
         sql := o
         decode := fun res => .ok (reprStr res)
         eval := fun db =>
           let (r, rows') := o.onRows (db.rows o.table.name)
           (reprStr (o.toResult r), db.setRows o.table.name rows') }) .pure
     else
-      DbM.read (.unstored {
+      DbM.read (.vacuous {
         sql := o
         decode := fun res => .ok (reprStr res)
         eval := fun db =>
@@ -114,7 +116,7 @@ def ties (seed n : Nat) : IO Bool := do
   let s ← Session.open ":memory:" 0
   for sql in Sql.create notes do discard <| s.ask (.statement { sql })
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Raw.empty [notes]
+  let mut db := Sql.State.empty [notes]
   let mut same := true
   for _ in [0:n] do
     let o ← noteOp g
@@ -147,11 +149,11 @@ def busy : IO (List (String × Bool)) := do
   let late ← r.ask (.statement (Sql.sqlOpStatement (.insert LanesTests.Oracle.Service.Typed.pairs [.int 3, .text "a", .null])))
   discard <| r.ask .rollback
   -- A statement answered busy inside a transaction is rolled back, and the attempt is a conflict.
-  let get1 : SqlOp := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
-  let decRow : SqlResult → Except String (Option Row) := fun | .row r => .ok r | _ => .error "row"
-  let kDone : Option Row → TxnM Raw String (List Out) := fun _ => .pure []
-  let opStage : Stage .write Raw String (List Out) := .op get1 decRow kDone 0 [] [] []
-  let begunStage : Stage .write Raw String (List Out) := .begun get1 decRow kDone 0 [] [] []
+  let get1 : Sql.Op := .get LanesTests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
+  let decRow : Sql.Result → Except String (Option Row) := fun | .row r => .ok r | _ => .error "row"
+  let kDone : Option Row → TxnM Sql.State String (List Out) := fun _ => .pure []
+  let opStage : Stage .write Sql.State String (List Out) := .op get1 decRow kDone 0 [] [] []
+  let begunStage : Stage .write Sql.State String (List Out) := .begun get1 decRow kDone 0 [] [] []
   let midway := opStage.next false false {} (.error "database is locked" 5)
   let unavailableCodes : List UInt32 := [10, 13, 7, 14, 15, 266]
   let opDropped := unavailableCodes.all fun code =>
@@ -161,7 +163,7 @@ def busy : IO (List (String × Bool)) := do
   let beginBusy := begunStage.next false false {} (.error "" 5) matches .done .conflict
   let opError := opStage.next false false {} (.error "no such table" 1)
     matches .send .rollback (.rollback (.error "1"))
-  let commitStage : Stage .write Raw String Nat := .commit 1 [] []
+  let commitStage : Stage .write Sql.State String Nat := .commit 1 [] []
   let atCommit := commitStage.next false false {} (.error "database is locked" 5)
   let lostCommit := commitStage.next false false {} (.error "disk I/O error" 10)
   return [("sqlite attempt: BEGIN answered busy is a conflict, and leaves no transaction open",
@@ -184,17 +186,17 @@ def busy : IO (List (String × Bool)) := do
 def tied : IO (List (String × Bool)) := do
   let mut ok := true
   for seed in [0:10] do ok := ok && (← ties seed 60)
-  return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what SqlOp.exec answers, ties ordered by the key", ok)]
+  return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what Sql.Op.exec answers, ties ordered by the key", ok)]
 
 def overflow : IO (List (String × Bool)) := do
   let s ← Session.open ":memory:" 0
   for sql in Sql.create notes do discard <| s.ask (.statement { sql })
-  let agg (fn : AggFn) : SqlOp := .aggregate { table := notes, limit := 0 } fn 1
+  let agg (fn : AggFn) : Sql.Op := .aggregate { table := notes, limit := 0 } fn 1
   let agrees (owners : List Int64) : IO Bool := do
     discard <| s.ask (.statement { sql := "DELETE FROM notes" })
     let rows : List Row := owners.zipIdx.map fun (o, i) => [.int (Int64.ofNat i), .int o, .text s!"t{i}"]
     for r in rows do discard <| attemptTxn s (opTxn (.insert notes r))
-    let db := (Raw.empty [notes]).setRows notes.name rows
+    let db := (Sql.State.empty [notes]).setRows notes.name rows
     [AggFn.sum, .avg].allM fun fn => do
       let got ← attemptTxn s (opTxn (agg fn))
       return match (agg fn).exec db with
@@ -209,7 +211,7 @@ def overflow : IO (List (String × Bool)) := do
     && Sqlite.Sql.exactSum 2147483647 4294967296 == none
     && Sqlite.Sql.exactSum (-2147483648) 0 == some Int64.minValue
     && Sqlite.Sql.exactSum (-2147483648) (-1) == none
-  return [("sqlite sql: SUM and AVG answer what SqlOp.exec answers at each Int64 bound, and fail one past it (#939)",
+  return [("sqlite sql: SUM and AVG answer what Sql.Op.exec answers at each Int64 bound, and fail one past it (#939)",
     ok && exact)]
 
 def hygiene : List (String × Bool) :=
@@ -281,7 +283,7 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
                   { name := "tag", ty := .text }, { name := "note", ty := .text, nullable := true }],
       indexes := [{ name := "by_tag", columns := [2], unique := true }] }
   for sql in Sql.create items do discard <| s2.ask (.statement { sql })
-  let runOp (o : SqlOp) : IO (Option SqlResult) := do
+  let runOp (o : Sql.Op) : IO (Option Sql.Result) := do
     match ← s2.ask (.statement (Sql.sqlOpStatement o)) with
     | .rows rs => return (Sql.decodeSqlOp o false rs).map (·.1)
     | .error _ _ => return none
@@ -303,20 +305,20 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
   let anyStmt := Sql.sqlOpStatement (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), limit := 10 })
   let getStmt := Sql.sqlOpStatement (.get items [.int 1])
   return [
-    ("sqlite SqlOp: LIKE is case-sensitive with GLOB escaping (*, ?, [), ILIKE is case-insensitive",
+    ("sqlite Sql.Op: LIKE is case-sensitive with GLOB escaping (*, ?, [), ILIKE is case-insensitive",
       (match likeEsc with | some (.rows [r]) => r[0]? == some (.int 1) | _ => false)
         && (match likeCase with | some (.rows []) => true | _ => false)
         && (match ilikeCase with | some (.rows [r]) => r[0]? == some (.int 3) | _ => false)),
-    ("sqlite SqlOp: NOT over nullable column matches NULL rows (2-valued parity)",
+    ("sqlite Sql.Op: NOT over nullable column matches NULL rows (2-valued parity)",
       match notOnNull with
       | some (.rows rs) => rs.map (·[0]?) == [some (.int 2), some (.int 3)]
       | _ => false),
-    ("sqlite SqlOp: patch and updateWhere reject unique-index clashes without modifying rows",
+    ("sqlite Sql.Op: patch and updateWhere reject unique-index clashes without modifying rows",
       patchClash == some (.row none)
         && (match patchOk with | some (.row (some r)) => r[2]? == some (.text "t2_new") | _ => false)
         && uwClashBoth == some (.rows [])
         && uwClashOther == some (.rows [])),
-    ("sqlite SqlOp: variable-arity anyOf disables statement caching while plain get keeps caching",
+    ("sqlite Sql.Op: variable-arity anyOf disables statement caching while plain get keeps caching",
       !anyStmt.prepare && getStmt.prepare) ]
 
 def live : IO (List (String × Bool)) :=

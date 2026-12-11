@@ -15,7 +15,7 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-variable {X S E Q A R D OE : Type} [Tables S]
+variable {X S E Q A R D OE : Type} [DbState S]
 
 /-- A computation whose run reaches no write leaves the database as it was. -/
 theorem run_of_not_wrote {eff : Effect} {β : Type} (t : DbM eff S E β) (m : Moment)
@@ -61,11 +61,11 @@ each task's memory grows by what it saw of the store before the step. -/
 def Stepped (s b : State X S A R D) : Prop :=
   ((b.commits = s.commits ∧ b.db = s.db) ∨ b.commits = s.commits + 1) ∧ ∀ r' ∈ b.tasks, Grew s b r'
 
-omit [Tables S] in
+omit [DbState S] in
 theorem Grew.old {s b : State X S A R D} {r : Running X S A} (h : r ∈ s.tasks) : Grew s b r :=
   .inr ⟨r, h, rfl, rfl, .inl rfl⟩
 
-omit [Tables S] in
+omit [DbState S] in
 theorem put_stepped {s b₀ : State X S A R D} {i : Nat} {r r' : Running X S A} (hr : r ∈ s.tasks)
     (saw : Seen S A) (hstart : r'.start = r.start) (hstarted : r'.started_ms = r.started_ms)
     (hseen : r'.seen = r.seen ++ [saw])
@@ -82,7 +82,7 @@ theorem put_stepped {s b₀ : State X S A R D} {i : Nat} {r r' : Running X S A} 
 
 variable (app : Setup X S E Q A R D OE)
 
-omit [Tables S] in
+omit [DbState S] in
 theorem storeFaults_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A}
     {lose : State X S A R D → State X S A R D} {l : Label X A OE} (hr : r ∈ s.tasks)
     (hlose : ∀ s, (lose s).tasks = s.tasks ∧ (lose s).commits = s.commits ∧ (lose s).db = s.db)
@@ -219,12 +219,12 @@ namespace Lanes.Check.Service.Live
 
 open Lanes.Db Lanes.Http
 
-variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
+variable {X S E Q A R D OE : Type} [DbState S] [BEq X]
 
 /-- The versions and responses the subscribers show. -/
 def State.shown (s : State X S A R D) : List (Option (Version × R)) := s.clients.map (·.shown)
 
-omit [Tables S] [BEq X] in
+omit [DbState S] [BEq X] in
 theorem setClient_shown (s : State X S A R D) (c : Nat) {f : Client R → Client R}
     (hf : ∀ k, (f k).shown = k.shown) : (s.setClient c f).shown = s.shown := by
   simp only [State.shown, State.setClient]
@@ -280,7 +280,7 @@ theorem watch_same (s : State X S A R D) (c : Nat) (k : Client R) :
   repeat' split
   all_goals exact ⟨rfl, rfl, setClient_shown _ _ fun _ => rfl⟩
 
-omit [Tables S] [BEq X] in
+omit [DbState S] [BEq X] in
 theorem told_shown (k : Client R) (event : String) : (k.told event).shown = k.shown := by
   unfold Client.told
   split
@@ -312,7 +312,7 @@ theorem clientSteps_same {s s' : State X S A R D} {l : Label X A OE}
         exact ⟨rfl, rfl, setClient_shown _ _ fun _ => rfl⟩
     · simp at h
 
-omit [Tables S] [BEq X] in
+omit [DbState S] [BEq X] in
 theorem setClient_shown_at (s : State X S A R D) (c c' : Nat) (f : Client R → Client R) :
     (s.setClient c f).shown[c']? =
       if c = c' then (s.clients[c']?).map fun k => (f k).shown else s.shown[c']? := by
@@ -321,7 +321,7 @@ theorem setClient_shown_at (s : State X S A R D) (c c' : Nat) (f : Client R → 
   · cases s.clients[c']? <;> rfl
   · cases s.clients[c']? <;> rfl
 
-omit [Tables S] [BEq X] in
+omit [DbState S] [BEq X] in
 /-- A subscriber takes a response only at a version at least the one it shows. -/
 theorem Client.take_shown (k : Client R) (got : Option Got) (r : R) :
     (k.take got r).shown = k.shown ∨ ∃ g, got = some g ∧
@@ -459,7 +459,7 @@ theorem shown_forward {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
 def At (history : List S) (seen : List (Seen S A)) : Prop :=
   ∀ db m v spans, Seen.watched db m v spans ∈ seen → ∃ n, v = .ofCount n ∧ history[n]? = some db
 
-omit [Tables S] [BEq X] in
+omit [DbState S] [BEq X] in
 theorem At.mono {history : List S} {seen : List (Seen S A)} (h : At history seen) (more : List S) :
     At (history ++ more) seen := fun db m v spans hmem => by
   obtain ⟨n, hv, hn⟩ := h db m v spans hmem

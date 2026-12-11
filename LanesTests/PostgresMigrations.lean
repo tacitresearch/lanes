@@ -18,7 +18,7 @@ opt-in `allowExtraColumns` rolling deploys, non-transactional migration planning
 
 namespace LanesTests.PostgresMigrations
 
-open Lanes Lanes.Db Lanes.Postgres Std.Async
+open Lanes Lanes.Db Lanes.Db.Sql Lanes.Postgres Std.Async
 
 def one : String × String := ("0001_a.sql", "CREATE TABLE lanes_mig_a (id bigint PRIMARY KEY);\n")
 def two : String × String := ("0002_b.sql", "CREATE TABLE lanes_mig_b (id bigint PRIMARY KEY);\n")
@@ -48,7 +48,7 @@ private def validationTests : List (String × Bool) :=
     { name := longName, key := 1,
       columns := [{ name := "id", ty := .int }, { name := "v", ty := .int }],
       indexes := [{ name := "by_very_long_index", columns := [1] }] }
-  let sysColBad := Db.reservedColumns.all fun col =>
+  let sysColBad := Db.Sql.reservedColumns.all fun col =>
     !({ name := "t", key := 1, columns := [{ name := "id", ty := .int }, { name := col, ty := .int }] } : Table).valid
   [ ("table valid: rejects Postgres system columns xmin/xmax/ctid/cmin/cmax/tableoid", sysColBad),
     ("table valid: rejects combined table_name + '_' + index_name > 63 bytes", !tooLongIdxTbl.valid),
@@ -75,7 +75,7 @@ private def ddlTests : List (String × Bool) :=
     ("ddl: the built-in DDL is of the tables the framework reads and writes",
       Lanes.Cli.Schema.builtinTables .all ==
           [(Auth.Rows.Failures.table {}).table, (Auth.Rows.Sessions.table {}).table,
-           Jobs.JobRow.table "jobs", Keys.Entry.table "once_keys"]
+           Jobs.JobRow.table "jobs", IdempotencyKeys.Entry.table "once_keys"]
         && (Lanes.Cli.Schema.renderBuiltinDdl .postgres .once).contains "\"request_hash\""
         && fwPg.contains "\"login_attempts\""
         && fwPg.contains "\"sessions\""
@@ -102,8 +102,8 @@ private def migrationOpTests : List (String × Bool) :=
   let pgCompiled := MigrationOp.compilePostgres ops
   let sqCompiled := MigrationOp.compileSqlite ops
   let pgText := pgCompiled.text
-  -- Check Lean Raw semantics across createTable, addColumn, dropColumn, renameTable, dropTable
-  let seedDb : Raw := { tables := [("notes", [[.int 1, .text "hi"]])] }
+  -- Check Lean Sql.State semantics across createTable, addColumn, dropColumn, renameTable, dropTable
+  let seedDb : Sql.State := { tables := [("notes", [[.int 1, .text "hi"]])] }
   let mAddDrop := Db.Migration.ofOps "0002_evolve.sql"
     [ .addColumn "notes" { name := "stars", ty := .int } (.int 5),
       .transformRows "notes" (fun r => match r with | [id, body, .int s] => [id, body, .int (s + 1)] | other => other) "" "",
@@ -135,7 +135,7 @@ private def migrationOpTests : List (String × Bool) :=
         && sqCompiled.text.contains "DROP INDEX \"articles_by_stars\";"
         && sqCompiled.text.contains "ALTER TABLE \"articles\" DROP COLUMN \"stars\";"
         && sqCompiled.text.contains "DROP TABLE \"articles\";"),
-    ("migration op: Migration.ofOps applies addColumn, transformRows, renameTable, dropColumn, and dropTable to Lean Raw and Memory.Held",
+    ("migration op: Migration.ofOps applies addColumn, transformRows, renameTable, dropColumn, and dropTable to Lean Sql.State and Memory.Held",
       !afterEvolve.holds "notes"
         && afterEvolve.holds "articles"
         && afterEvolve.rows "articles" == [[.int 1, .int 6]]
@@ -341,7 +341,7 @@ lanes_data structure Item where
   table items "lanes_day_items" key id
 
 lanes_data schema ItemDb where
-  items : Rows items
+  items
 
 def initialTable : Table :=
   { name := "lanes_day_items", key := 1
@@ -362,7 +362,7 @@ lanes_data structure Item where
   table items "lanes_day_items" key id
 
 lanes_data schema ItemDb where
-  items : Rows items
+  items
 
 def m2 : Migration :=
   Migration.ofOps "0002_add_note"

@@ -34,7 +34,7 @@ def wr (ts : List Tbl) : List Change := ts.map fun t => { table := t.name, cells
 
 def touches (w r : List Tbl) : Bool := w.any r.contains
 
-def footprint : Footprint where
+def footprint : Matcher where
   touches w r := w.any fun c => r.any c.meets
   sees v k := k.xmax ≤ v.xmax
   atLeast v w := w.xmax ≤ v.xmax

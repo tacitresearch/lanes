@@ -15,6 +15,8 @@ public section
 
 namespace Lanes.Db
 
+open Lanes.Db.Sql
+
 /-- Bounded `O(1)` ring buffer of numbered commit announcements `(commit, changes)` for live
 listeners (`Memory.Database`, `Sqlite.Database`). -/
 structure HeardRing where
@@ -137,7 +139,7 @@ private def offload {E β : Type} (place : LoopPlace)
   cancels.modify (·.insert id cancel)
 
 /-- A store's calls as work in IO, each at the moment and counted under the kind it is given. -/
-structure Calls (S E : Type) [Tables S] where
+structure Calls (S E : Type) [DbState S] where
   query : {β : Type} → String → Moment → QueryM S E β → Async (Outcome E β)
   txn : {β : Type} → String → Moment → TxnM S E β → Async (Outcome E β)
   watch : {β : Type} → String → Moment → QueryM S E β → Async (Outcome E (β × Version × List Span))
@@ -148,7 +150,7 @@ abbrev Offloading := LoopPlace × IO.Ref (Std.HashMap ReqId (BaseIO Unit))
 def Offloading.on (place : LoopPlace) : BaseIO Offloading := return (place, ← IO.mkRef {})
 
 /-- The driver on `place` running each of `calls` off its thread. -/
-def Calls.offloaded {S E : Type} [Tables S] (calls : Calls S E) :
+def Calls.offloaded {S E : Type} [DbState S] (calls : Calls S E) :
     Offloading → Driver S E (fun R => String × TxnM S E R)
   | (place, cancels) => {
     query := fun id kind moment q onDone => offload place cancels id (calls.query kind moment q) onDone
@@ -162,7 +164,7 @@ def Calls.offloaded {S E : Type} [Tables S] (calls : Calls S E) :
       for (_, fn) in all do fn }
 
 /-- The per-core backend running each of `calls` off the core's thread. -/
-def Calls.backend {S E : Type} [Tables S] (calls : Calls S E) :
+def Calls.backend {S E : Type} [DbState S] (calls : Calls S E) :
     Backend S E (fun R => String × TxnM S E R) where
   State := Offloading
   openCore := fun place => Offloading.on place

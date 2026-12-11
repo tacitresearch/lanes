@@ -24,7 +24,7 @@ namespace LanesTests.PostgresCores
 open Lanes Lanes.Db Lanes.Http Lanes.Postgres
 open LanesTests.PostgresStore (PgStoreDb addTxn countQuery modeQuery modeTxn givenTxn ids)
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
@@ -34,21 +34,21 @@ def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
           (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runCmd addTxn with
+            match ← RouteM.runCmd addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.read "count" (Route.get (.seg "count")) .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
-            match ← RouteProgram.runQuery countQuery with
+            match ← RouteM.runQuery countQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.read "mode" (Route.get (.seg "mode")) .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
-            match ← RouteProgram.runQuery modeQuery with
+            match ← RouteM.runQuery modeQuery with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
@@ -56,7 +56,7 @@ def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
           (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runCmd modeTxn with
+            match ← RouteM.runCmd modeTxn with
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -69,7 +69,7 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb St
           (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runCmd txn with
+            match ← RouteM.runCmd txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
@@ -77,7 +77,7 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb St
           (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runCmd txn with
+            match ← RouteM.runCmd txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :

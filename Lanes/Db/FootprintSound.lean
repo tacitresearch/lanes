@@ -13,6 +13,8 @@ public import Lanes.Proof.List.Basic
 
 namespace Lanes.Db
 
+open Lanes.Db.Sql
+
 theorem Change.cell_some {c : Change} {n : Nat} {v : Value} (h : c.cell n = some v) : n < c.cells.length := by
   unfold cell at h
   rcases Nat.lt_or_ge n c.cells.length with hn | hn
@@ -52,7 +54,7 @@ theorem Change.not_covers_key {c : Change} {t : Table} {k row : Row} (hk : (t.ke
         simp [hv, this, Table.keyOf, List.getD_eq_getElem?_getD, h1] at hall
 
 /-- A row matching all conditions of a range span is not one a change that misses the span covers. -/
-theorem Change.not_covers_range {c : Change} {t : String} {conds : List (Nat × SqlCond)} {row : Row}
+theorem Change.not_covers_range {c : Change} {t : String} {conds : List (Nat × Sql.Cond)} {row : Row}
     (hr : conds.all (fun (n, cond) => cond.holds (row.getD n .null)) = true)
     (hm : c.meets (.range t conds) = false) : c.covers t row = false := by
   cases hc : c.covers t row
@@ -69,10 +71,10 @@ theorem Change.not_covers_range {c : Change} {t : String} {conds : List (Nat × 
         have := hr (n, cond) hn
         simp_all
 
-theorem Raw.Changed.refl (cs : List Change) (db : Raw) : Raw.Changed cs db db := fun _ => ⟨rfl, rfl⟩
+theorem Sql.State.Changed.refl (cs : List Change) (db : Sql.State) : Sql.State.Changed cs db db := fun _ => ⟨rfl, rfl⟩
 
-theorem Raw.Changed.trans {cs ds : List Change} {db db' db'' : Raw} (h1 : Raw.Changed cs db db')
-    (h2 : Raw.Changed ds db' db'') : Raw.Changed (cs ++ ds) db db'' := by
+theorem Sql.State.Changed.trans {cs ds : List Change} {db db' db'' : Sql.State} (h1 : Sql.State.Changed cs db db')
+    (h2 : Sql.State.Changed ds db' db'') : Sql.State.Changed (cs ++ ds) db db'' := by
   intro name
   refine ⟨(h1 name).1.trans (h2 name).1, ?_⟩
   have e := filter_not_any_append (fun (c : Change) r => c.covers name r) cs ds
@@ -158,11 +160,11 @@ def Table.UniqueKeys (t : Table) (rows : List Row) : Prop :=
 
 /-- Every entry `Seen.change` finds for a table `t` (with key width `keyOf t.name`) covers every
 row of `t` in `db` with that key. -/
-def Seen.Valid (keyOf : String → Nat) (s : Seen) (db : Raw) : Prop :=
+def Seen.Valid (keyOf : String → Nat) (s : Seen) (db : Sql.State) : Prop :=
   ∀ t k c, t.key = keyOf t.name → s.change t k = some c →
     ∀ x ∈ db.rows t.name, t.hasKey k x = true → c.covers t.name x = true
 
-theorem Seen.empty_valid (keyOf : String → Nat) (db : Raw) : Seen.Valid keyOf [] db := by
+theorem Seen.empty_valid (keyOf : String → Nat) (db : Sql.State) : Seen.Valid keyOf [] db := by
   intro _ _ _ _ h
   simp [Seen.change] at h
 
@@ -178,8 +180,8 @@ theorem Change.not_covers_wholeTable {c : Change} {name : String} {row : Row}
     exact hm (covers_table hc)
 
 /-- If no change in `cs` meets `.wholeTable name`, every row of `name` is identical in `db'` and `db`. -/
-theorem Raw.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : Raw}
-    (hc : Raw.Changed cs db db') {name : String}
+theorem Sql.State.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : Sql.State}
+    (hc : Sql.State.Changed cs db db') {name : String}
     (hd : ∀ c ∈ cs, c.meets (.wholeTable name) = false) :
     db'.rows name = db.rows name := by
   have hkeep : ∀ r, (!cs.any (·.covers name r)) = true := by
@@ -193,8 +195,8 @@ theorem Raw.Changed.rows_eq_of_disjoint_wholeTable {cs : List Change} {db db' : 
 
 /-- Any query, aggregate, or predicate (`LIKE`, `!=`, `EXISTS`, join) depending only on `tables`
 whose `.wholeTable` spans are disjoint from `cs` sees the exact same table contents on `db'` as on `db`. -/
-theorem Raw.Changed.tables_eq_of_disjoint_wholeTables {cs : List Change} {db db' : Raw}
-    (hc : Raw.Changed cs db db') {tables : List String}
+theorem Sql.State.Changed.tables_eq_of_disjoint_wholeTables {cs : List Change} {db db' : Sql.State}
+    (hc : Sql.State.Changed cs db db') {tables : List String}
     (hd : Disjoint cs (tables.map Span.wholeTable)) :
     ∀ name ∈ tables, db'.rows name = db.rows name ∧ db'.holds name = db.holds name := by
   intro name hn
@@ -285,7 +287,7 @@ theorem Change.touches_shares_bucket {cs : List Change} {spans : List Span}
   obtain ⟨b, hbc, hbs⟩ := Change.meets_shares_bucket hmeets
   exact ⟨b, List.mem_flatMap.mpr ⟨c, hc, hbc⟩, List.mem_flatMap.mpr ⟨s, hs, hbs⟩⟩
 
-theorem Value.compare_eq_iff (a b : Value) : a.compare b = .eq ↔ a = b := by
+theorem Sql.Value.compare_eq_iff (a b : Value) : a.compare b = .eq ↔ a = b := by
   cases a <;> cases b <;> simp [Value.compare, Value.rank, Int64.toInt_inj]
 
 end Lanes.Db

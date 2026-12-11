@@ -61,21 +61,21 @@ def defaultOrigin (server : ServerConfig) (origin : Option String) : Except Stri
 /-- A database a binary links (PostgreSQL, SQLite) for `Lanes.App.withStore` and `Lanes.App.run`,
 and the choice it serves. Services provide these independently so PostgreSQL-only apps never link
 SQLite. -/
-structure LinkedStore (S E : Type) [Db.Tables S] where
+structure LinkedStore (S E : Type) [Db.DbState S] where
   serves : Db.Linked
   named : String → IO Bool := fun _ => pure false
   naming : String := ""
   /-- Open the store at the location (conninfo or path) for a server of `cores` cores, run
   `migrations`, verify `schema`, and run the body on it. -/
-  withOpened : String → Db.Schema → List Db.Migration → List String → Db.Counts → (cores : Nat) →
+  withOpened : String → Db.Sql.Schema → List Db.Migration → List String → Db.Counts → (cores : Nat) →
     (Db.Store S E → Db.Announcements → IO UInt32) → IO (Except (List String) UInt32)
 
 /-- Open the store selected by `args` / `conninfo` (`Db.Choice.none` when `schema`, `migrations`,
 and `stores` are all empty, `--memory`, or the one of `stores` serving `sqlite:PATH` or PostgreSQL),
 run `migrations`, verify `schema`, run `body` with the choice made, and always close the store on
 exit. -/
-private def openStore {S E : Type} [Db.Tables S]
-    (appName : String) (schema : Db.Schema) (migrations : List Db.Migration)
+private def openStore {S E : Type} [Db.DbState S]
+    (appName : String) (schema : Db.Sql.Schema) (migrations : List Db.Migration)
     (args : List String) (conninfo : String)
     (stores : List (LinkedStore S E)) (liveTables : List String) (cores : Nat)
     (body : Db.Choice → List String → Db.Store S E → Db.Announcements → Db.Counts → IO UInt32) :
@@ -114,13 +114,13 @@ private def openStore {S E : Type} [Db.Tables S]
   | .ok (.postgres, rest) => linked .postgres conninfo .postgres rest
 
 /-- Pure `App.Worker` paired with its runtime IO adapter. -/
-structure BoundWorker (S E : Type) [Db.Tables S] where
+structure BoundWorker (S E : Type) [Db.DbState S] where
   worker : Worker S E
   call : Db.Lease.Call worker.W → Nat → Async (Rpc.Reply worker.A)
 
 /-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
 runs. Stopping the server stops them. -/
-def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (spec : Spec S E Cmd) (router : Http.Router S E Cmd C A)
     (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A := by exact {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
@@ -128,7 +128,7 @@ def start {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {
     (workers_eq : workers.map (·.worker) = spec.workers := by rfl) : IO Running := do
   let _ := workers_eq
   let runningWorkers ← workers.mapM fun bw =>
-    Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.program store bw.call bw.worker.poll_ms)
+    Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.workflow store bw.call bw.worker.poll_ms)
   let pruner ← Db.Pruner.start store spec.prunes
   let stopBg : Async Unit := do
     pruner.stop
@@ -154,10 +154,10 @@ structure OptionsContext where
   origin : String
 
 /-- Everything `App.run` and `App.withStore` configure a binary with. -/
-structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind Cmd]
+structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKind Cmd]
     (C : Type := Empty) (A : Type := Empty) where
   name : String
-  schema : Db.Schema := Db.Tables.schema S
+  schema : Db.Sql.Schema := Db.DbState.schema S
   migrations : List Db.Migration := []
   spec : Spec S E Cmd
   /-- Paired `(worker, call)` bindings for `spec.workers` (automatic when `spec.workers = []`). -/
@@ -185,7 +185,7 @@ structure Config (S E : Type) [Db.Tables S] (Cmd : Type → Type) [Lanes.CmdKind
 /-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
 exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Spec`, so every
 write preserves `App.Spec.invariant_sql` by type. -/
-structure StoreHandle (S E : Type) [Db.Tables S] (Cmd : Type → Type) where
+structure StoreHandle (S E : Type) [Db.DbState S] (Cmd : Type → Type) where
   choice : Db.Choice
   /-- Command-line arguments remaining after `--memory` flag extraction. -/
   args : List String
@@ -195,7 +195,7 @@ structure StoreHandle (S E : Type) [Db.Tables S] (Cmd : Type → Type) where
 /-- Open `cfg`'s selected store (`--memory`, `sqlite:PATH`, PostgreSQL, or `Choice.none`), run
 `cfg.migrations`, verify `cfg.schema`, and execute `body` with a sealed `App.StoreHandle S E Cmd`,
 always closing the store on exit. -/
-def withStore {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String)
     (body : StoreHandle S E Cmd → IO UInt32) : IO UInt32 := do
   let env ← match cfg.env with
@@ -218,7 +218,7 @@ def withStore {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cm
 the public origin, until signaled to stop: port parsing, live HMAC keys (`Live.startKey`: on
 PostgreSQL with `liveTables` watched, `LANES_LIVE_KEY` is required), `/readyz`/`/healthz`/`/metrics`,
 and the listening announcement. -/
-def run {S E : Type} [Db.Tables S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e

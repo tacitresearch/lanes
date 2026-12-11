@@ -24,6 +24,7 @@ the meaning again.
 namespace LanesTests.Oracle.Service.Edges
 
 open Lanes.Db LanesTests.Oracle.Service.Pg
+open Lanes.Db.Sql hiding Op Scan State
 open Lanes (Json)
 open LanesTests.Oracle.Service.Typed (Out Gen)
 
@@ -46,15 +47,15 @@ def sorted (rows : List (List (Option String))) : List String :=
 
 /-- The tables whose rows in PostgreSQL, read by SQL the store does not write, are not the
 model's. -/
-def differing (w : Wire) (db : Raw) : IO (List String) :=
+def differing (w : Wire) (db : Sql.State) : IO (List String) :=
   schema.filterMapM fun t => do
     let stored ← w.rows s!"SELECT {", ".intercalate (t.columns.map sqlText)} FROM {Lanes.Postgres.Sql.quote t.name}"
     return if sorted stored == sorted ((db.rows t.name).map (·.map modelText)) then none else some t.name
 
 /-- One call compared with its meaning on `db`: the database after it, or how it differs. A
 record keeps of a failure only that it is one, so a record is compared with `recorded`. -/
-def compare (db : Raw) (steps : List Step) (result : Outcome String (List Out)) (recorded : Bool := false) :
-    Except String Raw :=
+def compare (db : Sql.State) (steps : List Step) (result : Outcome String (List Out)) (recorded : Bool := false) :
+    Except String Sql.State :=
   match runSteps steps db, result with
   | .ok (outs, db'), .ok outs' =>
     if outs == outs' then .ok db' else .error s!"{repr steps}: {repr outs'}, not {repr outs}"
@@ -64,20 +65,20 @@ def compare (db : Raw) (steps : List Step) (result : Outcome String (List Out)) 
 
 /-- Whether each call of a run answered as its meaning says, from the empty tables. -/
 def exact (events : List Event) : Bool :=
-  let rec go (db : Raw) : List Event → Bool
+  let rec go (db : Sql.State) : List Event → Bool
     | .inl c :: .inr r :: rest =>
       match compare db c.request r.outcome (recorded := true) with
       | .ok db' => c.id == r.id && go db' rest
       | .error _ => false
     | [] => true
     | _ => false
-  go (Raw.empty schema) events
+  go (Sql.State.empty schema) events
 
 /-- `calls` calls at random, one at a time: the run, and what differed. -/
 def sequential (c : Client) (seed calls : Nat) : IO (List Event × List String) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   empty (← c.connection)
-  let mut db := Raw.empty schema
+  let mut db := Sql.State.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
   for id in [0:calls] do
@@ -119,7 +120,7 @@ def allValues (c : Client) : IO (List (String × Bool)) := do
     | .ok outs => (outs.map fun | .rows rs => rs.length | _ => 0).sum
     | _ => 0
   return [(s!"edges: every value of the pools is a key and an index value, {textPool.length} texts through U+10FFFF, {bytesPool.length} byte strings and {intPool.length} integers, and scans by key and by index, both ways, answer {rows} rows in the model's order",
-    poolsWitnessed && 0 < rows && (compare (Raw.empty schema) everyValue result).isOk)]
+    poolsWitnessed && 0 < rows && (compare (Sql.State.empty schema) everyValue result).isOk)]
 
 /-! ## The largest values -/
 
@@ -136,7 +137,7 @@ def largest (fits : Nat → Bool) (most : Nat) : Nat := Id.run do
 
 /-- Whether the connection sends the operation as a transaction's first statement: a statement
 it keeps parsed is bound by its name, which is part of the message. -/
-def toSqlOp : Op → SqlOp
+def toSqlOp : Op → Sql.Op
   | .get t k => .get t k
   | .getForUpdate t k => .get t k
   | .scan s => .scan s.toRichScan
@@ -171,7 +172,7 @@ def atBound (c : Client) (what : String) (shape : Nat → Row) (stored : Nat →
   let overStep : List Step := [.op (.insert ints (shape (n + 1)))]
   let over ← c.call overStep
   let held ← (← c.connection).rows s!"SELECT count(*)::text, count(*) FILTER (WHERE {stored n})::text FROM pg_ints"
-  let dbAfter := (Raw.empty schema).setRows ints.name [row]
+  let dbAfter := (Sql.State.empty schema).setRows ints.name [row]
   return [(s!"edges: {what} of {n} units, the longest Table.admits accepts, fits a message and is written and read back",
       fitsWire && written == .ok [.flag true, .row (some row)]),
     (s!"edges: {what} one unit longer is refused by Table.admits before sending, matching the model, and nothing is written",
@@ -198,7 +199,7 @@ def atIndexBound (c : Client) : IO (List (String × Bool)) := do
   let overStep : List Step := [.op (.insert texts (keyed (lo + 1)))]
   let over ← c.call overStep
   let read ← c.call [.op (.get texts [.text (noise lo)]), .op (.get texts [.text (noise (lo + 1))])]
-  let dbAfter := (Raw.empty schema).setRows texts.name [keyed lo]
+  let dbAfter := (Sql.State.empty schema).setRows texts.name [keyed lo]
   return [(s!"edges: a key of {lo} bytes that do not compress is the longest Table.admits accepts, and PostgreSQL writes and reads it back",
       lo == 2692 && written == .ok [.flag true]
         && read == .ok [.row (some (keyed lo)), .row none]),
@@ -227,7 +228,7 @@ def otherEncoding (host : String) (port : UInt16) (ours : Client) : IO (List (St
   c.close
   return [("edges: in a database encoded in EUC_JP a scan orders text by that encoding's bytes, and not as the model does",
       errors.isEmpty && result == .ok [.flag true, .flag true, .rows [second, first]]
-        && (runSteps steps (Raw.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
+        && (runSteps steps (Sql.State.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
     ("edges: the catalog's comparison with the schema refuses that database, and takes the one encoded in UTF-8",
       diff.any (· == "column not declared: pg_texts, k, text, NO, C, EUC_JP") && (← catalogDiff (← ours.connection)).isEmpty)]
 
@@ -262,7 +263,7 @@ def atLimit (c : Client) : IO (List (String × Bool)) := do
   let w ← c.connection
   empty w
   discard <| w.rows s!"INSERT INTO pg_ints (k, a) SELECT g, g % 7 FROM generate_series(1, {manyRows}) AS g"
-  let db := (Raw.empty schema).setRows ints.name many
+  let db := (Sql.State.empty schema).setRows ints.name many
   let steps := manyScans.map fun s => Step.op (.scan s)
   let result ← c.call steps
   return [(s!"edges: scans with the limit {Scan.limit_max} over {manyRows} rows answer as the meaning says",

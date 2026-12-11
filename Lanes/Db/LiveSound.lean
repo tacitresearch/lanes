@@ -12,7 +12,7 @@ public import Lanes.Db.Live
 
 namespace Lanes.Db.Live
 
-variable (cfg : Config) (fp : Footprint)
+variable (cfg : Config) (fp : Matcher)
 
 /-- At most `watches_max` watches, at most `watches_per_conn_max` of each connection, at most
 `log_max` commits in the log, and at most `conns_max` connections. -/

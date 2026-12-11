@@ -20,12 +20,12 @@ decides. On the per-core runtime, an HTTP request takes seven steps:
    (`Http.Router.prepareRequest`), followed by `/_lanes/live` handling, sub-router rate limits, and
    `Http.Router.decide` — parsing typed paths/queries and enforcing body size, CORS, authentication
    (`Auth.Verified`), authorization (`AuthScheme.resolve` / `AuthResolver`), and CSRF to produce an
-   `Http.RouteProgram` (`Db.Program.Of`).
-4. **Task folding (`Db.Program.Of.step`, `Lanes/Web/IO/Router/Serve.lean`):** The core shell runs
+   `Http.RouteM` (`Db.Workflow.Of`).
+4. **Task folding (`Db.Workflow.Of.step`, `Lanes/Web/IO/Router/Serve.lean`):** The core shell runs
    `QueryM`, live `watch`, and `TxnM` steps on its `Db.Driver` at a captured `Moment`; runs
    `OffloadOp.liveToken` and `OffloadOp.randomBytes` inline; and dispatches external `.call`s and
    `OffloadOp.compute` to `Cores.Place.offloadCancellable`. `Http.Loopback`,
-   `Check.Service.Routes`, and `Db.Worker` fold the same `Db.Program.Of` AST.
+   `Check.Service.Routes`, and `Db.Worker` fold the same `Db.Workflow.Of` AST.
 5. **Retry-memoized IDs (`DbM.freshId`, `Lanes/Db/CallFlow.lean`):** Sequence blocks are drawn
    lazily and memoized across serialization retries so retries allocate no extra IDs.
 6. **Per-core SQL execution (`Postgres.coreSlice`, `Postgres.LiveStage`):** PostgreSQL runs
@@ -48,20 +48,20 @@ transaction commit ──┬── outbox row (Lanes/Db/Jobs.lean) ──► lea
                      └── live footprint (Lanes/Db/Footprint.lean) ──► live watches ──► SSE refetch
 ```
 
-- **Outbox & leases (`Lanes/Db/{Jobs,Lease,Once}.lean`, `Lanes/Web/IO/Jobs.lean`):** External side
+- **Outbox & leases (`Lanes/Db/{Jobs,Lease,Idempotency}.lean`, `Lanes/Web/IO/Jobs.lean`):** External side
   effects are committed as job rows in the same `TxnM` transaction and executed off-core under
   run-numbered idempotency keys (`Jobs.Run.key`) and row leases.
 - **Live watches (`Lanes/Db/Live.lean`, `Lanes/Web/IO/Live.lean`, `docs/LIVE.md`):** Live queries
-  return a snapshot `Db.Version` and read spans (`SqlOp.spans`). Commits touching `live table`s
+  return a snapshot `Db.Version` and read spans (`Sql.Op.spans`). Commits touching `live table`s
   announce changed footprints (`Db.Announcements` — in-process on Memory, via `lanes_announced` rows
   on PostgreSQL in `Lanes/Services/Postgres/Live.lean`) so watching clients refetch.
 - **Store engines (`Db.Store`, `Lanes/Db/Backend.lean`):** Applications are generic over the store
-  (`DbM.Store.spec`, `Lanes/Db/DbMModel.lean`) and bind a concrete engine only in `main`
+  (`DbM.Semantics.spec`, `Lanes/Db/DbMModel.lean`) and bind a concrete engine only in `main`
   (`Db.Choice.of`): `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`),
   `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`, executed via offload pool),
   `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), or `Db.Choice.none` (`App.Spec.unit`). Schema
   evolution compiles one `Db.Migration` AST (`Db.Migration.ofSchema`, `Lanes/Db/Migration.lean`) to
-  PostgreSQL DDL, SQLite DDL, and pure `Db.Raw` transitions (`Migration.Keeps`).
+  PostgreSQL DDL, SQLite DDL, and pure `Db.Sql.State` transitions (`Migration.Keeps`).
 
 ## Package & layer map
 
@@ -72,9 +72,9 @@ Imports flow strictly top-to-bottom within each group, enforced by `lanes lint` 
 | :--- | :--- | :--- |
 | `lib` (`LanesLib`) | `Lanes/Data/`, `Lanes/Lib/`, `native/` | `lanes_data`, codecs, URLs/IPs, rate limits, env, OpenSSL/OS C bindings |
 | `runtime` (`LanesRuntime`) | `Lanes/Runtime/`, `native/loop.c` | `Offload` queue/cancellation model and `Runner` epoll/kqueue/wepoll loop |
-| `db` (`LanesDb`) | `Lanes/Db/` (core) | `TableMap`, `DbM` (`QueryM`/`TxnM`), `SqlOp`, `Migration`, `Footprint`, `Live`, `Memory` |
+| `db` (`LanesDb`) | `Lanes/Db/` (core) | `TableMap`, `DbM` (`QueryM`/`TxnM`), `Sql.Op`, `Migration`, `Footprint`, `Live`, `Memory` |
 | `web` (`LanesWeb`) | `Lanes/Web/` (core) | `Http` wire/conn/gate/router/loopback, `Html`, `Auth`, `SigV4`, per-core `Cores` |
-| `ext` & `lanes` (`Lanes`) | `Lanes/Db/{AppSpec,Jobs,Lease,Once,Prune}.lean`, `Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/{App,SignIn}.lean`, `Lanes.lean` | Closed `App.Spec`, outbox/leases/keys, OAuth/OIDC sign-in, `App.run`, production umbrella |
+| `ext` & `lanes` (`Lanes`) | `Lanes/Db/{AppSpec,Jobs,Lease,Idempotency,Prune}.lean`, `Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/{App,SignIn}.lean`, `Lanes.lean` | Closed `App.Spec`, outbox/leases/keys, OAuth/OIDC sign-in, `App.run`, production umbrella |
 | `services` (`LanesServices`, `LanesSqlite`) | `Lanes/Services/{Postgres,Sqlite,S3,Redis,Oidc}/` | Opt-in protocol drivers and service umbrellas (`Lanes/Services/README.md`) |
 | `model` → `check` → `proofs` | `Lanes/Model/`, `Lanes/Outside/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Proofs.lean` | Transition specs, `Rpc.Server`, outside models, BFS/lasso/DST checker, `db_wp`, `*Sound` theorems |
 | `testing` (`LanesTesting`) | `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean` | Fakes, `Testing.Browser`, `Find.Db` / `Find.Migration`, test runner |

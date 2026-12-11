@@ -56,7 +56,7 @@ def Machine.walk {eff : Effect} {α : Type} (mc : Machine eff α) (path : List N
   path.foldl mc.answer { step := mc.start }
 
 /-- Every reply to the request an attempt waits on, a state being the replies so far. -/
-def Machine.model {eff : Effect} {α : Type} (mc : Machine eff α) : Model (List Nat) String where
+def Machine.model {eff : Effect} {α : Type} (mc : Machine eff α) : Check.Machine (List Nat) String where
   init := [[]]
   next path :=
     match (mc.walk path).step with

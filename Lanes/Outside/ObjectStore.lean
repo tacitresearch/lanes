@@ -33,7 +33,7 @@ objects again reaches the same state, and a model check stays small.
 
 @[expose] public section
 
-namespace Lanes.ObjectStore
+namespace Lanes.Outside.ObjectStore
 
 inductive Request (K V : Type) where
   | put (key : K) (value : V)
@@ -317,4 +317,4 @@ theorem held_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd : HeldS
   simp only [server]
   split <;> first | exact mem_insertNew.mpr (.inr hv) | exact hv
 
-end Lanes.ObjectStore
+end Lanes.Outside.ObjectStore

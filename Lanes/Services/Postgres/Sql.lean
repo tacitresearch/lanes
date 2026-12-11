@@ -16,7 +16,7 @@ public import Lanes.Db.MigrationText
 /-!
 # The typed store in SQL
 
-The query subset of `Lanes/Db/Query.lean` (`Op` and v0.1 `SqlOp`) as PostgreSQL statements with
+The query subset of `Lanes/Db/Query.lean` (`Op` and v0.1 `Sql.Op`) as PostgreSQL statements with
 parameters, and what their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Core.lean`)
 decides nothing.
 
@@ -69,6 +69,7 @@ decides nothing.
 namespace Lanes.Postgres.Sql
 
 open Lanes.Db
+open Lanes.Db.Sql
 
 def quote (name : String) : String := "\"" ++ name.replace "\"" "\"\"" ++ "\""
 
@@ -104,7 +105,7 @@ private def decodeBytes (s : String) : Option ByteArray :=
   | _ => none
 
 /-- A value of a column, from its text; `none` if it is not one. -/
-@[no_expose] def decode (c : Db.Column) : Option String → Option Value
+@[no_expose] def decode (c : Db.Sql.Column) : Option String → Option Value
   | none => if c.nullable then some .null else none
   | some s =>
     match c.ty with
@@ -541,7 +542,7 @@ theorem committed_retried {E A : Type} {a : A} {r : Reply} {attempts_max n : Nat
     · split at h <;> simp [Retry.next] at h
   | _ => simp [committed, Retry.next] at h
 
-/-! ## v0.1 Rich `SqlOp` compilation (`RETURNING`, `= ANY`, keyset, aggregates) -/
+/-! ## v0.1 Rich `Sql.Op` compilation (`RETURNING`, `= ANY`, keyset, aggregates) -/
 
 /-- Encode one non-null `Value` as a PostgreSQL text array element literal. -/
 private def pgArrayElement (ty : Ty) (v : Value) : String :=
@@ -560,7 +561,7 @@ private def argArray (ty : Ty) (vs : List Value) : Build String := do
   modify (· ++ [some (pgArrayParam ty vs)])
   return s!"${(← get).length}::{tyCast ty}[]"
 
-private def sqlCondSql (t : Table) (pre : String) (n : Nat) : SqlCond → Build String
+private def sqlCondSql (t : Table) (pre : String) (n : Nat) : Sql.Cond → Build String
   | .eq v => do return s!"{pre}{colName t n} = {← arg (colTy t n) v}"
   | .ne v => do return s!"{pre}{colName t n} <> {← arg (colTy t n) v}"
   | .gt v => do return s!"{pre}{colName t n} > {← arg (colTy t n) v}"
@@ -574,12 +575,12 @@ private def sqlCondSql (t : Table) (pre : String) (n : Nat) : SqlCond → Build 
   | .ilike pat => do return s!"{pre}{colName t n} ILIKE {← arg .text (.text pat)} ESCAPE ''"
   | .anyOf vs => do return s!"{pre}{colName t n} = ANY({← argArray (colTy t n) vs})"
 
-private def sqlWhereSql (t : Table) (pre : String := "") : SqlWhere → Build String
+private def sqlWhereSql (t : Table) (pre : String := "") : Sql.Where → Build String
   | .true_ => pure "TRUE"
   | .atom col cond => sqlCondSql t pre col cond
   | .and a b => do return s!"({← sqlWhereSql t pre a} AND {← sqlWhereSql t pre b})"
   | .or a b => do return s!"({← sqlWhereSql t pre a} OR {← sqlWhereSql t pre b})"
-  -- Wrap in COALESCE(..., FALSE) so SQL three-valued NOT matches 2-valued `SqlWhere.holds` on NULLs.
+  -- Wrap in COALESCE(..., FALSE) so SQL three-valued NOT matches 2-valued `Sql.Where.holds` on NULLs.
   | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t pre w}), FALSE)"
 
 private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
@@ -592,7 +593,7 @@ private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build Stri
     | .desc, true => "<="
   return s!"({lhs}) {op} ({", ".intercalate rhs})"
 
-private def richWhereParts (t : Table) (where_ : SqlWhere)
+private def richWhereParts (t : Table) (where_ : Sql.Where)
     (keyset : Option KeysetBound := none) (pre : String := "") : Build (List String) := do
   let extra ← match where_ with
     | .true_ => pure []
@@ -602,7 +603,7 @@ private def richWhereParts (t : Table) (where_ : SqlWhere)
     | some kb => do pure [← keysetSql t pre kb]
   return extra ++ ks
 
-private def richOrderLimitSql (s : RichScan) : Build String := do
+private def richOrderLimitSql (s : Sql.Scan) : Build String := do
   let explicit := s.orderBy.map fun sp =>
     s!"{colName s.table sp.column} {if sp.order == .asc then "ASC NULLS FIRST" else "DESC NULLS LAST"}"
   let pkTie := (keyCols s.table).map fun n => s!"{colName s.table n} ASC NULLS FIRST"
@@ -628,8 +629,8 @@ private def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) 
     s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({sameIdx}))"
 
 /-- Guard bulk `UPDATE ... WHERE` against unique secondary-index collisions (both against unchanged
-rows and between two updated rows), matching `SqlOp.onRows` and SQLite's `noClashUpdateWhere`. -/
-private def noClashUpdateWhere (t : Table) (where_ : SqlWhere)
+rows and between two updated rows), matching `Sql.Op.onRows` and SQLite's `noClashUpdateWhere`. -/
+private def noClashUpdateWhere (t : Table) (where_ : Sql.Where)
     (eff : List (Nat × Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
@@ -647,7 +648,7 @@ private def noClashUpdateWhere (t : Table) (where_ : SqlWhere)
       | none => return s!"o1.{colName t n} = o2.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o1 JOIN {quote t.name} AS o2 ON NOT ({sameKey}) WHERE (({w1}) OR ({w2})) AND ({" AND ".intercalate colEqs}))"
 
-private def sqlOpSql : SqlOp → Build String
+private def sqlOpSql : Sql.Op → Build String
   | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => do
     let parts ← richWhereParts s.table s.where_ s.keyset
@@ -710,13 +711,13 @@ private def sqlOpSql : SqlOp → Build String
     let ret := if returning then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {ret}"
 
-/-- Compile a v0.1 `SqlOp` to a prepared PostgreSQL `Statement`. -/
-@[no_expose] def sqlOpStatement (o : SqlOp) : Statement :=
+/-- Compile a v0.1 `Sql.Op` to a prepared PostgreSQL `Statement`. -/
+@[no_expose] def sqlOpStatement (o : Sql.Op) : Statement :=
   let (sql, params) := (sqlOpSql o).run []
   { sql, params, prepare := true }
 
-/-- Decode PostgreSQL `Rows` for a v0.1 `SqlOp` into a uniform `SqlResult`. -/
-def sqlOpAnswer : SqlOp → Rows → Option SqlResult
+/-- Decode PostgreSQL `Rows` for a v0.1 `Sql.Op` into a uniform `Sql.Result`. -/
+def sqlOpAnswer : Sql.Op → Rows → Option Sql.Result
   | .get t _, r =>
     match r.rows with
     | [] => some (.row none)
@@ -760,8 +761,8 @@ def sqlOpAnswer : SqlOp → Rows → Option SqlResult
   | .updateWhere _ _ false _, r | .deleteWhere _ false _, r =>
     some (.count r.rows.length)
 
-/-- Classify a `Reply` to a single `SqlOp` statement. -/
-def replySqlOp {E A : Type} (o : SqlOp) (r : Reply) : Except (Attempt E A) SqlResult :=
+/-- Classify a `Reply` to a single `Sql.Op` statement. -/
+def replySqlOp {E A : Type} (o : Sql.Op) (r : Reply) : Except (Attempt E A) Sql.Result :=
   match classify r with
   | .rows rows =>
     match sqlOpAnswer o rows with
@@ -772,8 +773,8 @@ def replySqlOp {E A : Type} (o : SqlOp) (r : Reply) : Except (Attempt E A) SqlRe
   | .error code => .error (.error code)
 
 /-- Classify a `Reply` to a pipelined `Request.batch` of `ops`. -/
-def replyBatch {E A : Type} (ops : List SqlOp) (r : Reply) :
-    Except (Attempt E A) (List SqlResult) :=
+def replyBatch {E A : Type} (ops : List Sql.Op) (r : Reply) :
+    Except (Attempt E A) (List Sql.Result) :=
   match r with
   | .batchRows rss =>
     if rss.length != ops.length then .error (.error "")
@@ -800,14 +801,14 @@ theorem decodeInt_repr (i : Int64) : decodeInt i.toInt.repr = some i := by
 private theorem decodeBytes_param (b : ByteArray) : decodeBytes ("\\x" ++ Bytes.hex b) = some b := by
   simp [decodeBytes, String.toList_append, Bytes.unhex?_hex]
 
-theorem decode_param (c : Db.Column) (v : Value) (h : c.admits v = true) : decode c (param v) = some v := by
+theorem decode_param (c : Db.Sql.Column) (v : Value) (h : c.admits v = true) : decode c (param v) = some v := by
   cases v with
-  | null => simpa [param, decode, Db.Column.admits] using h
-  | int i => cases hc : c.ty <;> simp_all [param, decode, Db.Column.admits, Value.hasTy, decodeInt_repr]
-  | bytes b => cases hc : c.ty <;> simp_all [param, decode, Db.Column.admits, Value.hasTy, decodeBytes_param]
-  | text s => cases hc : c.ty <;> simp_all [param, decode, Db.Column.admits, Value.hasTy]
-  | bool b => cases hc : c.ty <;> cases b <;> simp_all [param, decode, Db.Column.admits, Value.hasTy] <;> decide
-theorem mapM_decode (cs : List Db.Column) (r : Row) (hlen : r.length = cs.length)
+  | null => simpa [param, decode, Db.Sql.Column.admits] using h
+  | int i => cases hc : c.ty <;> simp_all [param, decode, Db.Sql.Column.admits, Value.hasTy, decodeInt_repr]
+  | bytes b => cases hc : c.ty <;> simp_all [param, decode, Db.Sql.Column.admits, Value.hasTy, decodeBytes_param]
+  | text s => cases hc : c.ty <;> simp_all [param, decode, Db.Sql.Column.admits, Value.hasTy]
+  | bool b => cases hc : c.ty <;> cases b <;> simp_all [param, decode, Db.Sql.Column.admits, Value.hasTy] <;> decide
+theorem mapM_decode (cs : List Db.Sql.Column) (r : Row) (hlen : r.length = cs.length)
     (h : (cs.zip r).all (fun (c, v) => c.admits v) = true) :
     (cs.zip (r.map param)).mapM (fun (c, v) => decode c v) = some r := by
   induction cs generalizing r with

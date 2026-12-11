@@ -21,7 +21,7 @@ universe v
 
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, the work
 it sent off the core by request, and the sources of the streams it holds. -/
-private structure Shell (S E : Type) [Tables S] (Cmd : Type → Type v) (C A : Type) where
+private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : Type) where
   cfg : Serving.Config S E Cmd C A
   driver : Cores.Driver S E Cmd
   opts : RouterOptions C A
@@ -33,7 +33,7 @@ private structure Shell (S E : Type) [Tables S] (Cmd : Type → Type v) (C A : T
   /-- Steps the source of each stream on the core. -/
   sources : IO.Ref (Std.HashMap ReqId (BaseIO Serving.Stepped))
 
-variable {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 private def Shell.moment (sh : Shell S E Cmd C A) : BaseIO Moment := do
   let now ← sh.place.wall_ms
@@ -121,8 +121,8 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
 
 private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : Request)
     (kind : String) :
-    {γ : Type} → Db.Program.Ask (QueryM S E) Cmd OffloadOp E C A γ →
-    (γ → Serving.Program S E Cmd C A) → Bool → BaseIO Unit
+    {γ : Type} → Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A γ →
+    (γ → Serving.RouteM S E Cmd C A) → Bool → BaseIO Unit
   | _, .query q, k, _ => do
     sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
   | _, .txn c, k, _ => do
@@ -235,7 +235,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
 
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
-def Site.serve {S E : Type} [Db.Tables S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {C A : Type}
+def Site.serve {S E : Type} [Db.DbState S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {C A : Type}
     (router : Router S E Cmd C A) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)

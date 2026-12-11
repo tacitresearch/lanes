@@ -4,12 +4,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! Footprints (`Lanes/Db/Footprint.lean`): which `SqlOp` writes touch which `SqlOp` read spans,
+/-! Footprints (`Lanes/Db/Footprint.lean`): which `Sql.Op` writes touch which `Sql.Op` read spans,
 `RETURNING` precision, and `Span.wholeTable` bucket sharing on every small database. -/
 
 namespace LanesTests.Footprint
 
-open Lanes Lanes.Db
+open Lanes Lanes.Db Lanes.Db.Sql
 
 def byAuthor : Index := { name := "posts_by_author", columns := [1] }
 
@@ -21,23 +21,23 @@ def posts : Table :=
 
 def row (id author : Int64) (body : String := s!"p{id}") : Row := [.int id, .int author, .text body]
 
-def ofAuthor (author : Int64) (limit : Nat := 10) : SqlOp :=
+def ofAuthor (author : Int64) (limit : Nat := 10) : Sql.Op :=
   .scan { table := posts, where_ := .atom 1 (.eq (.int author)), limit }
 
-def byId (id : Int64) : SqlOp := .get posts [.int id]
+def byId (id : Int64) : Sql.Op := .get posts [.int id]
 
-def after (id : Int64) : SqlOp :=
+def after (id : Int64) : Sql.Op :=
   .scan { table := posts, where_ := .atom 0 (.gt (.int id)), limit := 10 }
 
-def newestBelow (id : Int64) : SqlOp :=
+def newestBelow (id : Int64) : Sql.Op :=
   .scan { table := posts, where_ := .atom 0 (.lt (.int id)), orderBy := [{ column := 0, order := .desc }], limit := 1 }
 
-def authorsFrom (author : Int64) : SqlOp :=
+def authorsFrom (author : Int64) : Sql.Op :=
   .scan { table := posts, where_ := .atom 1 (.ge (.int author)), limit := 2 }
 
-def db (rows : List Row) : Raw := (Raw.empty [posts]).setRows posts.name rows
+def db (rows : List Row) : Sql.State := (Sql.State.empty [posts]).setRows posts.name rows
 
-def changesOf (ops : List SqlOp) (d : Raw) : List Change × Raw :=
+def changesOf (ops : List Sql.Op) (d : Sql.State) : List Change × Sql.State :=
   ops.foldl (fun (acc, cur) o =>
     match o.exec cur with
     | .ok (res, next) =>
@@ -45,13 +45,13 @@ def changesOf (ops : List SqlOp) (d : Raw) : List Change × Raw :=
       (acc ++ o.changes old res (o.returned cur), next)
     | .error _ => (acc, cur)) ([], d)
 
-def touches (ops : List SqlOp) (q : SqlOp) (d : Raw) : Bool :=
+def touches (ops : List Sql.Op) (q : Sql.Op) (d : Sql.State) : Bool :=
   Change.touches (changesOf ops d).1 q.spans
 
-def base : Raw := db [row 1 5, row 2 6]
+def base : Sql.State := db [row 1 5, row 2 6]
 
 def unitTests : List (String × Bool) :=
-  let ins (id author : Int64) : List SqlOp := [.insert posts (row id author)]
+  let ins (id author : Int64) : List Sql.Op := [.insert posts (row id author)]
   [("footprint: an insert touches a lookup of its index's value and a range of keys it falls in, and "
       ++ "not a lookup of another value, a key it is not, or a range it is outside",
       touches (ins 3 5) (ofAuthor 5) base && touches (ins 3 5) (after 2) base && touches (ins 3 5) (byId 3) base
@@ -83,16 +83,16 @@ def unitTests : List (String × Bool) :=
 def ids : List Int64 := [1, 2, 3]
 def authors : List Int64 := [5, 6]
 
-def dbs : List Raw :=
+def dbs : List Sql.State :=
   let choices := ids.map fun id => none :: authors.map fun a => some (row id a)
   let rows := choices.foldr (fun cs acc => cs.flatMap fun c => acc.map (c.toList ++ ·)) [[]]
   rows.map db
 
-def txns : List (List SqlOp) :=
-  let one := ids.flatMap fun id => [[SqlOp.delete posts [.int id]]]
+def txns : List (List Sql.Op) :=
+  let one := ids.flatMap fun id => [[Sql.Op.delete posts [.int id]]]
     ++ authors.flatMap fun a =>
-      [[SqlOp.insert posts (row id a)], [SqlOp.update posts (row id a)],
-       [SqlOp.upsert posts (row id a "c")]]
+      [[Sql.Op.insert posts (row id a)], [Sql.Op.update posts (row id a)],
+       [Sql.Op.upsert posts (row id a "c")]]
   one ++ [[.insert posts (row 3 5 "c"), .delete posts [.int 1]],
     [.update posts (row 1 6), .upsert posts (row 2 5 "c")]]
 
@@ -100,7 +100,7 @@ def exhaustive : Bool × Bool × Bool := Id.run do
   let mut ok := true
   let mut changedOne := false
   let mut precise := true
-  let queries : List SqlOp :=
+  let queries : List Sql.Op :=
     authors.map (ofAuthor ·) ++ authors.map (ofAuthor · 1)
       ++ ids.map byId ++ ids.map after
       ++ ids.map (fun i => newestBelow (i + 1)) ++ authors.map authorsFrom
@@ -130,7 +130,7 @@ def exhaustive : Bool × Bool × Bool := Id.run do
 def tests : List (String × Bool) :=
   let (ok, changed, precise) := exhaustive
   unitTests ++
-    [(s!"footprint: on each of {dbs.length} databases, every SqlOp write that touches none of a query's "
+    [(s!"footprint: on each of {dbs.length} databases, every Sql.Op write that touches none of a query's "
         ++ "spans leaves its answer unchanged, and some write changes one", ok && changed),
      (s!"footprint: on each of {dbs.length} databases, an insert touches no lookup of another author, and "
         ++ "a delete or same-author update touches no other author", precise)]

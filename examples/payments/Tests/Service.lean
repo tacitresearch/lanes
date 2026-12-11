@@ -33,7 +33,7 @@ def Ask.request : Ask → Http.Request
       arrived_ms := 1000 * 1000 }
 
 /-- The task of a request: what `Web.router` decides, answered with the response's status. -/
-def front (ask : Ask) : Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer Nat :=
+def front (ask : Ask) : Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer Nat :=
   route config settings (·.status) ask.request
 
 abbrev Start := Ask ⊕ Lease.Of Charge
@@ -134,7 +134,7 @@ def results (fs : List Faults := small) : List Lanes.Testing.Result :=
   fs.map fun f =>
     let report := check f
     .check s!"payments in the service model: no order is charged twice by two charge workers, {f.name}"
-      report (report.renderModel (fun _ => "") reprStr)
+      report (report.render (fun _ => "") reprStr)
 
 /-- Simulated runs of two orders with every fault at once. -/
 def dst (runs : Nat) : Lanes.Testing.Result :=
@@ -146,7 +146,7 @@ def dst (runs : Nat) : Lanes.Testing.Result :=
       places := [.place "k" 0 5, .place "l" 1 7] }
   let report := Check.dstWithRole (Service.model (app f)) (claims ++ [.sometimes "an order is paid" (paid ·)])
     Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
-  .dst s!"payments (simulated): {f.name}" report (report.renderModel (fun _ => "") reprStr)
+  .dst s!"payments (simulated): {f.name}" report (report.render (fun _ => "") reprStr)
 
 /-- The theorem `Shop.charged_at_most_once` is of these runs: the requests are tasks of the
 router's. -/

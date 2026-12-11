@@ -17,7 +17,7 @@ open Lanes Lanes.Redis
 
 inductive In where
   | reply (call : Nat) (reply : Rpc.Reply Answer)
-  | delivered (m : PubSub.Message ByteArray ByteArray)
+  | delivered (m : Outside.PubSub.Message ByteArray ByteArray)
   | opening
   | gap
   | published (call : Nat) (reply : Rpc.Reply Nat)
@@ -25,7 +25,7 @@ inductive In where
 
 inductive Out where
   | call (c : Rpc.Call Request)
-  | publish (c : Rpc.Call (PubSub.Message ByteArray ByteArray))
+  | publish (c : Rpc.Call (Outside.PubSub.Message ByteArray ByteArray))
   deriving DecidableEq
 
 abbrev TraceItem := Out ⊕ In
@@ -113,7 +113,7 @@ def modelTests : List (String × Bool) :=
 
 /-- What the pub/sub model sees of a run: the publishes, their replies, and what the subscriber
 is told. -/
-def pubStep : TraceItem → Option (Rpc.Step (PubSub.Message ByteArray ByteArray) Nat (PubSub.Event ByteArray ByteArray))
+def pubStep : TraceItem → Option (Rpc.Step (Outside.PubSub.Message ByteArray ByteArray) Nat (Outside.PubSub.Event ByteArray ByteArray))
   | .inl (Out.publish c) => some (.call c)
   | .inr (In.published id r) => some (.reply id r)
   | .inr (In.delivered m) => some (.event (.delivered m))
@@ -121,9 +121,9 @@ def pubStep : TraceItem → Option (Rpc.Step (PubSub.Message ByteArray ByteArray
   | .inr In.gap => some (.event .gap)
   | _ => none
 
-def pubsub (events : List TraceItem) : Bool := PubSub.server.allows (events.filterMap pubStep)
+def pubsub (events : List TraceItem) : Bool := Outside.PubSub.server.allows (events.filterMap pubStep)
 
-def msg (s : String) : PubSub.Message ByteArray ByteArray := ⟨b "c", b s⟩
+def msg (s : String) : Outside.PubSub.Message ByteArray ByteArray := ⟨b "c", b s⟩
 
 def pub (id : Nat) (s : String) : TraceItem := .inl (Out.publish ⟨id, 1000, msg s⟩)
 

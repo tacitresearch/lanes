@@ -192,7 +192,7 @@ at startup via `Postgres.Database.prepareSchema` (and SQLite's equivalent):
 
 ### Finished jobs and idempotency keys are pruned periodically
 
-For outbox (`Lanes/Db/Lease.lean`) and `Keys.once` shapes:
+For outbox (`Lanes/Db/Lease.lean`) and `IdempotencyKeys.once` shapes:
 
 - **Keep active worker key prefixes stable across rolling deploys:** Each attempt sends
   `<name>:<id>:<run>` (`Jobs.Run.key`, or `<key>:<run>` via `Jobs.http`). Changing an adapter's
@@ -200,14 +200,14 @@ For outbox (`Lanes/Db/Lease.lean`) and `Keys.once` shapes:
   execute the external call twice.
 - **Periodic pruning (`Db.Pruner.start`, `Lanes/Db/IO/Prune.lean`):** Register `PruneTask.jobs`
   (`Queue.pruneTerminalBefore`, deleting only terminal jobs before `now_ms - retention_ms`) and
-  `PruneTask.keys` (`Keys.pruneBefore`; keep `retention_ms` longer than client retry windows) in
+  `PruneTask.keys` (`IdempotencyKeys.pruneBefore`; keep `retention_ms` longer than client retry windows) in
   `App.Spec.prunes`. Every prune task is part of `App.Spec` and carries a preservation proof in
   `App.Spec.invariant_sql` — omit `PruneTask.jobs` when an invariant references historical job rows
   (as `examples/payments` does in `Shop.pruneTasks` / `Shop.pruneTasks_preserve`).
 
 ### Live routes need one key on every instance
 
-Only apps declaring `live table`s and `RouteProgram.withLiveQuery` enable `/_lanes/live`
+Only apps declaring `live table`s and `RouteM.withLiveQuery` enable `/_lanes/live`
 (`docs/LIVE.md`):
 
 - **Shared `LANES_LIVE_KEY`:** Watch tokens and the `Path=/_lanes/live`-scoped `HttpOnly`

@@ -14,7 +14,7 @@ namespace Lanes.Check
 
 variable {S L O : Type}
 
-structure Model.Run (m : Model S L) where
+structure Machine.Run (m : Machine S L) where
   state : Nat → S
   label : Nat → Option L
   init : state 0 ∈ m.init
@@ -23,13 +23,13 @@ structure Model.Run (m : Model S L) where
 
 /-- Weak fairness to each obligation: one due at every position from some point on, and
 restarted by none of their steps, is taken at one of them. -/
-def Model.Run.Fair {m : Model S L} (f : Fairness S L O) (r : m.Run) : Prop :=
+def Machine.Run.Fair {m : Machine S L} (f : Fairness S L O) (r : m.Run) : Prop :=
   ∀ o n, (∀ k, n ≤ k → o ∈ f.due (r.state k)
       ∧ ∀ l, r.label k = some l → f.restarts (r.state k) l o = false) →
     ∃ k, n ≤ k ∧ ∃ l, r.label k = some l ∧ f.takes l o = true
 
 /-- The run waits forever: a position where `p` holds, from which `q` never holds. -/
-def LeadsTo.Violated {m : Model S L} (prop : LeadsTo S) (r : m.Run) : Prop :=
+def LivenessProp.Violated {m : Machine S L} (prop : LivenessProp S) (r : m.Run) : Prop :=
   ∃ n, prop.p (r.state n) = true ∧ ∀ k, n ≤ k → prop.q (r.state k) = false
 
 theorem pathAt_zero (s : S) (steps : List (L × S)) : pathAt s steps 0 = s := rfl
@@ -62,7 +62,7 @@ theorem Trace.last_eq_pathAt (t : Trace S L) : t.last = pathAt t.init t.steps t.
   unfold Trace.last
   cases t.steps.getLast? <;> rfl
 
-theorem Lasso.isPath_sound [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L] {m : Model S L} :
+theorem Lasso.isPath_sound [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L] {m : Machine S L} :
     ∀ {s : S} {steps : List (L × S)}, Lasso.isPath m s steps = true →
       ∀ i (h : i < steps.length), (steps[i].1, pathAt s steps (i + 1)) ∈ m.next (pathAt s steps i)
   | _, [], _, _, h => absurd h (by simp)
@@ -128,7 +128,7 @@ end Lasso
 
 variable [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L]
 
-theorem Lasso.unrolled_step {m : Model S L} {x : Lasso S L}
+theorem Lasso.unrolled_step {m : Machine S L} {x : Lasso S L}
     (hstem : Lasso.isPath m x.stem.init x.stem.steps = true)
     (hloop : Lasso.isPath m x.stem.last x.loop = true)
     (hclosed : x.loop.getLast?.all (fun step => step.2 == x.stem.last) = true) (n : Nat) :
@@ -205,8 +205,8 @@ theorem Lasso.unrolled_fair [BEq O] [LawfulBEq O] {x : Lasso S L} {f : Fairness 
 
 /-- A lasso `Lasso.check` accepts, of a model whose `==` is equality, is an infinite fair run of
 the model in which `q` never holds after a state where `p` holds. -/
-theorem Lasso.check_sound [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
-    {prop : LeadsTo S} {x : Lasso S L} (h : x.check m f prop = true) :
+theorem Lasso.check_sound [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O}
+    {prop : LivenessProp S} {x : Lasso S L} (h : x.check m f prop = true) :
     ∃ r : m.Run, r.Fair f ∧ prop.Violated r := by
   simp only [check, Bool.and_eq_true, List.any_eq_true, beq_iff_eq, decide_eq_true_eq,
     List.all_eq_true, List.mem_range, Bool.or_eq_true, Bool.not_eq_true',
@@ -236,8 +236,8 @@ theorem Lasso.check_sound [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S 
 
 omit [LawfulBEq S] [LawfulBEq L] in
 /-- A lasso `Check.live` reports is one `Lasso.check` accepted, for one of its properties. -/
-theorem live_starved [Hashable S] [BEq O] {m : Model S L} {f : Fairness S L O}
-    {props : List (LeadsTo S)} {opts : Options S} {name : String} {x : Lasso S L}
+theorem live_starved [Hashable S] [BEq O] {m : Machine S L} {f : Fairness S L O}
+    {props : List (LivenessProp S)} {opts : Options S} {name : String} {x : Lasso S L}
     (h : (live m f props opts).failure = some (.starved name x)) :
     ∃ prop ∈ props, prop.name = name ∧ x.check m f prop = true := by
   simp only [live] at h
@@ -263,14 +263,14 @@ section Equiv
 omit [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L]
 
 /-- Every state of `r` satisfies `constraint`. -/
-def Model.Run.Constrained {m : Model S L} (constraint : S → Bool) (r : m.Run) : Prop :=
+def Machine.Run.Constrained {m : Machine S L} (constraint : S → Bool) (r : m.Run) : Prop :=
   ∀ n, constraint (r.state n) = true
 
 /-- State equality is invisible to the liveness check: equal states have equal successors whose
 labels agree on fairness, and the constraint, due obligations and properties do not tell them
 apart. -/
-structure Model.LiveRespects [BEq S] (m : Model S L) (f : Fairness S L O) (constraint : S → Bool)
-    (props : List (LeadsTo S)) : Prop where
+structure Machine.LiveRespects [BEq S] (m : Machine S L) (f : Fairness S L O) (constraint : S → Bool)
+    (props : List (LivenessProp S)) : Prop where
   next : ∀ a b, (a == b) = true → ∀ l a', (l, a') ∈ m.next a →
     ∃ l' b', (l', b') ∈ m.next b ∧ (a' == b') = true
       ∧ (∀ o, f.takes l o = f.takes l' o)
@@ -279,8 +279,8 @@ structure Model.LiveRespects [BEq S] (m : Model S L) (f : Fairness S L O) (const
   constraint : ∀ a b, (a == b) = true → constraint a = constraint b
   prop : ∀ prop ∈ props, ∀ a b, (a == b) = true → prop.p a = prop.p b ∧ prop.q a = prop.q b
 
-theorem Model.LiveRespects.of_lawful [BEq S] [LawfulBEq S] (m : Model S L) (f : Fairness S L O)
-    (constraint : S → Bool) (props : List (LeadsTo S)) : m.LiveRespects f constraint props where
+theorem Model.LiveRespects.of_lawful [BEq S] [LawfulBEq S] (m : Machine S L) (f : Fairness S L O)
+    (constraint : S → Bool) (props : List (LivenessProp S)) : m.LiveRespects f constraint props where
   next a b hab l a' ha' := by
     have h := eq_of_beq hab; subst h
     exact ⟨l, a', ha', BEq.rfl, fun _ => rfl, fun _ => rfl⟩
@@ -288,7 +288,7 @@ theorem Model.LiveRespects.of_lawful [BEq S] [LawfulBEq S] (m : Model S L) (f : 
   constraint _ _ hab := eq_of_beq hab ▸ rfl
   prop _ _ _ _ hab := eq_of_beq hab ▸ ⟨rfl, rfl⟩
 
-theorem Lasso.isPath_sound_equiv [BEq S] [BEq L] [LawfulBEq L] {m : Model S L} :
+theorem Lasso.isPath_sound_equiv [BEq S] [BEq L] [LawfulBEq L] {m : Machine S L} :
     ∀ {s : S} {steps : List (L × S)}, Lasso.isPath m s steps = true →
       ∀ i (h : i < steps.length),
         ∃ t', (steps[i].1, t') ∈ m.next (pathAt s steps i) ∧ (t' == pathAt s steps (i + 1)) = true
@@ -305,7 +305,7 @@ theorem Lasso.isPath_sound_equiv [BEq S] [BEq L] [LawfulBEq L] {m : Model S L} :
       rw [pathAt_cons_succ _ _ _ (by omega), pathAt_cons_succ _ _ _ (by omega)]
       exact Lasso.isPath_sound_equiv hrest i h'
 
-theorem Lasso.unrolled_step_equiv [BEq S] [EquivBEq S] [BEq L] [LawfulBEq L] {m : Model S L}
+theorem Lasso.unrolled_step_equiv [BEq S] [EquivBEq S] [BEq L] [LawfulBEq L] {m : Machine S L}
     {x : Lasso S L}
     (hstem : Lasso.isPath m x.stem.init x.stem.steps = true)
     (hloop : Lasso.isPath m x.stem.last x.loop = true)
@@ -347,8 +347,8 @@ theorem Lasso.unrolled_step_equiv [BEq S] [EquivBEq S] [BEq L] [LawfulBEq L] {m 
 /-- A lasso `Lasso.check` accepts, of a model whose `==` is an equivalence respected by transitions,
 fairness and the property, witnesses an infinite fair run of the model that violates `prop`. -/
 theorem Lasso.check_sound_of_respects [BEq S] [EquivBEq S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O} {constraint : S → Bool}
-    {props : List (LeadsTo S)} {prop : LeadsTo S} {x : Lasso S L}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O} {constraint : S → Bool}
+    {props : List (LivenessProp S)} {prop : LivenessProp S} {x : Lasso S L}
     (hresp : m.LiveRespects f constraint props) (hprop : prop ∈ props)
     (h : x.check m f prop = true) :
     ∃ r : m.Run, r.Fair f ∧ prop.Violated r := by
@@ -449,7 +449,7 @@ theorem Graph.edgesMatch_sound [BEq S] [BEq L] [LawfulBEq L] {states : Array S} 
         exact ⟨k', t', List.mem_cons_of_mem _ hky, hst, hs'⟩
 
 theorem Graph.certifyGraph_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    {m : Model S L} {f : Fairness S L O} {opts : Options S} {props : List (LeadsTo S)}
+    {m : Machine S L} {f : Fairness S L O} {opts : Options S} {props : List (LivenessProp S)}
     {g : Graph S L} {index : Std.HashMap (Hashed S) Nat}
     (hresp : m.LiveRespects f opts.constraint props)
     (hcert : g.certifyGraph m opts index = true)
@@ -542,8 +542,8 @@ private theorem nat_antitone_stabilizes (a : Nat → Nat) (h : ∀ n, a (n + 1) 
       exact hN (n - k) (by omega)
 
 theorem Lasso.certifyPass_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O} {opts : Options S}
-    {props : List (LeadsTo S)} {prop : LeadsTo S}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O} {opts : Options S}
+    {props : List (LivenessProp S)} {prop : LivenessProp S}
     {g : Graph S L} {index : Std.HashMap (Hashed S) Nat}
     {waiting : Array Bool} {compOf : Array Nat} {witness : Array (Option O)}
     (hresp : m.LiveRespects f opts.constraint props) (hprop : prop ∈ props)
@@ -708,8 +708,8 @@ theorem Lasso.certifyPass_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [Lawfu
 checked leads-to property, for any equivalence relation `==` respected by the model, fairness,
 constraint and properties. -/
 theorem live_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
-    {props : List (LeadsTo S)} {opts : Options S}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O}
+    {props : List (LivenessProp S)} {opts : Options S}
     (hresp : m.LiveRespects f opts.constraint props)
     (hok : (live m f props opts).ok = true)
     {r : m.Run} (hcon : r.Constrained opts.constraint) (hfair : r.Fair f) :
@@ -758,8 +758,8 @@ theorem live_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq L]
 /-- A complete PASS of `Check.live`, for a model whose `==` is equality, means no constrained
 fair run violates any checked leads-to property. -/
 theorem live_sound_of_lawful [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
-    {props : List (LeadsTo S)} {opts : Options S}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O}
+    {props : List (LivenessProp S)} {opts : Options S}
     (hok : (live m f props opts).ok = true)
     {r : m.Run} (hcon : r.Constrained opts.constraint) (hfair : r.Fair f) :
     ∀ prop ∈ props, ¬ prop.Violated r :=
@@ -768,8 +768,8 @@ theorem live_sound_of_lawful [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulB
 /-- A lasso `Check.live` reports witnesses an infinite fair run violating the named property,
 for any equivalence relation `==` respected by the model, fairness, constraint and properties. -/
 theorem live_starved_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
-    {props : List (LeadsTo S)} {opts : Options S} {name : String} {x : Lasso S L}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O}
+    {props : List (LivenessProp S)} {opts : Options S} {name : String} {x : Lasso S L}
     (hresp : m.LiveRespects f opts.constraint props)
     (h : (live m f props opts).failure = some (.starved name x)) :
     ∃ prop ∈ props, prop.name = name ∧ ∃ r : m.Run, r.Fair f ∧ prop.Violated r := by
@@ -784,35 +784,35 @@ section SpecBridge
 
 omit [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L]
 
-/-- Convert a `Check.Model.Run` to a `Lanes.Model.Run` of `m.toSpec`. -/
-def Model.Run.toSpecRun {m : Model S L} (r : m.Run) : Lanes.Model.Run m.toSpec where
+/-- Convert a `Check.Machine.Run` to a `Machine.Run` of `m.toSpec`. -/
+def Machine.Run.toSpecRun {m : Machine S L} (r : m.Run) : Lanes.Model.Run m.toSpec where
   state := r.state
   label := r.label
   init := r.init
   step := r.step
 
-/-- Convert a `Lanes.Model.Run` of `m.toSpec` back to a `Check.Model.Run`. -/
-def Model.Run.ofSpecRun {m : Model S L} (r : Lanes.Model.Run m.toSpec) : m.Run where
+/-- Convert a `Machine.Run` of `m.toSpec` back to a `Check.Machine.Run`. -/
+def Machine.Run.ofSpecRun {m : Machine S L} (r : Lanes.Model.Run m.toSpec) : m.Run where
   state := r.state
   label := r.label
   init := r.init
   step := r.step
 
-/-- Without restarts, `Check.Model.Run.Fair` coincides with `Lanes.Model.FairRun` on `toSpec`. -/
-theorem Model.Run.fair_iff_toSpec {m : Model S L} {f : Fairness S L O}
+/-- Without restarts, `Check.Machine.Run.Fair` coincides with `Lanes.Model.FairRun` on `toSpec`. -/
+theorem Machine.Run.fair_iff_toSpec {m : Machine S L} {f : Fairness S L O}
     (hno : ∀ s l o, f.restarts s l o = false) (r : m.Run) :
     r.Fair f ↔
       Lanes.Model.FairRun m.toSpec (fun s o => o ∈ f.due s) (fun l o => f.takes l o = true)
         r.toSpecRun := by
-  simp only [Model.Run.Fair, Lanes.Model.FairRun, Model.Run.toSpecRun, hno, implies_true, and_true]
+  simp only [Machine.Run.Fair, Lanes.Model.FairRun, Machine.Run.toSpecRun, hno, implies_true, and_true]
 
 /-- A complete PASS of `Check.live` (with lawful `BEq`) proves every checked property directly as
 a `Lanes.Model.LeadsTo` over `m.constrainedSpec opts.constraint` and `Lanes.Model.FairRun`. -/
 theorem live_ok_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
-    {props : List (LeadsTo S)} {opts : Options S}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O}
+    {props : List (LivenessProp S)} {opts : Options S}
     (hok : (live m f props opts).ok = true)
-    {prop : LeadsTo S} (hprop : prop ∈ props) :
+    {prop : LivenessProp S} (hprop : prop ∈ props) :
     Lanes.Model.LeadsTo (m.constrainedSpec opts.constraint)
       (fun s o => o ∈ f.due s) (fun l o => f.takes l o = true)
       (fun s => prop.p s = true) (fun s => prop.q s = true) := by
@@ -844,8 +844,8 @@ theorem live_ok_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq 
 /-- A lasso reported by `Check.live` (with lawful `BEq` and no restarts) witnesses a
 `Lanes.Model.FairRun` of `m.toSpec` that violates the named leads-to property. -/
 theorem live_starved_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [LawfulBEq L]
-    [BEq O] [LawfulBEq O] {m : Model S L} {f : Fairness S L O}
-    {props : List (LeadsTo S)} {opts : Options S} {name : String} {x : Lasso S L}
+    [BEq O] [LawfulBEq O] {m : Machine S L} {f : Fairness S L O}
+    {props : List (LivenessProp S)} {opts : Options S} {name : String} {x : Lasso S L}
     (hno : ∀ s l o, f.restarts s l o = false)
     (h : (live m f props opts).failure = some (.starved name x)) :
     ∃ prop ∈ props, prop.name = name ∧
@@ -854,7 +854,7 @@ theorem live_starved_spec_fair [BEq S] [LawfulBEq S] [Hashable S] [BEq L] [Lawfu
         ∃ n, prop.p (r.state n) = true ∧ ∀ k, n ≤ k → prop.q (r.state k) = false := by
   obtain ⟨prop, hprop, hname, r, hfair, hviol⟩ :=
     live_starved_sound (Model.LiveRespects.of_lawful m f opts.constraint props) h
-  exact ⟨prop, hprop, hname, r.toSpecRun, (Model.Run.fair_iff_toSpec hno r).mp hfair, hviol⟩
+  exact ⟨prop, hprop, hname, r.toSpecRun, (Machine.Run.fair_iff_toSpec hno r).mp hfair, hviol⟩
 
 end SpecBridge
 

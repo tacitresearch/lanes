@@ -20,9 +20,9 @@ public import Lanes.Db.Live
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
 public import Lanes.Db.MigrationText
-public import Lanes.Db.Once
+public import Lanes.Db.Idempotency
 public import Lanes.Db.Prune
-public import Lanes.Db.Program
+public import Lanes.Db.Workflow
 public import Lanes.Db.Query
 public import Lanes.Db.Retry
 public import Lanes.Db.Store

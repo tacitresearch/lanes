@@ -42,10 +42,10 @@ def runTxn0 {α : Type} (t : TxnM JDb String α) (db : JDb := start) (m : Moment
 
 structure OnceJobsDb where
   jobs : TableMap Int64 JobRow := TableMap.empty
-  keys : TableMap String Keys.Entry := TableMap.empty
+  keys : TableMap String IdempotencyKeys.Entry := TableMap.empty
   deriving DecidableEq, Repr
 
-instance : Tables OnceJobsDb := .unstored _
+instance : DbState OnceJobsDb := .vacuous _
 
 def onceJobsRef : TableRef OnceJobsDb Int64 JobRow where
   codec := jRef.codec
@@ -54,8 +54,8 @@ def onceJobsRef : TableRef OnceJobsDb Int64 JobRow where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 def onceQueue : Queue OnceJobsDb String := { ref := onceJobsRef, payload }
 
@@ -115,12 +115,12 @@ def transactionTests : List (String × Bool) :=
     let afterLease ← queue.claim cfg (fun _ => pure ()) 0 105
     let lease (j : Option (Job String)) := j.map Job.lease
     pure (listedByOne, listedByOther, lease one, lease other, lease afterLease))
-  let keysRef : TableRef OnceJobsDb String Keys.Entry :=
-    { codec := Keys.Entry.tableCodec "done_keys"
+  let keysRef : TableRef OnceJobsDb String IdempotencyKeys.Entry :=
+    { codec := IdempotencyKeys.Entry.tableCodec "done_keys"
       getMap := (·.keys), setMap := fun db m => { db with keys := m }
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
-      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
-  let keys : Keys OnceJobsDb Nat := { ref := keysRef, payload := natPayload }
+      stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
+  let keys : IdempotencyKeys OnceJobsDb Nat := { ref := keysRef, payload := natPayload }
   let once := ((do
     let first ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 0, key := "charge-1", work := "charge", due_ms := 0 } id; pure 7) "mismatch"
     let again ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 1, key := "charge-1b", work := "charge", due_ms := 0 } id; pure 8) "mismatch"
@@ -204,8 +204,8 @@ example : JobRow.table "jobs" =
         { name := "note", ty := .text }, { name := "created_at_ms", ty := .int },
         { name := "runs", ty := .int }] } := rfl
 
-example : Keys.Entry.table "once_keys" =
-    { name := "once_keys", key := 1, indexes := [Keys.Entry.byCreated],
+example : IdempotencyKeys.Entry.table "once_keys" =
+    { name := "once_keys", key := 1, indexes := [IdempotencyKeys.Entry.byCreated],
       columns := [{ name := "key", ty := .text }, { name := "request_hash", ty := .text },
         { name := "answer", ty := .text }, { name := "created_at_ms", ty := .int }] } := rfl
 
@@ -278,7 +278,7 @@ example : Lease.Config Bool := { jobs := { lease_ms := 5000 }, classify := fun _
 
 /-- Answers every transaction of `p` with `o` and counts them, up to `fuel`. -/
 def feed (o : (β : Type) → Outcome String β) :
-    Nat → Program JDb String (Lease.Call String) Bool (Lease.Result String) →
+    Nat → Workflow JDb String (Lease.Call String) Bool (Lease.Result String) →
       Nat × Option (Lease.Result String)
   | 0, _ => (0, none)
   | _, .done r => (0, some r)
@@ -361,7 +361,7 @@ def liveConfig : Lease.Config Bool :=
 def liveIds : Sql.Sequence := { name := "lanes_outbox_ids" }
 
 /-- The store in memory, a transaction of a kind `failTxn` names failing with a conflict. -/
-def onMemory {S : Type} [Tables S] (mem : Db.Memory.Database)
+def onMemory {S : Type} [DbState S] (mem : Db.Memory.Database)
     (failTxn : String → BaseIO Bool := fun _ => pure false) : Store S String :=
   let store := mem.store S String
   { store with onRunner := { store.onRunner with txn := fun id moment (kind, t) onDone => do
@@ -400,7 +400,7 @@ def onPostgres : IO (List (String × Bool)) := do
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == call.work)), l ++ [(call.run, call.work)])
     return .answer (call.work != "flaky" || seen ≥ 1)
   let worker ← (Db.Worker.start liveConfig.jobs
-    (Lease.program liveQueue liveConfig (fun _ => pure ()) ·) (db.store LiveDb String) perform
+    (Lease.workflow liveQueue liveConfig (fun _ => pure ()) ·) (db.store LiveDb String) perform
     (poll_ms := 50)).block
   let mut jobs : List (Job String) := []
   for _ in [0:100] do
@@ -451,7 +451,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
       Std.Async.sleep 10
     return .answer true
   let worker ← (Db.Worker.start liveConfig.jobs
-    (Lease.program liveQueue liveConfig (fun _ => pure ()) ·) (onMemory mem) perform
+    (Lease.workflow liveQueue liveConfig (fun _ => pure ()) ·) (onMemory mem) perform
     (poll_ms := 60000)).block
   for _ in [0:250] do
     if ← started.isResolved then break
@@ -491,7 +491,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let finishes ← IO.mkRef 0
   let failFirst (kind : String) : BaseIO Bool :=
     if kind == "jobs.finish" then finishes.modifyGet fun n => (n == 0, n + 1) else pure false
-  let worker ← (Db.Worker.start cfg.jobs (Lease.program liveQueue cfg (fun _ => pure ()) ·)
+  let worker ← (Db.Worker.start cfg.jobs (Lease.workflow liveQueue cfg (fun _ => pure ()) ·)
     (onMemory mem failFirst) perform (poll_ms := 20)).block
   let status : IO (Option Status) := do
     match ← ((mem.store _ _).query "query" (← Moment.read) (liveQueue.find (E := String) "kept")).block with
@@ -517,7 +517,7 @@ structure SagaDb where
   jobs : TableMap Int64 JobRow := TableMap.empty
   deriving DecidableEq, Repr
 
-instance : Tables SagaDb := .unstored _
+instance : DbState SagaDb := .vacuous _
 
 def sagaOrdersRef : TableRef SagaDb String SagaOrder where
   codec := saga_orders
@@ -526,8 +526,8 @@ def sagaOrdersRef : TableRef SagaDb String SagaOrder where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 def sagaJobsRef : TableRef SagaDb Int64 JobRow where
   codec := liveRef.codec
@@ -536,8 +536,8 @@ def sagaJobsRef : TableRef SagaDb Int64 JobRow where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 def sagaQueue : Queue SagaDb String := { ref := sagaJobsRef, payload }
 
@@ -561,7 +561,7 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     ranCount.modify (· + 1)
     return .answer true
-  let worker ← (Db.Worker.start liveConfig.jobs (Lease.program sagaQueue liveConfig onEnd ·)
+  let worker ← (Db.Worker.start liveConfig.jobs (Lease.workflow sagaQueue liveConfig onEnd ·)
     (onMemory mem) perform (poll_ms := 30)).block
   for _ in [0:100] do
     if (← ranCount.get) ≥ 2 then break

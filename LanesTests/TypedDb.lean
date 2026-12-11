@@ -35,9 +35,9 @@ lanes_data structure Item where
     unique index byOwnerTag on ownerID, tag
 
 lanes_data schema ItemDb where
-  items : Rows items
+  items
 
-def schema : Schema := ItemDb.schema
+def schema : Sql.Schema := ItemDb.schema
 
 def mkItem (id owner : Int64) (tag : String) (h : NonEmpty tag := by decide)
     (state : State := .open_) (note : Option String := none) : Item :=
@@ -88,9 +88,9 @@ def pureTests : List (String × Bool) :=
         && s.ofValue (.int 4) == none
         && s.ofValue .null == none),
 
-    ("typed-db: LiveWire.cond round-trips SqlCond.anyOf empty and non-empty",
-      let c0 := SqlCond.anyOf []
-      let c2 := SqlCond.anyOf [.int 7, .text "a,b|c"]
+    ("typed-db: LiveWire.cond round-trips Sql.Cond.anyOf empty and non-empty",
+      let c0 := Sql.Cond.anyOf []
+      let c2 := Sql.Cond.anyOf [.int 7, .text "a,b|c"]
       Http.Live.cond? (Http.Live.cond c0) == some c0
         && Http.Live.cond? (Http.Live.cond c2) == some c2),
 
@@ -115,7 +115,7 @@ def pureTests : List (String × Bool) :=
         && (Postgres.Sql.indexesDiff schema missingUniq).length == 1
         && (Postgres.Sql.indexesDiff schema []).length == 2),
 
-    ("typed-db: Postgres SQL generation for SqlOp.get, count, scan",
+    ("typed-db: Postgres SQL generation for Sql.Op.get, count, scan",
       let pgGet := Postgres.Sql.sqlOpStatement (.get items.table [.int 1])
       let pgCount := Postgres.Sql.sqlOpStatement
         (.count { table := items.table, where_ := .atom 1 (.eq (.int 10)) })
@@ -184,7 +184,7 @@ def live : IO (List (String × Bool)) := do
     let call (call : Lease.Call Int64) (_ : Nat) : Async (Rpc.Reply Bool) := do
       ranRef.modify (· ++ [call.work])
       return .answer true
-    let worker ← Worker.start wcfg.jobs (Lease.program queue wcfg (fun _ => pure ()) ·)
+    let worker ← Worker.start wcfg.jobs (Lease.workflow queue wcfg (fun _ => pure ()) ·)
       (store.store _ String) call (poll_ms := 20)
     let .ok (.added _) ← (store.store _ String).txn "enq" (← Moment.read) (queue.enqueue "k-77" 77 0)
       | worker.stop; return false

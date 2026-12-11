@@ -69,7 +69,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 ## How it works
 
 - `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`, `schedules`),
-  Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`), `Keys.once` with
+  Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`), `IdempotencyKeys.once` with
   `requestHash` payload-mismatch rejection, recurring schedules (`Shop.scheduleJob`), and pure
   `DbM` transactions.
 - `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,

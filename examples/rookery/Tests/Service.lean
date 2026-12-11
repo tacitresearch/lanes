@@ -129,14 +129,14 @@ def failed :=
 
 def results : List Testing.Result :=
   [ .check "rookery's log-in route, two at once: a stale check opens no session" interleaved
-      (interleaved.renderModel (fun _ => "") reprStr),
+      (interleaved.render (fun _ => "") reprStr),
     .check "rookery's log-in route, two at once, with a crash, a failed and an unanswered store call"
-      faulty (faulty.renderModel (fun _ => "") reprStr),
+      faulty (faulty.render (fun _ => "") reprStr),
     .check "rookery's post route, three at once at a window of two, with faults: Valid" posts
-      (posts.renderModel (fun _ => "") reprStr),
+      (posts.render (fun _ => "") reprStr),
     .check "rookery's sign-up beside a follow of the account, with faults: Valid" follow
-      (follow.renderModel (fun _ => "") reprStr),
+      (follow.render (fun _ => "") reprStr),
     .check "rookery's log-in route, two failed at a bound of two, with faults: Valid" failed
-      (failed.renderModel (fun _ => "") reprStr) ]
+      (failed.render (fun _ => "") reprStr) ]
 
 end Rookery.Check.ServiceTests

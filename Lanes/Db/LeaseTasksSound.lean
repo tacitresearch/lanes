@@ -17,9 +17,9 @@ open Lanes.Check hiding Verdict
 
 section Beside
 
-variable {F W S E A R M D OE : Type} [Tables S]
+variable {F W S E A R M D OE : Type} [DbState S]
 
-abbrev Seat (F W S E A R : Type) [Tables S] :=
+abbrev Seat (F W S E A R : Type) [DbState S] :=
   Service.Seat (F ⊕ Of W) S E (Call W) A (R ⊕ Result W)
 
 /-- The jobs a task holds: the one it attempts, or those its round claimed. -/
@@ -36,9 +36,9 @@ def Later (Claimed : S → Held W M D → Job W → Prop) (Sent : Held W M D →
   (∀ j, Claimed db d j → Claimed db d' j) ∧ (∀ id j, Sent d id j → Sent d' id j) ∧
     ∀ j v, May db d j v → May db d' j v
 
-variable (q : Queue S W) (front : F → Program S E (Call W) A R)
+variable (q : Queue S W) (front : F → Workflow S E (Call W) A R)
   (workers : Nat) (cfg : Config A) (onEnd : Ending W → TxnM S E Unit) (db : S)
-  (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
+  (outside : Model.Rpc.Server (Held W M D) (Outside.Idempotent.Keyed Run W) A OE)
   (answers : Held W M D → Nat → List A) (todo : List F) (events : Held W M D → List (OE × List F))
   (faults : Service.Faults) (idleRounds : Bool) (tasks_max : Nat)
   (onAnswer : Job W → A → Verdict → TxnM S E Unit)
@@ -86,7 +86,7 @@ structure Proof where
   unanswered : ∀ {db d n job why}, World db d n → Claimed db d job → May db d job (.retry why)
   event : ∀ {db d n e d'}, World db d n → outside.event d e = some d' →
     World db d' n ∧ Later Claimed Sent May db d d'
-  dbCrash : ∀ {db d n}, World db d n → World (Tables.clearUnlogged db) d n
+  dbCrash : ∀ {db d n}, World db d n → World (DbState.clearUnlogged db) d n
 
 variable {q front workers cfg onEnd db outside answers todo events faults idleRounds tasks_max onAnswer}
 
@@ -108,14 +108,14 @@ theorem Late.mono {db db' : S} {d d' : Held W M D} {β : Type} {t : TxnM S E β}
   | txn h => exact .txn h
   | finish h => exact .finish (hmay _ _ h)
 
-/-- Of a task in flight: the jobs it holds are claimed, and its program is at a step of its
+/-- Of a task in flight: the jobs it holds are claimed, and its workflow is at a step of its
 start's; an attempt that waits on a call sent it, and one that records a verdict may. -/
 def Task (db : S) (d : Held W M D) (seat : Seat F W S E A R) : Prop :=
   (∀ j ∈ held seat, P.Claimed db d j) ∧
   match seat.start with
   | .inl _ => ∃ p, Service.NoCalls (Q := Call W) (A := A) (R := R) P.Txn p ∧ seat.left = p.map .inl
   | .inr (_, .round limit) =>
-    seat.left = (program q cfg onEnd (.round limit) onAnswer).map .inr
+    seat.left = (workflow q cfg onEnd (.round limit) onAnswer).map .inr
     ∨ ∃ jobs, seat.left = .done (.inr (.claimed jobs)) ∧ jobs.Pairwise P.Pair
   | .inr (_, .attempt job) =>
     (seat.left = (attempt q cfg onEnd job onAnswer).map .inr ∧ ∀ id, seat.call = some id → P.Sent d id job)
@@ -207,7 +207,7 @@ theorem task_done {db : S} {d : Held W M D} {x : F ⊕ Of W} {c : Option Nat} {r
 /-- A task at a transaction: the transaction may commit, and the task goes on whatever the
 store answers. -/
 theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Option Nat} {β : Type}
-    {t : TxnM S E β} {k : Outcome E β → Program S E (Call W) A (R ⊕ Result W)}
+    {t : TxnM S E β} {k : Outcome E β → Workflow S E (Call W) A (R ⊕ Result W)}
     (hworld : P.World db d n) (hT : P.Task db d ⟨x, c, .txn t k⟩) :
     P.Late db d t ∧
     (∀ o, (∀ a, o ≠ .ok a) → P.Task db d ⟨x, c, k o⟩ ∧
@@ -250,7 +250,7 @@ theorem task_txn {db : S} {d : Held W M D} {n : Nat} {x : F ⊕ Of W} {c : Optio
             P.May db₁ d job verdict → ∀ c',
             P.Task db₁ d (⟨.inr (worker, .attempt job), c',
               (match again o with
-                | some result => (.done result : Program S E (Call W) A (Result W))
+                | some result => (.done result : Workflow S E (Call W) A (Result W))
                 | none => record q cfg onEnd job verdict tries answer onAnswer).map .inr⟩ :
               Seat F W S E A R) := by
           intro db₁ o hjob₁ hmay₁ c'

@@ -66,7 +66,7 @@ structure Core where
 
 namespace Core
 
-private partial def eraseStep {eff : Effect} {S E α : Type} [Tables S]
+private partial def eraseStep {eff : Effect} {S E α : Type} [DbState S]
     (iso : Isolation) (m : Moment) (liveTables : List String)
     (trackChanges trackSpans : Bool)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
@@ -357,7 +357,7 @@ private def start (core : Core) (reqId : ReqId) (call : CallKind)
   core.push (.start { reqId, call, startStep := pure step, onFinalFailure, rstate })
   core.drain
 
-def enqueue {eff : Effect} {S E α : Type} [Tables S] (core : Core) (liveTables : List String)
+def enqueue {eff : Effect} {S E α : Type} [DbState S] (core : Core) (liveTables : List String)
     (reqId : ReqId) (kind : String) (moment : Moment) (watch : Bool) (start : LiveStage.Step eff S E α)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit)
@@ -372,7 +372,7 @@ def script {E α : Type} (core : Core) (reqId : ReqId) (kind : Option String)
     (s : Script (Attempt E α)) (onDone : Outcome E α → BaseIO Unit) : BaseIO Unit :=
   core.start reqId (match kind with | some k => .counted k | none => .uncounted) (Step.ofScript onDone s) fun outcome => onDone (unanswered outcome)
 
-def query {S E β : Type} [Tables S] (core : Core) (liveTables : List String) (reqId : ReqId)
+def query {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E β → BaseIO Unit) (kind : String := "query") : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment false
@@ -381,7 +381,7 @@ def query {S E β : Type} [Tables S] (core : Core) (liveTables : List String) (r
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def watchQuery {S E β : Type} [Tables S] (core : Core) (liveTables : List String) (reqId : ReqId)
+def watchQuery {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) (kind : String := "watch") : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment true (LiveStage.beginWatch q)
@@ -392,7 +392,7 @@ def watchQuery {S E β : Type} [Tables S] (core : Core) (liveTables : List Strin
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def txn {S E R : Type} [Tables S] (core : Core) (liveTables : List String) (reqId : ReqId)
+def txn {S E R : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (kind : String) (moment : Moment)
     (t : TxnM S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment false
@@ -483,7 +483,7 @@ def hooks (core : Core) : Runtime.Runner.Hooks where
 
 /-- The core's driver of `QueryM S E`, `watchQuery` and `TxnM S E`, each counted under the kind it
 is given. -/
-def driver (S E : Type) [Tables S] (core : Core) (liveTables : List String) :
+def driver (S E : Type) [DbState S] (core : Core) (liveTables : List String) :
     Db.Driver S E (fun R => String × TxnM S E R) where
   query := fun id kind moment q onDone => core.query liveTables id moment q onDone kind
   watchQuery := some fun id kind moment q onDone => core.watchQuery liveTables id moment q onDone kind
@@ -498,7 +498,7 @@ end Core
 
 /-- The store on each core's loop: `QueryM S E`, `watchQuery` and `TxnM S E` with the kind it
 is counted under, with no offload thread. -/
-def onCores (S E : Type) [Tables S] (pool : Pool) (runner_max : Nat) (source : Option Source := none)
+def onCores (S E : Type) [DbState S] (pool : Pool) (runner_max : Nat) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
     (announced_max : Nat := Live.announced_max) :

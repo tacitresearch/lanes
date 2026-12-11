@@ -13,9 +13,11 @@ public import Lanes.Db.DbMSound
 
 namespace Lanes.Db.Memory
 
+open Lanes.Db.Sql
+
 /-- The store's tracked run is `DbM.runViaSql` with the changes and the spans beside it. -/
-theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool)
-    (moment : Moment) (ids : Nat → Int64) (t : DbM eff S E α) (i : Nat) (db : Raw) :
+theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [DbState S] (trackChanges : Bool)
+    (moment : Moment) (ids : Nat → Int64) (t : DbM eff S E α) (i : Nat) (db : Sql.State) :
     (runDbMTracked trackChanges moment ids t i db).map (fun r => (r.1, r.2.1, r.2.2.1)) =
       t.runViaSql moment ids i db := by
   induction t generalizing i db with
@@ -68,7 +70,7 @@ theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [Tables S] (track
 
 namespace Held
 
-variable {S E α : Type} [Tables S] (trackChanges : Bool) (moment : Moment) (t : TxnM S E α)
+variable {S E α : Type} [DbState S] (trackChanges : Bool) (moment : Moment) (t : TxnM S E α)
   (h : Held)
 
 /-- An attempt the store did not commit, a typed abort among them, leaves what the store holds

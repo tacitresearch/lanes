@@ -17,7 +17,7 @@ form, at the time it was posted, is what S3 documents (admitted; `EntityTooLarge
 `AccessDenied` for the key and the expiry), and moto's answer agrees or is a known difference:
 moto 5.2.6 stores a posted file without reading its policy, so it admits all four. And the run
 is one the object store's model allows, each upload a write granted to a browser
-(`ObjectStore.Request.granted`), which may land or not, and each read after it answered.
+(`Outside.ObjectStore.Request.granted`), which may land or not, and each read after it answered.
 -/
 
 namespace LanesTests.Oracle.Service.S3Post
@@ -28,9 +28,9 @@ open LanesTests.S3Upload (range expiry verdict post)
 
 /-! ## The store's model, which sees the uploads as writes granted -/
 
-abbrev Req := ObjectStore.Request String ByteArray
+abbrev Req := Outside.ObjectStore.Request String ByteArray
 
-abbrev Ans := ObjectStore.Answer ByteArray
+abbrev Ans := Outside.ObjectStore.Answer ByteArray
 
 inductive In where
   | reply (id : Nat) (answer : Rpc.Reply Ans)
@@ -42,7 +42,7 @@ def toStep : TraceItem → Option (Rpc.Step Req Ans Empty)
   | .inl c => some (.call c)
   | .inr (.reply id r) => some (.reply id r)
 
-def model (events : List TraceItem) : Bool := ObjectStore.server.allows (events.filterMap toStep)
+def model (events : List TraceItem) : Bool := Outside.ObjectStore.server.allows (events.filterMap toStep)
 
 /-! ## An upload, as recorded -/
 

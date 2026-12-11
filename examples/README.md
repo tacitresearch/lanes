@@ -24,7 +24,7 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |
 | Transactional outbox, scheduled jobs, `--worker-only`, and sealed CLI (`App.withStore`) | `payments` |
-| Idempotency keys across restarts with payload-mismatch rejection (`Lanes.Db.Keys.once`) | `payments`, `rookery` |
+| Idempotency keys across restarts with payload-mismatch rejection (`Lanes.Db.IdempotencyKeys.once`) | `payments`, `rookery` |
 | Lazy retry-memoized sequence row IDs (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
@@ -36,7 +36,7 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 
 `Http.Loopback` (`Lanes/Web/Http/Router/Loopback.lean`) drives an application's `Http.Router`
 purely with no socket: each request runs through `Http.Router.decide`, policy guards, and
-`Http.RouteProgram` against an in-memory typed database, carrying state across exchanges (`lb.atTime
+`Http.RouteM` against an in-memory typed database, carrying state across exchanges (`lb.atTime
 now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live process tests use
 `Http.Client.fetch port request` (`examples/rookery/Tests/Live.lean`).
 

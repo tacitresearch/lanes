@@ -16,7 +16,7 @@ namespace Lanes.Http.Serving
 open Lanes.Db
 open Lanes.Runtime (ReqId)
 
-variable {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- A pull changes nothing the core holds, and is answered once: by a reply, by the live machine,
 or by stepping its stream, whose step is answered by a reply (`step_stepped_one`). -/
@@ -90,7 +90,7 @@ theorem step_cancel_releases (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
 
 /-- An answer for a request that runs no more (cancelled, lost, or stopped) changes nothing. -/
 theorem step_resumed_late (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
-    (next : Program S E Cmd C A) (gone : s.running.contains id = false) :
+    (next : Serving.RouteM S E Cmd C A) (gone : s.running.contains id = false) :
     step cfg s (.resumed id next) = (s, []) := by
   simp [step, gone]
 

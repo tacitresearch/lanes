@@ -49,8 +49,8 @@ At each limit and fault:
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
   model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
   `Check.Service.Live.model`.
-- A store answers a live query (`Http.RouteProgram.runLiveQuery` via `Db.Driver.watchQuery`)
-  with the version it read at and the spans it read (`SqlOp.spans`), and announces each commit's
+- A store answers a live query (`Http.RouteM.runLiveQuery` via `Db.Driver.watchQuery`)
+  with the version it read at and the spans it read (`Sql.Op.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
   beside `Http.Site.serve`, which starts it when `Live.Options.keys` (`RouterOptions.live`) and
@@ -71,7 +71,7 @@ lanes_data structure Count where
 
 -- In Web.lean: run a live query inside a read-only `Http.Router` endpoint
 .read "count" Routes.count .anon {} fun () () _ () =>
-  Http.RouteProgram.withLiveQuery readCount (Routes.count.link ()) (render · ·)
+  Http.RouteM.withLiveQuery readCount (Routes.count.link ()) (render · ·)
 
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
 let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
@@ -84,7 +84,7 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
   `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
-- A route becomes live by calling `RouteProgram.withLiveQuery`, which attaches the minted
+- A route becomes live by calling `RouteM.withLiveQuery`, which attaches the minted
   `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response
   (`runLiveQuery` hands the token to the route, which attaches it itself), and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
 - On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to

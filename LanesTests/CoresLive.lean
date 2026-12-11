@@ -17,13 +17,15 @@ and go at once, a core that cannot start, and the time a request carries.
 
 namespace LanesTests.CoresLive
 
+open scoped Lanes.Testing.VacuousDb
+
 open Lanes Lanes.Http
 open Lanes.Runtime (ReqId)
 
 abbrev Q := Bool
 abbrev A := Nat
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 inductive CoreCmd : Type → Type where
@@ -834,21 +836,21 @@ def appServeLive : IO (List (String × Bool)) := do
         fun () () _ () => .done (.text "pong\n"),
       Endpoint.read "item" (.get (.seg "item")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
-          let r ← RouteProgram.runQuery (pure "from-query")
+          let r ← RouteM.runQuery (pure "from-query")
           return r.toResponse (fun s => .text (s ++ "\n")) (fun e => .text e 400),
       Endpoint.read "ext" (.get (.seg "ext")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
-          let v ← match ← RouteProgram.runCall "from-ext\n" 5000 with
+          let v ← match ← RouteM.runCall "from-ext\n" 5000 with
             | .answer s => pure s
             | .unknown => pure "err\n"
           return .text v,
       Endpoint.read "stream" (.get (.seg "stream")) .anon (some { csrf := false, securityHeaders := true })
         fun () () _ () =>
-          RouteProgram.streamResponse 200 [("content-type", "text/html; charset=utf-8")]
+          RouteM.streamResponse 200 [("content-type", "text/html; charset=utf-8")]
             ["part1-".toUTF8, "part2".toUTF8],
       Endpoint.read "pull" (.get (.seg "pull")) .anon (some { csrf := false, securityHeaders := true })
         fun () () _ () =>
-          RouteProgram.streamPullResponse 200 [("content-type", "text/html; charset=utf-8")] {
+          RouteM.streamPullResponse 200 [("content-type", "text/html; charset=utf-8")] {
             State := Nat
             init := 0
             step := fun n =>
@@ -916,7 +918,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     if l != Loop.failed then Loop.close l
     pure ok
   -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
-  let rlSub : SubRouter Db.Schema String (Db.TxnM Db.Schema String) Unit := {
+  let rlSub : SubRouter Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) Unit := {
     prefixSegs := ["rl"]
     rateLimit := some {
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, keys_max := 16, sweep_ms := 60000 }
@@ -928,40 +930,40 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     ]
   }
   -- 3. On-loop Memory.Database.store with offload_max := 0
-  let kvTbl : Db.Table :=
+  let kvTbl : Db.Sql.Table :=
     { name := "f2_kv", key := 1
       columns := [{ name := "id", ty := .int }, { name := "val", ty := .text }] }
   let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   discard <| mem.declareSchema [kvTbl]
-  let putKv (k : Int64) (v : String) : Db.TxnM Db.Schema String Bool :=
-    Db.DbM.write rfl (.unstored {
+  let putKv (k : Int64) (v : String) : Db.TxnM Db.Sql.Schema String Bool :=
+    Db.DbM.write rfl (.vacuous {
       sql := .upsert kvTbl [.int k, .text v]
       decode := fun | .bool b => .ok b | _ => .error "expected bool"
       eval := fun s => (true, s) }) .pure
-  let getKv (k : Int64) : Db.QueryM Db.Schema String (Option (Int64 × String)) :=
-    Db.DbM.read (.unstored {
+  let getKv (k : Int64) : Db.QueryM Db.Sql.Schema String (Option (Int64 × String)) :=
+    Db.DbM.read (.vacuous {
       sql := .get kvTbl [.int k]
       decode := fun
         | .row (some [.int k, .text v]) => .ok (some (k, v))
         | .row _ => .ok none
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
-  let dbSub : SubRouter Db.Schema String (Db.TxnM Db.Schema String) Unit := {
+  let dbSub : SubRouter Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) Unit := {
     endpoints := [
       Endpoint.write "put" (.post ("kv" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () ctx () => do
           let body := ctx.request.text?.getD ""
-          let res ← RouteProgram.runCmd (putKv k body)
+          let res ← RouteM.runCmd (putKv k body)
           return res.toResponse (fun _ => .text "stored" 201) (fun e => .text e 400),
       Endpoint.read "get" (.get ("kv" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () _ () => do
-          let res ← RouteProgram.runQuery (getKv k)
+          let res ← RouteM.runQuery (getKv k)
           return res.toResponse (fun v => .text (v.map (·.2) |>.getD "missing")) (fun e => .text e 400)
     ]
   }
-  let router : Router Db.Schema String (Db.TxnM Db.Schema String) :=
+  let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
     { endpoints := rlSub.mount ++ dbSub.mount }
-  let server ← Http.serve (Site.serve router (mem.store Db.Schema String) id)
+  let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
