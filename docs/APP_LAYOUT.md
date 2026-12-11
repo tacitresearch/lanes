@@ -48,59 +48,23 @@ my-app/
 └── TRUSTED.md
 ```
 
-## Four axes and common shapes
+## Optional slots by service shape
 
-Every Lanes application is one combination of four independent choices, served through the same
-`App.Config`, `Http.Router`, and `Db.Program.Of` task algebra with zero separate "stateless" or
-"worker" framework forks:
+Storage, HTTP interface, outside services, and process mode are orthogonal (`README.md`, "Shapes &
+examples"; verified guarantees and limits in `docs/CLAIMS.md`). Keep only the slots your shape uses:
 
-| Axis | Options |
-| --- | --- |
-| **Durable state** | `none` (`Unit` / `Db.Choice.none`) · encrypted/signed client cookie (`Auth.box` / `Auth.sign`) · in-memory (`--memory`) · SQLite (`sqlite:PATH`) · PostgreSQL (`DATABASE_URL`) |
-| **Interface** | HTML (`Lanes.Html`) · JSON (`ToJson` / `FromJson`) · SSE live (`RouteProgram.withLiveQuery` + `/_lanes/live`) · static assets (`Http.Endpoint.static`) · none (`Http.Router.empty`) |
-| **Outside services** | none · S3 · Redis · vendor HTTP behind a durable outbox (`Db.Jobs` + `Db.Lease`) · request-time modelled call (`Http.RouteProgram.runCall`, `OAuth.subRouter`) |
-| **Process kind** | HTTP server (`App.run`) · worker-only (`App.run` with `router := fun _ => Http.Router.empty`) · CLI / batch (`App.withStore`) · build-time static export · pure library (`Lanes.Check`, codecs, crypto) |
-
-Because every slot inside `MyApp/` is optional, one layout covers every shape without empty
-folders or ceremony:
-
-- **Full-stack web application** (`PostgreSQL`/`SQLite` × HTML + live SSE + JSON × server) — keep
-  `MyApp/Schema.lean`, `MyApp/Domain/`, `MyApp/Web/` (`Http.Endpoint.read`, `Http.Endpoint.write`,
-  `Http.Endpoint.static`), `MyApp/Serve.lean`, `Main.lean`, `migrations/`, and `assets/`
-  (see `examples/rookery`, `examples/chat`, and `examples/counter`).
-- **JSON API & transactional outbox microservice** (`PostgreSQL` × JSON × outbox HTTP × server) —
-  keep `MyApp/Schema.lean`, `MyApp/Domain/`, `MyApp/Jobs.lean`, `MyApp/Services/`,
-  `MyApp/Web/`, `Main.lean`, and `migrations/`; omit HTML views and `assets/`
-  (see `examples/payments`).
-- **Backend worker / scheduled service** (`PostgreSQL` × no public routes × outbox/prunes ×
-  worker-only) — run `App.run` with `router := fun _ => Http.Router.empty` (default), keeping
-  schema verification, `Db.Jobs` workers, `Db.PruneTask` loops, and `/healthz` + `/readyz` +
-  `/metrics` while answering `404` on public paths (see `examples/payments` `--worker-only`).
-- **CLI / batch / admin tool** (`PostgreSQL`/`SQLite` × CLI) — open the configured store through
-  `App.withStore`, receiving a sealed `App.StoreHandle` that runs `QueryM` reads and only `App.Spec`'s
-  proved command alphabet so `App.Spec.invariant_sql` continues to hold across CLI writes
-  (see `examples/payments` `cli`).
-- **Store-less site, session-cookie app, or static generator** (`none` / cookie × HTML + assets ×
-  server or build-time export) — pass `spec := App.Spec.unit` with `schema := []`,
-  `migrations := []`, and `stores := []`; `App.run` selects `Db.Choice.none` automatically without
-  `--memory` or `DATABASE_URL`, keeping `Http.Router` guards, `Http.Access`, `Lanes.Html`,
-  `Auth.box` session cookies, and `Http.Loopback.ofUnit` (see `examples/site`).
-
-### What each shape verifies
-
-Using the evidence terms of `docs/CLAIMS.md` (`proved` by Lean's kernel, `checked` by bounded model
-checking, `tested` by unit/oracle/live runs):
-
-| Property | Evidence | Scope & premises |
-| --- | --- | --- |
-| HTML tokenization & foreign-content safety (`Html.lex_render`) | `proved` | Every shape rendering `Lanes.Html` (raw `<script>`/`<style>` escape closing tags and `<!--`, and `.raw` is omitted inside `<svg>`/`<math>`) |
-| Typed route link round-trip (`Http.Route.match?_link`) | `proved` | A link printed by `route.link` matches *that* `Http.Route` (does not by itself prove `route` is mounted in a `Router`) |
-| Body limits, fail-closed auth/role (`Auth.Verified`, including DB-backed `AuthScheme.resolve` / `AuthResolver`), CSRF, CORS, read-only `GET`, principal → command write auth (`Http.Router.decide_requires_auth`, `Http.Router.decide_enforces_authz_checkDb`, `Http.Router.decide_enforces_csrf`, `Http.Router.commands_allowed`) | `proved` | Every HTTP shape using `Http.Router` (`Endpoint.read` forbids DB writes by `Db.NoCmd`; `Access.required` is the default) |
-| Per-route read confidentiality (`Http.Loopback.runProgram_read_congr`, `Http.Loopback.withLiveQuery_congr`) | `proved` | Full `Http.Response` equality on non-live read routes whenever per-route `QueryM` reads agree on visible rows (`examples/rookery` `Rookery.profile_confidential`; live routes expose plaintext `lanes-version`) |
-| Signed & AEAD cookie integrity / expiry (`Auth.verify_eq_some`, `Auth.unbox?_box`) | `proved` | Session-cookie and store-backed web shapes (trusting HMAC-SHA-256 and ChaCha20-Poly1305 C bindings) |
-| Database invariants, two-state monotonicity, and Day-1 → Day-2 migration bridges across `SERIALIZABLE` SQL runs & crashes (`App.Spec.invariant_sql`, `App.Spec.stepInvariant_sql`, `App.Spec.mtr_sql`, `App.Spec.invariant_sql_after_migration`, `Check.Service.ofApp_invariant`) | `proved` | Every store-backed server, worker-only process, and `App.withStore` CLI running `App.Spec` (`lanesReach --app` enforces write-set closure; trusts SQL text generation in `TRUSTED.md` and PostgreSQL `SERIALIZABLE`) |
-| At-most-once outbox execution, lease-fenced `onAnswer`, & lease safety (`Db.Keys.once_replay`, `Db.Lease.oneLease`, `Db.Lease.finish_uncounted`) | `proved` | Outbox & webhook shapes (`examples/payments`) |
-| Crash, retry, lost-`COMMIT`, and live-watch catch-up (`Check.Service.model`, `Check.Service.Live.model`) | `checked` | Model-checked on small bounded instances (liveness holds on those instances under stated fairness assumptions) |
+- **Full-stack live web app** (`examples/rookery`, `examples/chat`, `examples/counter`): keep
+  `Schema`, `Domain`, `Web`, `migrations/`, and `assets/`.
+- **JSON API & outbox microservice** (`examples/payments`): keep `Schema`, `Domain`, `Jobs`,
+  `Services`, `Web`, and `migrations/`; omit HTML views and `assets/`.
+- **Worker-only or scheduled service** (`examples/payments` `--worker-only`): call `App.run` with
+  `router := fun _ => Http.Router.empty` (default), keeping schema checks, workers, pruners, and
+  `/healthz` + `/readyz` + `/metrics`.
+- **CLI / batch / admin tool** (`examples/payments` `cli`): open a sealed `App.StoreHandle` via
+  `App.withStore` so CLI writes go through `App.Spec`'s proved command alphabet.
+- **Store-less, session-cookie, or static site** (`examples/site`): pass `spec := App.Spec.unit`
+  with empty `schema`, `migrations`, and `stores` (`Db.Choice.none`), omitting `Schema`, `Jobs`, and
+  `migrations/`.
 
 ## Where every change goes
 

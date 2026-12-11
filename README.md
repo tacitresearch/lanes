@@ -232,8 +232,8 @@ lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 
 | Document | Contents |
 | :--- | :--- |
-| `docs/APP_LAYOUT.md` | Service shapes, directory layout, and what each shape verifies |
-| `docs/ARCHITECTURE.md` | Pure core vs. per-core IO runtime, dataflow, and package map |
+| `docs/APP_LAYOUT.md` | Application directory layout, optional shape slots, and import DAG |
+| `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
 | `docs/CLAIMS.md` & `TRUSTED.md` | Verified claims ledger, design limits, and line-counted TCB |
 | `docs/SCHEMA.md` & `docs/LIVE.md` | `lanes_data` schemas, migrations, and stateless live SSE routes |
 | `docs/DEPLOY.md` & `AGENTS.md` | Stateless multi-replica deployment and agent/contributor rules |

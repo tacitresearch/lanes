@@ -5,31 +5,14 @@ PostgreSQL. It is deployed as any stateless container is: several instances behi
 balancer, replaced, scaled or restarted at any moment. This page is what is particular to Lanes.
 What `lanes new` writes (`examples/counter`) follows it; so does `examples/rookery`.
 
-## The rule for several instances
+## Multi-instance rules
 
-Memory is for state you can lose; what invariants mention lives in the database. A restart wipes
-in-memory state, and another instance has memory of its own.
-So anything that must outlive the process, or that the instances must agree on, lives in the
-database: a count, a session, a failed log-in, an idempotency key, a job, an effect still to
-perform. Each request does what it does to it in one pure transaction, which the store runs at
-`SERIALIZABLE`, so requests served by different instances
-at once still take effect in some serial order. What a process may keep in memory is what is safe
-to lose and to differ between instances: a cache, a connection, a live watch, a request in
-progress.
-
-Each instance may run a worker of the same jobs table (`Lanes/Db/Lease.lean`). A round claims
-the jobs due in one transaction and leases each in its row, so a job is one worker's until its
-lease runs out. A worker keeps nothing between steps: one that stops or dies leaves its jobs
-leased, and they are due again when their leases run out.
-
-An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
-run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or
-the key's form, sends a new key for a job whose attempt was not yet answered, and a receiver
-may then take it twice.
-
-`Jobs.http` puts its key in the header in place of any the call carries, unless `named` gives
-the application's own key, which is sent as it is at a job's first run and with `:` and the
-run's number at a later one.
+Replicas share no RAM or local disk: durable and shared state lives in PostgreSQL at `SERIALIZABLE`,
+outbox workers coordinate through row leases (`Lanes/Db/Lease.lean`), and live updates propagate
+through `lanes_announced` rows (`docs/LIVE.md`). When rolling a new release across running replicas,
+**do not change an active outbox worker's adapter name or `Jobs.Run.key` format** (`<name>:<id>:<run>`,
+or `<key>:<run>` via `Jobs.http`) while unanswered attempts exist, or a retried job will send a new
+idempotency key and may execute twice.
 
 ## Finished jobs and idempotency keys are pruned periodically
 
@@ -51,25 +34,6 @@ on `Db.Pruner.start` (`Lanes/Db/IO/Prune.lean`) beside the server:
 
 `Db.Pruner.start` is crash-only (holds no durable state in memory) and runs each task in its own
 `SERIALIZABLE` transaction on `interval_ms` with `cutoff_ms = now_ms - retention_ms`.
-
-## Live features reach every instance through the store
-
-What a page on another instance must see goes through the database, never from instance to instance.
-
-- **Live routes.** A page that shows a query stays current on a live route (`docs/LIVE.md`).
-  Each write to a table a live query may read announces its changes, which every instance hears
-  and tells the pages whose last read they touch. The page fetches the route again, through the
-  same handler and session check. Nothing is pushed but "may have changed".
-- **Order.** Rows that readers must see in one order, such as a room's lines, are numbered directly
-  inside the writer's `SERIALIZABLE` `DbM` transaction (as `examples/chat/Chat/Domain.lean` does by
-  reading the current maximum id and inserting the next in one transaction), giving immediate
-  read-your-writes and keyset pagination without staging tables or background sequencers.
-- **Example.** `examples/chat` writes each line in one `SERIALIZABLE` transaction and pushes updates
-  to every page showing the room over `data-lanes-live`. `examples/rookery`'s timeline is a live
-  route over posts and follows.
-- **Cost.** Each write to a live table inserts one row into `lanes_announced` before `COMMIT`
-  (polled by each instance every `Reader.Config.poll_ms`, with no `NOTIFY` lock serialization).
-  A page told refetches its route: one read-only `QueryM`.
 
 ## Live routes need one key on every instance
 
