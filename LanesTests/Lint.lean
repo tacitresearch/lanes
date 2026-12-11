@@ -671,6 +671,54 @@ def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bo
       !New.validName "test" && !New.validName "testing"
         && !New.validName "examples" && !New.validName "semantics") ]
 
+def mechanizedProseTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "Lanes.lean" "module\n"
+  write root "LanesCli/Layers.lean" ""
+  write root "lean-toolchain" "leanprover/lean4:v4.37.0-rc1\n"
+  write root "Lanes/Data/NoMod.lean" "def x := 1\n"
+  write root "Lanes/Data/BadEnv.lean" "module\ndef leak := IO.getEnv \"X\"\n"
+  write root "Lanes/Runtime/IO/Environment.lean" "module\ndef load := IO.getEnv \"X\"\n"
+  write root "app/lakefile.toml"
+    ("[[input_dir]]\nname = \"assets\"\npath = \"assets\"\n"
+      ++ "[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\nneeds = [\"@/assets\"]\n")
+  write root "app/assets/ok.css" "body {}\n"
+  write root "app/untracked.txt" "hi\n"
+  write root "app/App/Domain.lean"
+    "def badAssert : Nat := Id.run do\n  assert! true\n  return 1\ndef badSt (s : ST.Ref s Nat) := s\n"
+  write root "app/App/Web.lean"
+    ("def okCss := include_str \"../assets/ok.css\"\n"
+      ++ "def untrk := include_str \"../untracked.txt\"\n"
+      ++ "def ghost := include_str \"../missing.txt\"\n"
+      ++ "def badIo : IO Unit := pure ()\n")
+  write root "app/App/Serve.lean" "def badEnv := IO.getEnv \"PORT\"\n"
+  write root "app/App/Helper.lean" "import Lanes.Services.Postgres\n"
+  write root "app/Main.lean" "import Lanes.Services.Postgres\ndef mainEnv := IO.getEnv \"HOST\"\n"
+  write root "app/Tests/Vacuous.lean"
+    "def props := [.always \"inv\" fun s => s > 0]\ndef run := Check.search m props {}\n"
+  write root "app/Tests/Witnessed.lean"
+    ("def props := [.always \"inv\" fun s => s > 0, .sometimes \"hit\" fun s => s == 2]\n"
+      ++ "def run := Check.search m props { states_max := 5000 }\ndef envOk := IO.getEnv \"LANES_POSTGRES\"\n")
+  let rep ← lint root
+  let byRule (r : String) := (rep.findings.filter (·.rule == r)).map fun f => (f.file.toString, f.line)
+  return [
+    ("lint module-system: requires `module` in `Lanes/` files when `lean-toolchain` is present",
+      byRule "module-system" == [("Lanes/Data/NoMod.lean", 1)]),
+    ("lint pure-no-io (extended): catches `assert!`, `ST`, and `IO` in downstream pure `Domain`/`Web` layers",
+      (byRule "pure-no-io").filter (·.1.startsWith "app/") == [
+        ("app/App/Domain.lean", 2),
+        ("app/App/Domain.lean", 4),
+        ("app/App/Web.lean", 4)]),
+    ("lint no-env-lookup: catches `IO.getEnv` in `Lanes/` and `Serve` while allowing `Environment.lean`, downstream `Main.lean`, and `Tests/`",
+      byRule "no-env-lookup" == [("Lanes/Data/BadEnv.lean", 2), ("app/App/Serve.lean", 1)]),
+    ("lint layering (app DB driver boundary): catches DB driver import even in unslotted `App/Helper.lean` while allowing `Main.lean`",
+      (byRule "layering").filter (·.1.startsWith "app/") == [("app/App/Helper.lean", 1)]),
+    ("lint include-str-tracked: passes `input_dir` + `@/` tracked asset and flags untracked or missing `include_str` targets",
+      byRule "include-str-tracked" == [("app/App/Web.lean", 2), ("app/App/Web.lean", 3)]),
+    ("lint vacuity-witness: flags model-check `.always` without `.sometimes` and passes witnessed properties",
+      byRule "vacuity-witness" == [("app/Tests/Vacuous.lean", 1)]),
+    ("lint bounded-check-search: flags `Check.search` without `states_max` in app tests and passes bounded searches",
+      byRule "bounded-check-search" == [("app/Tests/Vacuous.lean", 2)]) ]
+
 def tests : IO (List (String × Bool)) := do
   let root ← LanesTests.Live.scratch "lint-1"
   let third ← LanesTests.Live.scratch "lint-2"
@@ -686,6 +734,7 @@ def tests : IO (List (String × Bool)) := do
   let fourteenth ← LanesTests.Live.scratch "lint-12"
   let fifteenth ← LanesTests.Live.scratch "lint-13"
   let sixteenth ← LanesTests.Live.scratch "lint-14"
+  let seventeenth ← LanesTests.Live.scratch "lint-15"
   try
     write sixteenth "Lanes/Db/Pure.lean"
       ("public import Std.Async\npublic import Lanes.Web.IO.Client\n"
@@ -702,6 +751,7 @@ def tests : IO (List (String × Bool)) := do
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
       ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
+      ++ (← mechanizedProseTests seventeenth)
       ++ (← blockTests)
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",
@@ -725,7 +775,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

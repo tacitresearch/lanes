@@ -54,19 +54,27 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
   proof or IO; every module and path they name exists.
-- `pure-no-io`, in Lanes itself: under `Lanes/` outside `**/IO/**` and `Testing`, no module
-  (beyond the fixed 9-file allow-list of shell-handle interfaces and OS crypto bindings) imports
-  `Std.Async` or an `IO` module, or mentions `IO` (other than `IO.Error`), `BaseIO`, `EIO`,
-  `Async`, `Mutex`, or `Promise`.
+- `pure-no-io`: in pure `Lanes/` modules (outside `**/IO/**`, `Testing`, and the 9-file handle/crypto
+  allow-list) and pure downstream application layers (`Config`, `Schema`, `Domain`, `Web`), forbids
+  `Std.Async` and `IO` imports and `IO` (other than `IO.Error`), `BaseIO`, `EIO`, `Async`, `Mutex`,
+  `Promise`, `ST`, `runST`, and `assert!`.
 - `concurrency-surface`: outside tests and the fixed allow-list of runtime and service `**/IO/**`
   modules (`concurrencySurfaceAllowed`), no module uses `CloseableChannel`, `Std.Sync.Channel`,
   `Std.Channel`, or `.dedicated`.
 - `no-silent-adapter`, in Lanes itself: under `Lanes/` outside `Testing`, no declaration or field
   default (`:=`) silently returns `pure .unknown`.
+- `no-env-lookup`: outside tests, benchmarks, CLI tools, downstream `Main.lean` entrypoints, and
+  the 3 OS-boundary library files, no module calls `IO.getEnv` directly (use
+  `Lanes.Environment.load`).
+- `module-system`, in Lanes itself: every file in `Lanes.lean` and `Lanes/` begins with `module`.
+- `include-str-tracked`: every `include_str` target exists and is covered by an `input_file` or
+  `input_dir` plus `@/` `needs` in its enclosing `lakefile`.
+- `vacuity-witness`: every proof or test file declaring a model-check `always` property also
+  declares at least one `.sometimes` vacuity witness.
+- `bounded-check-search`: downstream application test files calling `Check.search` pass an explicit
+  `states_max` bound.
 
-Comments and string literals are ignored. `proved-runs` reads the built modules, not the text,
-and is `lake exe lanesReach` (`LanesReach/Main.lean`). The other checks that need the
-elaborator (`no-io-in-step`, `bounded`, `field-leak`) are not implemented yet.
+Comments and string literals are ignored where code is checked. `proved-runs` reads built modules via `lake exe lanesReach` (`LanesReach/Main.lean`).
 -/
 
 namespace Lanes.Cli.Lint
@@ -455,6 +463,13 @@ def isPureLanesModule (relative : String) : Bool :=
     && !isTestFile relative
     && !pureNoIoAllowed.contains relative
 
+def AppLayer.isPure : AppLayer → Bool
+  | .config | .schema | .domain | .web => true
+  | .services | .jobs | .serve => false
+
+def isPureCheckedModule (relative : String) (layer : Option AppLayer) : Bool :=
+  isPureLanesModule relative || (!Seams.inIO relative && layer.any AppLayer.isPure)
+
 private def hasNonErrorIO (line : String) : Bool :=
   (line.splitOn "IO").length > 1 && Id.run do
     let parts := line.splitOn "IO"
@@ -472,23 +487,45 @@ private def hasNonErrorIO (line : String) : Bool :=
     return found
 
 def pureIoViolation? (relative text : String) : Option String :=
+  let scope := if relative.startsWith "Lanes/" then "pure `Lanes/` module" else "pure application module"
   let t := text.trimAscii.toString
   if isImportLine t then
     match importedModule? t with
     | some mod =>
       if mod == "Std.Async" || mod.startsWith "Std.Async." then
-        some s!"import `{mod}` in pure `Lanes/` module (move IO/Async logic into `IO/`)"
+        some s!"import `{mod}` in {scope} (move IO/Async logic into `IO/`)"
       else if !ioReexportUmbrellas.contains relative && (mod.splitOn ".").contains "IO" then
-        some s!"import `{mod}` in pure `Lanes/` module (pure modules may not import `IO/`)"
+        some s!"import `{mod}` in {scope} (pure modules may not import `IO/`)"
       else none
     | none => none
+  else if hasStrictWord text "assert!" then
+    some s!"`assert!` in {scope} (express invariants in types/theorems; keep `assert!` at `IO/` boundaries)"
   else
-    match ["BaseIO", "EIO", "Async", "Mutex", "Promise"].find? (hasStrictWord text ·) with
-    | some tok => some s!"`{tok}` in pure `Lanes/` module (move IO closures/handles into `IO/`)"
+    match ["BaseIO", "EIO", "Async", "Mutex", "Promise", "ST", "runST"].find? (hasStrictWord text ·) with
+    | some tok => some s!"`{tok}` in {scope} (move IO closures/handles into `IO/`)"
     | none =>
       if hasNonErrorIO text then
-        some "`IO` in pure `Lanes/` module (move IO closures/handles into `IO/`)"
+        some s!"`IO` in {scope} (move IO closures/handles into `IO/`)"
       else none
+
+/-- Library `**/IO/**` files permitted to read process environment variables via `IO.getEnv`. -/
+def envLookupAllowed : List String := [
+  "Lanes/Runtime/IO/Environment.lean",
+  "Lanes/Lib/Net/IO/Tls.lean",
+  "Lanes/Services/Postgres/IO/Engine.lean"
+]
+
+def isEnvLookupChecked (relative : String) : Bool :=
+  let isDownstreamMain :=
+    !(relative == "Lanes.lean" || relative.startsWith "Lanes/")
+      && (System.FilePath.mk relative).fileName == some "Main.lean"
+  !isTestFile relative
+    && !isDownstreamMain
+    && !relative.startsWith "LanesTests/"
+    && !relative.startsWith "LanesCli/"
+    && !relative.startsWith "LanesReach/"
+    && !relative.startsWith "bench/"
+    && !envLookupAllowed.contains relative
 
 /-- Library `**/IO/**` files permitted to spawn `.dedicated` OS threads or use `CloseableChannel` /
 `Std.Channel` / `Std.Sync.Channel`. -/
@@ -581,13 +618,17 @@ def silentAdapterViolation? (prev? : Option String) (text : String) : Option Str
 
 /-- `trusted` is the files `TRUSTED.md` lists with a line count. With the findings, the lines of
 the file's catch-alls at a seam. -/
-def checkFile (root file : System.FilePath) (trusted : List String) :
+def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRepo : Bool := false) :
     IO (List Finding × String × List Nat) := do
   let src ← IO.FS.readFile file
   let relative := relativeTo root file
   let listed := trusted.contains relative
   let code := stripCommentsAndStrings src
   let mut findings : List Finding := []
+  let inLanesLib := relative == "Lanes.lean" || relative.startsWith "Lanes/"
+  if fullLanesRepo && inLanesLib && (splitWords code).head? != some "module" then
+    findings := ⟨relative, 1, "module-system",
+      "library modules under `Lanes/` must begin with `module`"⟩ :: findings
   for line in discardedBlocks code do
     findings := ⟨relative, line, "block-discarded",
       "a `.block` made a `toBaseIO` or a `toIO'`, or in a `try` whose handler gives `()`, may not wait "
@@ -597,7 +638,8 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
   let unproved := inFile ["sorry", "admit", "sorryAx"]
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
   let layer := appLayerOf relative
-  let checkPureIo := isPureLanesModule relative
+  let checkPureIo := isPureCheckedModule relative layer
+  let checkEnvLookup := isEnvLookupChecked relative && Generated.occursIn "IO.getEnv".toUTF8 bytes
   let checkConcurrency := isConcurrencyChecked relative
     && ["CloseableChannel", "Std.Sync.Channel", "Std.Channel", ".dedicated"].any
         (Generated.occursIn ·.toUTF8 bytes)
@@ -620,6 +662,10 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
     if checkPureIo then
       if let some msg := pureIoViolation? relative text then
         findings := ⟨relative, line, "pure-no-io", msg⟩ :: findings
+    if checkEnvLookup && hasQualifiedToken text "IO.getEnv" then
+      findings := ⟨relative, line, "no-env-lookup",
+        "`IO.getEnv` in production logic: load configuration once via `Lanes.Environment.load` and pass a typed `Config`"⟩
+        :: findings
     if checkConcurrency then
       if let some msg := concurrencyViolation? text then
         findings := ⟨relative, line, "concurrency-surface", msg⟩ :: findings
@@ -645,6 +691,13 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
         else if let some src := layer then
           if let some msg := appLayerViolation src t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
+        else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
+            && !relative.startsWith "LanesReach/" && !relative.startsWith "bench/"
+            && (System.FilePath.mk relative).fileName != some "Main.lean"
+            && (importedModule? t).any isDbDriver then
+          findings := ⟨relative, line, "layering",
+            "only `Main.lean` and `Tests/` may import a database driver (docs/APP_LAYOUT.md)"⟩
+              :: findings
   return (findings.reverse, relative, seamCatchAlls relative code)
 
 /-- Whether `root` is the Lanes repository itself (as opposed to a downstream application). -/
@@ -1329,6 +1382,99 @@ def checkOracles (root : System.FilePath) : IO (List Finding) := do
           s!"`{module}` has no row under {heading.drop 3}: name its oracle, or why it has none"⟩]
   return findings
 
+private def normalizeRelPath (parts : List String) : Option String := Id.run do
+  let mut stack : Array String := #[]
+  for p in parts do
+    if p.isEmpty || p == "." then continue
+    else if p == ".." then
+      if stack.isEmpty then return none
+      stack := stack.pop
+    else stack := stack.push p
+  return some ("/".intercalate stack.toList)
+
+/-- Enclosing package directory (relative to `root`), its lakefile contents, and whether TOML. -/
+private def packageDirAndFile (root : System.FilePath) (file : String) :
+    IO (Option (String × String × Bool)) := do
+  let parts := file.splitOn "/"
+  for k in (List.range parts.length).reverse do
+    let dir := "/".intercalate (parts.take k)
+    for name in ["lakefile.lean", "lakefile.toml"] do
+      if let some text ← Generated.readIfExists (root / dir / name) then
+        return some (dir, text, name == "lakefile.toml")
+  return none
+
+private def extractIncludeStrs (uncommented code : String) : List (Nat × String) := Id.run do
+  let uLines := (uncommented.splitOn "\n").toArray
+  let cLines := (code.splitOn "\n").toArray
+  let mut out : Array (Nat × String) := #[]
+  for h : k in [0:uLines.size] do
+    let cLine := cLines[k]?.getD ""
+    unless hasStrictWord cLine "include_str" do continue
+    let pieces := uLines[k].splitOn "include_str"
+    for after in pieces.drop 1 do
+      let rest := after.trimAsciiStart.toString
+      if rest.startsWith "\"" then
+        let inner := ((rest.drop 1).toString.splitOn "\"").headD ""
+        if !inner.isEmpty then out := out.push (k + 1, inner)
+  return out.toList
+
+/-- Per-file checks for `include-str-tracked`, `vacuity-witness`, and `bounded-check-search`. -/
+def checkFileExtras (root file : System.FilePath) : IO (List Finding) := do
+  let src ← IO.FS.readFile file
+  let relative := relativeTo root file
+  let srcBytes := src.toUTF8
+  let mut findings : List Finding := []
+  if Generated.occursIn "include_str".toUTF8 srcBytes then
+    let uncommented := stripLeanComments src
+    let code := stripCommentsAndStrings src
+    let pkg? ← packageDirAndFile root relative
+    for (line, rel) in extractIncludeStrs uncommented code do
+      match normalizeRelPath ((relative.splitOn "/").dropLast ++ rel.splitOn "/") with
+      | none =>
+        findings := findings ++ [⟨relative, line, "include-str-tracked",
+          s!"`include_str \"{rel}\"` escapes repository root"⟩]
+      | some resolved =>
+        if !(← (root / resolved).pathExists) then
+          findings := findings ++ [⟨relative, line, "include-str-tracked",
+            s!"`include_str \"{rel}\"` target `{resolved}` does not exist"⟩]
+        else if let some (pkgDir, lakefileRaw, isToml) := pkg? then
+          let lf := if isToml then stripTomlComments lakefileRaw else stripLeanComments lakefileRaw
+          let pkgRel :=
+            if pkgDir.isEmpty then resolved
+            else if resolved.startsWith (pkgDir ++ "/") then
+              (resolved.dropPrefix (pkgDir ++ "/")).toString
+            else resolved
+          let quoted := (((lf.splitOn "\"").zipIdx.filter fun (_, i) => i % 2 == 1).map (·.1))
+          let covered := (occurs lf "input_file" || occurs lf "input_dir") && occurs lf "@/"
+            && quoted.any fun q =>
+              !q.isEmpty && (q == pkgRel || pkgRel.startsWith (if q.endsWith "/" then q else q ++ "/"))
+          unless covered do
+            findings := findings ++ [⟨relative, line, "include-str-tracked",
+              s!"`include_str \"{rel}\"` (`{pkgRel}`) must be declared as `input_file` or `input_dir` and added to `needs` via `@/`"⟩]
+  let isFramework := relative == "Lanes.lean" || relative.startsWith "Lanes/"
+    || relative.startsWith "LanesCli/" || relative.startsWith "LanesReach/"
+  let isGate := relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms"
+  if (isProofFile relative || isTestFile relative) && !isFramework && !isGate
+      && relative != "LanesTests/Testing.lean" && Generated.occursIn "always".toUTF8 srcBytes then
+    let uncommented := stripLeanComments src
+    let isAlwaysLine (l : String) : Bool :=
+      occurs l "Property.always" || occurs l ".always \"" || occurs l ".always (·."
+    if isAlwaysLine uncommented
+        && !(occurs uncommented "Property.sometimes" || occurs uncommented ".sometimes") then
+      let line := ((uncommented.splitOn "\n").zipIdx.find? fun (l, _) => isAlwaysLine l).map
+        (·.2 + 1) |>.getD 1
+      findings := findings ++ [⟨relative, line, "vacuity-witness",
+        "model-check `always` invariant has no `.sometimes` vacuity witness in this file"⟩]
+  if isTestFile relative && !isFramework && !relative.startsWith "LanesTests/"
+      && !relative.startsWith "bench/" && Generated.occursIn "Check.search".toUTF8 srcBytes then
+    let code := stripCommentsAndStrings src
+    if hasQualifiedToken code "Check.search" && !occurs code "states_max" then
+      let line := ((code.splitOn "\n").zipIdx.find? fun (l, _) => hasQualifiedToken l "Check.search").map
+        (·.2 + 1) |>.getD 1
+      findings := findings ++ [⟨relative, line, "bounded-check-search",
+        "pass an explicit `states_max` option to `Check.search` in application tests so state-space blowups fail fast"⟩]
+  return findings
+
 structure Options where
   /-- Rewrite the generated files instead of reporting them. -/
   fix : Bool := false
@@ -1345,6 +1491,7 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     let s := (root.toString.dropEndWhile (· == '/')).toString
     if s.isEmpty then "/" else s
   let lanesRepo ← isLanesRepo root
+  let fullLanesRepo ← if lanesRepo then (root / "lean-toolchain").pathExists else pure false
   let makePlan : IO Generated.Plan := do
     let tp ← Generated.trustedPlan root
     if lanesRepo then return tp ++ (← Generated.readmePlan root) else return tp
@@ -1368,8 +1515,9 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
   findings := findings ++ (← sourceFiles root "h").toList.flatMap (checkC root · (trusted ++ vendored))
   let mut seams : List (String × List Nat) := []
   for file in files do
-    let (found, path, catchAlls) ← checkFile root file trusted
-    findings := findings ++ found
+    let (found, path, catchAlls) ← checkFile root file trusted fullLanesRepo
+    let extras ← checkFileExtras root file
+    findings := findings ++ found ++ extras
     unless catchAlls.isEmpty do seams := (path, catchAlls) :: seams
   findings := findings ++ checkSeams seams.reverse
   if lanesRepo then

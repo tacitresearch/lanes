@@ -1,55 +1,13 @@
 # counter
 
-A [Lanes](https://github.com/tacitresearch/lanes) application built on the v0.1 stack (`DbM`,
-`lanes_data schema`, `Http.Router`, and on-loop `Site.serve`).
-
 ```bash
 lake build --wfail
-lake test                                    # model check, Find.Db, Loopback, proofs, Memory & SQLite
-LANES_POSTGRES=127.0.0.1:5432 lake test      # also runs PostgreSQL + 2-instance stateless live test
-lake test -- --json                          # JSON report
-lake exe check find                          # typed counterexample search alone
-lake exe counter --memory 8080              # run in memory (ephemeral)
-DATABASE_URL=sqlite:app.db lake exe counter 8080            # run on SQLite
-PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080  # run on PostgreSQL
+lake test
+LANES_POSTGRES=127.0.0.1:5432 lake test
+lake exe check find
+lake exe counter --memory 8080
+DATABASE_URL=sqlite:app.db lake exe counter 8080
+PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080
 ```
 
-Given neither `--memory` nor a database (`DATABASE_URL` or `PG*`), the application refuses to start.
-
-## Architecture
-
-- **`Counter/Domain.lean`**: typed tables (`lanes_data structure`), schema (`lanes_data schema CounterDb`),
-  append-only migrations (`migrations`, `Db.Migration.ofOps`),
-  typed domain errors (`CounterError`), pure `QueryM` / `TxnM` operations (`readCount`,
-  `increment`), the commands the store runs (`Cmd`, `cmdHandler`), and the `Within` invariant.
-  Pure: no IO, no HTTP/HTML, no theorems.
-- **`Counter/Web.lean`**: typed `Http.Router` (`Http.Route`, `Http.SubRouter`, `AuthScheme`) whose
-  routes issue `Cmd`s, HTML views with `<form route={...}>`, `Hx.*`, and a live region
-  (`live={...}` / `data-lanes-live`), served directly on per-core event loops via `Http.Site.serve`
-  over any `Db.Store`.
-- **`Main.lean`**: calls `Lanes.App.run` on `spec` (everything the application writes with) and
-  `migrations`, with independent `Postgres.App.store` and `Sqlite.App.store`, reading
-  environment config once (`Environment.load`), verifying `CounterDb.schema` before listening,
-  and wiring `/readyz`, `/healthz`, `/metrics`, and `/_lanes/live`.
-- **`Proofs/Domain.lean` & `Proofs/Axioms.lean`**: the application as `Check.Service.model` runs
-  it (`service`: requests through `Web.router`), the model check's `properties`, and the theorems:
-  `cmd_preserves` (`db_wp`), `within_always` (every state of `service`), `within_sql_always`
-  (every SQL run of every transaction of `spec`, `App.Spec.invariant_sql`), and
-  `Web.router_enforces_csrf`, gated on Lean's three standard axioms. A route can only write
-  through `cmdHandler`, and the application only through `spec`, so what is proved is what runs.
-- **`Tests/Main.lean`**: the model check of `service` with faults, `Find.Db` counterexample
-  search, pure `Http.Loopback` tests, proof axiom gate build, and live `Site.serve`
-  tests on Memory, SQLite, and PostgreSQL (including a 2-instance stateless live query test
-  sharing only PostgreSQL and `Live.Options.keys`).
-
-## Rules for agents
-
-- Follow the Lanes package `AGENTS.md` (Design & Architecture Principles, Code & Style, Proofs &
-  Verification).
-- Keep serving code (`Counter/`, `Main.lean`) on `import Lanes` (plus service clients in
-  `Main.lean` only). Put proofs in `Proofs/` (`import Lanes.Proofs`) and tests in `Tests/`
-  (`import Lanes.Testing`) so the serving binary links zero verification or test modules.
-- Add a write as a `Cmd` constructor and a `cmdHandler` case, then model-check (`lake test`) and
-  search for counterexamples (`lake exe check find`) before proving; never leave `sorry` or
-  unlisted trusted code (`TRUSTED.md`).
-- Run `lake build --wfail && lake test && lake exe lanes lint` before calling a task done.
+Run `lake build --wfail && lake test && lake exe lanes lint` before finishing.

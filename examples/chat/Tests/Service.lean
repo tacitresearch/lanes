@@ -70,8 +70,8 @@ def asks : List Ask := [.say "hi", .say "yo", .say twoLines, .say tooLong, .line
 def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
 def result : Lanes.Testing.Result :=
-  let report := Check.search (Service.model (app asks faults)) (claims ++ witnesses) {}
-    Service.Label.kind
+  let report := Check.search (Service.model (app asks faults)) (claims ++ witnesses)
+    { states_max := 250000 } Service.Label.kind
   .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
     report (report.renderModel (fun _ => "") reprStr)
 
@@ -143,7 +143,8 @@ def across := room [.say "hi"] 2 2 {} { restarts := 1 }
 
 def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=
-    let report := Check.search (Service.Live.model lv) (promised lv ++ extra) {} Service.Live.Label.kind
+    let report := Check.search (Service.Live.model lv) (promised lv ++ extra)
+      { states_max := 250000 } Service.Live.Label.kind
     (report, report.renderModel (fun _ => "") reprStr)
   let (r₁, d₁) := search twoSays
     [ .sometimes "a window shows both lines, at the version of the second" fun s =>

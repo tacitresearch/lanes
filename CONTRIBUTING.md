@@ -5,10 +5,9 @@ tables, pure transition systems, a proved per-core runtime, a model checker, pro
 
 ## Build and check
 
-`AGENTS.md` is the rules file, for people and agents alike: how to build, the checks to run
-before a change is done, the design principles, the code and proof conventions, and the layout of
-the repository. Read it first; this file does not repeat it. A clone needs elan and a C compiler
-(`README.md`).
+`AGENTS.md` lists the build, test, lint, and reachability commands that gate every change;
+`docs/ARCHITECTURE.md` and `docs/APP_LAYOUT.md` describe the architecture and layout. A clone needs
+elan and a C compiler (`README.md`).
 
 ## How a change is made
 
@@ -25,8 +24,7 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
 - A pull request merges through the merge queue once the `build` check passes. `build` passes
   only when every CI job before it passed: the build with warnings as errors, lint, the tests,
   the model checks, the oracles (`oracles/README.md`), and the applications' jobs.
-- Before asking for review, merge `main` into the branch and run the checks again (`AGENTS.md`,
-  "Parallel Branches & Docs").
+- Before asking for review, merge `main` into the branch and run the checks again (`AGENTS.md`).
 - What works and what is claimed of it is in `docs/CLAIMS.md`, with the evidence; a limit
   that can be fixed is an issue labelled `known-limit`. A change updates either in the same pull
   request.
@@ -34,8 +32,7 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
   README that names each and says whether it is checked (model plus oracle) or a client only
   (`Lanes/Services/README.md`). It is a Lake package of its own only when it brings a heavy
   dependency or needs its own release cadence.
-- Note any design principles from `AGENTS.md` that shaped a non-obvious choice in the pull request
-  description.
+- Note any non-obvious design or trade-off choices in the pull request description.
 
 ## What is reviewed by a person
 
