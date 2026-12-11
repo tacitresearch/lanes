@@ -30,9 +30,8 @@ local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
 def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
   (Router.empty (S := PgStoreDb) (E := String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
-        Endpoint.write "add" (Route.get (.seg "add")) .anon
+        Endpoint.writeGet "add" (Route.get (.seg "add")) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun () () _ () => do
             match ← RouteM.runCmd addTxn with
             | .ok n => return .text s!"{n}"
@@ -52,9 +51,8 @@ def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.write "modeOfTransaction" (Route.get (.seg "modeOfTransaction")) .anon
+        Endpoint.writeGet "modeOfTransaction" (Route.get (.seg "modeOfTransaction")) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun () () _ () => do
             match ← RouteM.runCmd modeTxn with
             | .ok s => return .text s
@@ -65,17 +63,15 @@ def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
 def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb String (TxnM PgStoreDb String) :=
   (Router.empty (S := PgStoreDb) (E := String) (Cmd := TxnM PgStoreDb String)).mount
     ({ endpoints := [
-        Endpoint.write "ids" (Route.get (.seg "ids")) .anon
+        Endpoint.writeGet "ids" (Route.get (.seg "ids")) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun () () _ () => do
             match ← RouteM.runCmd txn with
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
-        Endpoint.write "none" (Route.get (.seg "none")) .anon
+        Endpoint.writeGet "none" (Route.get (.seg "none")) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun () () _ () => do
             match ← RouteM.runCmd txn with
             | .ok xs => return .text s!"{xs}"

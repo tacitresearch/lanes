@@ -13,18 +13,31 @@ public import Lanes.Web.Http.Router.RouteM
 namespace Lanes.Auth
 
 /-- Where an authenticated credential came from on the incoming HTTP request:
-`.cookie` requires browser CSRF protection on mutating routes; `.header` (e.g. `Authorization: Bearer`)
-is exempt from browser CSRF. -/
+`.cookie sessionKey` binds browser CSRF tokens to `sessionKey`; `.header` (e.g.
+`Authorization: Bearer`) carries no cookie session key and is exempt from browser CSRF. -/
 inductive Source where
-  | cookie
+  | cookie (sessionKey : String)
   | header
   deriving DecidableEq, Repr
+
+namespace Source
+
+/-- Cookie session identifier when `source = .cookie sessionKey`, or `none` for `.header`. -/
+def sessionKey? : Source → Option String
+  | .cookie k => some k
+  | .header => none
+
+/-- `true` when authenticated via browser cookie (`source = .cookie _`). -/
+def isCookie : Source → Bool
+  | .cookie _ => true
+  | .header => false
+
+end Source
 
 /-- Verified credential extracted purely from an HTTP request by `Http.AuthScheme.verify`. -/
 structure Verified (Cred : Type) where
   cred : Cred
-  sessionKey : String
-  source : Source := .cookie
+  source : Source
   deriving DecidableEq, Repr
 
 end Lanes.Auth
@@ -36,14 +49,20 @@ credentials verify. Handlers receive `AuthenticatedAs` exclusively through `Acce
 no authentication capability). -/
 structure AuthenticatedAs (U : Type) where
   user : U
-  /-- Session identifier that CSRF form tokens are bound to. -/
-  sessionKey : String
-  /-- Pre-computed CSRF form token for views rendered during this request. -/
-  csrfToken : String
-  /-- `true` when authenticated via browser cookie (so mutating routes require CSRF);
-  `false` for non-cookie credentials such as `Authorization: Bearer`. -/
-  viaCookie : Bool := true
+  /-- Where the verified credential came from (`.cookie sessionKey` vs `.header`). -/
+  source : Auth.Source
+  /-- Pre-computed CSRF form token for views rendered during this request (`""` for `.header` or
+  keyless schemes). -/
+  csrfToken : String := ""
   deriving DecidableEq, Repr
+
+/-- Cookie session identifier when `a.source = .cookie sessionKey`, or `none` for `.header`. -/
+def AuthenticatedAs.sessionKey? {U : Type} (a : AuthenticatedAs U) : Option String :=
+  a.source.sessionKey?
+
+/-- `true` when authenticated via browser cookie (`a.source = .cookie _`). -/
+def AuthenticatedAs.viaCookie {U : Type} (a : AuthenticatedAs U) : Bool :=
+  a.source.isCookie
 
 /-! Pre-login / anonymous CSRF protection using a signed `HttpOnly` cookie bound to a hidden form
 token (`Auth.formToken`). Protects unauthenticated browser forms (`POST /login`, `POST /signup`)
@@ -261,8 +280,9 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
   let arrived_s := req.arrived_ms / 1000
   match auth with
   | some a =>
-    if !a.viaCookie then true
-    else
+    match a.source with
+    | .header => true
+    | .cookie sessionKey =>
       let originOk := match origin with
         | some o => req.sameOrigin o
         | none => false
@@ -270,7 +290,7 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
         | some k =>
           let supplied := (req.header? csrfHeader.toLower).orElse (fun _ => req.field? csrfField)
           match supplied with
-          | some tok => Auth.checkForm k a.sessionKey tok
+          | some tok => Auth.checkForm k sessionKey tok
           | none => false
         | none => false
       originOk && tokenOk
@@ -291,10 +311,10 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
     originOk && anonOk
 
 /-- Credential-to-user resolution step run by `AuthScheme`: either pure (`Cred → Option U`)
-or a read-only database query (`Cred → String → QueryM S E (Option U)`). -/
+or a read-only database query (`Cred → Auth.Source → QueryM S E (Option U)`). -/
 inductive AuthResolver (S E Cred U : Type) [DbState S] where
   | pure (toUser : Cred → Option U)
-  | db (query : Cred → String → QueryM S E (Option U))
+  | db (query : Cred → Auth.Source → QueryM S E (Option U))
 
 def AuthResolver.isDb {S E Cred U : Type} [DbState S] : AuthResolver S E Cred U → Bool
   | .pure _ => false
@@ -305,7 +325,7 @@ session resolution/revocation (`AuthResolver`). -/
 structure AuthScheme (S : Type) [DbState S] (U : Type) (E : Type := String) (Cred : Type := U) :
     Type 1 where
   verify : (now_s : Nat) → Request → Option (Auth.Verified Cred) := fun _ _ => none
-  /-- Pure or read-only DB resolution from extracted `Cred` (and `sessionKey`) to `Option U`. -/
+  /-- Pure or read-only DB resolution from extracted `Cred` and `Auth.Source` to `Option U`. -/
   resolve : AuthResolver S E Cred U := by exact .pure some
   keys : Option Auth.Keys := none
   origin : Option String := none
@@ -343,10 +363,10 @@ def checkCsrf {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S U 
 def extract {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S U E Cred)
     (req : Request) : Option (AuthenticatedAs Cred) :=
   (scheme.verify (req.arrived_ms / 1000) req).map fun v =>
-    let csrfToken := match scheme.keys with
-      | some keys => Auth.formToken keys v.sessionKey
-      | none => ""
-    ⟨v.cred, v.sessionKey, csrfToken, v.source == .cookie⟩
+    let csrfToken := match v.source, scheme.keys with
+      | .cookie sessionKey, some keys => Auth.formToken keys sessionKey
+      | _, _ => ""
+    ⟨v.cred, v.source, csrfToken⟩
 
 /-- Purely resolve an extracted `Option (AuthenticatedAs Cred)` when `scheme.resolve = .pure toUser`
 (`none` when `scheme.resolve = .db _`). -/
@@ -434,9 +454,8 @@ where
       if authz verifiedUser then
         finalize (run (some {
           user := verifiedUser
-          sessionKey := raw.sessionKey
-          csrfToken := raw.csrfToken
-          viaCookie := raw.viaCookie }))
+          source := raw.source
+          csrfToken := raw.csrfToken }))
       else .done (.response (scheme.onForbidden ctx.request))
     | .ok none | .aborted _ =>
       match authMode with
@@ -459,7 +478,7 @@ where
         | none => finalize (run none)
       | .db q =>
         match extracted with
-        | some raw => .query (q raw.user raw.sessionKey) (afterDbCheck raw)
+        | some raw => .query (q raw.user raw.source) (afterDbCheck raw)
         | none => finalize (run none)
 
 /-! ### Guard lemmas needed for `SubRouter.mount` -/
@@ -568,7 +587,7 @@ inductive CheckDbVerdict where
 
 /-- **DB-backed AuthZ & session-revocation guard theorem (`guard_authz_checkDb`).**
 When `scheme.resolve = .db q` and `extracted = some a` (passing body-size and CSRF checks), `guard`
-issues only the read-only query `q a.user a.sessionKey`, and its continuation immediately returns
+issues only the read-only query `q a.user a.source`, and its continuation immediately returns
 `onForbidden` (`403`) whenever `q` yields `some u` with `authz u = false`, `onUnauthenticated` (`401`)
 whenever `q` yields `none` or `.aborted _` under `authMode = .required`, and `503`/`504` on
 `.failed`/`.unknown`, never invoking `run` or any write transaction. -/
@@ -576,13 +595,13 @@ theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult C A))
-    {q : Cred → String → QueryM S E (Option U)} {a : AuthenticatedAs Cred}
+    {q : Cred → Auth.Source → QueryM S E (Option U)} {a : AuthenticatedAs Cred}
     (hdb : scheme.resolve = .db q)
     (hbody : ∀ limit, policy.body_max = some limit → ctx.request.body.size ≤ limit)
     (hcsrf : policy.csrf = true → ctx.request.method.isMutating = true →
       scheme.checkCsrf ctx.request (some a) = true) :
     guard scheme authMode policy authz formatErr ctx (some a) run =
-      .query (q a.user a.sessionKey) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) ∧
+      .query (q a.user a.source) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) ∧
     (∀ u, authz u = false →
       guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.ok (some u)) =
         .done (.response (scheme.onForbidden ctx.request))) ∧
@@ -596,7 +615,7 @@ theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
     (∀ why, guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.unknown why) =
       .done (.response (formatErr ctx.request 504 "request outcome unknown"))) := by
   have hc : guard.checkAuth scheme authMode policy authz formatErr ctx (some a) run =
-      .query (q a.user a.sessionKey) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) := by
+      .query (q a.user a.source) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) := by
     unfold guard.checkAuth
     have hv : scheme.verifyExtracted (some a) = true := by
       simp [AuthScheme.verifyExtracted, hdb]
@@ -609,7 +628,7 @@ theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
         | true => simp [hcsrf hcp hmp]
     simp [hv, hcond, hdb]
   have hg : guard scheme authMode policy authz formatErr ctx (some a) run =
-      .query (q a.user a.sessionKey) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) := by
+      .query (q a.user a.source) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) := by
     unfold guard
     cases hm : policy.body_max with
     | none => exact hc
@@ -763,7 +782,7 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
                 by_cases hz : authz u = true
                 · simp only [hz, ↓reduceIte, guard.finalize]
                   exact RouteM.CommandsHold.mapResponse _
-                    (hrun (some { user := u, sessionKey := raw.sessionKey, csrfToken := raw.csrfToken, viaCookie := raw.viaCookie })
+                    (hrun (some { user := u, source := raw.source, csrfToken := raw.csrfToken })
                       (fun h => by simp [AuthResolver.isDb, hres] at h)
                       (fun _ => ⟨_, rfl, hz⟩) (fun _ h => by cases h; exact hz))
                 · have hzf : authz u = false := Bool.eq_false_iff.mpr hz

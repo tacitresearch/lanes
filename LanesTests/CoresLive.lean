@@ -39,13 +39,11 @@ def renderResult : Db.Outcome String A → Response
 def router : Router Unit String CoreCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      Endpoint.write "commit" (Route.get (.seg "commit")) .anon
+      Endpoint.writeGet "commit" (Route.get (.seg "commit")) .anon
         (some { csrf := false, securityHeaders := false })
-        (allowGet := true)
         (fun _ _ _ () => .txn (.call true) fun o => .done (renderResult o)),
-      Endpoint.write "abort" (Route.get (.seg "abort")) .anon
+      Endpoint.writeGet "abort" (Route.get (.seg "abort")) .anon
         (some { csrf := false, securityHeaders := false })
-        (allowGet := true)
         (fun _ _ _ () => .txn (.call false) fun o => .done (renderResult o))] }
 
 /-- What a core serves that answers nothing itself: `enter` takes each request, and a pull is
@@ -70,12 +68,9 @@ def appOf (make : Cores.Place → IO Cores.Served) : Site where
 def holdRouter : Router Unit String CoreCmd Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      { name := "hold"
-        method := .get
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun _ => some fun _ _ _ => .call () 5000 fun _ => .done (.response (.text "ok\n")) }] }
+      Endpoint.read "hold" (.catchAllGet .root) .anon
+        (some { csrf := false, securityHeaders := false })
+        fun _ () _ () => .call () 5000 fun _ => .done (.text "ok\n") ] }
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")

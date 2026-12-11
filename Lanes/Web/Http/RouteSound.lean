@@ -11,8 +11,10 @@ import all Lanes.Web.Http.Route
 /-!
 A link reaches the handler of its route. The server reads a link's target back to the segments
 the route printed (`Route.link_target`), so a request for it with the route's method is matched by
-the route with the value the link was printed from (`Route.match?_target`), and `dispatch` hands it
-to that route's handler unless a handler before it answers (`dispatch_link`).
+the route with the value the link was printed from (`Route.match?_target`), structural path
+patterns decide route disjointness (`PathPat.disjoint_sound`, `Route.disjoint_of_pattern`), and a
+disjoint router dispatches every printed link to its mounted endpoint (`Router.decide_link` in
+`Lanes.Web.Http.RouterSound`).
 -/
 
 @[expose] public section
@@ -20,6 +22,154 @@ to that route's handler unless a handler before it answers (`dispatch_link`).
 namespace Lanes.Http
 
 variable {α β : Type}
+
+namespace SegPat
+
+theorem disjoint_sound {p q : SegPat} (hd : p.disjoint q = true) (s : String) :
+    p.accepts s = false ∨ q.accepts s = false := by
+  match p, q with
+  | .lit a, .lit b =>
+    by_cases hsa : (s == a) = true
+    · right
+      have hab : a ≠ b := by simpa [disjoint, bne_iff_ne] using hd
+      have hs : s = a := eq_of_beq hsa
+      subst hs
+      exact beq_eq_false_iff_ne.mpr hab
+    · left; exact Bool.eq_false_iff.mpr hsa
+  | .lit a, .nat | .lit a, .int64 =>
+    by_cases hsa : (s == a) = true
+    · right
+      have hs : s = a := eq_of_beq hsa
+      subst hs
+      simpa [disjoint] using hd
+    · left; exact Bool.eq_false_iff.mpr hsa
+  | .nat, .lit a | .int64, .lit a =>
+    by_cases hsa : (s == a) = true
+    · left
+      have hs : s = a := eq_of_beq hsa
+      subst hs
+      simpa [disjoint] using hd
+    · right; exact Bool.eq_false_iff.mpr hsa
+  | .lit _, .any | .any, _ | .nat, .nat | .nat, .int64 | .nat, .any
+  | .int64, .nat | .int64, .int64 | .int64, .any =>
+    cases hd
+
+theorem listDisjointExact_sound :
+    ∀ {ps qs : List SegPat} (segs : List String),
+      listDisjointExact ps qs = true →
+      (acceptsPrefix ps segs == some []) = false ∨ (acceptsPrefix qs segs == some []) = false
+  | [], [], _, hd => by cases hd
+  | [], _ :: _, segs, _ => by
+    cases segs with
+    | nil => right; rfl
+    | cons _ _ => left; rfl
+  | _ :: _, [], segs, _ => by
+    cases segs with
+    | nil => left; rfl
+    | cons _ _ => right; rfl
+  | p :: ps, q :: qs, segs, hd => by
+    cases segs with
+    | nil => left; rfl
+    | cons s rest =>
+      simp only [listDisjointExact, Bool.or_eq_true] at hd
+      simp only [acceptsPrefix]
+      rcases hd with hpq | htail
+      · rcases disjoint_sound hpq s with hp | hq
+        · left; simp [hp]
+        · right; simp [hq]
+      · by_cases hp : p.accepts s = true
+        · by_cases hq : q.accepts s = true
+          · simp only [hp, hq, ↓reduceIte]
+            exact listDisjointExact_sound rest htail
+          · right; simp [hq]
+        · left; simp [hp]
+
+theorem prefixDisjointExact_sound :
+    ∀ {ws es : List SegPat} (segs : List String),
+      prefixDisjointExact ws es = true →
+      (acceptsPrefix ws segs).isSome = false ∨ (acceptsPrefix es segs == some []) = false
+  | [], _, _, hd => by cases hd
+  | _ :: _, [], segs, _ => by
+    cases segs with
+    | nil => left; rfl
+    | cons _ _ => right; rfl
+  | w :: ws, e :: es, segs, hd => by
+    cases segs with
+    | nil => left; rfl
+    | cons s rest =>
+      simp only [prefixDisjointExact, Bool.or_eq_true] at hd
+      simp only [acceptsPrefix]
+      rcases hd with hwe | htail
+      · rcases disjoint_sound hwe s with hw | he
+        · left; simp [hw]
+        · right; simp [he]
+      · by_cases hw : w.accepts s = true
+        · by_cases he : e.accepts s = true
+          · simp only [hw, he, ↓reduceIte]
+            exact prefixDisjointExact_sound rest htail
+          · right; simp [he]
+        · left; simp [hw]
+
+theorem prefixDisjointPrefix_sound :
+    ∀ {as bs : List SegPat} (segs : List String),
+      prefixDisjointPrefix as bs = true →
+      (acceptsPrefix as segs).isSome = false ∨ (acceptsPrefix bs segs).isSome = false
+  | [], _, _, hd => by cases hd
+  | _ :: _, [], _, hd => by cases hd
+  | a :: as, b :: bs, segs, hd => by
+    cases segs with
+    | nil => left; rfl
+    | cons s rest =>
+      simp only [prefixDisjointPrefix, Bool.or_eq_true] at hd
+      simp only [acceptsPrefix]
+      rcases hd with hab | htail
+      · rcases disjoint_sound hab s with ha | hb
+        · left; simp [ha]
+        · right; simp [hb]
+      · by_cases ha : a.accepts s = true
+        · by_cases hb : b.accepts s = true
+          · simp only [ha, hb, ↓reduceIte]
+            exact prefixDisjointPrefix_sound rest htail
+          · right; simp [hb]
+        · left; simp [ha]
+
+end SegPat
+
+namespace PathPat
+
+/-- **Soundness of `PathPat.disjoint`**: two disjoint path patterns never accept the same path. -/
+theorem disjoint_sound {p q : PathPat} (hd : p.disjoint q = true) (segs : List String) :
+    p.accepts segs = false ∨ q.accepts segs = false := by
+  cases p with
+  | exact a =>
+    cases q with
+    | exact b =>
+      exact SegPat.listDisjointExact_sound segs hd
+    | prefixWild w =>
+      exact (SegPat.prefixDisjointExact_sound segs hd).symm
+    | staticPaths qs =>
+      simp only [disjoint, List.all_eq_true, Bool.not_eq_true'] at hd
+      by_cases hm : segs ∈ qs
+      · left; exact hd segs hm
+      · right; simp [accepts, List.contains_eq_mem, hm]
+  | prefixWild a =>
+    cases q with
+    | exact b =>
+      exact SegPat.prefixDisjointExact_sound segs hd
+    | prefixWild b =>
+      exact SegPat.prefixDisjointPrefix_sound segs hd
+    | staticPaths qs =>
+      simp only [disjoint, List.all_eq_true, Bool.not_eq_true'] at hd
+      by_cases hm : segs ∈ qs
+      · left; exact hd segs hm
+      · right; simp [accepts, List.contains_eq_mem, hm]
+  | staticPaths ps =>
+    simp only [disjoint, List.all_eq_true, Bool.not_eq_true'] at hd
+    by_cases hm : segs ∈ ps
+    · right; exact hd segs hm
+    · left; simp [accepts, List.contains_eq_mem, hm]
+
+end PathPat
 
 theorem Slug.ofString?_text (s : Slug) : Slug.ofString? s.text = some s := by
   simp [Slug.ofString?, s.clean]
@@ -46,6 +196,13 @@ theorem link_target (rp : RoutePath α) (a : α) :
     (rp.clean a "" (by simp [h])).1 rfl
   have := Request.target?_target { method := .get, path := rp.print a } hpath
   simpa [Request.target, link] using this
+
+theorem prefixList_pattern (segs : List String) (hc : ∀ s ∈ segs, Segment.Clean s)
+    (rp : RoutePath α) :
+    (rp.prefixList segs hc).pattern = rp.pattern.prepend segs := by
+  induction segs with
+  | nil => rfl
+  | cons s rest ih => simp [prefixList, pre, PathPat.prepend, ih]
 
 end RoutePath
 
@@ -99,6 +256,27 @@ theorem disjoint_of_pre {α₁ β₁ α₂ β₂ : Type} {m₁ m₂ : Method} {s
       have hne' : s ≠ s₂ := hs ▸ hne
       simp [Route.match?, RoutePath.exact, Path.pre, h, hne']
     · left; simp [Route.match?, RoutePath.exact, Path.pre, h, hs]
+
+/-- **Structural route disjointness**: two `Route`s whose HTTP methods differ or whose `PathPat`s
+are `disjoint` never match the same request. -/
+theorem disjoint_of_pattern {α₁ β₁ α₂ β₂ : Type} (r₁ : Route α₁ β₁) (r₂ : Route α₂ β₂)
+    (hd : (r₁.method != r₂.method || r₁.path.pattern.disjoint r₂.path.pattern) = true) :
+    r₁.Disjoint r₂ := by
+  simp only [Bool.or_eq_true, bne_iff_ne] at hd
+  rcases hd with hm | hp
+  · exact disjoint_of_method hm
+  · intro req
+    cases h1 : r₁.match? req with
+    | none => left; rfl
+    | some _ =>
+      cases h2 : r₂.match? req with
+      | none => right; rfl
+      | some _ =>
+        have hf1 := (r₁.fits_match? req (by simp [h1])).2
+        have hf2 := (r₂.fits_match? req (by simp [h2])).2
+        rcases PathPat.disjoint_sound hp req.path with hno | hno
+        · rw [hf1] at hno; cases hno
+        · rw [hf2] at hno; cases hno
 
 end Route
 
@@ -163,6 +341,42 @@ theorem redirectTarget?_not_protocolRelative (policy : TrailingSlashPolicy) (req
           · exact hnoslash.1 hsuf.2.1.symm
           · exact hnoslash.2 hsuf.2.1.symm
     · simp at h
+
+theorem normalize_of_clean (policy : TrailingSlashPolicy) (segs : List String)
+    (hc : ∀ s ∈ segs, Segment.Clean s) : policy.normalize segs = segs := by
+  cases policy with
+  | strict => rfl
+  | strip | redirect =>
+    unfold normalize
+    dsimp only
+    cases hr : segs.reverse with
+    | nil => rfl
+    | cons last rest =>
+      by_cases hlast : last = ""
+      · subst hlast
+        have hmem : "" ∈ segs := List.mem_reverse.mp (by rw [hr]; exact List.mem_cons_self)
+        exact absurd rfl (hc "" hmem).1
+      · split
+        · rename_i heq; cases heq; exact absurd rfl hlast
+        · rfl
+
+theorem redirectTarget?_of_clean (policy : TrailingSlashPolicy) (req : Request)
+    (hc : ∀ s ∈ req.path, Segment.Clean s) : policy.redirectTarget? req = none := by
+  cases policy with
+  | strict | strip => rfl
+  | redirect =>
+    unfold redirectTarget?
+    dsimp only
+    cases hr : req.path.reverse with
+    | nil => rfl
+    | cons last rest =>
+      by_cases hlast : last = ""
+      · subst hlast
+        have hmem : "" ∈ req.path := List.mem_reverse.mp (by rw [hr]; exact List.mem_cons_self)
+        exact absurd rfl (hc "" hmem).1
+      · split
+        · rename_i heq; cases heq; exact absurd rfl hlast
+        · rfl
 
 end TrailingSlashPolicy
 

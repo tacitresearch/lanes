@@ -50,9 +50,8 @@ def failTxn : TxnM StoreSchema String Int64 := do
 def router : Router StoreSchema String (TxnM StoreSchema String) :=
   (Router.empty (S := StoreSchema) (E := String) (Cmd := TxnM StoreSchema String)).mount
     ({ endpoints := [
-        Endpoint.write "add" (Route.get (.seg "add")) .anon
+        Endpoint.writeGet "add" (Route.get (.seg "add")) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun () () _ () => do
             match ← RouteM.runCmd addTxn with
             | .ok n => return .text s!"{n}"

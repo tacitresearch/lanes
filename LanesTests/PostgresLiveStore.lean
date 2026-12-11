@@ -85,9 +85,8 @@ def migration : String × String :=
 def router : Router PgLiveDb String (TxnM PgLiveDb String) :=
   (Router.empty (S := PgLiveDb) (E := String) (Cmd := TxnM PgLiveDb String)).mount
     ({ endpoints := [
-        Endpoint.write "write" (Route.get ("write" /> .slug)) .anon
+        Endpoint.writeGet "write" (Route.get ("write" /> .slug)) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun n () _ () => do
             match ← RouteM.runCmd (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
             | .ok () => return .text "ok"
@@ -480,8 +479,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
         fun k () _ () => do
           let res ← RouteM.runQuery (getNote k)
           return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
-      Endpoint.write "abort" (.get (.seg "abort")) .anon (some { csrf := false, securityHeaders := false })
-        (allowGet := true)
+      Endpoint.writeGet "abort" (.get (.seg "abort")) .anon (some { csrf := false, securityHeaders := false })
         fun () () _ () => do
           let res ← RouteM.runCmd (show TxnM Schema String Unit from DbM.abort "domain-boom")
           return res.toResponse (fun () => Response.text "never")

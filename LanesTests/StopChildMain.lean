@@ -20,16 +20,13 @@ inductive SlowCmd : Type → Type where
 def slowRouter : Router Unit String SlowCmd :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      { name := "slow"
-        method := .get
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun _ => some fun _ _ _ =>
-          .txn .wait fun
-            | .ok () => .done (.response (.text "done\n"))
-            | .aborted _ | .failed _ => .done (.response (.text "failed\n" 503))
-            | .unknown _ => .done (.response (.text "unknown\n" 504)) }] }
+      Endpoint.writeGet "slow" (.catchAllGet .root) .anon
+        (some { csrf := false, securityHeaders := false })
+        fun _ () _ () => do
+          match ← RouteM.runCmd .wait with
+          | .ok () => return .text "done\n"
+          | .aborted _ | .failed _ => return .text "failed\n" 503
+          | .unknown _ => return .text "unknown\n" 504 ] }
 
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has

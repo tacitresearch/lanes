@@ -28,28 +28,21 @@ source answers, and `sink` is limited to three requests. -/
 def answering : Router Unit String CoreCmd :=
   (Router.empty.mount (U := Unit) {
     endpoints := [
-      { name := "stream"
-        method := .get
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun r =>
-          match r.path with
-          | ["orphan"] => some fun _ _ _ => .done Response.stream
-          | ["called"] => some fun _ _ _ => .txn (.call true) fun o =>
-            .done (.stream 200 [] [(renderResult o).body])
-          | _ => none }] }).mount (U := Unit) {
+      Endpoint.read "orphan" (.get (.seg "orphan")) .anon
+        (some { csrf := false, securityHeaders := false })
+        (fun () () _ () => .done Response.stream),
+      Endpoint.writeGet "called" (.get (.seg "called")) .anon
+        (some { csrf := false, securityHeaders := false })
+        (fun () () _ () => .txn (.call true) fun o =>
+          .done (RouteResult.stream 200 [] [(renderResult o).body] : RouteResult Empty Empty)) ] }).mount (U := Unit) {
     prefixSegs := ["sink"]
     rateLimit := some {
       config := { bucket := { count := 3, period_ms := 600000, burst := 3 }, keys_max := 8, sweep_ms := 600000 }
       keyOf := fun _ _ => some "sink" }
     endpoints := [
-      { name := "sink"
-        method := .post
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun _ => some fun _ _ _ => .done (.response (.text "sunk\n")) }] }
+      Endpoint.writeAnon "sink" (.post .root)
+        (fun _ => .done (.text "sunk\n"))
+        (some { csrf := false, securityHeaders := false }) ] }
 
 /-- The streams a handler opens: their heads. -/
 def heads (r : Request) : Response :=
@@ -111,21 +104,15 @@ whose work waits off the core (`.call`), then `end`. -/
 def queried : Router Unit String CoreCmd Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      { name := "queried"
-        method := .get
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun r =>
-          match r.path with
-          | ["queried"] => some fun _ _ _ => .txn (.call true) fun o =>
-            .done (.streamPull 200 [] {
-              State := Nat, init := 0
-              step := fun
-                | 0 => .yield (renderResult o).body 1
-                | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
-                | _ => .done })
-          | _ => none }] }
+      Endpoint.writeGet "queried" (.get (.seg "queried")) .anon
+        (some { csrf := false, securityHeaders := false })
+        fun () () _ () => .txn (.call true) fun o =>
+          .done (RouteResult.streamPull 200 [] {
+            State := Nat, init := 0
+            step := fun
+              | 0 => .yield (renderResult o).body 1
+              | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
+              | _ => .done } : RouteResult Unit Unit) ] }
 
 /-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
 of it worked off the core is counted against `offload_max`, and the open stream in flight. -/

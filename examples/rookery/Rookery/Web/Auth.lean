@@ -109,7 +109,7 @@ def browserAuth (s : Settings) : AuthScheme RookeryDb BrowserUser RookeryError w
   verify now_s req :=
     (req.cookie? sessionCookie >>= Auth.verify s.keys { name := "session" } now_s >>= numbered?).map
       fun (sid, name) =>
-        { cred := { name, session := sid }, sessionKey := sessionOf name sid, source := .cookie }
+        { cred := { name, session := sid }, source := .cookie (sessionOf name sid) }
   keys := some s.keys
   origin := some s.origin
   flash := some s.flash
@@ -120,7 +120,7 @@ def apiAuthScheme (s : Settings) : AuthScheme RookeryDb BotUser RookeryError whe
   verify now_s req :=
     (bearer? req >>= Auth.verify s.keys { name := "api" } now_s >>= numbered?).map
       fun (gen, name) =>
-        { cred := { name, generation := gen }, sessionKey := "", source := .header }
+        { cred := { name, generation := gen }, source := .header }
   keys := some s.keys
   origin := some s.origin
   onUnauthenticated _ := jsonError "a token is missing or does not verify" 401

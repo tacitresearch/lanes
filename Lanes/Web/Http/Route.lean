@@ -27,14 +27,171 @@ def Segment.Clean (s : String) : Prop :=
 instance (s : String) : Decidable (Segment.Clean s) :=
   inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _ ∧ _))
 
+/-- Canonical decimal spelling of an `Int64` (`0`, `42`, `-7`, `-9223372036854775808`). -/
+def Path.printInt64 (n : Int64) : String :=
+  if 0 ≤ n.toInt then toString n.toInt.toNat
+  else "-" ++ toString (-n.toInt).toNat
+
+/-- Parse a canonical decimal `Int64` segment; rejects non-canonical forms (`007`, `+5`, `-0`)
+and overflow/underflow without wraparound. -/
+def Path.parseInt64? (s : String) : Option Int64 :=
+  match s.toList with
+  | '-' :: rest =>
+    match (String.ofList rest).toNat? with
+    | some k =>
+      let candidate := Int64.ofInt (-Int.ofNat k)
+      if Path.printInt64 candidate = s then some candidate else none
+    | none => none
+  | _ =>
+    match s.toNat? with
+    | some k =>
+      let candidate := Int64.ofInt (Int.ofNat k)
+      if Path.printInt64 candidate = s then some candidate else none
+    | none => none
+
+/-- Structural shape of a single URL path segment matcher, used for decidable route-disjointness
+checks (`Router.routesDisjoint`). -/
+inductive SegPat where
+  | lit (s : String)
+  | nat
+  | int64
+  | any
+  deriving DecidableEq, Repr
+
+namespace SegPat
+
+def accepts : SegPat → String → Bool
+  | .lit t, s => s == t
+  | .nat, s => (s.toNat?.filter fun n => toString n = s).isSome
+  | .int64, s => (Path.parseInt64? s).isSome
+  | .any, _ => true
+
+def acceptsPrefix : List SegPat → List String → Option (List String)
+  | [], segs => some segs
+  | pat :: pats, s :: segs =>
+    if pat.accepts s then acceptsPrefix pats segs else none
+  | _ :: _, [] => none
+
+theorem acceptsPrefix_append (p q : List SegPat) (segs : List String) :
+    acceptsPrefix (p ++ q) segs = (acceptsPrefix p segs).bind (acceptsPrefix q) := by
+  induction p generalizing segs with
+  | nil => rfl
+  | cons pat pats ih =>
+    cases segs with
+    | nil => rfl
+    | cons s rest =>
+      simp only [List.cons_append, acceptsPrefix]
+      split
+      · exact ih rest
+      · rfl
+
+/-- Computable sufficient check that two segment matchers accept no common segment. -/
+def disjoint : SegPat → SegPat → Bool
+  | .lit a, .lit b => a != b
+  | .lit a, .nat | .nat, .lit a => !accepts .nat a
+  | .lit a, .int64 | .int64, .lit a => !accepts .int64 a
+  | _, _ => false
+
+def listDisjointExact : List SegPat → List SegPat → Bool
+  | [], [] => false
+  | [], _ :: _ | _ :: _, [] => true
+  | p :: ps, q :: qs => p.disjoint q || listDisjointExact ps qs
+
+def prefixDisjointExact : List SegPat → List SegPat → Bool
+  | [], _ => false
+  | _ :: _, [] => true
+  | w :: ws, e :: es => w.disjoint e || prefixDisjointExact ws es
+
+def prefixDisjointPrefix : List SegPat → List SegPat → Bool
+  | [], _ | _, [] => false
+  | a :: as, b :: bs => a.disjoint b || prefixDisjointPrefix as bs
+
+end SegPat
+
+/-- Complete URL path shape for an endpoint (exact route, terminal catch-all route, or finite set
+of static asset paths). -/
+inductive PathPat where
+  | exact (segs : List SegPat)
+  | prefixWild (segs : List SegPat)
+  | staticPaths (paths : List (List String))
+  deriving DecidableEq, Repr
+
+namespace PathPat
+
+def accepts : PathPat → List String → Bool
+  | .exact pats, segs => SegPat.acceptsPrefix pats segs == some []
+  | .prefixWild pats, segs => (SegPat.acceptsPrefix pats segs).isSome
+  | .staticPaths paths, segs => paths.contains segs
+
+def prependSeg (name : String) : PathPat → PathPat
+  | .exact pats => .exact (.lit name :: pats)
+  | .prefixWild pats => .prefixWild (.lit name :: pats)
+  | .staticPaths paths => .staticPaths (paths.map (name :: ·))
+
+def prepend : List String → PathPat → PathPat
+  | [], pat => pat
+  | s :: rest, pat => prependSeg s (prepend rest pat)
+
+theorem accepts_prependSeg (name : String) (pat : PathPat) (segs : List String) :
+    (pat.prependSeg name).accepts segs =
+      match segs with
+      | [] => false
+      | s :: rest => (s == name) && pat.accepts rest := by
+  cases pat with
+  | exact pats =>
+    cases segs with
+    | nil => rfl
+    | cons s rest =>
+      simp only [prependSeg, accepts, SegPat.acceptsPrefix, SegPat.accepts]
+      by_cases h : (s == name) = true
+      · simp [h]
+      · simp [h]
+  | prefixWild pats =>
+    cases segs with
+    | nil => rfl
+    | cons s rest =>
+      simp only [prependSeg, accepts, SegPat.acceptsPrefix, SegPat.accepts]
+      by_cases h : (s == name) = true
+      · simp [h]
+      · simp [h]
+  | staticPaths paths =>
+    cases segs with
+    | nil =>
+      simp only [prependSeg, accepts, List.contains_eq_mem, decide_eq_false_iff_not, List.mem_map]
+      rintro ⟨_, _, h⟩
+      cases h
+    | cons s rest =>
+      simp only [prependSeg, accepts, List.contains_eq_mem]
+      by_cases hs : s = name
+      · subst hs
+        simp [List.mem_map]
+      · have hbeq : (s == name) = false := beq_eq_false_iff_ne.mpr hs
+        simp only [hbeq, Bool.false_and, decide_eq_false_iff_not, List.mem_map]
+        rintro ⟨_, _, h⟩
+        cases h
+        exact hs rfl
+
+/-- Computable sufficient check that two `PathPat`s accept no common segment list. -/
+def disjoint : PathPat → PathPat → Bool
+  | .exact a, .exact b => SegPat.listDisjointExact a b
+  | .prefixWild w, .exact e | .exact e, .prefixWild w => SegPat.prefixDisjointExact w e
+  | .prefixWild a, .prefixWild b => SegPat.prefixDisjointPrefix a b
+  | .staticPaths ps, q => ps.all fun segs => !q.accepts segs
+  | p, .staticPaths qs => qs.all fun segs => !p.accepts segs
+
+end PathPat
+
 /-- A printer and a parser for a run of path segments that carry an `α`. `sound` is what makes
 it a route and not two unrelated functions. `clean` is what makes its links safe to follow: no
-segment is empty, so a link cannot begin with `//` and name another host. -/
+segment is empty, so a link cannot begin with `//` and name another host. `fits` ties `parse` to
+its structural `pattern` for decidable route-disjointness checks. -/
 structure Path (α : Type) where
   print : α → List String
   parse : List String → Option (α × List String)
+  pattern : List SegPat
   sound : ∀ a rest, parse (print a ++ rest) = some (a, rest)
   clean : ∀ a, ∀ s ∈ print a, Segment.Clean s
+  fits : ∀ segs a rest, parse segs = some (a, rest) → SegPat.acceptsPrefix pattern segs = some rest
 
 /-- A piece of text that can be a path segment. -/
 structure Slug where
@@ -65,16 +222,33 @@ def seg (name : String) (h : Segment.Clean name := by decide) : Path Unit where
   parse
     | s :: rest => if s = name then some ((), rest) else none
     | [] => none
+  pattern := [.lit name]
   sound _ rest := by simp
   clean _ s hs := by simp only [List.mem_singleton] at hs; exact hs ▸ h
+  fits segs _ rest hp := by
+    cases segs with
+    | nil => cases hp
+    | cons s tail =>
+      dsimp only at hp
+      split at hp
+      · rename_i heq; cases hp; subst heq; simp [SegPat.acceptsPrefix, SegPat.accepts]
+      · cases hp
 
 def slug : Path Slug where
   print s := [s.text]
   parse
     | s :: rest => (Slug.ofString? s).map (·, rest)
     | [] => none
+  pattern := [.any]
   sound s rest := by simp [Slug.ofString?, s.clean]
   clean a s hs := by simp only [List.mem_singleton] at hs; exact hs ▸ a.clean
+  fits segs _ rest hp := by
+    cases segs with
+    | nil => cases hp
+    | cons s tail =>
+      simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hp
+      obtain ⟨_, _, _, rfl⟩ := hp
+      rfl
 
 private theorem toString_nat_clean (n : Nat) : Segment.Clean (toString n) := by
   have hdigit : ∀ c ∈ (toString n).toList, c.isDigit = true := fun c hc => by
@@ -92,30 +266,16 @@ def nat : Path Nat where
   parse
     | s :: rest => (s.toNat?.filter fun n => toString n = s).map (·, rest)
     | [] => none
+  pattern := [.nat]
   sound n rest := by simp
   clean n s hs := by simp only [List.mem_singleton] at hs; exact hs ▸ toString_nat_clean n
-
-/-- Canonical decimal spelling of an `Int64` (`0`, `42`, `-7`, `-9223372036854775808`). -/
-def printInt64 (n : Int64) : String :=
-  if 0 ≤ n.toInt then toString n.toInt.toNat
-  else "-" ++ toString (-n.toInt).toNat
-
-/-- Parse a canonical decimal `Int64` segment; rejects non-canonical forms (`007`, `+5`, `-0`)
-and overflow/underflow without wraparound. -/
-def parseInt64? (s : String) : Option Int64 :=
-  match s.toList with
-  | '-' :: rest =>
-    match (String.ofList rest).toNat? with
-    | some k =>
-      let candidate := Int64.ofInt (-Int.ofNat k)
-      if printInt64 candidate = s then some candidate else none
-    | none => none
-  | _ =>
-    match s.toNat? with
-    | some k =>
-      let candidate := Int64.ofInt (Int.ofNat k)
-      if printInt64 candidate = s then some candidate else none
-    | none => none
+  fits segs _ rest hp := by
+    cases segs with
+    | nil => cases hp
+    | cons s tail =>
+      simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hp
+      obtain ⟨_, hflt, _, rfl⟩ := hp
+      simp only [SegPat.acceptsPrefix, SegPat.accepts, hflt, Option.isSome_some, ↓reduceIte]
 
 private theorem toString_nat_toList_head_ne_dash (n : Nat) :
     ∀ cs, (toString n).toList = '-' :: cs → False := by
@@ -206,14 +366,24 @@ def int64 : Path Int64 where
   parse
     | s :: rest => (parseInt64? s).map (·, rest)
     | [] => none
+  pattern := [.int64]
   sound n rest := by simp [parseInt64?_printInt64]
   clean n s hs := by simp only [List.mem_singleton] at hs; exact hs ▸ printInt64_clean n
+  fits segs _ rest hp := by
+    cases segs with
+    | nil => cases hp
+    | cons s tail =>
+      simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hp
+      obtain ⟨n, hn, _, rfl⟩ := hp
+      simp [SegPat.acceptsPrefix, SegPat.accepts, hn]
 
 def root : Path Unit where
   print _ := []
   parse rest := some ((), rest)
+  pattern := []
   sound _ _ := rfl
   clean _ _ hs := nomatch hs
+  fits _ _ _ hp := by cases hp; rfl
 
 /-- One path after another. -/
 def append {α β : Type} (p : Path α) (q : Path β) : Path (α × β) where
@@ -222,8 +392,15 @@ def append {α β : Type} (p : Path α) (q : Path β) : Path (α × β) where
     let (a, rest) ← p.parse segments
     let (b, rest) ← q.parse rest
     return ((a, b), rest)
+  pattern := p.pattern ++ q.pattern
   sound x rest := by simp [List.append_assoc, p.sound, q.sound]
   clean x s hs := (List.mem_append.mp hs).elim (p.clean x.1 s) (q.clean x.2 s)
+  fits segs _ rest hp := by
+    simp only [Bind.bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq] at hp
+    obtain ⟨⟨a, mid⟩, hp1, ⟨b, rest'⟩, hp2, hpair⟩ := hp
+    cases hpair
+    rw [SegPat.acceptsPrefix_append, p.fits segs a mid hp1]
+    exact q.fits mid b rest' hp2
 
 /-- A fixed prefix: `"accounts" /> nat`. -/
 def pre {α : Type} (name : String) (p : Path α) (h : Segment.Clean name := by decide) :
@@ -232,11 +409,20 @@ def pre {α : Type} (name : String) (p : Path α) (h : Segment.Clean name := by 
   parse
     | s :: rest => if s = name then p.parse rest else none
     | [] => none
+  pattern := .lit name :: p.pattern
   sound a rest := by simp [p.sound]
   clean a s hs := by
     rcases List.mem_cons.mp hs with rfl | hs
     · exact h
     · exact p.clean a s hs
+  fits segs a rest hp := by
+    cases segs with
+    | nil => cases hp
+    | cons s tail =>
+      dsimp only at hp
+      split at hp
+      · rename_i heq; subst heq; simp [SegPat.acceptsPrefix, SegPat.accepts, p.fits tail a rest hp]
+      · cases hp
 
 @[inherit_doc] infixr:60 " /> " => pre
 
@@ -249,6 +435,7 @@ def post {α : Type} (p : Path α) (name : String) (h : Segment.Clean name := by
     match rest with
     | s :: tail => if s = name then some (a, tail) else none
     | [] => none
+  pattern := p.pattern ++ [.lit name]
   sound a rest := by
     rw [List.append_assoc, p.sound]
     simp
@@ -256,6 +443,21 @@ def post {α : Type} (p : Path α) (name : String) (h : Segment.Clean name := by
     rcases List.mem_append.mp hs with hs | hs
     · exact p.clean a s hs
     · simp only [List.mem_singleton] at hs; exact hs ▸ h
+  fits segs a rest hp := by
+    simp only [Bind.bind, Option.bind_eq_some_iff] at hp
+    obtain ⟨⟨a', mid⟩, hp1, hmid⟩ := hp
+    cases mid with
+    | nil => cases hmid
+    | cons s tail =>
+      dsimp only at hmid
+      split at hmid
+      · rename_i heq
+        have h1 := p.fits segs a' (s :: tail) hp1
+        cases hmid
+        subst heq
+        rw [SegPat.acceptsPrefix_append, h1]
+        simp [SegPat.acceptsPrefix, SegPat.accepts]
+      · cases hmid
 
 @[inherit_doc] infixl:65 " </ " => post
 
@@ -282,8 +484,10 @@ routes. -/
 structure RoutePath (α : Type) where
   print : α → List String
   parseExact : List String → Option α
+  pattern : PathPat
   sound : ∀ a, parseExact (print a) = some a
   clean : ∀ a, ∀ s ∈ print a, Segment.Clean s
+  fits : ∀ segs a, parseExact segs = some a → pattern.accepts segs = true
 
 namespace RoutePath
 
@@ -301,20 +505,33 @@ def exact {α : Type} (p : Path α) : RoutePath α where
     match p.parse segs with
     | some (a, []) => some a
     | _ => none
+  pattern := .exact p.pattern
   sound a := by
     have h := p.sound a []
     simp only [List.append_nil] at h
     simp [h]
   clean := p.clean
+  fits segs _ hp := by
+    cases h : p.parse segs with
+    | none => simp [h] at hp
+    | some pair =>
+      rcases pair with ⟨a', tail⟩
+      cases tail with
+      | nil =>
+        simp only [h, Option.some.injEq] at hp
+        subst hp
+        simp [PathPat.accepts, p.fits segs a' [] h]
+      | cons _ _ => simp [h] at hp
 
 /-- Terminal catch-all wildcard path (`/files/*path`): parses `p` then captures every remaining
 clean segment as `List Slug`. -/
-private def catchAll {α : Type} (p : Path α) : RoutePath (α × List Slug) where
+def catchAll {α : Type} (p : Path α) : RoutePath (α × List Slug) where
   print x := p.print x.1 ++ x.2.map (·.text)
   parseExact segs := do
     let (a, rest) ← p.parse segs
     let slugs ← rest.mapM Slug.ofString?
     return (a, slugs)
+  pattern := .prefixWild p.pattern
   sound x := by
     rcases x with ⟨a, tail⟩
     dsimp only [Bind.bind, Option.bind, Pure.pure]
@@ -326,29 +543,45 @@ private def catchAll {α : Type} (p : Path α) : RoutePath (α × List Slug) whe
     · exact p.clean x.1 s h1
     · rcases List.mem_map.mp h2 with ⟨sl, _, rfl⟩
       exact sl.clean
+  fits segs _ hp := by
+    simp only [Bind.bind, Option.bind_eq_some_iff] at hp
+    obtain ⟨⟨a, rest⟩, hp1, _⟩ := hp
+    simp [PathPat.accepts, p.fits segs a rest hp1]
 
 /-- Prepend a clean fixed segment to a `RoutePath`. -/
-private def pre {α : Type} (name : String) (rp : RoutePath α) (h : Segment.Clean name := by decide) :
+def pre {α : Type} (name : String) (rp : RoutePath α) (h : Segment.Clean name := by decide) :
     RoutePath α where
   print a := name :: rp.print a
   parseExact
     | s :: rest => if s = name then rp.parseExact rest else none
     | [] => none
+  pattern := rp.pattern.prependSeg name
   sound a := by simp [rp.sound]
   clean a s hs := by
     rcases List.mem_cons.mp hs with rfl | hs
     · exact h
     · exact rp.clean a s hs
+  fits segs a hp := by
+    cases segs with
+    | nil => cases hp
+    | cons s rest =>
+      dsimp only at hp
+      split at hp
+      · rename_i heq
+        subst heq
+        rw [PathPat.accepts_prependSeg]
+        simp [rp.fits rest a hp]
+      · cases hp
 
 /-- Prepend a list of clean fixed segments to a `RoutePath`. -/
-private def prefixList {α : Type} :
+def prefixList {α : Type} :
     (segs : List String) → (∀ s ∈ segs, Segment.Clean s) → RoutePath α → RoutePath α
   | [], _, rp => rp
   | s :: rest, hc, rp =>
     pre s (prefixList rest (fun x hx => hc x (List.mem_cons_of_mem s hx)) rp)
       (hc s List.mem_cons_self)
 
-private theorem prefixList_print {α : Type} (segs : List String) (hc : ∀ s ∈ segs, Segment.Clean s)
+theorem prefixList_print {α : Type} (segs : List String) (hc : ∀ s ∈ segs, Segment.Clean s)
     (rp : RoutePath α) (a : α) :
     (prefixList segs hc rp).print a = segs ++ rp.print a := by
   induction segs with
@@ -567,7 +800,7 @@ def delete {α : Type} (p : Path α) : Route α Unit := ⟨.delete, .exact p, .u
 def options {α : Type} (p : Path α) : Route α Unit := ⟨.options, .exact p, .unit⟩
 
 /-- Terminal catch-all `GET` route (`/files/*path`). -/
-@[no_expose] def catchAllGet {α : Type} (p : Path α) : Route (α × List Slug) Unit :=
+def catchAllGet {α : Type} (p : Path α) : Route (α × List Slug) Unit :=
   ⟨.get, .catchAll p, .unit⟩
 
 /-- Attach typed query parameter extraction to a route. -/
@@ -575,7 +808,7 @@ def params {α β : Type} (r : Route α Unit) (q : Query β) : Route α β :=
   { method := r.method, path := r.path, query := q }
 
 /-- Prefix a route under a mounted sub-router's clean path segments (preserving `link`). -/
-@[no_expose] def under {α β : Type} (segs : List String) (r : Route α β)
+def under {α β : Type} (segs : List String) (r : Route α β)
     (hc : ∀ s ∈ segs, Segment.Clean s := by decide) : Route α β :=
   { r with path := r.path.prefixList segs hc }
 
@@ -586,6 +819,17 @@ def match? {α β : Type} (r : Route α β) (req : Request) : Option (α × Exce
   if req.method = r.method then
     (r.path.parseExact req.path).map fun a => (a, r.query.parse req.query)
   else none
+
+theorem fits_match? {α β : Type} (r : Route α β) (req : Request)
+    (hm : (r.match? req).isSome = true) :
+    req.method = r.method ∧ r.path.pattern.accepts req.path = true := by
+  unfold match? at hm
+  split at hm
+  · rename_i hmeth
+    simp only [Option.isSome_map, Option.isSome_iff_exists] at hm
+    obtain ⟨a, ha⟩ := hm
+    exact ⟨hmeth, r.path.fits req.path a ha⟩
+  · cases hm
 
 def link {α β : Type} (r : Route α β) (a : α) : String :=
   r.path.link a

@@ -89,9 +89,8 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404)),
-        Endpoint.write "write" (Route.get ("write" /> (.append .slug .slug))) .anon
+        Endpoint.writeGet "write" (Route.get ("write" /> (.append .slug .slug))) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun (n, body) () _ () =>
             match n.text.toInt? with
             | some i => do

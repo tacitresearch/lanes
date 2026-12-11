@@ -6,9 +6,7 @@ every unproved runtime or C file in `TRUSTED.md`.
 
 ## Request & execution lifecycle
 
-Application logic is pure (`QueryM`/`TxnM` transactions over `lanes_data schema` tables, `Http.Router`
-endpoints, and pure protocol/worker `step` functions); thin IO shells only perform what pure code
-decides. On the per-core runtime, an HTTP request takes seven steps:
+Every service rests on four pure abstractions: (1) bidirectional `Http.Route` values that parse incoming URLs once at the edge and print links guaranteed to round-trip and dispatch without shadowing (`Http.Route.match?_link`, `Http.Router.routesDisjoint`, `Http.Router.decide_link`); (2) declarative per-endpoint `Http.Access`, `Http.RoutePolicy`, and `Http.AuthScheme` rules enforced in one place by `Http.SubRouter.mount` and `Http.Router.decide`; (3) pure `Db.Workflow.Of` (`Http.RouteM`) effect trees returned by handlers and folded identically by the live server, `Http.Loopback` tests, `Db.Worker` outbox loops, and `Check.Service` model checking; and (4) a closed `App.Spec` write set (`TxnM`) whose per-command proofs lift across every reachable `SERIALIZABLE` SQL history (`App.Spec.invariant_sql`). Thin IO shells only perform what those pure functions decide. On the per-core runtime, an HTTP request takes seven steps:
 
 1. **Accept (`Http.Acceptor`):** One thread accepts TCP sockets and hands each connection to the
    core loop holding the fewest connections, where `Http.Conn.step` frames the request.
