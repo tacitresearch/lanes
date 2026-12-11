@@ -49,19 +49,15 @@ local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
 def counterRouter : Router WebCounterDb String (TxnM WebCounterDb String) :=
   (Router.empty (S := WebCounterDb) (E := String) (Cmd := TxnM WebCounterDb String)).mount
     ({ endpoints := [
-        { name := "counter"
-          method := .get
-          auth := .any
-          policy := { csrf := false, securityHeaders := false }
-          matchPath := fun _ => true
-          match? := fun r => some fun _ _ _ =>
-            Db.Workflow.Of.map .response <|
-              if r.path == ["bad"] then .done (.text "bad" 400)
-              else do
-                match ← RouteM.runCmd incCounterTxn with
-                | .ok n => return .text s!"{n}"
-                | .aborted e | .unknown e => return .text e 500
-                | .failed e => return .text e.describe 500 }] } :
+        Endpoint.writeGet "counter" (.catchAllGet .root) .anon
+          (some { csrf := false, securityHeaders := false })
+          fun (_, segs) () _ () =>
+            if segs.map (·.text) == ["bad"] then .done (.text "bad" 400)
+            else do
+              match ← RouteM.runCmd incCounterTxn with
+              | .ok n => return .text s!"{n}"
+              | .aborted e | .unknown e => return .text e 500
+              | .failed e => return .text e.describe 500 ] } :
       SubRouter WebCounterDb String (TxnM WebCounterDb String) Unit)
 
 def serveTest : Async (List (String × Bool)) := do
@@ -117,20 +113,16 @@ def echoSlug : Route Slug Unit := .get ("echo" /> .slug)
 def slugRouter : Router Unit String (TxnM Unit String) :=
   (Router.empty (S := Unit) (E := String) (Cmd := TxnM Unit String)).mount
     ({ endpoints := [
-        { name := "slug-or-hang"
-          method := .get
-          auth := .any
-          policy := { csrf := false, securityHeaders := false }
-          matchPath := fun _ => true
-          match? := fun request => some fun _ _ _ =>
-            Db.Workflow.Of.map .response <|
-              match echoSlug.match? request with
-              | some (slug, _) => .done (.text slug.text)
-              | none => do
-                match ← RouteM.runCmd (pure () : TxnM Unit String Unit) with
-                | .ok () => return .text "ok"
-                | .aborted e | .unknown e => return .text e 500
-                | .failed e => return .text e.describe 500 }] } :
+        Endpoint.read "echo-slug" echoSlug .anon
+          (some { csrf := false, securityHeaders := false })
+          (fun slug () _ () => .done (.text slug.text)),
+        Endpoint.writeGet "slug-or-hang" (.catchAllGet .root) .anon
+          (some { csrf := false, securityHeaders := false })
+          fun _ () _ () => do
+            match ← RouteM.runCmd (pure () : TxnM Unit String Unit) with
+            | .ok () => return .text "ok"
+            | .aborted e | .unknown e => return .text e 500
+            | .failed e => return .text e.describe 500 ] } :
       SubRouter Unit String (TxnM Unit String) Unit)
 
 def muteBackend : Cores.Backend Unit String (TxnM Unit String) where
@@ -201,9 +193,8 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
 def bankRouter : Router BankDb String (TxnM BankDb String) :=
   (Router.empty (S := BankDb) (E := String) (Cmd := TxnM BankDb String)).mount
     ({ endpoints := [
-        Endpoint.write "account" (Route.get ("accounts" /> .slug)) .anon
+        Endpoint.writeGet "account" (Route.get ("accounts" /> .slug)) .anon
           (some { csrf := false, securityHeaders := false })
-          (allowGet := true)
           (fun k () _ () =>
             match k.text.toNat? with
             | some n => do
@@ -278,13 +269,9 @@ def prepareTest : Async (List (String × Bool)) := do
 def workRouter : Router Unit String (TxnM Unit String) Unit Unit :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      { name := "work"
-        method := .get
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun _ => some fun _ _ _ =>
-          .call () 5000 fun _ => .done (.response (.text "worked")) }] }
+      Endpoint.read "work" (.catchAllGet .root) .anon
+        (some { csrf := false, securityHeaders := false })
+        fun _ () _ () => .call () 5000 fun _ => .done (.text "worked") ] }
 
 /-- A route's work in IO runs for at most `offload_max` requests at once, each on a thread of its
 own: one more is answered `503` before its work begins, and once one is done the next is taken. -/

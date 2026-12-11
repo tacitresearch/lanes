@@ -25,15 +25,12 @@ inductive Arrival where
 def arriving : Router Unit String CoreCmd (List String) Arrival :=
   Router.empty.mount (U := Unit) {
     endpoints := [
-      { name := "arrive"
-        method := .get
-        auth := .any
-        policy := { csrf := false, securityHeaders := false }
-        matchPath := fun _ => true
-        match? := fun r => some fun _ _ _ => .call r.path 5000 fun
-          | .unknown => .done (.response Serving.Lost.failed.response)
-          | .answer (.answer response) => .done (.response response)
-          | .answer (.call commit) => .txn (.call commit) fun o => .done (.response (renderResult o)) }] }
+      Endpoint.writeGet "arrive" (.catchAllGet .root) .anon
+        (some { csrf := false, securityHeaders := false })
+        fun (_, segs) () _ () => .call (segs.map (·.text)) 5000 fun
+          | .unknown => .done Serving.Lost.failed.response
+          | .answer (.answer response) => .done response
+          | .answer (.call commit) => .txn (.call commit) fun o => .done (renderResult o) ] }
 
 /-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
 `throw` throws; `wait` waits for `gate`; any other request calls as `commit` or `abort`.

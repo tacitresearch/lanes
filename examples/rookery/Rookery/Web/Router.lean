@@ -202,7 +202,16 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
       RouteM.withCmd ⟨me.user.name, .web ctx.now_s me.user.session op⟩ fun
         | .ok (some r) => return encodeActPrg ctx r
         | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
-        | .error _ => return unavailable) false (.inr _hmethod)
+        | .error _ => return unavailable) _hmethod
+
+def profileHandle (whom : Slug) (cursor? : Option TimelineCursor) (ctx : Ctx AppEnv)
+    (_ : (Access.anon (U := BrowserUser)).Cap) : ReadRouteM RookeryDb RookeryError Http.Response := do
+  match Name.ofString? whom.text with
+  | none => return page (ProfilePage whom []) 404
+  | some name =>
+    RouteM.withQuery (profileQuery ctx.env.config name.val cursor?) fun
+      | .ok (_, posts) => return page (ProfilePage whom posts)
+      | .error _ => return unavailable
 
 def browserSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
@@ -261,13 +270,7 @@ def browserSubRouter (config : Config) (s : Settings) :
       browserActionEndpoint pol "delete" Routes.delete deleteForm,
       browserActionEndpoint pol "follow" Routes.follow (nameForm .follow),
       browserActionEndpoint pol "unfollow" Routes.unfollow (nameForm .unfollow),
-      .read "profile" Routes.profile .anon pol fun whom cursor? ctx () => do
-        match Name.ofString? whom.text with
-        | none => return page (ProfilePage whom []) 404
-        | some name =>
-          RouteM.withQuery (profileQuery ctx.env.config name.val cursor?) fun
-            | .ok (_, posts) => return page (ProfilePage whom posts)
-            | .error _ => return unavailable,
+      .read "profile" Routes.profile .anon pol profileHandle,
       .read "profile-posts" Routes.profilePosts .anon pol fun whom cursor? ctx () => do
         match Name.ofString? whom.text with
         | none => return fragment <p>"No such account."</p>
@@ -286,7 +289,7 @@ def apiMutationEndpoint (name : String)
     | .error resp => return resp
     | .ok (seq, act) =>
       let out ← RouteM.runCmd ⟨me.user.name, .api ctx.now_s me.user.generation seq act⟩
-      return onApiOutcome encodeActJson out) false (.inr _hmethod)
+      return onApiOutcome encodeActJson out) _hmethod
 
 def apiSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BotUser AppEnv where

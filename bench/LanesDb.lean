@@ -91,8 +91,8 @@ def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let sub : Http.SubRouter BenchDb String BenchCmd := {
     endpoints := [
-      .write "hello" helloRoute .anon p (fun () () _ () => do
-        return renderOutcome (← Http.RouteM.runCmd .hello)) (allowGet := true),
+      .writeGet "hello" helloRoute .anon p (fun () () _ () => do
+        return renderOutcome (← Http.RouteM.runCmd .hello)),
       if live then
         .read "read" readRoute .anon p fun connection () _ () => do
           let (res, tok?) ← Http.RouteM.runLiveQuery (readQ connection) (readRoute.link connection)
@@ -100,8 +100,8 @@ def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
       else
         .read "read" readRoute .anon p fun connection () _ () => do
           return renderOutcome (← Http.RouteM.runQuery (readQ connection)),
-      .write "write" writeRoute .anon p (fun connection () _ () => do
-        return renderOutcome (← Http.RouteM.runCmd (.write connection))) (allowGet := true)
+      .writeGet "write" writeRoute .anon p (fun connection () _ () => do
+        return renderOutcome (← Http.RouteM.runCmd (.write connection)))
     ]
   }
   Http.Router.empty.mount sub

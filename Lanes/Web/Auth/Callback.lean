@@ -272,9 +272,8 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
             let seed ← Http.RouteM.randomBytes 32
             let (url, ticket) := OAuth.begin cfg.settings cfg.key p c ctx.request.arrived_ms seed.val
             return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
-      Http.Endpoint.write s!"{baseName}.callback"
+      Http.Endpoint.writeGet s!"{baseName}.callback"
         (Http.Route.get (Http.Path.post .slug "callback")) .anon policy
-        (allowGet := true)
         fun slug () ctx () =>
           match cfg.providers.find? (·.1.name == slug.text) with
           | none => .done (Http.Response.text "not found\n" 404)

@@ -22,7 +22,7 @@ Soundness theorems for `Lanes.Http.Router`:
 
 namespace Lanes.Http
 
-universe v
+universe v r_u
 
 variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
 
@@ -119,7 +119,7 @@ theorem findEndpoint_mem (router : Router S E Cmd C A) (req : Request)
     · cases h
 
 /-- `HEAD → GET` fallback in `Router.findEndpoint` never runs an endpoint with `allowHead = false`
-(such as `Endpoint.write (allowGet := true)`). -/
+(such as `Endpoint.writeGet`). -/
 theorem findEndpoint_head_allowHead (router : Router S E Cmd C A) (req : Request)
     {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult C A)}
     (h : router.findEndpoint req = some (ep, eff))
@@ -520,7 +520,7 @@ theorem forall_mutating_routes (router : Router S E Cmd C A) (req : Request)
 
 end Router
 
-/-! ## Shared CSRF, anonymous CSRF, prefix stripping, and rate-limit policy soundness -/
+/-! ## Shared CSRF, anonymous CSRF, prefix stripping, rate-limit, and non-shadowing dispatch soundness -/
 
 section SharedPolicy
 
@@ -535,8 +535,10 @@ theorem defaultCheckCsrf_none_origin (keys : Option Auth.Keys) (anonCsrf : Optio
   cases auth with
   | none => simp [defaultCheckCsrf]
   | some a =>
-    simp only [Option.all_some] at hnotBearer
-    simp [defaultCheckCsrf, hnotBearer]
+    simp only [Option.all_some, AuthenticatedAs.viaCookie] at hnotBearer
+    cases hs : a.source with
+    | header => simp [hs, Auth.Source.isCookie] at hnotBearer
+    | cookie _ => simp [defaultCheckCsrf, hs]
 
 /-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
 CSRF checks. -/
@@ -544,14 +546,18 @@ theorem defaultCheckCsrf_bearer (keys : Option Auth.Keys) (origin : Option Strin
     (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
     {a : AuthenticatedAs U} (hbearer : a.viaCookie = false) :
     defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req (some a) = true := by
-  simp [defaultCheckCsrf, hbearer]
+  cases hs : a.source with
+  | header => simp [defaultCheckCsrf, hs]
+  | cookie _ => simp [AuthenticatedAs.viaCookie, Auth.Source.isCookie, hs] at hbearer
 
 /-- `defaultCheckCsrf` fails closed for cookie-authenticated requests when `keys` is unset. -/
 theorem defaultCheckCsrf_cookie_none_keys (origin : Option String)
     (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
     {a : AuthenticatedAs U} (hcookie : a.viaCookie = true) :
     defaultCheckCsrf none origin anonCsrf csrfField csrfHeader req (some a) = false := by
-  simp [defaultCheckCsrf, hcookie]
+  cases hs : a.source with
+  | header => simp [AuthenticatedAs.viaCookie, Auth.Source.isCookie, hs] at hcookie
+  | cookie _ => simp [defaultCheckCsrf, hs]
 
 /-- `defaultCheckCsrf` fails closed for anonymous and cookie-authenticated requests when both
 `Origin` and `Sec-Fetch-Site` headers are absent. -/
@@ -565,8 +571,10 @@ theorem defaultCheckCsrf_missing_origin_headers (keys : Option Auth.Keys) (origi
   cases auth with
   | none => cases origin <;> simp [defaultCheckCsrf, hsame]
   | some a =>
-    simp only [Option.all_some] at hnotBearer
-    cases origin <;> simp [defaultCheckCsrf, hnotBearer, hsame]
+    simp only [Option.all_some, AuthenticatedAs.viaCookie] at hnotBearer
+    cases hsrc : a.source with
+    | header => simp [hsrc, Auth.Source.isCookie] at hnotBearer
+    | cookie _ => cases origin <;> simp [defaultCheckCsrf, hsrc, hsame]
 
 /-- `defaultCheckCsrf` fails closed for anonymous requests when `anonCsrf` is configured without
 signing `keys`. -/
@@ -694,5 +702,199 @@ theorem rateLimit_check_bounded (rl : RateLimitPolicy) (proxy : TrustedProxyConf
     split <;> exact RateLimit.Table.size_allow_le rl.config h key req.arrived_ms rl.cost
 
 end SharedPolicy
+
+/-! ## Decidable route disjointness and non-shadowing link dispatch -/
+
+namespace MountedEndpoint
+
+/-- Two `disjoint` mounted endpoints never match the same HTTP request. -/
+theorem disjoint_sound {e₁ e₂ : MountedEndpoint S E Cmd C A}
+    (hd : e₁.disjoint e₂ = true) (req : Request) :
+    e₁.matchesReq req = false ∨ e₂.matchesReq req = false := by
+  cases hm₁ : e₁.matchesReq req with
+  | false => left; rfl
+  | true =>
+    cases hm₂ : e₂.matchesReq req with
+    | false => right; rfl
+    | true =>
+      obtain ⟨hmethod₁, hacc₁⟩ := e₁.fitsPattern req hm₁
+      obtain ⟨hmethod₂, hacc₂⟩ := e₂.fitsPattern req hm₂
+      simp only [disjoint, Bool.or_eq_true, bne_iff_ne] at hd
+      rcases hd with hne | hpat
+      · exact absurd (hmethod₁.symm.trans hmethod₂) hne
+      · rcases PathPat.disjoint_sound hpat req.path with hno | hno
+        · rw [hacc₁] at hno; cases hno
+        · rw [hacc₂] at hno; cases hno
+
+end MountedEndpoint
+
+namespace Router
+
+private theorem findSome?_of_pairwiseDisjoint (cfg : TrustedProxyConfig) (req : Request) :
+    ∀ (eps : List (MountedEndpoint S E Cmd C A)),
+      MountedEndpoint.pairwiseDisjoint eps = true →
+      ∀ {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult C A)},
+        ep ∈ eps → ep.run cfg req = some eff →
+        (eps.findSome? fun e => (e.run cfg req).map (e, ·)) = some (ep, eff)
+  | [], _, _, _, hmem, _ => nomatch hmem
+  | head :: tail, hpd, ep, eff, hmem, hrun => by
+    simp only [MountedEndpoint.pairwiseDisjoint, Bool.and_eq_true, List.all_eq_true] at hpd
+    obtain ⟨hheadAll, htailPd⟩ := hpd
+    rcases List.mem_cons.mp hmem with rfl | hmemTail
+    · simp [hrun]
+    · have hdisj : head.disjoint ep = true := hheadAll ep hmemTail
+      have hmEp : ep.matchesReq req = true := by
+        rw [← ep.run_some_iff cfg req, hrun]; rfl
+      rcases MountedEndpoint.disjoint_sound hdisj req with hmHead | hmEpFalse
+      · have hheadNone : head.run cfg req = none := by
+          cases hr : head.run cfg req with
+          | none => rfl
+          | some _ =>
+            have hiff := head.run_some_iff cfg req
+            rw [hr] at hiff
+            simp [hmHead] at hiff
+        simp [List.findSome?, hheadNone,
+          findSome?_of_pairwiseDisjoint cfg req tail htailPd hmemTail hrun]
+      · rw [hmEp] at hmEpFalse; cases hmEpFalse
+
+/-- **No-shadowing endpoint lookup (`Router.findEndpoint_of_mem`)**: in any router satisfying
+`router.routesDisjoint = true`, a matching mounted endpoint `ep ∈ router.endpoints` is always
+selected by `router.findEndpoint`, regardless of how many endpoints precede it. -/
+theorem findEndpoint_of_mem (router : Router S E Cmd C A) (req : Request)
+    (hdisj : router.routesDisjoint = true)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult C A)}
+    (hmem : ep ∈ router.endpoints)
+    (hrun : ep.run router.proxy (router.normalizeReq req) = some eff) :
+    router.findEndpoint req = some (ep, eff) := by
+  simp only [Router.routesDisjoint, Bool.and_eq_true] at hdisj
+  unfold Router.findEndpoint
+  dsimp only
+  rw [findSome?_of_pairwiseDisjoint router.proxy (router.normalizeReq req) router.endpoints hdisj.2 hmem hrun]
+
+private theorem preflight?_none_of_ne_options (cfg : Option Cors.Config) (req : Request)
+    (hne : req.method ≠ .options) :
+    cfg.bind (·.preflight? req) = none := by
+  cases cfg with
+  | none => rfl
+  | some c =>
+    have hbeq : (req.method == .options) = false := beq_eq_false_iff_ne.mpr hne
+    simp [Cors.Config.preflight?, Cors.isPreflight, hbeq]
+
+private theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A) (req : Request)
+    (hne : req.method ≠ .options) :
+    router.subPreflight? req = none := by
+  unfold Router.subPreflight?
+  rw [List.findSome?_eq_none_iff]
+  intro ep _
+  split
+  · exact preflight?_none_of_ne_options ep.cors req hne
+  · rfl
+
+/-- **End-to-end non-shadowing link dispatch (`Router.decide_link`)**: in a `routesDisjoint` router,
+any request targeting a mounted route `(sub.under route).link a` (with `route.method ≠ .options`,
+under *any* `TrailingSlashPolicy` and *any* CORS configuration) bypasses shadowing and dispatches
+directly to `ep`'s guarded handler. -/
+theorem decide_link {U Env Cred α β : Type}
+    (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) (mountKey : String)
+    (ep : Endpoint S E Cmd U Env C A) (route : Route α β) (a : α) (req : Request)
+    (hdisj : router.routesDisjoint = true)
+    (hmem : sub.mountEndpoint mountKey ep ∈ router.endpoints)
+    (hmethod : req.method = route.method)
+    (hpath : req.path = (sub.under route).path.print a)
+    (hnotOpt : route.method ≠ .options := by decide)
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult C A)}
+    (hmatch : ep.match? { req with path := route.path.print a } = some fn) :
+    router.decide req =
+      let effPolicy := (ep.policy.or sub.defaultPolicy).getD {}
+      let ctx := sub.auth.context router.proxy req sub.env
+      let prog :=
+        (guard sub.auth ep.auth effPolicy ep.authz sub.formatError ctx (sub.auth.extract req)
+          (fn sub.formatError ctx)).mapResponse
+          (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))
+      match router.cors with
+      | none => prog
+      | some cfg => prog.mapResponse (cfg.apply req) := by
+  have hprint : (sub.under route).path.print a = sub.prefixSegs ++ route.path.print a := by
+    simp [SubRouter.under, Route.under, RoutePath.prefixList_print]
+  have hclean : ∀ s ∈ req.path, Segment.Clean s := by
+    rw [hpath, hprint]
+    intro s hs
+    rcases List.mem_append.mp hs with hpre | hrp
+    · exact sub.prefixClean s hpre
+    · exact route.path.clean a s hrp
+  have hnorm : router.normalizeReq req = req := by
+    cases req
+    simp only [Router.normalizeReq]
+    congr 1
+    exact TrailingSlashPolicy.normalize_of_clean router.trailingSlash _ hclean
+  have hredir : router.trailingSlash.redirectTarget? req = none :=
+    TrailingSlashPolicy.redirectTarget?_of_clean router.trailingSlash req hclean
+  have hreqNotOpt : req.method ≠ .options := hmethod ▸ hnotOpt
+  have hpre : router.cors.bind (·.preflight? req) = none :=
+    preflight?_none_of_ne_options router.cors req hreqNotOpt
+  have hsubPre : router.subPreflight? req = none :=
+    subPreflight?_none_of_ne_options router req hreqNotOpt
+  have hstrip : Endpoint.stripPrefix sub.prefixSegs req.path = some (route.path.print a) :=
+    (stripPrefix_eq_some sub.prefixSegs req.path (route.path.print a)).mpr (hpath.trans hprint)
+  have hrun : (sub.mountEndpoint mountKey ep).run router.proxy (router.normalizeReq req) =
+      some ((guard sub.auth ep.auth ((ep.policy.or sub.defaultPolicy).getD {}) ep.authz
+        sub.formatError (sub.auth.context router.proxy req sub.env) (sub.auth.extract req)
+        (fn sub.formatError (sub.auth.context router.proxy req sub.env))).mapResponse
+        (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))) := by
+    rw [hnorm]
+    simp [hstrip, hmatch]
+  have hfind := router.findEndpoint_of_mem req hdisj hmem hrun
+  exact router.decide_of_findEndpoint req hfind hpre hredir hsubPre
+
+/-- Specialized `Router.decide_link` for `Endpoint.read`, automatically discharging
+`route.method ≠ .options` and `Route.match?_link` so per-route proofs unfold directly to `handle`. -/
+theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd C A R]
+    (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) (mountKey : String)
+    (name : String) (route : Route α β) (access : Access U) (policy : Option RoutePolicy)
+    (handle : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A R)
+    (hmethodOk : route.method = .get ∨ route.method = .head)
+    (a : α) (req : Request)
+    (hdisj : router.routesDisjoint = true)
+    (hmem : sub.mountEndpoint mountKey (Endpoint.read name route access policy handle hmethodOk) ∈
+      router.endpoints)
+    (hmethod : req.method = route.method)
+    (hpath : req.path = (sub.under route).path.print a) :
+    router.decide req =
+      let effPolicy := (policy.or sub.defaultPolicy).getD {}
+      let ctx := sub.auth.context router.proxy req sub.env
+      let prog :=
+        (guard sub.auth access.authMode effPolicy access.authz sub.formatError ctx (sub.auth.extract req)
+          fun auth =>
+            match access.resolve auth, route.query.parse req.query with
+            | .ok cap, .ok b => ((handle a b ctx cap).map RouteEnd.toResult).mapCmd (fun c => nomatch c)
+            | .ok _, .error msg => .done (.response (sub.formatError ctx.request 400 msg))
+            | .error (st, msg), _ => .done (.response (sub.formatError ctx.request st msg))).mapResponse
+          (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))
+      match router.cors with
+      | none => prog
+      | some cfg => prog.mapResponse (cfg.apply req) := by
+  have hnotOpt : route.method ≠ .options := by
+    rcases hmethodOk with h | h <;> rw [h] <;> decide
+  have hrm : route.match? { req with path := route.path.print a } =
+      some (a, route.query.parse req.query) :=
+    route.match?_link a { req with path := route.path.print a } hmethod rfl
+  have hmatch : (Endpoint.read (S := S) (E := E) (Cmd := Cmd) name route access policy handle hmethodOk).match?
+      { req with path := route.path.print a } =
+      some fun formatErr ctx auth =>
+        match access.resolve auth, route.query.parse req.query with
+        | .ok cap, .ok b => ((handle a b ctx cap).map RouteEnd.toResult).mapCmd (fun c => nomatch c)
+        | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
+        | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg)) := by
+    simp only [Endpoint.read, hrm, Option.map_some, Option.some.injEq]
+    funext formatErr ctx auth
+    cases access.resolve auth with
+    | ok _ => cases route.query.parse req.query <;> rfl
+    | error err => rcases err with ⟨_, _⟩; rfl
+  exact router.decide_link sub mountKey _ route a req hdisj hmem hmethod hpath hnotOpt hmatch
+
+end Router
 
 end Lanes.Http

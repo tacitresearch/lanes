@@ -6,7 +6,7 @@ module
 
 public import Lanes.Web.Http.Router.Policy
 
-/-! Typed 3-constructor `Endpoint` (`read`, `write`, `static`), mounted `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` with `route` and `decide`. -/
+/-! Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`), mounted `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` with `route`, `decide`, and decidable `routesDisjoint`. -/
 
 @[expose] public section
 
@@ -25,17 +25,19 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   name : String
   method : Method
   /-- Whether `HEAD` requests fall back to this `GET` route (`true` for `Endpoint.read` and
-  `Endpoint.static`, `false` for `Endpoint.write`). -/
+  `Endpoint.static`, `false` for `Endpoint.write` and `Endpoint.writeGet`). -/
   allowHead : Bool := true
   auth : AuthMode := .required
-  policy : RoutePolicy := {}
-  /-- Explicit per-endpoint policy override (`none` inherits `SubRouter.defaultPolicy` when mounted). -/
-  policyOverride : Option RoutePolicy := none
+  /-- Optional per-endpoint policy override (`none` inherits `SubRouter.defaultPolicy`, or `{}`). -/
+  policy : Option RoutePolicy := none
   /-- Authorization predicate enforced after authentication (and after DB session resolution when set). -/
   authz : U → Bool := fun _ => true
+  pathPattern : PathPat
   matchPath : List String → Bool
   match? : Request → Option ((Request → Nat → String → Response) → Ctx Env →
     Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult C A))
+  fitsPattern : ∀ req, (match? req).isSome = true →
+    req.method = method ∧ pathPattern.accepts req.path = true
 
 namespace Endpoint
 
@@ -52,40 +54,66 @@ def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Typ
   method := route.method
   allowHead := true
   auth := access.authMode
-  policy := policy.getD {}
-  policyOverride := policy
+  policy := policy
   authz := access.authz
+  pathPattern := route.path.pattern
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) formatErr ctx auth =>
     match access.resolve auth, eb with
     | .ok cap, .ok b => ((handle a b ctx cap).map RouteEnd.toResult).mapCmd (fun c => nomatch c)
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
+  fitsPattern req hm := route.fits_match? req (by simpa using hm)
 
-/-- Command-issuing route (`POST`, `PUT`, `PATCH`, `DELETE`, or `GET` only when `allowGet := true`
-is explicitly set, e.g. for an OAuth callback; never matched by `HEAD` fallback): enforces `access`
-(defaulting to `.required`, fail-closed). Malformed typed query parameters return `400` via the
-enclosing `SubRouter.formatError`. -/
+/-- Command-issuing mutating route (`POST`, `PUT`, `PATCH`, `DELETE`; never `GET` or `HEAD`):
+enforces `access` (defaulting to `.required`, fail-closed). Malformed typed query parameters return
+`400` via the enclosing `SubRouter.formatError`. For state-changing `GET` callbacks (such as OAuth
+redirect callbacks), use `Endpoint.writeGet`. -/
 def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
     {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
     (access : Access U := .required) (policy : Option RoutePolicy := none)
     (handle : α → β → Ctx Env → access.Cap → RouteM.Of S E Cmd C A R)
-    (allowGet : Bool := false)
-    (_hmethod : allowGet = true ∨ (route.method ≠ .get ∧ route.method ≠ .head) := by decide) :
+    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
     Endpoint S E Cmd U Env C A where
   name := name
   method := route.method
   allowHead := false
   auth := access.authMode
-  policy := policy.getD {}
-  policyOverride := policy
+  policy := policy
   authz := access.authz
+  pathPattern := route.path.pattern
   matchPath segs := (route.matchPath? segs).isSome
   match? req := (route.match? req).map fun (a, eb) formatErr ctx auth =>
     match access.resolve auth, eb with
     | .ok cap, .ok b => (handle a b ctx cap).map RouteEnd.toResult
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
+  fitsPattern req hm := route.fits_match? req (by simpa using hm)
+
+/-- Explicit state-changing `GET` callback route (such as OAuth 2.0 / OIDC redirect callbacks or
+signed single-use verification links; never matched by `HEAD` fallback): enforces `access`
+(defaulting to `.required`, fail-closed). Because `Method.get.isMutating = false`, callers must
+verify their own anti-CSRF state or signed link token. -/
+def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
+    (access : Access U := .required) (policy : Option RoutePolicy := none)
+    (handle : α → β → Ctx Env → access.Cap → RouteM.Of S E Cmd C A R)
+    (_hmethod : route.method = .get := by decide) :
+    Endpoint S E Cmd U Env C A where
+  name := name
+  method := route.method
+  allowHead := false
+  auth := access.authMode
+  policy := policy
+  authz := access.authz
+  pathPattern := route.path.pattern
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) formatErr ctx auth =>
+    match access.resolve auth, eb with
+    | .ok cap, .ok b => (handle a b ctx cap).map RouteEnd.toResult
+    | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
+    | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
+  fitsPattern req hm := route.fits_match? req (by simpa using hm)
 
 /-- Shorthand for an anonymous read-only route with no path or query parameters (`Route Unit Unit`),
 avoiding positional `none` and `fun () () ctx () =>` noise. -/
@@ -103,10 +131,9 @@ def writeAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type
     {R : Type r} [RouteEnd C A R] (name : String) (route : Route Unit Unit)
     (handle : Ctx Env → RouteM.Of S E Cmd C A R)
     (policy : Option RoutePolicy := none)
-    (allowGet : Bool := false)
-    (_hmethod : allowGet = true ∨ (route.method ≠ .get ∧ route.method ≠ .head) := by decide) :
+    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
     Endpoint S E Cmd U Env C A :=
-  Endpoint.write name route .anon policy (fun () () ctx () => handle ctx) allowGet _hmethod
+  Endpoint.write name route .anon policy (fun () () ctx () => handle ctx) _hmethod
 
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, `Accept-Encoding`, and `405` on non-`GET`/`HEAD` requests to asset paths). -/
@@ -115,16 +142,32 @@ def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
   name := name
   method := .get
   auth := .any
-  policy := { csrf := false, securityHeaders := false, flash := false }
-  policyOverride := some { csrf := false, securityHeaders := false, flash := false }
+  policy := some { csrf := false, securityHeaders := false, flash := false }
+  pathPattern := .staticPaths (assets.map (·.path))
   matchPath segs := assets.any (·.path == segs)
   match? req := (Static.serve assets req).map fun resp _ _ _ => .done (.response resp)
+  fitsPattern req hm := by
+    simp only [Option.isSome_map, Static.serve] at hm
+    by_cases hget : req.method = .get
+    · simp only [hget, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+        Option.isSome_map, Option.isSome_iff_exists] at hm
+      obtain ⟨asset, hfind⟩ := hm
+      have hmem := List.mem_of_find?_eq_some hfind
+      have hbeq := List.find?_some hfind
+      have hpath : asset.path = req.path := eq_of_beq hbeq
+      refine ⟨hget, ?_⟩
+      simp only [PathPat.accepts, List.contains_eq_mem, decide_eq_true_eq, List.mem_map]
+      exact ⟨asset, hmem, hpath⟩
+    · have hne : (req.method != .get) = true := bne_iff_ne.mpr hget
+      simp [hne] at hm
 
 /-- Map every command issued by `ep` through `f`. -/
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
     {U Env C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
     (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd' U Env C A :=
-  { ep with match? := fun req => (ep.match? req).map fun fn fmt ctx auth => (fn fmt ctx auth).mapCmd f }
+  { ep with
+    match? := fun req => (ep.match? req).map fun fn fmt ctx auth => (fn fmt ctx auth).mapCmd f
+    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm) }
 
 /-- Map every outside call and reply in `ep` through `toCall` and `fromReply`. -/
 def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
@@ -132,7 +175,8 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : 
     (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd U Env C' A' :=
   { ep with
     match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
-      ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply) }
+      ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply)
+    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm) }
 
 /-- Every `Endpoint.read` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
@@ -231,6 +275,7 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
   cors : Option Cors.Config
   rateLimit : Option RateLimitPolicy
   postProcess : Request → Response → Response
+  pathPattern : PathPat
   matchPath : List String → Bool
   matchesReq : Request → Bool
   verifyOk : Request → Bool
@@ -244,6 +289,8 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
   onDbFailed : Request → Response
   onDbUnknown : Request → Response
   run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A (RouteResult C A))
+  fitsPattern : ∀ req, matchesReq req = true →
+    req.method = method ∧ pathPattern.accepts req.path = true
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
   run_maxBody :
     ∀ cfg req limit, matchesReq req = true → policy.body_max = some limit →
@@ -283,11 +330,222 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
         (∀ why, k (.failed why) = .done (.response (postProcess req (onDbFailed req)))) ∧
         (∀ why, k (.unknown why) = .done (.response (postProcess req (onDbUnknown req))))
 
+namespace MountedEndpoint
+
 /-- Bucket table key isolating rate limits across distinct `Router.mount` calls even when two
 sub-routers share `prefixSegs`. -/
-def MountedEndpoint.bucketKey {S E : Type} [DbState S] {Cmd : Type → Type v}
+def bucketKey {S E : Type} [DbState S] {Cmd : Type → Type v}
     {C A : Type} (ep : MountedEndpoint S E Cmd C A) : String :=
   if ep.mountKey.isEmpty then "/" ++ "/".intercalate ep.prefixSegs else ep.mountKey
+
+/-- Computable check that two mounted endpoints cannot match the same HTTP method and URL path. -/
+def disjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (e₁ e₂ : MountedEndpoint S E Cmd C A) : Bool :=
+  e₁.method != e₂.method || e₁.pathPattern.disjoint e₂.pathPattern
+
+/-- Computable check that every pair of distinct endpoints in `eps` is `disjoint`. -/
+def pairwiseDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
+    List (MountedEndpoint S E Cmd C A) → Bool
+  | [] => true
+  | e :: rest => rest.all (e.disjoint ·) && pairwiseDisjoint rest
+
+end MountedEndpoint
+
+private theorem accepts_prepend_of_stripPrefix (pre segs rest : List String) (pat : PathPat)
+    (hstrip : Http.Endpoint.stripPrefix pre segs = some rest)
+    (hacc : pat.accepts rest = true) :
+    (pat.prepend pre).accepts segs = true := by
+  induction pre generalizing segs with
+  | nil =>
+    simp only [Http.Endpoint.stripPrefix, Option.some.injEq] at hstrip
+    subst hstrip
+    exact hacc
+  | cons p ps ih =>
+    cases segs with
+    | nil => simp [Http.Endpoint.stripPrefix] at hstrip
+    | cons s ss =>
+      simp only [Http.Endpoint.stripPrefix] at hstrip
+      by_cases hps : p = s
+      · subst hps
+        simp only [beq_self_eq_true, ↓reduceIte] at hstrip
+        rw [PathPat.prepend, PathPat.accepts_prependSeg]
+        simp [ih ss hstrip]
+      · have hbeq : (p == s) = false := beq_eq_false_iff_ne.mpr hps
+        simp [hbeq] at hstrip
+
+/-- Mount a single `Endpoint` under `sub`, erasing `U`, `Cred`, and `Env` and proving body-limit,
+auth, CSRF, AuthZ, and URL pattern invariants once. -/
+@[simp] def SubRouter.mountEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
+    (sub : SubRouter S E Cmd U Env C A Cred)
+    (mountKey : String)
+    (ep : Endpoint S E Cmd U Env C A) :
+    MountedEndpoint S E Cmd C A :=
+  let subReq (req : Request) : Option Request :=
+    (Http.Endpoint.stripPrefix sub.prefixSegs req.path).map fun rest => { req with path := rest }
+  let matchSub (req : Request) :=
+    (subReq req).bind ep.match?
+  let post (req : Request) (resp : Response) : Response :=
+    Cors.applyOpt sub.cors req (sub.middleware req resp)
+  let effPolicy : RoutePolicy := (ep.policy.or sub.defaultPolicy).getD {}
+  { name := ep.name
+    prefixSegs := sub.prefixSegs
+    mountKey := mountKey
+    method := ep.method
+    allowHead := ep.allowHead
+    auth := ep.auth
+    policy := effPolicy
+    cors := sub.cors
+    rateLimit := sub.rateLimit
+    postProcess := post
+    pathPattern := ep.pathPattern.prepend sub.prefixSegs
+    matchPath := fun segs =>
+      match Http.Endpoint.stripPrefix sub.prefixSegs segs with
+      | some rest => ep.matchPath rest
+      | none => false
+    matchesReq := fun req => (matchSub req).isSome
+    verifyOk := fun req => sub.auth.verifyOk req
+    csrfOk := fun req => sub.auth.checkCsrf req (sub.auth.extract req)
+    authzOk := fun req =>
+      match sub.auth.authenticate req with
+      | some a => ep.authz a.user
+      | none => false
+    hasCheckDb := sub.auth.resolve.isDb
+    checkDbVerdict := fun db m req =>
+      match sub.auth.resolve with
+      | .db q =>
+        match sub.auth.extract req with
+        | some a =>
+          match (q a.user a.source).runQuery m db with
+          | .ok (some u) => if ep.authz u then .allowed else .forbidden
+          | .ok none | .error _ => .revoked
+        | none => .revoked
+      | .pure _ =>
+        match sub.auth.authenticate req with
+        | some a => if ep.authz a.user then .allowed else .forbidden
+        | none => .revoked
+    onUnauthenticated := sub.auth.onUnauthenticated
+    onForbidden := sub.auth.onForbidden
+    onTooLarge := fun req => sub.formatError req 413 "request body too large"
+    onDbFailed := fun req => sub.formatError req 503 "temporary error, please try again"
+    onDbUnknown := fun req => sub.formatError req 504 "request outcome unknown"
+    run := fun cfg req =>
+      (matchSub req).map fun fn =>
+        let ctx := sub.auth.context cfg req sub.env
+        let extracted := sub.auth.extract req
+        (guard sub.auth ep.auth effPolicy ep.authz sub.formatError ctx extracted
+          (fn sub.formatError ctx)).mapResponse (post req)
+    fitsPattern := fun req hm => by
+      dsimp only [matchSub, subReq] at hm
+      cases hstrip : Http.Endpoint.stripPrefix sub.prefixSegs req.path with
+      | none => simp [hstrip] at hm
+      | some rest =>
+        simp only [hstrip, Option.map_some, Option.bind_some] at hm
+        obtain ⟨hmeth, hacc⟩ := ep.fitsPattern { req with path := rest } hm
+        exact ⟨hmeth, accepts_prepend_of_stripPrefix sub.prefixSegs req.path rest ep.pathPattern hstrip hacc⟩
+    run_some_iff := fun cfg req => by
+      cases h : matchSub req <;> simp
+    run_maxBody := fun cfg req limit hm hlim hbig => by
+      cases h : matchSub req with
+      | none => simp [h] at hm
+      | some fn =>
+        simp only [Option.map_some, Option.some.injEq]
+        rw [guard_maxBody sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
+          (fn sub.formatError _) hlim hbig]
+        rfl
+    run_requires_auth := fun cfg req hm hauth hv hbody => by
+      cases h : matchSub req with
+      | none => simp [h] at hm
+      | some fn =>
+        simp only [Option.map_some, Option.some.injEq]
+        rw [guard_auth sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
+          (fn sub.formatError _) hauth hv hbody]
+        rfl
+    run_enforces_csrf := fun cfg req hm hcsrf hmut hfail hbody hauth => by
+      cases h : matchSub req with
+      | none => simp [h] at hm
+      | some fn =>
+        simp only [Option.map_some, Option.some.injEq]
+        rw [guard_csrf sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
+          (fn sub.formatError _) hcsrf hmut hfail hbody hauth]
+        rfl
+    run_enforces_authz := fun cfg req hm hdb hv hdeny hbody hcsrf => by
+      cases h : matchSub req with
+      | none => simp [h] at hm
+      | some fn =>
+        cases hres : sub.auth.resolve with
+        | db _ => simp [AuthResolver.isDb, hres] at hdb
+        | pure toUser =>
+          have hauthEq : sub.auth.authenticate req = (sub.auth.extract req).bind (·.narrow toUser) := by
+            simp [AuthScheme.authenticate, AuthScheme.resolvePure, hres]
+          cases ha : (sub.auth.extract req).bind (·.narrow toUser) with
+          | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, ha] at hv
+          | some a =>
+            have haDeny : ep.authz a.user = false := by simpa [hauthEq, ha] using hdeny
+            simp only [Option.map_some, Option.some.injEq]
+            rw [guard_authz sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
+              (fn sub.formatError _) hres ha haDeny hbody
+              (fun hcp hmp => by simpa [AuthScheme.context] using hcsrf hcp hmp)]
+            rfl
+    run_enforces_authz_checkDb := fun cfg req hm hdb hv hbody hcsrf => by
+      cases h : matchSub req with
+      | none => simp [h] at hm
+      | some fn =>
+        cases hres : sub.auth.resolve with
+        | pure _ => simp [AuthResolver.isDb, hres] at hdb
+        | db q =>
+          cases hex : sub.auth.extract req with
+          | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, hex] at hv
+          | some a =>
+            obtain ⟨hg, hforb, hrev, hfail, hunk⟩ :=
+              guard_authz_checkDb sub.auth ep.auth effPolicy ep.authz sub.formatError
+                (sub.auth.context cfg req sub.env)
+                (fn sub.formatError (sub.auth.context cfg req sub.env)) hres hbody
+                (fun hcp hmp => by simpa [AuthScheme.context, hex] using hcsrf hcp hmp)
+            refine ⟨Option U, q a.user a.source,
+              fun o => (guard.afterDbCheck sub.auth ep.auth effPolicy ep.authz sub.formatError
+                (sub.auth.context cfg req sub.env)
+                (fn sub.formatError (sub.auth.context cfg req sub.env)) a o).mapResponse (post req),
+              ?_, ?_, ?_, ?_, ?_⟩
+            · simp only [Option.map_some, Option.some.injEq]
+              rw [hg]
+              rfl
+            · intro db m hverd
+              cases hrun : (q a.user a.source).runQuery m db with
+              | error e => simp [hrun] at hverd
+              | ok opt =>
+                cases opt with
+                | none => simp [hrun] at hverd
+                | some u =>
+                  simp only [hrun] at hverd
+                  have hdeny : ep.authz u = false := by
+                    cases hz : ep.authz u <;> simp [hz] at hverd; rfl
+                  dsimp only
+                  rw [hforb u hdeny]
+                  rfl
+            · intro db m hreq hverd
+              obtain ⟨hnone, habort⟩ := hrev hreq
+              cases hrun : (q a.user a.source).runQuery m db with
+              | error e =>
+                dsimp only
+                rw [habort e]
+                rfl
+              | ok opt =>
+                cases opt with
+                | none =>
+                  dsimp only
+                  rw [hnone]
+                  rfl
+                | some u =>
+                  simp only [hrun] at hverd
+                  split at hverd <;> cases hverd
+            · intro why
+              dsimp only
+              rw [hfail why]
+              rfl
+            · intro why
+              dsimp only
+              rw [hunk why]
+              rfl }
 
 /-- Erase `U`, `Cred`, and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ
 enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint. -/
@@ -295,164 +553,7 @@ def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A 
     (sub : SubRouter S E Cmd U Env C A Cred)
     (mountKey : String := "/" ++ "/".intercalate sub.prefixSegs) :
     List (MountedEndpoint S E Cmd C A) :=
-  sub.endpoints.map fun ep =>
-    let subReq (req : Request) : Option Request :=
-      (Http.Endpoint.stripPrefix sub.prefixSegs req.path).map fun rest => { req with path := rest }
-    let matchSub (req : Request) :=
-      (subReq req).bind ep.match?
-    let post (req : Request) (resp : Response) : Response :=
-      Cors.applyOpt sub.cors req (sub.middleware req resp)
-    let effPolicy : RoutePolicy := (ep.policyOverride.or sub.defaultPolicy).getD ep.policy
-    { name := ep.name
-      prefixSegs := sub.prefixSegs
-      mountKey := mountKey
-      method := ep.method
-      allowHead := ep.allowHead
-      auth := ep.auth
-      policy := effPolicy
-      cors := sub.cors
-      rateLimit := sub.rateLimit
-      postProcess := post
-      matchPath := fun segs =>
-        match Http.Endpoint.stripPrefix sub.prefixSegs segs with
-        | some rest => ep.matchPath rest
-        | none => false
-      matchesReq := fun req => (matchSub req).isSome
-      verifyOk := fun req => sub.auth.verifyOk req
-      csrfOk := fun req => sub.auth.checkCsrf req (sub.auth.extract req)
-      authzOk := fun req =>
-        match sub.auth.authenticate req with
-        | some a => ep.authz a.user
-        | none => false
-      hasCheckDb := sub.auth.resolve.isDb
-      checkDbVerdict := fun db m req =>
-        match sub.auth.resolve with
-        | .db q =>
-          match sub.auth.extract req with
-          | some a =>
-            match (q a.user a.sessionKey).runQuery m db with
-            | .ok (some u) => if ep.authz u then .allowed else .forbidden
-            | .ok none | .error _ => .revoked
-          | none => .revoked
-        | .pure _ =>
-          match sub.auth.authenticate req with
-          | some a => if ep.authz a.user then .allowed else .forbidden
-          | none => .revoked
-      onUnauthenticated := sub.auth.onUnauthenticated
-      onForbidden := sub.auth.onForbidden
-      onTooLarge := fun req => sub.formatError req 413 "request body too large"
-      onDbFailed := fun req => sub.formatError req 503 "temporary error, please try again"
-      onDbUnknown := fun req => sub.formatError req 504 "request outcome unknown"
-      run := fun cfg req =>
-        (matchSub req).map fun fn =>
-          let ctx := sub.auth.context cfg req sub.env
-          let extracted := sub.auth.extract req
-          (guard sub.auth ep.auth effPolicy ep.authz sub.formatError ctx extracted
-            (fn sub.formatError ctx)).mapResponse (post req)
-      run_some_iff := fun cfg req => by
-        cases h : matchSub req <;> simp
-      run_maxBody := fun cfg req limit hm hlim hbig => by
-        cases h : matchSub req with
-        | none => simp [h] at hm
-        | some fn =>
-          simp only [Option.map_some, Option.some.injEq]
-          rw [guard_maxBody sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-            (fn sub.formatError _) hlim hbig]
-          rfl
-      run_requires_auth := fun cfg req hm hauth hv hbody => by
-        cases h : matchSub req with
-        | none => simp [h] at hm
-        | some fn =>
-          simp only [Option.map_some, Option.some.injEq]
-          rw [guard_auth sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-            (fn sub.formatError _) hauth hv hbody]
-          rfl
-      run_enforces_csrf := fun cfg req hm hcsrf hmut hfail hbody hauth => by
-        cases h : matchSub req with
-        | none => simp [h] at hm
-        | some fn =>
-          simp only [Option.map_some, Option.some.injEq]
-          rw [guard_csrf sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-            (fn sub.formatError _) hcsrf hmut hfail hbody hauth]
-          rfl
-      run_enforces_authz := fun cfg req hm hdb hv hdeny hbody hcsrf => by
-        cases h : matchSub req with
-        | none => simp [h] at hm
-        | some fn =>
-          cases hres : sub.auth.resolve with
-          | db _ => simp [AuthResolver.isDb, hres] at hdb
-          | pure toUser =>
-            have hauthEq : sub.auth.authenticate req = (sub.auth.extract req).bind (·.narrow toUser) := by
-              simp [AuthScheme.authenticate, AuthScheme.resolvePure, hres]
-            cases ha : (sub.auth.extract req).bind (·.narrow toUser) with
-            | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, ha] at hv
-            | some a =>
-              have haDeny : ep.authz a.user = false := by simpa [hauthEq, ha] using hdeny
-              simp only [Option.map_some, Option.some.injEq]
-              rw [guard_authz sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-                (fn sub.formatError _) hres ha haDeny hbody
-                (fun hcp hmp => by simpa [AuthScheme.context] using hcsrf hcp hmp)]
-              rfl
-      run_enforces_authz_checkDb := fun cfg req hm hdb hv hbody hcsrf => by
-        cases h : matchSub req with
-        | none => simp [h] at hm
-        | some fn =>
-          cases hres : sub.auth.resolve with
-          | pure _ => simp [AuthResolver.isDb, hres] at hdb
-          | db q =>
-            cases hex : sub.auth.extract req with
-            | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, hex] at hv
-            | some a =>
-              obtain ⟨hg, hforb, hrev, hfail, hunk⟩ :=
-                guard_authz_checkDb sub.auth ep.auth effPolicy ep.authz sub.formatError
-                  (sub.auth.context cfg req sub.env)
-                  (fn sub.formatError (sub.auth.context cfg req sub.env)) hres hbody
-                  (fun hcp hmp => by simpa [AuthScheme.context, hex] using hcsrf hcp hmp)
-              refine ⟨Option U, q a.user a.sessionKey,
-                fun o => (guard.afterDbCheck sub.auth ep.auth effPolicy ep.authz sub.formatError
-                  (sub.auth.context cfg req sub.env)
-                  (fn sub.formatError (sub.auth.context cfg req sub.env)) a o).mapResponse (post req),
-                ?_, ?_, ?_, ?_, ?_⟩
-              · simp only [Option.map_some, Option.some.injEq]
-                rw [hg]
-                rfl
-              · intro db m hverd
-                cases hrun : (q a.user a.sessionKey).runQuery m db with
-                | error e => simp [hrun] at hverd
-                | ok opt =>
-                  cases opt with
-                  | none => simp [hrun] at hverd
-                  | some u =>
-                    simp only [hrun] at hverd
-                    have hdeny : ep.authz u = false := by
-                      cases hz : ep.authz u <;> simp [hz] at hverd; rfl
-                    dsimp only
-                    rw [hforb u hdeny]
-                    rfl
-              · intro db m hreq hverd
-                obtain ⟨hnone, habort⟩ := hrev hreq
-                cases hrun : (q a.user a.sessionKey).runQuery m db with
-                | error e =>
-                  dsimp only
-                  rw [habort e]
-                  rfl
-                | ok opt =>
-                  cases opt with
-                  | none =>
-                    dsimp only
-                    rw [hnone]
-                    rfl
-                  | some u =>
-                    simp only [hrun] at hverd
-                    split at hverd <;> cases hverd
-              · intro why
-                dsimp only
-                rw [hfail why]
-                rfl
-              · intro why
-                dsimp only
-                rw [hunk why]
-                rfl }
+  sub.endpoints.map (sub.mountEndpoint mountKey)
 
 /-- Unified application router composed from mounted `SubRouter`s, with trusted-proxy resolution,
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
@@ -539,6 +640,12 @@ def duplicateNames {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
       else
         (ep.name :: seen, dups)
   dups
+
+/-- Computable check that no two endpoints in `router` share a `name` or can shadow one another on
+any HTTP method and URL path. Discharged by `rfl` or `decide` on concrete routers. -/
+def routesDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) : Bool :=
+  router.duplicateNames.isEmpty && MountedEndpoint.pairwiseDisjoint router.endpoints
 
 /-- Normalize a request's path according to `router.trailingSlash`. -/
 def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}

@@ -1236,6 +1236,24 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.commands_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.commands_allowed
 
+/-- info: 'Lanes.Http.PathPat.disjoint_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.PathPat.disjoint_sound
+
+/-- info: 'Lanes.Http.Route.disjoint_of_pattern' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_pattern
+
+/-- info: 'Lanes.Http.MountedEndpoint.disjoint_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.MountedEndpoint.disjoint_sound
+
+/-- info: 'Lanes.Http.Router.findEndpoint_of_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_of_mem
+
+/-- info: 'Lanes.Http.Router.decide_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_link
+
+/-- info: 'Lanes.Http.Router.decide_read_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_read_link
+
 -- Lanes.Web.Http.Router.LoopbackSound
 /-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr

@@ -113,7 +113,7 @@ example : Endpoint Unit String Db.NoCmd Unit :=
 error: could not synthesize default value for parameter '_hmethod' using tactics
 ---
 error: Tactic `decide` proved that the proposition
-  false = true ∨ Routes.home.method Unit ≠ Method.get ∧ Routes.home.method Unit ≠ Method.head
+  Routes.home.method Unit ≠ Method.get ∧ Routes.home.method Unit ≠ Method.head
 is false
 -/
 #guard_msgs in
@@ -128,10 +128,10 @@ def authScheme : AuthScheme NotesDb String where
   verify now_s req :=
     if let some tok := req.cookie? "sid" then
       (Auth.verify testKeys { name := "session" } now_s tok).map fun u =>
-        { cred := u, sessionKey := u, source := .cookie }
+        { cred := u, source := .cookie u }
     else if let some auth := req.header? "authorization" then
       if auth == "Bearer bot-secret" then
-        some { cred := "bot", sessionKey := "bot", source := .header }
+        some { cred := "bot", source := .header }
       else none
     else none
   keys := some testKeys
@@ -291,7 +291,7 @@ inductive CheckDbStore where
 local instance : Db.DbState CheckDbStore := .vacuous CheckDbStore
 
 private def checkDbQuery :
-    (String × Bool) → String → QueryM CheckDbStore String (Option (String × Bool)) :=
+    (String × Bool) → Auth.Source → QueryM CheckDbStore String (Option (String × Bool)) :=
   fun _ _ => do
     match ← unstoredRead (S := CheckDbStore) (E := String) id with
     | .active u adm => return some (u, adm)
@@ -303,7 +303,7 @@ private def checkDbAdminRoute : Route Unit Unit := .get (.seg "db-admin")
 private def checkDbAuth : AuthScheme CheckDbStore (String × Bool) where
   verify _ req :=
     if req.headers.any (· == ("authorization", "Bearer s1")) then
-      some { cred := ("bob", false), sessionKey := "s1", source := .header }
+      some { cred := ("bob", false), source := .header }
     else none
   resolve := .db checkDbQuery
 
@@ -349,14 +349,14 @@ theorem checkDbRouter_enforces_authz_checkDb :
         .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onDbFailed checkDbReq)))) ∧
       (∀ why, k (.unknown why) =
         .done (.response (checkDbEp.postProcess checkDbReq (checkDbEp.onDbUnknown checkDbReq)))) := by
-  have hextract : checkDbAuth.extract checkDbReq = some ⟨("bob", false), "s1", "", false⟩ := by
+  have hextract : checkDbAuth.extract checkDbReq = some ⟨("bob", false), .header, ""⟩ := by
     decide
   have hhit : ∃ eff, checkDbRouter.findEndpoint checkDbReq = some (checkDbEp, eff) ∧
       checkDbEp.run checkDbRouter.proxy (checkDbRouter.normalizeReq checkDbReq) = some eff :=
     ⟨_, rfl, rfl⟩
   obtain ⟨eff, hf, hdirect⟩ := hhit
   have hv : checkDbEp.verifyOk (checkDbRouter.normalizeReq checkDbReq) = true := by
-    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head,
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, SubRouter.mountEndpoint, List.map, List.head,
       checkDbRouter, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize,
       AuthScheme.verifyOk, AuthScheme.verifyExtracted]
     rw [hextract]
@@ -367,17 +367,17 @@ theorem checkDbRouter_enforces_authz_checkDb :
   have hres : checkDbAuth.resolve = .db checkDbQuery := rfl
   have hvForb : ∀ m, checkDbEp.checkDbVerdict (.active "bob" false) m checkDbReq = .forbidden := by
     intro m
-    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head]
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, SubRouter.mountEndpoint, List.map, List.head]
     rw [hres, hextract]
     rfl
   have hvNone : ∀ m, checkDbEp.checkDbVerdict .noneSession m checkDbReq = .revoked := by
     intro m
-    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head]
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, SubRouter.mountEndpoint, List.map, List.head]
     rw [hres, hextract]
     rfl
   have hvAbort : ∀ m, checkDbEp.checkDbVerdict .abortSession m checkDbReq = .revoked := by
     intro m
-    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, List.map, List.head]
+    dsimp only [checkDbEp, checkDbSub, SubRouter.mount, SubRouter.mountEndpoint, List.map, List.head]
     rw [hres, hextract]
     rfl
   have hcors : checkDbRouter.cors = none := rfl
@@ -403,7 +403,7 @@ def OwnedBy (caller : Option String) : ∀ {β : Type}, OwnedCmd β → Prop
 
 private def ownedAuth : AuthScheme NotesDb String where
   verify _ req := (req.header? "x-caller").map fun u =>
-    { cred := u, sessionKey := u, source := .header }
+    { cred := u, source := .header }
 
 private def ownedSub : SubRouter NotesDb String OwnedCmd String where
   auth := ownedAuth
@@ -435,14 +435,14 @@ theorem ownedRouter_commands_allowed (req : Request) :
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   rcases hmem with rfl | rfl | rfl
   · rcases hrun with hd | ⟨_, hd⟩
-    · dsimp only at hd
+    · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip req] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       exact RouteM.CommandsHold.mapResponse _
         (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
           Endpoint.static_commandsHold "css" [cssAsset] _ hm _ _ auth')
-    · dsimp only at hd
+    · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip { req with method := .get }] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
@@ -450,14 +450,14 @@ theorem ownedRouter_commands_allowed (req : Request) :
         (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
           Endpoint.static_commandsHold "css" [cssAsset] _ hm _ _ auth')
   · rcases hrun with hd | ⟨_, hd⟩
-    · dsimp only at hd
+    · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip req] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       exact RouteM.CommandsHold.mapResponse _
         (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
           Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ auth')
-    · dsimp only at hd
+    · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip { req with method := .get }] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
@@ -465,7 +465,7 @@ theorem ownedRouter_commands_allowed (req : Request) :
         (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
           Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ auth')
   · rcases hrun with hd | ⟨_, hget⟩
-    · dsimp only at hd
+    · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip req] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
@@ -481,7 +481,7 @@ theorem ownedRouter_commands_allowed (req : Request) :
       cases eb with
       | error _ => trivial
       | ok _ => exact ⟨rfl, fun _ => trivial⟩
-    · dsimp only at hget
+    · dsimp only [SubRouter.mountEndpoint] at hget
       rw [hstrip { req with method := .get }] at hget
       simp only [Option.bind_some, Option.map_eq_some_iff] at hget
       obtain ⟨_, hm, _⟩ := hget
@@ -709,7 +709,7 @@ def authCredNeqUserOk : Bool :=
     auth := {
       verify := fun _ req =>
         (req.header? "x-token").map fun tok =>
-          { cred := tok, sessionKey := tok, source := .header }
+          { cred := tok, source := .header }
       resolve := .db fun tok _ =>
         pure (if tok == "opaque-42" then some 42 else if tok == "opaque-7" then some 7 else none) }
     endpoints := [
@@ -1127,11 +1127,14 @@ where
       let rAppAdmin : Route Unit Unit := .get (.seg "admin")
       let rAppLogout : Route Unit Unit := .post (.seg "logout")
       let rApiItems : Route Unit Unit := .post (.seg "items")
-      let checkSession : (String × Bool) → String → QueryM MockAuthDb String (Option (String × Bool)) :=
-        fun _ tok => unstoredRead (S := MockAuthDb) (E := String) fun db =>
-          match db.sessions.find? (fun (t, _, rev) => t == tok && !rev) with
-          | some (_, u, _) => some (u, u == "admin")
-          | none => none
+      let checkSession : (String × Bool) → Auth.Source → QueryM MockAuthDb String (Option (String × Bool)) :=
+        fun _ src => unstoredRead (S := MockAuthDb) (E := String) fun db =>
+          match src with
+          | .header => none
+          | .cookie tok =>
+            match db.sessions.find? (fun (t, _, rev) => t == tok && !rev) with
+            | some (_, u, _) => some (u, u == "admin")
+            | none => none
       let publicSub : SubRouter MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) Unit := {
         endpoints := [
@@ -1175,14 +1178,14 @@ where
             match req.cookie? "sid" with
             | some v =>
               match v.splitOn ":" with
-              | [u, tok] => some { cred := (u, u == "admin"), sessionKey := tok, source := .cookie }
+              | [u, tok] => some { cred := (u, u == "admin"), source := .cookie tok }
               | _ => none
             | none => none
           resolve := .db checkSession
           origin := some "https://app.example"
           customCheckCsrf := some fun req auth =>
-            match auth with
-            | some a => req.header? "x-csrf-token" == some ("csrf-" ++ a.sessionKey)
+            match auth.bind (·.sessionKey?) with
+            | some tok => req.header? "x-csrf-token" == some ("csrf-" ++ tok)
             | none => false }
         middleware := fun _ resp => resp.withHeader "x-sub" "app"
         endpoints := [
@@ -1201,7 +1204,7 @@ where
           .write "logout" rAppLogout .required (some { csrf := true })
             fun () () _ me => do
               let _ ← RouteM.runCmd (fun (db : MockAuthDb) =>
-                .ok ((), { db with sessions := db.sessions.map fun (t, u, rev) => (t, u, rev || t == me.sessionKey) }, 0))
+                .ok ((), { db with sessions := db.sessions.map fun (t, u, rev) => (t, u, rev || me.sessionKey? == some t) }, 0))
               return Response.text "bye\n" 200 ] }
       let apiSub : SubRouter MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) String := {
@@ -1209,7 +1212,7 @@ where
         auth := {
           verify := fun _ req =>
             if req.header? "authorization" == some "Bearer api-key" then
-              some { cred := "bot", sessionKey := "bot", source := .header }
+              some { cred := "bot", source := .header }
             else none
           onUnauthenticated := fun _ => Response.json "{\"error\":\"api unauthorized\"}" 401
           onForbidden := fun _ => Response.json "{\"error\":\"api forbidden\"}" 403 }
@@ -1614,8 +1617,8 @@ where
           auth := {
             verify := fun _ req =>
               match req.header? "x-user" with
-              | some "admin" => some { cred := ("admin", true), sessionKey := "s-admin", source := .header }
-              | some u => some { cred := (u, false), sessionKey := s!"s-{u}", source := .header }
+              | some "admin" => some { cred := ("admin", true), source := .header }
+              | some u => some { cred := (u, false), source := .cookie s!"s-{u}" }
               | none => none
             keys := some testKeys }
           endpoints := [
@@ -1623,7 +1626,7 @@ where
               .done (Response.text s!"req:{me.user.1}:{!me.csrfToken.isEmpty}")),
             Endpoint.read "role" (.get (.seg "role"))
               (.role fun (u, isAdm) => if isAdm then some u else none) none
-              fun () () _ adm => .done (Response.text s!"adm:{adm.user}"),
+              fun () () _ adm => .done (Response.text s!"adm:{adm.user}:{adm.csrfToken.isEmpty}"),
             Endpoint.read "opt" (.get (.seg "opt")) .optional none fun () () _ me? =>
               .done (Response.text (match me? with | some me => s!"some:{me.user.1}" | none => "none")),
             Endpoint.read "anon" (.get (.seg "anon")) .anon none fun () () _ () =>
@@ -1644,14 +1647,14 @@ where
           && reqAlice.status == 200 && bodyText reqAlice == "req:alice:true"
           && roleUnauth.status == 401
           && roleAlice.status == 403
-          && roleAdmin.status == 200 && bodyText roleAdmin == "adm:admin"
+          && roleAdmin.status == 200 && bodyText roleAdmin == "adm:admin:true"
           && optUnauth.status == 200 && bodyText optUnauth == "none"
           && optAlice.status == 200 && bodyText optAlice == "some:alice"
           && anonUnauth.status == 200 && bodyText anonUnauth == "anon:unit"
           && anonAlice.status == 200 && bodyText anonAlice == "anon:unit"),
       ("auth: AuthScheme with Cred ≠ U (Cred := String, U := Nat, resolve := .db) resolves opaque token via QueryM before handler runs",
         authCredNeqUserOk),
-      ("endpoint: Endpoint.read serves GET/HEAD as ReadRouteM and Endpoint.write supports POST and explicit allowGet := true",
+      ("endpoint: Endpoint.read serves GET/HEAD as ReadRouteM, Endpoint.write serves POST, and Endpoint.writeGet serves state-changing GET",
         let sub : SubRouter NotesDb String (TxnM NotesDb String) Unit := {
           endpoints := [
             Endpoint.read "head-only" (.head (.seg "head-only")) .anon RoutePolicy.api
@@ -1666,12 +1669,11 @@ where
                 match ← RouteM.runCmd (addTxn "a" "post") with
                 | .ok n => return Response.text s!"post:{n.id.toInt}" 201
                 | _ => return Response.text "err" 500,
-            Endpoint.write "get-write" (.get (.seg "get-write")) .anon RoutePolicy.api
-              (fun () () _ () => do
+            Endpoint.writeGet "get-write" (.get (.seg "get-write")) .anon RoutePolicy.api
+              fun () () _ () => do
                 match ← RouteM.runCmd (addTxn "a" "get") with
                 | .ok n => return Response.text s!"get:{n.id.toInt}" 200
-                | _ => return Response.text "err" 500)
-              (allowGet := true)
+                | _ => return Response.text "err" 500
           ] }
         let lb0 := Loopback.ofSchema (Router.empty.mount sub) id NotesDb.empty
         let (lb1, rHead) := lb0.send { method := .head, path := ["head-only"] }
@@ -1760,17 +1762,16 @@ where
         readCongrProofKitOk),
       ("proof kit: Check.Service.ofApp model-checks App.Spec + Router with default Model.Rpc.Server.any and faults",
         ofAppProofKitOk),
-      ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.write (allowGet := true) with 405 without mutating DB",
+      ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.writeGet with 405 without mutating DB",
         let headSub : SubRouter NotesDb String ParentCmd Unit := {
           endpoints := [
             Endpoint.read "read-get" (.get (.seg "read-get")) .anon RoutePolicy.api fun () () _ () =>
               return Response.text "ok",
-            Endpoint.write "write-get" (.get (.seg "write-get")) .anon RoutePolicy.api
-              (fun () () _ () => do
+            Endpoint.writeGet "write-get" (.get (.seg "write-get")) .anon RoutePolicy.api
+              fun () () _ () => do
                 match ← RouteM.runCmd .bump with
                 | .ok n => return Response.text s!"wrote={n.toInt}"
-                | _ => return Response.text "err" 500)
-              (allowGet := true)
+                | _ => return Response.text "err" 500
           ] }
         let runParentCmd : ∀ {β : Type}, ParentCmd β → TxnM NotesDb String β
           | _, .bump => do
@@ -2013,6 +2014,40 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         Endpoint.read "dup" (.get (.seg "b")) .anon none fun () () _ () => return Response.text "b"
       let r : Router Unit String (TxnM Unit String) :=
         Router.of ({ endpoints := [ep1, ep2] } : SubRouter Unit String (TxnM Unit String) Unit).mount
-      r.duplicateNames == ["dup"]) ] ++ oauthTests
+      r.duplicateNames == ["dup"]),
+    ("router: Router.routesDisjoint accepts disjoint literal/numeric/static/prefixed routes and rejects shadowing or duplicate names",
+      let epHome : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.read "home" (.get .root) .anon none fun () () _ () => .done (Response.text "home")
+      let epExport : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.read "orders-export" (.get ("orders" /> .seg "export")) .anon none
+          fun () () _ () => .done (Response.text "csv")
+      let epOrder : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.read "order-by-id" (.get ("orders" /> .int64)) .anon none
+          fun id () _ () => .done (Response.text s!"{id.toInt}")
+      let epPostOrder : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.write "create-order" (.post (.seg "orders")) .anon RoutePolicy.api
+          fun () () _ () => .done (Response.text "created" 201)
+      let epCss : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.static "css" [cssAsset]
+      let apiSub : SubRouter Unit String Db.NoCmd Unit := {
+        prefixSegs := ["api"]
+        endpoints := [
+          Endpoint.read "api-orders" (.get (.seg "orders")) .anon RoutePolicy.api
+            fun () () _ () => .done (Response.text "[]") ] }
+      let goodRouter :=
+        (Router.ofEndpoints [epHome, epExport, epOrder, epPostOrder, epCss]).mount apiSub
+      let epShadowSlug : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.read "user-slug" (.get ("u" /> .slug)) .anon none
+          fun s () _ () => .done (Response.text s.text)
+      let epShadowLit : Endpoint Unit String Db.NoCmd Unit :=
+        Endpoint.read "user-settings" (.get ("u" /> .seg "settings")) .anon none
+          fun () () _ () => .done (Response.text "settings")
+      let shadowedRouter := Router.ofEndpoints [epShadowSlug, epShadowLit]
+      let dupNameRouter : Router Unit String Db.NoCmd := Router.ofEndpoints [
+        Endpoint.read "same" (.get (.seg "a")) .anon none fun () () _ () => .done (Response.text "a"),
+        Endpoint.read "same" (.get (.seg "b")) .anon none fun () () _ () => .done (Response.text "b") ]
+      goodRouter.routesDisjoint
+        && !shadowedRouter.routesDisjoint
+        && !dupNameRouter.routesDisjoint) ] ++ oauthTests
 
 end LanesTests.Router
