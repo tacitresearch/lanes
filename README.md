@@ -236,7 +236,7 @@ lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 | `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
 | `docs/CLAIMS.md` & `TRUSTED.md` | Verified claims ledger, design limits, and line-counted TCB |
 | `docs/SCHEMA.md` & `docs/LIVE.md` | `lanes_data` schemas, migrations, and stateless live SSE routes |
-| `docs/DEPLOY.md` & `AGENTS.md` | Stateless multi-replica deployment and agent/contributor rules |
+| `docs/DEPLOY.md` & `AGENTS.md` | Deployment across shapes (static, store-less, SQLite, PostgreSQL, workers) and agent rules |
 
 ## License
 
