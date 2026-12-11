@@ -71,4 +71,88 @@ theorem disconnect_stateless_evicts (st : StreamTable) (headId : ReqId) (c : Nat
     st.disconnect headId = (some c, st.evict c) := by
   simp [disconnect, hHead, hAct, hHandle]
 
+theorem startKey_postgres_watched_refused :
+    ∃ why, startKey .postgres true false = .refused why :=
+  ⟨_, rfl⟩
+
+theorem startKey_given (choice : Db.Choice) (watched : Bool) :
+    startKey choice watched true = .given := rfl
+
+theorem evict_erases_active (st : StreamTable) (c : Nat) :
+    (st.evict c).active[c]? = none := by
+  simp [evict]
+
+theorem evict_marks_gone (st : StreamTable) (c : Nat) :
+    (st.evict c).gone.contains c = true := by
+  simp [evict]
+
+theorem takeOut_revoked_noop (st : StreamTable) (out : Out) (slot : StreamSlot)
+    (hAct : st.active[match out with | .changed c _ | .resync c | .refused c _ | .full c => c]? = some slot)
+    (hRev : slot.revoked = true) :
+    st.takeOut out = (none, st) := by
+  unfold takeOut
+  cases out <;> simp_all
+
+theorem takeOut_absent_noop (st : StreamTable) (out : Out)
+    (hAct : st.active[match out with | .changed c _ | .resync c | .refused c _ | .full c => c]? = none) :
+    st.takeOut out = (none, st) := by
+  unfold takeOut
+  cases out <;> simp_all
+
+theorem createSub_bounded {st st' : StreamTable} {conns_max c now expires_s : Nat}
+    {handle : String} {session : Option String} {watchMap : Std.HashMap Nat (Watch × Nat)}
+    (h : st.createSub conns_max c handle session now expires_s watchMap = (true, st')) :
+    st.active.size + st.gone.size < conns_max ∧
+      st.handles.contains handle = false ∧
+      st'.handles[handle]? = some c ∧
+      (st'.active[c]?).isSome = true := by
+  unfold createSub at h
+  split at h
+  · next hcond =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hcond
+    simp only [Prod.mk.injEq, true_and] at h
+    subst h
+    refine ⟨hcond.1, hcond.2, by simp, by simp⟩
+  · simp at h
+
+theorem hydrateStateless_bounded {st st' : StreamTable} {conns_max c now now_s token_s : Nat}
+    {sub : StatelessSub} {session : Option String} {headId : Option ReqId} {reg : Bool}
+    (h : st.hydrateStateless conns_max c sub session now now_s token_s headId reg = (true, st')) :
+    st.active.size + st.gone.size < conns_max ∧
+      (st'.active[c]?).isSome = true := by
+  unfold hydrateStateless at h
+  split at h
+  · next hlt =>
+    simp only [Prod.mk.injEq, true_and] at h
+    subst h
+    exact ⟨hlt, by simp⟩
+  · simp at h
+
+theorem closeSub_mismatch_noop (st : StreamTable) (handle : String) (session : Option String)
+    (c : Nat) (slot : StreamSlot)
+    (hH : st.handles[handle]? = some c) (hA : st.active[c]? = some slot)
+    (hMis : slot.session ≠ session) (hNotRev : slot.revoked = false) :
+    st.closeSub handle session = (none, st) := by
+  have hbeq : (slot.session == session) = false := by simpa [beq_iff_eq] using hMis
+  simp [closeSub, hH, hA, hbeq, hNotRev]
+
+theorem pull_absent_finished (st : StreamTable) (c now : Nat) (now_s? : Option Nat)
+    (session : Option String) (headId : Option ReqId) (h : st.active[c]? = none) :
+    st.pull c now now_s? session headId = (.finished, st) := by
+  simp [pull, h]
+
+theorem pull_revoked_expired (st : StreamTable) (c now : Nat) (now_s? : Option Nat)
+    (session : Option String) (headId : Option ReqId) (slot : StreamSlot)
+    (hA : st.active[c]? = some slot) (hRev : slot.revoked = true) :
+    st.pull c now now_s? session headId = (.expired, st.evict c) := by
+  simp [pull, hA, hRev]
+
+theorem pull_mismatch_denied (st : StreamTable) (c now : Nat) (now_s? : Option Nat)
+    (session : Option String) (headId : Option ReqId) (slot : StreamSlot)
+    (hA : st.active[c]? = some slot) (hNotRev : slot.revoked = false)
+    (hMis : session ≠ slot.session) :
+    st.pull c now now_s? session headId = (.denied, st.evict c) := by
+  have hne : (session != slot.session) = true := by simpa [bne_iff_ne] using hMis
+  simp [pull, hA, hNotRev, hne]
+
 end Lanes.Http.Live.StreamTable

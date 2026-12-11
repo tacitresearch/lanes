@@ -86,53 +86,13 @@ private def dial (socket : TCP.Socket.Client) (base : Net.Transport) (host : Str
     | .http => pure base
     | .https => attempt .tls (upgrade .empty)
 
-private def joinChunks (base : ByteArray) (revChunks : List ByteArray) (total : Nat) : ByteArray :=
-  if revChunks.isEmpty then base
-  else
-    let out := ByteArray.emptyWithCapacity total
-    let out := out ++ base
-    revChunks.reverse.foldl (fun acc c => acc ++ c) out
-
-private def canDefer (seen : Response.Seen) (ended : Bool) (total limit : Nat) : Bool :=
-  if ended || limit < total then false
-  else match seen with
-    | .length stop => total < stop
-    | .toEnd => true
-    | .head _ _ | .chunks _ | .trailer _ _ => false
-
-private def readResponse (transport : Net.Transport) (body : Bool) (limit : Nat) :
-    Async (Option Response) := do
-  let mut reader : Response.Reader := {}
-  let mut pending : List ByteArray := []
-  let mut total : Nat := 0
-  let read := Response.Reader.receive body limit
-  repeat
-    let arrived ← transport.recv? 65536
-    let piece := arrived.getD .empty
-    let ended := arrived.isNone || (← transport.isTlsClosed)
-    unless piece.isEmpty do
-      pending := piece :: pending
-      total := total + piece.size
-    if !canDefer reader.seen ended total limit then
-      let received := joinChunks reader.received pending total
-      pending := []
-      let (reading, nextReader) := read ⟨received, reader.seen⟩ .empty ended
-      reader := nextReader
-      match reading with
-      | .done answer => return answer
-      | .more =>
-        if arrived.isNone then return none
-    else if arrived.isNone then
-      return none
-  return none
-
-private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (limit : Nat) :
-    Async (Option (Response × Bool) × Bool) := do
+private def readLoop {α : Type} (transport : Net.Transport) (limit : Nat)
+    (step : Response.Reader → ByteArray → Bool → Reading α × Response.Reader) :
+    Async (Option α × Bool) := do
   let mut reader : Response.Reader := {}
   let mut pending : List ByteArray := []
   let mut total : Nat := 0
   let mut gotAny := false
-  let read := Response.Reader.receiveKeepAlive body limit
   repeat
     let arrived ← transport.recv? 65536
     let piece := arrived.getD .empty
@@ -144,7 +104,7 @@ private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (lim
     if !canDefer reader.seen ended total limit then
       let received := joinChunks reader.received pending total
       pending := []
-      let (reading, nextReader) := read ⟨received, reader.seen⟩ .empty ended
+      let (reading, nextReader) := step ⟨received, reader.seen⟩ .empty ended
       reader := nextReader
       match reading with
       | .done answer => return (answer, gotAny)
@@ -153,6 +113,14 @@ private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (lim
     else if arrived.isNone then
       return (none, gotAny)
   return (none, gotAny)
+
+private def readResponse (transport : Net.Transport) (body : Bool) (limit : Nat) :
+    Async (Option Response) := do
+  return (← readLoop transport limit (Response.Reader.receive body limit)).1
+
+private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (limit : Nat) :
+    Async (Option (Response × Bool) × Bool) :=
+  readLoop transport limit (Response.Reader.receiveKeepAlive body limit)
 
 /-- Make one call on a fresh connection: its response, or why there is none by the deadline. -/
 def exchange (call : Call) (config : Config) : Async (Except Failure Response) := do
