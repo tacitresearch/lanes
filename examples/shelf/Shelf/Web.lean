@@ -62,7 +62,7 @@ def homeResp : Http.Response := .redirect (Routes.home.link ())
 def shelfAuth (s : Settings) : AuthScheme ShelfDb Member String where
   verify now_s req :=
     ((req.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } now_s)).map fun who =>
-      { cred := who, sessionKey := who, source := .cookie }
+      { cred := who, source := .cookie who }
   keys := some s.keys
   origin := some s.origin
   onUnauthenticated _ := homeResp
