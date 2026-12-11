@@ -13,7 +13,7 @@ with a call under the order's key and retries once after `unknown`. Every answer
 refusal, late, repeated and stale webhook the payment model allows is explored, with crashes;
 paying again without the key is caught. Simulated HTTP/Stripe traces covering idempotency-key
 replays, 409/400 refusals, unknown timeouts, and out-of-order/duplicate webhooks are replayed
-against `Effects.service` (`Idempotent`, `Events`) via `Rpc.Server.allows`.
+against `Outside.Resource.keyedServer` (`Idempotent`, `Events`) via `Rpc.Server.allows`.
 -/
 
 namespace LanesTests.Outside
@@ -26,10 +26,10 @@ lanes_data inductive Status where
   | canceled
   deriving DecidableEq, Repr, Hashable, Enum
 
-abbrev PayAnswer := Effects.Answer Nat Status
-abbrev Hook := Effects.Event Nat Status Nat
+abbrev PayAnswer := Outside.Resource.Answer Nat Status
+abbrev Hook := Outside.Resource.Event Nat Status Nat
 
-def paySpec : Effects.Lifecycle Status where
+def paySpec : Outside.Resource.Lifecycle Status where
   first st := st != .canceled
   next
     | .processing, .succeeded | .processing, .canceled => true
@@ -40,7 +40,7 @@ def paySpec : Effects.Lifecycle Status where
     | .canceled => .canceled
   reported _ := true
 
-abbrev Keyed := Idempotent.Keyed Nat Nat
+abbrev Keyed := Outside.Idempotent.Keyed Nat Nat
 
 inductive In where
   | pay (order : Nat)
@@ -94,9 +94,9 @@ structure Told where
 
 instance : BEq Told := instBEqOfDecidableEq
 
-abbrev Model := Rpc.State (Effects.Model Nat Nat Status Nat)
+abbrev Model := Rpc.State (Outside.Resource.ComposedState Nat Nat Status Nat)
 
-def payModel (maxDeliveries : Nat) := Effects.service (K := Nat) (R := Nat) (P := Nat) paySpec maxDeliveries
+def payModel (maxDeliveries : Nat) := Outside.Resource.keyedServer (K := Nat) (R := Nat) (P := Nat) paySpec maxDeliveries
 
 abbrev PayState := Payer × (Told × Model)
 
@@ -139,7 +139,7 @@ def deliveriesBounded (w : PayState) : Bool :=
   w.2.2.server.inner.delivered.all (·.2 ≤ 2)
 
 def check (keyed : Bool) (orders : List Nat) (mayCrash : Bool := false) :=
-  let m : Check.Model PayState (Option In) := {
+  let m : Check.Machine PayState (Option In) := {
     init := [(⟨0, []⟩, ({ toPay := orders }, (payModel 2).start))]
     next := fun (s, d) =>
       let ins := (samples d).filterMap fun x =>

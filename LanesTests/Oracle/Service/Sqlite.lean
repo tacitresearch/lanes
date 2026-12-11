@@ -21,7 +21,9 @@ against the model again, and makes a smaller run of its own.
 
 namespace LanesTests.Oracle.Service.SqliteStore
 
-open Lanes Lanes.Db
+open scoped Lanes.Testing.VacuousDb
+
+open Lanes Lanes.Db Lanes.Db.Sql
 open LanesTests.Oracle.Service.Typed
 
 def openDb : IO Sqlite.Database := do
@@ -37,7 +39,7 @@ answers differ. -/
 def sequential (seed calls : Nat) : IO (List Event × List String) := do
   let dbStore ← openDb
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Raw.empty schema
+  let mut db := Sql.State.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
   for id in [0:calls + 1] do

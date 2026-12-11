@@ -17,7 +17,7 @@ def routes (config : Config) (draws : List ByteArray := []) :
 /-- A request to rookery as a task: the router's own decision. -/
 def route {R : Type} (config : Config) (settings : Web.Settings)
     (observe : Http.Response → R) (request : Http.Request) (draws : List ByteArray := []) :
-    Program RookeryDb RookeryError Unit Unit R :=
+    Workflow RookeryDb RookeryError Unit Unit R :=
   (routes config draws).decide (Web.router config settings) observe request
 
 /-- **`Valid` holds of the service.** In every state `Check.Service.model` reaches of tasks that
@@ -120,22 +120,22 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
   unfold Web.signUp
   cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
   | error msg =>
-    simp only [Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo,
-      Db.Program.Of.fold, Service.Routes.finishResult, Service.NoCalls]
+    simp only [Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo,
+      Db.Workflow.Of.fold, Service.Routes.finishResult, Service.NoCalls]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
-    simp only [Bind.bind, Pure.pure, Http.RouteProgram.randomBytes, Http.RouteProgram.compute,
-      Db.Program.Of.bind, Db.Program.Of.map, Service.Routes.task, Service.Routes.foldGo,
-      Db.Program.Of.fold, routes]
+    simp only [Bind.bind, Pure.pure, Http.RouteM.randomBytes, Http.RouteM.compute,
+      Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo,
+      Db.Workflow.Of.fold, routes]
     cases hh : ctx.env.settings.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp only [Option.map_none, Db.Program.Of.map, Db.Program.Of.fold,
+      simp only [Option.map_none, Db.Workflow.Of.map, Db.Workflow.Of.fold,
         Service.Routes.finishResult, Service.NoCalls]
     | some phc =>
-      simp only [Option.map_some, Http.RouteProgram.withCmd, Db.Program.Of.map,
-        Db.Program.Of.fold, Service.NoCalls]
+      simp only [Option.map_some, Http.RouteM.withCmd, Db.Workflow.Of.map,
+        Db.Workflow.Of.fold, Service.NoCalls]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -151,9 +151,9 @@ theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArra
       ((routes config draws).task observe
         ((Web.logInAgainst ctx csrf name password stored).map .response)) := by
   let salt := (Service.Routes.drawNext 16 draws).1
-  simp only [Web.logInAgainst, Bind.bind, Pure.pure, Http.RouteProgram.randomBytes,
-    Http.RouteProgram.compute, Http.RouteProgram.withCmd, Db.Program.Of.bind, Db.Program.Of.map,
-    Service.Routes.task, Service.Routes.foldGo, Db.Program.Of.fold, routes, Service.NoCalls]
+  simp only [Web.logInAgainst, Bind.bind, Pure.pure, Http.RouteM.randomBytes,
+    Http.RouteM.compute, Http.RouteM.withCmd, Db.Workflow.Of.bind, Db.Workflow.Of.map,
+    Service.Routes.task, Service.Routes.foldGo, Db.Workflow.Of.fold, routes, Service.NoCalls]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1

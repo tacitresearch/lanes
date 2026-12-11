@@ -31,13 +31,15 @@ unique and a non-unique index, run through `PostgresLive.run`.
 Each run is kept in `oracles/postgres/db.jsonl`, one run a line, and `lake test` checks the
 record against the model again.
 
-A call is a list of steps (`Step`), each an operation of `SqlOp` or `bump`, which reads
+A call is a list of steps (`Step`), each an operation of `Sql.Op` or `bump`, which reads
 a row and writes what depends on what it read.
 -/
 
 namespace LanesTests.Oracle.Service.Typed
 
-open Lanes.Db
+open scoped Lanes.Testing.VacuousDb
+
+open Lanes.Db Lanes.Db.Sql
 open Lanes (Json)
 
 /-! ## The schema and the calls -/
@@ -81,18 +83,18 @@ def Step.scanCols (tbl : Nat) (index : Option Nat) : List Nat :=
   | none => List.range (table tbl).key
 
 def Step.scanOf (tbl : Nat) (index : Option Nat) (eq : Row) (lower upper : Option Bound) (desc : Bool)
-    (limit : Nat) : RichScan :=
+    (limit : Nat) : Sql.Scan :=
   let t := table tbl
   let cols := Step.scanCols tbl index
   let ord : Order := if desc then .desc else .asc
-  let eqConds := (cols.take eq.length).zip eq |>.map fun (c, v) => SqlWhere.atom c (.eq v)
+  let eqConds := (cols.take eq.length).zip eq |>.map fun (c, v) => Sql.Where.atom c (.eq v)
   let loCond := match cols[eq.length]?, lower with
-    | some c, some b => [SqlWhere.atom c (if b.inclusive then .ge b.value else .gt b.value)]
+    | some c, some b => [Sql.Where.atom c (if b.inclusive then .ge b.value else .gt b.value)]
     | _, _ => []
   let hiCond := match cols[eq.length]?, upper with
-    | some c, some b => [SqlWhere.atom c (if b.inclusive then .le b.value else .lt b.value)]
+    | some c, some b => [Sql.Where.atom c (if b.inclusive then .le b.value else .lt b.value)]
     | _, _ => []
-  let where_ := (eqConds ++ loCond ++ hiCond).foldl SqlWhere.and .true_
+  let where_ := (eqConds ++ loCond ++ hiCond).foldl Sql.Where.and .true_
   let keyTail := (List.range t.key).filter (!cols.contains ·)
   let orderBy := (cols ++ keyTail).map fun c => { column := c, order := ord }
   { table := t, where_, orderBy, limit }
@@ -106,32 +108,32 @@ inductive Out where
   | flag (b : Bool)
   deriving DecidableEq, Repr, Hashable
 
-def runGet (t : Table) (k : Row) : TxnM Raw String (Option Row) :=
-  let sql := SqlOp.get t k
+def runGet (t : Table) (k : Row) : TxnM Sql.State String (Option Row) :=
+  let sql := Sql.Op.get t k
   if sql.valid then
-    DbM.read (.unstored {
+    DbM.read (.vacuous {
       sql, decode := fun | .row r => .ok r | _ => .error "row"
       eval := fun db => (sql.onRows (db.rows t.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
 
-def runScan (sc : RichScan) : TxnM Raw String (List Row) :=
-  let sql := SqlOp.scan sc
+def runScan (sc : Sql.Scan) : TxnM Sql.State String (List Row) :=
+  let sql := Sql.Op.scan sc
   if sql.valid then
-    DbM.read (.unstored {
+    DbM.read (.vacuous {
       sql, decode := fun | .rows rs => .ok rs | _ => .error "rows"
       eval := fun db => (sql.onRows (db.rows sc.table.name)).1 }) .pure
   else DbM.abort s!"a SQL operation on {sc.table.name} that the schema does not admit"
 
-def runWriteBool (sql : SqlOp) (hRet : sql.Ret = Bool) : TxnM Raw String Bool :=
+def runWriteBool (sql : Sql.Op) (hRet : sql.Ret = Bool) : TxnM Sql.State String Bool :=
   if sql.valid then
-    DbM.write rfl (.unstored {
+    DbM.write rfl (.vacuous {
       sql, decode := fun | .bool b => .ok b | _ => .error "bool"
       eval := fun db =>
         let (r, rows') := sql.onRows (db.rows sql.table.name)
         (hRet ▸ r, db.setRows sql.table.name rows') }) .pure
   else DbM.abort s!"a SQL operation on {sql.table.name} that the schema does not admit"
 
-def Step.run : Step → TxnM Raw String Out
+def Step.run : Step → TxnM Sql.State String Out
   | .get t k => .row <$> runGet (table t) k
   | .scan t i eq lo hi desc limit => .rows <$> runScan (Step.scanOf t i eq lo hi desc limit)
   | .insert t r => .flag <$> runWriteBool (.insert (table t) r) rfl
@@ -152,7 +154,7 @@ def Step.run : Step → TxnM Raw String Out
     discard <| runWriteBool (.upsert pairs (taken id)) rfl
     return .flag false
 
-def stepsTxn (steps : List Step) : TxnM Raw String (List Out) :=
+def stepsTxn (steps : List Step) : TxnM Sql.State String (List Out) :=
   steps.mapM Step.run
 
 /-! ## Calls at random -/
@@ -329,7 +331,7 @@ def runJson (name : String) (events : List Event) : Json :=
   Json.mkObj [("run", name), ("events", .arr (events.map eventJson).toArray)]
 
 /-- Whether the model allows the run, from the empty tables. -/
-def allows (events : List Event) : Bool := StoreTrace.allows stepsTxn (Raw.empty schema) events
+def allows (events : List Event) : Bool := StoreTrace.allows stepsTxn (Sql.State.empty schema) events
 
 /-! ## Against PostgreSQL -/
 
@@ -352,7 +354,7 @@ answers differ. -/
 def sequential (pg : Lanes.Postgres.Database) (seed calls : Nat) :
     IO (List Event × List String) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
-  let mut db := Raw.empty schema
+  let mut db := Sql.State.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
   for id in [0:calls + 1] do
@@ -384,7 +386,7 @@ def concurrent (pg : Lanes.Postgres.Database) (seed rounds : Nat) : IO (List Eve
 /-- Run `Postgres.LiveStage` until `COMMIT` (holding the open transaction) and return an IO action that
 sends the final `COMMIT`, closes the session, and returns the `Outcome`. -/
 def stepUntilCommit (s : Wire) :
-    Nat → Lanes.Postgres.LiveStage.Step .write Raw String (List Out) →
+    Nat → Lanes.Postgres.LiveStage.Step .write Sql.State String (List Out) →
     IO (IO (Outcome String (List Out)))
   | 0, next => finish s next
   | _ + 1, next@(.send _ (.commit ..)) => finish s next
@@ -395,7 +397,7 @@ def stepUntilCommit (s : Wire) :
     stepUntilCommit s fuel (stage.next .serializable {} [] false false reply)
 where
   finish (s : Wire)
-      (next : Lanes.Postgres.LiveStage.Step .write Raw String (List Out)) :
+      (next : Lanes.Postgres.LiveStage.Step .write Sql.State String (List Out)) :
       IO (IO (Outcome String (List Out))) :=
     return do
       let attempt ← match next with
@@ -490,7 +492,7 @@ lanes_data structure MarkRow where
   table lanes_marks key id
 
 lanes_data schema MarksDb where
-  marks : Rows lanes_marks
+  marks : lanes_marks
 
 def marks : Table := lanes_marks.table
 
@@ -535,15 +537,15 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
     ("typed store ids: no id was given twice", given.eraseDups.length == given.length),
     ("typed store ids: every id is positive", given.all (0 < ·))]
 
-/-- Compare v0.1 `DbM` / `SqlOp` execution on real PostgreSQL (1-RTT `DbM.both`, `RETURNING`,
+/-- Compare v0.1 `DbM` / `Sql.Op` execution on real PostgreSQL (1-RTT `DbM.both`, `RETURNING`,
 `= ANY`, tuple keyset scan, aggregates, `patch`, `updateWhere`,
 `deleteWhere`, `QueryM.rawSql`) against Lean's pure `DbM.runViaSql` reference model. -/
 
-local instance (priority := high) : Lanes.Db.Tables Unit := .unstored _
+local instance (priority := high) : Lanes.Db.DbState Unit := .vacuous _
 
 def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   let pg ← Lanes.Postgres.Database.open { pool := ← Lanes.Postgres.Pool.new cfg }
-  let initRaw : Lanes.Db.Raw := Lanes.Db.Raw.empty [items, pairs]
+  let initRaw : Lanes.Db.Sql.State := Lanes.Db.Sql.State.empty [items, pairs]
   let okReset ← (reset cfg).toBaseIO
   unless okReset matches .ok [] do
     pg.close.block
@@ -551,12 +553,12 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
   let r1 : Row := [.int 1, .text "t1", .int 10, .bytes ⟨#[0, 1, 255]⟩, .bool true, .text "hi"]
   let r2 : Row := [.int 2, .text "t2", .int 10, .null, .bool false, .null]
   let r3 : Row := [.int 3, .text "t3", .int 20, .bytes .empty, .bool true, .text "bye"]
-  let wOp {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β × Unit) :
+  let wOp {β : Type} (sql : Sql.Op) (decode : Sql.Result → Except String β) (eval : Unit → β × Unit) :
       Lanes.Db.TxnM Unit String β :=
-    Lanes.Db.DbM.write rfl (.unstored { sql, decode, eval }) .pure
-  let rOp {eff : Lanes.Db.Effect} {β : Type} (sql : SqlOp) (decode : SqlResult → Except String β) (eval : Unit → β) :
+    Lanes.Db.DbM.write rfl (.vacuous { sql, decode, eval }) .pure
+  let rOp {eff : Lanes.Db.Effect} {β : Type} (sql : Sql.Op) (decode : Sql.Result → Except String β) (eval : Unit → β) :
       Lanes.Db.DbM eff Unit String β :=
-    Lanes.Db.DbM.read (.unstored { sql, decode, eval }) .pure
+    Lanes.Db.DbM.read (.vacuous { sql, decode, eval }) .pure
   let writeProg : Lanes.Db.TxnM Unit String
       (Bool × Bool × Bool × Option Row × Option Row × List Row × List Row × Option Row × Nat) := do
     let i1 ← wOp (.insert items r1) (fun | .bool b => .ok b | _ => .error "bool") (fun _ => (true, ()))
@@ -576,7 +578,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
     let delCnt ← wOp (.deleteWhere items false (.atom 0 (.eq (.int 999))))
       (fun | .count n => .ok n | _ => .error "count") (fun _ => (0, ()))
     return (i1, i2, i3, rep, pat, upd, locked, del, delCnt)
-  let readProg : Lanes.Db.QueryM Unit String (List Row × Nat × Bool × Lanes.Db.AggResult × List Row) := do
+  let readProg : Lanes.Db.QueryM Unit String (List Row × Nat × Bool × Lanes.Db.Sql.AggResult × List Row) := do
     let (many, cnt) ← Lanes.Db.DbM.both
       (rOp (.scan { table := items, where_ := .atom 0 (.anyOf [.int 1, .int 2]), orderBy := [{ column := 0 }], limit := 10 })
         (fun | .rows rs => .ok rs | _ => .error "rows") (fun _ => []))

@@ -119,7 +119,7 @@ abbrev W := State Nat × Clock
 def held (w : W) : Option (Held Nat) := w.1.held
 
 def faults (cfg : Config := small) (horizon : Nat := 9) :=
-  let m : Check.Model (W × Nat) (Option In) := {
+  let m : Check.Machine (W × Nat) (Option In) := {
     init := [(({}, { service := (metadata 0).start }), 0)]
     next := fun ((s, d), crashes) =>
       let ins := (samples cfg horizon [3, 9] [1] d).filterMap fun x =>
@@ -151,7 +151,7 @@ def answering (cfg : Config := small) (horizon : Nat := 22) :=
   Check.search
     { init := [({}, { service := (metadata 9).start })]
       next := fun (s, d) => (samples cfg horizon [9, 12] [0, 1] d).filterMap fun x =>
-        (take cfg 9 true s d x).map (x, ·) : Check.Model W In }
+        (take cfg 9 true s d x).map (x, ·) : Check.Machine W In }
     [ .always "once credentials are held, some are handed out at every moment" fun w =>
         w.2.busy || w.2.service.server.isEmpty ||
           (current cfg w.1 w.2.now).isSome,
@@ -191,6 +191,6 @@ def tests (_ : Unit) : List (String × Bool) :=
 
 set_option compiler.extract_closed false in
 def report (_ : Unit) : String :=
-  faults.renderModel (fun _ => "") reprStr ++ "\n" ++ answering.renderModel (fun _ => "") reprStr
+  faults.render (fun _ => "") reprStr ++ "\n" ++ answering.render (fun _ => "") reprStr
 
 end Checks.Refresh

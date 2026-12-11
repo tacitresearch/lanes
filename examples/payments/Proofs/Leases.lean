@@ -80,7 +80,7 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
 
 theorem placeOrder_grew (key : String) (order amount : Int64) (m : Moment) (db : ShopDb) :
     (placeOrder key order amount).wp (fun _ db' => Grew db db') m db := by
-  unfold placeOrder Keys.once Keys.check Keys.record
+  unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record
   rw [DbM.bind_eq, DbM.wp_bind, DbM.bind_eq, DbM.wp_bind, DbM.bind_eq, DbM.wp_bind,
     TableRef.wp_get, placed_ref, ShopDb.placedRef_getMap]
   cases hget : db.placed.get key with
@@ -317,8 +317,8 @@ theorem charges_empty (id : Int64) : (charges.ref.getMap ShopDb.empty).get id = 
 never a repeat refused. -/
 theorem stripe_records (config : Config) (maxDeliveries : Nat) :
     Lease.Records (stripe maxDeliveries) fun a => decide (config.lease.classify a = .ok) :=
-  (Lease.records (K := Jobs.Run) (Lanes.Events.bounded maxDeliveries (Effects.server Payments.lifecycle))
-    Effects.Answer.isRefused (fun a => !a.isRefused) (fun a h => by simp [h])).read
+  (Lease.records (K := Jobs.Run) (Lanes.Outside.Events.bounded maxDeliveries (Outside.Resource.server Payments.lifecycle))
+    Outside.Resource.Answer.isRefused (fun a => !a.isRefused) (fun a h => by simp [h])).read
       Stripe.Answer.modelled _ fun t ht => by
         cases t with
         | made id status => exact ⟨.made id status, rfl, rfl⟩
@@ -329,7 +329,7 @@ theorem stripe_records (config : Config) (maxDeliveries : Nat) :
 section Workers
 
 variable {F R : Type} [BEq (F ⊕ Lease.Of Charge)] [LawfulBEq (F ⊕ Lease.Of Charge)]
-  (config : Config) (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
+  (config : Config) (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
   (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) (workers : Nat)
   (answers : Held → Nat → List Stripe.Answer) (todo : List F)
   (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)

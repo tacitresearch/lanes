@@ -19,7 +19,7 @@ after, and `lake test` compares them with the function again.
 
 namespace LanesTests.Oracle.Service.Migrations
 
-open Lanes Lanes.Db Lanes.Find LanesTests.Oracle.Service.Typed
+open Lanes Lanes.Db Lanes.Db.Sql Lanes.Find LanesTests.Oracle.Service.Typed
 
 def notes : Table :=
   { name := "lanes_notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
@@ -79,14 +79,14 @@ def Case.after (c : Case) : Schema := c.migration.schema c.before
 and one not in ASCII against `||`. -/
 def pools : Pools := { ints := [-1, 0, 1, 9223372036854775807], texts := ["", "a", "é"] }
 
-def Case.databases (c : Case) : List Raw :=
+def Case.databases (c : Case) : List Sql.State :=
   let p := Migration.Problem.of c.migration [] [] c.before (only := c.only) (pools := pools)
   ((Migration.selections p.candidates c.rows_max).filter p.keyedSel).map p.dbOf
 
 def tablesJson (schema : Schema) (rows : String → List Row) : Json :=
   .arr (schema.map fun t => Json.arr #[.str t.name, .arr ((rows t.name).map rowJson).toArray]).toArray
 
-def runJson (c : Case) (db : Raw) (after : List (Table × List Row)) : Json :=
+def runJson (c : Case) (db : Sql.State) (after : List (Table × List Row)) : Json :=
   .mkObj [("case", .str c.name), ("sql", .str c.sql), ("before", tablesJson c.before db.rows),
     ("after", tablesJson c.after fun n => ((after.find? (·.1.name == n)).map (·.2)).getD [])]
 

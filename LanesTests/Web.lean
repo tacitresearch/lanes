@@ -35,7 +35,7 @@ lanes_data structure WebCounterRow where
   table counters key id
 
 lanes_data schema WebCounterDb where
-  counters : Rows counters
+  counters
 
 def incCounterTxn : TxnM WebCounterDb String Nat := do
   let cur := (← WebCounterDb.countersRef.get 0).map (·.n) |>.getD 0
@@ -43,7 +43,7 @@ def incCounterTxn : TxnM WebCounterDb String Nat := do
   discard <| WebCounterDb.countersRef.upsert { id := 0, n := next }
   return next.toNatClampNeg
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def counterRouter : Router WebCounterDb String (TxnM WebCounterDb String) :=
@@ -55,10 +55,10 @@ def counterRouter : Router WebCounterDb String (TxnM WebCounterDb String) :=
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun r => some fun _ _ _ =>
-            Db.Program.Of.map .response <|
+            Db.Workflow.Of.map .response <|
               if r.path == ["bad"] then .done (.text "bad" 400)
               else do
-                match ← RouteProgram.runCmd incCounterTxn with
+                match ← RouteM.runCmd incCounterTxn with
                 | .ok n => return .text s!"{n}"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
@@ -123,11 +123,11 @@ def slugRouter : Router Unit String (TxnM Unit String) :=
           policy := { csrf := false, securityHeaders := false }
           matchPath := fun _ => true
           match? := fun request => some fun _ _ _ =>
-            Db.Program.Of.map .response <|
+            Db.Workflow.Of.map .response <|
               match echoSlug.match? request with
               | some (slug, _) => .done (.text slug.text)
               | none => do
-                match ← RouteProgram.runCmd (pure () : TxnM Unit String Unit) with
+                match ← RouteM.runCmd (pure () : TxnM Unit String Unit) with
                 | .ok () => return .text "ok"
                 | .aborted e | .unknown e => return .text e 500
                 | .failed e => return .text e.describe 500 }] } :
@@ -185,7 +185,7 @@ lanes_data structure BankAcct where
   table accounts key id
 
 lanes_data schema BankDb where
-  accounts : Rows accounts
+  accounts
 
 def getBalTxn (k : Nat) : TxnM BankDb String Nat := do
   return (← BankDb.accountsRef.get (Int64.ofNat k)).map (·.balance.toNatClampNeg) |>.getD 100
@@ -207,7 +207,7 @@ def bankRouter : Router BankDb String (TxnM BankDb String) :=
           (fun k () _ () =>
             match k.text.toNat? with
             | some n => do
-              match ← RouteProgram.runCmd (getBalTxn n) with
+              match ← RouteM.runCmd (getBalTxn n) with
               | .ok b => return .text s!"<span>{b}</span>"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
@@ -219,7 +219,7 @@ def bankRouter : Router BankDb String (TxnM BankDb String) :=
                   (ctx.request.field? "dst").bind String.toNat?,
                   (ctx.request.field? "amount").bind String.toNat? with
             | some s, some d, some a => do
-              match ← RouteProgram.runCmd (transferTxn s d a) with
+              match ← RouteM.runCmd (transferTxn s d a) with
               | .ok (.ok b) => return .text s!"<span>{b}</span>"
               | .ok (.error msg) => return .text msg
               | .aborted e | .unknown e => return .text e 500

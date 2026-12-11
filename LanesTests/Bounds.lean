@@ -14,6 +14,8 @@ conflicts for each job claimed, with 1 to 8 claimers on one jobs table (`LanesTe
 
 namespace LanesTests.Bounds
 
+open scoped Lanes.Testing.VacuousDb
+
 open Lanes Lanes.Http Lanes.Postgres
 open LanesTests.HttpPieces (filler chunks fastest ms atMost)
 

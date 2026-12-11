@@ -47,16 +47,16 @@ end Stage
 def DbFrontier.batch_max : Nat := 16
 
 /-- The next executable frontier of a `DbM` computation at a given `Moment`. -/
-inductive DbFrontier (eff : Effect) (S E α : Type) [Tables S] where
+inductive DbFrontier (eff : Effect) (S E α : Type) [DbState S] where
   | done (res : Except E α)
   | needId (k : Int64 → DbM eff S E α)
-  | batch (ops : List SqlOp) (resume : List SqlResult → Except String (DbM eff S E α))
+  | batch (ops : List Sql.Op) (resume : List Sql.Result → Except String (DbM eff S E α))
 
 /-- Collect the next independent SQL batch from a `DbM` tree, coalescing nested read-only `bothK`
 branches up to `DbFrontier.batch_max` operations for 1-RTT extended-query pipelining (both in
 `QueryM` and when lifted into `TxnM` via `DbM.liftQuery`) while preserving exact left-to-right
 `freshId` slot ordering and abort precedence. -/
-def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
+def DbFrontier.collect {eff : Effect} {S E α : Type} [DbState S] (m : Moment) :
     DbM eff S E α → DbFrontier eff S E α
   | .pure a => .done (.ok a)
   | .abort e => .done (.error e)
@@ -94,10 +94,10 @@ def DbFrontier.collect {eff : Effect} {S E α : Type} [Tables S] (m : Moment) :
 
 /-- Two batches of reads side by side go out as one batch when together they are at most
 `batch_max` operations. -/
-theorem DbFrontier.collect_both_fits {eff : Effect} {S E α β γ : Type} [Tables S] (m : Moment)
+theorem DbFrontier.collect_both_fits {eff : Effect} {S E α β γ : Type} [DbState S] (m : Moment)
     {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
-    {opsL opsR : List SqlOp} {resL : List SqlResult → Except String (DbM eff S E β)}
-    {resR : List SqlResult → Except String (DbM eff S E γ)}
+    {opsL opsR : List Sql.Op} {resL : List Sql.Result → Except String (DbM eff S E β)}
+    {resR : List Sql.Result → Except String (DbM eff S E γ)}
     (hl : collect m l = .batch opsL resL) (hrt : collect m r = .batch opsR resR)
     (hreadsL : opsL.all (!·.writes) = true) (hreadsR : opsR.all (!·.writes) = true)
     (hfit : opsL.length + opsR.length ≤ batch_max) :
@@ -106,10 +106,10 @@ theorem DbFrontier.collect_both_fits {eff : Effect} {S E α β γ : Type} [Table
   exact ⟨_, rfl⟩
 
 /-- Past `batch_max` operations together, the left batch goes out alone. -/
-theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [Tables S] (m : Moment)
+theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [DbState S] (m : Moment)
     {l : DbM eff S E β} {r : DbM eff S E γ} (k : β × γ → DbM eff S E α)
-    {opsL opsR : List SqlOp} {resL : List SqlResult → Except String (DbM eff S E β)}
-    {resR : List SqlResult → Except String (DbM eff S E γ)}
+    {opsL opsR : List Sql.Op} {resL : List Sql.Result → Except String (DbM eff S E β)}
+    {resR : List Sql.Result → Except String (DbM eff S E γ)}
     (hl : collect m l = .batch opsL resL) (hrt : collect m r = .batch opsR resR)
     (hover : batch_max < opsL.length + opsR.length) :
     ∃ resume, collect m (.bothK l r k) = .batch opsL resume := by
@@ -118,9 +118,9 @@ theorem DbFrontier.collect_both_over {eff : Effect} {S E α β γ : Type} [Table
 
 /-! ## Live tracking (`watchQuery` + `lanes_announced` via `RETURNING`) -/
 
-/-- Rewrite a write `SqlOp` on a live table to include `RETURNING` columns so exact row changes
+/-- Rewrite a write `Sql.Op` on a live table to include `RETURNING` columns so exact row changes
 are captured for `lanes_announced` without extra round-trips. -/
-def liveSqlOp (liveTables : List String) (o : SqlOp) : SqlOp :=
+def liveSqlOp (liveTables : List String) (o : Sql.Op) : Sql.Op :=
   if liveTables.isEmpty then o
   else match o with
     | .patch t k sets false =>
@@ -135,8 +135,8 @@ def liveSqlOp (liveTables : List String) (o : SqlOp) : SqlOp :=
     | .insert .. | .upsert .. | .update .. | .patch _ _ _ true
     | .updateWhere _ _ true _ | .delete _ _ true | .deleteWhere _ true _ => o
 
-/-- Map a `SqlResult` returned by `liveSqlOp liveTables orig` back to the shape `orig` expects. -/
-private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
+/-- Map a `Sql.Result` returned by `liveSqlOp liveTables orig` back to the shape `orig` expects. -/
+private def projectLiveSqlResult (orig : Sql.Op) (res : Sql.Result) : Sql.Result :=
   match orig, res with
   | .patch _ _ _ false, .row (some _) => .bool true
   | .patch _ _ _ false, .row none => .bool false
@@ -148,12 +148,12 @@ private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
 
 /-- Fold a batch of `(origOp, execOp, result)` into `(projectedResults, newChanges, newSeen, newSpans)`. -/
 @[no_expose] def foldSqlBatch (trackChanges trackSpans : Bool)
-    (seen : Option Seen) (ops : List (SqlOp × SqlOp × SqlResult)) :
-    List SqlResult × List Change × Option Seen × List Span :=
+    (seen : Option Seen) (ops : List (Sql.Op × Sql.Op × Sql.Result)) :
+    List Sql.Result × List Change × Option Seen × List Span :=
   let (projsRev, csRev, seen', spRev) :=
     ops.foldl (init := ([], [], seen, [])) fun (ps, cs, sn, sps) (orig, execOp, res) =>
       let proj := projectLiveSqlResult orig res
-      let old (t : Table) (key : Row) := sn.bind (·.change t key)
+      let old (t : Sql.Table) (key : Sql.Row) := sn.bind (·.change t key)
       let cs' := if trackChanges then (execOp.changes old res res.returned).reverse ++ cs else cs
       let sn' := sn.map (·.after execOp res res.returned)
       let sps' := if trackSpans then orig.spans.reverse ++ sps else sps
@@ -163,12 +163,12 @@ private def projectLiveSqlResult (orig : SqlOp) (res : SqlResult) : SqlResult :=
 /-- Live-capable `DbM` attempt stage: supports both regular `QueryM`/`TxnM` (announcing writes
 touching `liveTables` into `lanes_announced` before `COMMIT`) and `watchQuery` (capturing
 `pg_current_snapshot()` at `BEGIN` and read `Span`s) with typed domain abort `E`. -/
-inductive LiveStage (eff : Effect) (S E α : Type) [Tables S] where
+inductive LiveStage (eff : Effect) (S E α : Type) [DbState S] where
   | snapshot (t : DbM eff S E α)
-  | single (orig execOp : SqlOp) (resume : List SqlResult → Except String (DbM eff S E α))
+  | single (orig execOp : Sql.Op) (resume : List Sql.Result → Except String (DbM eff S E α))
       (slot : Nat) (changed : List Change) (seen : Option Seen) (spans : List Span)
       (version : Option Version)
-  | batch (ops : List (SqlOp × SqlOp)) (resume : List SqlResult → Except String (DbM eff S E α))
+  | batch (ops : List (Sql.Op × Sql.Op)) (resume : List Sql.Result → Except String (DbM eff S E α))
       (slot : Nat) (changed : List Change) (seen : Option Seen) (spans : List Span)
       (version : Option Version)
   | announce (a : α) (spans : List Span) (version : Option Version)
@@ -177,23 +177,23 @@ inductive LiveStage (eff : Effect) (S E α : Type) [Tables S] where
 
 namespace LiveStage
 
-inductive Step (eff : Effect) (S E α : Type) [Tables S] where
+inductive Step (eff : Effect) (S E α : Type) [DbState S] where
   | send (request : Request) (stage : LiveStage eff S E α)
   | needId (slot : Nat) (k : Int64 → DbM eff S E α) (inTx : Bool)
       (changed : List Change) (seen : Option Seen) (spans : List Span) (version : Option Version)
   | done (attempt : Attempt E (α × Option Version × List Span))
 
-def stageError {eff : Effect} {S E α : Type} [Tables S] :
+def stageError {eff : Effect} {S E α : Type} [DbState S] :
     LiveStage eff S E α → Attempt E (α × Option Version × List Span)
   | .commit .. => .unknown
   | .rollback ended => ended
   | .snapshot _ | .single .. | .batch .. | .announce .. => .dropped
 
-def isCommit {eff : Effect} {S E α : Type} [Tables S] : LiveStage eff S E α → Bool
+def isCommit {eff : Effect} {S E α : Type} [DbState S] : LiveStage eff S E α → Bool
   | .commit .. => true
   | .snapshot _ | .single .. | .batch .. | .announce .. | .rollback _ => false
 
-def stopped {eff : Effect} {S E α : Type} [Tables S] (inTx : Bool)
+def stopped {eff : Effect} {S E α : Type} [DbState S] (inTx : Bool)
     (ended : Attempt E (α × Option Version × List Span)) : Step eff S E α :=
   if !inTx then .done ended
   else match ended with
@@ -201,8 +201,8 @@ def stopped {eff : Effect} {S E α : Type} [Tables S] (inTx : Bool)
     | ended => .send .rollback (.rollback ended)
 
 /-- Send `pairs` as one request, which opens the transaction at `iso` unless `inTx`. -/
-def sendOps {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (inTx : Bool)
-    (pairs : List (SqlOp × SqlOp)) (resume : List SqlResult → Except String (DbM eff S E α))
+def sendOps {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (inTx : Bool)
+    (pairs : List (Sql.Op × Sql.Op)) (resume : List Sql.Result → Except String (DbM eff S E α))
     (slot : Nat) (changed : List Change) (seen : Option Seen) (spans : List Span)
     (version : Option Version) : Step eff S E α :=
   match pairs with
@@ -215,7 +215,7 @@ def sendOps {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (inTx : 
     let req := .batch (if inTx then none else some iso) (pairs.map fun (_, e) => Sql.sqlOpStatement e)
     .send req (.batch pairs resume slot changed seen spans version)
 
-def advance {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)
+def advance {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (m : Moment)
     (liveTables : List String) (trackChanges : Bool) (inTx : Bool) (slot : Nat)
     (changed : List Change) (seen : Option Seen) (spans : List Span) (version : Option Version)
     (t : DbM eff S E α) : Step eff S E α :=
@@ -236,16 +236,16 @@ def advance {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Mom
       sendOps iso inTx (ops.map fun o => (o, if trackChanges then liveSqlOp liveTables o else o))
         resume slot changed seen spans version
 
-def begin {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)
+def begin {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (m : Moment)
     (liveTables : List String) (t : DbM eff S E α) : Step eff S E α :=
   let trackChanges := iso == .serializable && !liveTables.isEmpty
   let seen : Option Seen := if trackChanges then some [] else none
   advance iso m liveTables trackChanges false 0 [] seen [] none t
 
-def beginWatch {S E α : Type} [Tables S] (t : QueryM S E α) : Step .read S E α :=
+def beginWatch {S E α : Type} [DbState S] (t : QueryM S E α) : Step .read S E α :=
   .send (.beginThen .serializableReadOnly Live.snapshot) (.snapshot t)
 
-def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment)
+def next {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (m : Moment)
     (liveTables : List String) (trackChanges trackSpans : Bool) :
     LiveStage eff S E α → Reply → Step eff S E α
   | .snapshot t, reply =>
@@ -285,11 +285,11 @@ def next {eff : Effect} {S E α : Type} [Tables S] (iso : Isolation) (m : Moment
   | .rollback ended, _ => .done ended
 
 /-- No stage waits for the `ROLLBACK` of an attempt that committed. -/
-def Open {eff : Effect} {S E α : Type} [Tables S] : LiveStage eff S E α → Prop
+def Open {eff : Effect} {S E α : Type} [DbState S] : LiveStage eff S E α → Prop
   | .rollback (.committed _) => False
   | _ => True
 
-def Step.Open {eff : Effect} {S E α : Type} [Tables S] : Step eff S E α → Prop
+def Step.Open {eff : Effect} {S E α : Type} [DbState S] : Step eff S E α → Prop
   | .send _ stage => stage.Open
   | .needId .. | .done _ => True
 
@@ -299,7 +299,7 @@ def Begins (iso : Isolation) : Request → Prop
   | .batch i _ => i = some iso
   | .begin _ | .statement _ | .commit | .rollback => False
 
-variable {eff : Effect} {S E α : Type} [Tables S]
+variable {eff : Effect} {S E α : Type} [DbState S]
 
 theorem stopped_open {inTx : Bool} {ended : Attempt E (α × Option Version × List Span)}
     (h : ∀ v, ended ≠ .committed v) : (stopped (eff := eff) (S := S) inTx ended).Open := by
@@ -308,8 +308,8 @@ theorem stopped_open {inTx : Bool} {ended : Attempt E (α × Option Version × L
   · trivial
   · cases ended <;> simp_all [Step.Open, Open]
 
-theorem sendOps_open (iso : Isolation) (inTx : Bool) (pairs : List (SqlOp × SqlOp))
-    (resume : List SqlResult → Except String (DbM eff S E α)) (slot : Nat) (changed : List Change)
+theorem sendOps_open (iso : Isolation) (inTx : Bool) (pairs : List (Sql.Op × Sql.Op))
+    (resume : List Sql.Result → Except String (DbM eff S E α)) (slot : Nat) (changed : List Change)
     (seen : Option Seen) (spans : List Span) (version : Option Version) :
     (sendOps iso inTx pairs resume slot changed seen spans version).Open := by
   unfold sendOps
@@ -402,7 +402,7 @@ private theorem through_error {E A : Type} {r : Reply} {ended : Attempt E A}
   simp only [Stage.through] at h
   split at h <;> cases h <;> simp
 
-private theorem replySqlOp_error {E A : Type} {o : SqlOp} {r : Reply} {ended : Attempt E A}
+private theorem replySqlOp_error {E A : Type} {o : Sql.Op} {r : Reply} {ended : Attempt E A}
     (h : Sql.replySqlOp o r = .error ended) : ∀ a, ended ≠ .committed a := by
   intro a
   simp only [Sql.replySqlOp] at h
@@ -412,7 +412,7 @@ private theorem replySqlOp_error {E A : Type} {o : SqlOp} {r : Reply} {ended : A
     · cases h; simp
   all_goals (cases h; simp)
 
-private theorem replyBatch_error {E A : Type} {ops : List SqlOp} {r : Reply} {ended : Attempt E A}
+private theorem replyBatch_error {E A : Type} {ops : List Sql.Op} {r : Reply} {ended : Attempt E A}
     (h : Sql.replyBatch ops r = .error ended) : ∀ a, ended ≠ .committed a := by
   intro a
   simp only [Sql.replyBatch] at h

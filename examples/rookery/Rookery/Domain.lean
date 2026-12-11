@@ -62,13 +62,13 @@ abbrev sessionsTable : TableCodec Int64 Auth.Rows.SessionRow :=
   { c with table := { c.table with live := true } }
 
 lanes_data schema RookeryDb where
-  members : Rows members
-  posts : Rows posts
-  follows : Rows follows
-  windows : Rows windows
-  apiKeys : Rows (Keys.Entry.tableCodec "api_keys")
-  failures : Rows (Auth.Rows.Failures.tableCodec {})
-  sessions : Rows sessionsTable
+  members
+  posts
+  follows
+  windows
+  apiKeys : (IdempotencyKeys.Entry.tableCodec "api_keys")
+  failures : (Auth.Rows.Failures.tableCodec {})
+  sessions : sessionsTable
 
 def migrations : List Db.Migration :=
   [Db.Migration.ofSchema "0001_initial" RookeryDb.schema [.createSequence]]
@@ -101,8 +101,8 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
--- Leaves one slot for the viewer in `ColOf.anyOf`'s `Scan.in_max` (512) author filter.
-def maxFollowed : Nat := Scan.in_max - 1
+-- Leaves one slot for the viewer in `Column.anyOf`'s `Sql.Scan.in_max` (512) author filter.
+def maxFollowed : Nat := Sql.Scan.in_max - 1
 
 /-! ## Typed errors, actions, and replies -/
 
@@ -160,7 +160,7 @@ lanes_data inductive ActReply where
   | noSuchAccount
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
 
-def apiKeysCodec : Keys RookeryDb ActReply :=
+def apiKeysCodec : IdempotencyKeys RookeryDb ActReply :=
   { ref := RookeryDb.apiKeysRef
     payload := Jobs.Payload.json }
 
@@ -303,11 +303,12 @@ def deleteTxn (n : String) (postId : Int64) : TxnM RookeryDb RookeryError ActRep
 
 def followTxn (n whom : String) : TxnM RookeryDb RookeryError ActReply := do
   if whom = n then return .followed
-  let (((me?, target?), existing?), current) ← DbM.liftQuery
-    (DbM.both
-      (DbM.both (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.membersRef.get whom))
-        (RookeryDb.followsRef.get (n, whom)))
-      (RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed))
+  let (me?, target?, existing?, current) ← DbM.liftQuery <|
+    DbM.both4
+      (RookeryDb.membersRef.get n)
+      (RookeryDb.membersRef.get whom)
+      (RookeryDb.followsRef.get (n, whom))
+      (RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed)
   if existing?.isSome then return .followed
   if me?.isNone || target?.isNone then return .noSuchAccount
   if current.length ≥ maxFollowed then return .followLimit

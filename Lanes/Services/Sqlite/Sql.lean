@@ -45,6 +45,7 @@ answers mean, pure, so that the driver decides nothing.
 namespace Lanes.Sqlite.Sql
 
 open Lanes.Db
+open Lanes.Db.Sql
 
 def quote (name : String) : String := "\"" ++ name.replace "\"" "\"\"" ++ "\""
 
@@ -63,7 +64,7 @@ def catalogType : Ty → String
 
 /-! ## Values -/
 
-def param : Db.Value → Sqlite.Value
+def param : Db.Sql.Value → Sqlite.Value
   | .null => .null
   | .int i => .int i
   | .bytes b => .blob b
@@ -71,7 +72,7 @@ def param : Db.Value → Sqlite.Value
   | .bool b => .int (if b then 1 else 0)
 
 /-- A value of a column, from SQLite's; `none` if it is not one. -/
-def decode (c : Db.Column) : Sqlite.Value → Option Db.Value
+def decode (c : Db.Sql.Column) : Sqlite.Value → Option Db.Sql.Value
   | .null => if c.nullable then some .null else none
   | .int i =>
     match c.ty with
@@ -93,7 +94,7 @@ def decodeCols (t : Table) (cols : List Nat) (r : Array Sqlite.Value) : Option R
 /-- A statement being written: its parameters so far. -/
 abbrev Build := StateM (Array Sqlite.Value)
 
-private def arg (v : Db.Value) : Build String := do
+private def arg (v : Db.Sql.Value) : Build String := do
   modify (·.push (param v))
   return s!"?{(← get).size}"
 
@@ -189,16 +190,16 @@ theorem committed_retried {E A : Type} {a : A} {r : Answer} {attempts_max n : Na
 
 /-! ## A value reads back from its parameter -/
 
-theorem decode_param (c : Db.Column) (v : Db.Value) (h : c.admits v = true) :
+theorem decode_param (c : Db.Sql.Column) (v : Db.Sql.Value) (h : c.admits v = true) :
     decode c (param v) = some v := by
   cases v with
-  | null => simpa [param, decode, Db.Column.admits] using h
-  | int i => cases hc : c.ty <;> simp_all [param, decode, Db.Column.admits, Db.Value.hasTy]
-  | bytes b => cases hc : c.ty <;> simp_all [param, decode, Db.Column.admits, Db.Value.hasTy]
-  | text s => cases hc : c.ty <;> simp_all [param, decode, Db.Column.admits, Db.Value.hasTy]
-  | bool b => cases hc : c.ty <;> cases b <;> simp_all [param, decode, Db.Column.admits, Db.Value.hasTy]
+  | null => simpa [param, decode, Db.Sql.Column.admits] using h
+  | int i => cases hc : c.ty <;> simp_all [param, decode, Db.Sql.Column.admits, Db.Sql.Value.hasTy]
+  | bytes b => cases hc : c.ty <;> simp_all [param, decode, Db.Sql.Column.admits, Db.Sql.Value.hasTy]
+  | text s => cases hc : c.ty <;> simp_all [param, decode, Db.Sql.Column.admits, Db.Sql.Value.hasTy]
+  | bool b => cases hc : c.ty <;> cases b <;> simp_all [param, decode, Db.Sql.Column.admits, Db.Sql.Value.hasTy]
 
-theorem mapM_decode (cs : List Db.Column) (r : Row) (hlen : r.length = cs.length)
+theorem mapM_decode (cs : List Db.Sql.Column) (r : Row) (hlen : r.length = cs.length)
     (h : (cs.zip r).all (fun (c, v) => c.admits v) = true) :
     (cs.zip (r.map param)).mapM (fun (c, v) => decode c v) = some r := by
   induction cs generalizing r with
@@ -216,7 +217,7 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
   simp only [Table.admits, Bool.and_eq_true, beq_iff_eq] at h
   simp [decodeRow, h.1.1, mapM_decode t.columns r h.1.1 h.1.2]
 
-/-! ## Rich v0.1 `SqlOp` compilation and decoding -/
+/-! ## Rich v0.1 `Sql.Op` compilation and decoding -/
 
 /-- Translate a SQL `LIKE` pattern (`%` / `_`, all other chars literal) into a case-sensitive
 SQLite `GLOB` pattern (`*` / `?`, escaping `*`, `?`, `[`). -/
@@ -230,7 +231,7 @@ private def likeToGlob (pat : String) : String :=
     | '[' => ['[', '[', ']']
     | c => [c]
 
-private def sqlCondSql (t : Table) (pre : String) : Nat × SqlCond → Build String
+private def sqlCondSql (t : Table) (pre : String) : Nat × Sql.Cond → Build String
   | (n, .isNull) => return s!"{pre}{colName t n} IS NULL"
   | (n, .isNotNull) => return s!"{pre}{colName t n} IS NOT NULL"
   | (n, .eq v) => return s!"{pre}{colName t n} = {← arg v}"
@@ -246,9 +247,9 @@ private def sqlCondSql (t : Table) (pre : String) : Nat × SqlCond → Build Str
     let ps ← vs.mapM arg
     return s!"{pre}{colName t n} IN ({", ".intercalate ps})"
 
-/-- Lower `SqlWhere` to SQLite boolean SQL, wrapping `NOT` in `COALESCE(..., 0)` so SQL's
+/-- Lower `Sql.Where` to SQLite boolean SQL, wrapping `NOT` in `COALESCE(..., 0)` so SQL's
 three-valued `NULL` logic matches Lean's two-valued `!(w.holds r)`. -/
-private def sqlWhereSql (t : Table) (pre : String) : SqlWhere → Build String
+private def sqlWhereSql (t : Table) (pre : String) : Sql.Where → Build String
   | .true_ => return "1 = 1"
   | .atom col cond => sqlCondSql t pre (col, cond)
   | .and a b => do return s!"({← sqlWhereSql t pre a} AND {← sqlWhereSql t pre b})"
@@ -269,7 +270,7 @@ private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build Stri
     return s!"({lhs}) {op} ({rhs})"
 
 private def richWhereParts (t : Table) (pre : String)
-    (where_ : SqlWhere) (keyset : Option KeysetBound := none) : Build (List String) := do
+    (where_ : Sql.Where) (keyset : Option KeysetBound := none) : Build (List String) := do
   let mut parts : List String := []
   if where_ != .true_ then
     parts := parts ++ [← sqlWhereSql t pre where_]
@@ -277,7 +278,7 @@ private def richWhereParts (t : Table) (pre : String)
     parts := parts ++ [← keysetSql t pre kb]
   return parts
 
-private def richOrderSql (s : RichScan) : Build String := do
+private def richOrderSql (s : Sql.Scan) : Build String := do
   let specs := s.orderBy.map fun sp =>
     let dir := match sp.order with | .asc => "ASC NULLS FIRST" | .desc => "DESC NULLS LAST"
     s!"{colName s.table sp.column} {dir}"
@@ -286,10 +287,10 @@ private def richOrderSql (s : RichScan) : Build String := do
   return s!" ORDER BY {", ".intercalate (specs ++ pkTie)} LIMIT {lim}"
 
 /-- Deduplicate column assignments keeping the last write per column (matching `applySets`). -/
-private def dedupSets (sets : List (Nat × Db.Value)) : List (Nat × Db.Value) :=
+private def dedupSets (sets : List (Nat × Db.Sql.Value)) : List (Nat × Db.Sql.Value) :=
   sets.foldl (fun acc (n, v) => (acc.filter (·.1 != n)) ++ [(n, v)]) []
 
-private def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Value)) : Build (List String) :=
+private def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Sql.Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
     let sameKey ← eqs t "o." (keyCols t) k
@@ -299,8 +300,8 @@ private def noClashPatch (t : Table) (k : Row) (eff : List (Nat × Db.Value)) : 
       | none => return s!"o.{colName t n} = {quote t.name}.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({" AND ".intercalate colEqs}))"
 
-private def noClashUpdateWhere (t : Table) (where_ : SqlWhere)
-    (eff : List (Nat × Db.Value)) : Build (List String) :=
+private def noClashUpdateWhere (t : Table) (where_ : Sql.Where)
+    (eff : List (Nat × Db.Sql.Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
   touched.mapM fun i => do
     let sameKey := " AND ".intercalate ((keyCols t).map fun n => s!"o1.{colName t n} = o2.{colName t n}")
@@ -317,19 +318,19 @@ private def noClashUpdateWhere (t : Table) (where_ : SqlWhere)
       | none => return s!"o1.{colName t n} = o2.{colName t n}"
     return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o1 JOIN {quote t.name} AS o2 ON NOT ({sameKey}) WHERE (({w1}) OR ({w2})) AND ({" AND ".intercalate colEqs}))"
 
-private def sqlWhereHasAnyOf : SqlWhere → Bool
+private def sqlWhereHasAnyOf : Sql.Where → Bool
   | .true_ => false
   | .atom _ (.anyOf _) => true
   | .atom _ _ => false
   | .and a b | .or a b => sqlWhereHasAnyOf a || sqlWhereHasAnyOf b
   | .not w => sqlWhereHasAnyOf w
 
-private def sqlOpHasAnyOf : SqlOp → Bool
+private def sqlOpHasAnyOf : Sql.Op → Bool
   | .scan s | .count s | .exists_ s | .aggregate s _ _ => sqlWhereHasAnyOf s.where_
   | .updateWhere _ _ _ where_ | .deleteWhere _ _ where_ => sqlWhereHasAnyOf where_
   | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete .. => false
 
-private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
+private def sqlOpSql (o : Sql.Op) (trackLive : Bool := false) : Build String :=
   match o with
   | .get t k => do
     return selectSql t [← eqs t "" (keyCols t) k] ""
@@ -396,23 +397,23 @@ private def sqlOpSql (o : SqlOp) (trackLive : Bool := false) : Build String :=
     let retClause := if returning || trackLive then columnList t else "1"
     return s!"DELETE FROM {quote t.name}{whereClause parts} RETURNING {retClause}"
 
-/-- Compiled SQLite statement for a valid `SqlOp`. -/
-@[no_expose] def sqlOpStatement (o : SqlOp) (trackLive : Bool := false) : Statement :=
+/-- Compiled SQLite statement for a valid `Sql.Op`. -/
+@[no_expose] def sqlOpStatement (o : Sql.Op) (trackLive : Bool := false) : Statement :=
   let (sql, params) := (sqlOpSql o trackLive).run #[]
   { sql, params, prepare := !sqlOpHasAnyOf o }
 
 private def sortByPk (t : Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt
 
-/-- The sum of the high and low halves of `SqlOp.aggregate`'s SQL, or `none` past `Int64` (where
-`SqlOp.exec` fails with `SqlOp.overflows`). -/
+/-- The sum of the high and low halves of `Sql.Op.aggregate`'s SQL, or `none` past `Int64` (where
+`Sql.Op.exec` fails with `Sql.Op.overflows`). -/
 def exactSum (hi lo : Int64) : Option Int64 :=
   let s := hi.toInt * 2 ^ 32 + lo.toInt
   if fitsInt64 s then some (Int64.ofInt s) else none
 
-/-- Decode SQLite rows for `sqlOpStatement o trackLive`, returning `(SqlResult, returnedRows)`. -/
-@[no_expose] def decodeSqlOp (o : SqlOp) (trackLive : Bool) (rows : Array (Array Sqlite.Value)) :
-    Option (SqlResult × List Row) :=
+/-- Decode SQLite rows for `sqlOpStatement o trackLive`, returning `(Sql.Result, returnedRows)`. -/
+@[no_expose] def decodeSqlOp (o : Sql.Op) (trackLive : Bool) (rows : Array (Array Sqlite.Value)) :
+    Option (Sql.Result × List Row) :=
   match o with
   | .get t _ =>
     match rows.toList with
@@ -498,9 +499,9 @@ def exactSum (hi lo : Int64) : Option Int64 :=
     else
       some (.count rows.size, [])
 
-/-- Classify and decode a SQLite answer for a `SqlOp`. -/
-def replySqlOp {E A : Type} (o : SqlOp) (trackLive : Bool) (r : Answer) :
-    Except (Attempt E A) (SqlResult × List Row) :=
+/-- Classify and decode a SQLite answer for a `Sql.Op`. -/
+def replySqlOp {E A : Type} (o : Sql.Op) (trackLive : Bool) (r : Answer) :
+    Except (Attempt E A) (Sql.Result × List Row) :=
   match classify r with
   | .rows rows =>
     match decodeSqlOp o trackLive rows with

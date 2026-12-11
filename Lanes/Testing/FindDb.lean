@@ -17,6 +17,7 @@ public import Std.Data.HashSet
 namespace Lanes.Find
 
 open Lanes.Db
+open Lanes.Db.Sql
 
 /-- A row that may be in a table, and whether it is, once that is decided. -/
 structure Cell where
@@ -95,7 +96,7 @@ def showKey (t : Table) (k : Row) : String := ", ".intercalate (k.map showValue)
 
 /-- The rows of a database. A row of `other` that is not in it is not printed, and one not in
 `other` is marked. -/
-def showDb (tables : List Group) (db : Lanes.Db.Raw) (other : Lanes.Db.Raw := db) : List String :=
+def showDb (tables : List Group) (db : Lanes.Db.Sql.State) (other : Lanes.Db.Sql.State := db) : List String :=
   tables.flatMap fun g => (db.rows g.table.name).map fun r =>
     (if (other.rows g.table.name).contains r then "" else "* ") ++ s!"{g.table.name} {showRow g.table r}"
 
@@ -109,7 +110,7 @@ def idStream (ids : List Int64) : Nat → Int64 :=
 
 /-- A concrete typed database satisfying `cs` on which a `DbM .write` handler commits a post-state
 violating `cs`. -/
-structure Counterexample {S E Q A : Type} [Lanes.Db.Tables S] (h : Moment → Q → DbM .write S E A)
+structure Counterexample {S E Q A : Type} [Lanes.Db.DbState S] (h : Moment → Q → DbM .write S E A)
     (cs : List (Lanes.Db.Invariant S)) where
   before : S
   moment : Moment
@@ -144,7 +145,7 @@ def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) 
     { now_ms := now_ms[i]?.getD (now_ms.headD 0), seed := seeds[i]?.getD (seeds.headD 0) }
 
 /-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`. -/
-structure Problem (S Q A : Type) [Lanes.Db.Tables S] (E : Type := String) where
+structure Problem (S Q A : Type) [Lanes.Db.DbState S] (E : Type := String) where
   handler : Moment → Q → DbM .write S E A
   invariants : List (Lanes.Db.Invariant S)
   dbs : List S
@@ -159,7 +160,7 @@ structure Problem (S Q A : Type) [Lanes.Db.Tables S] (E : Type := String) where
 
 namespace Problem
 
-variable {S Q A E : Type} [Lanes.Db.Tables S] (p : Problem S Q A E)
+variable {S Q A E : Type} [Lanes.Db.DbState S] (p : Problem S Q A E)
 
 abbrev Found := Tally (Counterexample p.handler p.invariants)
 

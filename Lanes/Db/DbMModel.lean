@@ -15,11 +15,13 @@ aborted, failed, or refused calls leave the database unchanged. -/
 
 namespace Lanes.Db.DbM
 
+open Lanes.Db.Sql
+
 open Lanes.Model
 
-namespace Store
+namespace Semantics
 
-/-! ## Polymorphic GADT `SERIALIZABLE` store specification (`Store.spec` & `Store.sqlSpec`) -/
+/-! ## Polymorphic GADT `SERIALIZABLE` store specification (`Semantics.spec` & `Semantics.sqlSpec`) -/
 
 /-- Durable committed database state. -/
 structure Snapshot (D : Type) where
@@ -49,31 +51,31 @@ inductive Step {D E : Type} {Cmd : Type → Type} (exec : Exec D E Cmd) (clear :
       Step exec clear w .crash { db := clear w.db }
 
 /-- Commands of `h` run by `DbM.run` on the typed state. -/
-def leanExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
+def leanExec {S E : Type} [DbState S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
     Exec S E Cmd := fun cmd m ids db =>
   some (((h.run cmd).run m ids 0 db).map fun (a, db', _) => (a, db'))
 
 /-- Commands of `h` run by `DbM.runViaSql` on the raw database; a refused or failed run is
 neither a commit nor a typed abort. -/
-def sqlExec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
-    Exec Raw E Cmd := fun cmd m ids raw =>
+def sqlExec {S E : Type} [DbState S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) :
+    Exec Sql.State E Cmd := fun cmd m ids raw =>
   match (h.run cmd).runViaSql m ids 0 raw with
   | .ok (a, raw', _) => some (.ok (a, raw'))
   | .error (.aborted e) => some (.error e)
   | .error (.sql _) => none
 
 /-- Store-level `Lanes.Model.Spec` for `h : CmdHandler S E Cmd` starting from `initDb`. -/
-def spec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initDb : S) :
+def spec {S E : Type} [DbState S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initDb : S) :
     Spec (Snapshot S) (Event Cmd) where
   init w := w = { db := initDb }
-  Tr := Step (leanExec h) Tables.clearUnlogged
+  Tr := Step (leanExec h) DbState.clearUnlogged
 
 /-- SQL-level store `Spec` running every `DbM` command via `DbM.runViaSql` from raw `initRaw`. -/
-def sqlSpec {S E : Type} [Tables S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initRaw : Raw) :
-    Spec (Snapshot Raw) (Event Cmd) where
+def sqlSpec {S E : Type} [DbState S] {Cmd : Type → Type} (h : CmdHandler S E Cmd) (initRaw : Sql.State) :
+    Spec (Snapshot Sql.State) (Event Cmd) where
   init w := w = { db := initRaw }
-  Tr := Step (sqlExec h) (·.clearUnlogged (Tables.schema S))
+  Tr := Step (sqlExec h) (·.clearUnlogged (DbState.schema S))
 
-end Store
+end Semantics
 
 end Lanes.Db.DbM

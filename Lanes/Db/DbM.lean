@@ -19,7 +19,7 @@ namespace Lanes.Db
 
 namespace TableRef
 
-variable {Db K V : Type} [Tables Db]
+variable {Db K V : Type} [DbState Db]
 
 def get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
     DbM eff Db E (Option V) :=
@@ -42,7 +42,7 @@ def existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause
   .read ⟨t.existsWhereOp w, .of_table t (t.existsWhere_sql_sound w)⟩ .pure
 
 def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec := .pk) (limit : Nat := Scan.limit_max) :
+    (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) :
     DbM eff Db E (List V) :=
   .read ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ .pure
 
@@ -52,23 +52,23 @@ def scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause 
   .read ⟨t.scanKeysetOp w order after? limit, .of_table t (t.scanKeyset_sql_sound w order after? limit)⟩ .pure
 
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E Int64 :=
+    (col : Column t.codec Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E Int64 :=
   .read ⟨t.sumWhereOp w col, .of_table_fails t fun hv => t.sumWhere_sql_sound w col hv henc⟩ .pure
 
 def minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option Int64) :=
+    (col : Column t.codec Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option Int64) :=
   .read ⟨t.minWhereOp w col, .of_table t fun hv => t.minWhere_sql_sound w col hv henc⟩ .pure
 
 def maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option Int64) :=
+    (col : Column t.codec Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option Int64) :=
   .read ⟨t.maxWhereOp w col, .of_table t fun hv => t.maxWhere_sql_sound w col hv henc⟩ .pure
 
 def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
+    (col : Column t.codec Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
   .read ⟨t.avgWhereOp w col, .of_table_fails t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
 
 def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
@@ -164,14 +164,14 @@ def deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) 
 end TableRef
 
 /-- A table of a schema holding no rows represents the empty map. -/
-theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : Schema)
+theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : Sql.Schema)
     (h : schema.any (·.name == c.table.name) = true) :
-    c.Represents ∅ (Lanes.Db.Raw.empty schema) where
-  holds := by simpa [Lanes.Db.Raw.holds, Lanes.Db.Raw.empty, List.any_map] using h
+    c.Represents ∅ (Sql.State.empty schema) where
+  holds := by simpa [Sql.State.holds, Sql.State.empty, List.any_map] using h
   keysMatch := fun _ hkv => by cases hkv
   rowsPerm := by
-    have hrows : (Lanes.Db.Raw.empty schema).rows c.table.name = [] := by
-      simp only [Lanes.Db.Raw.rows, Lanes.Db.Raw.empty]
+    have hrows : (Sql.State.empty schema).rows c.table.name = [] := by
+      simp only [Sql.State.rows, Sql.State.empty]
       induction schema with
       | nil => rfl
       | cons t rest ih =>
@@ -182,7 +182,7 @@ theorem TableCodec.Represents.empty {K V : Type} (c : TableCodec K V) (schema : 
           simp only
           by_cases hrest : rest.any (·.name == c.table.name) = true
           · exact ih hrest
-          · have hnone : (rest.map fun t => (t.name, ([] : List Row))).lookup c.table.name = none := by
+          · have hnone : (rest.map fun t => (t.name, ([] : List Sql.Row))).lookup c.table.name = none := by
               rw [List.lookup_eq_none_iff]
               intro p hp
               obtain ⟨t', ht', rfl⟩ := List.mem_map.mp hp

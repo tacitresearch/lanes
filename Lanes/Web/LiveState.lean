@@ -84,7 +84,7 @@ def Options.signing (o : Options) : Option Auth.Keys :=
 
 export Lanes.Db.Live (In Out State IndexedState)
 
-def footprint : Db.Live.Footprint :=
+def footprint : Db.Live.Matcher :=
   { touches := Change.touches, sees := Version.atLeast, atLeast := Version.atLeast }
 
 /-- Bucket index spec tying `Db.Live.Indexed` to `Span.buckets` and `Change.buckets`. -/

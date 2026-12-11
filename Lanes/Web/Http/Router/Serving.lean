@@ -52,7 +52,7 @@ def Lost.response : Lost → Response
   | .refused => busy
 
 /-- What a core needs to decide. -/
-structure Config (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+structure Config (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) where
   router : Router S E Cmd C A
   /-- The server's cores, among which each rate limit is divided. -/
@@ -66,13 +66,13 @@ structure Config (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
   /-- The store answers live queries. -/
   watches : Bool
 
-abbrev Program (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+abbrev RouteM (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) :=
-  RouteProgram.Of S E Cmd C A (RouteResult C A)
+  RouteM.Of S E Cmd C A (RouteResult C A)
 
-abbrev Ask (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+abbrev Ask (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) :=
-  Db.Program.Ask (QueryM S E) Cmd OffloadOp E C A
+  Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A
 
 /-- What a core holds between steps. -/
 structure State where
@@ -84,12 +84,12 @@ structure State where
   /-- The streams answers opened that are still written, by the id their request entered with. -/
   streams : Std.HashMap ReqId Stream := {}
 
-inductive Input (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+inductive Input (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) where
   /-- The gate admitted `request` under `id`. -/
   | request (id : ReqId) (request : Request)
   /-- An ask of the program of `id` was answered: `next` is what follows. -/
-  | resumed (id : ReqId) (next : Program S E Cmd C A)
+  | resumed (id : ReqId) (next : Serving.RouteM S E Cmd C A)
   /-- The connection asks for part `index` of the stream of `id`. -/
   | pull (id : ReqId) (head : Request) (index : Nat) (after : Option String)
   /-- The live machine answered the subscription request of `id`. -/
@@ -106,13 +106,13 @@ inductive Input (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
   | cancel (id : ReqId)
   | stop
 
-inductive Effect (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
+inductive Effect (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) where
   /-- Answer `id` at the gate. -/
   | answer (id : ReqId) (response : Response)
   /-- Ask the store or the world `ask` for the program of `id`, off the core if `offCore`, and
   give back `resumed id (k answer)`. -/
-  | ask {γ : Type} (id : ReqId) (ask : Ask S E Cmd C A γ) (k : γ → Program S E Cmd C A)
+  | ask {γ : Type} (id : ReqId) (ask : Ask S E Cmd C A γ) (k : γ → Serving.RouteM S E Cmd C A)
       (offCore : Bool)
   /-- The live machine answers the subscription `request` of `id`, off the core if `offCore`, and
   gives back `subscribed id response`. -/
@@ -132,7 +132,7 @@ inductive Effect (S : Type) [Tables S] (E : Type) (Cmd : Type → Type v)
   stream. -/
   | release (id : ReqId)
 
-variable {S E : Type} [Tables S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- Whether `ask` runs off the core: outside calls and CPU `compute` offload; live tokens and random
 draws run on the core. -/
@@ -152,10 +152,10 @@ def finish (s : State) (id : ReqId) : RouteResult C A → State × List (Effect 
     ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
       [.hold id src, .answer id (Response.stream status headers)])
 
-/-- The program of `id` goes on: one `Program.Of.step` (fast-forwarding `.watch` asks when the store
+/-- The program of `id` goes on: one `Workflow.Of.step` (fast-forwarding `.watch` asks when the store
 does not watch queries). -/
 def run (watches : Bool) (s : State) (id : ReqId) :
-    Program S E Cmd C A → State × List (Effect S E Cmd C A)
+    Serving.RouteM S E Cmd C A → State × List (Effect S E Cmd C A)
   | .watch q k =>
     if watches then (s, [.ask id (.watch q) k false])
     else run watches s id (k (.failed (.refused "this store does not watch queries")))

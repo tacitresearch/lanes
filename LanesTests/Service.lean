@@ -18,13 +18,13 @@ lanes_data structure Counter where
   table counters key name
 
 lanes_data schema CounterDb where
-  counters : Rows counters
+  counters
 
 deriving instance Hashable for CounterDb
 
 abbrev Q := QueryM CounterDb String
 abbrev Cmd := TxnM CounterDb String
-abbrev Eff := RouteProgram CounterDb String Cmd Http.Response
+abbrev Eff := RouteM CounterDb String Cmd Http.Response
 
 def read : Q Int64 := do
   return ((← CounterDb.countersRef.get "main").map (·.value)).getD 0
@@ -45,16 +45,16 @@ def status : Db.Outcome String α → Http.Response
 
 /-- Reads, then writes what it read plus one: two of these may write the same value. -/
 def readThenWrite : Eff := do
-  match ← RouteProgram.runQuery read with
-  | .ok value => return status (← RouteProgram.runCmd (write (value + 1)))
+  match ← RouteM.runQuery read with
+  | .ok value => return status (← RouteM.runCmd (write (value + 1)))
   | .aborted e => return status (.aborted e : Db.Outcome String Unit)
   | .failed why => return status (.failed why : Db.Outcome String Unit)
   | .unknown why => return status (.unknown why : Db.Outcome String Unit)
 
-def inOne : Eff := do return status (← RouteProgram.runCmd add)
+def inOne : Eff := do return status (← RouteM.runCmd add)
 
 /-- A transaction that reads and writes nothing. -/
-def look : Eff := do return status (← RouteProgram.runCmd (DbM.liftQuery read))
+def look : Eff := do return status (← RouteM.runCmd (DbM.liftQuery read))
 
 def routes : Service.Routes CounterDb String Cmd Unit Nat where
   cmd c := c
@@ -106,8 +106,8 @@ lanes_data structure EphemCache where
   unlogged table ephem_cache key id
 
 lanes_data schema CrashTickDb where
-  logged : Rows logged_stamps
-  ephem : Rows ephem_cache
+  logged : logged_stamps
+  ephem : ephem_cache
 
 lanes_data inductive CrashTickCmd : Type → Type where
   | stamp (at_ms : Int64) : CrashTickCmd Unit
@@ -127,11 +127,11 @@ def crashTickSub : Http.SubRouter CrashTickDb String CrashTickCmd Unit := {
   endpoints := [
     Http.Endpoint.write "stamp" (.post (.seg "stamp")) .anon Http.RoutePolicy.api
       fun () () ctx () =>
-        Http.RouteProgram.withCmd (.stamp (Int64.ofNat ctx.arrived_ms)) fun _ =>
+        Http.RouteM.withCmd (.stamp (Int64.ofNat ctx.arrived_ms)) fun _ =>
           return Http.Response.text "stamped" 201,
     Http.Endpoint.write "hold" (.post (.seg "hold")) .anon Http.RoutePolicy.api
       fun () () _ () =>
-        Http.RouteProgram.withCmd .noop fun _ =>
+        Http.RouteM.withCmd .noop fun _ =>
           return Http.Response.text "ok" 200
   ]
 }

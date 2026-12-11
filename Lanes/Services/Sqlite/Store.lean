@@ -30,6 +30,7 @@ performs.
 namespace Lanes.Sqlite.Store
 
 open Lanes.Db
+open Lanes.Db.Sql
 
 private def migrationsTable : String := "lanes_migrations"
 
@@ -121,16 +122,16 @@ structure IdsDb where
   ids : TableMap Int64 IdRow := ∅
   deriving DecidableEq, Repr
 
-@[reducible] instance : Tables IdsDb where
-  Rep db raw := idsCodec.Represents db.ids raw
+@[reducible] instance : DbState IdsDb where
+  Stores raw db := idsCodec.Represents db.ids raw
   schema := []
   clearUnlogged := id
-  rep_clearUnlogged {_ raw} h := by
+  stores_clearUnlogged {raw _} h := by
     have hr : raw.clearUnlogged [] = raw := by
       clear h
       cases raw with
       | mk ts =>
-        simp only [Raw.clearUnlogged, List.any_nil, Bool.false_eq_true, ↓reduceIte, Raw.mk.injEq]
+        simp only [Sql.State.clearUnlogged, List.any_nil, Bool.false_eq_true, ↓reduceIte, Sql.State.mk.injEq]
         induction ts with
         | nil => rfl
         | cons p rest ih => cases p; exact congrArg (_ :: ·) ih
@@ -143,8 +144,8 @@ private def ids : TableRef IdsDb Int64 IdRow where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h
-  rep_set _ _ _ _ _ hm _ _ := hm
+  stores_get _ _ h := h
+  stores_set _ _ _ _ _ hm _ _ := hm
 
 /-- Put the first id at `first`, if the table holds no row. -/
 @[no_expose] def seed (first : Nat) : TxnM IdsDb String Unit := do

@@ -53,7 +53,7 @@ instance : BEq W := instBEqOfDecidableEq
 def app (faults : Service.Faults) (said : List Said := [.made]) (ids : List Int64 := [1])
     (cfg : Lease.Config Said := cfg) (keys : Bool := true) (idleRounds : Bool := false)
     (workers : Nat := 2) (every_ms : Int64 := 0) :=
-  let service := Idempotent.server (K := Run) effects (· == Said.busy)
+  let service := Outside.Idempotent.server (K := Run) effects (· == Said.busy)
   let unkeyed := { service with receive := fun d call => service.receive d { call with request.key := none } }
   Lease.beside (E := String) q (F := Unit) (R := Unit) (fun _ => .done ()) workers cfg (fun _ => pure ())
     (table ids every_ms) (if keys then service else unkeyed) (fun _ _ => said) (faults := faults)
@@ -145,7 +145,7 @@ def liveness (faults : Service.Faults := { crashes := 1, storeUnknowns := 1 })
 def starved :=
   let app := app { storeFails := 1 }
   let model := Service.model app
-  let forever : Check.Model W L :=
+  let forever : Check.Machine W L :=
     { model with next := fun w => model.next { w with faults := { w.faults with storeFails := 1 } } }
   Check.live forever (Service.fairness app) [Lease.finishes (Lease.jobs q ·.db) 1]
 
@@ -166,7 +166,7 @@ theorem one_lease (faults : Service.Faults) (said : List Said) :
     (Queue.LeaseBound.of_all q (by decide +kernel)) (fun _ => trivial) (fun _ => Queue.LeaseKeeps.pure q ())
     fun _ => Queue.BoundKeeps.pure q ()
 
-/-- `Lease.doneAnswered` of this model: `Idempotent.server` records what `classify` reads as
+/-- `Lease.doneAnswered` of this model: `Outside.Idempotent.server` records what `classify` reads as
 `ok`, a refusal of a repeat not being one. -/
 theorem done_answered (faults : Service.Faults) (said : List Said) :
     (Service.model (app faults said)).toSpec.Invariant fun w => Lease.DoneAnswered (view w) = true :=

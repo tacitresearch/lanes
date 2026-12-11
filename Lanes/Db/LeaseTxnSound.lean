@@ -17,7 +17,7 @@ namespace Lanes.Db.Lease
 open Lanes.Db.Jobs
 open Lanes.Check hiding Verdict
 
-variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
+variable {W Db E A : Type} [DbState Db] (q : Queue Db W) (cfg : Config A)
   (onEnd : Ending W → TxnM Db E Unit) {I : Db → Prop}
 
 theorem record_preserves
@@ -39,7 +39,7 @@ theorem program_preserves (start : Start W)
     (hclaim : ∀ limit, (claimDue q cfg.jobs onEnd limit).Preserves I)
     (hfinish : ∀ job verdict answer, (finish q cfg.jobs onEnd job verdict answer onAnswer).Preserves I) :
     Service.Preserves I
-      (program q cfg onEnd start onAnswer) := by
+      (workflow q cfg onEnd start onAnswer) := by
   cases start with
   | round limit =>
     refine ⟨hclaim limit, fun o => ?_⟩
@@ -52,7 +52,7 @@ theorem program_preserves (start : Start W)
 
 /-- **Lease-fencing of `onAnswer`**: when `finishWith` returns `false` (for example on a stale
 lease), `finish` commits `(false, db₁, i₁)` without executing `onAnswer`. -/
-theorem finish_uncounted {W S E A : Type} [Tables S] (q : Queue S W) (cfg : Jobs.Config)
+theorem finish_uncounted {W S E A : Type} [DbState S] (q : Queue S W) (cfg : Jobs.Config)
     (onEnd : Ending W → TxnM S E Unit) (job : Job W) (verdict : Verdict) (answer : Option A)
     (onAnswer : Job W → A → Verdict → TxnM S E Unit)
     {m : Moment} {ids : Nat → Int64} {i i₁ : Nat} {db db₁ : S}
@@ -69,7 +69,7 @@ theorem finish_uncounted {W S E A : Type} [Tables S] (q : Queue S W) (cfg : Jobs
 
 section Keeps
 
-variable {W S E : Type} [Tables S] (q : Queue S W) [q.payload.Lawful] (cfg : Jobs.Config)
+variable {W S E : Type} [DbState S] (q : Queue S W) [q.payload.Lawful] (cfg : Jobs.Config)
   {onEnd : Ending W → TxnM S E Unit}
 
 omit [q.payload.Lawful] in
@@ -179,7 +179,7 @@ end Keeps
 
 section Leases
 
-variable {W S E : Type} [Tables S] (q : Queue S W)
+variable {W S E : Type} [DbState S] (q : Queue S W)
   (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
     q.ref.clashes (m.update id (fun _ => r')).2 v = q.ref.clashes m v)
   (cfg : Jobs.Config) {onEnd : Ending W → TxnM S E Unit}
@@ -211,7 +211,7 @@ theorem LeaseSafe.of_keeps {β : Type} {t : TxnM S E β} (h : q.LeaseKeeps t) :
     LeaseSafe q t := fun m ids i db a db' i' hwell hnc hlb hrun =>
   h m ids i db a db' i' hwell hnc (fun id raw hget => (hlb id raw hget).1) hrun
 
-theorem lease_max_room : lease_max + Scan.limit_max + 1 < 2 ^ 63 := by decide
+theorem lease_max_room : lease_max + Sql.Scan.limit_max + 1 < 2 ^ 63 := by decide
 
 variable {q} in
 /-- Leases that are not negative, in a table that fits, are within `lease_max`. -/
@@ -290,7 +290,7 @@ theorem claimDue_run (limit : Nat) {m : Moment} {fresh : Nat → Int64} {i : Nat
     {jobs : List (Job W)} {i' : Nat}
     (hrun : (claimDue q cfg onEnd limit).run
       m fresh i db = .ok (jobs, db', i')) :
-    ∃ ids i₁, ids.length ≤ Scan.limit_max ∧
+    ∃ ids i₁, ids.length ≤ Sql.Scan.limit_max ∧
       (claimEach q cfg onEnd (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
         .ok (jobs, db', i') := by
   unfold claimDue at hrun
@@ -378,7 +378,7 @@ end Leases
 
 section Done
 
-variable {W S E : Type} [Tables S] (q : Queue S W) (cfg : Jobs.Config)
+variable {W S E : Type} [DbState S] (q : Queue S W) (cfg : Jobs.Config)
   {onEnd : Ending W → TxnM S E Unit}
 
 theorem nowMs_keepsDone : q.KeepsDone (DbM.nowMs : TxnM S E Int64) := by

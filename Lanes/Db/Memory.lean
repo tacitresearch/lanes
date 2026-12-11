@@ -16,6 +16,8 @@ public import Lanes.Db.Version
 
 namespace Lanes.Db.Memory
 
+open Lanes.Db.Sql
+
 /-- The ids between the first of one call and the first of another. -/
 def block : Nat := 256
 
@@ -33,7 +35,7 @@ private def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
 def next_max : Nat := 2 ^ 55 - 8
 
 structure State where
-  db : Raw
+  db : Sql.State
   /-- The number of the next call. A process's calls are numbered from where it begins, so that
   no other process gives their ids. -/
   next : Nat
@@ -77,9 +79,9 @@ end Held
 
 /-- Execute a `DbM` purely through `op.sql` + `op.decode` in one pass, capturing exact live
 `Change`s and read `Span`s along with the number of `freshId`s consumed. -/
-def runDbMTracked {eff : Effect} {S E α : Type} [Tables S] (trackChanges : Bool)
+def runDbMTracked {eff : Effect} {S E α : Type} [DbState S] (trackChanges : Bool)
     (moment : Moment) (ids : Nat → Int64) :
-    DbM eff S E α → Nat → Raw → Except (SqlError E) (α × Raw × Nat × List Change × List Span)
+    DbM eff S E α → Nat → Sql.State → Except (SqlError E) (α × Sql.State × Nat × List Change × List Span)
   | .pure a, i, db => .ok (a, db, i, [], [])
   | .abort e, _, _ => .error (.aborted e)
   | .moment k, i, db => runDbMTracked trackChanges moment ids (k moment) i db
@@ -126,7 +128,7 @@ def idAt (next idx : Nat) : Int64 := Int64.ofNat (first (next + idx / block) + i
 
 /-- A transaction's one attempt on what the store holds: how it ended, the changes it made, and
 what the store holds after, the call's blocks of ids taken. -/
-def Held.txn {S E α : Type} [Tables S] (trackChanges : Bool) (moment : Moment) (t : TxnM S E α)
+def Held.txn {S E α : Type} [DbState S] (trackChanges : Bool) (moment : Moment) (t : TxnM S E α)
     (h : Held) : Attempt E α × List Change × Held :=
   match runDbMTracked trackChanges moment (idAt h.state.next) t 0 h.state.db with
   | .error e => (ended (.error e), [], h)
@@ -138,7 +140,7 @@ def Held.txn {S E α : Type} [Tables S] (trackChanges : Bool) (moment : Moment) 
 
 /-- A live query's one attempt on `db` after `commits` commits: its answer, the count as its
 version, and the spans it read. -/
-def watched {S E α : Type} [Tables S] (q : QueryM S E α) (moment : Moment) (db : Raw) (commits : Nat) :
+def watched {S E α : Type} [DbState S] (q : QueryM S E α) (moment : Moment) (db : Sql.State) (commits : Nat) :
     Attempt E (α × Version × List Span) :=
   ended ((runDbMTracked false moment (fun _ => 0) q 0 db).map
     fun (a, _, _, _, spans) => (a, Version.ofCount commits, spans))

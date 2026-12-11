@@ -18,7 +18,7 @@ is set) plus service hardening regression checks for PostgreSQL, Redis, SQLite, 
 
 namespace LanesTests.StoreParity
 
-open Lanes Lanes.Db
+open Lanes Lanes.Db Lanes.Db.Sql
 
 /-! ## Compile-time guards -/
 
@@ -53,7 +53,7 @@ lanes_data structure ParityItem where
     unique index byTag on tag
 
 lanes_data schema ParityItemsDb where
-  items : Rows parity_items
+  items : parity_items
 
 inductive ParityReq where
   | insert (item : ParityItem)
@@ -210,9 +210,9 @@ def sqliteHardeningTests : List (String × Bool) :=
   let nocaseTextDef : Lanes.Sqlite.Store.HeldTable :=
     { table := "flags", withoutRowid := true, strict := true,
       sql := goodSql.replace "COLLATE BINARY" "COLLATE NOCASE" }
-  let inOp : SqlOp := .scan {
+  let inOp : Sql.Op := .scan {
     table := t, where_ := .atom 1 (.anyOf [.text "a", .text "b"]), limit := 10 }
-  let getOp : SqlOp := .get t [.int 1]
+  let getOp : Sql.Op := .get t [.int 1]
   [ ("sqlite: indexesDiff passes when all secondary and unique indexes match",
       (Lanes.Sqlite.Store.indexesDiff [t] good).isEmpty),
     ("sqlite: indexesDiff catches missing indexes and non-unique index where unique is required",
@@ -311,7 +311,7 @@ lanes_data structure ParityAccount where
     index byBalance on balance
 
 lanes_data schema ParityDb where
-  accounts : Rows dbm_accounts
+  accounts : dbm_accounts
 
 inductive ParityDomainErr where
   | refused (code : Nat)
@@ -372,35 +372,35 @@ def dbmParityLive : IO (List (String × Bool)) := do
     trace := recPush "contains99" (← runQ (ref.contains 999)) trace
     trace := recPush "getMany" (← runQ (ref.getMany [104, 102, 999, 101])) trace
     -- 3. WhereClause: eq, ne, lt/le/gt/ge, isNull, isNotNull, like (incl. trailing \), ilike, anyOf, and/or/not (incl. NOT on NULL)
-    trace := recPush "isNull" (← runQ (ref.scanWhere (ColOf.isNull cTag))) trace
-    trace := recPush "isNotNull" (← runQ (ref.countWhere (ColOf.isNotNull cTag))) trace
-    trace := recPush "like" (← runQ (ref.scanWhere (ColOf.like cName "Ali%"))) trace
-    trace := recPush "likeSlash" (← runQ (ref.scanWhere (ColOf.like cName "Cara\\"))) trace
-    trace := recPush "ilike" (← runQ (ref.scanWhere (ColOf.ilike cName "ali%"))) trace
-    trace := recPush "ilikeSlash" (← runQ (ref.scanWhere (ColOf.ilike cName "cara\\"))) trace
-    trace := recPush "ne" (← runQ (ref.scanWhere (ColOf.ne cName "Bob"))) trace
-    trace := recPush "anyOf" (← runQ (ref.scanWhere (ColOf.anyOf cId [101, 103]))) trace
-    trace := recPush "anyEmpty" (← runQ (ref.scanWhere (ColOf.anyOf cId []))) trace
-    trace := recPush "range" (← runQ (ref.scanWhere ((ColOf.ge cBal 100).and (ColOf.lt cBal 300)))) trace
-    trace := recPush "notEq" (← runQ (ref.scanWhere (WhereClause.not (ColOf.eq cName "Alice")))) trace
-    trace := recPush "notOnNull" (← runQ (ref.scanWhere (WhereClause.not (ColOf.isNotNull cTag)))) trace
+    trace := recPush "isNull" (← runQ (ref.scanWhere (Column.isNull cTag))) trace
+    trace := recPush "isNotNull" (← runQ (ref.countWhere (Column.isNotNull cTag))) trace
+    trace := recPush "like" (← runQ (ref.scanWhere (Column.like cName "Ali%"))) trace
+    trace := recPush "likeSlash" (← runQ (ref.scanWhere (Column.like cName "Cara\\"))) trace
+    trace := recPush "ilike" (← runQ (ref.scanWhere (Column.ilike cName "ali%"))) trace
+    trace := recPush "ilikeSlash" (← runQ (ref.scanWhere (Column.ilike cName "cara\\"))) trace
+    trace := recPush "ne" (← runQ (ref.scanWhere (Column.ne cName "Bob"))) trace
+    trace := recPush "anyOf" (← runQ (ref.scanWhere (Column.anyOf cId [101, 103]))) trace
+    trace := recPush "anyEmpty" (← runQ (ref.scanWhere (Column.anyOf cId []))) trace
+    trace := recPush "range" (← runQ (ref.scanWhere ((Column.ge cBal 100).and (Column.lt cBal 300)))) trace
+    trace := recPush "notEq" (← runQ (ref.scanWhere (WhereClause.not (Column.eq cName "Alice")))) trace
+    trace := recPush "notOnNull" (← runQ (ref.scanWhere (WhereClause.not (Column.isNotNull cTag)))) trace
     -- 4. OrderBy (including nullable ASC NULLS FIRST / DESC NULLS LAST) + KeysetCursor
-    let ordBalDesc := (ColOf.desc cBal) ++ (ColOf.asc cName)
+    let ordBalDesc := (Column.desc cBal) ++ (Column.asc cName)
     trace := recPush "orderDesc" (← runQ (ref.scanWhere .true_ ordBalDesc 3)) trace
-    trace := recPush "orderTagAsc" (← runQ (ref.scanWhere .true_ (ColOf.asc cTag) 10)) trace
-    trace := recPush "orderTagDesc" (← runQ (ref.scanWhere .true_ (ColOf.desc cTag) 10)) trace
-    trace := recPush "keysetAsc" (← runQ (ref.scanKeyset .true_ (ColOf.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc false)) 10)) trace
-    trace := recPush "keysetAscInc" (← runQ (ref.scanKeyset .true_ (ColOf.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc true)) 10)) trace
-    trace := recPush "keyset2" (← runQ (ref.scanKeyset .true_ ((ColOf.asc cBal) ++ (ColOf.asc cId))
+    trace := recPush "orderTagAsc" (← runQ (ref.scanWhere .true_ (Column.asc cTag) 10)) trace
+    trace := recPush "orderTagDesc" (← runQ (ref.scanWhere .true_ (Column.desc cTag) 10)) trace
+    trace := recPush "keysetAsc" (← runQ (ref.scanKeyset .true_ (Column.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc false)) 10)) trace
+    trace := recPush "keysetAscInc" (← runQ (ref.scanKeyset .true_ (Column.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc true)) 10)) trace
+    trace := recPush "keyset2" (← runQ (ref.scanKeyset .true_ ((Column.asc cBal) ++ (Column.asc cId))
       (some (KeysetCursor.of2 cBal 100 cId 101 .asc false)) 2)) trace
     -- 5. Aggregates on populated table
     trace := recPush "sum" (← runQ (ref.sumWhere .true_ cBal)) trace
     trace := recPush "min" (← runQ (ref.minWhere .true_ cBal)) trace
     trace := recPush "max" (← runQ (ref.maxWhere .true_ cBal)) trace
     trace := recPush "avg" (← runQ (ref.avgWhere .true_ cBal)) trace
-    trace := recPush "existsAct" (← runQ (ref.existsWhere (ColOf.eq cAct false))) trace
+    trace := recPush "existsAct" (← runQ (ref.existsWhere (Column.eq cAct false))) trace
     -- 6. DbM.both + Moment / nowMs
-    let bothRes ← runQ (DbM.both (E := String) (ref.countWhere (ColOf.eq cAct true)) (DbM.both DbM.nowMs (ref.get 101)))
+    let bothRes ← runQ (DbM.both (E := String) (ref.countWhere (Column.eq cAct true)) (DbM.both DbM.nowMs (ref.get 101)))
     let bothOk := match bothRes with
       | .ok (3, (tNow, some a)) => a == a1 && tNow.toInt > 0
       | _ => false
@@ -408,14 +408,14 @@ def dbmParityLive : IO (List (String × Bool)) := do
     -- 7. RETURNING writes + duplicate-column SetClause (last write wins)
     trace := recPush "repRet" (← runT (ref.replaceReturning { a1 with balance := 120 })) trace
     trace := recPush "patchRet" (← runT (ref.patchReturning 102
-      ((ColOf.setCol cBal 1) ++ (ColOf.setCol cBal 275) ++ (ColOf.setCol cTag (some "gold"))))) trace
-    trace := recPush "patchMiss" (← runT (ref.patch 999 (ColOf.setCol cBal 1))) trace
-    trace := recPush "updWhere" (← runT (ref.updateWhere (ColOf.eq cAct false)
-      ((ColOf.setCol cBal 999) ++ (ColOf.setCol cBal 75)))) trace
-    trace := recPush "updWhereCnt" (← runT (ref.updateWhereCount (ColOf.ge cBal 275) (ColOf.setCol cAct false))) trace
+      ((Column.setCol cBal 1) ++ (Column.setCol cBal 275) ++ (Column.setCol cTag (some "gold"))))) trace
+    trace := recPush "patchMiss" (← runT (ref.patch 999 (Column.setCol cBal 1))) trace
+    trace := recPush "updWhere" (← runT (ref.updateWhere (Column.eq cAct false)
+      ((Column.setCol cBal 999) ++ (Column.setCol cBal 75)))) trace
+    trace := recPush "updWhereCnt" (← runT (ref.updateWhereCount (Column.ge cBal 275) (Column.setCol cAct false))) trace
     -- 8. Typed abort rolls back earlier write in same txn
     let abortTxn : TxnM ParityDb ParityDomainErr Unit := do
-      discard <| ref.patch 101 (ColOf.setCol cBal 99999)
+      discard <| ref.patch 101 (Column.setCol cBal 99999)
       DbM.abort (.refused 409)
     trace := recPushE "aborted" (← runT abortTxn) trace
     trace := recPush "afterAbort" (← runQ (ref.get 101)) trace
@@ -439,13 +439,13 @@ def dbmParityLive : IO (List (String × Bool)) := do
     -- 10. Live watchQuery + deleteReturning + deleteWhere + deleteWhereCount + listener verification
     let watched ← watchQ (ref.get (E := String) 101)
     trace := recPush "delRet" (← runT (ref.deleteReturning 103)) trace
-    trace := recPush "delWhere" (← runT (ref.deleteWhere (ColOf.eq cAct false))) trace
-    trace := recPush "delWhereCnt" (← runT (ref.deleteWhereCount (ColOf.eq cName "freshA"))) trace
+    trace := recPush "delWhere" (← runT (ref.deleteWhere (Column.eq cAct false))) trace
+    trace := recPush "delWhereCnt" (← runT (ref.deleteWhereCount (Column.eq cName "freshA"))) trace
     trace := recPush "delOne" (← runT (ref.delete 101)) trace
     -- 11. SUM and AVG at each Int64 bound and one past it
     let recAgg {α : Type} [Repr α] (label : String) (r : Outcome String α) (acc : List String) : List String :=
       acc ++ [s!"{label}:{match r with | .ok v => reprStr v | _ => "failed"}"]
-    let edge := ColOf.like cName "edge%"
+    let edge := Column.like cName "edge%"
     let e (i b : Int64) : ParityAccount := { id := i, name := s!"edge{i}", balance := b, active := true }
     for (label, rows) in [("atMax", [e 301 (Int64.maxValue - 1), e 302 1]),
         ("pastMax", [e 303 1]), ("backInside", [e 304 (-1)]),
@@ -552,7 +552,7 @@ def live : IO (List (String × Bool)) := do
     && (match r2 with | .ok (.container _ (some t)) => t.reveal == "token-v2" | _ => false)
     && (match r3 with | .error _ => true | .ok _ => false)
 
-  -- 5. Cross-store DbM / SqlOp / MigrationOp / live announcements parity (Memory ≡ SQLite :memory: ≡ SQLite file)
+  -- 5. Cross-store DbM / Sql.Op / MigrationOp / live announcements parity (Memory ≡ SQLite :memory: ≡ SQLite file)
   let dbmResults ← dbmParityLive
 
   let base : List (String × Bool) := [

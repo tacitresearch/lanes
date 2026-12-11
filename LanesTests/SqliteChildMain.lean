@@ -14,7 +14,7 @@ threads. It says on standard output the port it listens on, and stops when stand
 
 open Lanes Lanes.Db Lanes.Http Std.Async
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def main : List String → IO UInt32

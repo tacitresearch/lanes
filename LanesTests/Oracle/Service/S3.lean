@@ -9,7 +9,7 @@ import LanesTests.S3
 The S3 client against moto's S3 (`oracles/moto`): a system calls the store through `S3.handler`,
 path-style over plain HTTP, in a bucket made for the run, with gets, puts, deletes, two puts in flight at once and a put whose
 deadline is too short to be answered; the run is checked against the object store's model
-(`ObjectStore.server`) and recorded, its calls and their answers, in `oracles/moto/s3.jsonl`.
+(`Outside.ObjectStore.server`) and recorded, its calls and their answers, in `oracles/moto/s3.jsonl`.
 -/
 
 namespace LanesTests.Oracle.Service.S3
@@ -26,14 +26,14 @@ inductive In where
 abbrev TraceItem := LanesTests.S3.Out ⊕ In
 
 /-- What the store's model sees: as `LanesTests.S3.toStep` sees it. -/
-def toStep : TraceItem → Option (Rpc.Step (ObjectStore.Request String ByteArray)
-    (ObjectStore.Answer ByteArray) Empty)
+def toStep : TraceItem → Option (Rpc.Step (Outside.ObjectStore.Request String ByteArray)
+    (Outside.ObjectStore.Answer ByteArray) Empty)
   | .inl (.call c) => c.request.modelled.map fun r => .call ⟨c.id, c.deadline_ms, r⟩
   | .inr (.reply id .unknown) => some (.reply id .unknown)
   | .inr (.reply id (.answer a)) => a.modelled.map fun a => .reply id (.answer a)
   | _ => none
 
-def model (events : List TraceItem) : Bool := ObjectStore.server.allows (events.filterMap toStep)
+def model (events : List TraceItem) : Bool := Outside.ObjectStore.server.allows (events.filterMap toStep)
 
 /-! ## The run, as JSON -/
 

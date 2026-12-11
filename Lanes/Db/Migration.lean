@@ -8,23 +8,25 @@ public import Lanes.Db.Basic
 public import Lanes.Db.Ddl
 public import Lanes.Db.MigrationText
 
-/-! A migration as a step on the rows that exist: typed `MigrationOp` AST compiling to PostgreSQL SQL, SQLite SQL, and pure Lean `Raw` transitions, plus `Migration.Keeps` and `Migration.plan`. -/
+/-! A migration as a step on the rows that exist: typed `MigrationOp` AST compiling to PostgreSQL SQL, SQLite SQL, and pure Lean `Sql.State` transitions, plus `Migration.Keeps` and `Migration.plan`. -/
 
 @[expose] public section
 
 namespace Lanes.Db
 
-namespace Raw
+open Lanes.Db.Sql
+
+namespace Sql.State
 
 /-- The database with an empty table for each of `schema` it does not hold. -/
-def create (db : Raw) (schema : Schema) : Raw :=
+def create (db : Sql.State) (schema : Schema) : Sql.State :=
   { tables := db.tables ++ ((schema.map (·.name)).eraseDups.filter (!db.holds ·)).map (·, []) }
 
 /-- Each row of the table `name`, changed by `f`. -/
-private def mapRows (name : String) (f : Row → Row) (db : Raw) : Raw :=
+private def mapRows (name : String) (f : Row → Row) (db : Sql.State) : Sql.State :=
   db.setRows name ((db.rows name).map f)
 
-end Raw
+end Sql.State
 
 /-- Compiled SQL for one migration: its statements and whether it requires non-transactional
 execution (e.g. `CREATE INDEX CONCURRENTLY`). -/
@@ -39,7 +41,7 @@ def CompiledSql.text (c : CompiledSql) : String :=
   if c.noTransaction then MigrationText.noTransactionDirective ++ "\n" ++ body else body
 
 /-- Typed migration operation AST: a single source of truth compiling to PostgreSQL SQL, SQLite SQL,
-and pure Lean `Raw` semantics. -/
+and pure Lean `Sql.State` semantics. -/
 inductive MigrationOp where
   | createTable (t : Table)
   | dropTable (name : String)
@@ -53,7 +55,7 @@ inductive MigrationOp where
   /-- Row- or index-level raw SQL step over the tables currently in `schema` (use `.createTable`,
   `.dropTable`, or `.renameTable` alongside `.rawSql` in `ops` to add, drop, or rename tables so
   `applySchema` and `applyLayout` stay in lockstep). -/
-  | rawSql (postgresSql : String) (sqliteSql : String) (leanStep : Raw → Raw)
+  | rawSql (postgresSql : String) (sqliteSql : String) (leanStep : Sql.State → Sql.State)
   | createSequence (name : String := "lanes_ids") (block : Nat := 1024)
 
 namespace MigrationOp
@@ -109,7 +111,7 @@ def applySchemaAll (ops : List MigrationOp) (before : Schema) : Schema :=
 
 /-- Layout-only effect of one `MigrationOp` on held table names (`createTable`, `dropTable`,
 `renameTable`). -/
-private def applyLayout (db : Raw) : MigrationOp → Raw
+private def applyLayout (db : Sql.State) : MigrationOp → Sql.State
   | .createTable t => db.create [t]
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
@@ -117,30 +119,30 @@ private def applyLayout (db : Raw) : MigrationOp → Raw
   | .transformRows .. | .rawSql .. | .createSequence .. => db
 
 /-- Layout-only effect of a sequence of `MigrationOp`s on held table names. -/
-@[no_expose] def applyLayoutAll (ops : List MigrationOp) (db : Raw) : Raw :=
+@[no_expose] def applyLayoutAll (ops : List MigrationOp) (db : Sql.State) : Sql.State :=
   ops.foldl applyLayout db
 
-/-- Pure Lean `Raw` transition for one `MigrationOp` given the current `schema`. -/
-private def applyDb (schema : Schema) (db : Raw) : MigrationOp → Raw
+/-- Pure Lean `Sql.State` transition for one `MigrationOp` given the current `schema`. -/
+private def applyDb (schema : Schema) (db : Sql.State) : MigrationOp → Sql.State
   | .createTable t => db.create [t]
   | .dropTable name => db.drop name
   | .renameTable oldName newName => db.rename oldName newName
-  | .addColumn table _ default _ => Raw.mapRows table (· ++ [default]) db
+  | .addColumn table _ default _ => Sql.State.mapRows table (· ++ [default]) db
   | .dropColumn table col =>
     match (schema.find? (·.name == table)).bind fun t => t.columns.findIdx? (·.name == col) with
-    | some pos => Raw.mapRows table (·.eraseIdx pos) db
+    | some pos => Sql.State.mapRows table (·.eraseIdx pos) db
     | none => db
   | .addIndex .. | .dropIndex .. | .createSequence .. => db
-  | .transformRows table fn _ _ => Raw.mapRows table fn db
+  | .transformRows table fn _ _ => Sql.State.mapRows table fn db
   | .rawSql _ _ leanStep =>
     { tables := db.tables.map fun (n, _) => (n, (leanStep db).rows n) }
 
-/-- Pure Lean `Raw` transition for a sequence of `MigrationOp`s, threading the evolving schema. -/
-@[no_expose] def applyAllGo (schema : Schema) (db : Raw) : List MigrationOp → Raw
+/-- Pure Lean `Sql.State` transition for a sequence of `MigrationOp`s, threading the evolving schema. -/
+@[no_expose] def applyAllGo (schema : Schema) (db : Sql.State) : List MigrationOp → Sql.State
   | [] => db
   | op :: rest => applyAllGo (applySchema schema op) (applyDb schema db op) rest
 
-def applyAll (before : Schema) (ops : List MigrationOp) (db : Raw) : Raw :=
+def applyAll (before : Schema) (ops : List MigrationOp) (db : Sql.State) : Sql.State :=
   applyAllGo before db ops
 
 private def indexColsSql (schema : Schema) (table : String) (idx : Index) : String :=
@@ -209,14 +211,14 @@ private def compileGo (emit : Schema → MigrationOp → List String) (schema : 
 @[no_expose] def compileSqlite (ops : List MigrationOp) (before : Schema := []) : CompiledSql :=
   { statements := (compileGo sqliteStmts before [] false ops).statements, noTransaction := false }
 
-private theorem holds_applyDb (schema : Schema) (db : Raw) (op : MigrationOp) (name : String) :
+private theorem holds_applyDb (schema : Schema) (db : Sql.State) (op : MigrationOp) (name : String) :
     (applyDb schema db op).holds name = (applyLayout db op).holds name := by
   cases op with
   | createTable t => rfl
   | dropTable n => rfl
   | renameTable o n => rfl
   | addColumn table col default _ =>
-    simp only [applyDb, applyLayout, Raw.mapRows, Raw.setRows, Raw.holds, List.any_map]
+    simp only [applyDb, applyLayout, Sql.State.mapRows, Sql.State.setRows, Sql.State.holds, List.any_map]
     congr 1
     funext p
     dsimp only [Function.comp_apply]
@@ -224,7 +226,7 @@ private theorem holds_applyDb (schema : Schema) (db : Raw) (op : MigrationOp) (n
   | dropColumn table col =>
     simp only [applyDb, applyLayout]
     split
-    · simp only [Raw.mapRows, Raw.setRows, Raw.holds, List.any_map]
+    · simp only [Sql.State.mapRows, Sql.State.setRows, Sql.State.holds, List.any_map]
       congr 1
       funext p
       dsimp only [Function.comp_apply]
@@ -233,29 +235,29 @@ private theorem holds_applyDb (schema : Schema) (db : Raw) (op : MigrationOp) (n
   | addIndex _ _ _ => rfl
   | dropIndex _ _ _ => rfl
   | transformRows table fn _ _ =>
-    simp only [applyDb, applyLayout, Raw.mapRows, Raw.setRows, Raw.holds, List.any_map]
+    simp only [applyDb, applyLayout, Sql.State.mapRows, Sql.State.setRows, Sql.State.holds, List.any_map]
     congr 1
     funext p
     dsimp only [Function.comp_apply]
     split <;> rfl
   | rawSql _ _ leanStep =>
-    simp only [applyDb, applyLayout, Raw.holds, List.any_map]
+    simp only [applyDb, applyLayout, Sql.State.holds, List.any_map]
     rfl
   | createSequence _ _ => rfl
 
-private theorem holds_congr_layout {db₁ db₂ : Raw}
+private theorem holds_congr_layout {db₁ db₂ : Sql.State}
     (h : ∀ n, db₁.holds n = db₂.holds n) (op : MigrationOp) (name : String) :
     (applyLayout db₁ op).holds name = (applyLayout db₂ op).holds name := by
   cases op with
   | createTable t =>
-    simp only [applyLayout, Raw.create, Raw.holds, List.any_append, List.any_map]
+    simp only [applyLayout, Sql.State.create, Sql.State.holds, List.any_append, List.any_map]
     have h1 := h name
     have h2 := h t.name
-    simp only [Raw.holds] at h1 h2
+    simp only [Sql.State.holds] at h1 h2
     rw [h1, show ([t].map (·.name)).eraseDups = [t.name] from rfl]
     simp [h2]
   | dropTable n =>
-    simp only [applyLayout, Raw.drop, Raw.holds]
+    simp only [applyLayout, Sql.State.drop, Sql.State.holds]
     by_cases heq : n == name
     · simp only [beq_iff_eq] at heq; subst heq
       have hf : ∀ l : List (String × List Row), (l.filter (·.1 != n)).any (·.1 == n) = false := by
@@ -282,7 +284,7 @@ private theorem holds_congr_layout {db₁ db₂ : Raw}
       rw [hf, hf]
       exact h name
   | renameTable o n =>
-    simp only [applyLayout, Raw.rename]
+    simp only [applyLayout, Sql.State.rename]
     rw [h o]
     split
     · exact h name
@@ -294,12 +296,12 @@ private theorem holds_congr_layout {db₁ db₂ : Raw}
         · exact absurd h2 hcond.2
         · rfl
       have ho1 : db₁.holds o = true := by rw [h o, ho2]
-      have hf : ∀ db : Raw, db.holds o = true →
+      have hf : ∀ db : Sql.State, db.holds o = true →
           ({ tables := (db.tables.filter (·.1 != n)).map fun (k, rs) =>
-              if k == o then (n, rs) else (k, rs) } : Raw).holds name =
+              if k == o then (n, rs) else (k, rs) } : Sql.State).holds name =
           if name == n then true else if name == o then false else db.holds name := by
         intro db hdb
-        unfold Raw.holds
+        unfold Sql.State.holds
         simp only [List.any_map]
         apply Bool.eq_iff_iff.mpr
         simp only [List.any_eq_true, List.mem_filter, Function.comp_apply, bne_iff_ne, beq_iff_eq]
@@ -330,10 +332,10 @@ private theorem holds_congr_layout {db₁ db₂ : Raw}
       rw [hf db₁ ho1, hf db₂ ho2, h name]
   | _ => exact h name
 
-theorem holds_applyAll (before : Schema) (ops : List MigrationOp) (db : Raw) (name : String) :
+theorem holds_applyAll (before : Schema) (ops : List MigrationOp) (db : Sql.State) (name : String) :
     (applyAll before ops db).holds name = (applyLayoutAll ops db).holds name := by
   unfold applyAll applyLayoutAll
-  suffices ∀ (s : Schema) (d₁ d₂ : Raw), (∀ n, d₁.holds n = d₂.holds n) →
+  suffices ∀ (s : Schema) (d₁ d₂ : Sql.State), (∀ n, d₁.holds n = d₂.holds n) →
       ∀ n, (applyAllGo s d₁ ops).holds n = (ops.foldl applyLayout d₂).holds n from
     this before db db (fun _ => rfl) name
   induction ops with
@@ -349,12 +351,12 @@ theorem holds_applyAll (before : Schema) (ops : List MigrationOp) (db : Raw) (na
 end MigrationOp
 
 /-- A typed migration backed by a sequence of `MigrationOp`s as the single source of truth
-for PostgreSQL SQL, SQLite SQL, and pure Lean `Raw` transitions/proofs. -/
+for PostgreSQL SQL, SQLite SQL, and pure Lean `Sql.State` transitions/proofs. -/
 structure Migration where
   /-- The name of its file, which a store records it under. -/
   name : String
   /-- Schema before this migration runs (used when compiling column/index ops and `apply`). -/
-  tables : Schema := []
+  before : Schema := []
   /-- Typed operations (`MigrationOp`) this migration runs. -/
   ops : List MigrationOp := []
 
@@ -365,41 +367,41 @@ variable (m : Migration)
 /-- Construct a `Migration` from a typed list of `MigrationOp`s as the single source of truth
 for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
-  { name, tables := before, ops }
+  { name, before, ops }
 
 /-- Build a Day-1 migration creating every table in `schema` (followed by any `extraOps`). -/
 def ofSchema (name : String) (schema : Schema) (extraOps : List MigrationOp := []) : Migration :=
   { name, ops := schema.map .createTable ++ extraOps }
 
 /-- Escape hatch: build a migration from raw PostgreSQL and SQLite SQL statements plus an explicit
-pure Lean `Raw → Raw` step via `MigrationOp.rawSql`. -/
-def ofRawSql (name pgSql sqSql : String) (leanStep : Raw → Raw) (before : Schema := []) :
+pure Lean `Sql.State → Sql.State` step via `MigrationOp.rawSql`. -/
+def ofRawSql (name pgSql sqSql : String) (leanStep : Sql.State → Sql.State) (before : Schema := []) :
     Migration :=
   ofOps name [.rawSql pgSql sqSql leanStep] before
 
 /-- Compile a migration to PostgreSQL SQL through `MigrationOp.compilePostgres`. -/
-private def postgresCompiled (before : Schema := m.tables) : CompiledSql :=
+private def postgresCompiled (before : Schema := m.before) : CompiledSql :=
   MigrationOp.compilePostgres m.ops before
 
 /-- Compile a migration to SQLite SQL through `MigrationOp.compileSqlite`. -/
-private def sqliteCompiled (before : Schema := m.tables) : CompiledSql :=
+private def sqliteCompiled (before : Schema := m.before) : CompiledSql :=
   MigrationOp.compileSqlite m.ops before
 
 /-- Pair `(name, postgresSqlText)` ready to pass to `Postgres.migrateOnce` / `prepare`. -/
-@[no_expose] def postgresFile (before : Schema := m.tables) : String × String :=
+@[no_expose] def postgresFile (before : Schema := m.before) : String × String :=
   (m.name, (m.postgresCompiled before).text)
 
 /-- Pair `(name, sqliteSqlText)` ready to pass to `Sqlite.Database.open`. -/
-@[no_expose] def sqliteFile (before : Schema := m.tables) : String × String :=
+@[no_expose] def sqliteFile (before : Schema := m.before) : String × String :=
   (m.name, (m.sqliteCompiled before).text)
 
 /-- The layout effect of `m` on the tables held by `db`. -/
-def applyLayout (db : Raw) : Raw :=
+def applyLayout (db : Sql.State) : Sql.State :=
   MigrationOp.applyLayoutAll m.ops db
 
 /-- The database after the migration. -/
-def apply (db : Raw) : Raw :=
-  MigrationOp.applyAll m.tables m.ops db
+def apply (db : Sql.State) : Sql.State :=
+  MigrationOp.applyAll m.before m.ops db
 
 /-- The schema after the migration. -/
 def schema (before : Schema) : Schema :=
@@ -423,7 +425,7 @@ def sqliteFiles : List Migration → (before : Schema := []) → List (String ×
 
 /-- **The obligation of a migration.** Every database `before` holds of, migrated, is one
 `after` holds of. -/
-def Keeps (before after : Raw → Prop) : Prop := ∀ db, before db → after (m.apply db)
+def Keeps (before after : Sql.State → Prop) : Prop := ∀ db, before db → after (m.apply db)
 
 /-- The migration that adds the column `c` to the table `before`, after its columns, holding
 `value` in every row: `ALTER TABLE … ADD COLUMN … DEFAULT …`. -/
@@ -431,9 +433,9 @@ def addColumn (name : String) (before : Table) (c : Column) (value : Value)
     (admits : c.admits value = true := by decide) : Migration :=
   ofOps name [.addColumn before.name c value admits] [before]
 
-theorem holds_apply (db : Raw) (name : String) :
+theorem holds_apply (db : Sql.State) (name : String) :
     (m.apply db).holds name = (m.applyLayout db).holds name :=
-  MigrationOp.holds_applyAll m.tables m.ops db name
+  MigrationOp.holds_applyAll m.before m.ops db name
 
 /-! ## The plan of a start -/
 

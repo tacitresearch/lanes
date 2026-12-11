@@ -30,8 +30,8 @@ lanes_data structure Upload where
   table uploads key owner, id
 
 lanes_data schema ShelfDb where
-  uploads : Rows uploads
-  oauthStates : Rows (Auth.Rows.OAuthStates.tableCodec {})
+  uploads
+  oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
 
 instance : Hashable ShelfDb where
   hash db := mixHash (hash db.uploads) (hash db.oauthStates)

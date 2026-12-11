@@ -23,7 +23,7 @@ lanes_data structure LiveNoteRow where
   table lanes_live_notes key id
 
 lanes_data schema LiveNotesDb where
-  notes : Rows lanes_live_notes
+  notes : lanes_live_notes
 
 def notes : TableCodec Int64 (Int64 × String) where
   table := lanes_live_notes.table
@@ -61,7 +61,7 @@ def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
     | some v => r.withHeader "lanes-version" v
     | none => r
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
@@ -72,7 +72,7 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
           (fun n () ctx () =>
             match n.text.toInt? with
             | some i => do
-              let (res, tok?) ← RouteProgram.runLiveQuery (readQ (Int64.ofInt i)) (Live.Shell.route ctx.request)
+              let (res, tok?) ← RouteM.runLiveQuery (readQ (Int64.ofInt i)) (Live.Shell.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
               | .aborted e | .unknown e => return .text e 500
@@ -83,7 +83,7 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
           (fun n () ctx () =>
             match n.text.toNat? with
             | some k => do
-              let (res, tok?) ← RouteProgram.runLiveQuery (spanQ k) (Live.Shell.route ctx.request)
+              let (res, tok?) ← RouteM.runLiveQuery (spanQ k) (Live.Shell.route ctx.request)
               match res with
               | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
               | .aborted e | .unknown e => return .text e 500
@@ -95,7 +95,7 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
           (fun (n, body) () _ () =>
             match n.text.toInt? with
             | some i => do
-              match ← RouteProgram.runCmd (writeTxn (Int64.ofInt i) body.text) with
+              match ← RouteM.runCmd (writeTxn (Int64.ofInt i) body.text) with
               | .ok () => return .text "ok"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
@@ -335,7 +335,7 @@ def serving (label : String)
         && (script.header? "etag").isSome && (script.header? "cache-control").isSome
         && ((String.fromUTF8? script.body).getD "").startsWith "// The client of live routes")]
 
-def cells : List (Option Value) :=
+def cells : List (Option Sql.Value) :=
   [none, some .null, some (.int (-5)), some (.int 9223372036854775807), some (.bytes ⟨#[0, 124, 255]⟩),
    some (.text "a|b;c~d:e é"), some (.text ""), some (.bool true), some (.bool false)]
 

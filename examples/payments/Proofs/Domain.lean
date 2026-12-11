@@ -79,7 +79,7 @@ and `ShopDb.empty` satisfies `AllKeyed ∧ Charged`. -/
 theorem first_keeps :
     migrations.foldl (fun s m => m.schema s) [] = ShopDb.schema ∧
     (∀ t ∈ ShopDb.schema,
-      (migrations.foldl (fun db m => m.apply db) (Raw.empty [])).rows t.name = []) ∧
+      (migrations.foldl (fun db m => m.apply db) (Sql.State.empty [])).rows t.name = []) ∧
     ShopInv ShopDb.empty := by
   refine ⟨by decide, ?_, shopInv_empty⟩
   intro t ht

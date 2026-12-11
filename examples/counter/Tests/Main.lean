@@ -53,7 +53,7 @@ def modelCheck : Testing.Result :=
   let report := Check.search (Check.Service.model (service config testOrigin requests faults))
     (properties config) { states_max := 250000 } Check.Service.Label.kind
   .check "counter in the service model: no request takes the count past the limit, with a crash \
-    and calls to the store failed and not answered" report (report.renderModel (fun _ => "") reprStr)
+    and calls to the store failed and not answered" report (report.render (fun _ => "") reprStr)
 
 /-! ## Pure `Loopback` front-end tests -/
 

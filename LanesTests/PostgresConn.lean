@@ -404,7 +404,7 @@ def next (w : World) : List (String × World) :=
       ++ (if w.gone then [] else [("the server leaves", tell { w with gone := true } .ended)])
       ++ (if w.stopped then [] else [("the client stops", tell { w with stopped := true } .stop)])
 
-def model (method : Method) (script : List Request) : Model World String where
+def model (method : Method) (script : List Request) : Machine World String where
   init := [initial method script]
   next := next
 
@@ -595,7 +595,7 @@ def staling : List Request := [.beginThen .serializable { sql := "boom" }, .stat
 
 /-- The session's statements may be discarded and a column's type may change; in a second
 start, the session holds the name of `rows` before the connection asks for it. -/
-def staleModel : Model World String where
+def staleModel : Machine World String where
   init :=
     let w := { initial .trust staling with meddles := true }
     [w, { w with server := { w.server with named := [(statementName "rows", "other")], meddled := true } }]

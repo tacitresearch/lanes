@@ -321,7 +321,7 @@ Trusted of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
-`Lanes/Db/IO/Backend.lean`, 171 lines\
+`Lanes/Db/IO/Backend.lean`, 173 lines\
 `Lanes/Runtime/IO/Runner.lean`, 223 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
@@ -347,7 +347,7 @@ Trusted of every C file (`native/`):
   (`Postgres.Core.hooks`, whose connections the server may write to), the thread ends once nothing
   has waited for `linger_ms`, and the next call starts another, so a memory or SQLite database
   left open does not keep its process from ending (Lean waits for every thread at exit).
-- **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.program`, its
+- **Trusted:** `App.start` starts each of an `App.Spec`'s workers on `App.Worker.workflow`, its
   prune tasks on one `Db.Pruner`, and its server on `App.Spec.handler`, and nothing else that
   writes; stopping the server stops them. So every transaction it commits is one of
   `App.Spec.alphabet`'s, which `App.Spec.invariant_sql` is about.
@@ -392,7 +392,7 @@ Trusted of every C file (`native/`):
 
 ### The store in memory
 
-`Lanes/Db/IO/Memory.lean`, 187 lines
+`Lanes/Db/IO/Memory.lean`, 189 lines
 
 - **Trusted:**
   - Each `DbM` transaction, query, live watch, and schema declaration is one `modifyGet` of the one
@@ -415,7 +415,7 @@ Trusted of every C file (`native/`):
 - **Does:** Performs the steps of a lease worker's programs (`Lanes/Db/Lease.lean`): a ticker
   starts a round when `Lease.next` allows one, and a task for each start `Lease.follow` gives.
 - **Trusted:**
-  - A program's steps are folded in order (`Db.Program.Of.fold`), each ask answered by
+  - A program's steps are folded in order (`Db.Workflow.Of.fold`), each ask answered by
     `Worker.answer`; a step that throws is answered `unknown`.
   - The starts in flight are those given to `Lease.next`: a task's followers are entered before
     it leaves.
@@ -449,7 +449,7 @@ Trusted of every C file (`native/`):
   - When `secure = true`, `SignIn.start` rejects `http://` provider URLs so client secrets and
     Bearer tokens are never sent in cleartext.
   - The state of each sign-in begun (`OAuth.subRouter` drawing 32 bytes via
-    `RouteProgram.randomBytes` and calling `OAuth.begin`) is 32 random bytes, tagged under the
+    `RouteM.randomBytes` and calling `OAuth.begin`) is 32 random bytes, tagged under the
     configured `key`.
   - It calls the URLs of the provider it was configured with.
   - `OAuth.subRouter` validates the callback purely (`Callback.validate`) and claims `ticket.state`
@@ -616,7 +616,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 `IO/Core.lean` is the one typed-store driver (`Postgres.Core`). It runs on HTTP core loops
 (`Postgres.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
 `Database.close` (`Runtime.Runner`, with `Postgres.Core.hooks`). Each holds its own slice of the pool's `max` (`Postgres.corePool`,
-`Postgres.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`SqlOp` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
+`Postgres.runnerPool`), and all share the HA multi-host `HostBook`. A job is a `DbM`/`Sql.Op` transaction (1-RTT `DbM.both` pipelining) or a pure `Script`
 (`Lanes/Services/Postgres/Script.lean`): migrations, the schema check,
 `Database.exec`, and the live poller's read and prune. `IO/Database.lean` is `Postgres.Database`,
 the store `main` chooses.
@@ -651,7 +651,7 @@ the store `main` chooses.
   - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
     snapshot every later statement of the attempt reads at, since the attempt runs at
     `SERIALIZABLE READ ONLY` (`isolationOf .read`). A write's attempt sends what
-    `Live.announcement` makes of the changes its operations' answers give (`SqlOp.changes`) as one
+    `Live.announcement` makes of the changes its operations' answers give (`Sql.Op.changes`) as one
     statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
     there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
     is below `xmin`, or below `xmax` and not in progress (`LanesTests/PostgresLiveStore.lean`).
@@ -828,15 +828,15 @@ the store `main` chooses.
 
 ### SQL compilation
 
-`Lanes/Services/Postgres/Sql.lean`, 828 lines\
-`Lanes/Services/Sqlite/Sql.lean`, 513 lines
+`Lanes/Services/Postgres/Sql.lean`, 829 lines\
+`Lanes/Services/Sqlite/Sql.lean`, 514 lines
 
-- **Does:** Compiles typed `Db.SqlOp` table operations, `WhereClause` predicates, `SetClause`
+- **Does:** Compiles typed `Db.Sql.Op` table operations, `WhereClause` predicates, `SetClause`
   assignments, DDL, and `Db.MigrationOp` schema migrations into backend SQL text and positional
   parameter arrays for PostgreSQL (`Postgres.Sql.sqlOpSql`) and SQLite (`Sqlite.Sql.sqlOpSql`).
 - **Trusted:** `DbM.runViaSql_eq_run` proves every `TableRef` operation against the pure relational
-  evaluator `SqlOp.exec`. That the emitted SQL strings and parameter bindings evaluate on
-  PostgreSQL and SQLite identically to `SqlOp.exec` (including `NOT EXISTS` unique-clash guards,
+  evaluator `Sql.Op.exec`. That the emitted SQL strings and parameter bindings evaluate on
+  PostgreSQL and SQLite identically to `Sql.Op.exec` (including `NOT EXISTS` unique-clash guards,
   three-valued `NOT`, and `LIKE` escaping) is trusted and checked against live PostgreSQL 16/17/18
   and SQLite 3.52.0 in the oracle and parity suites (`LanesTests/Oracle/Service/Db.lean`,
   `LanesTests/Oracle/Service/Edges.lean`, `LanesTests/Sqlite/Sql.lean`, `LanesTests/StoreParity.lean`).

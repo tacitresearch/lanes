@@ -73,7 +73,7 @@ def result : Lanes.Testing.Result :=
   let report := Check.search (Service.model (app asks faults)) (claims ++ witnesses)
     { states_max := 250000 } Service.Label.kind
   .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
-    report (report.renderModel (fun _ => "") reprStr)
+    report (report.render (fun _ => "") reprStr)
 
 /-- The theorem `Chat.valid_served` is of these runs: the requests are tasks of the router's. -/
 example (asks : List Ask) (faults : Service.Faults) :
@@ -93,7 +93,7 @@ def room (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (
     { task := fun ask => route testOrigin id ask.request (some keys)
       keep := fun ask => ask matches .say _
       db := ChatDb.empty
-      raw := some ChatDb.toRawDb
+      raw := some ChatDb.toSqlState
       liveTables
       todo := asks
       faults }
@@ -145,7 +145,7 @@ def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=
     let report := Check.search (Service.Live.model lv) (promised lv ++ extra)
       { states_max := 250000 } Service.Live.Label.kind
-    (report, report.renderModel (fun _ => "") reprStr)
+    (report, report.render (fun _ => "") reprStr)
   let (r₁, d₁) := search twoSays
     [ .sometimes "a window shows both lines, at the version of the second" fun s =>
         shows s 0 "hi" 2 && shows s 0 "yo" 2,

@@ -55,7 +55,7 @@ private theorem pickWeighted_mem {weight : L → Nat} {gen gen' : StdGen}
 
 /-! ## Trace shrinking soundness -/
 
-private theorem replaySteps_valid [BEq L] {m : Model S L} :
+private theorem replaySteps_valid [BEq L] {m : Machine S L} :
     ∀ {cur : S} {ls : List L} {steps : List (L × S)},
       replaySteps m cur ls = some steps →
       m.Steps cur steps ∧ steps.length = ls.length
@@ -73,14 +73,14 @@ private theorem replaySteps_valid [BEq L] {m : Model S L} :
       obtain ⟨hsteps, hlen⟩ := replaySteps_valid hrest
       exact ⟨⟨List.mem_of_find?_eq_some hfind, hsteps⟩, by simp [hlen]⟩
 
-private theorem replayLabels_valid [BEq L] {m : Model S L} {init : S} {ls : List L}
+private theorem replayLabels_valid [BEq L] {m : Machine S L} {init : S} {ls : List L}
     {t : Trace S L} (hinit : init ∈ m.init) (h : replayLabels m init ls = some t) :
     t.Valid m ∧ t.steps.length = ls.length := by
   obtain ⟨steps, hsteps, rfl⟩ := Option.map_eq_some_iff.mp h
   obtain ⟨hvalid, hlen⟩ := replaySteps_valid hsteps
   exact ⟨⟨hinit, hvalid⟩, hlen⟩
 
-private theorem tryShrink_sound [BEq L] {m : Model S L} {p : S → Bool} {best : Trace S L}
+private theorem tryShrink_sound [BEq L] {m : Machine S L} {p : S → Bool} {best : Trace S L}
     {cand : List L} (hv : best.Valid m) (hf : p best.last = false) :
     (tryShrink m p best cand).Valid m ∧ p (tryShrink m p best cand).last = false ∧
       (tryShrink m p best cand).steps.length ≤ best.steps.length := by
@@ -98,7 +98,7 @@ private theorem tryShrink_sound [BEq L] {m : Model S L} {p : S → Bool} {best :
       · exact ⟨hv, hf, Nat.le_refl _⟩
   · exact ⟨hv, hf, Nat.le_refl _⟩
 
-private theorem shrinkPass_sound [BEq L] {m : Model S L} {p : S → Bool} {chunkSize : Nat} :
+private theorem shrinkPass_sound [BEq L] {m : Machine S L} {p : S → Bool} {chunkSize : Nat} :
     ∀ (budget idx : Nat) (best : Trace S L),
       best.Valid m → p best.last = false →
       (shrinkPass m p chunkSize budget idx best).2.Valid m ∧
@@ -116,7 +116,7 @@ private theorem shrinkPass_sound [BEq L] {m : Model S L} {p : S → Bool} {chunk
         exact ⟨hv'', hf'', Nat.le_trans hle'' hle'⟩
       · exact shrinkPass_sound (chunkSize := chunkSize) budget (idx + chunkSize) best hv hf
 
-private theorem shrinkChunks_sound [BEq L] {m : Model S L} {p : S → Bool} :
+private theorem shrinkChunks_sound [BEq L] {m : Machine S L} {p : S → Bool} :
     ∀ (rounds budget chunkSize : Nat) (best : Trace S L),
       best.Valid m → p best.last = false →
       (shrinkChunks m p rounds budget chunkSize best).2.Valid m ∧
@@ -137,7 +137,7 @@ private theorem shrinkChunks_sound [BEq L] {m : Model S L} {p : S → Bool} :
 
 /-- **Shrinking a failing trace preserves validity, keeps the property violated, and never
 increases trace length.** -/
-theorem shrinkTrace_sound [BEq L] {m : Model S L} {p : S → Bool} {t : Trace S L}
+theorem shrinkTrace_sound [BEq L] {m : Machine S L} {p : S → Bool} {t : Trace S L}
     (hv : t.Valid m) (hf : p t.last = false) (budget : Nat := 200) :
     (shrinkTrace m p t budget).Valid m ∧ p (shrinkTrace m p t budget).last = false ∧
       (shrinkTrace m p t budget).steps.length ≤ t.steps.length := by
@@ -152,7 +152,7 @@ theorem shrinkTrace_sound [BEq L] {m : Model S L} {p : S → Bool} {t : Trace S 
     exact ⟨hv2, hf2, Nat.le_trans hle2 hle1⟩
   · exact ⟨hv1, hf1, hle1⟩
 
-/-! ## Unified DST and fuzzing soundness over `Model.toSpec` -/
+/-! ## Unified DST and fuzzing soundness over `Machine.toSpec` -/
 
 private theorem fuzzViolatedWith_some {props : List (Property S)} {s : S}
     {name : String} {p : S → Bool} (h : fuzzViolatedWith props s = some (name, p)) :
@@ -169,13 +169,13 @@ private theorem fuzzViolatedWith_some {props : List (Property S)} {s : S}
       obtain ⟨rfl, rfl⟩ := hsome
       exact ⟨hmem, by simpa using hq⟩
 
-private theorem steps_append {m : Model S L} {s : S} {xs ys : List (L × S)}
+private theorem steps_append {m : Machine S L} {s : S} {xs ys : List (L × S)}
     (hx : m.Steps s xs) (hy : m.Steps (Trace.mk s xs).last ys) :
     m.Steps s (xs ++ ys) := by
   induction xs generalizing s with
   | nil => simpa [Trace.last] using hy
   | cons step rest ih =>
-    simp only [List.cons_append, Model.Steps] at hx ⊢
+    simp only [List.cons_append, Machine.Steps] at hx ⊢
     refine ⟨hx.1, ih hx.2 ?_⟩
     rw [Trace.last_cons] at hy
     exact hy
@@ -186,21 +186,21 @@ private theorem last_append_singleton (init : S) (xs : List (L × S)) (step : L 
 
 /-- Soundness invariant for `seen` flags directly over `m.toSpec.Reachable`: any `true` bit at a
 `.sometimes` index is witnessed by a state reachable in `m.toSpec`. -/
-def SeenValid (m : Model S L) (props : List (Property S)) (seen : List Bool) : Prop :=
+def SeenValid (m : Machine S L) (props : List (Property S)) (seen : List Bool) : Prop :=
   seen.length = props.length ∧
     ∀ i (h : i < props.length),
       match props[i] with
       | .sometimes _ p => seen[i]? = some true → ∃ s, m.toSpec.Reachable s ∧ p s = true
       | .always .. => True
 
-private theorem seenValid_init (m : Model S L) (props : List (Property S)) :
+private theorem seenValid_init (m : Machine S L) (props : List (Property S)) :
     SeenValid m props (props.map fun _ => false) := by
   refine ⟨by simp, fun i hi => ?_⟩
   split
   · intro h; simp [hi] at h
   · trivial
 
-private theorem seenValid_reach {m : Model S L} {props : List (Property S)} {seen : List Bool}
+private theorem seenValid_reach {m : Machine S L} {props : List (Property S)} {seen : List Bool}
     {s : S} (hseen : SeenValid m props seen) (hreach : m.toSpec.Reachable s) :
     SeenValid m props (fuzzReach props s seen) := by
   refine ⟨by simp [fuzzReach, List.length_zipWith, hseen.1], fun i hi => ?_⟩
@@ -222,11 +222,11 @@ private theorem seenValid_reach {m : Model S L} {props : List (Property S)} {see
   · trivial
 
 /-- Soundness invariant for a `DstFailure` directly over `m.toSpec`. -/
-def DstFailureValid (m : Model S L) (props : List (Property S)) (f : DstFailure S L) : Prop :=
+def DstFailureValid (m : Machine S L) (props : List (Property S)) (f : DstFailure S L) : Prop :=
   f.trace.Valid m ∧ m.toSpec.Reachable f.trace.last ∧
     ∃ p, Property.always f.property p ∈ props ∧ p f.trace.last = false
 
-private theorem dstWalkSteps_sound (m : Model S L) (props : List (Property S))
+private theorem dstWalkSteps_sound (m : Machine S L) (props : List (Property S))
     (policy : Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (hshrink : ∀ p t, t.Valid m → p t.last = false →
       (shrinker p t).Valid m ∧ p (shrinker p t).last = false)
@@ -279,7 +279,7 @@ private theorem dstWalkSteps_sound (m : Model S L) (props : List (Property S))
             fuel (taken + 1) gen' next ((l, next) :: revPath) baseSteps (fuzzReach props next seen)
             hsteps' hlast' hreach' hseen'
 
-private theorem dstRunOne_sound (m : Model S L) (props : List (Property S))
+private theorem dstRunOne_sound (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (hshrink : ∀ p t, t.Valid m → p t.last = false →
       (shrinker p t).Valid m ∧ p (shrinker p t).last = false)
@@ -309,7 +309,7 @@ private theorem dstRunOne_sound (m : Model S L) (props : List (Property S))
           seed init hinit maxSteps 0 _ init [] walk.steps (fuzzReach props init walk.seen)
           trivial rfl hreach hseen'
 
-private theorem dstRuns_sound (m : Model S L) (props : List (Property S))
+private theorem dstRuns_sound (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (hshrink : ∀ p t, t.Valid m → p t.last = false →
       (shrinker p t).Valid m ∧ p (shrinker p t).last = false)
@@ -330,7 +330,7 @@ private theorem dstRuns_sound (m : Model S L) (props : List (Property S))
     · exact dstRuns_sound m props policyFor shrinker hshrink maxSteps rem (seed + 1) (done + 1) _
         hstep.1 hstep.2
 
-private theorem dstEngine_walk_sound (m : Model S L) (props : List (Property S))
+private theorem dstEngine_walk_sound (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (hshrink : ∀ p t, t.Valid m → p t.last = false →
       (shrinker p t).Valid m ∧ p (shrinker p t).last = false)
@@ -345,7 +345,7 @@ private theorem dstEngine_walk_sound (m : Model S L) (props : List (Property S))
   · exact dstRuns_sound m props policyFor shrinker hshrink maxSteps runs firstSeed 0
       { seen := props.map fun _ => false } (seenValid_init m props) (fun _ hf => by cases hf)
 
-theorem dstEngine_sound_spec (m : Model S L) (props : List (Property S))
+theorem dstEngine_sound_spec (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (hshrink : ∀ p t, t.Valid m → p t.last = false →
       (shrinker p t).Valid m ∧ p (shrinker p t).last = false)
@@ -355,7 +355,7 @@ theorem dstEngine_sound_spec (m : Model S L) (props : List (Property S))
       ∃ p, Property.always f.property p ∈ props ∧ p f.trace.last = false :=
   (dstEngine_walk_sound m props policyFor shrinker hshrink runs maxSteps firstSeed).2 f h
 
-theorem dstEngine_reached_spec (m : Model S L) (props : List (Property S))
+theorem dstEngine_reached_spec (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (hshrink : ∀ p t, t.Valid m → p t.last = false →
       (shrinker p t).Valid m ∧ p (shrinker p t).last = false)
@@ -383,7 +383,7 @@ theorem dstEngine_reached_spec (m : Model S L) (props : List (Property S))
     refine ⟨(props.zip walk.seen)[i], List.getElem_mem hzipLen, ?_⟩
     simp [List.getElem_zip, hval, hprop]
 
-private theorem cfgShrinker_sound [BEq L] (m : Model S L) (cfg : Dst.Config) :
+private theorem cfgShrinker_sound [BEq L] (m : Machine S L) (cfg : Dst.Config) :
     ∀ p t, t.Valid m → p t.last = false →
       ((if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t) p t).Valid m ∧
       p ((if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t) p t).last = false := by
@@ -395,7 +395,7 @@ private theorem cfgShrinker_sound [BEq L] (m : Model S L) (cfg : Dst.Config) :
 
 /-- **Every failure reported by `Check.dstWithPolicy` (shrunk or raw) reaches a violating state
 in `m.toSpec`.** -/
-theorem dstWithPolicy_sound_spec [BEq L] (m : Model S L) (props : List (Property S))
+theorem dstWithPolicy_sound_spec [BEq L] (m : Machine S L) (props : List (Property S))
     (policy : Dst.Policy S L) (cfg : Dst.Config) {f : DstFailure S L}
     (h : (dstWithPolicy m props policy cfg).failure = some f) :
     f.trace.Valid m ∧ m.toSpec.Reachable f.trace.last ∧
@@ -404,7 +404,7 @@ theorem dstWithPolicy_sound_spec [BEq L] (m : Model S L) (props : List (Property
 
 /-- **Every `sometimes` property not listed in `unreached` by `Check.dstWithPolicy` is witnessed
 by a state reachable in `m.toSpec`.** -/
-theorem dstWithPolicy_reached_spec [BEq L] (m : Model S L) (props : List (Property S))
+theorem dstWithPolicy_reached_spec [BEq L] (m : Machine S L) (props : List (Property S))
     (policy : Dst.Policy S L) (cfg : Dst.Config) {name : String} {p : S → Bool}
     (hmem : Property.sometimes name p ∈ props)
     (hreached : name ∉ (dstWithPolicy m props policy cfg).unreached) :
@@ -414,7 +414,7 @@ theorem dstWithPolicy_reached_spec [BEq L] (m : Model S L) (props : List (Proper
 
 /-- **Every failure reported by `Check.dstWithRole` (shrunk or raw) reaches a violating state
 in `m.toSpec`.** -/
-theorem dstWithRole_sound_spec [BEq L] (m : Model S L) (props : List (Property S))
+theorem dstWithRole_sound_spec [BEq L] (m : Machine S L) (props : List (Property S))
     (role : L → Dst.Role) (cfg : Dst.Config) {f : DstFailure S L}
     (h : (dstWithRole m props role cfg).failure = some f) :
     f.trace.Valid m ∧ m.toSpec.Reachable f.trace.last ∧
@@ -423,7 +423,7 @@ theorem dstWithRole_sound_spec [BEq L] (m : Model S L) (props : List (Property S
 
 /-- **Every `sometimes` property not listed in `unreached` by `Check.dstWithRole` is witnessed
 by a state reachable in `m.toSpec`.** -/
-theorem dstWithRole_reached_spec [BEq L] (m : Model S L) (props : List (Property S))
+theorem dstWithRole_reached_spec [BEq L] (m : Machine S L) (props : List (Property S))
     (role : L → Dst.Role) (cfg : Dst.Config) {name : String} {p : S → Bool}
     (hmem : Property.sometimes name p ∈ props)
     (hreached : name ∉ (dstWithRole m props role cfg).unreached) :
@@ -433,8 +433,8 @@ theorem dstWithRole_reached_spec [BEq L] (m : Model S L) (props : List (Property
 
 /-- **Every failure reported by `Check.fuzzModel` is a genuine execution trace of `m`** starting
 in `m.init` and ending in a state that violates the named `always` property. -/
-theorem fuzzModel_failure_valid (m : Model S L) (props : List (Property S))
-    (runs maxSteps firstSeed : Nat) {f : FuzzFailure S L}
+theorem fuzzModel_failure_valid (m : Machine S L) (props : List (Property S))
+    (runs maxSteps firstSeed : Nat) {f : DstFailure S L}
     (h : (fuzzModel m props runs maxSteps firstSeed).failure = some f) :
     f.trace.Valid m ∧ ∃ p, Property.always f.property p ∈ props ∧ p f.trace.last = false :=
   let ⟨hv, _, hp⟩ := dstEngine_sound_spec m props _ _ (fun _ _ hv hf => ⟨hv, hf⟩)
@@ -443,7 +443,7 @@ theorem fuzzModel_failure_valid (m : Model S L) (props : List (Property S))
 
 /-- **Every `sometimes` property not listed in `unreached` by `Check.fuzzModel` is witnessed by
 a reachable state of `m`.** -/
-theorem fuzzModel_reached_sound (m : Model S L) (props : List (Property S))
+theorem fuzzModel_reached_sound (m : Machine S L) (props : List (Property S))
     (runs maxSteps firstSeed : Nat) {name : String} {p : S → Bool}
     (hmem : Property.sometimes name p ∈ props)
     (hreached : name ∉ (fuzzModel m props runs maxSteps firstSeed).unreached) :

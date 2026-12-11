@@ -14,8 +14,8 @@ public import Lanes.Db.TableMap
 Production single effect-indexed database monad `DbM (.read | .write) Db E α` (`QueryM`, `TxnM`)
 over a state stored as tables (`Tables`), whose steps (`ReadOp`, `WriteOp`) carry the proof that
 their SQL agrees with their Lean semantics (`ReadSpec.Sound`, `WriteSpec.Sound`); typed SQL clause
-ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `ColOf`, `TableRef` lenses
-carrying `TableCodec` and their place in `Tables.Rep`, `Moment`/`nowMs`, lazy retry-memoized
+ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `Column`, `TableRef` lenses
+carrying `TableCodec` and their place in `DbState.Stores`, `Moment`/`nowMs`, lazy retry-memoized
 `freshId`, read-only applicative `both` pipelining, and the indexed write interface
 (`CmdHandler`, `Runner`). `Lanes/Db/DbM.lean` builds the operations;
 weakest preconditions, `db_wp` and `DbM.runViaSql_eq_run` live in `Lanes/Db/DbMSound.lean`.
@@ -84,13 +84,13 @@ private theorem int_compare_eq_iff (a b : Int) :
       rw [this] at h; cases h
     simp [beq_eq_false_iff_ne.mpr hne]
 
-private theorem val_compare_eq_iff (a b : Value) : (a.compare b == .eq) = (a == b) := by
+private theorem val_compare_eq_iff (a b : Sql.Value) : (a.compare b == .eq) = (a == b) := by
   cases a with
   | null => cases b <;> rfl
   | int x =>
     cases b with
     | int y =>
-      simp only [Value.compare, int_compare_eq_iff]
+      simp only [Sql.Value.compare, int_compare_eq_iff]
       by_cases hxy : x = y
       · subst hxy; simp
       · have hne : x.toInt ≠ y.toInt := fun h => hxy (Int64.toInt_inj.mp h)
@@ -99,19 +99,19 @@ private theorem val_compare_eq_iff (a b : Value) : (a.compare b == .eq) = (a == 
   | bytes x =>
     cases b with
     | bytes y =>
-      simp only [Value.compare, byteArray_compare_eq_iff]
+      simp only [Sql.Value.compare, byteArray_compare_eq_iff]
       by_cases hxy : x = y
       · subst hxy; simp
-      · have hne : Value.bytes x ≠ Value.bytes y := fun h => hxy (Value.bytes.inj h)
+      · have hne : Sql.Value.bytes x ≠ Sql.Value.bytes y := fun h => hxy (Sql.Value.bytes.inj h)
         simp [beq_eq_false_iff_ne.mpr hxy, beq_eq_false_iff_ne.mpr hne]
     | null | int _ | text _ | bool _ => rfl
   | text x =>
     cases b with
     | text y =>
-      simp only [Value.compare, string_compare_eq_iff]
+      simp only [Sql.Value.compare, string_compare_eq_iff]
       by_cases hxy : x = y
       · subst hxy; simp
-      · have hne : Value.text x ≠ Value.text y := fun h => hxy (Value.text.inj h)
+      · have hne : Sql.Value.text x ≠ Sql.Value.text y := fun h => hxy (Sql.Value.text.inj h)
         simp [beq_eq_false_iff_ne.mpr hxy, beq_eq_false_iff_ne.mpr hne]
     | null | int _ | bytes _ | bool _ => rfl
   | bool x =>
@@ -134,10 +134,10 @@ theorem Scalar.toValue_beq {α : Type} [Scalar α] [BEq α] [LawfulBEq α] (a b 
 
 /-! ## Typed SQL-lowerable `WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor` -/
 
-/-- A typed SQL `WHERE` predicate over rows of `t` carrying both its lowerable `SqlWhere` AST and
+/-- A typed SQL `WHERE` predicate over rows of `t` carrying both its lowerable `Sql.Where` AST and
 its pure Lean evaluator `eval`, with a proved soundness invariant `sound` tying them together. -/
 structure WhereClause {V : Type} (t : TableCodec K V) where
-  sql : SqlWhere
+  sql : Sql.Where
   eval : V → Bool
   sound : ∀ v, sql.holds (t.toRow v) = eval v
 
@@ -151,17 +151,17 @@ def true_ {K V : Type} {t : TableCodec K V} : WhereClause t where
 def and {K V : Type} {t : TableCodec K V} (a b : WhereClause t) : WhereClause t where
   sql := .and a.sql b.sql
   eval v := a.eval v && b.eval v
-  sound v := by simp [SqlWhere.holds, a.sound, b.sound]
+  sound v := by simp [Sql.Where.holds, a.sound, b.sound]
 
 def or {K V : Type} {t : TableCodec K V} (a b : WhereClause t) : WhereClause t where
   sql := .or a.sql b.sql
   eval v := a.eval v || b.eval v
-  sound v := by simp [SqlWhere.holds, a.sound, b.sound]
+  sound v := by simp [Sql.Where.holds, a.sound, b.sound]
 
 def not {K V : Type} {t : TableCodec K V} (a : WhereClause t) : WhereClause t where
   sql := .not a.sql
   eval v := !(a.eval v)
-  sound v := by simp [SqlWhere.holds, a.sound]
+  sound v := by simp [Sql.Where.holds, a.sound]
 
 end WhereClause
 
@@ -170,15 +170,15 @@ def flipOrder : Ordering → Ordering
   | .gt => .lt
   | .eq => .eq
 
-/-- Row comparison along a list of `OrderSpec`s (before the primary-key tie-break). -/
-def compareSpecs : List OrderSpec → Row → Row → Ordering
+/-- Row comparison along a list of `Sql.OrderSpec`s (before the primary-key tie-break). -/
+def compareSpecs : List Sql.OrderSpec → Sql.Row → Sql.Row → Ordering
   | [], _, _ => .eq
   | sp :: rest, a, b =>
-    let c := Value.compare (a.getD sp.column .null) (b.getD sp.column .null)
+    let c := Sql.Value.compare (a.getD sp.column .null) (b.getD sp.column .null)
     let dir := match sp.order with | .asc => c | .desc => flipOrder c
     dir.then (compareSpecs rest a b)
 
-theorem compareSpecs_append (s₁ s₂ : List OrderSpec) (a b : Row) :
+theorem compareSpecs_append (s₁ s₂ : List Sql.OrderSpec) (a b : Sql.Row) :
     compareSpecs (s₁ ++ s₂) a b = (compareSpecs s₁ a b).then (compareSpecs s₂ a b) := by
   induction s₁ with
   | nil => rfl
@@ -186,21 +186,21 @@ theorem compareSpecs_append (s₁ s₂ : List OrderSpec) (a b : Row) :
     simp only [List.cons_append, compareSpecs]
     rw [ih, Ordering.then_assoc]
 
-theorem RichScan.compareBy_eq_compareSpecs (specs : List OrderSpec) (tbl : Table) (a b : Row) :
-    RichScan.compareBy specs tbl a b =
-      (compareSpecs specs a b).then (compareRows (tbl.keyOf a) (tbl.keyOf b)) := by
+theorem Sql.Scan.compareBy_eq_compareSpecs (specs : List Sql.OrderSpec) (tbl : Sql.Table) (a b : Sql.Row) :
+    Sql.Scan.compareBy specs tbl a b =
+      (compareSpecs specs a b).then (Sql.compareRows (tbl.keyOf a) (tbl.keyOf b)) := by
   induction specs with
   | nil => rfl
   | cons sp rest ih =>
-    simp only [RichScan.compareBy, RichScan.compareBy.go, compareSpecs] at ih ⊢
+    simp only [Sql.Scan.compareBy, Sql.Scan.compareBy.go, compareSpecs] at ih ⊢
     rw [ih, Ordering.then_assoc]
     rfl
 
-/-- A typed SQL `ORDER BY` specification over `t` carrying both `List OrderSpec` and its matching
-Lean comparator, proved to agree with `compareSpecs` (and therefore `RichScan.compareBy`) on
+/-- A typed SQL `ORDER BY` specification over `t` carrying both `List Sql.OrderSpec` and its matching
+Lean comparator, proved to agree with `compareSpecs` (and therefore `Sql.Scan.compareBy`) on
 encoded rows. -/
 structure OrderBy {V : Type} (t : TableCodec K V) where
-  specs : List OrderSpec
+  specs : List Sql.OrderSpec
   cmp : V → V → Ordering
   sound : ∀ a b, compareSpecs specs (t.toRow a) (t.toRow b) = cmp a b
 
@@ -218,23 +218,23 @@ def «then» {K V : Type} {t : TableCodec K V} (o₁ o₂ : OrderBy t) : OrderBy
 
 instance {K V : Type} {t : TableCodec K V} : Append (OrderBy t) := ⟨OrderBy.then⟩
 
-/-- Total ordering comparator with primary-key tie-break, matching `RichScan.before` exactly. -/
+/-- Total ordering comparator with primary-key tie-break, matching `Sql.Scan.before` exactly. -/
 def before {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b : V) : Bool :=
-  ((o.cmp a b).then (compareRows (t.table.keyOf (t.toRow a)) (t.table.keyOf (t.toRow b)))) != .gt
+  ((o.cmp a b).then (Sql.compareRows (t.table.keyOf (t.toRow a)) (t.table.keyOf (t.toRow b)))) != .gt
 
-theorem before_eq_richScan {K V : Type} {t : TableCodec K V} (o : OrderBy t) (s : RichScan)
+theorem before_eq_richScan {K V : Type} {t : TableCodec K V} (o : OrderBy t) (s : Sql.Scan)
     (ht : s.table = t.table) (ho : s.orderBy = o.specs) (a b : V) :
     s.before (t.toRow a) (t.toRow b) = o.before a b := by
-  simp only [RichScan.before, ht, ho, RichScan.compareBy_eq_compareSpecs, o.sound, before]
+  simp only [Sql.Scan.before, ht, ho, Sql.Scan.compareBy_eq_compareSpecs, o.sound, before]
 
 end OrderBy
 
-/-- A typed SQL `SET` clause over non-key columns of `t`, carrying both `List (Nat × Value)` and
+/-- A typed SQL `SET` clause over non-key columns of `t`, carrying both `List (Nat × Sql.Value)` and
 its pure Lean row transformer `apply`, proved to commute with `t.toRow`. -/
 structure SetClause {V : Type} (t : TableCodec K V) where
-  sql : List (Nat × Value)
+  sql : List (Nat × Sql.Value)
   apply : V → V
-  sound : ∀ v, applySets (t.toRow v) sql = t.toRow (apply v)
+  sound : ∀ v, Sql.applySets (t.toRow v) sql = t.toRow (apply v)
   nonKey : ∀ p ∈ sql, t.table.key ≤ p.1
 
 namespace SetClause
@@ -243,9 +243,9 @@ def andThen {K V : Type} {t : TableCodec K V} (s₁ s₂ : SetClause t) : SetCla
   sql := s₁.sql ++ s₂.sql
   apply v := s₂.apply (s₁.apply v)
   sound v := by
-    unfold applySets
+    unfold Sql.applySets
     rw [List.foldl_append]
-    change applySets (applySets (t.toRow v) s₁.sql) s₂.sql = _
+    change Sql.applySets (Sql.applySets (t.toRow v) s₁.sql) s₂.sql = _
     rw [s₁.sound, s₂.sound]
   nonKey p hp := by
     rcases List.mem_append.mp hp with h | h
@@ -269,14 +269,14 @@ private theorem take_set_ge {α : Type} (l : List α) (k n : Nat) (x : α) (hle 
         congr 1
         exact ih k' n' (by omega)
 
-private theorem take_applySets_ge (r : Row) (k : Nat) (sets : List (Nat × Value))
-    (hge : ∀ p ∈ sets, k ≤ p.1) : (applySets r sets).take k = r.take k := by
+private theorem take_applySets_ge (r : Sql.Row) (k : Nat) (sets : List (Nat × Sql.Value))
+    (hge : ∀ p ∈ sets, k ≤ p.1) : (Sql.applySets r sets).take k = r.take k := by
   induction sets generalizing r with
   | nil => rfl
   | cons p rest ih =>
     have h1 : k ≤ p.1 := hge p List.mem_cons_self
     have hrest : ∀ q ∈ rest, k ≤ q.1 := fun q hq => hge q (List.mem_cons_of_mem _ hq)
-    change (applySets (r.set p.1 p.2) rest).take k = r.take k
+    change (Sql.applySets (r.set p.1 p.2) rest).take k = r.take k
     rw [ih (r.set p.1 p.2) hrest, take_set_ge r k p.1 p.2 h1]
 
 theorem apply_preserves_key {K V : Type} {t : TableCodec K V} (s : SetClause t) (v : V) :
@@ -286,57 +286,57 @@ theorem apply_preserves_key {K V : Type} {t : TableCodec K V} (s : SetClause t) 
 
 end SetClause
 
-/-- A typed SQL tuple keyset cursor over `t` carrying both `KeysetBound` and its Lean evaluator
-`eval`, proved to agree with `KeysetBound.holds` on encoded rows. -/
+/-- A typed SQL tuple keyset cursor over `t` carrying both `Sql.KeysetBound` and its Lean evaluator
+`eval`, proved to agree with `Sql.KeysetBound.holds` on encoded rows. -/
 structure KeysetCursor {V : Type} (t : TableCodec K V) where
-  bound : KeysetBound
+  bound : Sql.KeysetBound
   eval : V → Bool
   sound : ∀ v, bound.holds (t.toRow v) = eval v
 
 namespace KeysetCursor
 
-def cmpMatches (order : Order) (inclusive : Bool) (ord : Ordering) : Bool :=
+def cmpMatches (order : Sql.Order) (inclusive : Bool) (ord : Ordering) : Bool :=
   match order, inclusive with
   | .asc, false => ord == .gt
   | .asc, true => ord != .lt
   | .desc, false => ord == .lt
   | .desc, true => ord != .gt
 
-def of1 {K V β : Type} {t : TableCodec K V} [Scalar β] (c₁ : ColOf t β) (v₁ : β)
-    (order : Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
+def of1 {K V β : Type} {t : TableCodec K V} [Scalar β] (c₁ : Column t β) (v₁ : β)
+    (order : Sql.Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
   bound := { columns := [c₁.index], values := [c₁.encode v₁], order, inclusive }
-  eval v := cmpMatches order inclusive (compareRows [c₁.encode (c₁.get v)] [c₁.encode v₁])
+  eval v := cmpMatches order inclusive (Sql.compareRows [c₁.encode (c₁.get v)] [c₁.encode v₁])
   sound v := by
-    simp only [KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil, c₁.get_encode]; rfl
+    simp only [Sql.KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil, c₁.get_encode]; rfl
 
 def of2 {K V β₁ β₂ : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂]
-    (c₁ : ColOf t β₁) (v₁ : β₁) (c₂ : ColOf t β₂) (v₂ : β₂)
-    (order : Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
+    (c₁ : Column t β₁) (v₁ : β₁) (c₂ : Column t β₂) (v₂ : β₂)
+    (order : Sql.Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
   bound := { columns := [c₁.index, c₂.index], values := [c₁.encode v₁, c₂.encode v₂], order, inclusive }
   eval v := cmpMatches order inclusive
-    (compareRows [c₁.encode (c₁.get v), c₂.encode (c₂.get v)] [c₁.encode v₁, c₂.encode v₂])
+    (Sql.compareRows [c₁.encode (c₁.get v), c₂.encode (c₂.get v)] [c₁.encode v₁, c₂.encode v₂])
   sound v := by
-    simp only [KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode]; rfl
+    simp only [Sql.KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode]; rfl
 
 def of3 {K V β₁ β₂ β₃ : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂] [Scalar β₃]
-    (c₁ : ColOf t β₁) (v₁ : β₁) (c₂ : ColOf t β₂) (v₂ : β₂) (c₃ : ColOf t β₃) (v₃ : β₃)
-    (order : Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
+    (c₁ : Column t β₁) (v₁ : β₁) (c₂ : Column t β₂) (v₂ : β₂) (c₃ : Column t β₃) (v₃ : β₃)
+    (order : Sql.Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
   bound :=
     { columns := [c₁.index, c₂.index, c₃.index],
       values := [c₁.encode v₁, c₂.encode v₂, c₃.encode v₃],
       order, inclusive }
   eval v := cmpMatches order inclusive
-    (compareRows [c₁.encode (c₁.get v), c₂.encode (c₂.get v), c₃.encode (c₃.get v)]
+    (Sql.compareRows [c₁.encode (c₁.get v), c₂.encode (c₂.get v), c₃.encode (c₃.get v)]
       [c₁.encode v₁, c₂.encode v₂, c₃.encode v₃])
   sound v := by
-    simp only [KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil,
+    simp only [Sql.KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil,
       c₁.get_encode, c₂.get_encode, c₃.get_encode]; rfl
 
 end KeysetCursor
 
-/-! ## Typed `ColOf` combinators for `WhereClause`, `OrderBy`, and `SetClause` -/
+/-! ## Typed `Column` combinators for `WhereClause`, `OrderBy`, and `SetClause` -/
 
-namespace ColOf
+namespace Column
 
 private theorem scalar_toValue_bne_null {α : Type} [Scalar α] (a : α) :
     (Scalar.toValue a != .null) = true := by
@@ -348,39 +348,39 @@ private theorem scalar_toValue_beq_null {α : Type} [Scalar α] (a : α) :
   beq_eq_false_iff_ne.mpr (Scalar.toValue_ne_null a)
 
 /-- `col IS NULL` on an `Option α` column. -/
-def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : ColOf t (Option α))
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index .isNull
   eval v := (col.get v).isNone
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds]
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
     cases col.get v with
     | none => rfl
     | some a => exact scalar_toValue_beq_null a
 
 /-- `col IS NOT NULL` on an `Option α` column. -/
-def isNotNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : ColOf t (Option α))
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def isNotNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index .isNotNull
   eval v := (col.get v).isSome
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds]
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
     cases col.get v with
     | none => rfl
     | some a => exact scalar_toValue_bne_null a
 
 /-- `col = $1` on a nullable `Option α` column (false when `col IS NULL`, matching SQL). -/
 def eqSome {K V α : Type} {t : TableCodec K V} [Scalar α] [BEq α] [LawfulBEq α]
-    (col : ColOf t (Option α)) (x : α)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+    (col : Column t (Option α)) (x : α)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.eq (Scalar.toValue x))
   eval v := col.get v == some x
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds]
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
     cases col.get v with
     | none => rfl
     | some a =>
-      simp only [ColumnOf.toValue_some, scalar_toValue_bne_null, Bool.true_and,
+      simp only [ColumnValue.toValue_some, scalar_toValue_bne_null, Bool.true_and,
         val_compare_eq_iff, Scalar.toValue_beq]
       by_cases h : a = x
       · subst h; simp
@@ -388,48 +388,48 @@ def eqSome {K V α : Type} {t : TableCodec K V} [Scalar α] [BEq α] [LawfulBEq 
 
 /-- `col <> $1` on a nullable `Option α` column (false when `col IS NULL`, matching SQL). -/
 def neSome {K V α : Type} {t : TableCodec K V} [Scalar α] [BEq α] [LawfulBEq α]
-    (col : ColOf t (Option α)) (x : α)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+    (col : Column t (Option α)) (x : α)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ne (Scalar.toValue x))
   eval v := match col.get v with | none => false | some a => a != x
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds]
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
     cases col.get v with
     | none => rfl
     | some a =>
-      simp only [ColumnOf.toValue_some, scalar_toValue_bne_null, Bool.true_and]
+      simp only [ColumnValue.toValue_some, scalar_toValue_bne_null, Bool.true_and]
       simp only [bne, val_compare_eq_iff, Scalar.toValue_beq]
 
 /-- `col = $1` on a non-null `Scalar β` column. -/
 def eq {K V β : Type} {t : TableCodec K V} [Scalar β] [BEq β] [LawfulBEq β]
-    (col : ColOf t β) (x : β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+    (col : Column t β) (x : β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.eq (Scalar.toValue x))
   eval v := col.get v == x
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and, val_compare_eq_iff, Scalar.toValue_beq]
 
 /-- `col <> $1` on a non-null `Scalar β` column. -/
 def ne {K V β : Type} {t : TableCodec K V} [Scalar β] [BEq β] [LawfulBEq β]
-    (col : ColOf t β) (x : β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+    (col : Column t β) (x : β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ne (Scalar.toValue x))
   eval v := col.get v != x
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and]
     simp only [bne, val_compare_eq_iff, Scalar.toValue_beq]
 
-/-- `col = ANY($1)` on a non-null `Scalar β` column. Lists longer than `Scan.in_max` (512) are
-refused by `SqlWhere.condValid` rather than silently truncated. -/
+/-- `col = ANY($1)` on a non-null `Scalar β` column. Lists longer than `Sql.Scan.in_max` (512) are
+refused by `Sql.Where.condValid` rather than silently truncated. -/
 def anyOf {K V β : Type} {t : TableCodec K V} [Scalar β] [BEq β] [LawfulBEq β]
-    (col : ColOf t β) (xs : List β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+    (col : Column t β) (xs : List β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.anyOf (xs.map Scalar.toValue))
   eval v := xs.contains (col.get v)
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and, List.any_map]
     induction xs with
     | nil => rfl
@@ -437,18 +437,18 @@ def anyOf {K V β : Type} {t : TableCodec K V} [Scalar β] [BEq β] [LawfulBEq �
       simp only [List.any_cons, List.contains_cons, Function.comp_apply]
       rw [ih, val_compare_eq_iff, Scalar.toValue_beq]
 
-private theorem val_int_bne_null (a : Int64) : (Value.int a != .null) = true := rfl
+private theorem val_int_bne_null (a : Int64) : (Sql.Value.int a != .null) = true := rfl
 
 private theorem int64_lt_compare (a b : Int64) :
-    (Value.compare (.int a) (.int b) == .lt) = decide (a < b) := by
-  simp only [Value.compare, Ord.compare, compareOfLessAndEq, Int64.lt_iff_toInt_lt]
+    (Sql.Value.compare (.int a) (.int b) == .lt) = decide (a < b) := by
+  simp only [Sql.Value.compare, Ord.compare, compareOfLessAndEq, Int64.lt_iff_toInt_lt]
   by_cases h1 : a.toInt < b.toInt
   · simp [h1]
   · by_cases h2 : a.toInt = b.toInt <;> simp [h1, h2]
 
 private theorem int64_le_compare (a b : Int64) :
-    (Value.compare (.int a) (.int b) != .gt) = decide (a ≤ b) := by
-  simp only [Value.compare, Ord.compare, compareOfLessAndEq, Int64.le_iff_toInt_le]
+    (Sql.Value.compare (.int a) (.int b) != .gt) = decide (a ≤ b) := by
+  simp only [Sql.Value.compare, Ord.compare, compareOfLessAndEq, Int64.le_iff_toInt_le]
   by_cases h1 : a.toInt < b.toInt
   · have hle : a.toInt ≤ b.toInt := Int.le_of_lt h1
     simp [h1, hle]
@@ -458,8 +458,8 @@ private theorem int64_le_compare (a b : Int64) :
       simp [h1, h2, hnle]
 
 private theorem int64_gt_compare (a b : Int64) :
-    (Value.compare (.int a) (.int b) == .gt) = decide (b < a) := by
-  simp only [Value.compare, Ord.compare, compareOfLessAndEq, Int64.lt_iff_toInt_lt]
+    (Sql.Value.compare (.int a) (.int b) == .gt) = decide (b < a) := by
+  simp only [Sql.Value.compare, Ord.compare, compareOfLessAndEq, Int64.lt_iff_toInt_lt]
   by_cases h1 : a.toInt < b.toInt
   · have hng : ¬ b.toInt < a.toInt := by omega
     simp [h1, hng]
@@ -469,8 +469,8 @@ private theorem int64_gt_compare (a b : Int64) :
       simp [h1, h2, hg]
 
 private theorem int64_ge_compare (a b : Int64) :
-    (Value.compare (.int a) (.int b) != .lt) = decide (b ≤ a) := by
-  simp only [Value.compare, Ord.compare, compareOfLessAndEq, Int64.le_iff_toInt_le]
+    (Sql.Value.compare (.int a) (.int b) != .lt) = decide (b ≤ a) := by
+  simp only [Sql.Value.compare, Ord.compare, compareOfLessAndEq, Int64.le_iff_toInt_le]
   by_cases h1 : a.toInt < b.toInt
   · have hng : ¬ b.toInt ≤ a.toInt := by omega
     simp [h1, hng]
@@ -480,138 +480,138 @@ private theorem int64_ge_compare (a b : Int64) :
       simp [h1, h2, hg]
 
 /-- `col < $1` on an `Int64` column. -/
-def lt {K V : Type} {t : TableCodec K V} (col : ColOf t Int64) (x : Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def lt {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.lt (.int x))
   eval v := decide (col.get v < x)
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_lt_compare]
 
 /-- `col <= $1` on an `Int64` column. -/
-def le {K V : Type} {t : TableCodec K V} (col : ColOf t Int64) (x : Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def le {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.le (.int x))
   eval v := decide (col.get v ≤ x)
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_le_compare]
 
 /-- `col > $1` on an `Int64` column. -/
-def gt {K V : Type} {t : TableCodec K V} (col : ColOf t Int64) (x : Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def gt {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.gt (.int x))
   eval v := decide (x < col.get v)
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_gt_compare]
 
 /-- `col >= $1` on an `Int64` column. -/
-def ge {K V : Type} {t : TableCodec K V} (col : ColOf t Int64) (x : Int64)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def ge {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ge (.int x))
   eval v := decide (x ≤ col.get v)
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_ge_compare]
 
-/-- Generic `<` on any `Scalar β` column (ordered by wire `Value.compare`). -/
-def cmpLt {K V β : Type} {t : TableCodec K V} [Scalar β] (col : ColOf t β) (x : β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+/-- Generic `<` on any `Scalar β` column (ordered by wire `Sql.Value.compare`). -/
+def cmpLt {K V β : Type} {t : TableCodec K V} [Scalar β] (col : Column t β) (x : β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.lt (Scalar.toValue x))
   eval v := (Scalar.toValue (col.get v)).compare (Scalar.toValue x) == .lt
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and]
 
-/-- Generic `<=` on any `Scalar β` column (ordered by wire `Value.compare`). -/
-def cmpLe {K V β : Type} {t : TableCodec K V} [Scalar β] (col : ColOf t β) (x : β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+/-- Generic `<=` on any `Scalar β` column (ordered by wire `Sql.Value.compare`). -/
+def cmpLe {K V β : Type} {t : TableCodec K V} [Scalar β] (col : Column t β) (x : β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.le (Scalar.toValue x))
   eval v := (Scalar.toValue (col.get v)).compare (Scalar.toValue x) != .gt
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and]
 
-/-- Generic `>` on any `Scalar β` column (ordered by wire `Value.compare`). -/
-def cmpGt {K V β : Type} {t : TableCodec K V} [Scalar β] (col : ColOf t β) (x : β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+/-- Generic `>` on any `Scalar β` column (ordered by wire `Sql.Value.compare`). -/
+def cmpGt {K V β : Type} {t : TableCodec K V} [Scalar β] (col : Column t β) (x : β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.gt (Scalar.toValue x))
   eval v := (Scalar.toValue (col.get v)).compare (Scalar.toValue x) == .gt
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and]
 
-/-- Generic `>=` on any `Scalar β` column (ordered by wire `Value.compare`). -/
-def cmpGe {K V β : Type} {t : TableCodec K V} [Scalar β] (col : ColOf t β) (x : β)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+/-- Generic `>=` on any `Scalar β` column (ordered by wire `Sql.Value.compare`). -/
+def cmpGe {K V β : Type} {t : TableCodec K V} [Scalar β] (col : Column t β) (x : β)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ge (Scalar.toValue x))
   eval v := (Scalar.toValue (col.get v)).compare (Scalar.toValue x) != .lt
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       scalar_toValue_bne_null, Bool.true_and]
 
 /-- `col LIKE $1` on a `String` column. -/
-def like {K V : Type} {t : TableCodec K V} (col : ColOf t String) (pat : String)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def like {K V : Type} {t : TableCodec K V} (col : Column t String) (pat : String)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.like pat)
   eval v := sqlLike (col.get v) pat
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       Scalar.toValue_string]
 
 /-- `col ILIKE $1` on a `String` column. -/
-def ilike {K V : Type} {t : TableCodec K V} (col : ColOf t String) (pat : String)
-    (henc : col.encode = ColumnOf.toValue := by rfl) : WhereClause t where
+def ilike {K V : Type} {t : TableCodec K V} (col : Column t String) (pat : String)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ilike pat)
   eval v := sqlILike (col.get v) pat
   sound v := by
-    simp only [SqlWhere.holds, col.get_encode, henc, SqlCond.holds, ColumnOf.toValue_scalar,
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
       Scalar.toValue_string]
 
 /-- `ORDER BY col ASC`. -/
-def asc {K V β : Type} {t : TableCodec K V} (col : ColOf t β) : OrderBy t where
+def asc {K V β : Type} {t : TableCodec K V} (col : Column t β) : OrderBy t where
   specs := [{ column := col.index, order := .asc }]
-  cmp a b := Value.compare (col.encode (col.get a)) (col.encode (col.get b))
+  cmp a b := Sql.Value.compare (col.encode (col.get a)) (col.encode (col.get b))
   sound a b := by
     simp only [compareSpecs, col.get_encode, Ordering.then_eq]
 
 /-- `ORDER BY col DESC`. -/
-def desc {K V β : Type} {t : TableCodec K V} (col : ColOf t β) : OrderBy t where
+def desc {K V β : Type} {t : TableCodec K V} (col : Column t β) : OrderBy t where
   specs := [{ column := col.index, order := .desc }]
-  cmp a b := flipOrder (Value.compare (col.encode (col.get a)) (col.encode (col.get b)))
+  cmp a b := flipOrder (Sql.Value.compare (col.encode (col.get a)) (col.encode (col.get b)))
   sound a b := by
     simp only [compareSpecs, col.get_encode, Ordering.then_eq]
 
 /-- `SET col = $1` on a non-key column. -/
-def setCol {K V β : Type} {t : TableCodec K V} (col : ColOf t β) (val : β)
+def setCol {K V β : Type} {t : TableCodec K V} (col : Column t β) (val : β)
     (hnk : t.table.key ≤ col.index := by decide) : SetClause t where
   sql := [(col.index, col.encode val)]
   apply v := col.set v val
-  sound v := by simp [applySets, col.set_encode]
+  sound v := by simp [Sql.applySets, col.set_encode]
   nonKey p hp := by
     simp only [List.mem_singleton] at hp
     subst hp
     exact hnk
 
-end ColOf
+end Column
 
 /-! ## State stored as tables (`Tables`), steps (`ReadOp`, `WriteOp`), & `DbM (.read | .write) Db E` -/
 
 /-- The raw database holds the table of `c`, and its rows are those of `m` in some order. -/
 structure TableCodec.Represents {K V : Type} (c : TableCodec K V) (m : TableMap K V)
-    (raw : Lanes.Db.Raw) : Prop where
+    (raw : Sql.State) : Prop where
   holds : raw.holds c.table.name = true
   keysMatch : ∀ kv ∈ m.entries, kv.1 = c.keyOf kv.2
   rowsPerm : (raw.rows c.table.name).Perm (m.entries.map fun kv => c.toRow kv.2)
 
 theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m : TableMap K V}
-    {raw : Lanes.Db.Raw} (schema : Schema)
+    {raw : Sql.State} (schema : Sql.Schema)
     (hmatch : schema.any (fun t => t.unlogged && t.name == c.table.name) = c.table.unlogged)
     (hr : c.Represents m raw) :
     c.Represents (if c.table.unlogged then TableMap.empty else m) (raw.clearUnlogged schema) where
   holds := by
-    rw [Lanes.Db.Raw.holds_clearUnlogged]
+    rw [Sql.State.holds_clearUnlogged]
     exact hr.holds
   keysMatch := by
     cases c.table.unlogged
@@ -621,7 +621,7 @@ theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m
       intro _ h
       cases h
   rowsPerm := by
-    rw [Lanes.Db.Raw.rows_clearUnlogged, hmatch]
+    rw [Sql.State.rows_clearUnlogged, hmatch]
     cases c.table.unlogged
     · simp only [Bool.false_eq_true, ↓reduceIte]
       exact hr.rowsPerm
@@ -629,51 +629,48 @@ theorem TableCodec.Represents.clearUnlogged {K V : Type} {c : TableCodec K V} {m
       exact List.Perm.refl []
 
 /-- A typed database state `S`, its schema and crash reset `clearUnlogged`, and the relation tying
-it to the raw tables that store it. -/
-class Tables (S : Type) where
-  Rep : S → Lanes.Db.Raw → Prop
-  schema : Schema := []
+it to the raw SQL tables that store it (`Stores raw s`). -/
+class DbState (S : Type) where
+  Stores : Sql.State → S → Prop
+  schema : Sql.Schema := []
   clearUnlogged : S → S := id
-  rep_clearUnlogged : ∀ {s : S} {raw : Lanes.Db.Raw},
-    Rep s raw → Rep (clearUnlogged s) (raw.clearUnlogged schema)
+  stores_clearUnlogged : ∀ {raw : Sql.State} {s : S},
+    Stores raw s → Stores (raw.clearUnlogged schema) (clearUnlogged s)
 
-instance : Tables Unit where
-  Rep _ _ := True
-  rep_clearUnlogged _ := trivial
-
-/-- The typed table contents (`TableMap K V`) of a table described by `TableCodec K V`. -/
-abbrev Rows {K V : Type} (_ : TableCodec K V) : Type := TableMap K V
+instance : DbState Unit where
+  Stores _ _ := True
+  stores_clearUnlogged _ := trivial
 
 structure ReadSpec (Db β : Type) where
-  sql : SqlOp
-  decode : SqlResult → Except String β
+  sql : Sql.Op
+  decode : Sql.Result → Except String β
   eval : Db → β
   /-- The database refuses the SQL on this state though the schema admits it (a sum past `Int64`). -/
   fails : Db → Bool := fun _ => false
 
 structure WriteSpec (Db β : Type) where
-  sql : SqlOp
-  decode : SqlResult → Except String β
+  sql : Sql.Op
+  decode : Sql.Result → Except String β
   eval : Db → β × Db
 
 /-- On every raw database storing `s`, SQL the schema admits fails where `op.fails s`, and
 elsewhere leaves the database as it was and decodes to `op.eval s`. -/
-def ReadSpec.Sound {S α : Type} [Tables S] (op : ReadSpec S α) : Prop :=
-  ∀ s raw, Tables.Rep s raw → op.sql.valid = true →
+def ReadSpec.Sound {S α : Type} [DbState S] (op : ReadSpec S α) : Prop :=
+  ∀ raw s, DbState.Stores raw s → op.sql.valid = true →
     (op.fails s = true → ∃ e, op.sql.exec raw = .error e) ∧
     (op.fails s = false → ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s))
 
 /-- On every raw database storing `s`, SQL the schema admits decodes to the answer of
 `op.eval s` and leaves a raw database storing its state. -/
-def WriteSpec.Sound {S α : Type} [Tables S] (op : WriteSpec S α) : Prop :=
-  ∀ s raw, Tables.Rep s raw → op.sql.valid = true →
+def WriteSpec.Sound {S α : Type} [DbState S] (op : WriteSpec S α) : Prop :=
+  ∀ raw s, DbState.Stores raw s → op.sql.valid = true →
     ∃ res raw', op.sql.exec raw = .ok (res, raw') ∧ op.decode res = .ok (op.eval s).1 ∧
-      Tables.Rep (op.eval s).2 raw'
+      DbState.Stores raw' (op.eval s).2
 
-structure ReadOp (Db β : Type) [Tables Db] extends ReadSpec Db β where
+structure ReadOp (Db β : Type) [DbState Db] extends ReadSpec Db β where
   sound : toReadSpec.Sound
 
-structure WriteOp (Db β : Type) [Tables Db] extends WriteSpec Db β where
+structure WriteOp (Db β : Type) [DbState Db] extends WriteSpec Db β where
   sound : toWriteSpec.Sound
 
 inductive Effect where
@@ -686,7 +683,7 @@ inductive Effect where
 `freshIdK` and `write` carry `eff = .write` so they are statically excluded from read-only queries,
 while `DbM.both` / `DbM.both3` construct `bothK` over `QueryM` branches and `DbM.liftQuery`
 preserves `bothK` so 1-RTT pipelined reads also coalesce inside `TxnM`. -/
-inductive DbM (eff : Effect) (Db : Type) [Tables Db] (E : Type) : Type → Type 1 where
+inductive DbM (eff : Effect) (Db : Type) [DbState Db] (E : Type) : Type → Type 1 where
   | pure {α} : α → DbM eff Db E α
   | abort {α} : E → DbM eff Db E α
   | moment {α} : (Moment → DbM eff Db E α) → DbM eff Db E α
@@ -696,8 +693,8 @@ inductive DbM (eff : Effect) (Db : Type) [Tables Db] (E : Type) : Type → Type 
   | bothK {α β γ} (left : DbM eff Db E β) (right : DbM eff Db E γ)
       (k : β × γ → DbM eff Db E α) : DbM eff Db E α
 
-abbrev QueryM (Db : Type) [Tables Db] (E α : Type) := DbM .read Db E α
-abbrev TxnM (Db : Type) [Tables Db] (E α : Type) := DbM .write Db E α
+abbrev QueryM (Db : Type) [DbState Db] (E α : Type) := DbM .read Db E α
+abbrev TxnM (Db : Type) [DbState Db] (E α : Type) := DbM .write Db E α
 
 /-- Error returned by pure SQL execution (`DbM.runViaSql`): either a typed domain abort `aborted e`
 or a wire/schema/decode error `sql msg`. -/
@@ -708,7 +705,7 @@ inductive SqlError (E : Type) where
 
 namespace DbM
 
-def bind {eff : Effect} {Db E α β : Type} [Tables Db] :
+def bind {eff : Effect} {Db E α β : Type} [DbState Db] :
     DbM eff Db E α → (α → DbM eff Db E β) → DbM eff Db E β
   | .pure a, f => f a
   | .abort e, _ => .abort e
@@ -718,11 +715,11 @@ def bind {eff : Effect} {Db E α β : Type} [Tables Db] :
   | .write hw op k, f => .write hw op fun r => bind (k r) f
   | .bothK l r k, f => .bothK l r fun ab => bind (k ab) f
 
-instance {eff : Effect} {Db E : Type} [Tables Db] : Monad (DbM eff Db E) where
+instance {eff : Effect} {Db E : Type} [DbState Db] : Monad (DbM eff Db E) where
   pure := DbM.pure
   bind := DbM.bind
 
-theorem bind_pure {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E α) :
+theorem bind_pure {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) :
     t.bind DbM.pure = t := by
   induction t with
   | pure _ => rfl
@@ -733,7 +730,7 @@ theorem bind_pure {eff : Effect} {Db E α : Type} [Tables Db] (t : DbM eff Db E 
   | write hw op k ih => simp only [bind]; congr; funext r; exact ih r
   | bothK l r k _ _ ihk => simp only [bind]; congr; funext ab; exact ihk ab
 
-theorem bind_assoc {eff : Effect} {Db E α β γ : Type} [Tables Db] (t : DbM eff Db E α)
+theorem bind_assoc {eff : Effect} {Db E α β γ : Type} [DbState Db] (t : DbM eff Db E α)
     (f : α → DbM eff Db E β) (g : β → DbM eff Db E γ) :
     (t.bind f).bind g = t.bind fun a => (f a).bind g := by
   induction t with
@@ -745,20 +742,20 @@ theorem bind_assoc {eff : Effect} {Db E α β γ : Type} [Tables Db] (t : DbM ef
   | write hw op k ih => simp only [bind]; congr; funext r; exact ih r f
   | bothK l r k _ _ ihk => simp only [bind]; congr; funext ab; exact ihk ab f
 
-instance {eff : Effect} {Db E : Type} [Tables Db] : LawfulMonad (DbM eff Db E) :=
+instance {eff : Effect} {Db E : Type} [DbState Db] : LawfulMonad (DbM eff Db E) :=
   LawfulMonad.mk'
     (id_map := fun t => by show t.bind DbM.pure = t; exact bind_pure t)
     (pure_bind := fun _ _ => rfl)
     (bind_assoc := fun t f g => bind_assoc t f g)
 
-theorem bind_eq {eff : Effect} {Db E α β : Type} [Tables Db] (t : DbM eff Db E α) (f : α → DbM eff Db E β) :
+theorem bind_eq {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α) (f : α → DbM eff Db E β) :
     (t >>= f) = t.bind f := rfl
 
-theorem pure_eq {eff : Effect} {Db E α : Type} [Tables Db] (a : α) :
+theorem pure_eq {eff : Effect} {Db E α : Type} [DbState Db] (a : α) :
     (Pure.pure a : DbM eff Db E α) = DbM.pure a := rfl
 
 /-- Transform the typed abort error `E` to `E'` without changing any database steps. -/
-def mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E → E') :
+def mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E') :
     DbM eff Db E α → DbM eff Db E' α
   | .pure a => .pure a
   | .abort e => .abort (f e)
@@ -770,7 +767,7 @@ def mapError {eff : Effect} {Db E E' α : Type} [Tables Db] (f : E → E') :
 
 /-- Embed a read-only `QueryM` into a read-write `TxnM`, preserving `bothK` so pipelined read
 batches coalesce into 1-RTT extended-query batches inside transactions. -/
-def liftQuery {Db E α : Type} [Tables Db] : QueryM Db E α → TxnM Db E α
+def liftQuery {Db E α : Type} [DbState Db] : QueryM Db E α → TxnM Db E α
   | .pure a => .pure a
   | .abort e => .abort e
   | .moment k => .moment fun m => liftQuery (k m)
@@ -779,41 +776,46 @@ def liftQuery {Db E α : Type} [Tables Db] : QueryM Db E α → TxnM Db E α
   | .write hw _ _ => nomatch hw
   | .bothK l r k => .bothK (liftQuery l) (liftQuery r) fun ab => liftQuery (k ab)
 
-instance {Db E : Type} [Tables Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
+instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
   ⟨DbM.liftQuery⟩
 
 /-- Read the current `Moment` (wall time and trace seed) in either `QueryM` or `TxnM`. -/
-def getMoment {eff : Effect} {Db E : Type} [Tables Db] : DbM eff Db E Moment :=
+def getMoment {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Moment :=
   .moment .pure
 
 /-- Wall time in Unix epoch milliseconds as `Int64`, available in both `QueryM` and `TxnM`. -/
-def nowMs {eff : Effect} {Db E : Type} [Tables Db] : DbM eff Db E Int64 :=
+def nowMs {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Int64 :=
   .moment fun m => .pure (Int64.ofNat m.now_ms)
 
 /-- Allocate a fresh `Int64` identifier inside a write transaction (lazy and retry-memoized at
 runtime; universally quantified in `wp`, `wpTotal`, and `wpResult`). -/
-def freshId {Db E : Type} [Tables Db] : TxnM Db E Int64 :=
+def freshId {Db E : Type} [DbState Db] : TxnM Db E Int64 :=
   .freshIdK rfl .pure
 
 /-- Applicative pipelining on read-only queries: runs `left` and `right` sequentially in Lean
 semantics, and compiles to 1-RTT heterogeneous extended-query pipelining on PostgreSQL.
 Statically restricted to `QueryM` so writes can never race with pipelined reads; lift into
 `TxnM` via `DbM.liftQuery`. -/
-def both {Db E α β : Type} [Tables Db] (left : QueryM Db E α) (right : QueryM Db E β) :
+def both {Db E α β : Type} [DbState Db] (left : QueryM Db E α) (right : QueryM Db E β) :
     QueryM Db E (α × β) :=
   .bothK left right .pure
 
 /-- Applicative pipelining of three read-only queries in one round trip. -/
-def both3 {Db E α β γ : Type} [Tables Db] (a : QueryM Db E α) (b : QueryM Db E β)
+def both3 {Db E α β γ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
     (c : QueryM Db E γ) : QueryM Db E (α × β × γ) :=
   .bothK a (.bothK b c .pure) .pure
+
+/-- Applicative pipelining of four read-only queries in one round trip. -/
+def both4 {Db E α β γ δ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
+    (c : QueryM Db E γ) (d : QueryM Db E δ) : QueryM Db E (α × β × γ × δ) :=
+  .bothK a (.bothK b (.bothK c d .pure) .pure) .pure
 
 /-! ### Deterministic semantics (`run`) and pure SQL execution (`runViaSql`) -/
 
 /-- Run a `DbM` deterministically over typed state `Db` given a `Moment`, an `Int64` id stream
 `ids`, and an initial `db`. Returns `(result, nextDb, nextIdIndex)` on commit or `.error e` on
 typed abort (leaving pre-state untouched by the caller). -/
-def run {eff : Effect} {Db E α : Type} [Tables Db] :
+def run {eff : Effect} {Db E α : Type} [DbState Db] :
     DbM eff Db E α → Moment → (Nat → Int64) → Nat → Db → Except E (α × Db × Nat)
   | .pure a, _, _, i, db => .ok (a, db, i)
   | .abort e, _, _, _, _ => .error e
@@ -832,7 +834,7 @@ def run {eff : Effect} {Db E α : Type} [Tables Db] :
       | .ok (b, db₂, i₂) => (k (a, b)).run m ids i₂ db₂
 
 /-- Whether the run of `t` reaches a `.write` operation (`run_of_not_wrote`). -/
-def wrote {eff : Effect} {Db E α : Type} [Tables Db] :
+def wrote {eff : Effect} {Db E α : Type} [DbState Db] :
     DbM eff Db E α → Moment → (Nat → Int64) → Nat → Db → Bool
   | .pure _, _, _, _, _ | .abort _, _, _, _, _ => false
   | .moment k, m, ids, i, db => (k m).wrote m ids i db
@@ -850,13 +852,13 @@ def wrote {eff : Effect} {Db E α : Type} [Tables Db] :
           | .ok (b, db₂, i₂) => (k (a, b)).wrote m ids i₂ db₂
 
 /-- Run a read-only `QueryM` (needs no id stream and returns only the answer or typed abort). -/
-def runQuery {Db E α : Type} [Tables Db] (q : QueryM Db E α) (m : Moment) (db : Db) : Except E α :=
+def runQuery {Db E α : Type} [DbState Db] (q : QueryM Db E α) (m : Moment) (db : Db) : Except E α :=
   (q.run m (fun _ => 0) 0 db).map (·.1)
 
 /-- Execute a `DbM` purely through `op.sql` and `op.decode` on a raw `Raw` (ignoring `op.eval`
 completely), proving end-to-end SQL executability for PostgreSQL and SQLite drivers. -/
-def runViaSql {eff : Effect} {S E α : Type} [Tables S] :
-    DbM eff S E α → Moment → (Nat → Int64) → Nat → Raw → Except (SqlError E) (α × Raw × Nat)
+def runViaSql {eff : Effect} {S E α : Type} [DbState S] :
+    DbM eff S E α → Moment → (Nat → Int64) → Nat → Sql.State → Except (SqlError E) (α × Sql.State × Nat)
   | .pure a, _, _, i, db => .ok (a, db, i)
   | .abort e, _, _, _, _ => .error (.aborted e)
   | .moment k, m, ids, i, db => (k m).runViaSql m ids i db
@@ -884,7 +886,7 @@ def runViaSql {eff : Effect} {S E α : Type} [Tables S] :
       | .ok (b, db₂, i₂) => (k (a, b)).runViaSql m ids i₂ db₂
 
 /-- Run a read-only `QueryM` purely via `op.sql` + `op.decode` on a raw `Raw`. -/
-def runQueryViaSql {S E α : Type} [Tables S] (q : QueryM S E α) (m : Moment) (db : Raw) :
+def runQueryViaSql {S E α : Type} [DbState S] (q : QueryM S E α) (m : Moment) (db : Sql.State) :
     Except (SqlError E) α :=
   (q.runViaSql m (fun _ => 0) 0 db).map (·.1)
 
@@ -892,43 +894,43 @@ end DbM
 
 /-- An indexed write-command interpreter over concrete database `Db`, typed abort error `E`,
 and GADT `Cmd : Type → Type`. -/
-structure CmdHandler (Db E : Type) [Tables Db] (Cmd : Type → Type) where
+structure CmdHandler (Db E : Type) [DbState Db] (Cmd : Type → Type) where
   run : ∀ {R : Type}, Cmd R → TxnM Db E R
 
 /-! ## Concrete `TableRef` (Lens + `TableCodec`) & SQL-executable `DbM` operations -/
 
 /-- Lens from a concrete application `Db` structure to one typed `TableMap K V` field, paired
-with its physical `TableCodec K V` so every `DbM` operation carries a real `SqlOp` + decoder.
+with its physical `TableCodec K V` so every `DbM` operation carries a real `Sql.Op` + decoder.
 `lanes_data schema` generates one `TableRef` per table with definitional `rfl` laws. -/
-structure TableRef (Db K V : Type) [Tables Db] where
+structure TableRef (Db K V : Type) [DbState Db] where
   codec : TableCodec K V
   getMap : Db → TableMap K V
   setMap : Db → TableMap K V → Db
   get_set : ∀ db m, getMap (setMap db m) = m
   set_get : ∀ db, setMap db (getMap db) = db
   set_set : ∀ db m₁ m₂, setMap (setMap db m₁) m₂ = setMap db m₂
-  rep_get : ∀ db raw, Tables.Rep db raw → codec.Represents (getMap db) raw
+  stores_get : ∀ raw db, DbState.Stores raw db → codec.Represents (getMap db) raw
   /-- Storing a new map for this table, with raw rows changed in this table only, keeps the
   whole state stored. -/
-  rep_set : ∀ db raw raw' m, Tables.Rep db raw → codec.Represents m raw' →
+  stores_set : ∀ raw raw' db m, DbState.Stores raw db → codec.Represents m raw' →
     (∀ n, raw'.holds n = raw.holds n) →
-    (∀ n, n ≠ codec.table.name → raw'.rows n = raw.rows n) → Tables.Rep (setMap db m) raw'
+    (∀ n, n ≠ codec.table.name → raw'.rows n = raw.rows n) → DbState.Stores raw' (setMap db m)
 
 attribute [simp] TableRef.get_set TableRef.set_get TableRef.set_set
 
 namespace TableRef
 
-variable {Db K V : Type} [Tables Db]
+variable {Db K V : Type} [DbState Db]
 
-abbrev table (t : TableRef Db K V) : Table := t.codec.table
+abbrev table (t : TableRef Db K V) : Sql.Table := t.codec.table
 abbrev name (t : TableRef Db K V) : String := t.codec.table.name
 
 /-- Two table lenses address disjoint fields of `Db`. -/
-def Disjoint {Db K₁ V₁ K₂ V₂ : Type} [Tables Db]
+def Disjoint {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
     (t₁ : TableRef Db K₁ V₁) (t₂ : TableRef Db K₂ V₂) : Prop :=
   ∀ db m, t₁.getMap (t₂.setMap db m) = t₁.getMap db
 
-theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type} [Tables Db]
+theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
     {t₁ : TableRef Db K₁ V₁} {t₂ : TableRef Db K₂ V₂}
     (hd : Disjoint t₁ t₂) (db : Db) (m : TableMap K₂ V₂) :
     t₁.getMap (t₂.setMap db m) = t₁.getMap db :=
@@ -944,7 +946,7 @@ def clashes (t : TableRef Db K V) (m : TableMap K V) (v : V) : Bool :=
 @[simp] theorem clashes_eq_false_of_no_unique {t : TableRef Db K V}
     (h : t.table.indexes.filter (·.unique) = []) (m : TableMap K V) (v : V) :
     t.clashes m v = false :=
-  Table.clashes_eq_false_of_no_unique t.table h _ _
+  Sql.Table.clashes_eq_false_of_no_unique t.table h _ _
 
 /-- Single-row partial update enforcing `t.clashes` (identical to `TableMap.updateReturning` when
 `t` has no unique secondary indexes). -/
@@ -979,51 +981,51 @@ def updateWhereClashes (t : TableRef Db K V) (m : TableMap K V)
     (w : WhereClause t.codec) (sets : SetClause t.codec) :
     t.updateWhereClashes m w sets = false := by
   unfold updateWhereClashes
-  simp only [Table.clashes_eq_false_of_no_unique t.table h]
+  simp only [Sql.Table.clashes_eq_false_of_no_unique t.table h]
   induction (m.updateWhere w.eval sets.apply).1 with
   | nil => rfl
   | cons _ _ ih => simp [ih]
 
 /-! ### Wire row decoders & key-predicate helpers -/
 
-def decodeRow {K V : Type} (of : TableCodec K V) (r : Row) : Except String V :=
+def decodeRow {K V : Type} (of : TableCodec K V) (r : Sql.Row) : Except String V :=
   match of.ofRow r with
   | some v => .ok v
   | none => .error s!"row of {of.table.name} did not decode"
 
-def decodeRows {K V : Type} (of : TableCodec K V) : List Row → Except String (List V)
+def decodeRows {K V : Type} (of : TableCodec K V) : List Sql.Row → Except String (List V)
   | [] => .ok []
   | r :: rs => do
     let v ← decodeRow of r
     let vs ← decodeRows of rs
     pure (v :: vs)
 
-def decodeOptRow {K V : Type} (of : TableCodec K V) : SqlResult → Except String (Option V)
+def decodeOptRow {K V : Type} (of : TableCodec K V) : Sql.Result → Except String (Option V)
   | .row none => .ok none
   | .row (some r) => (decodeRow of r).map some
   | _ => .error s!"expected optional row from {of.table.name}"
 
-def decodeRowList {K V : Type} (of : TableCodec K V) : SqlResult → Except String (List V)
+def decodeRowList {K V : Type} (of : TableCodec K V) : Sql.Result → Except String (List V)
   | .rows rs => decodeRows of rs
   | _ => .error s!"expected row list from {of.table.name}"
 
-def decodeBool (tbl : String) : SqlResult → Except String Bool
+def decodeBool (tbl : String) : Sql.Result → Except String Bool
   | .bool b => .ok b
   | _ => .error s!"expected bool from {tbl}"
 
-def decodeCount (tbl : String) : SqlResult → Except String Nat
+def decodeCount (tbl : String) : Sql.Result → Except String Nat
   | .count n => .ok n
   | _ => .error s!"expected count from {tbl}"
 
-/-- Encode a list of primary keys into a `SqlWhere` (`pk = ANY($1)` for single-column PKs, or an
+/-- Encode a list of primary keys into a `Sql.Where` (`pk = ANY($1)` for single-column PKs, or an
 OR-disjunction of exact key conjunctions for composite PKs). -/
-def keyInWhere {K V : Type} (c : TableCodec K V) (ks : List K) : SqlWhere :=
+def keyInWhere {K V : Type} (c : TableCodec K V) (ks : List K) : Sql.Where :=
   if c.table.key == 1 then
     let vs := ks.filterMap fun k => match c.encodeKey k with | [v] => some v | _ => none
     .atom 0 (.anyOf vs)
   else
-    let keyMatch (k : K) : SqlWhere :=
-      SqlWhere.ofConds ((c.encodeKey k).zipIdx.map fun (v, i) => (i, SqlCond.eq v))
+    let keyMatch (k : K) : Sql.Where :=
+      Sql.Where.ofConds ((c.encodeKey k).zipIdx.map fun (v, i) => (i, Sql.Cond.eq v))
     match ks with
     | [] => .not .true_
     | k :: rest => rest.foldl (fun acc k' => .or acc (keyMatch k')) (keyMatch k)
@@ -1042,12 +1044,12 @@ def containsOp [BEq K] (t : TableRef Db K V) (k : K) : ReadSpec Db Bool where
     | _ => .error s!"expected optional row from {t.name}"
   eval db := (t.getMap db).contains k
 
-/-- `Scan.limit_max` when every key fits its columns and the keys fit one scan; otherwise one
+/-- `Sql.Scan.limit_max` when every key fits its columns and the keys fit one scan; otherwise one
 past it, which no valid scan has, so the store refuses the read. -/
 def getManyLimit {K V : Type} (c : TableCodec K V) (ks : List K) : Nat :=
-  if ks.length ≤ Scan.limit_max && ks.all (fun k => c.table.admitsKey (c.encodeKey k)) then
-    Scan.limit_max
-  else Scan.limit_max + 1
+  if ks.length ≤ Sql.Scan.limit_max && ks.all (fun k => c.table.admitsKey (c.encodeKey k)) then
+    Sql.Scan.limit_max
+  else Sql.Scan.limit_max + 1
 
 def getManyOp [BEq K] (t : TableRef Db K V) (ks : List K) : ReadSpec Db (List V) where
   sql := .scan { table := t.table, where_ := keyInWhere t.codec ks, limit := getManyLimit t.codec ks }
@@ -1067,7 +1069,7 @@ def existsWhereOp (t : TableRef Db K V) (w : WhereClause t.codec) : ReadSpec Db 
   eval db := (t.getMap db).existsWhere w.eval
 
 def scanWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec := .pk) (limit : Nat := Scan.limit_max) : ReadSpec Db (List V) where
+    (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) : ReadSpec Db (List V) where
   sql := .scan { table := t.table, where_ := w.sql, orderBy := order.specs, limit }
   decode := decodeRowList t.codec
   eval db := (t.getMap db).scanInOrder w.eval order.before limit
@@ -1082,7 +1084,7 @@ def scanKeysetOp (t : TableRef Db K V) (w : WhereClause t.codec)
   eval db := (t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit
 
 def sumWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64) : ReadSpec Db Int64 where
+    (col : Column t.codec Int64) : ReadSpec Db Int64 where
   sql := .aggregate { table := t.table, where_ := w.sql, limit := 0 } .sum col.index
   decode
     | .agg (.sum v) => .ok v
@@ -1091,7 +1093,7 @@ def sumWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
   fails db := !fitsInt64 ((t.getMap db).sumExact w.eval col.get)
 
 def minWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64) : ReadSpec Db (Option Int64) where
+    (col : Column t.codec Int64) : ReadSpec Db (Option Int64) where
   sql := .aggregate { table := t.table, where_ := w.sql, limit := 0 } .min col.index
   decode
     | .agg (.opt v) => .ok v
@@ -1099,7 +1101,7 @@ def minWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
   eval db := (t.getMap db).minWhere w.eval col.get
 
 def maxWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64) : ReadSpec Db (Option Int64) where
+    (col : Column t.codec Int64) : ReadSpec Db (Option Int64) where
   sql := .aggregate { table := t.table, where_ := w.sql, limit := 0 } .max col.index
   decode
     | .agg (.opt v) => .ok v
@@ -1107,7 +1109,7 @@ def maxWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
   eval db := (t.getMap db).maxWhere w.eval col.get
 
 def avgWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64) : ReadSpec Db (Option (Int64 × Nat)) where
+    (col : Column t.codec Int64) : ReadSpec Db (Option (Int64 × Nat)) where
   sql := .aggregate { table := t.table, where_ := w.sql, limit := 0 } .avg col.index
   decode
     | .agg (.avg v) => .ok v

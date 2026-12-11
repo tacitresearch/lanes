@@ -13,6 +13,8 @@ public import Lanes.Db.Retry
 
 namespace Lanes.Db
 
+open Lanes.Db.Sql
+
 /-- The commits a read saw: every commit below `xmin`, and those below `xmax` not in `xip`. -/
 structure Version where
   xmin : Nat
@@ -36,9 +38,6 @@ def atLeast (v w : Version) : Bool :=
     && v.xip.all (!w.sees ·)
 
 end Version
-
-def Span.table : Span → String
-  | .key t _ | .range t _ | .wholeTable t => t
 
 /-- A live query's answer, failed when it read a table the program does not name live. -/
 def liveChecked {E A : Type} (liveTables : List String) :

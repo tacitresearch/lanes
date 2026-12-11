@@ -9,14 +9,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Db/`. -/
 
 -- Lanes.Db.Basic
-/-- info: 'Lanes.Db.Value.compare_text' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Value.compare_text
+/-- info: 'Lanes.Db.Sql.Value.compare_text' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Value.compare_text
 
-/-- info: 'Lanes.Db.Value.compare_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Value.compare_bytes
+/-- info: 'Lanes.Db.Sql.Value.compare_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Value.compare_bytes
 
-/-- info: 'Lanes.Db.Value.compare_bytes_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Value.compare_bytes_prefix
+/-- info: 'Lanes.Db.Sql.Value.compare_bytes_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Value.compare_bytes_prefix
 
 -- Lanes.Db.Columns
 /-- info: 'Lanes.Db.TableCodec.encodeKey_inj' does not depend on any axioms -/
@@ -25,8 +25,8 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.TableMap.every_iff_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.every_iff_get
 
-/-- info: 'Lanes.Db.Columns.tableCodec' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Db.Columns.tableCodec
+/-- info: 'Lanes.Db.RowCodec.tableCodec' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Db.RowCodec.tableCodec
 
 -- Lanes.Db.Counts
 /-- info: 'Lanes.Db.Tallies.get_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -68,8 +68,8 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.MigrationOp.holds_applyAll
 
 -- Lanes.Db.MigrationSound
-/-- info: 'Lanes.Db.Raw.holds_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Raw.holds_create
+/-- info: 'Lanes.Db.Sql.State.holds_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.State.holds_create
 
 /-- info: 'Lanes.Db.MigrationOp.tabled_applyLayoutAll' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.MigrationOp.tabled_applyLayoutAll
@@ -90,18 +90,18 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Retry.half_le_backoff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.half_le_backoff
 
--- Lanes.Db.Program
-/-- info: 'Lanes.Db.Program.Of.fold_step' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Db.Program.Of.fold_step
+-- Lanes.Db.Workflow
+/-- info: 'Lanes.Db.Workflow.Of.fold_step' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Workflow.Of.fold_step
 
-/-- info: 'Lanes.Db.Program.Of.fold_bind' depends on axioms: [Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Program.Of.fold_bind
+/-- info: 'Lanes.Db.Workflow.Of.fold_bind' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Workflow.Of.fold_bind
 
-/-- info: 'Lanes.Db.Program.Of.bind_done' depends on axioms: [Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Program.Of.bind_done
+/-- info: 'Lanes.Db.Workflow.Of.bind_done' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Workflow.Of.bind_done
 
-/-- info: 'Lanes.Db.Program.Of.bind_assoc' depends on axioms: [Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Program.Of.bind_assoc
+/-- info: 'Lanes.Db.Workflow.Of.bind_assoc' depends on axioms: [Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Workflow.Of.bind_assoc
 
 -- Lanes.Db.LiveSound
 /-- info: 'Lanes.Db.Live.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -139,14 +139,16 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.Version.sees_ofCount
 
 -- Lanes.Db.FootprintSound
-/-- info: 'Lanes.Db.Value.compare_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Value.compare_eq_iff
+/-- info: 'Lanes.Db.Sql.Value.compare_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Value.compare_eq_iff
 
-/-- info: 'Lanes.Db.Raw.Changed.rows_eq_of_disjoint_wholeTable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Raw.Changed.rows_eq_of_disjoint_wholeTable
+/-- info: 'Lanes.Db.Sql.State.Changed.rows_eq_of_disjoint_wholeTable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.State.Changed.rows_eq_of_disjoint_wholeTable
 
-/-- info: 'Lanes.Db.Raw.Changed.tables_eq_of_disjoint_wholeTables' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Raw.Changed.tables_eq_of_disjoint_wholeTables
+/-- info: 'Lanes.Db.Sql.State.Changed.tables_eq_of_disjoint_wholeTables' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.State.Changed.tables_eq_of_disjoint_wholeTables
 
 /-- info: 'Lanes.Db.Change.meets_shares_bucket' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Change.meets_shares_bucket
@@ -243,15 +245,15 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash
 
--- Lanes.Db.OnceSound
-/-- info: 'Lanes.Db.Keys.once_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Keys.once_replay
+-- Lanes.Db.IdempotencySound
+/-- info: 'Lanes.Db.IdempotencyKeys.once_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.once_replay
 
-/-- info: 'Lanes.Db.Keys.once_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Keys.once_mismatch
+/-- info: 'Lanes.Db.IdempotencyKeys.once_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.once_mismatch
 
-/-- info: 'Lanes.Db.Keys.pruneBefore_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Keys.pruneBefore_preserves_recent
+/-- info: 'Lanes.Db.IdempotencyKeys.pruneBefore_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.pruneBefore_preserves_recent
 
 -- Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Json.depth_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -398,14 +400,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.TableRef.deleteWhereCount_sql_sound
 
 -- Lanes.Db.DbMStoreSound
-/-- info: 'Lanes.Db.DbM.Store.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant
+/-- info: 'Lanes.Db.DbM.Semantics.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.invariant
 
-/-- info: 'Lanes.Db.DbM.Store.sqlSpec_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.sqlSpec_refines
+/-- info: 'Lanes.Db.DbM.Semantics.sqlSpec_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.sqlSpec_refines
 
-/-- info: 'Lanes.Db.DbM.Store.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.invariant_sql
+/-- info: 'Lanes.Db.DbM.Semantics.invariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.invariant_sql
 
 -- Lanes.Db.AppSpecSound
 /-- info: 'Lanes.App.Spec.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -505,14 +507,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.TableRef.scanWhere_congr
 
 -- Lanes.Db.DbMStoreSound
-/-- info: 'Lanes.Db.DbM.Store.stepInvariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.stepInvariant
+/-- info: 'Lanes.Db.DbM.Semantics.stepInvariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.stepInvariant
 
-/-- info: 'Lanes.Db.DbM.Store.stepInvariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.stepInvariant_sql
+/-- info: 'Lanes.Db.DbM.Semantics.stepInvariant_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.stepInvariant_sql
 
-/-- info: 'Lanes.Db.DbM.Store.mtr_sql_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.DbM.Store.mtr_sql_rel
+/-- info: 'Lanes.Db.DbM.Semantics.mtr_sql_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.mtr_sql_rel
 
 -- Lanes.Db.AppSpecSound
 /-- info: 'Lanes.App.Spec.stepInvariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/

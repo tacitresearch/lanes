@@ -158,7 +158,7 @@ lean_lib LanesProofs where
     .one `Lanes.Db.LeaseTxnSound,
     .one `Lanes.Db.LiveSound,
     .one `Lanes.Db.MigrationSound,
-    .one `Lanes.Db.OnceSound,
+    .one `Lanes.Db.IdempotencySound,
     .one `Lanes.Db.VersionSound,
     .one `Lanes.Lib.Encoding.CsvSound,
     .one `Lanes.Lib.Encoding.DerSound,

@@ -123,7 +123,7 @@ private structure State where
   stepOk : Bool := true
   deriving BEq, Hashable
 
-private def model : Lanes.Check.Model State Event where
+private def model : Lanes.Check.Machine State Event where
   init := [{ world := {} }]
   next s := events.map fun ev =>
     let w' := step max threads s.world ev

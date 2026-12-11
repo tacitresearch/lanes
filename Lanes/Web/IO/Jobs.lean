@@ -48,9 +48,9 @@ open Std Std.Async Lanes.Db.Jobs
 /-- What a task's program asks, answered: its transactions and queries on `store`, each at the
 moment `moment` reads and counted under `kind`, and each outside call by `call`, under its
 deadline. A step that throws is answered `unknown`. -/
-def Worker.answer {S E Q A γ : Type} [Tables S] (store : Store S E) (moment : IO Moment)
+def Worker.answer {S E Q A γ : Type} [DbState S] (store : Store S E) (moment : IO Moment)
     (call : Q → Nat → Async (Rpc.Reply A)) (kind : String) :
-    Program.Ask (QueryM S E) (TxnM S E) NoOp E Q A γ → Async γ
+    Workflow.Ask (QueryM S E) (TxnM S E) NoOp E Q A γ → Async γ
   | .query q => do
     match ← observing (do store.query kind (← moment) q) with
     | .ok o => pure o
@@ -78,11 +78,11 @@ def Lease.Start.kind {W : Type} : Lease.Start W → String
   | .round _ => "jobs.claim"
   | .attempt _ => "jobs.finish"
 
-/-- Start a worker of `program` (`Lease.program`) on `store`: a round whenever `Lease.next` allows one, at
+/-- Start a worker of `program` (`Lease.workflow`) on `store`: a round whenever `Lease.next` allows one, at
 most every `poll_ms` while rounds find nothing, and a task for each start `Lease.follow` gives;
 each call at the moment `moment` reads. -/
-def Worker.start {S E W A : Type} [Tables S] (cfg : Jobs.Config)
-    (program : Lease.Start W → Program S E (Lease.Call W) A (Lease.Result W))
+def Worker.start {S E W A : Type} [DbState S] (cfg : Jobs.Config)
+    (program : Lease.Start W → Workflow S E (Lease.Call W) A (Lease.Result W))
     (store : Store S E) (call : Lease.Call W → Nat → Async (Rpc.Reply A)) (poll_ms : Nat := 1000)
     (moment : IO Moment := Moment.read) : Async Worker := do
   let stopping ← IO.mkRef false

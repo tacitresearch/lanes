@@ -25,8 +25,8 @@ Lanes.Db.Db.rename
 Lanes.Db.Db.rows
 Lanes.Db.Db.setRows
 Lanes.Db.DbM.Preserves
-Lanes.Db.DbM.Store.leanExec
-Lanes.Db.DbM.Store.sqlExec
+Lanes.Db.DbM.Semantics.leanExec
+Lanes.Db.DbM.Semantics.sqlExec
 Lanes.Db.DbM.bind
 Lanes.Db.DbM.commits
 Lanes.Db.DbM.freshId
@@ -61,7 +61,7 @@ Lanes.Db.Ddl.sqliteLiteral
 Lanes.Db.Ddl.sqliteSchemaStmts
 Lanes.Db.Ddl.sqliteTableStmts
 Lanes.Db.Ddl.sqliteTy
-Lanes.Db.Ids.Lane.ids
+Lanes.Db.Ids.Block.ids
 Lanes.Db.Ids.Supply.move
 Lanes.Db.Ids.Supply.refill
 Lanes.Db.Ids.Supply.take
@@ -119,10 +119,10 @@ Lanes.Db.Jobs.Status.ofCode
 Lanes.Db.Jobs.byDue
 Lanes.Db.Jobs.byKey
 Lanes.Db.Jobs.columns
-Lanes.Db.Keys.KeyEntry.colCreatedAt
-Lanes.Db.Keys.KeyEntry.table
-Lanes.Db.Keys.checkM
-Lanes.Db.Keys.recordM
+Lanes.Db.IdempotencyKeys.KeyEntry.colCreatedAt
+Lanes.Db.IdempotencyKeys.KeyEntry.table
+Lanes.Db.IdempotencyKeys.checkM
+Lanes.Db.IdempotencyKeys.recordM
 Lanes.Db.KeysetBound.holds
 Lanes.Db.KeysetCursor.cmpMatches
 Lanes.Db.Lease.Answered
@@ -155,7 +155,7 @@ Lanes.Db.Lease.keyed
 Lanes.Db.Lease.lease_max
 Lanes.Db.Lease.next
 Lanes.Db.Lease.pending
-Lanes.Db.Lease.program
+Lanes.Db.Lease.workflow
 Lanes.Db.Lease.record
 Lanes.Db.Lease.rounds
 Lanes.Db.Lease.wake
@@ -228,7 +228,7 @@ Lanes.Db.OrderBy.before
 Lanes.Db.OrderBy.pk
 Lanes.Db.Outcome.lostCommit
 Lanes.Db.Pred.anyOf
-Lanes.Db.Program.map
+Lanes.Db.Workflow.map
 Lanes.Db.ReadSpec.Sound
 Lanes.Db.Retry.backoff_ms
 Lanes.Db.Retry.next
@@ -372,8 +372,8 @@ Lanes.Db.reservedColumns
 Lanes.Db.sqlILike
 Lanes.Db.sqlLike
 # Public by hand:
-# Lanes.Db.Keys.KeyEntry.byCreated # `rfl` and `decide` in LanesTests/DbM.lean evaluate Keys.KeyEntry.table (pruneBeforeM's hget, hset, hvalid)
-# Lanes.Db.Keys.KeyEntry.keyOf # as above
-# Lanes.Db.Keys.KeyEntry.ofRow # as above
-# Lanes.Db.Keys.KeyEntry.tableOf # as above
-# Lanes.Db.Keys.KeyEntry.toRow # as above
+# Lanes.Db.IdempotencyKeys.KeyEntry.byCreated # `rfl` and `decide` in LanesTests/DbM.lean evaluate Keys.KeyEntry.table (pruneBeforeM's hget, hset, hvalid)
+# Lanes.Db.IdempotencyKeys.KeyEntry.keyOf # as above
+# Lanes.Db.IdempotencyKeys.KeyEntry.ofRow # as above
+# Lanes.Db.IdempotencyKeys.KeyEntry.tableOf # as above
+# Lanes.Db.IdempotencyKeys.KeyEntry.toRow # as above

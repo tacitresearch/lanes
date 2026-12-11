@@ -85,7 +85,7 @@ def next (w : World) : List (String × World) :=
                                        closedOpening := 0 < w.pool.opening } .close)]
   asks ++ opens ++ back ++ expires ++ closes
 
-def model : Model World String where
+def model : Machine World String where
   init := [{}]
   next := next
 

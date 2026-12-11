@@ -16,7 +16,7 @@ namespace LanesTests.MemoryStore
 
 open Lanes Lanes.Db Lanes.Http
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 lanes_data structure CountRow where
@@ -32,7 +32,7 @@ lanes_data structure FlagRow where
   table flags key name
 
 lanes_data schema StoreSchema where
-  counts : Rows counts
+  counts
 
 def addTxn : TxnM StoreSchema String Int64 := do
   let cur := (← StoreSchema.countsRef.get "n").map (·.value) |>.getD 0
@@ -54,14 +54,14 @@ def router : Router StoreSchema String (TxnM StoreSchema String) :=
           (some { csrf := false, securityHeaders := false })
           (allowGet := true)
           (fun () () _ () => do
-            match ← RouteProgram.runCmd addTxn with
+            match ← RouteM.runCmd addTxn with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500),
         Endpoint.read "read" (Route.get (.seg "read")) .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
-            match ← RouteProgram.runQuery readQuery with
+            match ← RouteM.runQuery readQuery with
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
@@ -172,7 +172,7 @@ lanes_data structure MemDbmRow where
   table mem_dbm_rows key name
 
 lanes_data schema MemDbmSchema where
-  rows : Rows mem_dbm_rows
+  rows : mem_dbm_rows
 
 def tallyAndWatch : IO (List (String × Bool)) := do
   let countsRef ← Counts.new
@@ -219,19 +219,19 @@ def tallyAndWatch : IO (List (String × Bool)) := do
       watchesAgree) ]
 
 lanes_data schema PruneTestDb where
-  jobs : Rows (Jobs.JobRow.tableCodec "prune_jobs")
-  keys : Rows (Keys.Entry.tableCodec "prune_keys")
+  jobs : (Jobs.JobRow.tableCodec "prune_jobs")
+  keys : (IdempotencyKeys.Entry.tableCodec "prune_keys")
 
 private def pruneTestQueue : Jobs.Queue PruneTestDb String :=
   { ref := PruneTestDb.jobsRef, payload := Jobs.Payload.json }
 
-private def pruneTestKeys : Keys PruneTestDb String :=
+private def pruneTestKeys : IdempotencyKeys PruneTestDb String :=
   { ref := PruneTestDb.keysRef, payload := Jobs.Payload.json }
 
 private def pruner : IO (List (String × Bool)) := do
   let mig := Migration.ofOps "0001_prune"
     [.createTable (Jobs.JobRow.tableCodec "prune_jobs").table,
-     .createTable (Keys.Entry.tableCodec "prune_keys").table]
+     .createTable (IdempotencyKeys.Entry.tableCodec "prune_keys").table]
   let counts ← Counts.new
   let db ← Memory.Database.openMigrations [mig] (counts := some counts)
   let _ ← db.declareSchema PruneTestDb.schema
@@ -285,9 +285,9 @@ lanes_data structure Item where
   table items "lanes_day_items" key id
 
 lanes_data schema ItemDb where
-  items : Rows items
+  items
 
-def initialTable : Table :=
+def initialTable : Sql.Table :=
   { name := "lanes_day_items", key := 1
     columns := [{ name := "id", ty := .int }, { name := "name", ty := .text }] }
 
@@ -306,7 +306,7 @@ lanes_data structure Item where
   table items "lanes_day_items" key id
 
 lanes_data schema ItemDb where
-  items : Rows items
+  items
 
 def m2 : Migration :=
   Migration.ofOps "0002_add_note"

@@ -52,6 +52,8 @@ them. Every limit is in `Config`.
 
 namespace Lanes.Db.Jobs
 
+open Lanes.Db.Sql hiding Column
+
 inductive Status where
   | pending
   | done
@@ -369,7 +371,7 @@ def addMsSat (now_ms delta_ms : Int64) : Int64 :=
 
 /-- Effective attempt limit, normalized to at least `1` so `attempts_max := 0` never dead-letters a
 job before its first attempt. -/
-def attemptsInt64 : Nat :=
+def attemptsLimit : Nat :=
   max 1 cfg.attempts_max
 
 /-- Backoff clamped to `[0, Int64.maxValue]`. -/
@@ -383,7 +385,7 @@ def clean (why : String) : String :=
 
 /-- Whether the job's attempts of this run are all used. -/
 def spent {W : Type} (j : Job W) : Bool :=
-  decide (j.attempts.toInt < 0 ∨ cfg.attemptsInt64 ≤ j.attempts.toInt.toNat)
+  decide (j.attempts.toInt < 0 ∨ cfg.attemptsLimit ≤ j.attempts.toInt.toNat)
 
 /-- A due job, as a claim at `now_ms` leaves it: leased for another attempt, or failed if its
 attempts are spent (the last one's lease ran out with no answer recorded). The lease is clamped
@@ -438,9 +440,9 @@ structure JobRow where
 
 namespace JobRow
 
-open Columns in
+open RowCodec in
 /-- The columns of a jobs table, as `lanes_data` writes a table's, whatever its name. -/
-def columns : Columns JobRow :=
+def columns : RowCodec JobRow :=
   (column "id" |>.pair <| column "key" |>.pair <| column "work" |>.pair <| column "due_ms" |>.pair <|
     column "status" |>.pair <| column "attempts" |>.pair <| column "lease" |>.pair <|
     column "every_ms" |>.pair <| column "note" |>.pair <| column "created_at_ms" |>.pair <|
@@ -452,7 +454,7 @@ def columns : Columns JobRow :=
     (fun _ => rfl) (fun _ => rfl)
 
 def tableCodec (name : String) : TableCodec Int64 JobRow :=
-  Columns.tableCodec columns name 1 [byKey, byDue] false (Columns.column "id") (·.id) fun _ => rfl
+  RowCodec.tableCodec columns name 1 [byKey, byDue] false (RowCodec.column "id") (·.id) fun _ => rfl
 
 abbrev table (name : String) : Table := (tableCodec name).table
 
@@ -487,16 +489,16 @@ theorem tableCodec_layout (name : String) : Layout (tableCodec name) where
 macro "job_layout" : tactic =>
   `(tactic| first | exact Lanes.Db.Jobs.JobRow.tableCodec_layout _ | (constructor <;> first | decide | (intros; rfl)))
 
-def colKey {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t String :=
-  ColOf.of t 1 "key" (·.key) (fun r k => { r with key := k })
+def colKey {t : TableCodec Int64 JobRow} (layout : Layout t) : Column t String :=
+  Column.of t 1 "key" (·.key) (fun r k => { r with key := k })
     layout.keyGet layout.keySet layout.keyValid
 
-def colDueMs {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t Int64 :=
-  ColOf.of t 3 "due_ms" (·.due_ms) (fun r d => { r with due_ms := d })
+def colDueMs {t : TableCodec Int64 JobRow} (layout : Layout t) : Column t Int64 :=
+  Column.of t 3 "due_ms" (·.due_ms) (fun r d => { r with due_ms := d })
     layout.dueGet layout.dueSet layout.dueValid
 
-def colStatus {t : TableCodec Int64 JobRow} (layout : Layout t) : ColOf t Int64 :=
-  ColOf.of t 4 "status" (·.status) (fun r s => { r with status := s })
+def colStatus {t : TableCodec Int64 JobRow} (layout : Layout t) : Column t Int64 :=
+  Column.of t 4 "status" (·.status) (fun r s => { r with status := s })
     layout.statusGet layout.statusSet layout.statusValid
 
 end JobRow
@@ -521,7 +523,7 @@ def Ending.of? {W : Type} (j : Job W) : Option (Ending W) :=
   | .cancelled => some (.cancelled j)
 
 /-- A jobs table bound to its `TableRef` and payload codec, with its column layout proved once. -/
-structure Queue (Db W : Type) [Tables Db] where
+structure Queue (Db W : Type) [DbState Db] where
   ref : TableRef Db Int64 JobRow
   payload : Payload W
   layout : JobRow.Layout ref.codec := by job_layout
@@ -537,7 +539,7 @@ structure EnqueueSpec (W : Type) where
 
 namespace Queue
 
-variable {Db W : Type} [Tables Db] (q : Queue Db W)
+variable {Db W : Type} [DbState Db] (q : Queue Db W)
 
 abbrev name : String := q.ref.name
 abbrev table : Table := q.ref.table

@@ -14,7 +14,7 @@ public import Lanes.Proof.Utf8
 
 namespace Lanes.Postgres.Live
 
-open Lanes.Db Lanes.Db.Live
+open Lanes.Db Lanes.Db.Sql Lanes.Db.Live
 
 /-- A change whose table name is non-empty and contains neither wire delimiter (`'|'` nor `';'`). -/
 def Clean (c : Change) : Prop :=

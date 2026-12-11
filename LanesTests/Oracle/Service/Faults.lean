@@ -28,7 +28,7 @@ the model again.
 
 namespace LanesTests.Oracle.Service.Faults
 
-open Lanes.Db LanesTests.Oracle.Service.Pg
+open Lanes.Db Lanes.Db.Sql LanesTests.Oracle.Service.Pg
 open Lanes (Json)
 open LanesTests.Oracle.Service.Typed (Out Gen)
 
@@ -112,7 +112,7 @@ def faulted (host : String) (port : UInt16) (keeper : Client) (seed : Nat) : IO 
      .inl { id := 2, request := everything }, .inr { id := 2, outcome := after }]
   let tookEffect := match before with
     | .ok _ => do
-      let (_, start) ← (runSteps setup (Raw.empty schema)).toOption
+      let (_, start) ← (runSteps setup (Sql.State.empty schema)).toOption
       let (_, ended) ← (runSteps steps start).toOption
       if start == ended then none
       else match after with

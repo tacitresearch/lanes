@@ -71,7 +71,7 @@ def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
       ("ann", { user := "ann", failures := 1, locked := true, lockedAt_s := 0 }) ]
   let sessRows : List (Int64 × Auth.Rows.SessionRow) :=
     [ (1, { id := 1, user := "ann", started_s := 0, used_s := 0 }) ]
-  let keyRows : List (String × Keys.Entry) :=
+  let keyRows : List (String × IdempotencyKeys.Entry) :=
     [ (keyOf "bob" 1,
         { key := keyOf "bob" 1, requestHash := (Action.post hi).text,
           answer := apiKeysCodec.payload.encode (.posted 1), created_at_ms := 0 }) ]

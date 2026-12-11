@@ -12,13 +12,18 @@ public import Lanes.Db.Query
 
 namespace Lanes.Db
 
+open Lanes.Db.Sql
+
 /-- What one read of a query covers: the row of a key, the rows a scan's conditions admit, or a
 conservative whole-table fallback for complex predicates (`OR`, `NOT`, keyset cursors, aggregates, `EXISTS`). -/
 inductive Span where
   | key (table : String) (key : Row)
-  | range (table : String) (conds : List (Nat × SqlCond))
+  | range (table : String) (conds : List (Nat × Sql.Cond))
   | wholeTable (table : String)
   deriving DecidableEq, Repr, Hashable
+
+def Span.table : Span → String
+  | .key t _ | .range t _ | .wholeTable t => t
 
 /-- A row a write may have changed: each column's value, or `none` where it is not known. -/
 structure Change where
@@ -77,21 +82,21 @@ def Change.before (t : Table) (old : Option Change) (key : Row) : Change :=
   old.getD (.ofKey t key)
 
 /-- The one row of `key` among `rows`, if there is exactly one. -/
-def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
+def Sql.Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
   match rows.filter (t.hasKey key) with
   | [r] => some r
   | _ => none
 
-/-- Flatten a conjunctive `SqlWhere` (no `OR`/`NOT`) into column conditions for `Span.range`. -/
-private def SqlWhere.conjuncts? : SqlWhere → Option (List (Nat × SqlCond))
+/-- Flatten a conjunctive `Sql.Where` (no `OR`/`NOT`) into column conditions for `Span.range`. -/
+private def Sql.Where.conjuncts? : Sql.Where → Option (List (Nat × Sql.Cond))
   | .true_ => some []
   | .atom n c => some [(n, c)]
   | .and a b => do return (← a.conjuncts?) ++ (← b.conjuncts?)
   | .or .. | .not _ => none
 
-/-- Read footprint `Span`s covered by a `SqlOp` (shared by PostgreSQL, SQLite, and Memory drivers).
+/-- Read footprint `Span`s covered by a `Sql.Op` (shared by PostgreSQL, SQLite, and Memory drivers).
 Reads yield exact `.key`/`.range`/`.wholeTable` spans. -/
-@[no_expose] def SqlOp.spans : SqlOp → List Span
+@[no_expose] def Sql.Op.spans : Sql.Op → List Span
   | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
@@ -119,7 +124,7 @@ def entry (t : Table) (r : Row) : String × Row × Change :=
 end Seen
 
 /-- Whether a write's answer says it changed a row. -/
-def SqlResult.wrote : SqlResult → Bool
+def Sql.Result.wrote : Sql.Result → Bool
   | .bool b => b
   | .row r => r.isSome
   | .rows rs => !rs.isEmpty
@@ -127,29 +132,29 @@ def SqlResult.wrote : SqlResult → Bool
   | .agg _ => false
 
 /-- The rows an answer carries. -/
-def SqlResult.returned : SqlResult → List Row
+def Sql.Result.returned : Sql.Result → List Row
   | .row (some r) => [r]
   | .rows rs => rs
   | .row none | .count _ | .bool _ | .agg _ => []
 
 /-- The rows a write on `db` would return with `RETURNING`: the new row of each row a `patch` or
 an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/
-def SqlOp.returned (db : Raw) : SqlOp → List Row
+def Sql.Op.returned (db : Sql.State) : Sql.Op → List Row
   | .patch t k sets _ => ((t.only (db.rows t.name) k).map (applySets · sets)).toList
   | .updateWhere t sets _ where_ =>
-    let sc : RichScan := { table := t, where_ }
+    let sc : Sql.Scan := { table := t, where_ }
     ((db.rows t.name).filter sc.matches).map (applySets · sets)
   | .delete t k _ => (t.only (db.rows t.name) k).toList
   | .deleteWhere t _ where_ =>
-    let sc : RichScan := { table := t, where_ }
+    let sc : Sql.Scan := { table := t, where_ }
     (db.rows t.name).filter sc.matches
   | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
   | .insert .. | .upsert .. | .update .. => []
 
-/-- The changes one `SqlOp` made (shared by the PostgreSQL, SQLite and memory drivers), from its
+/-- The changes one `Sql.Op` made (shared by the PostgreSQL, SQLite and memory drivers), from its
 answer `res`, the rows it returned, and `old`, what is known of the row of a key before it. A
 write whose rows are not returned changes its whole table. -/
-def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : SqlResult)
+def Sql.Op.changes (old : Table → Row → Option Change) (o : Sql.Op) (res : Sql.Result)
     (returned : List Row) : List Change :=
   let before (t : Table) (k : Row) : Change := Change.before t (old t k) k
   if !res.wrote then [] else
@@ -174,8 +179,8 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
     | [] => [{ table := t.name, cells := [] }]
     | rs => rs.map (Change.ofRow t)
 
-/-- The rows seen after a `SqlOp`: those it read, wrote or returned, before those seen. -/
-@[no_expose] def Seen.after (s : Seen) (o : SqlOp) (res : SqlResult) (returned : List Row) : Seen :=
+/-- The rows seen after a `Sql.Op`: those it read, wrote or returned, before those seen. -/
+@[no_expose] def Seen.after (s : Seen) (o : Sql.Op) (res : Sql.Result) (returned : List Row) : Seen :=
   match o with
   | .get t _ => ((res.returned.map (Seen.entry t)) ++ s).take Seen.seen_max
   | .scan sc => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max
@@ -186,7 +191,7 @@ def SqlOp.changes (old : Table → Row → Option Change) (o : SqlOp) (res : Sql
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/
-def Raw.Changed (cs : List Change) (db db' : Raw) : Prop :=
+def Sql.State.Changed (cs : List Change) (db db' : Sql.State) : Prop :=
   ∀ name, db.holds name = db'.holds name ∧
     (db.rows name).filter (fun r => !cs.any (·.covers name r)) =
       (db'.rows name).filter (fun r => !cs.any (·.covers name r))

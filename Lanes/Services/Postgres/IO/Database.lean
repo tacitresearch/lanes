@@ -17,7 +17,7 @@ public section
 
 namespace Lanes.Postgres
 
-open Std.Async Lanes.Db
+open Std.Async Lanes.Db Lanes.Db.Sql
 
 /-- What a `Postgres.Database` is opened with (`Database.open`). -/
 structure Database.Config where
@@ -136,7 +136,7 @@ def prepareSchema (db : Database) (schema : Schema) (liveTables : List String :=
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/
-def store (db : Database) (S E : Type) [Tables S] (liveTables : List String := []) : Store S E where
+def store (db : Database) (S E : Type) [DbState S] (liveTables : List String := []) : Store S E where
   backend := Postgres.onCores S E db.pool db.runner_max db.source db.counts liveTables db.flowConfig
     db.checkout_ms db.live.announced_max
   runner := db.runner

@@ -12,13 +12,15 @@ public import Lanes.Services.Postgres.Migration
 public import LanesTests.Standalone
 
 /-! Unit tests, model checks, DST, live worker throughput test, and `db_wp` proofs for `TableMap`,
-`DbM`, `lanes_data schema`, rich `SqlOp`, `Jobs`/`Once`/`Auth.Rows` `DbM` APIs, and `MigrationOp`. -/
+`DbM`, `lanes_data schema`, rich `Sql.Op`, `Jobs`/`Once`/`Auth.Rows` `DbM` APIs, and `MigrationOp`. -/
 
 @[expose] public section
 
 namespace LanesTests.DbM
 
-open Lanes Lanes.Db Lanes.Db.DbM
+open scoped Lanes.Testing.VacuousDb
+
+open Lanes Lanes.Db Lanes.Db.DbM Lanes.Db.Sql
 
 /-! ## `lanes_data schema` + `TableMap` + `DbM` -/
 
@@ -41,8 +43,8 @@ lanes_data structure Entry where
     index byAccount on account
 
 lanes_data schema LedgerDb where
-  accounts : Rows accounts
-  entries : Rows entries
+  accounts
+  entries
 
 inductive LedgerCmd : Type → Type where
   | deposit (acctId : Int64) (amount : Int64) : LedgerCmd Bool
@@ -139,7 +141,7 @@ theorem depositTxn_commits (acctId amount : Int64) (db : LedgerDb) (m : Moment) 
     | none => db_wp
     | some acct => db_wp
 
-/-! ## Mixed logged + `unlogged` `Store.invariant_sql` crash soundness -/
+/-! ## Mixed logged + `unlogged` `Semantics.invariant_sql` crash soundness -/
 
 lanes_data structure DurableCount where
   id : Int64
@@ -154,8 +156,8 @@ lanes_data structure UnloggedSlot where
   unlogged table unlogged_slots key id
 
 lanes_data schema MixedCrashDb where
-  counts : Rows durable_counts
-  slots : Rows unlogged_slots
+  counts : durable_counts
+  slots : unlogged_slots
 
 inductive MixedCrashCmd : Type → Type where
   | setZero (id : Int64) : MixedCrashCmd Unit
@@ -203,15 +205,15 @@ theorem mixedCrashHandler_preserves_unlogged :
     exact TableMap.every_upsert hinv (by dsimp; decide)
 
 theorem mixedCrash_logged_invariant_sql :
-    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Raw.empty MixedCrashDb.schema)).Invariant
-      (fun w => ∃ s : MixedCrashDb, Tables.Rep s w.db ∧ LoggedNonNeg s) :=
-  Store.invariant_sql MixedCrashDb.rep_empty (TableMap.every_empty _)
+    (Semantics.sqlSpec mixedCrashHandler (Lanes.Db.Sql.State.empty MixedCrashDb.schema)).Invariant
+      (fun w => ∃ s : MixedCrashDb, DbState.Stores w.db s ∧ LoggedNonNeg s) :=
+  Semantics.invariant_sql MixedCrashDb.stores_empty (TableMap.every_empty _)
     mixedCrashHandler_preserves_logged
 
 theorem mixedCrash_unlogged_invariant_sql :
-    (Store.sqlSpec mixedCrashHandler (Lanes.Db.Raw.empty MixedCrashDb.schema)).Invariant
-      (fun w => ∃ s : MixedCrashDb, Tables.Rep s w.db ∧ UnloggedBounded s) :=
-  Store.invariant_sql MixedCrashDb.rep_empty (TableMap.every_empty _)
+    (Semantics.sqlSpec mixedCrashHandler (Lanes.Db.Sql.State.empty MixedCrashDb.schema)).Invariant
+      (fun w => ∃ s : MixedCrashDb, DbState.Stores w.db s ∧ UnloggedBounded s) :=
+  Semantics.invariant_sql MixedCrashDb.stores_empty (TableMap.every_empty _)
     mixedCrashHandler_preserves_unlogged
     (fun _ _ => TableMap.every_empty _)
 
@@ -280,27 +282,27 @@ def testRichSqlOp : Bool :=
     [ [.int 1, .text "Alice", .int 100, .text "vip"],
       [.int 2, .text "Bob", .int 250, .null],
       [.int 3, .text "alicia", .int 50, .text "vip"] ]
-  let db : Raw := { tables := [(t.name, rows)] }
-  let scanNull : RichScan := { table := t, where_ := .atom 3 .isNull, limit := 10 }
-  let scanILike : RichScan :=
+  let db : Sql.State := { tables := [(t.name, rows)] }
+  let scanNull : Sql.Scan := { table := t, where_ := .atom 3 .isNull, limit := 10 }
+  let scanILike : Sql.Scan :=
     { table := t, where_ := .atom 1 (.ilike "ali%"), orderBy := [{ column := 2, order := .asc }], limit := 10 }
-  let scanAny : RichScan :=
+  let scanAny : Sql.Scan :=
     { table := t, where_ := .atom 0 (.anyOf [.int 1, .int 3]), orderBy := [{ column := 2, order := .desc }], limit := 10 }
-  let scanKeyset : RichScan :=
+  let scanKeyset : Sql.Scan :=
     { table := t, orderBy := [{ column := 2 }], keyset := some { columns := [2], values := [.int 50] }, limit := 10 }
-  let updRet : SqlOp := .updateWhere t [(2, .int 300)] true (.atom 3 .isNull)
-  let delRet : SqlOp := .delete t [.int 3] true
-  let sumScan : RichScan := { table := t, where_ := .atom 3 .isNotNull, limit := 10 }
-  let sumOp : SqlOp := .aggregate sumScan .sum 2
+  let updRet : Sql.Op := .updateWhere t [(2, .int 300)] true (.atom 3 .isNull)
+  let delRet : Sql.Op := .delete t [.int 3] true
+  let sumScan : Sql.Scan := { table := t, where_ := .atom 3 .isNotNull, limit := 10 }
+  let sumOp : Sql.Op := .aggregate sumScan .sum 2
   let nullIdxValid := t.valid
   let uniqueNullTable : Table :=
     { name := "bad_u", key := 1,
       columns := [{ name := "id", ty := .int }, { name := "opt", ty := .text, nullable := true }],
       indexes := [{ name := "u_opt", columns := [1], unique := true }] }
-  let rNull := (SqlOp.scan scanNull).apply db
-  let rILike := (SqlOp.scan scanILike).apply db
-  let rAny := (SqlOp.scan scanAny).apply db
-  let rKeyset := (SqlOp.scan scanKeyset).apply db
+  let rNull := (Sql.Op.scan scanNull).apply db
+  let rILike := (Sql.Op.scan scanILike).apply db
+  let rAny := (Sql.Op.scan scanAny).apply db
+  let rKeyset := (Sql.Op.scan scanKeyset).apply db
   let rUpd := updRet.apply db
   let rDel := delRet.apply db
   let rSum := sumOp.apply db
@@ -391,22 +393,22 @@ def testJobsHardening : Bool :=
     && periodicSafe && poisonOk && isolateOk && pruneJobsOk
 
 def testOncePrune : Bool :=
-  let ref : TableRef (TableMap String Keys.Entry) String Keys.Entry := {
-    codec := Keys.Entry.tableCodec "idem_keys"
+  let ref : TableRef (TableMap String IdempotencyKeys.Entry) String IdempotencyKeys.Entry := {
+    codec := IdempotencyKeys.Entry.tableCodec "idem_keys"
     getMap := id
     setMap := fun _ m => m
     get_set _ _ := rfl
     set_get _ := rfl
     set_set _ _ _ := rfl
-    rep_get _ _ h := h.elim
-    rep_set _ _ _ _ h _ _ _ := h.elim }
-  let keys : Keys (TableMap String Keys.Entry) String := { ref, payload := Jobs.Payload.text }
-  let entries : List Keys.Entry :=
+    stores_get _ _ h := h.elim
+    stores_set _ _ _ _ h _ _ _ := h.elim }
+  let keys : IdempotencyKeys (TableMap String IdempotencyKeys.Entry) String := { ref, payload := Jobs.Payload.text }
+  let entries : List IdempotencyKeys.Entry :=
     [ { key := "old1", requestHash := "h1", answer := "a", created_at_ms := 10 },
       { key := "old2", requestHash := "h2", answer := "b", created_at_ms := 49 },
       { key := "at_cut", requestHash := "h3", answer := "c", created_at_ms := 50 },
       { key := "fresh", requestHash := "h4", answer := "d", created_at_ms := 90 } ]
-  let db1 : TableMap String Keys.Entry :=
+  let db1 : TableMap String IdempotencyKeys.Entry :=
     entries.foldl (fun m e => m.upsert e.key e) TableMap.empty
   let prunedOk := match (keys.pruneBefore (E := String) 50).run {} (fun _ => 0) 0 db1 with
     | .ok (2, db', _) =>
@@ -457,7 +459,7 @@ def sameRowSet (a b : List Row) : Bool :=
 
 def testRefused : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
-  let rawInit : Raw := LedgerDb.toRawDb init
+  let rawInit : Sql.State := LedgerDb.toSqlState init
   let m : Moment := {}
   let ids : Nat → Int64 := fun i => Int64.ofNat i
   let zeroByte : TxnM LedgerDb String Bool :=
@@ -493,9 +495,9 @@ def testSumOverflow : Bool :=
   let avg : QueryM LedgerDb String (Option (Int64 × Nat)) := a.avgWhere .true_ accounts.col.balance
   let answers {α : Type} [DecidableEq α] (q : QueryM LedgerDb String α) (bs : List Int64) (v : α) : Bool :=
     !q.refused m ids 0 (db bs) && (match q.runQuery m (db bs) with | .ok x => x = v | _ => false)
-      && (match q.runQueryViaSql m (LedgerDb.toRawDb (db bs)) with | .ok x => x = v | _ => false)
+      && (match q.runQueryViaSql m (LedgerDb.toSqlState (db bs)) with | .ok x => x = v | _ => false)
   let refuses {α : Type} (q : QueryM LedgerDb String α) (bs : List Int64) : Bool :=
-    q.refused m ids 0 (db bs) && (match q.runQueryViaSql m (LedgerDb.toRawDb (db bs)) with
+    q.refused m ids 0 (db bs) && (match q.runQueryViaSql m (LedgerDb.toSqlState (db bs)) with
       | .error (.sql _) => true
       | _ => false)
   answers sum [Int64.maxValue - 1, 1] Int64.maxValue
@@ -510,7 +512,7 @@ def testSumOverflow : Bool :=
 
 def testRunViaSqlParity : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
-  let rawInit : Raw := LedgerDb.toRawDb init
+  let rawInit : Sql.State := LedgerDb.toSqlState init
   let m : Moment := { now_ms := 12345, seed := 7 }
   let ids : Nat → Int64 := fun i => Int64.ofNat (2000 + i)
   let rReadPure := sqlParityReadTxn.runQuery m init
@@ -531,7 +533,7 @@ def testRunViaSqlParity : Bool :=
   let writeParity := match rWritePure, rWriteSql with
     | .ok ((okFlags, lockOk, repRet, patRet, updRet, delCnt, delRet, lockLen, locked), dbP, iP),
       .ok ((okFlags', lockOk', repRet', patRet', updRet', delCnt', delRet', lockLen', locked'), rawS, iS) =>
-      let rawP := LedgerDb.toRawDb dbP
+      let rawP := LedgerDb.toSqlState dbP
       okFlags == okFlags' && okFlags == true
         && lockOk == lockOk' && lockOk == true
         && repRet == repRet' && patRet == patRet'
@@ -632,7 +634,7 @@ theorem withdrawTxn_wpResult (acctId amount : Int64) (m : Moment) (db : LedgerDb
 def testTypedAbort : Bool :=
   let init : LedgerDb := { accounts := sampleMap, entries := {} }
   let m : Moment := { now_ms := 100, seed := 1 }
-  let h0 : Memory.Held := { state := { db := LedgerDb.toRawDb init, next := 0 } }
+  let h0 : Memory.Held := { state := { db := LedgerDb.toSqlState init, next := 0 } }
   let (out1, cs1, h1) := h0.txn true m (withdrawTxn 1 500)
   let (out2, cs2, h2) := h1.txn true m (withdrawTxn 999 10)
   let (out3, cs3, h3) := h2.txn true m (withdrawTxn 1 40)
@@ -658,7 +660,7 @@ lanes_data structure UniqUser where
     unique index byEmail on email
 
 lanes_data schema UniqDb where
-  users : Rows uniq_users
+  users : uniq_users
 
 def uniqClashTxn : TxnM UniqDb String (Bool × Bool × Bool × Bool × Option UniqUser × Bool × Option UniqUser × List UniqUser × Nat) := do
   let u := UniqDb.usersRef
@@ -676,7 +678,7 @@ def uniqClashTxn : TxnM UniqDb String (Bool × Bool × Bool × Bool × Option Un
 def testAuditRegressions : Bool :=
   -- 1. Unique secondary index enforcement matches identically between DbM.run and DbM.runViaSql
   let uInit : UniqDb := { users := {} }
-  let uRaw : Raw := UniqDb.toRawDb uInit
+  let uRaw : Sql.State := UniqDb.toSqlState uInit
   let m : Moment := { now_ms := 1, seed := 1 }
   let rPure := uniqClashTxn.run m (fun _ => 0) 0 uInit
   let rSql := uniqClashTxn.runViaSql m (fun _ => 0) 0 uRaw
@@ -684,7 +686,7 @@ def testAuditRegressions : Bool :=
     | .ok (resP, dbP, _), .ok (resS, rawS, _) =>
       resP == resS
         && resP == (true, false, false, false, none, false, none, [], 0)
-        && sameRowSet ((UniqDb.toRawDb dbP).rows "uniq_users") (rawS.rows "uniq_users")
+        && sameRowSet ((UniqDb.toSqlState dbP).rows "uniq_users") (rawS.rows "uniq_users")
     | _, _ => false
   -- 2. Linear-time DP matchLikeChars does not blow up on adversarial repeated-% pattern
   let adversarialText := String.ofList (List.replicate 80 'a')
@@ -692,13 +694,13 @@ def testAuditRegressions : Bool :=
   let likeLinear := !sqlLike adversarialText adversarialPat
     && sqlLike "hello_world" "hello\\_world" == false
     && sqlLike "hello\\world" "hello\\world" == true
-  -- 3. RichScan.valid rejects nullable columns in KeysetBound while accepting non-null columns
-  let ksNullBad : RichScan :=
+  -- 3. Sql.Scan.valid rejects nullable columns in KeysetBound while accepting non-null columns
+  let ksNullBad : Sql.Scan :=
     { table := accounts.table, keyset := some { columns := [3], values := [.text "vip"] }, limit := 10 }
-  let ksNonNullOk : RichScan :=
+  let ksNonNullOk : Sql.Scan :=
     { table := accounts.table, keyset := some { columns := [2], values := [.int 50] }, limit := 10 }
   let keysetValidOk := !ksNullBad.valid && ksNonNullOk.valid
-  -- 4. ColOf.anyOf does not silently truncate past Scan.in_max (512); SqlWhere.valid refuses >512
+  -- 4. Column.anyOf does not silently truncate past Scan.in_max (512); Sql.Where.valid refuses >512
   let bigIds := (List.range 600).map Int64.ofNat
   let bigClause := accounts.col.id.anyOf bigIds
   let okClause := accounts.col.id.anyOf ((List.range Scan.in_max).map Int64.ofNat)
@@ -802,14 +804,14 @@ def testJobsDbM : Bool :=
 def testOnceAndAuthDbM : Bool :=
   let m : Moment := { now_ms := 1000, seed := 1 }
   let ids : Nat → Int64 := fun i => Int64.ofNat i
-  -- 1. Db.Keys DbM API
-  let keyRef : TableRef (TableMap String Keys.Entry) String Keys.Entry :=
-    { codec := Keys.Entry.tableCodec "idem_m"
+  -- 1. Db.IdempotencyKeys DbM API
+  let keyRef : TableRef (TableMap String IdempotencyKeys.Entry) String IdempotencyKeys.Entry :=
+    { codec := IdempotencyKeys.Entry.tableCodec "idem_m"
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
-      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
-  let keys : Keys (TableMap String Keys.Entry) String := { ref := keyRef, payload := Jobs.Payload.text }
-  let onceTxn : TxnM (TableMap String Keys.Entry) String (String × String × Keys.CheckResult String) := do
+      stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
+  let keys : IdempotencyKeys (TableMap String IdempotencyKeys.Entry) String := { ref := keyRef, payload := Jobs.Payload.text }
+  let onceTxn : TxnM (TableMap String IdempotencyKeys.Entry) String (String × String × IdempotencyKeys.CheckResult String) := do
     let r1 ← keys.once "req-1" "hash-A" (DbM.pure "ans-1") "mismatch"
     let r2 ← keys.once "req-1" "hash-A" (DbM.pure "SHOULD-NOT-RUN") "mismatch"
     let chk ← keys.check "req-1" "hash-B"
@@ -834,7 +836,7 @@ def testOnceAndAuthDbM : Bool :=
     { codec := Auth.Rows.Sessions.tableCodec sCfg
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
-      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
+      stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
   let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow) String
       (Bool × Bool × Option String × Option String × Nat × Option String) := do
     let o1 ← Auth.Rows.Sessions.create sessRef 1 "alice" 100
@@ -854,7 +856,7 @@ def testOnceAndAuthDbM : Bool :=
     { codec := Auth.Rows.Failures.tableCodec fCfg
       getMap := id, setMap := fun _ x => x
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
-      rep_get := fun _ _ h => h.elim, rep_set := fun _ _ _ _ h _ _ _ => h.elim }
+      stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
   let failTxn : TxnM (TableMap String Auth.Rows.AttemptsRow) String (Bool × Bool × Bool × Bool × Bool) := do
     let l0 ← Auth.Rows.Failures.locked fCfg failRef "alice" 10
     let _ ← Auth.Rows.Failures.failed fCfg failRef "alice" 10
@@ -886,8 +888,8 @@ def miniRef : TableRef MiniDb Int64 MiniAccount where
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
-  rep_get _ _ h := h.elim
-  rep_set _ _ _ _ h _ _ _ := h.elim
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
 
 def miniDbNonNeg (db : MiniDb) : Bool :=
   db.rows.all fun a => 0 ≤ a.balance.toInt
@@ -981,7 +983,7 @@ def live : IO (List (String × Bool)) := do
     return .answer true
   let t0 ← IO.monoMsNow
   let .ok worker ← IO.wait (← (Db.Worker.start cfg.jobs
-      (Db.Lease.program mailQueue cfg (fun _ => return ()) ·) (mem.store _ String) perform
+      (Db.Lease.workflow mailQueue cfg (fun _ => return ()) ·) (mem.store _ String) perform
       (poll_ms := 1000)).asTask)
     | return [("jobs worker DbM: starts worker", false)]
   let finishedInTime ← do
@@ -1009,13 +1011,13 @@ def tests : List (String × Bool) :=
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),
     ("DbM.refused: a SUM or AVG is answered at each Int64 bound and refused one past it (#939)", testSumOverflow),
-    ("SqlOp & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
+    ("Sql.Op & Columns: rich SQL predicates, orderBy, keyset, returning, aggregates, nullable index", testRichSqlOp),
     ("CallFlow: retry/backoff/deadline/takeId/clampUInt32 and attempts_max/backoff_max_ms bounds", testCallFlow),
     ("DbM typed abort E: TxnM/wpResult/mapError/Memory.Held.txn roll back cleanly with domain error", testTypedAbort),
     ("DbM audit regressions: unique secondary index parity, DP LIKE, nullable keyset guard, anyOf 512 cap", testAuditRegressions),
-    ("Jobs hardening: LawfulJson payload, headroom, attemptsInt64, saturating Int64, poison-pill, isolation, prune",
+    ("Jobs hardening: LawfulJson payload, headroom, attemptsLimit, saturating Int64, poison-pill, isolation, prune",
       testJobsHardening),
-    ("Db.Keys: byCreated secondary index and pruneBefore TTL retention", testOncePrune),
+    ("Db.IdempotencyKeys: byCreated secondary index and pruneBefore TTL retention", testOncePrune),
     ("Jobs DbM: lanes_data ToJson/FromJson payload, enqueue/listDue/claim/poison-pill/finishWith/pruneTerminalBefore",
       testJobsDbM),
     ("Once & Auth.Rows DbM: requestHash mismatch, replay, pruneBefore, Sessions & Failures TableRef APIs",

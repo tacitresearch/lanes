@@ -16,7 +16,7 @@ namespace Lanes.App
 
 open Lanes.Db Lanes.Db.DbM Lanes.Model
 
-variable {S E : Type} [Tables S] {Cmd : Type → Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type}
 
 /-- Each of a worker's transactions, a round's claim and an attempt's finish, preserves `I`. -/
 def Worker.Preserves (w : Worker S E) (I : S → Prop) : Prop :=
@@ -50,24 +50,24 @@ theorem Spec.preserves {spec : Spec S E Cmd} {I : S → Prop} (h : spec.Preserve
   | prune i cutoff_ms deleted => cases deleted; exact h.prunes _ (List.getElem_mem i.isLt) cutoff_ms
 
 /-- **Store-level invariant of the whole application.** If `I initDb`, every component of
-`spec` preserves `I`, and `I` survives `Tables.clearUnlogged`, then `I` holds in every database
-`Store.spec spec.alphabet initDb` reaches across committed commands, workers, prune tasks, and
+`spec` preserves `I`, and `I` survives `DbState.clearUnlogged`, then `I` holds in every database
+`Semantics.spec spec.alphabet initDb` reaches across committed commands, workers, prune tasks, and
 database crashes. -/
 theorem Spec.invariant {spec : Spec S E Cmd} {initDb : S} {I : S → Prop}
     (hinit : I initDb) (h : spec.Preserves I)
-    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
-    (Store.spec spec.alphabet initDb).Invariant (fun w => I w.db) :=
-  Store.invariant hinit (Spec.preserves h) hcrash
+    (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
+    (Semantics.spec spec.alphabet initDb).Invariant (fun w => I w.db) :=
+  Semantics.invariant hinit (Spec.preserves h) hcrash
 
 /-- **SQL store-level invariant of the whole application.** If the raw database `initRaw` stores
-`initDb`, `I initDb`, every component of `spec` preserves `I`, and `I` survives `Tables.clearUnlogged`,
+`initDb`, `I initDb`, every component of `spec` preserves `I`, and `I` survives `DbState.clearUnlogged`,
 then every raw database the store reaches running any of `spec`'s transactions as SQL across
 commits and database crashes stores a state satisfying `I`. -/
-theorem Spec.invariant_sql {spec : Spec S E Cmd} {initDb : S} {initRaw : Raw} {I : S → Prop}
-    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb) (h : spec.Preserves I)
-    (hcrash : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h) :
-    (Store.sqlSpec spec.alphabet initRaw).Invariant (fun w => ∃ s : S, Tables.Rep s w.db ∧ I s) :=
-  Store.invariant_sql hrep hinit (Spec.preserves h) hcrash
+theorem Spec.invariant_sql {spec : Spec S E Cmd} {initDb : S} {initRaw : Sql.State} {I : S → Prop}
+    (hrep : DbState.Stores initRaw initDb) (hinit : I initDb) (h : spec.Preserves I)
+    (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
+    (Semantics.sqlSpec spec.alphabet initRaw).Invariant (fun w => ∃ s : S, DbState.Stores w.db s ∧ I s) :=
+  Semantics.invariant_sql hrep hinit (Spec.preserves h) hcrash
 
 /-! ### Two-state transition obligations (`Spec.StepPreserves`, `Spec.stepInvariant_sql`) -/
 
@@ -103,60 +103,60 @@ theorem Spec.stepPreserves {spec : Spec S E Cmd} {I : S → Prop} {T : S → S �
 /-- **Store-level transition (`StepInvariant`) theorem of the whole application.** -/
 theorem Spec.stepInvariant {spec : Spec S E Cmd} {initDb : S} {I : S → Prop} {T : S → S → Prop}
     (hinit : I initDb) (hkeeps : spec.Preserves I) (hstep : spec.StepPreserves I T)
-    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h)
-    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s)) :
-    (Store.spec spec.alphabet initDb).StepInvariant (fun w w' => T w.db w'.db) :=
-  Store.stepInvariant hinit (Spec.preserves hkeeps) (Spec.stepPreserves hstep) hcrashI hcrashT
+    (hcrashI : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h)
+    (hcrashT : ∀ s, I s → T s (DbState.clearUnlogged s)) :
+    (Semantics.spec spec.alphabet initDb).StepInvariant (fun w w' => T w.db w'.db) :=
+  Semantics.stepInvariant hinit (Spec.preserves hkeeps) (Spec.stepPreserves hstep) hcrashI hcrashT
 
 /-- **SQL store-level transition (`StepInvariant`) theorem of the whole application.** -/
-theorem Spec.stepInvariant_sql {spec : Spec S E Cmd} {initDb : S} {initRaw : Raw}
+theorem Spec.stepInvariant_sql {spec : Spec S E Cmd} {initDb : S} {initRaw : Sql.State}
     {I : S → Prop} {T : S → S → Prop}
-    (hrep : Tables.Rep initDb initRaw) (hinit : I initDb)
+    (hrep : DbState.Stores initRaw initDb) (hinit : I initDb)
     (hkeeps : spec.Preserves I) (hstep : spec.StepPreserves I T)
-    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h)
-    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s)) :
-    (Store.sqlSpec spec.alphabet initRaw).StepInvariant
-      (fun raw raw' => ∃ s s' : S, Tables.Rep s raw.db ∧ Tables.Rep s' raw'.db ∧ I s ∧ I s' ∧ T s s') :=
-  Store.stepInvariant_sql hrep hinit (Spec.preserves hkeeps) (Spec.stepPreserves hstep) hcrashI hcrashT
+    (hcrashI : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h)
+    (hcrashT : ∀ s, I s → T s (DbState.clearUnlogged s)) :
+    (Semantics.sqlSpec spec.alphabet initRaw).StepInvariant
+      (fun raw raw' => ∃ s s' : S, DbState.Stores raw.db s ∧ DbState.Stores raw'.db s' ∧ I s ∧ I s' ∧ T s s') :=
+  Semantics.stepInvariant_sql hrep hinit (Spec.preserves hkeeps) (Spec.stepPreserves hstep) hcrashI hcrashT
 
 /-- **Multi-step SQL monotonicity of the whole application.** When `T` is reflexive on `I` and
 transitive, any multi-step SQL execution `raw →* raw'` from a reachable `raw` storing `s` (`I s`)
 ends in `raw'` storing some `s'` satisfying `I s' ∧ T s s'`. -/
-theorem Spec.mtr_sql {spec : Spec S E Cmd} {initRaw : Raw} {I : S → Prop} {T : S → S → Prop}
+theorem Spec.mtr_sql {spec : Spec S E Cmd} {initRaw : Sql.State} {I : S → Prop} {T : S → S → Prop}
     (hkeeps : spec.Preserves I) (hstep : spec.StepPreserves I T)
-    (hcrashI : ∀ s, I s → I (Tables.clearUnlogged s) := by intro s h; exact h)
-    (hcrashT : ∀ s, I s → T s (Tables.clearUnlogged s))
+    (hcrashI : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h)
+    (hcrashT : ∀ s, I s → T s (DbState.clearUnlogged s))
     (hrefl : ∀ s, I s → T s s)
     (htrans : ∀ a b c, T a b → T b c → T a c)
-    {raw raw' : Store.Snapshot Raw} {ls : List (Store.Event spec.Txn)}
-    (hmtr : (Store.sqlSpec spec.alphabet initRaw).MTr raw ls raw')
-    {s : S} (hR : Tables.Rep s raw.db) (hI : I s) :
-    ∃ s' : S, Tables.Rep s' raw'.db ∧ I s' ∧ T s s' :=
-  Store.mtr_sql_rel (Spec.preserves hkeeps) (Spec.stepPreserves hstep)
+    {raw raw' : Semantics.Snapshot Sql.State} {ls : List (Semantics.Event spec.Txn)}
+    (hmtr : (Semantics.sqlSpec spec.alphabet initRaw).MTr raw ls raw')
+    {s : S} (hR : DbState.Stores raw.db s) (hI : I s) :
+    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' :=
+  Semantics.mtr_sql_rel (Spec.preserves hkeeps) (Spec.stepPreserves hstep)
     hcrashI hcrashT hrefl htrans hmtr hR hI
 
 /-! ### Day-1 → Day-2 SQL invariant bridge across a `Migration` -/
 
 /-- **Day-1 → Day-2 SQL store invariant bridge (`Spec.invariant_sql_after_migration`).**
-If `w₀` is any Day-1 SQL database reachable by `Store.sqlSpec spec₁.alphabet initRaw` (where `I₁`
+If `w₀` is any Day-1 SQL database reachable by `Semantics.sqlSpec spec₁.alphabet initRaw` (where `I₁`
 held), `mig.Keeps` carries stored `I₁` databases on `S₁` to stored `I₂` databases on the evolved
 schema `S₂`, and `spec₂.Preserves I₂`, then every Day-2 SQL database reachable from `mig.apply w₀.db`
-by `Store.sqlSpec spec₂.alphabet` stores a state satisfying `I₂`. -/
+by `Semantics.sqlSpec spec₂.alphabet` stores a state satisfying `I₂`. -/
 theorem Spec.invariant_sql_after_migration
-    {S₁ E₁ : Type} [Tables S₁] {Cmd₁ : Type → Type}
-    {S₂ E₂ : Type} [Tables S₂] {Cmd₂ : Type → Type}
+    {S₁ E₁ : Type} [DbState S₁] {Cmd₁ : Type → Type}
+    {S₂ E₂ : Type} [DbState S₂] {Cmd₂ : Type → Type}
     {spec₁ : Spec S₁ E₁ Cmd₁} {spec₂ : Spec S₂ E₂ Cmd₂}
-    {initDb₁ : S₁} {initRaw : Raw} {I₁ : S₁ → Prop} {I₂ : S₂ → Prop}
-    {mig : Migration} {w₀ : Store.Snapshot Raw}
-    (hrep₁ : Tables.Rep initDb₁ initRaw) (hinit₁ : I₁ initDb₁) (hkeeps₁ : spec₁.Preserves I₁)
-    (hreach₁ : (Store.sqlSpec spec₁.alphabet initRaw).Reachable w₀)
-    (hmig : mig.Keeps (fun raw => ∃ s₁ : S₁, Tables.Rep s₁ raw ∧ I₁ s₁)
-                      (fun raw => ∃ s₂ : S₂, Tables.Rep s₂ raw ∧ I₂ s₂))
+    {initDb₁ : S₁} {initRaw : Sql.State} {I₁ : S₁ → Prop} {I₂ : S₂ → Prop}
+    {mig : Migration} {w₀ : Semantics.Snapshot Sql.State}
+    (hrep₁ : DbState.Stores initRaw initDb₁) (hinit₁ : I₁ initDb₁) (hkeeps₁ : spec₁.Preserves I₁)
+    (hreach₁ : (Semantics.sqlSpec spec₁.alphabet initRaw).Reachable w₀)
+    (hmig : mig.Keeps (fun raw => ∃ s₁ : S₁, DbState.Stores raw s₁ ∧ I₁ s₁)
+                      (fun raw => ∃ s₂ : S₂, DbState.Stores raw s₂ ∧ I₂ s₂))
     (hkeeps₂ : spec₂.Preserves I₂)
-    (hcrash₁ : ∀ s, I₁ s → I₁ (Tables.clearUnlogged s) := by intro s h; exact h)
-    (hcrash₂ : ∀ s, I₂ s → I₂ (Tables.clearUnlogged s) := by intro s h; exact h) :
-    (Store.sqlSpec spec₂.alphabet (mig.apply w₀.db)).Invariant
-      (fun w => ∃ s₂ : S₂, Tables.Rep s₂ w.db ∧ I₂ s₂) := by
+    (hcrash₁ : ∀ s, I₁ s → I₁ (DbState.clearUnlogged s) := by intro s h; exact h)
+    (hcrash₂ : ∀ s, I₂ s → I₂ (DbState.clearUnlogged s) := by intro s h; exact h) :
+    (Semantics.sqlSpec spec₂.alphabet (mig.apply w₀.db)).Invariant
+      (fun w => ∃ s₂ : S₂, DbState.Stores w.db s₂ ∧ I₂ s₂) := by
   obtain ⟨s₂, hrep₂, hI₂⟩ := hmig w₀.db (spec₁.invariant_sql hrep₁ hinit₁ hkeeps₁ hcrash₁ w₀ hreach₁)
   exact spec₂.invariant_sql hrep₂ hI₂ hkeeps₂ hcrash₂
 

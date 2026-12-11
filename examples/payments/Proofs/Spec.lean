@@ -19,7 +19,7 @@ theorem pruneTasks_preserve (config : Config) :
   intro t ht cutoff_ms m db h
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl
-  · simp only [PruneTask.keys, Keys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
+  · simp only [PruneTask.keys, IdempotencyKeys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
       ShopDb.placedRef_setMap]
     exact h
   · simp only [PruneTask.jobs, Jobs.Queue.pruneTerminalBefore, schedules_ref,
@@ -52,17 +52,17 @@ theorem charged_preserves (config : Config) (poll_ms : Nat := 1000)
 /-- `ShopInv` holds in every database the store reaches across every sequence of the shop's
 transactions: commands, the workers', and the pruner's. -/
 theorem charged_store_always (config : Config) (poll_ms : Nat := 1000) :
-    (DbM.Store.spec (spec config poll_ms).alphabet
+    (DbM.Semantics.spec (spec config poll_ms).alphabet
       ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
   App.Spec.invariant shopInv_empty (spec_preserves config poll_ms)
 
 /-- Every raw database the store reaches, running every transaction of the shop as SQL, stores a
 `ShopDb` satisfying `ShopInv`. -/
 theorem charged_sql_always (config : Config) (poll_ms : Nat := 1000) :
-    (DbM.Store.sqlSpec (spec config poll_ms).alphabet
-      (Db.Raw.empty ShopDb.schema)).Invariant
-      (fun w => ∃ db : ShopDb, Tables.Rep db w.db ∧ ShopInv db) :=
-  App.Spec.invariant_sql ShopDb.rep_empty shopInv_empty
+    (DbM.Semantics.sqlSpec (spec config poll_ms).alphabet
+      (Db.Sql.State.empty ShopDb.schema)).Invariant
+      (fun w => ∃ db : ShopDb, DbState.Stores w.db db ∧ ShopInv db) :=
+  App.Spec.invariant_sql ShopDb.stores_empty shopInv_empty
     (spec_preserves config poll_ms)
 
 /-- Pruning touches only `placed` and `schedules`, leaving `.paid` orders untouched. -/
@@ -71,7 +71,7 @@ theorem pruneTasks_stepPreserve_paid (config : Config) :
   intro t ht cutoff_ms m db _
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl
-  · simp only [PruneTask.keys, Keys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
+  · simp only [PruneTask.keys, IdempotencyKeys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
       ShopDb.placedRef_setMap]
     exact paidMonotonic_refl db
   · simp only [PruneTask.jobs, Jobs.Queue.pruneTerminalBefore, schedules_ref,
@@ -94,13 +94,13 @@ theorem spec_stepPreserves_paid (config : Config) (poll_ms : Nat := 1000) :
 /-- Every single SQL store step of the shop satisfies `PaidMonotonic` between its pre- and
 post-state `ShopDb` representations. -/
 theorem paid_step_sql (config : Config) (poll_ms : Nat := 1000) :
-    (DbM.Store.sqlSpec (spec config poll_ms).alphabet
-      (Db.Raw.empty ShopDb.schema)).StepInvariant
+    (DbM.Semantics.sqlSpec (spec config poll_ms).alphabet
+      (Db.Sql.State.empty ShopDb.schema)).StepInvariant
       (fun raw raw' =>
         ∃ db db' : ShopDb,
-          Tables.Rep db raw.db ∧ Tables.Rep db' raw'.db ∧
+          DbState.Stores raw.db db ∧ DbState.Stores raw'.db db' ∧
           ShopInv db ∧ ShopInv db' ∧ PaidMonotonic db db') :=
-  App.Spec.stepInvariant_sql ShopDb.rep_empty shopInv_empty
+  App.Spec.stepInvariant_sql ShopDb.stores_empty shopInv_empty
     (spec_preserves config poll_ms)
     (spec_stepPreserves_paid config poll_ms)
     (hcrashT := fun s _ => paidMonotonic_refl s)
@@ -109,13 +109,13 @@ theorem paid_step_sql (config : Config) (poll_ms : Nat := 1000) :
 storing a `ShopInv` state where order `id` is `.paid`, the resulting raw database still stores
 order `id` as `.paid` with the exact same `amount`. -/
 theorem paid_monotonic_sql (config : Config) (poll_ms : Nat := 1000)
-    {raw raw' : DbM.Store.Snapshot Db.Raw}
-    {ls : List (DbM.Store.Event (spec config poll_ms).Txn)}
-    (hmtr : (DbM.Store.sqlSpec (spec config poll_ms).alphabet
-      (Db.Raw.empty ShopDb.schema)).MTr raw ls raw')
-    {db : ShopDb} (hR : Tables.Rep db raw.db) (hI : ShopInv db)
+    {raw raw' : DbM.Semantics.Snapshot Db.Sql.State}
+    {ls : List (DbM.Semantics.Event (spec config poll_ms).Txn)}
+    (hmtr : (DbM.Semantics.sqlSpec (spec config poll_ms).alphabet
+      (Db.Sql.State.empty ShopDb.schema)).MTr raw ls raw')
+    {db : ShopDb} (hR : DbState.Stores raw.db db) (hI : ShopInv db)
     {id : Int64} {o : Order} (hget : db.orders.get id = some o) (hpaid : o.status = .paid) :
-    ∃ db' : ShopDb, Tables.Rep db' raw'.db ∧ ShopInv db' ∧
+    ∃ db' : ShopDb, DbState.Stores raw'.db db' ∧ ShopInv db' ∧
       ∃ o' : Order, db'.orders.get id = some o' ∧ o'.status = .paid ∧ o'.amount = o.amount := by
   obtain ⟨db', hR', hI', hmono⟩ :=
     App.Spec.mtr_sql

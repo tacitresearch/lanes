@@ -17,14 +17,14 @@ open Lanes.Db
 namespace Db
 
 /-- **A typed counterexample is a real one**: the `DbM` handler does not preserve the invariant. -/
-theorem Counterexample.refutes {S E Q A : Type} [Lanes.Db.Tables S] {h : Moment → Q → DbM .write S E A}
+theorem Counterexample.refutes {S E Q A : Type} [Lanes.Db.DbState S] {h : Moment → Q → DbM .write S E A}
     {cs : List (Lanes.Db.Invariant S)} (e : Counterexample h cs) :
     ¬ ∀ m q db ids i a db' i', All cs db → (h m q).run m ids i db = .ok (a, db', i') → All cs db' :=
   fun hp => e.breaks (hp e.moment e.request e.before (idStream e.ids) 0 e.answer e.after e.nextId e.holds e.runs)
 
 namespace Problem
 
-variable {S Q A E : Type} [Lanes.Db.Tables S] [BEq S] (p : Problem S Q A E)
+variable {S Q A E : Type} [Lanes.Db.DbState S] [BEq S] (p : Problem S Q A E)
 
 private theorem over_spend {α : Type} {t : Tally α} {w : Nat} (h : (t.spend w).over = false) :
     t.over = false := by

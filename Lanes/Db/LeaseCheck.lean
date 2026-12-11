@@ -17,7 +17,7 @@ namespace Lanes.Db.Lease
 open Lanes.Db.Jobs Lanes.Check
 
 /-- The outside as the attempts' calls leave it: each effect it may have had, under its run. -/
-abbrev Held (W M D : Type) := Idempotent.State Run W M D
+abbrev Held (W M D : Type) := Outside.Idempotent.State Run W M D
 
 /-- A worker's task: the worker's number and its start. -/
 abbrev Of (W : Type) := Nat × Start W
@@ -30,11 +30,11 @@ them, and the effects the outside may have had. -/
 structure View (W M : Type) where
   jobs : List (Job W)
   attempts : List (Job W)
-  slots : List (Idempotent.Slot Run W M)
+  slots : List (Outside.Idempotent.Slot Run W M)
 
-variable {F W S E A R M D OE : Type} [Tables S] [DecidableEq W]
+variable {F W S E A R M D OE : Type} [DbState S] [DecidableEq W]
 
-def keyed (server : Model.Rpc.Server D (Idempotent.Keyed Run W) A OE) :
+def keyed (server : Model.Rpc.Server D (Outside.Idempotent.Keyed Run W) A OE) :
     Model.Rpc.Server D (Call W) A OE where
   init := server.init
   receive d call :=
@@ -63,9 +63,9 @@ def due (db : S) (now_ms : Nat) : Bool :=
 /-- `workers` workers on one table beside the application's own tasks `front` and `outside`, the
 clock moving to each time a pending job is next due. Unless `idleRounds`, a round starts only
 while a job is due: one that finds none changes nothing. -/
-def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Config A)
+def beside (front : F → Workflow S E (Call W) A R) (workers : Nat) (cfg : Config A)
     (onEnd : Ending W → TxnM S E Unit) (db : S)
-    (outside : Model.Rpc.Server (Held W M D) (Idempotent.Keyed Run W) A OE)
+    (outside : Model.Rpc.Server (Held W M D) (Outside.Idempotent.Keyed Run W) A OE)
     (answers : Held W M D → Nat → List A) (todo : List F := [])
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
@@ -75,7 +75,7 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
   task
     | .inl f => (front f).map .inl
     | .inr x =>
-      (program q cfg onEnd x.2 onAnswer).map .inr
+      (workflow q cfg onEnd x.2 onAnswer).map .inr
   follow
     | .inr x, .inr result => (follow result).map fun start => .inr (x.1, start)
     | .inr _, .inl _ | .inl _, _ => []
@@ -97,7 +97,7 @@ def beside (front : F → Program S E (Call W) A R) (workers : Nat) (cfg : Confi
 
 /-- The greatest lease of a row in the runs `OneLease` is proved of: a round may raise a lease
 by one for each id of its listing without passing `Int64.maxValue`. -/
-def lease_max : Nat := 2 ^ 63 - 2 - Scan.limit_max
+def lease_max : Nat := 2 ^ 63 - 2 - Sql.Scan.limit_max
 
 /-- No lease of the table is past `lease_max`. -/
 def fits (db : S) : Bool := (q.ref.getMap db).rows.all fun r => decide (r.lease.toInt ≤ lease_max)
@@ -151,7 +151,7 @@ def pending (jobs : List (Job W)) (id : Int64) : Bool :=
 /-- Job `id`, once pending, is in time done, failed or cancelled: under `Service.fairness` (a
 round that may start does, a task that can step does, the clock moves to the next due time) and
 finitely many faults (`Service.Faults`). -/
-def finishes {St : Type} (jobs : St → List (Job W)) (id : Int64) : Check.LeadsTo St where
+def finishes {St : Type} (jobs : St → List (Job W)) (id : Int64) : Check.LivenessProp St where
   name := s!"job {id.toInt}, once pending, is in time done, failed or cancelled"
   p s := pending (jobs s) id
   q s := !pending (jobs s) id

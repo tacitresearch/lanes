@@ -18,7 +18,7 @@ itself (`Postgres.runMigration`), a `Script` in one transaction that is rolled b
 
 namespace Lanes.Postgres.Migration
 
-open Lanes.Db
+open Lanes.Db Lanes.Db.Sql
 
 /-- The schema the run happens in, made inside its transaction and rolled back with it. -/
 def schemaName : String := "lanes_migration_oracle"
@@ -58,13 +58,13 @@ def leftOverQuery : String := s!"SELECT count(*)::text FROM pg_namespace WHERE n
 /-- Whether the run's schema outlived its rollback: a statement committed it. -/
 def leftOver (r : Rows) : Bool := r.rows != [[some "0"]]
 
-def seed (before : Schema) (db : Raw) : List Statement :=
+def seed (before : Schema) (db : Sql.State) : List Statement :=
   before.flatMap Sql.create ++ before.flatMap fun t =>
     (db.rows t.name).map fun r => Sql.sqlOpStatement (.insert t r)
 
-private def scanAll (t : Db.Table) : RichScan := { table := t, limit := Scan.limit_max }
+private def scanAll (t : Db.Sql.Table) : Sql.Scan := { table := t, limit := Scan.limit_max }
 
-@[no_expose] def read (t : Db.Table) : Statement := Sql.sqlOpStatement (.scan (scanAll t))
+@[no_expose] def read (t : Db.Sql.Table) : Statement := Sql.sqlOpStatement (.scan (scanAll t))
 
 def ran (what : String) : Reply → Except String Rows
   | .rows r => .ok r
@@ -77,16 +77,16 @@ def ran (what : String) : Reply → Except String Rows
   | .stale fields => .error s!"{what}: stale, {Sql.sqlstate fields}"
   | .unknown => .error s!"{what}: the connection ended"
 
-@[no_expose] def rowsOf (t : Db.Table) (r : Rows) : Option (List Row) :=
+@[no_expose] def rowsOf (t : Db.Sql.Table) (r : Rows) : Option (List Db.Sql.Row) :=
   match Sql.sqlOpAnswer (.scan (scanAll t)) r with
   | some (.rows rs) => some rs
   | _ => none
 
-def sorted (t : Db.Table) (rows : List Row) : List Row :=
+def sorted (t : Db.Sql.Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt
 
 /-- `none` is a reply that does not decode as the table. -/
-def differs (m : Db.Migration) (db : Raw) (got : List (Db.Table × Option (List Row))) : List String :=
+def differs (m : Db.Migration) (db : Sql.State) (got : List (Db.Sql.Table × Option (List Db.Sql.Row))) : List String :=
   got.filterMap fun (t, rows) =>
     let want := sorted t ((m.apply db).rows t.name)
     match rows with
@@ -109,8 +109,8 @@ open Lanes.Db
 /-- A migration's SQL run from a database's rows, in one transaction that is rolled back: how its
 catalog differs from `after`, and the tables after it as PostgreSQL holds them. A migration's
 text that controls the transaction is refused unsent. -/
-def runMigration (before : Schema) (db : Raw) (sql : String) (after : Schema) :
-    Script (Except String (List String × List (Db.Table × Option (List Row)))) := do
+def runMigration (before : Db.Sql.Schema) (db : Db.Sql.State) (sql : String) (after : Db.Sql.Schema) :
+    Script (Except String (List String × List (Db.Sql.Table × Option (List Db.Sql.Row)))) := do
   let migration := MigrationText.statements sql
   if let some stmt := migration.find? Migration.controlsTransaction then
     return .error s!"{stmt}: a migration run here may not end or open a transaction"

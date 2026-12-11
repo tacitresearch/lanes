@@ -28,8 +28,8 @@ lanes_data structure Vote where
   table votes key story, voter
 
 lanes_data schema ForumDb where
-  stories : Rows stories
-  votes : Rows votes
+  stories
+  votes
 
 lanes_data inductive Request where
   | submit

@@ -11,21 +11,23 @@ public import Lanes.Db.Jobs
 
 A request that may arrive twice (a client that retries, a link that hands a message over again,
 a call whose `COMMIT` was lost and that runs again) carries a key and a hash of what it asks.
-`Keys.once ref key requestHash body` runs `body` and stores the key, the hash and the answer in
+`IdempotencyKeys.once ref key requestHash body` runs `body` and stores the key, the hash and the answer in
 the same transaction; a later run under the key and the hash finds it, runs nothing, and answers
 what the first answered, and one under the key with another hash aborts. The key is the primary
-key of the table (`Keys.Entry.table`), so a repeat that races the first is a serialization
+key of the table (`IdempotencyKeys.Entry.table`), so a repeat that races the first is a serialization
 failure or a unique violation, which the driver retries, and the retry finds the key. Because the
 keys are rows rather than in-memory state, a restart forgets none.
 
-`Lanes/Db/OnceSound.lean` proves both (`Keys.once_replay`, `Keys.once_mismatch`).
+`Lanes/Db/IdempotencySound.lean` proves both (`Keys.once_replay`, `Keys.once_mismatch`).
 -/
 
 @[expose] public section
 
 namespace Lanes.Db
 
-namespace Keys
+open Lanes.Db.Sql hiding Column
+
+namespace IdempotencyKeys
 
 /-- Typed idempotency-key row for `DbM` / `TableRef`, storing the request fingerprint
 (`requestHash`) alongside the encoded `answer` so retrying the same key with a different payload
@@ -41,9 +43,9 @@ namespace Entry
 
 def byCreated : Index := { name := "by_created", columns := [3] }
 
-open Columns in
+open RowCodec in
 /-- The columns of a keys table, as `lanes_data` writes a table's, whatever its name. -/
-def columns : Columns Entry :=
+def columns : RowCodec Entry :=
   (column "key" |>.pair <| column "request_hash" |>.pair <| column "answer" |>.pair <|
     column "created_at_ms" |>.pair unit).map
     (fun e => (e.key, e.requestHash, e.answer, e.created_at_ms, ()))
@@ -51,7 +53,7 @@ def columns : Columns Entry :=
     (fun _ => rfl) (fun _ => rfl)
 
 def tableCodec (name : String) : TableCodec String Entry :=
-  Columns.tableCodec columns name 1 [byCreated] false (Columns.column "key") (·.key) fun _ => rfl
+  RowCodec.tableCodec columns name 1 [byCreated] false (RowCodec.column "key") (·.key) fun _ => rfl
 
 abbrev table (name : String) : Table := (tableCodec name).table
 
@@ -68,24 +70,24 @@ theorem tableCodec_layout (name : String) : Layout (tableCodec name) where
   createdValid := (by decide : 3 < 4)
   keyOf_eq _ := rfl
 
-def colCreatedAt {t : TableCodec String Entry} (layout : Layout t) : ColOf t Int64 :=
-  ColOf.of t 3 "created_at_ms" (·.created_at_ms) (fun e ts => { e with created_at_ms := ts })
+def colCreatedAt {t : TableCodec String Entry} (layout : Layout t) : Column t Int64 :=
+  Column.of t 3 "created_at_ms" (·.created_at_ms) (fun e ts => { e with created_at_ms := ts })
     layout.createdGet layout.createdSet layout.createdValid
 
 end Entry
 
-end Keys
+end IdempotencyKeys
 
 /-- A table of idempotency keys bound to its `TableRef` and answer codec, with its layout proved once. -/
-structure Keys (Db A : Type) [Tables Db] where
-  ref : TableRef Db String Keys.Entry
+structure IdempotencyKeys (Db A : Type) [DbState Db] where
+  ref : TableRef Db String IdempotencyKeys.Entry
   payload : Jobs.Payload A
-  layout : Keys.Entry.Layout ref.codec := by
-    first | exact Lanes.Db.Keys.Entry.tableCodec_layout _ | (constructor <;> first | decide | (intros; rfl))
+  layout : IdempotencyKeys.Entry.Layout ref.codec := by
+    first | exact Lanes.Db.IdempotencyKeys.Entry.tableCodec_layout _ | (constructor <;> first | decide | (intros; rfl))
 
-namespace Keys
+namespace IdempotencyKeys
 
-variable {Db A : Type} [Tables Db] (k : Keys Db A)
+variable {Db A : Type} [DbState Db] (k : IdempotencyKeys Db A)
 
 abbrev name : String := k.ref.name
 abbrev table : Table := k.ref.table
@@ -138,6 +140,6 @@ returning how many entries were removed. -/
 def pruneBefore {E : Type} (cutoff_ms : Int64) : TxnM Db E Nat :=
   k.ref.deleteWhereCount ((Entry.colCreatedAt k.layout).lt cutoff_ms)
 
-end Keys
+end IdempotencyKeys
 
 end Lanes.Db

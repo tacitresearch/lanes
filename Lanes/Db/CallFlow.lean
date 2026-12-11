@@ -146,14 +146,14 @@ end Lanes.Db.CallFlow
 namespace Lanes.Db.Ids
 
 /-- The ids held of one block: from `next` up to `limit`, not included. -/
-structure Lane where
+structure Block where
   next : Nat
   limit : Nat
   deriving DecidableEq, Repr
 
 /-- The lanes held, the next to take from first. -/
 structure Supply where
-  lanes : List Lane := []
+  lanes : List Block := []
   deriving DecidableEq, Repr
 
 namespace Supply
@@ -211,16 +211,16 @@ def Fits (block : Nat) : List Move → Prop
   | .held _ :: ms => Fits block ms
   | .fetched _ n :: ms => n ≤ block ∧ Fits block ms
 
-private def Lane.ids (l : Lane) : List Nat := List.range' l.next (l.limit - l.next)
+private def Block.ids (l : Block) : List Nat := List.range' l.next (l.limit - l.next)
 
-@[no_expose] def Supply.ids (s : Supply) : List Nat := s.lanes.flatMap Lane.ids
+@[no_expose] def Supply.ids (s : Supply) : List Nat := s.lanes.flatMap Block.ids
 
 /-- The ids of every block the moves fetch. -/
 def fetched (block : Nat) (ms : List Move) : List Nat := (fetches ms).flatMap (List.range' · block)
 
-private theorem Lane.ids_split {l : Lane} {n : Nat} (h : l.next + n ≤ l.limit) :
-    l.ids = List.range' l.next n ++ ({ l with next := l.next + n } : Lane).ids := by
-  simp only [Lane.ids]
+private theorem Block.ids_split {l : Block} {n : Nat} (h : l.next + n ≤ l.limit) :
+    l.ids = List.range' l.next n ++ ({ l with next := l.next + n } : Block).ids := by
+  simp only [Block.ids]
   rw [List.range'_append_1, show n + (l.limit - (l.next + n)) = l.limit - l.next by omega]
 
 /-- A call that takes of what is held leaves each id given or held no more often than it was
@@ -236,7 +236,7 @@ private theorem Supply.held_count (lanes_max block : Nat) (s : Supply) (n x : Na
     · simp [Supply.ids, hl, hfew]
     · by_cases hn : lane.next + n ≤ lane.limit
       · simp only [List.length_cons, hfew, ↓reduceIte, hn, Supply.ids, hl, List.flatMap_append,
-          List.flatMap_cons, List.flatMap_nil, List.append_nil, List.count_append, Lane.ids_split hn]
+          List.flatMap_cons, List.flatMap_nil, List.append_nil, List.count_append, Block.ids_split hn]
         omega
       · simp [Supply.ids, hl, hfew, hn]
 
@@ -252,7 +252,7 @@ theorem Supply.fetched_count (lanes_max : Nat) {block n : Nat} (s : Supply) (fir
   simp only [Supply.refill, hblock, List.count_append]
   split
   · simp only [Supply.ids, List.flatMap_append, List.flatMap_cons, List.flatMap_nil, List.append_nil,
-      List.count_append, Lane.ids]
+      List.count_append, Block.ids]
     omega
   · omega
 

@@ -143,7 +143,7 @@ def next (stream : ByteArray) (w : World) : List (String × World) :=
       ++ (if w.now < 3 then [("tick", tell { w with now := w.now + 1 } .tick)] else [])
       ++ (if w.stopped then [] else [("stop", tell { w with stopped := true } .stop)])
 
-def model (stream : ByteArray) : Model World String where
+def model (stream : ByteArray) : Machine World String where
   init := [{}]
   next := next stream
 

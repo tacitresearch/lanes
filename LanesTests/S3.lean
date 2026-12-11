@@ -258,14 +258,14 @@ inductive Out where
 abbrev TraceItem := Out ⊕ In
 
 /-- The store's model sees the calls and answers it has a request and an answer for. -/
-def toStep : TraceItem → Option (Rpc.Step (ObjectStore.Request String ByteArray)
-    (ObjectStore.Answer ByteArray) Empty)
+def toStep : TraceItem → Option (Rpc.Step (Outside.ObjectStore.Request String ByteArray)
+    (Outside.ObjectStore.Answer ByteArray) Empty)
   | .inl (.call c) => c.request.modelled.map fun r => .call ⟨c.id, c.deadline_ms, r⟩
   | .inr (.reply id .unknown) => some (.reply id .unknown)
   | .inr (.reply id (.answer a)) => a.modelled.map fun a => .reply id (.answer a)
   | _ => none
 
-def run (events : List TraceItem) : Bool := ObjectStore.server.allows (events.filterMap toStep)
+def run (events : List TraceItem) : Bool := Outside.ObjectStore.server.allows (events.filterMap toStep)
 
 def out (c : Nat) (op : Op) : TraceItem := .inl (.call ⟨c, 3000, op⟩)
 
@@ -307,7 +307,7 @@ def modelTests : List (String × Bool) :=
         && !run [put 0 "a", answered 0 (.stored none), out 1 (.head k), answered 1 .missing]
         && run [put 0 "a", timedOut 0, out 1 (.head k), answered 1 .missing]),
     ("object store: a write granted to someone else is never answered, and may land or not",
-      let srv : Rpc.Server (ObjectStore.State String String) _ _ Empty := ObjectStore.server
+      let srv : Rpc.Server (Outside.ObjectStore.State String String) _ _ Empty := Outside.ObjectStore.server
       let d := srv.receive srv.init ⟨0, 1000, .granted "k" "v"⟩
       let d := srv.receive d ⟨1, 1000, .get "k"⟩
       (srv.answer d 1 (.found "v")).isSome && (srv.answer d 1 .missing).isSome

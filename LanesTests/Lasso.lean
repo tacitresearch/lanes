@@ -24,7 +24,7 @@ private instance : Hashable Tagged where
 
 def tests : List (String × Bool) :=
   -- 1. Multi-SCC model with cycles where weak fairness forces progress: 0 -> 1 <-> 2 -> 3.
-  let mPass : Model Nat String :=
+  let mPass : Machine Nat String :=
     { init := [0]
       next := fun
         | 0 => [("start", 1)]
@@ -36,7 +36,7 @@ def tests : List (String × Bool) :=
         | 1 | 2 => ["finish"]
         | _ => []
       takes := fun l o => l == o }
-  let pPass : LeadsTo Nat := { name := "reaches done", p := (· == 1), q := (· == 3) }
+  let pPass : LivenessProp Nat := { name := "reaches done", p := (· == 1), q := (· == 3) }
   let rPass := Check.live mPass fPass [pPass]
 
   -- 2. Same graph, but `back` restarts `finish`, so 1 <-> 2 is a fair starving cycle.
@@ -47,7 +47,7 @@ def tests : List (String × Bool) :=
   let rRestart := Check.live mPass fRestart [pPass]
 
   -- 3. Stuttering starvation: waiting state with no due obligations and no outgoing edges.
-  let mStutter : Model Nat String :=
+  let mStutter : Machine Nat String :=
     { init := [0]
       next := fun
         | 0 => [("start", 1)]
@@ -55,7 +55,7 @@ def tests : List (String × Bool) :=
   let rStutter := Check.live mStutter Fairness.none [pPass]
 
   -- 4. Multi-SCC pass across two distinct SCCs (1 <-> 2 -> 3 <-> 4 -> 5).
-  let mTwoScc : Model Nat String :=
+  let mTwoScc : Machine Nat String :=
     { init := [0]
       next := fun
         | 0 => [("go", 1)]
@@ -70,11 +70,11 @@ def tests : List (String × Bool) :=
         | 3 | 4 => ["step2"]
         | _ => []
       takes := fun l o => l == o }
-  let pTwoScc : LeadsTo Nat := { name := "two sccs", p := (· == 1), q := (· == 5) }
+  let pTwoScc : LivenessProp Nat := { name := "two sccs", p := (· == 1), q := (· == 5) }
   let rTwoScc := Check.live mTwoScc fTwoScc [pTwoScc]
 
   -- 5. Non-lawful `EquivBEq` states collapsing ignored `tag` fields.
-  let mEquiv : Model Tagged String :=
+  let mEquiv : Machine Tagged String :=
     { init := [{ phase := 0, tag := 0 }]
       next := fun s => match s.phase with
         | 0 => [("go", { phase := 1, tag := 1 })]
@@ -83,7 +83,7 @@ def tests : List (String × Bool) :=
   let fEquiv : Fairness Tagged String String :=
     { due := fun s => if s.phase == 1 then ["done"] else []
       takes := fun l o => l == o }
-  let pEquiv : LeadsTo Tagged := { name := "equiv done", p := (·.phase == 1), q := (·.phase == 2) }
+  let pEquiv : LivenessProp Tagged := { name := "equiv done", p := (·.phase == 1), q := (·.phase == 2) }
   let rEquiv := Check.live mEquiv fEquiv [pEquiv]
 
   [ ("lasso: cyclic model with weak fairness passes with complete certificate",
@@ -116,7 +116,7 @@ private inductive Mode where
   | spinTimer
   deriving DecidableEq
 
-private def clientModel (mode : Mode) : Model ClientPhase ClientIn where
+private def clientModel (mode : Mode) : Machine ClientPhase ClientIn where
   init := [.idle]
   next
     | .idle => [(.start, .waiting)]
@@ -138,7 +138,7 @@ private def clientFairness (mode : Mode) : Fairness ClientPhase ClientIn ClientI
   takes ev o := ev == o
   restarts _ ev o := mode == .spinTimer && ev == .ping && o == .retry
 
-private def clientProp : LeadsTo ClientPhase where
+private def clientProp : LivenessProp ClientPhase where
   name := "client reaches done"
   p st := st == .waiting
   q st := st == .done

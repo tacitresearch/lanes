@@ -13,7 +13,7 @@ public import Lanes.Db.Invariant
 # Explicit-state search
 
 The model checker's engine: breadth-first search over a transition system given by an
-executable successor function (`Check.Model`).
+executable successor function (`Check.Machine`).
 
 The search stores full states and compares them exactly, so a state count is the true number of
 distinct states and can be compared with other checkers. Because the search is breadth-first,
@@ -40,17 +40,17 @@ namespace Lanes.Check
 
 /-- A transition system as the search sees it: its initial states and, from each state, the
 transitions out of it with their labels. -/
-structure Model (S L : Type) where
+structure Machine (S L : Type) where
   init : List S
   next : S → List (L × S)
 
-/-- View an executable `Check.Model` as a `Lanes.Model.Spec`. -/
-def Model.toSpec {S L : Type} (m : Model S L) : Lanes.Model.Spec S L where
+/-- View an executable `Check.Machine` as a `Lanes.Model.Spec`. -/
+def Machine.toSpec {S L : Type} (m : Machine S L) : Lanes.Model.Spec S L where
   init s := s ∈ m.init
   Tr s l s' := (l, s') ∈ m.next s
 
-/-- View an executable `Check.Model` restricted to a state constraint as a `Lanes.Model.Spec`. -/
-def Model.constrainedSpec {S L : Type} (m : Model S L) (constraint : S → Bool) : Lanes.Model.Spec S L where
+/-- View an executable `Check.Machine` restricted to a state constraint as a `Lanes.Model.Spec`. -/
+def Machine.constrainedSpec {S L : Type} (m : Machine S L) (constraint : S → Bool) : Lanes.Model.Spec S L where
   init s := s ∈ m.init ∧ constraint s = true
   Tr s l s' := (l, s') ∈ m.next s ∧ constraint s' = true
 
@@ -212,7 +212,7 @@ def map {S' : Type} (f : S → S') (r : Report S L) : Report S' L :=
       | .unreached ps => .unreached ps
     witnesses := r.witnesses.map fun (n, t) => (n, t.map f) }
 
-def renderModel (showState : S → String) (showLabel : L → String) (r : Report S L) : String :=
+def render (showState : S → String) (showLabel : L → String) (r : Report S L) : String :=
   let verdict := match r.failure with
     | some (.violated p t) =>
       [s!"FAIL: \"{p}\" violated after {t.steps.length} steps", t.render showState showLabel]
@@ -341,7 +341,7 @@ def addInit (props : List (Property S)) (opts : Options S) (st : Search S L) (s 
   if st.failure.isSome || !opts.constraint s then st
   else st.add props opts (.init s) (Hashable.hash s) 0
 
-def start (m : Model S L) (props : List (Property S)) (opts : Options S)
+def start (m : Machine S L) (props : List (Property S)) (opts : Options S)
     (actions : List String) : Search S L :=
   m.init.foldl (addInit props opts)
     { witnesses := List.replicate props.length none
@@ -361,7 +361,7 @@ def visit (props : List (Property S)) (opts : Options S) (labelName : L → Stri
 /-- The transitions the search takes from `v`, each with the hash of its target. This is the
 part of an expansion that does not depend on what has been stored, so it can be computed ahead
 of its turn. -/
-def successors (m : Model S L) (opts : Options S) (v : Visited S L) : List (L × Hashed S) :=
+def successors (m : Machine S L) (opts : Options S) (v : Visited S L) : List (L × Hashed S) :=
   if opts.depth_max.any (v.depth ≥ ·) then []
   else (m.next v.path.last).filterMap fun step =>
     if opts.constraint step.2 then some (step.1, .of step.2) else none
@@ -377,12 +377,12 @@ def expandGiven (props : List (Property S)) (opts : Options S) (labelName : L �
     { st with head := st.head + 1 }
 
 /-- Expand the stored state `v`, which is the one at `head`. -/
-def expand (m : Model S L) (props : List (Property S)) (opts : Options S)
+def expand (m : Machine S L) (props : List (Property S)) (opts : Options S)
     (labelName : L → String) (st : Search S L) (v : Visited S L) : Search S L :=
   st.expandGiven props opts labelName v (successors m opts v)
 
 /-- Expand stored states in order until none is left, a failure is found or `fuel` runs out. -/
-def run (m : Model S L) (props : List (Property S)) (opts : Options S) (labelName : L → String) :
+def run (m : Machine S L) (props : List (Property S)) (opts : Options S) (labelName : L → String) :
     (fuel : Nat) → Search S L → Search S L
   | 0, st => st
   | fuel + 1, st =>
@@ -421,7 +421,7 @@ zero count show up in the coverage.
 
 `states_max` units of fuel are enough: each expands one stored state, and no more are stored.
 -/
-def search (m : Model S L) (props : List (Property S)) (opts : Options S := {})
+def search (m : Machine S L) (props : List (Property S)) (opts : Options S := {})
     (labelName : L → String := fun _ => "step") (actions : List String := []) : Report S L :=
   ((Search.start m props opts actions).run m props opts labelName opts.states_max).report
     props

@@ -57,7 +57,7 @@ partial def evalPullStepIO {C A S : Type}
 def mintLiveToken (liveRunner : Option Live.Shell) (req : Request) (topic : String)
     (v : Db.Version) (spans : List Db.Span) : IO LiveToken := do
   match liveRunner with
-  | none => return RouteProgram.defaultMint topic v spans
+  | none => return RouteM.defaultMint topic v spans
   | some runner =>
     let now_ms ← if req.arrived_ms != 0 then pure req.arrived_ms else Clock.wallMs
     return Live.Shell.mint runner.opts runner.keys (now_ms / 1000) req topic v spans

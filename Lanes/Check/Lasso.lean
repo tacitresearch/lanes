@@ -25,7 +25,7 @@ def Fairness.none {S L : Type} : Fairness S L Unit where
 
 /-- `p` leads to `q`: in every fair run, a state where `p` holds is followed, there or later, by
 one where `q` holds. -/
-structure LeadsTo (S : Type) where
+structure LivenessProp (S : Type) where
   name : String
   p : S → Bool
   q : S → Bool
@@ -59,15 +59,15 @@ namespace Lasso
 
 variable {S L : Type}
 
-def isPath [BEq S] [BEq L] (m : Model S L) : S → List (L × S) → Bool
+def isPath [BEq S] [BEq L] (m : Machine S L) : S → List (L × S) → Bool
   | _, [] => true
   | s, (l, s') :: rest => (m.next s).any (fun x => x.1 == l && x.2 == s') && isPath m s' rest
 
 /-- Whether `x` is a fair run of `m` that violates `prop`: a path from an initial state, with `p`
 at its trigger and `q` false from there on, a loop that returns to where it starts, and no
 obligation the loop leaves unmet. -/
-def check {O : Type} [BEq S] [BEq L] [BEq O] (m : Model S L) (f : Fairness S L O)
-    (prop : LeadsTo S) (x : Lasso S L) : Bool :=
+def check {O : Type} [BEq S] [BEq L] [BEq O] (m : Machine S L) (f : Fairness S L O)
+    (prop : LivenessProp S) (x : Lasso S L) : Bool :=
   let stemAt := pathAt x.stem.init x.stem.steps
   m.init.any (· == x.stem.init) && isPath m x.stem.init x.stem.steps
     && isPath m x.stem.last x.loop
@@ -172,7 +172,7 @@ def edgesMatch [BEq S] [BEq L] (states : Array S) : List (L × S) → List (L ×
 
 /-- O(V + E) certificate that `g` covers every constrained initial state and every constrained
 transition from every stored state (using `index` only as an untrusted hint). -/
-def certifyGraph [BEq S] [Hashable S] [BEq L] (m : Model S L) (opts : Options S)
+def certifyGraph [BEq S] [Hashable S] [BEq L] (m : Machine S L) (opts : Options S)
     (g : Graph S L) (index : Std.HashMap (Hashed S) Nat) : Bool :=
   m.init.all (fun s =>
     !opts.constraint s ||
@@ -184,7 +184,7 @@ def certifyGraph [BEq S] [Hashable S] [BEq L] (m : Model S L) (opts : Options S)
     | some s, some es => edgesMatch g.states ((m.next s).filter fun (_, s') => opts.constraint s') es
     | _, _ => false
 
-def exploreRaw [BEq S] [Hashable S] (m : Model S L) (opts : Options S) :
+def exploreRaw [BEq S] [Hashable S] (m : Machine S L) (opts : Options S) :
     Graph S L × Std.HashMap (Hashed S) Nat := Id.run do
   let mut index : Std.HashMap (Hashed S) Nat := {}
   let mut g : Graph S L := {}
@@ -211,7 +211,7 @@ def exploreRaw [BEq S] [Hashable S] (m : Model S L) (opts : Options S) :
     | _, _ => break
   return (g, index)
 
-def explore [BEq S] [Hashable S] [BEq L] (m : Model S L) (opts : Options S) : Graph S L :=
+def explore [BEq S] [Hashable S] [BEq L] (m : Machine S L) (opts : Options S) : Graph S L :=
   let (g, index) := exploreRaw m opts
   { g with complete := g.complete && g.certifyGraph m opts index }
 
@@ -374,7 +374,7 @@ def unmetWitness (g : Graph S L) (f : Fairness S L O) (due : Nat → List O) (in
 `¬q` states, `compOf` decreases monotonically along edges in `waiting`, and every SCC reached in
 `waiting` has a witness obligation in `witness` due at every state of the SCC and neither taken nor
 restarted by any internal edge. -/
-def certifyPass (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S)
+def certifyPass (g : Graph S L) (f : Fairness S L O) (prop : LivenessProp S)
     (waiting : Array Bool) (compOf : Array Nat) (witness : Array (Option O)) : Bool :=
   (List.range g.states.size).all fun k =>
     match g.states[k]? with
@@ -407,7 +407,7 @@ end Lasso
 
 variable {S L O : Type} [BEq S] [Hashable S] [BEq L] [BEq O]
 
-def findLassoRaw (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S) :
+def findLassoRaw (g : Graph S L) (f : Fairness S L O) (prop : LivenessProp S) :
     Option (Option (Lasso S L)) × Bool × Array Bool × Array Nat × Array (Option O) := Id.run do
   let n := g.states.size
   let notQ := g.states.map (!prop.q ·)
@@ -447,14 +447,14 @@ def findLassoRaw (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S) :
 
 /-- `some none` where a fair component was found but no lasso could be built from it: a bug in the
 search, which `live` reports as `.unchecked`. -/
-def findLasso (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S) :
+def findLasso (g : Graph S L) (f : Fairness S L O) (prop : LivenessProp S) :
     Option (Option (Lasso S L)) × Bool :=
   let (res, finished, waiting, compOf, witness) := findLassoRaw g f prop
   match res with
   | none => (none, finished && Lasso.certifyPass g f prop waiting compOf witness)
   | some x => (some x, finished)
 
-def live (m : Model S L) (f : Fairness S L O) (props : List (LeadsTo S)) (opts : Options S := {}) :
+def live (m : Machine S L) (f : Fairness S L O) (props : List (LivenessProp S)) (opts : Options S := {}) :
     LiveReport S L :=
   let g := Graph.explore m opts
   let found := props.map fun prop => (prop, findLasso g f prop)

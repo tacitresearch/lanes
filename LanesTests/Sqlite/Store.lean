@@ -20,11 +20,11 @@ off a core ended (`Offloaded.classify`).
 
 namespace LanesTests.Sqlite.Store
 
-open Lanes Lanes.Db Lanes.Http
+open Lanes Lanes.Db Lanes.Db.Sql Lanes.Http
 open LanesTests.MemoryStore (StoreSchema counts addTxn readQuery failTxn router get at0)
 open LanesTests.Oracle.Service.Typed (MarksDb marks markTxn)
 
-local instance {S E : Type} [Db.Tables S] : Lanes.CmdKind (Db.TxnM S E) where
+local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def tempFile (name : String) : IO String := do
@@ -531,7 +531,7 @@ lanes_data structure SqIdItem where
   table id_items key id
 
 lanes_data schema SqIdSchema where
-  items : Rows id_items
+  items : id_items
 
 /-- SQLite `DbM` lazy retry-memoized `freshId` (`CallFlow.takeId`) across `block` boundaries and `SQLITE_BUSY`. -/
 def freshIdAcrossRetries : IO (List (String × Bool)) := do

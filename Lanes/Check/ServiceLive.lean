@@ -119,7 +119,7 @@ structure Faults where
   deriving DecidableEq, Hashable, Repr
 
 /-- An application with live routes as the model serves it. -/
-structure Served (X S : Type) [Tables S] (E Q A R D OE : Type) where
+structure Served (X S : Type) [DbState S] (E Q A R D OE : Type) where
   app : Setup X S E Q A R D OE
   /-- Each subscriber: the request it fetches, which no other task starts, and its instance. -/
   subs : List (X × Nat)
@@ -145,7 +145,7 @@ structure State (X S A R D : Type) where
 inductive Label (X A OE : Type) where
   | base (l : Service.Label X A OE)
   | hear (instance_ : Nat)
-  | tick (instance_ : Nat)
+  | flush (instance_ : Nat)
   | recheck (instance_ : Nat)
   | lose (instance_ : Nat)
   | drop (instance_ : Nat)
@@ -158,7 +158,7 @@ inductive Label (X A OE : Type) where
 def Label.kind {X A OE : Type} : Label X A OE → String
   | .base l => l.kind
   | .hear _ => "hear"
-  | .tick _ => "tell"
+  | .flush _ => "tell"
   | .recheck _ => "recheck"
   | .lose _ => "lose"
   | .drop _ => "drop"
@@ -169,7 +169,7 @@ def Label.kind {X A OE : Type} : Label X A OE → String
 
 section Model
 
-variable {X S E Q A R D OE : Type} [Tables S] [BEq X]
+variable {X S E Q A R D OE : Type} [DbState S] [BEq X]
 
 namespace Served
 
@@ -286,7 +286,7 @@ def instanceSteps (s : State X S A R D) : List (Label X A OE × State X S A R D)
             ({ · with heard := k.heard + 1 }))]
         else [])
       | none => [])
-    ++ (if k.marked then [(.tick i, State.setInstance s i (·.feed lv.machine .tick))] else [])
+    ++ (if k.marked then [(.flush i, State.setInstance s i (·.feed lv.machine .tick))] else [])
     ++ (if 0 < s.faults.rechecks && !k.machine.watches.isEmpty then
       [(.recheck i, State.setInstance { s with faults := { s.faults with rechecks := s.faults.rechecks - 1 } } i
         (·.feed lv.machine .recheck))]
@@ -364,7 +364,7 @@ def next (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
 end Served
 
 /-- The service with its live routes, as the checkers take it. -/
-def model (lv : Served X S E Q A R D OE) : Model (State X S A R D) (Label X A OE) where
+def model (lv : Served X S E Q A R D OE) : Machine (State X S A R D) (Label X A OE) where
   init := [lv.init]
   next := lv.next
 
@@ -373,7 +373,7 @@ subscriber sends its watch and pulls. Re-checks and faults are not owed. -/
 inductive Due (X : Type) where
   | base (due : Service.Due X)
   | hear (instance_ : Nat)
-  | tick (instance_ : Nat)
+  | flush (instance_ : Nat)
   | watch (sub : Nat)
   | pull (sub : Nat)
   deriving DecidableEq, Hashable, Repr
@@ -386,7 +386,7 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
         | .run _ | .tick => true).map .base
       ++ s.instances.zipIdx.flatMap (fun (k, i) =>
         (if (s.announced[k.heard]?).isSome then [Due.hear i] else [])
-          ++ (if k.marked then [Due.tick i] else []))
+          ++ (if k.marked then [Due.flush i] else []))
       ++ s.clients.zipIdx.flatMap fun (k, c) =>
         (if k.unsent then [Due.watch c] else [])
           ++ (match k.conn with
@@ -394,13 +394,13 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
             | none => [])
   takes
     | .base l, .base d => (Service.fairness lv.served).takes l d
-    | .hear i, .hear j | .tick i, .tick j => i == j
+    | .hear i, .hear j | .flush i, .flush j => i == j
     | .watch c, .watch d | .pull c, .pull d => c == d
-    | .base _, .hear _ | .base _, .tick _ | .base _, .watch _ | .base _, .pull _
-    | .hear _, .base _ | .hear _, .tick _ | .hear _, .watch _ | .hear _, .pull _
-    | .tick _, .base _ | .tick _, .hear _ | .tick _, .watch _ | .tick _, .pull _
-    | .watch _, .base _ | .watch _, .hear _ | .watch _, .tick _ | .watch _, .pull _
-    | .pull _, .base _ | .pull _, .hear _ | .pull _, .tick _ | .pull _, .watch _
+    | .base _, .hear _ | .base _, .flush _ | .base _, .watch _ | .base _, .pull _
+    | .hear _, .base _ | .hear _, .flush _ | .hear _, .watch _ | .hear _, .pull _
+    | .flush _, .base _ | .flush _, .hear _ | .flush _, .watch _ | .flush _, .pull _
+    | .watch _, .base _ | .watch _, .hear _ | .watch _, .flush _ | .watch _, .pull _
+    | .pull _, .base _ | .pull _, .hear _ | .pull _, .flush _ | .pull _, .watch _
     | .recheck _, _ | .lose _, _ | .drop _, _ | .restart _, _ | .cut _, _ => false
 
 /-! ## What a subscriber is promised -/
@@ -408,7 +408,7 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
 /-- What `x` answers when every query of its program reads `db` at version `n`: none for a
 program that writes or calls outside. -/
 def answerAt (app : Setup X S E Q A R D OE) (moment : Moment) (db : S) (n : Nat) :
-    Program S E Q A R → Option R
+    Workflow S E Q A R → Option R
   | .done result => some result
   | .query q k => answerAt app moment db n (k (said q db moment 0))
   | .watch q k =>
@@ -441,7 +441,7 @@ def Behind (lv : Served X S E Q A R D OE) (s : State X S A R D) (c : Nat) : Bool
 
 /-- A subscriber behind is in time shown an answer at a version that saw the commit, or stops
 watching. -/
-def catchesUp (lv : Served X S E Q A R D OE) (c : Nat) : LeadsTo (State X S A R D) where
+def catchesUp (lv : Served X S E Q A R D OE) (c : Nat) : LivenessProp (State X S A R D) where
   name := s!"subscriber {c} behind a commit is shown a version that saw it"
   p s := Behind lv s c
   q s := !Behind lv s c

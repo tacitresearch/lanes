@@ -218,7 +218,7 @@ def providerTests : List (String × Bool) :=
         fun id => id.subject == "x\"y" && id.email.isNone && id.name.map (·.val) == some "x\"y") ]
 
 /-- Counting to three, a step at a time. -/
-def counting : Check.Model Nat Unit where
+def counting : Check.Machine Nat Unit where
   init := [0]
   next n := if n < 3 then [((), n + 1)] else []
 

@@ -6,11 +6,13 @@ module
 
 public import Lanes.Db.DbMCore
 
-/-! Each `TableRef` operation's SQL, run by `SqlOp.exec`, agrees with its `TableMap` semantics. -/
+/-! Each `TableRef` operation's SQL, run by `Sql.Op.exec`, agrees with its `TableMap` semantics. -/
 
 @[expose] public section
 
 namespace Lanes.Db
+
+open Sql hiding Column
 
 /-! ## SQL-lowering soundness (`TableRef.*_sql_sound`) and whole-program `DbM.runViaSql_eq_run` -/
 
@@ -207,15 +209,15 @@ private theorem compareSpecs_le_trans (specs : List OrderSpec) {a b c : Row} :
       · rw [hab', hab] at h1; simp [flipOrder] at h1
 
 private theorem compareBy_swap (specs : List OrderSpec) (tbl : Table) (a b : Row) :
-    RichScan.compareBy specs tbl b a = (RichScan.compareBy specs tbl a b).swap := by
-  rw [RichScan.compareBy_eq_compareSpecs, RichScan.compareBy_eq_compareSpecs,
+    Sql.Scan.compareBy specs tbl b a = (Sql.Scan.compareBy specs tbl a b).swap := by
+  rw [Sql.Scan.compareBy_eq_compareSpecs, Sql.Scan.compareBy_eq_compareSpecs,
     compareSpecs_swap, compareRows_swap, Ordering.swap_then]
 
 private theorem compareBy_le_trans (specs : List OrderSpec) (tbl : Table) {a b c : Row}
-    (h1 : (RichScan.compareBy specs tbl a b).isLE)
-    (h2 : (RichScan.compareBy specs tbl b c).isLE) :
-    (RichScan.compareBy specs tbl a c).isLE := by
-  simp only [RichScan.compareBy_eq_compareSpecs] at h1 h2 ⊢
+    (h1 : (Sql.Scan.compareBy specs tbl a b).isLE)
+    (h2 : (Sql.Scan.compareBy specs tbl b c).isLE) :
+    (Sql.Scan.compareBy specs tbl a c).isLE := by
+  simp only [Sql.Scan.compareBy_eq_compareSpecs] at h1 h2 ⊢
   cases hab : compareSpecs specs a b <;> cases hbc : compareSpecs specs b c
   · have hle_ab : (compareSpecs specs a b).isLE := by rw [hab]; rfl
     have hle_bc : (compareSpecs specs b c).isLE := by rw [hbc]; rfl
@@ -269,36 +271,36 @@ private theorem compareBy_le_trans (specs : List OrderSpec) (tbl : Table) {a b c
   · rw [hab] at h1; simp at h1
   · rw [hab] at h1; simp at h1
 
-private theorem richScan_before_total (s : RichScan) (a b : Row) :
+private theorem richScan_before_total (s : Sql.Scan) (a b : Row) :
     (s.before a b || s.before b a) = true := by
-  simp only [RichScan.before]
+  simp only [Sql.Scan.before]
   rw [compareBy_swap s.orderBy s.table a b]
-  cases RichScan.compareBy s.orderBy s.table a b <;> rfl
+  cases Sql.Scan.compareBy s.orderBy s.table a b <;> rfl
 
-private theorem richScan_before_trans (s : RichScan) (a b c : Row) :
+private theorem richScan_before_trans (s : Sql.Scan) (a b c : Row) :
     s.before a b = true → s.before b c = true → s.before a c = true := by
   intro h1 h2
-  simp only [RichScan.before] at h1 h2 ⊢
-  have h1' : (RichScan.compareBy s.orderBy s.table a b).isLE := by
-    cases h : RichScan.compareBy s.orderBy s.table a b <;> simp_all
-  have h2' : (RichScan.compareBy s.orderBy s.table b c).isLE := by
-    cases h : RichScan.compareBy s.orderBy s.table b c <;> simp_all
+  simp only [Sql.Scan.before] at h1 h2 ⊢
+  have h1' : (Sql.Scan.compareBy s.orderBy s.table a b).isLE := by
+    cases h : Sql.Scan.compareBy s.orderBy s.table a b <;> simp_all
+  have h2' : (Sql.Scan.compareBy s.orderBy s.table b c).isLE := by
+    cases h : Sql.Scan.compareBy s.orderBy s.table b c <;> simp_all
   have h3 := compareBy_le_trans s.orderBy s.table h1' h2'
-  cases h : RichScan.compareBy s.orderBy s.table a c <;> simp_all
+  cases h : Sql.Scan.compareBy s.orderBy s.table a c <;> simp_all
 
-private theorem richScan_before_antisymm (s : RichScan) (a b : Row)
+private theorem richScan_before_antisymm (s : Sql.Scan) (a b : Row)
     (h1 : s.before a b = true) (h2 : s.before b a = true) :
     s.table.keyOf a = s.table.keyOf b := by
-  simp only [RichScan.before] at h1 h2
+  simp only [Sql.Scan.before] at h1 h2
   rw [compareBy_swap] at h2
-  have heq : RichScan.compareBy s.orderBy s.table a b = .eq := by
-    cases h : RichScan.compareBy s.orderBy s.table a b <;> simp_all
-  rw [RichScan.compareBy_eq_compareSpecs, Ordering.then_eq_eq] at heq
+  have heq : Sql.Scan.compareBy s.orderBy s.table a b = .eq := by
+    cases h : Sql.Scan.compareBy s.orderBy s.table a b <;> simp_all
+  rw [Sql.Scan.compareBy_eq_compareSpecs, Ordering.then_eq_eq] at heq
   exact (compareRows_eq_iff _ _).mp heq.2
 
 private theorem orderBy_before_total {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b : V) :
     (o.before a b || o.before b a) = true := by
-  let s : RichScan := { table := t.table, orderBy := o.specs }
+  let s : Sql.Scan := { table := t.table, orderBy := o.specs }
   have h1 := o.before_eq_richScan s rfl rfl a b
   have h2 := o.before_eq_richScan s rfl rfl b a
   rw [← h1, ← h2]
@@ -306,7 +308,7 @@ private theorem orderBy_before_total {K V : Type} {t : TableCodec K V} (o : Orde
 
 private theorem orderBy_before_trans {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b c : V) :
     o.before a b = true → o.before b c = true → o.before a c = true := by
-  let s : RichScan := { table := t.table, orderBy := o.specs }
+  let s : Sql.Scan := { table := t.table, orderBy := o.specs }
   have h1 := o.before_eq_richScan s rfl rfl a b
   have h2 := o.before_eq_richScan s rfl rfl b c
   have h3 := o.before_eq_richScan s rfl rfl a c
@@ -316,7 +318,7 @@ private theorem orderBy_before_trans {K V : Type} {t : TableCodec K V} (o : Orde
 private theorem orderBy_before_antisymm {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b : V)
     (h1 : o.before a b = true) (h2 : o.before b a = true) :
     t.table.keyOf (t.toRow a) = t.table.keyOf (t.toRow b) := by
-  let s : RichScan := { table := t.table, orderBy := o.specs }
+  let s : Sql.Scan := { table := t.table, orderBy := o.specs }
   rw [← o.before_eq_richScan s rfl rfl a b] at h1
   rw [← o.before_eq_richScan s rfl rfl b a] at h2
   exact richScan_before_antisymm s (t.toRow a) (t.toRow b) h1 h2
@@ -373,7 +375,7 @@ private theorem mergeSort_perm_eq {α : Type} {le : α → α → Bool} {key : �
   exact eq_of_sorted_perm hanti hperm' hnd' hs₁ hs₂
 
 private theorem mergeSort_richScan_map_toRow {K V : Type} {t : TableCodec K V}
-    (s : RichScan) (o : OrderBy t) (ht : s.table = t.table) (ho : s.orderBy = o.specs)
+    (s : Sql.Scan) (o : OrderBy t) (ht : s.table = t.table) (ho : s.orderBy = o.specs)
     {rs : List Row} {vs : List V}
     (hperm : rs.Perm (vs.map t.toRow))
     (hnd : (vs.map fun v => t.table.keyOf (t.toRow v)).Nodup) :
@@ -460,11 +462,11 @@ private theorem maxInt64Step_right_comm (acc : Option Int64) (a b : Int64) :
       simp only [Int64.lt_iff_toInt_lt] at h1 h2 h3 h4 <;>
       first | rfl | (exact Int64.toInt_inj.mp (by omega)) | omega
 
-/-! ### Physical `Raw` and `Table` helper lemmas -/
+/-! ### Physical `Sql.State` and `Table` helper lemmas -/
 
-theorem db_holds_setRows (db : Raw) (name : String) (rows : List Row) (n : String) :
+theorem db_holds_setRows (db : Sql.State) (name : String) (rows : List Row) (n : String) :
     (db.setRows name rows).holds n = db.holds n := by
-  simp only [Raw.holds, Raw.setRows, List.any_map]
+  simp only [Sql.State.holds, Sql.State.setRows, List.any_map]
   generalize db.tables = l
   induction l with
   | nil => rfl
@@ -472,11 +474,11 @@ theorem db_holds_setRows (db : Raw) (name : String) (rows : List Row) (n : Strin
     simp only [List.any_cons, Function.comp_apply, ih]
     cases p.1 == name <;> rfl
 
-theorem Raw.rows_setRows_same (db : Raw) (name : String) (rows : List Row)
+theorem Sql.State.rows_setRows_same (db : Sql.State) (name : String) (rows : List Row)
     (h : db.holds name = true) :
     (db.setRows name rows).rows name = rows := by
-  simp only [Raw.rows, Raw.setRows]
-  simp only [Raw.holds] at h
+  simp only [Sql.State.rows, Sql.State.setRows]
+  simp only [Sql.State.holds] at h
   generalize db.tables = l at h ⊢
   induction l with
   | nil => simp at h
@@ -491,10 +493,10 @@ theorem Raw.rows_setRows_same (db : Raw) (name : String) (rows : List Row)
       simp only [h1, Bool.false_eq_true, ↓reduceIte, List.lookup_cons, h2]
       exact ih (h.resolve_left hne)
 
-theorem Raw.rows_setRows_other (db : Raw) (name : String) (rows : List Row) {n : String}
+theorem Sql.State.rows_setRows_other (db : Sql.State) (name : String) (rows : List Row) {n : String}
     (hne : n ≠ name) :
     (db.setRows name rows).rows n = db.rows n := by
-  simp only [Raw.rows, Raw.setRows]
+  simp only [Sql.State.rows, Sql.State.setRows]
   generalize db.tables = l
   induction l with
   | nil => rfl
@@ -613,25 +615,25 @@ private theorem perm_find?_eq_of_unique_match {α : Type} {p : α → Bool} {l�
 
 /-! ### One table's representation and its frame -/
 
-abbrev TableRef.Represents {S K V : Type} [Tables S] (t : TableRef S K V) (s : S) (raw : Raw) : Prop :=
+abbrev TableRef.Represents {S K V : Type} [DbState S] (t : TableRef S K V) (s : S) (raw : Sql.State) : Prop :=
   t.codec.Represents (t.getMap s) raw
 
 /-- A table's representation survives raw changes confined to another table. -/
 theorem TableCodec.Represents.frame {K V : Type} {c : TableCodec K V} {m : TableMap K V}
-    {raw raw' : Raw} {other : String} (hr : c.Represents m raw) (hname : c.table.name ≠ other)
+    {raw raw' : Sql.State} {other : String} (hr : c.Represents m raw) (hname : c.table.name ≠ other)
     (hholds : ∀ n, raw'.holds n = raw.holds n)
     (hrows : ∀ n, n ≠ other → raw'.rows n = raw.rows n) : c.Represents m raw' where
   holds := by rw [hholds]; exact hr.holds
   keysMatch := hr.keysMatch
   rowsPerm := by rw [hrows _ hname]; exact hr.rowsPerm
 
-def ReadSpec.SqlSound {S α : Type} (R : S → Raw → Prop) (op : ReadSpec S α) : Prop :=
+def ReadSpec.SqlSound {S α : Type} (R : S → Sql.State → Prop) (op : ReadSpec S α) : Prop :=
   ∀ s raw, R s raw →
     ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s)
 
 /-- A write through `t`: it keeps `t.Represents`, changes the state through `t.setMap` only, and
 leaves every other raw table as it was. -/
-def WriteSpec.SqlSoundOn {S K V α : Type} [Tables S] (t : TableRef S K V) (op : WriteSpec S α) : Prop :=
+def WriteSpec.SqlSoundOn {S K V α : Type} [DbState S] (t : TableRef S K V) (op : WriteSpec S α) : Prop :=
   ∀ s raw, t.Represents s raw →
     ∃ res raw' m', op.sql.exec raw = .ok (res, raw')
       ∧ op.decode res = .ok (op.eval s).1
@@ -641,27 +643,27 @@ def WriteSpec.SqlSoundOn {S K V α : Type} [Tables S] (t : TableRef S K V) (op :
       ∧ (∀ n, n ≠ t.name → raw'.rows n = raw.rows n)
 
 /-- `SqlSound` for a read the database refuses on some states: there its SQL fails. -/
-def ReadSpec.SqlSoundOrFails {S α : Type} (R : S → Raw → Prop) (op : ReadSpec S α) : Prop :=
+def ReadSpec.SqlSoundOrFails {S α : Type} (R : S → Sql.State → Prop) (op : ReadSpec S α) : Prop :=
   ∀ s raw, R s raw →
     (op.fails s = true → ∃ e, op.sql.exec raw = .error e) ∧
     (op.fails s = false → ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s))
 
-theorem ReadSpec.Sound.of_table {S K V α : Type} [Tables S] (t : TableRef S K V)
+theorem ReadSpec.Sound.of_table {S K V α : Type} [DbState S] (t : TableRef S K V)
     {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSound t.Represents)
     (hf : ∀ s, op.fails s = false := by intro _; rfl) : op.Sound :=
-  fun s raw hr hv => ⟨fun h1 => by simp [hf s] at h1, fun _ => h hv s raw (t.rep_get s raw hr)⟩
+  fun raw s hr hv => ⟨fun h1 => by simp [hf s] at h1, fun _ => h hv s raw (t.stores_get raw s hr)⟩
 
-theorem ReadSpec.Sound.of_table_fails {S K V α : Type} [Tables S] (t : TableRef S K V)
+theorem ReadSpec.Sound.of_table_fails {S K V α : Type} [DbState S] (t : TableRef S K V)
     {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSoundOrFails t.Represents) : op.Sound :=
-  fun s raw hr hv => h hv s raw (t.rep_get s raw hr)
+  fun raw s hr hv => h hv s raw (t.stores_get raw s hr)
 
-theorem WriteSpec.Sound.of_table {S K V α : Type} [Tables S] (t : TableRef S K V)
+theorem WriteSpec.Sound.of_table {S K V α : Type} [DbState S] (t : TableRef S K V)
     {op : WriteSpec S α} (h : op.sql.valid = true → op.SqlSoundOn t) : op.Sound := by
-  intro s raw hr hv
-  obtain ⟨res, raw', m', hsql, hdec, hset, hr', hholds, hrows⟩ := h hv s raw (t.rep_get s raw hr)
+  intro raw s hr hv
+  obtain ⟨res, raw', m', hsql, hdec, hset, hr', hholds, hrows⟩ := h hv s raw (t.stores_get raw s hr)
   refine ⟨res, raw', hsql, hdec, ?_⟩
   rw [hset] at hr' ⊢
-  exact t.rep_set s raw raw' m' hr (by simpa [TableRef.Represents] using hr') hholds hrows
+  exact t.stores_set raw raw' s m' hr (by simpa [TableRef.Represents] using hr') hholds hrows
 
 /-! ### All 24 primitive `TableRef.*_sql_sound` theorems (exact equality, zero `hnoclash`) -/
 
@@ -669,18 +671,18 @@ namespace TableRef
 
 section Primitives
 
-variable {S K V : Type} [Tables S]
+variable {S K V : Type} [DbState S]
 
-private theorem sqlOp_exec_of_valid {o : SqlOp} {raw : Raw}
+private theorem sqlOp_exec_of_valid {o : Sql.Op} {raw : Sql.State}
     (hv : o.valid = true) (hh : raw.holds o.table.name = true)
     (hov : o.overflows (raw.rows o.table.name) = false := by rfl) :
     o.exec raw = .ok (o.toResult (o.onRows (raw.rows o.table.name)).1,
       if o.writes then raw.setRows o.table.name (o.onRows (raw.rows o.table.name)).2 else raw) := by
-  cases o <;> simp_all [SqlOp.exec, SqlOp.apply, Except.map]
+  cases o <;> simp_all [Sql.Op.exec, Sql.Op.apply, Except.map]
 
-private theorem sqlOp_exec_of_overflows {o : SqlOp} {raw : Raw}
+private theorem sqlOp_exec_of_overflows {o : Sql.Op} {raw : Sql.State}
     (hov : o.overflows (raw.rows o.table.name) = true) : ∃ e, o.exec raw = .error e := by
-  unfold SqlOp.exec SqlOp.apply
+  unfold Sql.Op.exec Sql.Op.apply
   repeat' split
   all_goals first | exact ⟨_, rfl⟩ | simp_all
 
@@ -695,7 +697,7 @@ private theorem nodup_map_inj {α β : Type} {f : α → β} (hinj : ∀ a b, f 
     obtain ⟨b, hb, hfb⟩ := List.mem_map.mp hmem
     exact hnot (hinj b a hfb ▸ hb)
 
-private theorem keys_nodup_toRow {t : TableRef S K V} {s : S} {raw : Raw}
+private theorem keys_nodup_toRow {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) :
     (((t.getMap s).entries.map Prod.snd).map fun v => t.table.keyOf (t.codec.toRow v)).Nodup := by
   have heq :
@@ -713,7 +715,7 @@ private theorem keys_nodup_toRow {t : TableRef S K V} {s : S} {raw : Raw}
   rw [heq]
   exact nodup_map_inj (fun _ _ h => t.codec.encodeKey_inj h) (t.getMap s).nodup
 
-private theorem find?_hasKey_eq [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S} {raw : Raw}
+private theorem find?_hasKey_eq [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) (k : K) :
     (raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k)) =
       ((t.getMap s).get k).map t.codec.toRow := by
@@ -748,7 +750,7 @@ private theorem find?_hasKey_eq [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : 
     · exact ih hrest
     · rfl
 
-private theorem any_hasKey_eq [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S} {raw : Raw}
+private theorem any_hasKey_eq [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) (k : K) :
     (raw.rows t.name).any (t.table.hasKey (t.codec.encodeKey k)) =
       (t.getMap s).contains k := by
@@ -769,7 +771,7 @@ private theorem any_hasKey_eq [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S}
     have hp := List.find?_some h
     simp [List.any_eq_true.mpr ⟨_, hm, hp⟩]
 
-private theorem without_perm_delete [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S} {raw : Raw}
+private theorem without_perm_delete [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) (k : K) :
     (t.table.without (t.codec.encodeKey k) (raw.rows t.name)).Perm
       (((t.getMap s).delete k).entries.map fun kv => t.codec.toRow kv.2) := by
@@ -791,7 +793,7 @@ private theorem without_perm_delete [BEq K] [LawfulBEq K] {t : TableRef S K V} {
   rw [h2] at h1
   exact h1
 
-private theorem clashes_raw_eq {t : TableRef S K V} {s : S} {raw : Raw}
+private theorem clashes_raw_eq {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) (v : V) :
     t.table.clashes (raw.rows t.name) (t.codec.toRow v) = t.clashes (t.getMap s) v :=
   Table.clashes_perm t.table hr.rowsPerm (t.codec.toRow v)
@@ -826,7 +828,7 @@ private theorem entries_perm_cons_delete [BEq K] [LawfulBEq K] {m : TableMap K V
   exact List.perm_middle
 
 private theorem map_replace_hasKey_perm [BEq K] [LawfulBEq K] {t : TableRef S K V} {s : S}
-    {raw : Raw} (hr : t.Represents s raw) {k : K} {old v' : V} (hget : (t.getMap s).get k = some old) :
+    {raw : Sql.State} (hr : t.Represents s raw) {k : K} {old v' : V} (hget : (t.getMap s).get k = some old) :
     ((raw.rows t.name).map fun x =>
         if t.table.hasKey (t.codec.encodeKey k) x then t.codec.toRow v' else x).Perm
       (((t.getMap s).upsert k v').entries.map fun kv => t.codec.toRow kv.2) := by
@@ -864,19 +866,19 @@ private theorem richScan_matches_toRow {t : TableRef S K V} (w : WhereClause t.c
     (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat)
     (v : V) :
     ({ table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
-       orderBy := order.specs, limit } : RichScan).matches
+       orderBy := order.specs, limit } : Sql.Scan).matches
       (t.codec.toRow v) =
       (w.eval v && match after? with | none => true | some c => c.eval v) := by
-  simp only [RichScan.matches, w.sound]
+  simp only [Sql.Scan.matches, w.sound]
   cases after? with
   | none => simp
   | some c => simp [c.sound]
 
-private theorem filter_perm_where {t : TableRef S K V} {s : S} {raw : Raw}
+private theorem filter_perm_where {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) (w : WhereClause t.codec)
     (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat)
     :
-    let sc : RichScan :=
+    let sc : Sql.Scan :=
       { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
         orderBy := order.specs, limit }
     let pred v := w.eval v && match after? with | none => true | some c => c.eval v
@@ -904,7 +906,7 @@ theorem get_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
     (t.getOp k).SqlSound t.Represents := by
   intro s raw hr
   refine ⟨.row ((raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k))), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [getOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [getOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [getOp, find?_hasKey_eq hr k]
     cases (t.getMap s).get k with
@@ -917,7 +919,7 @@ theorem contains_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
     (t.containsOp k).SqlSound t.Represents := by
   intro s raw hr
   refine ⟨.row ((raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k))), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [containsOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [containsOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [containsOp, find?_hasKey_eq hr k, TableMap.contains]
     cases (t.getMap s).get k <;> rfl
@@ -967,18 +969,18 @@ private theorem key_cols_nonnull {t : Table} (hvalid : t.valid = true) {key : Ro
 private theorem keyMatch_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : TableCodec K V)
     (hvalid : c.table.valid = true) (k : K)
     (hkey : c.table.admitsKey (c.encodeKey k) = true) (v : V) :
-    (SqlWhere.ofConds ((c.encodeKey k).zipIdx.map fun (val, i) => (i, SqlCond.eq val))).holds
+    (Sql.Where.ofConds ((c.encodeKey k).zipIdx.map fun (val, i) => (i, Sql.Cond.eq val))).holds
       (c.toRow v) = (c.keyOf v == k) := by
-  have hofConds : ∀ (cs : List (Nat × SqlCond)) (r : Row),
-      (SqlWhere.ofConds cs).holds r = cs.all fun (i, cond) => cond.holds (r.getD i .null) := by
+  have hofConds : ∀ (cs : List (Nat × Sql.Cond)) (r : Row),
+      (Sql.Where.ofConds cs).holds r = cs.all fun (i, cond) => cond.holds (r.getD i .null) := by
     intro cs r
     induction cs with
     | nil => rfl
     | cons p rest ih =>
       cases rest with
-      | nil => simp [SqlWhere.ofConds, SqlWhere.holds]
+      | nil => simp [Sql.Where.ofConds, Sql.Where.holds]
       | cons q qs =>
-        simp only [SqlWhere.ofConds, SqlWhere.holds, List.all_cons]
+        simp only [Sql.Where.ofConds, Sql.Where.holds, List.all_cons]
         rw [ih]
         rfl
   rw [hofConds, List.all_map]
@@ -998,7 +1000,7 @@ private theorem keyMatch_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : TableCo
     have hi_lt : i < (c.encodeKey (c.keyOf v)).length := by omega
     have hval : (c.encodeKey (c.keyOf v))[i] = val := by simpa using hzi.2.2.symm
     have hi_k : i < c.table.key := hlen_k ▸ hi_lt
-    simp only [SqlCond.holds, hget_v i hi_k, ← hkey_v]
+    simp only [Sql.Cond.holds, hget_v i hi_k, ← hkey_v]
     have hgetD : (c.encodeKey (c.keyOf v)).getD i .null = val := by
       simp [List.getD_eq_getElem?_getD, hi_lt, hval]
     rw [hgetD, val_compare_eq_iff_public]
@@ -1006,8 +1008,8 @@ private theorem keyMatch_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : TableCo
     simp [bne_iff_ne, hne]
   · rw [beq_eq_false_iff_ne.mpr heq]
     cases hall : ((c.encodeKey k).zipIdx.all
-        ((fun (p : Nat × SqlCond) => p.2.holds ((c.toRow v).getD p.1 .null)) ∘
-          fun (p : Value × Nat) => (p.2, SqlCond.eq p.1))) with
+        ((fun (p : Nat × Sql.Cond) => p.2.holds ((c.toRow v).getD p.1 .null)) ∘
+          fun (p : Value × Nat) => (p.2, Sql.Cond.eq p.1))) with
     | false => rfl
     | true =>
       exfalso
@@ -1022,7 +1024,7 @@ private theorem keyMatch_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : TableCo
           rw [← hgi]
           exact List.getElem_mem hlt
         have hcond := List.all_eq_true.mp hall _ hmem
-        simp only [Function.comp_apply, SqlCond.holds, val_compare_eq_iff_public,
+        simp only [Function.comp_apply, Sql.Cond.holds, val_compare_eq_iff_public,
           Bool.and_eq_true, beq_iff_eq] at hcond
         exact hcond.2
       have hlen_row : c.table.key ≤ (c.toRow v).length := by
@@ -1049,7 +1051,7 @@ private theorem keyInWhere_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : Table
   · next hk1 =>
     have hk_eq : c.table.key = 1 := beq_iff_eq.mp hk1
     have hkey_v := c.encodeKey_keyOf v
-    simp only [SqlWhere.holds, SqlCond.holds]
+    simp only [Sql.Where.holds, Sql.Cond.holds]
     induction ks with
     | nil => simp
     | cons k rest ih =>
@@ -1096,10 +1098,10 @@ private theorem keyInWhere_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : Table
   · cases ks with
     | nil => rfl
     | cons k rest =>
-      have hfold : ∀ (acc : SqlWhere) (l : List K),
+      have hfold : ∀ (acc : Sql.Where) (l : List K),
           (∀ k' ∈ l, c.table.admitsKey (c.encodeKey k') = true) →
           (l.foldl (fun a k' =>
-              SqlWhere.or a (SqlWhere.ofConds ((c.encodeKey k').zipIdx.map fun (val, i) => (i, SqlCond.eq val))))
+              Sql.Where.or a (Sql.Where.ofConds ((c.encodeKey k').zipIdx.map fun (val, i) => (i, Sql.Cond.eq val))))
             acc).holds (c.toRow v) =
           (acc.holds (c.toRow v) || l.contains (c.keyOf v)) := by
         intro acc l
@@ -1108,7 +1110,7 @@ private theorem keyInWhere_holds_iff [BEq K] [LawfulBEq K] {V : Type} (c : Table
         | cons k' rest' ih =>
           intro hl
           simp only [List.foldl_cons, List.contains_cons,
-            ih _ (fun k'' hk'' => hl k'' (List.mem_cons_of_mem _ hk'')), SqlWhere.holds,
+            ih _ (fun k'' hk'' => hl k'' (List.mem_cons_of_mem _ hk'')), Sql.Where.holds,
             keyMatch_holds_iff c hvalid k' (hl k' List.mem_cons_self), Bool.or_assoc]
       rw [hfold _ _ (fun k' hk' => hkey k' (List.mem_cons_of_mem _ hk')),
         keyMatch_holds_iff c hvalid k (hkey k List.mem_cons_self)]
@@ -1162,7 +1164,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
   have hlimit : getManyLimit t.codec ks = Scan.limit_max ∧ ks.length ≤ Scan.limit_max ∧
       ∀ k ∈ ks, t.table.admitsKey (t.codec.encodeKey k) = true := by
     have hle : getManyLimit t.codec ks ≤ Scan.limit_max := by
-      simp only [getManyOp, SqlOp.valid, RichScan.valid, Bool.and_eq_true, decide_eq_true_eq] at hvalid
+      simp only [getManyOp, Sql.Op.valid, Sql.Scan.valid, Bool.and_eq_true, decide_eq_true_eq] at hvalid
       exact hvalid.1.1.1.1.2
     unfold getManyLimit at hle ⊢
     cases hg : (decide (ks.length ≤ Scan.limit_max) &&
@@ -1172,9 +1174,9 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
       simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hg
       exact ⟨by simp, hg.1, hg.2⟩
   obtain ⟨hlim, hlen, hkey⟩ := hlimit
-  let sc : RichScan := { table := t.table, where_ := keyInWhere t.codec ks, limit := Scan.limit_max }
+  let sc : Sql.Scan := { table := t.table, where_ := keyInWhere t.codec ks, limit := Scan.limit_max }
   have htbl_valid : t.table.valid = true := by
-    simp only [getManyOp, SqlOp.valid, RichScan.valid, Bool.and_eq_true] at hvalid
+    simp only [getManyOp, Sql.Op.valid, Sql.Scan.valid, Bool.and_eq_true] at hvalid
     exact hvalid.1.1.1.1.1
   have hfilt_perm : (raw.rows t.name |>.filter sc.matches).Perm
       (((t.getMap s).entries.filter fun kv => ks.contains kv.1).map fun kv => t.codec.toRow kv.2) := by
@@ -1191,7 +1193,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
           fun x hx => hkeys x (List.mem_cons_of_mem _ hx)
         simp only [List.map_cons, List.filter_cons]
         have hm : sc.matches (t.codec.toRow kv.2) = ks.contains kv.1 := by
-          simp only [sc, RichScan.matches, Option.all_none,
+          simp only [sc, Sql.Scan.matches, Option.all_none,
             Bool.and_true, keyInWhere_holds_iff t.codec htbl_valid ks hkey, ← hk1]
         rw [hm]
         cases ks.contains kv.1 <;> simp only [↓reduceIte, Bool.false_eq_true, List.map_cons, ih hrest]
@@ -1202,7 +1204,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
     exact Nat.le_trans (filter_length_le_keys (t.getMap s).nodup ks) hlen
   have hrun_perm : (sc.run (raw.rows t.name)).Perm
       (((t.getMap s).entries.filter fun kv => ks.contains kv.1).map fun kv => t.codec.toRow kv.2) := by
-    simp only [RichScan.run]
+    simp only [Sql.Scan.run]
     have hms := List.mergeSort_perm (raw.rows t.name |>.filter sc.matches) sc.before
     have htake : ((raw.rows t.name |>.filter sc.matches).mergeSort sc.before).take Scan.limit_max =
         (raw.rows t.name |>.filter sc.matches).mergeSort sc.before :=
@@ -1216,7 +1218,7 @@ theorem getMany_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (ks : List 
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
   · have hop : (t.getManyOp ks).sql = .scan sc := by simp [getManyOp, hlim, sc]
     rw [hop] at hvalid ⊢
-    rw [sqlOp_exec_of_valid hvalid (by simpa [SqlOp.table, sc] using hr.holds)]
+    rw [sqlOp_exec_of_valid hvalid (by simpa [Sql.Op.table, sc] using hr.holds)]
     rfl
   · simp only [getManyOp, decodeRowList, hdec, TableMap.getMany]
     change Except.ok (ks.filterMap fun k => vs.find? fun v => t.codec.keyOf v == k) = _
@@ -1263,9 +1265,9 @@ theorem countWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (hvalid : (t.countWhereOp w).sql.valid = true) :
     (t.countWhereOp w).SqlSound t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 0 }
   refine ⟨.count ((raw.rows t.name).filter sc.matches).length, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [countWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [countWhereOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [countWhereOp, decodeCount, TableMap.countWhere]
     have hfp := filter_perm_where hr w none .pk 0
@@ -1278,9 +1280,9 @@ theorem existsWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (hvalid : (t.existsWhereOp w).sql.valid = true) :
     (t.existsWhereOp w).SqlSound t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, limit := 1 }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 1 }
   refine ⟨.bool ((raw.rows t.name).any sc.matches), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [existsWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [existsWhereOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [existsWhereOp, decodeBool, TableMap.existsWhere]
     rw [hr.rowsPerm.any_eq, List.any_map]
@@ -1289,13 +1291,13 @@ theorem existsWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     induction l with
     | nil => rfl
     | cons kv rest ih =>
-      simp only [List.any_cons, Function.comp_apply, sc, RichScan.matches,
+      simp only [List.any_cons, Function.comp_apply, sc, Sql.Scan.matches,
         Option.all_none, Bool.and_true, w.sound, ih]
 
 private theorem scanCore_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
-    {s : S} {raw : Raw} (hr : t.Represents s raw) :
-    let sc : RichScan :=
+    {s : S} {raw : Sql.State} (hr : t.Represents s raw) :
+    let sc : Sql.Scan :=
       { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
         orderBy := order.specs, limit }
     let pred v := w.eval v && match after? with | none => true | some c => c.eval v
@@ -1309,7 +1311,7 @@ private theorem scanCore_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
       exact List.filter_sublist.map Prod.snd
     exact (keys_nodup_toRow hr).sublist (hsub.map _)
   have hms := mergeSort_richScan_map_toRow sc order rfl rfl hfp hnd_sub
-  simp only [RichScan.run, TableMap.scanInOrder]
+  simp only [Sql.Scan.run, TableMap.scanInOrder]
   rw [hms, ← List.map_take, decodeRows_map_toRow]
 
 /-- 6/24: SQL soundness of `TableRef.scanWhereOp`. -/
@@ -1318,9 +1320,9 @@ theorem scanWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (hvalid : (t.scanWhereOp w order limit).sql.valid = true) :
     (t.scanWhereOp w order limit).SqlSound t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, orderBy := order.specs, limit }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, orderBy := order.specs, limit }
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [scanWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [scanWhereOp, Sql.Op.table] using hr.holds)]
     rfl
   · have h := scanCore_sql_sound t w order none limit hr
     simpa [scanWhereOp, decodeRowList, sc] using h
@@ -1331,19 +1333,19 @@ theorem scanKeyset_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (hvalid : (t.scanKeysetOp w order after? limit).sql.valid = true) :
     (t.scanKeysetOp w order after? limit).SqlSound t.Represents := by
   intro s raw hr
-  let sc : RichScan :=
+  let sc : Sql.Scan :=
     { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
       orderBy := order.specs, limit }
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [scanKeysetOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [scanKeysetOp, Sql.Op.table] using hr.holds)]
     rfl
   · have h := scanCore_sql_sound t w order after? limit hr
     cases after? <;> simpa [scanKeysetOp, decodeRowList, sc, TableMap.scanKeyset] using h
 
 private theorem agg_vals_perm (t : TableRef S K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64) (henc : col.encode = ColumnOf.toValue)
-    {s : S} {raw : Raw} (hr : t.Represents s raw) :
-    let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
+    {s : S} {raw : Sql.State} (hr : t.Represents s raw) :
+    let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 0 }
     ((raw.rows t.name |>.filter sc.matches).filterMap fun r =>
       match r.getD col.index .null with | .int i => some i | _ => none).Perm
       (((t.getMap s).filter w.eval).map col.get) := by
@@ -1358,34 +1360,34 @@ private theorem agg_vals_perm (t : TableRef S K V) (w : WhereClause t.codec)
     induction l with
     | nil => rfl
     | cons v rest ih =>
-      simp only [List.map_cons, List.filterMap_cons, col.get_encode, henc, ColumnOf.toValue_scalar,
+      simp only [List.map_cons, List.filterMap_cons, col.get_encode, henc, ColumnValue.toValue_scalar,
         Scalar.toValue_int64, ih]
   rw [hmap] at hf
   exact hf
 
 private theorem agg_overflows_eq (t : TableRef S K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64) (fn : AggFn) {s : S} {raw : Raw}
+    (col : Column t.codec Int64) (fn : AggFn) {s : S} {raw : Sql.State}
     (hp : (aggInts { table := t.table, where_ := w.sql, limit := 0 } col.index (raw.rows t.name)).Perm
       (((t.getMap s).filter w.eval).map col.get))
-    (hfn : ∀ (sc : RichScan) c rows, (SqlOp.aggregate sc fn c).overflows rows =
+    (hfn : ∀ (sc : Sql.Scan) c rows, (Sql.Op.aggregate sc fn c).overflows rows =
       !fitsInt64 ((aggInts sc c rows).foldl (fun acc x => acc + x.toInt) 0)) :
-    (SqlOp.aggregate { table := t.table, where_ := w.sql, limit := 0 } fn col.index).overflows
-        (raw.rows (SqlOp.aggregate { table := t.table, where_ := w.sql, limit := 0 } fn col.index).table.name) =
+    (Sql.Op.aggregate { table := t.table, where_ := w.sql, limit := 0 } fn col.index).overflows
+        (raw.rows (Sql.Op.aggregate { table := t.table, where_ := w.sql, limit := 0 } fn col.index).table.name) =
       !fitsInt64 ((t.getMap s).sumExact w.eval col.get) := by
   rw [hfn]
   have h := foldl_perm (fun (acc : Int) (x : Int64) => acc + x.toInt) (fun _ _ _ => by omega) hp 0
   rw [List.foldl_map] at h
-  simp only [SqlOp.table, TableMap.sumExact]
+  simp only [Sql.Op.table, TableMap.sumExact]
   rw [h]
 
 /-- 9/24: SQL soundness of `TableRef.sumWhereOp`. -/
 theorem sumWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
+    (col : Column t.codec Int64)
     (hvalid : (t.sumWhereOp w col).sql.valid = true)
-    (henc : col.encode = ColumnOf.toValue := by rfl) :
+    (henc : col.encode = ColumnValue.toValue := by rfl) :
     (t.sumWhereOp w col).SqlSoundOrFails t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 0 }
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
   have hp := agg_vals_perm t w col henc hr
@@ -1394,7 +1396,7 @@ theorem sumWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   refine ⟨fun hf => sqlOp_exec_of_overflows (hov.trans hf), fun hf => ?_⟩
   refine ⟨.agg (.sum (vals.foldl (· + ·) 0)), ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid
-      (by simpa [sumWhereOp, SqlOp.table] using hr.holds) (hov.trans hf)]
+      (by simpa [sumWhereOp, Sql.Op.table] using hr.holds) (hov.trans hf)]
     rfl
   · simp only [sumWhereOp, TableMap.sumWhere]
     have hf := foldl_perm (· + ·) int64_add_right_comm hp 0
@@ -1403,16 +1405,16 @@ theorem sumWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
 
 /-- 10/24: SQL soundness of `TableRef.minWhereOp`. -/
 theorem minWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
+    (col : Column t.codec Int64)
     (hvalid : (t.minWhereOp w col).sql.valid = true)
-    (henc : col.encode = ColumnOf.toValue := by rfl) :
+    (henc : col.encode = ColumnValue.toValue := by rfl) :
     (t.minWhereOp w col).SqlSound t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 0 }
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
   refine ⟨.agg (.opt (vals.foldl minInt64Step none)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [minWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [minWhereOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [minWhereOp, TableMap.minWhere]
     have hp := agg_vals_perm t w col henc hr
@@ -1422,16 +1424,16 @@ theorem minWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
 
 /-- 11/24: SQL soundness of `TableRef.maxWhereOp`. -/
 theorem maxWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
+    (col : Column t.codec Int64)
     (hvalid : (t.maxWhereOp w col).sql.valid = true)
-    (henc : col.encode = ColumnOf.toValue := by rfl) :
+    (henc : col.encode = ColumnValue.toValue := by rfl) :
     (t.maxWhereOp w col).SqlSound t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 0 }
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
   refine ⟨.agg (.opt (vals.foldl maxInt64Step none)), ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [maxWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [maxWhereOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [maxWhereOp, TableMap.maxWhere]
     have hp := agg_vals_perm t w col henc hr
@@ -1441,12 +1443,12 @@ theorem maxWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
 
 /-- 12/24: SQL soundness of `TableRef.avgWhereOp`. -/
 theorem avgWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
-    (col : ColOf t.codec Int64)
+    (col : Column t.codec Int64)
     (hvalid : (t.avgWhereOp w col).sql.valid = true)
-    (henc : col.encode = ColumnOf.toValue := by rfl) :
+    (henc : col.encode = ColumnValue.toValue := by rfl) :
     (t.avgWhereOp w col).SqlSoundOrFails t.Represents := by
   intro s raw hr
-  let sc : RichScan := { table := t.table, where_ := w.sql, limit := 0 }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit := 0 }
   let vals := (raw.rows t.name |>.filter sc.matches).filterMap fun r =>
     match r.getD col.index .null with | .int i => some i | _ => none
   have hp : vals.Perm (((t.getMap s).filter w.eval).map col.get) := agg_vals_perm t w col henc hr
@@ -1456,7 +1458,7 @@ theorem avgWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   refine ⟨.agg (.avg (if vals.isEmpty then none else some (vals.foldl (· + ·) 0, vals.length))),
     ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid
-      (by simpa [avgWhereOp, SqlOp.table] using hr.holds) (hov.trans hf)]
+      (by simpa [avgWhereOp, Sql.Op.table] using hr.holds) (hov.trans hf)]
     rfl
   · simp only [avgWhereOp, TableMap.avgWhere]
     have hlen : vals.length = ((t.getMap s).filter w.eval).length := by
@@ -1514,10 +1516,10 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     rw [← t.codec.encodeKey_keyOf]; exact any_hasKey_eq hr (t.codec.keyOf v)
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.insertOp v).sql) (raw := raw)
-    hvalid (by simpa [insertOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [insertOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [insertOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+    · rw [hexec]; simp [insertOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
         hany, hcl, hclash]
     · simp [insertOp, decodeBool, hclash]
     · simp [insertOp, hclash]
@@ -1525,15 +1527,15 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   · have hclashF : t.clashes (t.getMap s) v = false := Bool.eq_false_iff.mpr hclash
     cases hc : (t.getMap s).contains (t.codec.keyOf v) with
     | true =>
       refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [insertOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+      · rw [hexec]; simp [insertOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
           hany, hcl, hclashF, hc]
       · simp [insertOp, decodeBool, hclashF, TableMap.insert, hc]
       · simp [insertOp, hclashF, TableMap.insert, hc]
@@ -1542,16 +1544,16 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
         exact {
           holds := by rw [db_holds_setRows]; exact hr.holds
           keysMatch := hr.keysMatch
-          rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+          rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
         }
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
     | false =>
       let m' := (t.getMap s).upsert (t.codec.keyOf v) v
       let rows' := t.table.insertSorted (t.codec.toRow v) (raw.rows t.name)
       refine ⟨.bool true, raw.setRows t.name rows', m', ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [insertOp, rows', SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-          SqlOp.table, hany, hcl, hclashF, hc]
+      · rw [hexec]; simp [insertOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+          Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [insertOp, decodeBool, hclashF, TableMap.insert, hc]
       · simp [insertOp, hclashF, TableMap.insert, hc, m']
       · simp only [insertOp, hclashF, TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte]
@@ -1560,12 +1562,12 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
           keysMatch := by rw [t.get_set]; exact keysMatch_upsert hr.keysMatch rfl
           rowsPerm := ?_
         }
-        rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]
+        rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]
         have hdel := delete_eq_self_of_not_contains hc
         simp only [TableMap.upsert, List.map_cons, hdel]
         exact (Table.insertSorted_perm t.table _ _).trans (hr.rowsPerm.cons _)
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 14/24: SQL soundness of `TableRef.upsertOp` (exact equality, zero `hnoclash`). -/
 theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
@@ -1574,10 +1576,10 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
   intro s raw hr
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.upsertOp v).sql) (raw := raw)
-    hvalid (by simpa [upsertOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [upsertOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [upsertOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+    · rw [hexec]; simp [upsertOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
         hcl, hclash]
     · simp [upsertOp, decodeBool, hclash]
     · simp [upsertOp, hclash]
@@ -1585,17 +1587,17 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   · have hclashF : t.clashes (t.getMap s) v = false := Bool.eq_false_iff.mpr hclash
     let rows' := t.table.insertSorted (t.codec.toRow v)
       (t.table.without (t.table.keyOf (t.codec.toRow v)) (raw.rows t.name))
     refine ⟨.bool true, raw.setRows t.name rows',
       (t.getMap s).upsert (t.codec.keyOf v) v, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [upsertOp, rows', SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-        SqlOp.table, hcl, hclashF]
+    · rw [hexec]; simp [upsertOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+        Sql.Op.table, hcl, hclashF]
     · simp [upsertOp, decodeBool, hclashF]
     · simp [upsertOp, hclashF]
     · simp only [upsertOp, hclashF, Bool.false_eq_true, ↓reduceIte]
@@ -1604,7 +1606,7 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
         keysMatch := by rw [t.get_set]; exact keysMatch_upsert hr.keysMatch rfl
         rowsPerm := ?_
       }
-      rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]
+      rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]
       have hw : (t.table.without (t.table.keyOf (t.codec.toRow v)) (raw.rows t.name)).Perm
           (((t.getMap s).delete (t.codec.keyOf v)).entries.map fun kv => t.codec.toRow kv.2) := by
         rw [← t.codec.encodeKey_keyOf]
@@ -1612,7 +1614,7 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       simp only [rows', TableMap.upsert, List.map_cons]
       exact (Table.insertSorted_perm t.table _ _).trans (hw.cons _)
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 15/24: SQL soundness of `TableRef.replaceOp` (exact equality, zero `hnoclash`). -/
 theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
@@ -1624,10 +1626,10 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     rw [← t.codec.encodeKey_keyOf]; exact any_hasKey_eq hr (t.codec.keyOf v)
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.replaceOp v).sql) (raw := raw)
-    hvalid (by simpa [replaceOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [replaceOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [replaceOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+    · rw [hexec]; simp [replaceOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
         hany, hcl, hclash]
     · simp [replaceOp, decodeBool, hclash]
     · simp [replaceOp, hclash]
@@ -1635,17 +1637,17 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   · have hclashF : t.clashes (t.getMap s) v = false := Bool.eq_false_iff.mpr hclash
     cases hget : (t.getMap s).get (t.codec.keyOf v) with
     | none =>
       have hc : (t.getMap s).contains (t.codec.keyOf v) = false := by
         simp [TableMap.contains, hget]
       refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+      · rw [hexec]; simp [replaceOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
           hany, hcl, hclashF, hc]
       · simp [replaceOp, decodeBool, hclashF, TableMap.update, TableMap.updateReturning, hget]
       · simp [replaceOp, hclashF, TableMap.update, TableMap.updateReturning, hget]
@@ -1654,10 +1656,10 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
         exact {
           holds := by rw [db_holds_setRows]; exact hr.holds
           keysMatch := hr.keysMatch
-          rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+          rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
         }
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
     | some old =>
       have hc : (t.getMap s).contains (t.codec.keyOf v) = true := by
         simp [TableMap.contains, hget]
@@ -1665,8 +1667,8 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
         if t.table.hasKey (t.table.keyOf (t.codec.toRow v)) x then t.codec.toRow v else x
       refine ⟨.bool true, raw.setRows t.name rows',
         (t.getMap s).upsert (t.codec.keyOf v) v, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceOp, rows', SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-          SqlOp.table, hany, hcl, hclashF, hc]
+      · rw [hexec]; simp [replaceOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+          Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [replaceOp, decodeBool, hclashF, TableMap.update, TableMap.updateReturning, hget]
       · simp [replaceOp, hclashF, TableMap.update, TableMap.updateReturning, hget]
       · simp only [replaceOp, hclashF, TableMap.update, TableMap.updateReturning, hget,
@@ -1676,11 +1678,11 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
           keysMatch := by rw [t.get_set]; exact keysMatch_upsert hr.keysMatch rfl
           rowsPerm := ?_
         }
-        rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]
+        rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]
         simp only [rows', ← t.codec.encodeKey_keyOf]
         exact map_replace_hasKey_perm hr hget
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 16/24: SQL soundness of `TableRef.replaceReturningOp` (exact equality, zero `hnoclash`). -/
 theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
@@ -1693,29 +1695,29 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
   have hcl := clashes_raw_eq hr v
   have hexec := sqlOp_exec_of_valid (o := (t.replaceReturningOp v).sql) (raw := raw)
     hvalid
-    (by simpa [replaceReturningOp, SqlOp.table] using hr.holds)
+    (by simpa [replaceReturningOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [replaceReturningOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-        SqlOp.table, hany, hcl, hclash]
+    · rw [hexec]; simp [replaceReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+        Sql.Op.table, hany, hcl, hclash]
     · simp [replaceReturningOp, decodeOptRow, hclash]
     · simp [replaceReturningOp, hclash]
     · simp only [replaceReturningOp, hclash, ↓reduceIte]
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   · have hclashF : t.clashes (t.getMap s) v = false := Bool.eq_false_iff.mpr hclash
     cases hget : (t.getMap s).get (t.codec.keyOf v) with
     | none =>
       have hc : (t.getMap s).contains (t.codec.keyOf v) = false := by
         simp [TableMap.contains, hget]
       refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceReturningOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-          SqlOp.table, hany, hcl, hclashF, hc]
+      · rw [hexec]; simp [replaceReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+          Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [replaceReturningOp, decodeOptRow, hclashF, TableMap.updateReturning, hget]
       · simp [replaceReturningOp, hclashF, TableMap.updateReturning, hget]
       · simp only [replaceReturningOp, hclashF, TableMap.updateReturning, hget,
@@ -1723,10 +1725,10 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
         exact {
           holds := by rw [db_holds_setRows]; exact hr.holds
           keysMatch := hr.keysMatch
-          rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+          rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
         }
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
     | some old =>
       have hc : (t.getMap s).contains (t.codec.keyOf v) = true := by
         simp [TableMap.contains, hget]
@@ -1734,8 +1736,8 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
         if t.table.hasKey (t.table.keyOf (t.codec.toRow v)) x then t.codec.toRow v else x
       refine ⟨.row (some (t.codec.toRow v)), raw.setRows t.name rows',
         (t.getMap s).upsert (t.codec.keyOf v) v, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceReturningOp, rows', SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-          SqlOp.table, hany, hcl, hclashF, hc]
+      · rw [hexec]; simp [replaceReturningOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+          Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [replaceReturningOp, decodeOptRow, decodeRow, t.codec.ofRow_toRow, hclashF,
           TableMap.updateReturning, hget, Except.map]
       · simp [replaceReturningOp, hclashF, TableMap.updateReturning, hget]
@@ -1746,11 +1748,11 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
           keysMatch := by rw [t.get_set]; exact keysMatch_upsert hr.keysMatch rfl
           rowsPerm := ?_
         }
-        rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]
+        rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]
         simp only [rows', ← t.codec.encodeKey_keyOf]
         exact map_replace_hasKey_perm hr hget
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 17/24: SQL soundness of `TableRef.patchOp` (exact equality, zero `hnoclash`). -/
 theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
@@ -1760,28 +1762,28 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
   intro s raw hr
   have hfind := find?_hasKey_eq hr k
   have hexec := sqlOp_exec_of_valid (o := (t.patchOp k sets).sql) (raw := raw)
-    hvalid (by simpa [patchOp, SqlOp.table] using hr.holds)
+    hvalid (by simpa [patchOp, Sql.Op.table] using hr.holds)
   cases hget : (t.getMap s).get k with
   | none =>
     rw [hget] at hfind
     refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [patchOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table, hfind]
+    · rw [hexec]; simp [patchOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table, hfind]
     · simp [patchOp, decodeBool, patchMap, hget]
     · simp [patchOp, patchMap, hget]
     · simp only [patchOp, patchMap, hget, TableRef.set_get]
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   | some old =>
     rw [hget] at hfind
     have hcl := clashes_raw_eq hr (sets.apply old)
     by_cases hclash : t.clashes (t.getMap s) (sets.apply old) = true
     · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+      · rw [hexec]; simp [patchOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
           hfind, sets.sound, hcl, hclash]
       · simp [patchOp, decodeBool, patchMap, hget, hclash]
       · simp [patchOp, patchMap, hget, hclash]
@@ -1789,10 +1791,10 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
         exact {
           holds := by rw [db_holds_setRows]; exact hr.holds
           keysMatch := hr.keysMatch
-          rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+          rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
         }
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
     · have hclashF : t.clashes (t.getMap s) (sets.apply old) = false := Bool.eq_false_iff.mpr hclash
       let rows' := (raw.rows t.name).map fun x =>
         if t.table.hasKey (t.codec.encodeKey k) x then t.codec.toRow (sets.apply old) else x
@@ -1801,7 +1803,7 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
         exact hr.keysMatch (k, old) ((TableMap.get_some_iff_mem (t.getMap s) k old).mp hget)
       refine ⟨.bool true, raw.setRows t.name rows', (t.getMap s).upsert k (sets.apply old),
         ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchOp, rows', SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+      · rw [hexec]; simp [patchOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
           hfind, sets.sound, hcl, hclashF]
       · simp [patchOp, decodeBool, patchMap, hget, hclashF]
       · simp [patchOp, patchMap, hget, hclashF]
@@ -1811,10 +1813,10 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
           keysMatch := by rw [t.get_set]; exact keysMatch_upsert hr.keysMatch hk_old
           rowsPerm := ?_
         }
-        rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]
+        rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]
         exact map_replace_hasKey_perm hr hget
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 18/24: SQL soundness of `TableRef.patchReturningOp` (exact equality, zero `hnoclash`). -/
 theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
@@ -1825,12 +1827,12 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
   have hfind := find?_hasKey_eq hr k
   have hexec := sqlOp_exec_of_valid (o := (t.patchReturningOp k sets).sql) (raw := raw)
     hvalid
-    (by simpa [patchReturningOp, SqlOp.table] using hr.holds)
+    (by simpa [patchReturningOp, Sql.Op.table] using hr.holds)
   cases hget : (t.getMap s).get k with
   | none =>
     rw [hget] at hfind
     refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [patchReturningOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+    · rw [hexec]; simp [patchReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
         hfind]
     · simp [patchReturningOp, decodeOptRow, patchMap, hget]
     · simp [patchReturningOp, patchMap, hget]
@@ -1838,27 +1840,27 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   | some old =>
     rw [hget] at hfind
     have hcl := clashes_raw_eq hr (sets.apply old)
     by_cases hclash : t.clashes (t.getMap s) (sets.apply old) = true
     · refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchReturningOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-          SqlOp.table, hfind, sets.sound, hcl, hclash]
+      · rw [hexec]; simp [patchReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+          Sql.Op.table, hfind, sets.sound, hcl, hclash]
       · simp [patchReturningOp, decodeOptRow, patchMap, hget, hclash]
       · simp [patchReturningOp, patchMap, hget, hclash]
       · simp only [patchReturningOp, patchMap, hget, hclash, ↓reduceIte, TableRef.set_get]
         exact {
           holds := by rw [db_holds_setRows]; exact hr.holds
           keysMatch := hr.keysMatch
-          rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+          rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
         }
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
     · have hclashF : t.clashes (t.getMap s) (sets.apply old) = false := Bool.eq_false_iff.mpr hclash
       let rows' := (raw.rows t.name).map fun x =>
         if t.table.hasKey (t.codec.encodeKey k) x then t.codec.toRow (sets.apply old) else x
@@ -1867,8 +1869,8 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
         exact hr.keysMatch (k, old) ((TableMap.get_some_iff_mem (t.getMap s) k old).mp hget)
       refine ⟨.row (some (t.codec.toRow (sets.apply old))), raw.setRows t.name rows',
         (t.getMap s).upsert k (sets.apply old), ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchReturningOp, rows', SqlOp.toResult, SqlOp.onRows, SqlOp.writes,
-          SqlOp.table, hfind, sets.sound, hcl, hclashF]
+      · rw [hexec]; simp [patchReturningOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+          Sql.Op.table, hfind, sets.sound, hcl, hclashF]
       · simp [patchReturningOp, decodeOptRow, decodeRow, t.codec.ofRow_toRow, patchMap, hget,
           hclashF, Except.map]
       · simp [patchReturningOp, patchMap, hget, hclashF]
@@ -1878,15 +1880,15 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
           keysMatch := by rw [t.get_set]; exact keysMatch_upsert hr.keysMatch hk_old
           rowsPerm := ?_
         }
-        rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]
+        rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]
         exact map_replace_hasKey_perm hr hget
       · exact db_holds_setRows raw t.name _
-      · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+      · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 private theorem updateWhere_core (t : TableRef S K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec)
-    {s : S} {raw : Raw} (hr : t.Represents s raw) :
-    let sc : RichScan := { table := t.table, where_ := w.sql }
+    {s : S} {raw : Sql.State} (hr : t.Represents s raw) :
+    let sc : Sql.Scan := { table := t.table, where_ := w.sql }
     let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
     let updated := ((raw.rows t.name).filter sc.matches).map (applySets · sets.sql)
     let (rs, m') := (t.getMap s).updateWhere w.eval sets.apply
@@ -1897,7 +1899,7 @@ private theorem updateWhere_core (t : TableRef S K V) (w : WhereClause t.codec)
     (∀ kv ∈ m'.entries, kv.1 = t.codec.keyOf kv.2) := by
   intro sc nextRows updated
   have hsc_match : ∀ v, sc.matches (t.codec.toRow v) = w.eval v := fun v => by
-    simp [sc, RichScan.matches, w.sound]
+    simp [sc, Sql.Scan.matches, w.sound]
   have hnext_perm : nextRows.Perm
       (((t.getMap s).updateWhere w.eval sets.apply).2.entries.map fun kv => t.codec.toRow kv.2) := by
     have h1 := hr.rowsPerm.map fun r => if sc.matches r then applySets r sets.sql else r
@@ -1957,15 +1959,15 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   obtain ⟨hnext_perm, hupd_perm, hok_eq, hkeys'⟩ := updateWhere_core t w sets hr
   have hexec := sqlOp_exec_of_valid (o := (t.updateWhereOp w sets).sql) (raw := raw)
     hvalid
-    (by simpa [updateWhereOp, SqlOp.table] using hr.holds)
-  let sc : RichScan := { table := t.table, where_ := w.sql }
+    (by simpa [updateWhereOp, Sql.Op.table] using hr.holds)
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql }
   let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
   let updated := ((raw.rows t.name).filter sc.matches).map (applySets · sets.sql)
   by_cases hclash : t.updateWhereClashes (t.getMap s) w sets = true
   · refine ⟨.rows [], raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table, ↓reduceIte]
-      change Except.ok (SqlResult.rows (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []),
+      simp only [updateWhereOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table, ↓reduceIte]
+      change Except.ok (Sql.Result.rows (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []),
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
       rw [hok_eq, hclash]; rfl
     · simp [updateWhereOp, decodeRowList, decodeRows, hclash, Except.map]
@@ -1974,10 +1976,10 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   · have hclashF : t.updateWhereClashes (t.getMap s) w sets = false := Bool.eq_false_iff.mpr hclash
     obtain ⟨vs, hdec, hvs_perm⟩ := decodeRows_perm_toRow t.codec hupd_perm
     have hnd_upd : (((t.getMap s).updateWhere w.eval sets.apply).1.map
@@ -1999,8 +2001,8 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     refine ⟨.rows updated, raw.setRows t.name nextRows,
       ((t.getMap s).updateWhere w.eval sets.apply).2, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table, ↓reduceIte]
-      change Except.ok (SqlResult.rows (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []),
+      simp only [updateWhereOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table, ↓reduceIte]
+      change Except.ok (Sql.Result.rows (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []),
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
       rw [hok_eq, hclashF]; rfl
     · simp only [updateWhereOp, decodeRowList, hclashF, Bool.false_eq_true, ↓reduceIte]
@@ -2012,10 +2014,10 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := by rw [t.get_set]; exact hkeys'
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hnext_perm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hnext_perm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 20/24: SQL soundness of `TableRef.updateWhereCountOp` (exact equality, zero `hnoclash`). -/
 theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
@@ -2026,16 +2028,16 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
   obtain ⟨hnext_perm, hupd_perm, hok_eq, hkeys'⟩ := updateWhere_core t w sets hr
   have hexec := sqlOp_exec_of_valid (o := (t.updateWhereCountOp w sets).sql) (raw := raw)
     hvalid
-    (by simpa [updateWhereCountOp, SqlOp.table] using hr.holds)
-  let sc : RichScan := { table := t.table, where_ := w.sql }
+    (by simpa [updateWhereCountOp, Sql.Op.table] using hr.holds)
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql }
   let nextRows := (raw.rows t.name).map fun r => if sc.matches r then applySets r sets.sql else r
   let updated := ((raw.rows t.name).filter sc.matches).map (applySets · sets.sql)
   by_cases hclash : t.updateWhereClashes (t.getMap s) w sets = true
   · refine ⟨.count 0, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereCountOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+      simp only [updateWhereCountOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
         ↓reduceIte]
-      change Except.ok (SqlResult.count (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []).length,
+      change Except.ok (Sql.Result.count (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []).length,
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
       rw [hok_eq, hclash]; rfl
     · simp [updateWhereCountOp, decodeCount, hclash]
@@ -2044,10 +2046,10 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := hr.keysMatch
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds]; exact hr.rowsPerm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
   · have hclashF : t.updateWhereClashes (t.getMap s) w sets = false := Bool.eq_false_iff.mpr hclash
     have hlen : updated.length = ((t.getMap s).updateWhere w.eval sets.apply).1.length := by
       have h : updated.length = (((t.getMap s).updateWhere w.eval sets.apply).1.map t.codec.toRow).length :=
@@ -2056,9 +2058,9 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     refine ⟨.count updated.length, raw.setRows t.name nextRows,
       ((t.getMap s).updateWhere w.eval sets.apply).2, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereCountOp, SqlOp.toResult, SqlOp.onRows, SqlOp.writes, SqlOp.table,
+      simp only [updateWhereCountOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
         ↓reduceIte]
-      change Except.ok (SqlResult.count (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []).length,
+      change Except.ok (Sql.Result.count (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []).length,
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
       rw [hok_eq, hclashF]; rfl
     · simp [updateWhereCountOp, decodeCount, hclashF, hlen]
@@ -2067,10 +2069,10 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
       exact {
         holds := by rw [db_holds_setRows]; exact hr.holds
         keysMatch := by rw [t.get_set]; exact hkeys'
-        rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hnext_perm
+        rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hnext_perm
       }
     · exact db_holds_setRows raw t.name _
-    · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+    · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 private theorem keysMatch_delete [BEq K] {t : TableRef S K V} {m : TableMap K V}
     (hk : ∀ kv ∈ m.entries, kv.1 = t.codec.keyOf kv.2) (k : K) :
@@ -2086,7 +2088,7 @@ theorem delete_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
   let rows' := t.table.without (t.codec.encodeKey k) (raw.rows t.name)
   refine ⟨.bool ((raw.rows t.name).any (t.table.hasKey (t.codec.encodeKey k))),
     raw.setRows t.name rows', (t.getMap s).delete k, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp [deleteOp, decodeBool, any_hasKey_eq hr k, TableMap.deleteReturning, TableMap.contains]
   · simp [deleteOp, TableMap.deleteReturning]
@@ -2094,10 +2096,10 @@ theorem delete_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
     exact {
       holds := by rw [db_holds_setRows]; exact hr.holds
       keysMatch := by rw [t.get_set]; exact keysMatch_delete hr.keysMatch k
-      rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact without_perm_delete hr k
+      rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact without_perm_delete hr k
     }
   · exact db_holds_setRows raw t.name _
-  · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+  · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 22/24: SQL soundness of `TableRef.deleteReturningOp`. -/
 theorem deleteReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
@@ -2107,7 +2109,7 @@ theorem deleteReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k 
   let rows' := t.table.without (t.codec.encodeKey k) (raw.rows t.name)
   refine ⟨.row ((raw.rows t.name).find? (t.table.hasKey (t.codec.encodeKey k))),
     raw.setRows t.name rows', (t.getMap s).delete k, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteReturningOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteReturningOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [deleteReturningOp, find?_hasKey_eq hr k, TableMap.deleteReturning]
     cases (t.getMap s).get k with
@@ -2118,14 +2120,14 @@ theorem deleteReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k 
     exact {
       holds := by rw [db_holds_setRows]; exact hr.holds
       keysMatch := by rw [t.get_set]; exact keysMatch_delete hr.keysMatch k
-      rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact without_perm_delete hr k
+      rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact without_perm_delete hr k
     }
   · exact db_holds_setRows raw t.name _
-  · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+  · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 private theorem deleteWhere_core (t : TableRef S K V) (w : WhereClause t.codec)
-    {s : S} {raw : Raw} (hr : t.Represents s raw) :
-    let sc : RichScan := { table := t.table, where_ := w.sql }
+    {s : S} {raw : Sql.State} (hr : t.Represents s raw) :
+    let sc : Sql.Scan := { table := t.table, where_ := w.sql }
     let removed := (raw.rows t.name).filter sc.matches
     let kept := (raw.rows t.name).filter (!sc.matches ·)
     let (rs, m') := (t.getMap s).deleteWhere w.eval
@@ -2134,7 +2136,7 @@ private theorem deleteWhere_core (t : TableRef S K V) (w : WhereClause t.codec)
     (∀ kv ∈ m'.entries, kv.1 = t.codec.keyOf kv.2) := by
   intro sc removed kept
   have hsc_match : ∀ v, sc.matches (t.codec.toRow v) = w.eval v := fun v => by
-    simp [sc, RichScan.matches, w.sound]
+    simp [sc, Sql.Scan.matches, w.sound]
   have hrem_perm : removed.Perm (((t.getMap s).deleteWhere w.eval).1.map t.codec.toRow) := by
     have h1 := hr.rowsPerm.filter sc.matches
     have h2 : (((t.getMap s).entries.map fun kv => t.codec.toRow kv.2).filter sc.matches) =
@@ -2172,7 +2174,7 @@ theorem deleteWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     (t.deleteWhereOp w).SqlSoundOn t := by
   intro s raw hr
   obtain ⟨hrem_perm, hkept_perm, hkeys'⟩ := deleteWhere_core t w hr
-  let sc : RichScan := { table := t.table, where_ := w.sql }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql }
   let removed := (raw.rows t.name).filter sc.matches
   let kept := (raw.rows t.name).filter (!sc.matches ·)
   obtain ⟨vs, hdec, hvs_perm⟩ := decodeRows_perm_toRow t.codec hrem_perm
@@ -2187,7 +2189,7 @@ theorem deleteWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
       (orderBy_before_antisymm _) hvs_perm ((hvs_perm.map _).nodup_iff.mpr hnd_rem)
   refine ⟨.rows removed, raw.setRows t.name kept, ((t.getMap s).deleteWhere w.eval).2,
     ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteWhereOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteWhereOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp only [deleteWhereOp, decodeRowList]
     change (decodeRows t.codec removed).map _ = _
@@ -2198,10 +2200,10 @@ theorem deleteWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     exact {
       holds := by rw [db_holds_setRows]; exact hr.holds
       keysMatch := by rw [t.get_set]; exact hkeys'
-      rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hkept_perm
+      rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hkept_perm
     }
   · exact db_holds_setRows raw t.name _
-  · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+  · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 /-- 24/24: SQL soundness of `TableRef.deleteWhereCountOp`. -/
 theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
@@ -2209,7 +2211,7 @@ theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     (t.deleteWhereCountOp w).SqlSoundOn t := by
   intro s raw hr
   obtain ⟨hrem_perm, hkept_perm, hkeys'⟩ := deleteWhere_core t w hr
-  let sc : RichScan := { table := t.table, where_ := w.sql }
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql }
   let removed := (raw.rows t.name).filter sc.matches
   let kept := (raw.rows t.name).filter (!sc.matches ·)
   have hlen : removed.length = ((t.getMap s).deleteWhere w.eval).1.length := by
@@ -2218,7 +2220,7 @@ theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     exact h
   refine ⟨.count removed.length, raw.setRows t.name kept, ((t.getMap s).deleteWhere w.eval).2,
     ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteWhereCountOp, SqlOp.table] using hr.holds)]
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [deleteWhereCountOp, Sql.Op.table] using hr.holds)]
     rfl
   · simp [deleteWhereCountOp, decodeCount, hlen]
   · simp [deleteWhereCountOp]
@@ -2226,10 +2228,10 @@ theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     exact {
       holds := by rw [db_holds_setRows]; exact hr.holds
       keysMatch := by rw [t.get_set]; exact hkeys'
-      rowsPerm := by rw [Raw.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hkept_perm
+      rowsPerm := by rw [Sql.State.rows_setRows_same raw t.name _ hr.holds, t.get_set]; exact hkept_perm
     }
   · exact db_holds_setRows raw t.name _
-  · exact fun n hn => Raw.rows_setRows_other raw t.name _ hn
+  · exact fun n hn => Sql.State.rows_setRows_other raw t.name _ hn
 
 end Primitives
 

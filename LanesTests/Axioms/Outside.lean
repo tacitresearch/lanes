@@ -7,69 +7,69 @@ import Lanes.Proofs
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Outside/`. -/
 
 -- Lanes.Outside.Idempotent
-/-- info: 'Lanes.Idempotent.holds_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Idempotent.holds_receive
+/-- info: 'Lanes.Outside.Idempotent.holds_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.holds_receive
 
-/-- info: 'Lanes.Idempotent.holds_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Idempotent.holds_answer
+/-- info: 'Lanes.Outside.Idempotent.holds_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.holds_answer
 
-/-- info: 'Lanes.Idempotent.Holds.at_most_once' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Idempotent.Holds.at_most_once
+/-- info: 'Lanes.Outside.Idempotent.Holds.at_most_once' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Holds.at_most_once
 
-/-- info: 'Lanes.Idempotent.slotted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Idempotent.slotted
+/-- info: 'Lanes.Outside.Idempotent.slotted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.slotted
 
-/-- info: 'Lanes.Idempotent.Slotted.read' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Idempotent.Slotted.read
+/-- info: 'Lanes.Outside.Idempotent.Slotted.read' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Slotted.read
 
-/-- info: 'Lanes.Idempotent.answer_repeat' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Idempotent.answer_repeat
+/-- info: 'Lanes.Outside.Idempotent.answer_repeat' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.answer_repeat
 
 -- Lanes.Outside.ObjectStore
-/-- info: 'Lanes.ObjectStore.sound_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.ObjectStore.sound_receive
+/-- info: 'Lanes.Outside.ObjectStore.sound_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.ObjectStore.sound_receive
 
-/-- info: 'Lanes.ObjectStore.sound_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.ObjectStore.sound_answer
+/-- info: 'Lanes.Outside.ObjectStore.sound_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.ObjectStore.sound_answer
 
-/-- info: 'Lanes.ObjectStore.held_receive' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.ObjectStore.held_receive
+/-- info: 'Lanes.Outside.ObjectStore.held_receive' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Outside.ObjectStore.held_receive
 
-/-- info: 'Lanes.ObjectStore.held_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.ObjectStore.held_answer
+/-- info: 'Lanes.Outside.ObjectStore.held_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.ObjectStore.held_answer
 
 -- Lanes.Outside.Events
-/-- info: 'Lanes.Events.deliveries_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Events.deliveries_le
+/-- info: 'Lanes.Outside.Events.deliveries_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Events.deliveries_le
 
 -- Lanes.Outside.Effects.Basic
-/-- info: 'Lanes.Effects.Lifecycle.reaches_terminal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Effects.Lifecycle.reaches_terminal
+/-- info: 'Lanes.Outside.Resource.Lifecycle.reaches_terminal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Resource.Lifecycle.reaches_terminal
 
-/-- info: 'Lanes.Effects.Sound.receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Effects.Sound.receive
+/-- info: 'Lanes.Outside.Resource.Sound.receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Resource.Sound.receive
 
-/-- info: 'Lanes.Effects.Sound.answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Effects.Sound.answer
+/-- info: 'Lanes.Outside.Resource.Sound.answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Resource.Sound.answer
 
-/-- info: 'Lanes.Effects.Sound.event' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Effects.Sound.event
+/-- info: 'Lanes.Outside.Resource.Sound.event' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Resource.Sound.event
 
-/-- info: 'Lanes.Effects.Sound.shows_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Effects.Sound.shows_answer
+/-- info: 'Lanes.Outside.Resource.Sound.shows_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Resource.Sound.shows_answer
 
-/-- info: 'Lanes.Effects.Sound.shows_event' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Effects.Sound.shows_event
+/-- info: 'Lanes.Outside.Resource.Sound.shows_event' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Outside.Resource.Sound.shows_event
 
 -- Lanes.Outside.PubSub
-/-- info: 'Lanes.PubSub.opening_answered' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.PubSub.opening_answered
+/-- info: 'Lanes.Outside.PubSub.opening_answered' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.PubSub.opening_answered
 
-/-- info: 'Lanes.PubSub.deliverable_shrinks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.PubSub.deliverable_shrinks
+/-- info: 'Lanes.Outside.PubSub.deliverable_shrinks' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.PubSub.deliverable_shrinks
 
-/-- info: 'Lanes.PubSub.receive_deliverable' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.PubSub.receive_deliverable
+/-- info: 'Lanes.Outside.PubSub.receive_deliverable' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.PubSub.receive_deliverable
 
 -- Lanes.Lib.Environment
 /-- info: 'Lanes.Environment.Reader.run_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/

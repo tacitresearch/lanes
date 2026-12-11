@@ -170,7 +170,7 @@ lanes_data inductive OrderStatus where
   | refunded
   deriving DecidableEq, Repr, Hashable, Enum, ToJson, FromJson, Scalar
 
-/-- Acronym `snake_case`, subtype column, `Scalar` enum column, and typed `TableCodec`/`ColOf`. -/
+/-- Acronym `snake_case`, subtype column, `Scalar` enum column, and typed `TableCodec`/`Column`. -/
 lanes_data structure Ticket where
   ticketID : Int64
   userID : Int64
@@ -261,10 +261,10 @@ lanes_data structure PresenceRow where
   unlogged live table presenceRows key user
 
 lanes_data schema EphemDb where
-  durable : Rows durableRows
-  cache : Rows cacheRows
-  feed : Rows liveFeedRows
-  presence : Rows presenceRows
+  durable : durableRows
+  cache : cacheRows
+  feed : liveFeedRows
+  presence : presenceRows
 
 def shapes : List Shape :=
   [ .dot, .circle ⟨-3, 4, some "a/b é"⟩ 7, .path [] true,
@@ -363,7 +363,7 @@ def tests : List (String × Bool) :=
     ("lanes_data: shadowed subtype binders and implicit type params derive cleanly",
       roundTrips (Shadowed.mk "hi" ⟨"ada", rfl⟩)
         && roundTrips (ImplicitBox.mk (42 : Nat))),
-    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed TableCodec/ColOf",
+    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed TableCodec/Column",
       let t : Ticket := { ticketID := 1, userID := 9, handle := ⟨"ada", rfl⟩, status := .paid }
       tickets.table.columns.map (·.name) == ["ticket_id", "user_id", "handle", "status", "html_parser"]
         && tickets.ofRow (tickets.toRow t) == some t

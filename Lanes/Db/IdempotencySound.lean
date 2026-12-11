@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Once
+public import Lanes.Db.Idempotency
 public import Lanes.Db.DbMSound
 
 /-!
@@ -15,9 +15,9 @@ keeps recent keys across pruning (`Keys.pruneBefore_preserves_recent`).
 
 @[expose] public section
 
-namespace Lanes.Db.Keys
+namespace Lanes.Db.IdempotencyKeys
 
-variable {S A : Type} [Tables S] (k : Keys S A)
+variable {S A : Type} [DbState S] (k : IdempotencyKeys S A)
 
 /-! ## `DbM` / `TableRef` Idempotency & Payload-Mismatch Safety Theorems -/
 
@@ -82,7 +82,7 @@ theorem wp_record {E : Type} (key reqHash : String) (answer : A) (now_ms : Int64
   unfold record
   rw [TableRef.wp_insert, k.layout.keyOf_eq]
 
-/-- Composable weakest precondition for `Keys.once`: prove `post` on matching replay (unchanged
+/-- Composable weakest precondition for `IdempotencyKeys.once`: prove `post` on matching replay (unchanged
 `db`) and on fresh execution of `body` followed by inserting the recorded `Entry`. -/
 theorem wp_once {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismatch : E)
     (post : A → S → Prop) (m : Moment) (db : S)
@@ -243,6 +243,6 @@ theorem pruneBefore_preserves_recent {E : Type}
   obtain ⟨-, rfl, -⟩ := hrun
   rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
   have hnotlt : ¬ (entry.created_at_ms < cutoff_ms) := Int64.not_lt.mpr hrecent
-  simp [ColOf.lt, Entry.colCreatedAt, ColOf.of, hnotlt]
+  simp [Column.lt, Entry.colCreatedAt, Column.of, hnotlt]
 
-end Lanes.Db.Keys
+end Lanes.Db.IdempotencyKeys

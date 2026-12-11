@@ -66,7 +66,7 @@ def next (w : World) : List (String × World) :=
           [("the request is answered", { w with watch := w.watch.finish.1, started := none })]
         else [])
 
-def model : Model World String where
+def model : Machine World String where
   init := [{}]
   next := next
 

@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Jobs
-public import Lanes.Db.Program
+public import Lanes.Db.Workflow
 
 /-! The jobs worker with nothing in memory that matters: a round claims due jobs in one transaction, and each attempt calls under its job's run and records its verdict under its lease. -/
 
@@ -44,7 +44,7 @@ inductive Result (W : Type) where
 
 section Transactions
 
-variable {W Db E : Type} [Tables Db] (q : Queue Db W) (cfg : Jobs.Config)
+variable {W Db E : Type} [DbState Db] (q : Queue Db W) (cfg : Jobs.Config)
   (onEnd : Ending W → TxnM Db E Unit)
 
 def claimEach (now_ms : Int64) : List Int64 → TxnM Db E (List (Job W))
@@ -71,12 +71,12 @@ def finish {A : Type} (job : Job W) (verdict : Verdict) (answer : Option A := no
   | _, _ =>
     return counted
 
-/-- The worker transactions issued by a `Lease.program`: claiming due jobs and recording finishes. -/
+/-- The worker transactions issued by a `Lease.workflow`: claiming due jobs and recording finishes. -/
 inductive Cmd (W : Type) (A : Type := Unit) : Type → Type where
   | claim (limit : Nat) : Cmd W A (List (Job W))
   | finish (job : Job W) (verdict : Verdict) (answer : Option A := none) : Cmd W A Bool
 
-/-- The `CmdHandler` for a `Lease.program`'s worker transactions. -/
+/-- The `CmdHandler` for a `Lease.workflow`'s worker transactions. -/
 def cmdHandler {A : Type}
     (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
     CmdHandler Db E (Cmd W A) where
@@ -100,12 +100,12 @@ def again {E W : Type} : Outcome E Bool → Option (Result W)
   | .failed (.error _) => some .abandoned
   | .unknown _ => none
 
-variable {W Db E A : Type} [Tables Db] (q : Queue Db W) (cfg : Config A)
+variable {W Db E A : Type} [DbState Db] (q : Queue Db W) (cfg : Config A)
   (onEnd : Ending W → TxnM Db E Unit)
 
 def record (job : Job W) (verdict : Verdict) (tries : Nat) (answer : Option A := none)
     (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
-    Program Db E (Call W) A (Result W) :=
+    Workflow Db E (Call W) A (Result W) :=
   match tries with
   | 0 => .done .abandoned
   | tries + 1 =>
@@ -116,16 +116,16 @@ def record (job : Job W) (verdict : Verdict) (tries : Nat) (answer : Option A :=
 
 def attempt (job : Job W)
     (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
-    Program Db E (Call W) A (Result W) :=
+    Workflow Db E (Call W) A (Result W) :=
   .call ⟨job.run, job.work⟩ cfg.attempt_ms fun
     | .answer a =>
       record q cfg onEnd job (cfg.classify a) (cfg.finish_retries_max + 1) (some a) onAnswer
     | .unknown =>
       record q cfg onEnd job (.retry "no answer") (cfg.finish_retries_max + 1) none onAnswer
 
-def program (start : Start W)
+def workflow (start : Start W)
     (onAnswer : Job W → A → Verdict → TxnM Db E Unit := fun _ _ _ => pure ()) :
-    Program Db E (Call W) A (Result W) :=
+    Workflow Db E (Call W) A (Result W) :=
   match start with
   | .round limit =>
     .txn (claimDue q cfg.jobs onEnd limit) fun

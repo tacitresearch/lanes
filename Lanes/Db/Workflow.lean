@@ -9,7 +9,7 @@ public import Lanes.Data.Rpc
 public import Lanes.Db.DbM
 public import Lanes.Db.Version
 
-/-! A program: a short sequence of queries, live queries, transactions, outside calls and offloaded operations, which a crash may stop between any two; one step (`Program.Of.step`) and one fold (`Program.Of.fold`) for every interpreter. -/
+/-! A program: a short sequence of queries, live queries, transactions, outside calls and offloaded operations, which a crash may stop between any two; one step (`Workflow.Of.step`) and one fold (`Workflow.Of.fold`) for every interpreter. -/
 
 @[expose] public section
 
@@ -27,33 +27,33 @@ instance : Lanes.CmdKind NoCmd where
 /-- A program over queries `Q`, commands `Cmd` and offloaded operations `Op`: its outside calls ask
 `C` and are answered `A`, and it ends with `R`. What it holds between steps is process memory,
 lost in a crash. -/
-inductive Program.Of (Q : Type → Type u) (Cmd : Type → Type v) (Op : Type → Type w) (E C A : Type) (R : Type r) :
+inductive Workflow.Of (Q : Type → Type u) (Cmd : Type → Type v) (Op : Type → Type w) (E C A : Type) (R : Type r) :
     Type (max 1 u v w r) where
   | done (result : R)
-  | query {β : Type} (q : Q β) (k : Outcome E β → Program.Of Q Cmd Op E C A R)
-  | txn {β : Type} (c : Cmd β) (k : Outcome E β → Program.Of Q Cmd Op E C A R)
-  | watch {β : Type} (q : Q β) (k : Outcome E (β × Version × List Span) → Program.Of Q Cmd Op E C A R)
-  | call (request : C) (deadline_ms : Nat) (k : Rpc.Reply A → Program.Of Q Cmd Op E C A R)
-  | offload {β : Type} (op : Op β) (k : β → Program.Of Q Cmd Op E C A R)
+  | query {β : Type} (q : Q β) (k : Outcome E β → Workflow.Of Q Cmd Op E C A R)
+  | txn {β : Type} (c : Cmd β) (k : Outcome E β → Workflow.Of Q Cmd Op E C A R)
+  | watch {β : Type} (q : Q β) (k : Outcome E (β × Version × List Span) → Workflow.Of Q Cmd Op E C A R)
+  | call (request : C) (deadline_ms : Nat) (k : Rpc.Reply A → Workflow.Of Q Cmd Op E C A R)
+  | offload {β : Type} (op : Op β) (k : β → Workflow.Of Q Cmd Op E C A R)
 
 /-- What a program asks of the world, indexed by the answer it takes. -/
-inductive Program.Ask (Q : Type → Type u) (Cmd : Type → Type v) (Op : Type → Type w) (E C A : Type) :
+inductive Workflow.Ask (Q : Type → Type u) (Cmd : Type → Type v) (Op : Type → Type w) (E C A : Type) :
     Type → Type (max 1 u v w) where
-  | query {β : Type} (q : Q β) : Program.Ask Q Cmd Op E C A (Outcome E β)
-  | txn {β : Type} (c : Cmd β) : Program.Ask Q Cmd Op E C A (Outcome E β)
-  | watch {β : Type} (q : Q β) : Program.Ask Q Cmd Op E C A (Outcome E (β × Version × List Span))
-  | call (request : C) (deadline_ms : Nat) : Program.Ask Q Cmd Op E C A (Rpc.Reply A)
-  | offload {β : Type} (op : Op β) : Program.Ask Q Cmd Op E C A β
+  | query {β : Type} (q : Q β) : Workflow.Ask Q Cmd Op E C A (Outcome E β)
+  | txn {β : Type} (c : Cmd β) : Workflow.Ask Q Cmd Op E C A (Outcome E β)
+  | watch {β : Type} (q : Q β) : Workflow.Ask Q Cmd Op E C A (Outcome E (β × Version × List Span))
+  | call (request : C) (deadline_ms : Nat) : Workflow.Ask Q Cmd Op E C A (Rpc.Reply A)
+  | offload {β : Type} (op : Op β) : Workflow.Ask Q Cmd Op E C A β
 
 /-- No offloaded operation. -/
 abbrev NoOp : Type → Type := fun _ => Empty
 
 /-- The program of a task over database `S`: its outside calls ask `Q` and are answered `A`, and
 it ends with `R`. -/
-abbrev Program (S : Type) [Tables S] (E Q A R : Type) : Type 1 :=
-  Program.Of (QueryM S E) (TxnM S E) NoOp E Q A R
+abbrev Workflow (S : Type) [DbState S] (E Q A R : Type) : Type 1 :=
+  Workflow.Of (QueryM S E) (TxnM S E) NoOp E Q A R
 
-namespace Program.Of
+namespace Workflow.Of
 
 variable {Q : Type → Type u} {Cmd : Type → Type v} {Op : Type → Type w} {E C A : Type}
 
@@ -175,6 +175,6 @@ theorem fold_bind {T : Sort x} {R : Type r} {R' : Type r'} (finish : R' → T)
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
     simp only [bind, fold]; congr; funext a; exact ih a
 
-end Program.Of
+end Workflow.Of
 
 end Lanes.Db

@@ -11,13 +11,13 @@ namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 
-abbrev Held := Effects.Model Jobs.Run IntentId Payments.Status Charge
-abbrev Event := Effects.Event IntentId Payments.Status Charge
+abbrev Held := Outside.Resource.ComposedState Jobs.Run IntentId Payments.Status Charge
+abbrev Event := Outside.Resource.Event IntentId Payments.Status Charge
 
 /-- The payment service behind idempotency keys, its answers read as the shop reads Stripe's. -/
 def stripe (maxDeliveries : Nat := 1) :
-    Lanes.Model.Rpc.Server Held (Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
-  (Effects.service Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
+    Lanes.Model.Rpc.Server Held (Outside.Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
+  (Outside.Resource.keyedServer Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
 /-- The transaction is a router command of the shop's (`Cmd`: an order placed or a webhook). -/
 def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
@@ -26,7 +26,7 @@ def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
 /-- The shop as `Check.Service.model` runs it: `workers` charge workers (the worker of `Shop.spec`) beside
 the shop's own tasks `front` and the payment service. -/
 def service {F R : Type} (config : Config)
-    (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R) (workers : Nat)
+    (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F := [])
     (events : Held → List (Event × List F) := fun _ => []) (faults : Service.Faults := {})
     (maxDeliveries : Nat := 1) (idleRounds : Bool := false)
@@ -44,7 +44,7 @@ def routes :
 
 /-- A request to the shop as a task: the router's own decision. -/
 def route {R : Type} (config : Config) (settings : Web.Settings) (observe : Http.Response → R)
-    (request : Http.Request) : Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R :=
+    (request : Http.Request) : Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R :=
   routes.decide (Web.router config settings) observe request
 
 /-- Whatever the request, its task commits only the shop's router commands (`Cmd`) and calls
@@ -62,7 +62,7 @@ failed or not answered that commit late or never, attempts not answered, webhook
 the clock. -/
 theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     [LawfulBEq (F ⊕ Lease.Of Charge)] (config : Config)
-    (front : F → Program ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
+    (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
     (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F)
     (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
@@ -74,7 +74,7 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
   obtain ⟨⟨hK, -⟩, -, hholds⟩ :=
     (Lease.calls_claimed (q := charges) (cfg := config.lease) ShopInv
       shopInv_empty (idWell_of_allKeyed shopInv_empty.1)
-      ((Idempotent.slotted _ _).read _)
+      ((Outside.Idempotent.slotted _ _).read _)
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
       (fun limit => workerHandler_preserves config (.claim limit))
       (fun job verdict answer => workerHandler_preserves config (.finish job verdict answer))

@@ -9,10 +9,10 @@ public import Lanes.Check.Search
 /-!
 # Deterministic simulation testing (DST) and seeded model fuzzing
 
-Unified seeded simulation over any `Check.Model` with semantic transition roles (`Dst.Role`),
+Unified seeded simulation over any `Check.Machine` with semantic transition roles (`Dst.Role`),
 step- and state-dependent policies (`Dst.Policy`), chaos-then-heal phases, per-seed swarm fault
 profiles, uniform random walks (`Check.fuzzModel`), and verified trace shrinking
-(`Check.shrinkTrace`). Soundness is proved directly over `Model.toSpec` in
+(`Check.shrinkTrace`). Soundness is proved directly over `Machine.toSpec` in
 `Lanes/Check/DstSound.lean`.
 -/
 
@@ -167,7 +167,7 @@ def pickWeighted {S L : Type} (weight : L → Nat) (gen : StdGen) (choices : Lis
 /-! ## Verified trace shrinking -/
 
 /-- Replay a list of labels from `init` through `m.next`, recording the concrete states reached. -/
-def replaySteps {S L : Type} [BEq L] (m : Model S L) : S → List L → Option (List (L × S))
+def replaySteps {S L : Type} [BEq L] (m : Machine S L) : S → List L → Option (List (L × S))
   | _, [] => some []
   | cur, l :: rest =>
     match (m.next cur).find? fun step => step.1 == l with
@@ -175,13 +175,13 @@ def replaySteps {S L : Type} [BEq L] (m : Model S L) : S → List L → Option (
     | some (l', next) => (replaySteps m next rest).map ((l', next) :: ·)
 
 /-- Replay `ls` from `init` as a `Trace`. -/
-def replayLabels {S L : Type} [BEq L] (m : Model S L) (init : S) (ls : List L) :
+def replayLabels {S L : Type} [BEq L] (m : Machine S L) (init : S) (ls : List L) :
     Option (Trace S L) :=
   (replaySteps m init ls).map fun steps => { init, steps }
 
 /-- Accept candidate labels `cand` only if they are strictly shorter, replay validly through `m`,
 and still violate `p`. Every shrinking step goes through this gate. -/
-def tryShrink {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) (best : Trace S L)
+def tryShrink {S L : Type} [BEq L] (m : Machine S L) (p : S → Bool) (best : Trace S L)
     (cand : List L) : Trace S L :=
   if cand.length < best.steps.length then
     match replayLabels m best.init cand with
@@ -193,7 +193,7 @@ def removeSlice {α : Type} (xs : List α) (start len : Nat) : List α :=
   xs.take start ++ xs.drop (start + len)
 
 /-- Sweep across `best`, deleting chunks of size `chunkSize` while budget remains. -/
-def shrinkPass {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) (chunkSize : Nat) :
+def shrinkPass {S L : Type} [BEq L] (m : Machine S L) (p : S → Bool) (chunkSize : Nat) :
     Nat → Nat → Trace S L → Nat × Trace S L
   | 0, _, best => (0, best)
   | budget + 1, idx, best =>
@@ -207,7 +207,7 @@ def shrinkPass {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) (chunkSize 
         shrinkPass m p chunkSize budget (idx + chunkSize) best
 
 /-- Halve `chunkSize` down to `1`, running `shrinkPass` at each granularity. -/
-def shrinkChunks {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) :
+def shrinkChunks {S L : Type} [BEq L] (m : Machine S L) (p : S → Bool) :
     Nat → Nat → Nat → Trace S L → Nat × Trace S L
   | 0, budget, _, best => (budget, best)
   | rounds + 1, budget, chunkSize, best =>
@@ -220,7 +220,7 @@ def shrinkChunks {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) :
 /-- Shrink a failing trace `t` by delta-debugging chunks and single steps within `budget`
 replays. Guaranteed to return a valid trace violating `p` no longer than `t`
 (`Check.shrinkTrace_sound`). -/
-def shrinkTrace {S L : Type} [BEq L] (m : Model S L) (p : S → Bool) (t : Trace S L)
+def shrinkTrace {S L : Type} [BEq L] (m : Machine S L) (p : S → Bool) (t : Trace S L)
     (budget : Nat := 200) : Trace S L :=
   let initChunk := max 1 (t.steps.length / 2)
   let rounds := t.steps.length + 2
@@ -240,7 +240,6 @@ structure DstFailure (S L : Type) where
   rawSteps : Nat
   trace : Trace S L
 
-abbrev FuzzFailure := DstFailure
 
 /-- Result of `Check.dstWithRole`, `Check.dstWithPolicy`, `Check.dst`, `Check.fuzzModel`, or
 `Check.dstSystem`. -/
@@ -250,7 +249,6 @@ structure DstReport (S L : Type) where
   failure : Option (DstFailure S L)
   unreached : List String
 
-abbrev FuzzReport := DstReport
 
 def DstReport.ok {S L : Type} (r : DstReport S L) : Bool :=
   r.failure.isNone && r.unreached.isEmpty
@@ -260,7 +258,7 @@ def DstReport.map {S S' L : Type} (f : S → S') (r : DstReport S L) : DstReport
     failure := r.failure.map fun fail =>
       { fail with trace := fail.trace.map f } }
 
-def DstReport.renderModel {S L : Type} (showState : S → String) (showLabel : L → String)
+def DstReport.render {S L : Type} (showState : S → String) (showLabel : L → String)
     (r : DstReport S L) : String :=
   let verdict := match r.failure with
     | some f =>
@@ -295,7 +293,7 @@ structure DstWalk (S L : Type) where
   failure : Option (DstFailure S L) := none
 
 /-- Take up to `fuel` policy-weighted transitions from `s`. -/
-def dstWalkSteps {S L : Type} (m : Model S L) (props : List (Property S))
+def dstWalkSteps {S L : Type} (m : Machine S L) (props : List (Property S))
     (policy : Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (profileName : String) (seed : Nat) (init : S) :
     Nat → Nat → StdGen → S → List (L × S) → Nat → List Bool → DstWalk S L
@@ -319,7 +317,7 @@ def dstWalkSteps {S L : Type} (m : Model S L) (props : List (Property S))
         dstWalkSteps m props policy shrinker profileName seed init fuel (taken + 1) gen' next
           revPath' baseSteps seen'
 
-def dstRunOne {S L : Type} (m : Model S L) (props : List (Property S))
+def dstRunOne {S L : Type} (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (maxSteps seed : Nat) (walk : DstWalk S L) : DstWalk S L :=
   if m.init.isEmpty then walk
@@ -339,7 +337,7 @@ def dstRunOne {S L : Type} (m : Model S L) (props : List (Property S))
         dstWalkSteps m props policy shrinker profileName seed init maxSteps 0 gen' init []
           walk.steps seen
 
-def dstRuns {S L : Type} (m : Model S L) (props : List (Property S))
+def dstRuns {S L : Type} (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (maxSteps : Nat) : Nat → Nat → Nat → DstWalk S L → Nat × DstWalk S L
   | 0, _, done, walk => (done, walk)
@@ -350,7 +348,7 @@ def dstRuns {S L : Type} (m : Model S L) (props : List (Property S))
     else dstRuns m props policyFor shrinker maxSteps rem (seed + 1) done' walk'
 
 /-- Core simulation engine shared by `dstWithPolicy`, `dstWithRole`, `dst`, and `fuzzModel`. -/
-def dstEngine {S L : Type} (m : Model S L) (props : List (Property S))
+def dstEngine {S L : Type} (m : Machine S L) (props : List (Property S))
     (policyFor : Nat → String × Dst.Policy S L) (shrinker : (S → Bool) → Trace S L → Trace S L)
     (runs maxSteps firstSeed : Nat) : DstReport S L :=
   let initWalk : DstWalk S L := { seen := props.map fun _ => false }
@@ -364,7 +362,7 @@ def dstEngine {S L : Type} (m : Model S L) (props : List (Property S))
   { runs := done, steps := walk.steps, failure := walk.failure, unreached }
 
 /-- Run deterministic simulation testing with a step- and state-dependent transition `policy`. -/
-def dstWithPolicy {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
+def dstWithPolicy {S L : Type} [BEq L] (m : Machine S L) (props : List (Property S))
     (policy : Dst.Policy S L) (cfg : Dst.Config := {}) : DstReport S L :=
   let shrinker := if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t
   dstEngine m props (fun _ => (cfg.roleProfile.name, policy)) shrinker
@@ -372,7 +370,7 @@ def dstWithPolicy {S L : Type} [BEq L] (m : Model S L) (props : List (Property S
 
 /-- Run deterministic simulation testing using semantic transition `role`s (`progress`, `input`,
 `fault`, `clock`) with chaos-then-heal phases and per-seed swarm fault regimes. -/
-def dstWithRole {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
+def dstWithRole {S L : Type} [BEq L] (m : Machine S L) (props : List (Property S))
     (role : L → Dst.Role) (cfg : Dst.Config := {}) : DstReport S L :=
   let shrinker := if cfg.shrink then fun p t => shrinkTrace m p t cfg.shrinkBudget else fun _ t => t
   let policyFor (seed : Nat) : String × Dst.Policy S L :=
@@ -382,8 +380,8 @@ def dstWithRole {S L : Type} [BEq L] (m : Model S L) (props : List (Property S))
 
 /-- `runs` uniform random walks of `m` of at most `maxSteps` steps each, with seeds from
 `firstSeed` on (`swarm := false`, `shrink := false`). Stops at the first `always` violation. -/
-def fuzzModel {S L : Type} (m : Model S L) (props : List (Property S))
-    (runs : Nat := 1000) (maxSteps : Nat := 1000) (firstSeed : Nat := 0) : FuzzReport S L :=
+def fuzzModel {S L : Type} (m : Machine S L) (props : List (Property S))
+    (runs : Nat := 1000) (maxSteps : Nat := 1000) (firstSeed : Nat := 0) : DstReport S L :=
   dstEngine m props (fun _ => ("uniform", fun _ _ _ => 1)) (fun _ t => t) runs maxSteps firstSeed
 
 end Lanes.Check

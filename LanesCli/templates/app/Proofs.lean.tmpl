@@ -70,9 +70,9 @@ theorem within_always (config : Config) (origin : String) (requests : List Http.
 /-- Every raw database the store reaches, running as SQL any transaction the application writes
 with (`spec`), stores a `{{Name}}Db` with every count within the limit. -/
 theorem within_sql_always (config : Config) :
-    (DbM.Store.sqlSpec (spec config).alphabet (Db.Raw.empty {{Name}}Db.schema)).Invariant
-      (fun w => ∃ db : {{Name}}Db, Tables.Rep db w.db ∧ Within config db) :=
-  App.Spec.invariant_sql {{Name}}Db.rep_empty first_keeps
+    (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty {{Name}}Db.schema)).Invariant
+      (fun w => ∃ db : {{Name}}Db, DbState.Stores w.db db ∧ Within config db) :=
+  App.Spec.invariant_sql {{Name}}Db.stores_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
 
 theorem increment_commits_below {m : Moment} {db : {{Name}}Db}
@@ -103,7 +103,7 @@ theorem Web.count_shows (db : {{Name}}Db) :
     (lb.runProgram (Web.serveCount fun view status _ => .html view.render status)).2.body =
       (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
   intro lb
-  simp only [lb, Web.serveCount, RouteProgram.withLiveQuery, Loopback.runProgram_watch,
+  simp only [lb, Web.serveCount, RouteM.withLiveQuery, Loopback.runProgram_watch,
     Loopback.answer, Loopback.ofSchema]
   cases readCount.runQuery _ db <;> simp [Loopback.evalOffload, Response.html, Response.ofText]
 
@@ -115,14 +115,14 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
     ((Web.router origin).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
   have hnorm : (Web.router origin).normalizeReq req = req := by
-    simp [Web.router, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
+    simp [Web.router, Router.ofEndpoints, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
   rw [hnorm] at hmatch ⊢
-  simp only [Web.router, Router.of, Web.subRouter, SubRouter.mount,
+  simp only [Web.router, Router.ofEndpoints, Router.of, SubRouter.mount,
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
+  · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
+  · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
 
 open Lanes.Http in
@@ -146,16 +146,16 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
       | exact absurd rfl hne
       | simp [req, Http.Router.findEndpoint,
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
-          Web.router, Http.Router.of, Web.subRouter, SubRouter.mount,
-          Endpoint.read, Endpoint.write,
+          Web.router, Http.Router.ofEndpoints, Http.Router.of, SubRouter.mount,
+          Endpoint.readAnon, Endpoint.writeAnon, Endpoint.read, Endpoint.write,
           Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
-    (by simp [Web.router, Http.Router.of])
-    (by simp [Web.router, Http.Router.of, TrailingSlashPolicy.redirectTarget?])
-    (by simp [Http.Router.subPreflight?, Web.router, Http.Router.of, Web.subRouter, SubRouter.mount])
+    (by simp [Web.router, Http.Router.ofEndpoints, Http.Router.of])
+    (by simp [Web.router, Http.Router.ofEndpoints, Http.Router.of, TrailingSlashPolicy.redirectTarget?])
+    (by simp [Http.Router.subPreflight?, Web.router, Http.Router.ofEndpoints, Http.Router.of, SubRouter.mount])
   refine ⟨_, hdec, ?_⟩
-  simp only [Cors.applyOpt, Web.router, Http.Router.of]
+  simp only [Cors.applyOpt, Web.router, Http.Router.ofEndpoints, Http.Router.of]
   unfold defaultMethodNotAllowed Http.formatError
   split <;> rfl
 

@@ -6,11 +6,13 @@ module
 
 public import Lanes.Db.Basic
 
-/-! Deterministic PostgreSQL and SQLite DDL generation directly from `Db.Schema`. -/
+/-! Deterministic PostgreSQL and SQLite DDL generation directly from `Db.Sql.Schema`. -/
 
 @[expose] public section
 
 namespace Lanes.Db.Ddl
+
+open Lanes.Db.Sql
 
 /-- Quote a SQL identifier with double quotes, doubling any embedded double quotes. -/
 def quote (name : String) : String :=

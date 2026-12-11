@@ -113,8 +113,8 @@ import Lanes.Proofs
 /-- info: 'Lanes.Check.Service.invariantAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.invariantAt
 
-/-- info: 'Lanes.Check.Service.RouteProgram.preserves_of_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.RouteProgram.preserves_of_cmd
+/-- info: 'Lanes.Check.Service.Handler.preserves_of_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Service.Handler.preserves_of_cmd
 
 /-- info: 'Lanes.Check.Service.Routes.task_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Service.Routes.task_preserves

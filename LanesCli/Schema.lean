@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Db.Ddl
 import Lanes.Db.MigrationText
-import Lanes.Db.Once
+import Lanes.Db.Idempotency
 import Lanes.Web.Auth.Rows
 import LanesCli.Args
 
@@ -14,6 +14,7 @@ files (`diff`), and validate migration directories (`check`). -/
 namespace Lanes.Cli.Schema
 
 open Lanes.Db
+open Lanes.Db.Sql
 
 def usage : String :=
   "lanes schema: inspect and validate database schemas and migrations
@@ -21,7 +22,7 @@ def usage : String :=
 Usage:
   lanes schema ddl [--dialect postgres|sqlite] [--builtin auth|jobs|once|announced|all] [--if-not-exists]
       Print canonical PostgreSQL or SQLite DDL for Lanes's built-in framework tables.
-      Applications render their own `Db.Schema` via `Lanes.Db.Ddl.postgresSchemaDdl` / `sqliteSchemaDdl`.
+      Applications render their own `Db.Sql.Schema` via `Lanes.Db.Ddl.postgresSchemaDdl` / `sqliteSchemaDdl`.
   lanes schema diff <before.sql> <after.sql>
       Compare two SQL files statement-by-statement (ignoring comments and formatting) plus
       `-- lanes: no-transaction` directives. Exits 0 when equivalent, 1 when differences exist.
@@ -35,7 +36,7 @@ def authTables : Schema :=
 
 def jobsTables : Schema := [Jobs.JobRow.table "jobs"]
 
-def onceTables : Schema := [Keys.Entry.table "once_keys"]
+def onceTables : Schema := [IdempotencyKeys.Entry.table "once_keys"]
 
 def builtinTables : SchemaBuiltin → Schema
   | .auth => authTables

@@ -243,7 +243,7 @@ def pubsubRun (cfg : Client.Config) : Async (List (TraceItem)) := do
       IO.sleep 10
   let publish (text : String) : Async Unit := do
     let id ← l.next.modifyGet fun n => (n, n + 1)
-    let m : PubSub.Message ByteArray ByteArray := ⟨channel, b text⟩
+    let m : Outside.PubSub.Message ByteArray ByteArray := ⟨channel, b text⟩
     l.add (.inl (Out.publish ⟨id, 1000, m⟩))
     let reply : Rpc.Reply Nat := match ← pool.exec 1000 (Request.publish channel m.payload) with
       | .value (.int n) => .answer n.toNat

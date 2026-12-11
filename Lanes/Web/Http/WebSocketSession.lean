@@ -20,7 +20,7 @@ A request that opens a socket has its head handed to the system, and the system 
 - each message received is delivered to the system (`Session.Action.deliver`); the system answers
   it `WebSocket.taken` once it has taken it, and the next is delivered only then. `503` offers it
   again later; any other refusal closes the socket. This standalone session delivery protocol is
-  kept outside `Lanes.lean` until WebSocket routes unify with `RouteProgram`.
+  kept outside `Lanes.lean` until WebSocket routes unify with `Handler`.
 - the system sends with typed pushes to the socket's id (`Session.Input.push`).
 - when the socket ends, however it ends, the system is told once (`Session.Incoming.closed`), and
   answers it as it answers a message.
