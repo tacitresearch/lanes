@@ -107,7 +107,7 @@ Fix it, prove local preservation per command with `db_wp`, and Lanes lifts it ac
 ```lean
 theorem within_sql_always (config : Config) :
     (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty CounterDb.schema)).Invariant
-      (fun w => ∃ db : CounterDb, DbState.Stores db w.db ∧ Within config db) :=
+      (fun w => ∃ db : CounterDb, DbState.Stores w.db db ∧ Within config db) :=
   App.Spec.invariant_sql CounterDb.stores_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
 ```

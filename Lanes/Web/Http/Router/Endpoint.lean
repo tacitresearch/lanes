@@ -505,11 +505,12 @@ def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
   { endpoints, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
-/-- Build a single-router `Router` directly from an `AuthScheme`, `env`, and `List Endpoint`,
-without declaring an intermediate `SubRouter`. -/
-def ofEndpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
-    (auth : AuthScheme S U E Cred) (env : Env)
-    (endpoints : List (Endpoint S E Cmd U Env C A))
+/-- Build a single-router `Router` directly from a `List Endpoint` (with `U = Env = Cred = Unit`
+and optional `auth`), without declaring an intermediate `SubRouter`. For routes with custom user,
+environment, or credential types, use `SubRouter` and `Router.of sub.mount`. -/
+def ofEndpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (endpoints : List (Endpoint S E Cmd Unit Unit C A))
+    (auth : AuthScheme S Unit E Unit := {})
     (defaultPolicy : RoutePolicy := {})
     (cors : Option Cors.Config := none)
     (rateLimit : Option RateLimitPolicy := none)
@@ -517,7 +518,8 @@ def ofEndpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred
     (trailingSlash : TrailingSlashPolicy := .strict)
     (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
   Router.of
-    ({ auth, env, endpoints, defaultPolicy, cors, rateLimit } : SubRouter S E Cmd U Env C A Cred).mount
+    ({ auth, env := (), endpoints, defaultPolicy, cors, rateLimit } :
+      SubRouter S E Cmd Unit Unit C A Unit).mount
     (proxy := proxy) (trailingSlash := trailingSlash) (liveCheckSession := liveCheckSession)
 
 def mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}

@@ -125,6 +125,80 @@ theorem ReadQueriesAgree.map {S E C A : Type} [Db.DbState S] {α α' : Type w}
     | liveToken _ _ _ => exact fun tok => ih tok (h tok)
     | compute _ => exact ih _ h
 
+theorem NoWatch.bind {S E C A : Type} [Db.DbState S] {α β : Type}
+    {p : ReadRouteM.Of S E C A α} {k : α → ReadRouteM.Of S E C A β}
+    (hp : NoWatch p) (hk : ∀ a, NoWatch (k a)) : NoWatch (p.bind k) := by
+  induction p with
+  | done a => exact hk a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ => exact hp
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
+theorem ReadQueriesAgree.bind {S E C A : Type} [Db.DbState S] {α β : Type}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {p : ReadRouteM.Of S E C A α} {k : α → ReadRouteM.Of S E C A β}
+    (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
+    (hk : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (k a)) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (p.bind k) := by
+  induction p generalizing rng with
+  | done a => exact hk a rng
+  | query _ _ ih => exact ⟨hp.1, ih _ hp.2⟩
+  | watch _ _ ih => exact ⟨hp.1, fun v s => ih _ (hp.2 v s)⟩
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload op _ ih =>
+    cases op with
+    | randomBytes _ => exact fun b => ih b (hp b)
+    | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
+    | compute _ => exact ih _ hp
+
+@[simp] theorem NoWatch.respond {S E C A : Type} [Db.DbState S]
+    (m : ExceptT Response (ReadRouteM.Of S E C A) Response) (h : NoWatch m.run) :
+    NoWatch (RouteM.respond m) :=
+  NoWatch.map _ h
+
+@[simp] theorem ReadQueriesAgree.respond {S E C A : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
+    {rng : Nat} (m : ExceptT Response (ReadRouteM.Of S E C A) Response)
+    (h : ReadQueriesAgree now_ms q₁ q₂ rng m.run) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (RouteM.respond m) :=
+  ReadQueriesAgree.map _ h
+
+@[simp] theorem NoWatch.tryQuery {S E C A β : Type} [Db.DbState S]
+    (q : Db.QueryM S E β) (request : Option Request := none) :
+    NoWatch (RouteM.tryQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
+  fun o => by cases o <;> trivial
+
+@[simp] theorem ReadQueriesAgree.tryQuery {S E C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (q : Db.QueryM S E β) (request : Option Request := none)
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (RouteM.tryQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
+  ⟨hq, by dsimp only; cases q₁ { now_ms, seed := UInt64.ofNat rng } q <;> trivial⟩
+
+@[simp] theorem NoWatch.tryTotalQuery {S C A β : Type} [Db.DbState S]
+    (q : Db.QueryM S Empty β) (request : Option Request := none) :
+    NoWatch (RouteM.tryTotalQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
+  fun o => by
+    cases o with
+    | ok _ | failed _ | unknown _ => trivial
+    | aborted e => exact Empty.elim e
+
+@[simp] theorem ReadQueriesAgree.tryTotalQuery {S C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S Empty γ → Db.Outcome Empty γ}
+    {rng : Nat} (q : Db.QueryM S Empty β) (request : Option Request := none)
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (RouteM.tryTotalQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
+  ⟨hq, by
+    dsimp only
+    cases q₁ { now_ms, seed := UInt64.ofNat rng } q with
+    | ok _ | failed _ | unknown _ => trivial
+    | aborted e => exact Empty.elim e⟩
+
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
 (`now_ms`), random draw counter (`rngCounter`), outside call counter/handler (`nextCall`, `runCall`),

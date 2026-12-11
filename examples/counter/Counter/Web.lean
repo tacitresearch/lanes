@@ -58,14 +58,14 @@ abbrev Router :=
   Http.Router CounterDb CounterError Cmd
 
 def router (origin : String) : Router :=
-  Http.Router.ofEndpoints (U := Unit) (Cred := Unit) { origin := some origin } () [
+  Http.Router.ofEndpoints (auth := { origin := some origin }) [
     .readAnon "home" Routes.home fun _ =>
       serveCount fun view status tok? => .html (Page view tok?).document status,
     .readAnon "count" Routes.count fun _ =>
       serveCount fun view status _ => .html view.render status,
     .writeAnon "increment" Routes.increment fun ctx =>
       Http.RouteM.respond do
-        let res ← Http.RouteM.tryCmd Cmd.increment
+        let res ← Http.RouteM.tryCmd Cmd.increment (request := some ctx.request)
         let (view, status) := renderResult res
         return Http.Response.view ctx.request (Page ·) view status
   ]
