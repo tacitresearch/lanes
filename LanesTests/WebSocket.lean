@@ -253,14 +253,14 @@ def live : Async (List (String × Bool)) := do
       return none
     let mut buf := ByteArray.empty
     for _ in [0:20] do
-      let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 200; return none)
+      let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 1000; return none)
       match chunk? with
       | some b =>
         buf := buf ++ b
         if let some (_, rest) := splitHead buf then
           let texts := (framesOf rest).filterMap fun f =>
             if f.opcode == .text then String.fromUTF8? f.payload else none
-          if texts.contains "alice:ping-ws" then break
+          if texts.contains "hello:alice" && texts.contains "alice:ping-ws" then break
       | none => break
     let ok := match splitHead buf with
       | none => false
