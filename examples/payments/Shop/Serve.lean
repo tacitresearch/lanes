@@ -22,12 +22,7 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
         now.toMillisecondsSinceUnixEpoch.toInt.toNat then
       let answer ← stripeExchange a (Stripe.jobKey config.name call.run) (config.create call.work)
         { http with timeout_ms := min http.timeout_ms deadline_ms }
-      return match answer with
-        | .ok answer => .answer answer
-        | .error .unwritable | .error (.noAddress _) | .error (.connect _)
-        | .error (.proxyRejected _) | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut
-        | .error .incomplete | .error (.broken _) | .error .poolFull | .error .poolClosed
-        | .error .noConnection => .unknown
+      return Client.Failure.toReply answer
     else
       return .answer (.rejected 400 "idempotency_key_expired")
 

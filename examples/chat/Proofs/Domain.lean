@@ -57,4 +57,26 @@ theorem valid_always :
       (fun w => ∃ db : ChatDb, DbState.Stores w.db db ∧ ValidDb db) :=
   App.Spec.invariant_sql ChatDb.stores_empty first_keeps (.of_commands rfl rfl fun op => preserves op)
 
+/-- Day-1 SQL rows in `lines`: two columns, valid body text. -/
+def ValidV1Sql (db : Db.Sql.State) : Prop :=
+  ∀ r ∈ db.rows "lines", r.length = 2 ∧ ∃ s, r[1]? = some (.text s) ∧ ValidText s
+
+/-- Day-2 SQL rows in `lines`: three columns, valid body text, and `"general"` channel. -/
+def ValidV2Sql (db : Db.Sql.State) : Prop :=
+  ∀ r ∈ db.rows "lines",
+    r.length = 3 ∧ (∃ s, r[1]? = some (.text s) ∧ ValidText s) ∧ r[2]? = some (.text "general")
+
+/-- **Day-2 migration preserves valid lines.** Adding `channel` defaulted to `"general"` keeps
+every existing valid line body intact and populates the new column. -/
+theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
+  intro db hb r hr
+  rw [show "lines" = linesV1.name from rfl, migration0002, Migration.rows_addColumn] at hr
+  obtain ⟨r0, h0, rfl⟩ := List.mem_map.mp hr
+  obtain ⟨hlen, s, hbody, hvalid⟩ := hb r0 h0
+  refine ⟨by simp [hlen], ⟨s, ?_, hvalid⟩, ?_⟩
+  · rw [List.getElem?_append_left (by omega)]
+    exact hbody
+  · rw [List.getElem?_append_right (by omega), hlen]
+    rfl
+
 end Chat

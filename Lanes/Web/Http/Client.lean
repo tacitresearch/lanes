@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Rpc
 public import Lanes.Web.Http.Proxy
 public import Lanes.Lib.Net.Tls
 public import Lanes.Lib.Net.Url
@@ -112,6 +113,15 @@ instance : ToString Failure where
     | .poolFull => "connection pool is full"
     | .poolClosed => "connection pool is closed"
     | .noConnection => "could not open connection"
+
+/-- Map an HTTP client exchange result into an `Rpc.Reply`: any transport, proxy, TLS, timeout,
+or pool failure maps to `.unknown` because the remote effect may or may not have occurred. -/
+def Failure.toReply {α : Type} : Except Failure α → Rpc.Reply α
+  | .ok a => .answer a
+  | .error .unwritable | .error (.noAddress _) | .error (.connect _)
+  | .error (.proxyRejected _) | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut
+  | .error .incomplete | .error (.broken _) | .error .poolFull | .error .poolClosed
+  | .error .noConnection => .unknown
 
 /-- Every limit is explicit. -/
 structure Config where

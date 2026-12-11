@@ -9,21 +9,29 @@ open Lanes Lanes.Db Lanes.Db.DbM
 lanes_data structure ChatLine where
   id : Int64
   body : String
+  channel : String := "general"
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
   live table lines key id
 
 lanes_data schema ChatDb where
   lines
 
+/-- Day-1 schema of `lines` (before `channel` was added). -/
+def linesV1 : Db.Sql.Table :=
+  { name := "lines"
+    columns :=
+      [ { name := "id", ty := .int }
+      , { name := "body", ty := .text } ]
+    key := 1
+    live := true }
+
+/-- Day-2 migration adding `channel` defaulted to `"general"`. -/
+def migration0002 : Db.Migration :=
+  .addColumn "0002_add_channel" linesV1 { name := "channel", ty := .text } (.text "general")
+
 def migrations : List Db.Migration :=
-  [ Migration.ofOps "0001_initial"
-      [ .createTable
-          { name := "lines"
-            columns :=
-              [ { name := "id", ty := .int }
-              , { name := "body", ty := .text } ]
-            key := 1
-            live := true } ] ]
+  [ Migration.ofOps "0001_initial" [ .createTable linesV1 ]
+  , migration0002 ]
 
 /-- Lines the page shows: the latest `shown_max`. -/
 def shown_max : Nat := 50

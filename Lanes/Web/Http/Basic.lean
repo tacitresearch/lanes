@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std
+public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.Percent
 public import Lanes.Web.Http.Multipart
@@ -308,6 +309,15 @@ theorem form_encodeForm {r : Request} {fields : List (String × String)}
     String.fromUTF8, dite_true]
   exact parseForm_encodeForm fields
 
+/-- Parse the request body as UTF-8 JSON within explicit depth and node bounds and decode it via
+`FromJson`. Returns `none` on invalid UTF-8, malformed/oversized JSON, or schema mismatch. -/
+def json? {α : Type} [FromJson α] (r : Request)
+    (maxDepth : Nat := 32) (maxNodes : Nat := 4096) : Option α :=
+  r.text?.bind fun s =>
+    match Json.parse s maxDepth maxNodes with
+    | .ok j => (fromJson? j).toOption
+    | .error _ => none
+
 end Request
 
 namespace Response
@@ -327,6 +337,10 @@ def html (body : String) (status : Nat := 200) : Response :=
 /-- The body must already be serialized JSON. -/
 def json (body : String) (status : Nat := 200) : Response :=
   ofText "application/json" body status
+
+/-- Serialize any `ToJson` value into a compact `application/json` response. -/
+def ofJson {α : Type} [ToJson α] (v : α) (status : Nat := 200) : Response :=
+  json (toJson v).compress status
 
 def empty (status : Nat := 204) : Response where
   status
