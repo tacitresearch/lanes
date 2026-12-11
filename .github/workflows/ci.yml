@@ -229,6 +229,7 @@ jobs:
           - group: services
             packages: >-
               examples/payments
+              examples/shelf
           - group: web
             packages: >-
               examples/chat
