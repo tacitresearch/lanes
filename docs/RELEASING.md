@@ -22,7 +22,7 @@ changes not committed, which the app does not get.
 
 Each release names, in its notes, the Lean toolchain it targets (the contents
 of `lean-toolchain`); Lanes requires no other package. A toolchain bump is a pull request of its
-own (`AGENTS.md`, "Build & Checks"), with nothing else in it but what the bump needs.
+own, with nothing else in it but what the bump needs.
 
 ## Deprecation
 

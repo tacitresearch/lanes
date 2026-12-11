@@ -55,6 +55,7 @@ structure Faults where
   refusals : List Stripe.Answer := []
   statuses : List Payments.Status := [.succeeded]
   places : List Ask := [.place "k" 0 5]
+  states_max : Nat := 1_000_000
 
 def fresh (d : Held) : IntentId := s!"pi_{d.inner.inner.resources.length + 7}"
 
@@ -107,7 +108,7 @@ def witnesses (f : Faults) : List (Check.Property St) :=
   else [])
 
 def check (f : Faults) :=
-  Check.search (Service.model (app f)) (claims ++ witnesses f) {} Service.Label.kind
+  Check.search (Service.model (app f)) (claims ++ witnesses f) { states_max := f.states_max } Service.Label.kind
 
 def crashing : Faults :=
   { name := "with a crash and an attempt not answered", service := { crashes := 1, callUnknowns := 1 } }
@@ -118,14 +119,15 @@ def storeLosing : Faults :=
 def refusing : Faults := { name := "with a rejection", refusals := [.rejected 401 ""] }
 
 def placedTwice : Faults :=
-  { name := "with the order placed twice", places := [.place "k" 0 5, .place "k" 0 5] }
+  { name := "with the order placed twice", places := [.place "k" 0 5, .place "k" 0 5], states_max := 8_000_000 }
 
 def small : List Faults := [crashing, storeLosing, refusing]
 
 def large : List Faults :=
   [ { name := "with a crash, a rejection, and calls to the store and an attempt failed and not answered"
       service := { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 }
-      refusals := [.rejected 401 ""] },
+      refusals := [.rejected 401 ""]
+      states_max := 8_000_000 },
     placedTwice ]
 
 def results (fs : List Faults := small) : List Lanes.Testing.Result :=

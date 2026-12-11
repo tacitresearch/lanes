@@ -1604,6 +1604,7 @@ attribute [db_wp_simps]
   TableRef.wpTotal_deleteWhere TableRef.wpTotal_deleteWhereCount
   TableRef.wpResult_get TableRef.wpResult_insert TableRef.wpResult_upsert
   TableRef.wpResult_replace TableRef.wpResult_patch TableRef.wpResult_delete
+  TableMap.isSome_deleteReturning_fst
 
 attribute [db_frame_simps]
   TableRef.get_set TableRef.set_get TableRef.set_set

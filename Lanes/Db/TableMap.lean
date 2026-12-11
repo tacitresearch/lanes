@@ -286,6 +286,9 @@ theorem get_eq_of_eq_mem [BEq K] [LawfulBEq K] {m₁ m₂ : TableMap K V} {k : K
 @[simp] theorem get_deleteReturning_fst [BEq K] (m : TableMap K V) (k : K) :
     (m.deleteReturning k).1 = m.get k := rfl
 
+@[simp] theorem isSome_deleteReturning_fst [BEq K] (m : TableMap K V) (k : K) :
+    (m.deleteReturning k).1.isSome = m.contains k := rfl
+
 @[simp] theorem get_deleteReturning_snd [BEq K] [LawfulBEq K] (m : TableMap K V) (k k' : K) :
     (m.deleteReturning k).2.get k' = if k' == k then none else m.get k' :=
   get_delete m k k'

@@ -892,6 +892,12 @@ def miniRef : TableRef MiniDb Int64 MiniAccount where
 def miniDbNonNeg (db : MiniDb) : Bool :=
   db.rows.all fun a => 0 ≤ a.balance.toInt
 
+theorem miniDelete_commits_of_contains (m : Moment) (db : MiniDb) (k : Int64)
+    (h : db.contains k = true) :
+    ((do if ← miniRef.delete k then DbM.pure () else DbM.abort "missing" : TxnM MiniDb String Unit)).commits m db := by
+  db_wp
+  simpa [miniRef] using h
+
 def testServiceCheckAndDst : Bool :=
   let init : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]
   let soundExec : Int64 → TxnM MiniDb String Bool := fun delta => do
@@ -907,11 +913,13 @@ def testServiceCheckAndDst : Bool :=
     | some a =>
       let _ ← miniRef.upsert { a with balance := a.balance + delta }
       return true
-  let prop : Check.Property (Check.Service.State Int64 MiniDb Unit (Outcome String Bool) Unit) :=
+  let inv : Check.Property (Check.Service.State Int64 MiniDb Unit (Outcome String Bool) Unit) :=
     .always "balances non-negative" fun s => miniDbNonNeg s.db
+  let witness : Check.Property (Check.Service.State Int64 MiniDb Unit (Outcome String Bool) Unit) :=
+    .sometimes "deposit reaches balance 15" fun s => (s.db.get 1).any (·.balance == 15)
   let app exec requests := Check.Service.transactions exec init requests { storeFails := 1, storeUnknowns := 1 }
-  let rep := Check.search (Check.Service.model (app soundExec [5, -3])) [prop] { states_max := 5000 }
-  let dst exec requests := Check.dstWithRole (Check.Service.model (app exec requests)) [prop]
+  let rep := Check.search (Check.Service.model (app soundExec [5, -3])) [inv, witness] { states_max := 5000 }
+  let dst exec requests := Check.dstWithRole (Check.Service.model (app exec requests)) [inv]
     Check.Service.Label.role { runs := 40, maxSteps := 20 }
   rep.ok && (dst soundExec [5, -3]).failure.isNone && (dst buggyExec [-25]).failure.isSome
 

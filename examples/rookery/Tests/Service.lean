@@ -59,7 +59,7 @@ def claims (crashes : Nat) : List (Check.Property St) :=
 
 def check (faults : Service.Faults := {}) (extra : List (Check.Property St) := []) :=
   Check.search (Service.model (app start (3000 * 1000) [logIn, logIn] faults))
-    (claims faults.crashes ++ extra) {} Service.Label.kind
+    (claims faults.crashes ++ extra) { states_max := 500000 } Service.Label.kind
 
 def interleaved :=
   check {}
@@ -101,7 +101,7 @@ def posts :=
       .sometimes "the window is full, and a third post was refused" fun s =>
         idle s && answered s 303 == 3 && s.db.posts.entries.length == 2
           && (s.db.windows.get "ann").map (·.count) == some 2 ])
-    {} Service.Label.kind
+    { states_max := 500000 } Service.Label.kind
 
 def follow :=
   Check.search
@@ -114,7 +114,7 @@ def follow :=
         (s.db.follows.get ("ann", "bob")).isSome,
       .sometimes "a follow before the sign-up finds no account" fun s =>
         idle s && (s.db.members.get "bob").isSome && s.db.follows.entries.isEmpty ])
-    {} Service.Label.kind
+    { states_max := 500000 } Service.Label.kind
 
 def failed :=
   Check.search
@@ -125,7 +125,7 @@ def failed :=
     (valid ++ [
       .sometimes "ann's failed log-ins are at the bound, and she is locked out" fun s =>
         (s.db.failures.get "ann").any fun r => r.locked && r.failures == 2 ])
-    {} Service.Label.kind
+    { states_max := 500000 } Service.Label.kind
 
 def results : List Testing.Result :=
   [ .check "rookery's log-in route, two at once: a stale check opens no session" interleaved
