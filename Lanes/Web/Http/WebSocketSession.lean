@@ -9,28 +9,24 @@ public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.WebSocket
 
 /-!
-A socket's side of a server, as a pure machine a server's loop would run: it is told what happened
-(`Session.Input`) and does what it answers (`Session.Action`). No server runs it: WebSocket routes
-are not in v0.1 (`docs/CLAIMS.md`).
+A socket's side of a server, as a pure machine a server's loop runs: it is told what happened
+(`Session.Input`) and does what it answers (`Session.Action`).
 
-A request that opens a socket has its head handed to the system, and the system answers it
-`accept` (or anything else, which refuses it). The session checks the handshake
-(`check`) when it starts. From then on the socket is known by the id its head entered with:
+A request that opens a socket has its head checked (`check`) when the session starts and answered
+`101` (`accept`) with any extra headers. From then on:
 
-- each message received is delivered to the system (`Session.Action.deliver`); the system answers
-  it `WebSocket.taken` once it has taken it, and the next is delivered only then. `503` offers it
-  again later; any other refusal closes the socket. This standalone session delivery protocol is
-  kept outside `Lanes.lean` until WebSocket routes unify with `Handler`.
-- the system sends with typed pushes to the socket's id (`Session.Input.push`).
-- when the socket ends, however it ends, the system is told once (`Session.Incoming.closed`), and
-  answers it as it answers a message.
+- each message received is delivered to the handler (`Session.Action.deliver`); the handler answers
+  with a typed `Session.Verdict` (`.ok` to accept and deliver the next queued message, `.retry` to
+  re-deliver after `Config.poll_ms`, or `.close code reason` to close the socket);
+- the server sends frames via typed pushes (`Session.Input.push`);
+- when the socket ends, however it ends, the handler is told once (`Session.Incoming.closed`), and
+  answers it with a `Session.Verdict`.
 
 The session answers pings, pings a peer that has been quiet, closes one that stays quiet, waits a
 while for the peer's close after its own, and closes a peer that does not take what is sent: the
 bytes waiting to be written are bounded (`Session.Config.outbox_max`). What it writes are frames
 a client reads (`WebSocket.Session.step_writes`, in
-`Lanes/Web/Http/WebSocketSessionSound.lean`), and it has at most one delivery with the system at a
-time.
+`Lanes/Web/Http/WebSocketSessionSound.lean`), and it has at most one delivery in flight at a time.
 -/
 
 @[expose] public section
@@ -39,7 +35,7 @@ namespace Lanes.WebSocket
 
 open Http
 
-/-- What the session delivers to the system. -/
+/-- What the session delivers to the handler. -/
 inductive Ask where
   | message (m : Message)
   | closed (code : Nat)
@@ -49,26 +45,32 @@ inductive Ask where
 def accept (protocol : Option String := none) : Response :=
   { status := 101, headers := (protocol.map fun p => [("sec-websocket-protocol", p)]).getD [] }
 
-/-- Ack response (`204`) telling the standalone `WebSocket.Session` machine that a delivered
-message was accepted. -/
-def taken : Response := { status := 204 }
-
 /-! ### A socket's side of the server -/
 
 namespace Session
 
-/-- What the system sends the socket. -/
+/-- What the server sends the socket. -/
 inductive Push where
   | text (s : String)
   | binary (b : ByteArray)
   | close (code : Nat) (reason : String)
   deriving DecidableEq, Repr
 
-/-- What the session delivers to the system. -/
+/-- What the session delivers to the handler. -/
 inductive Incoming where
   | text (s : String)
   | binary (b : ByteArray)
   | closed (code : Nat)
+  deriving DecidableEq, Repr
+
+/-- How the handler answers a delivered message or close notification. -/
+inductive Verdict where
+  /-- Delivery accepted; the next queued message may be delivered. -/
+  | ok
+  /-- Handler is temporarily busy; re-deliver after `Config.poll_ms` unless stopping. -/
+  | retry
+  /-- Close the socket with `code` (falling back to `1011` if invalid) and `reason`. -/
+  | close (code : Nat := policyViolation) (reason : String := "")
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -84,8 +86,8 @@ inductive Input where
   | tick
   /-- The server is stopping. -/
   | stop
-  /-- The system's answer to what `deliver` handed it as `index`. -/
-  | answered (index : Nat) (response : Response)
+  /-- The handler's verdict on what `deliver` handed it as `index`. -/
+  | answered (index : Nat) (verdict : Verdict)
   | push (payload : Push)
   deriving Repr
 
@@ -250,20 +252,30 @@ private def absorb (s : Session) (events : List Event) : Session :=
     let (conn, events) := s.conn.receive bytes
     absorb cfg { s with conn, heard_ms := now_ms, pinged := false } events
 
-/-- The system's answer to request `index`: taken, or too busy to take it now, or refused. -/
-def answered (now_ms index : Nat) (r : Response) (s : Session) : Session :=
+/-- The handler's verdict on delivery `index`: accepted, busy (retry later), or close. -/
+def answered (now_ms index : Nat) (v : Verdict) (s : Session) : Session :=
   match s.asked with
   | some (k, ask) =>
     if k != index || s.again.isSome then s
-    else if r.status == 503 && !s.stopping then { s with again := some (now_ms + cfg.poll_ms) }
-    else
+    else match v with
+    | .retry =>
+      if !s.stopping then { s with again := some (now_ms + cfg.poll_ms) }
+      else
+        let s := { s with asked := none }
+        match ask with
+        | .closed _ => { s with told := true }
+        | .message _ => closeWith now_ms internalError "" { s with inbox := [] }
+    | .ok =>
+      let s := { s with asked := none }
+      match ask with
+      | .closed _ => { s with told := true }
+      | .message _ => s
+    | .close code reason =>
       let s := { s with asked := none }
       match ask with
       | .closed _ => { s with told := true }
       | .message _ =>
-        if r.status < 300 then s
-        else closeWith now_ms (if r.status < 500 then policyViolation else internalError) ""
-          { s with inbox := [] }
+        closeWith now_ms (if validCode code then code else internalError) reason { s with inbox := [] }
   | none => s
 
 /-- What the system sends: a message, or a close whose code a server may send. -/

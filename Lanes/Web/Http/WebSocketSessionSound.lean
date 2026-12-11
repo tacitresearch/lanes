@@ -347,8 +347,8 @@ theorem receive_inv {s : Session} (h : Inv cfg s) (bytes : ByteArray) :
   · exact h
   · exact absorb_inv h (Conn.receive_sends (cap_ge cfg) _ _)
 
-theorem answered_inv {s : Session} (h : Inv cfg s) (index : Nat) (r : Http.Response) :
-    Inv cfg (answered cfg now index r s) := by
+theorem answered_inv {s : Session} (h : Inv cfg s) (index : Nat) (v : Verdict) :
+    Inv cfg (answered cfg now index v s) := by
   unfold answered
   repeat' split
   all_goals first | exact h | (dsimp only; refine closeWith_inv ?_ _ _; exact h)
@@ -747,20 +747,10 @@ private theorem receive_outboxBounded {cfg : Config} {s : Session} (h : OutboxBo
   · exact absorbGo_outboxBounded _ _ _ h
 
 private theorem answered_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
-    (now index : Nat) (r : Http.Response) : OutboxBounded cfg (answered cfg now index r s) := by
+    (now index : Nat) (v : Verdict) : OutboxBounded cfg (answered cfg now index v s) := by
   unfold answered
-  split
-  · dsimp only
-    split
-    · exact h
-    · split
-      · exact h
-      · split
-        · exact h
-        · split
-          · exact h
-          · exact closeWith_outboxBounded (s := { s with asked := none, inbox := [] }) h now _ ""
-  · exact h
+  repeat' split
+  all_goals first | exact h | exact closeWith_outboxBounded (s := { s with asked := none, inbox := [] }) h now _ _
 
 private theorem push_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
     (now : Nat) (p : Session.Push) : OutboxBounded cfg (push cfg now p s) := by
