@@ -2,9 +2,9 @@ import Shop.Jobs
 
 /-!
 The shop over HTTP, in pure functions (`Http.Router`):
-- `POST /orders`, a form of `order` and `amount` under the customer's `Idempotency-Key`, places
-  an order (`409` on order conflict or `Idempotency-Key` payload mismatch).
-- `GET /orders/<order>` reads its status.
+- `POST /orders`, a JSON body `{"order": …, "amount": …}` under the customer's `Idempotency-Key`,
+  places an order (`409` on order conflict or `Idempotency-Key` payload mismatch).
+- `GET /orders/<order>` reads its status as JSON.
 - `POST /stripe/webhook` takes an event of Stripe's: refused unless Stripe signed it with the
   endpoint's secret no more than `tolerance_s` before `ctx.arrived_s` (`Stripe.verified`), and
   acknowledged with nothing done when it is not about a payment this shop made (`Config.hook?`).
@@ -27,46 +27,58 @@ def stripeWebhook : Route Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
 
+/-- Typed JSON body for `POST /orders`. -/
+lanes_data structure PlaceOrderBody where
+  order : Int64
+  amount : Int64
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+/-- Typed JSON body for order status and acknowledgement responses. -/
+lanes_data structure StatusBody where
+  status : String
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+/-- Typed JSON error body. -/
+lanes_data structure ErrorBody where
+  error : String
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+def jsonError (msg : String) (status : Nat) : Response :=
+  Response.ofJson (ErrorBody.mk msg) status
+
 def answer : Reply → Response
-  | .placed => .text "placed\n"
-  | .refused => .text "this order was placed under another key\n" 409
-  | .status (some s) => .text (TagName.tagName s ++ "\n")
-  | .status none => .text "no such order\n" 404
-  | .noted => .text "noted\n"
+  | .placed => Response.ofJson (StatusBody.mk "placed")
+  | .refused => jsonError "this order was placed under another key" 409
+  | .status (some s) => Response.ofJson (StatusBody.mk (TagName.tagName s))
+  | .status none => jsonError "no such order" 404
+  | .noted => Response.ofJson (StatusBody.mk "noted")
 
 /-- Map all 4 `Db.Outcome` cases: `.ok`, typed domain aborts (`.keyPayloadMismatch` / `.chargeTaken`
 -> `409`, `.jobError` -> `503`), retryable `.failed` (`503`), and `.unknown` (`504`). -/
 def onOutcome : Db.Outcome ShopError Reply → Response
   | .ok reply => answer reply
   | .aborted (.keyPayloadMismatch _) =>
-    .text "idempotency key already used with different order or amount\n" 409
-  | .aborted (.chargeTaken _) => .text "this order's charge is already taken\n" 409
-  | .aborted (.jobError _) | .failed _ => .text "Nothing was changed. Try again.\n" 503
+    jsonError "idempotency key already used with different order or amount" 409
+  | .aborted (.chargeTaken _) => jsonError "this order's charge is already taken" 409
+  | .aborted (.jobError _) | .failed _ => jsonError "Nothing was changed. Try again." 503
   | .unknown _ =>
-    .text "It may or may not have been done. Send it again under the same key.\n" 504
+    jsonError "It may or may not have been done. Send it again under the same key." 504
 
-private def missingPlaceMsg : String := "an Idempotency-Key, an order and an amount\n"
-
-def placeForm : Form.Parser (Int64 × Int64) := do
-  let _ ← Form.required "order" missingPlaceMsg
-  let order ← Form.int64 "order" missingPlaceMsg
-  let _ ← Form.required "amount" missingPlaceMsg
-  let amount ← Form.int64 "amount" missingPlaceMsg
-  if 0 ≤ order && 0 < amount then return (order, amount)
-  else Form.failOn "order" "a non-negative order and an amount above zero\n"
+private def missingPlaceMsg : String := "an Idempotency-Key, an order and an amount"
 
 def placeParams (r : Request) : Except Response (String × Int64 × Int64) := do
-  let key ← (r.header? "idempotency-key").elim (.error (.text missingPlaceMsg 400)) .ok
-  let (order, amount) ← (Form.runFirst placeForm r missingPlaceMsg).mapError fun msg => .text msg 400
-  return (key, order, amount)
+  let key ← (r.header? "idempotency-key").elim (.error (jsonError missingPlaceMsg 400)) .ok
+  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (jsonError missingPlaceMsg 400)) .ok
+  if 0 ≤ body.order && 0 < body.amount then return (key, body.order, body.amount)
+  else .error (jsonError "a non-negative order and an amount above zero" 400)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
   let signature := (ctx.request.header? "stripe-signature").getD ""
   if Stripe.verified s.webhookSecret s.tolerance_s ctx.arrived_s signature ctx.request.body then
     match (Stripe.event? ctx.request.body).bind config.hook? with
     | some w => .ok w
-    | none => .error (.text "ignored\n")
-  else .error (.text "the signature does not verify\n" 400)
+    | none => .error (Response.ofJson (StatusBody.mk "ignored"))
+  else .error (jsonError "the signature does not verify" 400)
 
 abbrev Router :=
   Http.Router ShopDb ShopError Cmd

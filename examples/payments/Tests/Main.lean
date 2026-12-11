@@ -44,12 +44,15 @@ def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.web
 def said (r : Response) : Nat × String :=
   (r.status, (String.fromUTF8? r.body).getD "")
 
+def statusJson (s : String) : String :=
+  (ToJson.toJson (Web.StatusBody.mk s)).compress
+
 def postOrder (lb : Http.Loopback ShopDb ShopError Cmd)
-    (fields : List (String × String)) (headers : List (String × String) := []) :=
+    (order amount : Int64) (headers : List (String × String) := []) :=
   lb.send {
     method := .post, path := ["orders"]
-    headers := ("content-type", "application/x-www-form-urlencoded") :: headers
-    body := (encodeForm fields).toUTF8 }
+    headers := ("content-type", "application/json") :: headers
+    body := (ToJson.toJson (Web.PlaceOrderBody.mk order amount)).compress.toUTF8 }
 
 def getStatus (lb : Http.Loopback ShopDb ShopError Cmd)
     (order : Nat) :=
@@ -59,14 +62,14 @@ def webTests : List (String × Bool) :=
   let key (k : String) := [("Idempotency-Key", k)]
   let lb := { Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty with
     now_ms := 1000 * 1000 }
-  let (lb, placed) := postOrder lb [("order", "1"), ("amount", "500")] (key "k1")
-  let (lb, again) := postOrder lb [("order", "1"), ("amount", "500")] (key "k1")
-  let (lb, mismatch) := postOrder lb [("order", "1"), ("amount", "999")] (key "k1")
-  let (lb, other) := postOrder lb [("order", "1"), ("amount", "500")] (key "k2")
-  let (lb, keyless) := postOrder lb [("order", "3"), ("amount", "500")]
-  let (lb, free) := postOrder lb [("order", "3"), ("amount", "0")] (key "k3")
-  let (lb, negOrder) := postOrder lb [("order", "-1"), ("amount", "500")] (key "kneg")
-  let (lb, _) := postOrder lb [("order", "2"), ("amount", "700")] (key "k4")
+  let (lb, placed) := postOrder lb 1 500 (key "k1")
+  let (lb, again) := postOrder lb 1 500 (key "k1")
+  let (lb, mismatch) := postOrder lb 1 999 (key "k1")
+  let (lb, other) := postOrder lb 1 500 (key "k2")
+  let (lb, keyless) := postOrder lb 3 500
+  let (lb, free) := postOrder lb 3 0 (key "k3")
+  let (lb, negOrder) := postOrder lb (-1) 500 (key "kneg")
+  let (lb, _) := postOrder lb 2 700 (key "k4")
   let (lb, before) := getStatus lb 1
   let (lb, missing) := getStatus lb 3
   let (lb, forged) := lb.send (hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩))
@@ -85,7 +88,7 @@ def webTests : List (String × Bool) :=
   let (lb, paidLater) := getStatus lb 2
   let (_, stranger) := lb.send (hook ⟨"pi_9", .succeeded, { amount := 5, currency := "usd", method := "pm_card_visa" }⟩)
   [ ("payments web: an order is placed under its key, replayed identically, and refused under another key",
-      said placed == (200, "placed\n") && said again == (200, "placed\n")
+      said placed == (200, statusJson "placed") && said again == (200, statusJson "placed")
         && other.status == 409),
     ("payments web: reusing an Idempotency-Key with a different payload returns 409",
       mismatch.status == 409),
@@ -93,16 +96,16 @@ def webTests : List (String × Bool) :=
       keyless.status == 400 && free.status == 400 && negOrder.status == 400 && missing.status == 404),
     ("payments web: a webhook with another secret, too late, or too far in the future pays nothing",
       forged.status == 400 && late.status == 400 && future.status == 400
-        && said before == (200, "placed\n") && said unpaid == (200, "placed\n")),
+        && said before == (200, statusJson "placed") && said unpaid == (200, statusJson "placed")),
     ("payments web: another shop's payment for an order of the same number, and a payment of another amount, pay nothing",
-      said theirs == (200, "ignored\n") && said unpaid == (200, "placed\n")),
+      said theirs == (200, statusJson "ignored") && said unpaid == (200, statusJson "placed")),
     ("payments web: Stripe's webhook that the payment succeeded pays the order, for good",
-      said noted == (200, "noted\n") && said paid == (200, "paid\n")
-        && said stillPaid == (200, "paid\n")),
+      said noted == (200, statusJson "noted") && said paid == (200, statusJson "paid")
+        && said stillPaid == (200, statusJson "paid")),
     ("payments web: an order declined is paid when its payment succeeds after all",
-      said declined == (200, "declined\n") && said paidLater == (200, "paid\n")),
+      said declined == (200, statusJson "declined") && said paidLater == (200, statusJson "paid")),
     ("payments web: an event about a payment that is no order's is acknowledged, with nothing done",
-      said stranger == (200, "ignored\n")),
+      said stranger == (200, statusJson "ignored")),
     ("payments: a 401 and a 400 fail a charge at once, a 429 is tried again, and the note says what Stripe answered",
       let verdict (status : Nat) (body : String) := classify (Stripe.interpret { status, body := body.toUTF8 })
       verdict 401 "{\"error\":{\"type\":\"invalid_request_error\"}}" == .fatal "401 invalid_request_error"
@@ -136,15 +139,15 @@ def webTests : List (String × Bool) :=
 /-! ## `Loopback` and the server answer alike -/
 
 def parityRequests : List Request :=
-  let order (fields : List (String × String)) (headers : List (String × String)) : Request :=
+  let order (id amount : Int64) (headers : List (String × String)) : Request :=
     { method := .post, path := ["orders"]
-      headers := ("content-type", "application/x-www-form-urlencoded") :: headers
-      body := (encodeForm fields).toUTF8 }
-  [ order [("order", "1"), ("amount", "500")] [("idempotency-key", "k1")],
-    order [("order", "1"), ("amount", "500")] [("idempotency-key", "k1")],
-    order [("order", "1"), ("amount", "999")] [("idempotency-key", "k1")],
-    order [("order", "1"), ("amount", "500")] [("idempotency-key", "k2")],
-    order [("order", "3"), ("amount", "500")] [],
+      headers := ("content-type", "application/json") :: headers
+      body := (ToJson.toJson (Web.PlaceOrderBody.mk id amount)).compress.toUTF8 }
+  [ order 1 500 [("idempotency-key", "k1")],
+    order 1 500 [("idempotency-key", "k1")],
+    order 1 999 [("idempotency-key", "k1")],
+    order 1 500 [("idempotency-key", "k2")],
+    order 3 500 [],
     { method := .get, path := ["orders", "1"] },
     { method := .get, path := ["orders", "3"] },
     hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩),
@@ -213,10 +216,10 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
     let answer := (← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }).toOption
     return (Lanes.Testing.status answer, Lanes.Testing.text answer)
-  let placeAt (port : UInt16) (key : String) (order amount : Nat) : Async (Nat × String) :=
+  let placeAt (port : UInt16) (key : String) (order amount : Int64) : Async (Nat × String) :=
     askAt port { method := .post, path := ["orders"]
-                 headers := [("idempotency-key", key), ("content-type", "application/x-www-form-urlencoded")]
-                 body := (encodeForm [("order", toString order), ("amount", toString amount)]).toUTF8 }
+                 headers := [("idempotency-key", key), ("content-type", "application/json")]
+                 body := (ToJson.toJson (Web.PlaceOrderBody.mk order amount)).compress.toUTF8 }
   let ask := askAt port
   let place := placeAt port
   let status (order : Nat) : Async (Nat × String) := ask { method := .get, path := ["orders", toString order] }
@@ -276,22 +279,22 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let intents ← stripe.intents
   return [
     ("payments on postgres: an order placed twice under its key is charged once, and payload mismatch returns 409",
-      placed == (200, "placed\n") && again == (200, "placed\n") && mismatch.1 == 409 && charged1
+      placed == (200, statusJson "placed") && again == (200, statusJson "placed") && mismatch.1 == 409 && charged1
         && intents.head?.bind orderOf == some 1),
     ("payments on postgres: atomic onChargeFinished records stripe_charge_id on orders before webhook arrives",
       chargeRecorded),
     ("payments on postgres: a charge answered is not an order paid; Stripe's webhook pays it",
-      waiting == (200, "placed\n") && told == (200, "noted\n") && paid == (200, "paid\n")),
+      waiting == (200, statusJson "placed") && told == (200, statusJson "noted") && paid == (200, statusJson "paid")),
     ("payments on postgres: a charge Stripe refuses for now is made again under the same key, once",
       charged2 && (keys.filter (· == keys.getD 1 "")).length == 2),
     ("payments on postgres: a charge whose answer is lost is made again under the same key, and Stripe makes one payment",
       lost && charged3 && intents.length == 3),
     ("payments on postgres: a webhook that the payment failed declines its order",
-      declined == (200, "noted\n") && order2 == (200, "declined\n")),
+      declined == (200, statusJson "noted") && order2 == (200, statusJson "declined")),
     ("payments on postgres: after a restart the orders are as they were and nothing is charged again",
-      after == (200, "paid\n") && restarted),
+      after == (200, statusJson "paid") && restarted),
     ("payments on postgres: a charge past its key's time is not sent",
-      late == (200, "placed\n") && (← stripe.keys).length == keys.length) ]
+      late == (200, statusJson "placed") && (← stripe.keys).length == keys.length) ]
 
 /-- The pinned migrations make the declared tables and compile to PostgreSQL and SQLite DDL. -/
 def migrationsDeclared : Bool :=
