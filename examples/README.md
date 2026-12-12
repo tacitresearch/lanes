@@ -55,3 +55,32 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
   as a function of `QueryM` reads using `Lanes/Web/Http/Router/LoopbackSound.lean`
   (`Counter.Web.count_shows` in `examples/counter/Proofs/Domain.lean`;
   `Rookery.profile_confidential` in `examples/rookery`).
+
+## What the examples' theorems do not cover
+
+Each example's gated theorems are listed, without proofs, by
+`lake exe lanesReach --app examples/<name> --receipt`. A theorem is the statement it makes and no
+more (`docs/CLAIMS.md`, "How strong each status is"). Of every example:
+
+- **Migrations.** The all-runs theorems start from the empty database and take the steps of
+  `App.Spec`. A migration runs at start outside them unless `Migration.Keeps` is proved of it, as
+  `chat` proves of its second (`Chat.migration_0002_keeps`); `lanesReach --app` does not ask for
+  it.
+- **The runtime and the database.** The theorems are about the pure router and transactions, on
+  `Http.Loopback`, `Check.Service.model` and the SQL model. That the server, the driver and the
+  database do the same is tested and trusted (`TRUSTED.md`).
+- **Rendering and plumbing.** What a page shows is tested, and proved only where a theorem says
+  so (`Counter.Web.count_shows`).
+- **Time and memory.** Nothing is proved of either.
+
+Of each:
+
+- `counter`: no theorem says that an increment adds one. The invariant is that every count stays
+  within the limit, which a command that wrote nothing would also keep; the tests and the model
+  check's `sometimes` properties are what fail then.
+- `payments`: `Shop.charged_at_most_once` is of the payment service's model, which keeps an
+  idempotency key for the whole run. A real service drops keys after a time, and what then stops
+  a late attempt is the check in `Shop.stripePerform` (`examples/payments/Shop/Serve.lean`), in
+  IO and tested. The model is checked against a fake written here, not against the service.
+- `rookery`: read confidentiality is proved of one route (`Rookery.profile_confidential`), on
+  `Http.Loopback`, as equal responses; it says nothing of timing or of the other routes.
