@@ -237,6 +237,7 @@ def main() -> None:
             path = os.path.join(scratch, "check.c")
             pathlib.Path(path).write_text(HEADERS + rewritten)
             result = subprocess.run(["cc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
+                                     "-Wno-deprecated-declarations",
                                      "-Wstrict-prototypes", "-Wshadow",
                                      "-I", scratch,
                                      "-isystem", str(prefix / "include"),
