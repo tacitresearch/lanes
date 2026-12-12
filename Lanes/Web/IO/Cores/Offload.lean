@@ -131,8 +131,12 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Re
   let ran ← IO.mkRef (Offload.Ran.failed : Offload.Ran β)
   let landedTell : BaseIO Unit := do tell (← ran.get).outcome
   let (id, pool) := Offload.start (landedTell, tell .expired, tell .stopped, cancelled) (← calls.get)
+  -- A finished call's deadline stays in the heap until due; `prune` drops those once they
+  -- outnumber the calls still flying, so the heap holds within a constant of them.
+  let flying := pool.flying.length
+  callDeadlines.modify fun q =>
+    (q.push due_ms id).prune flying fun e => (pool.flying.lookup e.value).isSome
   calls.set pool
-  callDeadlines.modify (·.push due_ms id)
   holders.modify (· + 1)
   let job : Job := {
     due_ms

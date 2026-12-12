@@ -220,10 +220,10 @@ Trusted of every C file (`native/`):
 `Lanes/Web/CoresTypes.lean`, 146 lines\
 `Lanes/Web/IO/Cores.lean`, 256 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 173 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 177 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 988 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1002 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines

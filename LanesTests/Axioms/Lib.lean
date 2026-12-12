@@ -566,4 +566,25 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.TimerQueue.popDue_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.TimerQueue.popDue_spec
 
+/-- info: 'Lanes.TimerQueue.WellFormed.filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.WellFormed.filter
+
+/-- info: 'Lanes.TimerQueue.perm_filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.perm_filter
+
+/-- info: 'Lanes.TimerQueue.WellFormed.prune' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.WellFormed.prune
+
+/-- info: 'Lanes.TimerQueue.prune_eq_or_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.prune_eq_or_perm
+
+/-- info: 'Lanes.TimerQueue.perm_prune_filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.perm_prune_filter
+
+/-- info: 'Lanes.TimerQueue.mem_prune' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.mem_prune
+
+/-- info: 'Lanes.TimerQueue.size_prune_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.TimerQueue.size_prune_le
+
 
