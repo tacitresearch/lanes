@@ -105,3 +105,24 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Rookery.api_unfollow_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.api_unfollow_commits
+
+/-- info: 'Rookery.logIn_commits_or_collides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.logIn_commits_or_collides
+
+/-- info: 'Rookery.webAct_post_commits_or_collides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.webAct_post_commits_or_collides
+
+/-- info: 'Rookery.api_post_commits_or_collides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_post_commits_or_collides
+
+/-- info: 'Rookery.timeline_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.timeline_confidential
+
+/-- info: 'Rookery.api_timeline_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_timeline_confidential
+
+/-- info: 'Rookery.api_profile_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_profile_confidential
+
+/-- info: 'Rookery.profile_posts_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.profile_posts_confidential
