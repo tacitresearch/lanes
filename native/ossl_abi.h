@@ -157,7 +157,7 @@ int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int size
 void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *size);
 X509 *SSL_get1_peer_certificate(const SSL *ssl);
 X509 *d2i_X509(X509 **px, const unsigned char **in, long len);
-int X509_STORE_add_cert(X509_STORE *ctx, X509 *x);
+int X509_STORE_add_cert(X509_STORE *ctx, const X509 *x);
 int i2d_X509(const X509 *cert, unsigned char **out);
 void X509_free(X509 *cert);
 
