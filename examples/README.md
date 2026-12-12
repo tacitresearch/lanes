@@ -18,8 +18,8 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 | Feature | Where to see it |
 | --- | --- |
 | Store-less site, AEAD cookie session state (`Auth.box`), static assets, `--export` static HTML (`App.Spec.unit`, `Db.Choice.none`) | `site` |
-| `lanes_data schema`, `[unlogged]` `[live]` `table`, JSON (`ToJson, FromJson`), `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
-| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `payments`, `rookery` |
+| `lanes_data schema`, `live table`, JSON (`ToJson, FromJson`), `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
+| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `chat`, `payments`, `rookery` |
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Spec.invariant_sql` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |

@@ -32,12 +32,7 @@ def http (config : Http.Client.Config) (name : KeyName) (header : String := "Ide
     let response ← Http.Client.exchange
       (replaceKey header (call.run.sentKey name (named call.work)) call.work)
       { config with timeout_ms := min config.timeout_ms deadline_ms }
-    return match response with
-      | .ok r => .answer r
-      | .error .unwritable | .error (.noAddress _) | .error (.connect _)
-      | .error (.proxyRejected _) | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut
-      | .error .incomplete | .error (.broken _) | .error .poolFull | .error .poolClosed
-      | .error .noConnection => .unknown
+    return Http.Client.Failure.toReply response
 
 end Lanes.Db.Jobs
 

@@ -148,6 +148,25 @@ def tests : List (String × Bool) :=
         && (write? "Bound" sample == some (write "Bound" sample))
         && match parse {} "B" (write "B" [badPart]) with
            | .ok [p] => p.headers == [] && p.body == "hi".toUTF8
-           | _ => false) ]
+           | _ => false),
+    ("http: Request.json? enforces JSON content-type when present and maxDigits bound",
+      let ok : Request :=
+        { method := .post, path := [], headers := [("content-type", "application/json; charset=utf-8")]
+          body := "42".toUTF8 }
+      let plus : Request :=
+        { method := .post, path := [], headers := [("content-type", "application/vnd.api+json")]
+          body := "42".toUTF8 }
+      let plainCt : Request :=
+        { method := .post, path := [], headers := [("content-type", "text/plain")], body := "42".toUTF8 }
+      let noCt : Request := { method := .post, path := [], body := "42".toUTF8 }
+      let bigNum : Request :=
+        { method := .post, path := [], headers := [("content-type", "application/json")]
+          body := "123456".toUTF8 }
+      ok.json? (α := Nat) == some 42
+        && plus.json? (α := Nat) == some 42
+        && (plainCt.json? (α := Nat)).isNone
+        && noCt.json? (α := Nat) == some 42
+        && (bigNum.json? (α := Nat) (maxDigits := 4)).isNone
+        && bigNum.json? (α := Nat) (maxDigits := 6) == some 123456) ]
 
 end LanesTests.FormData
