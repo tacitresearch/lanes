@@ -20,10 +20,11 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
 
 ## Over HTTP and CLI
 
-- `POST /orders`, a form of `order` and `amount` with an `Idempotency-Key`, places an order.
+- `POST /orders`, a JSON body `{"order": <int>, "amount": <int>}` (`Content-Type: application/json`)
+  with an `Idempotency-Key`, places an order and returns JSON (`{"status": "placed"|"paid"|"declined"}`).
   The same key again places nothing new. Another key for an order already placed is answered
   `409`.
-- `GET /orders/<order>` answers `placed`, `paid` or `declined`.
+- `GET /orders/<order>` answers JSON (`{"order": <int>, "amount": <int>, "status": "placed"|"paid"|"declined"}`).
 - `POST /stripe/webhook` is the endpoint to register at Stripe, for the events
   `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`,
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
@@ -79,9 +80,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   `Shop.pruneTasks`, and the pure `Shop.spec` (`App.Spec`). `Config.create` builds the
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), validating orders with `Form.Parser` and
-  mapping 4-way `Db.Outcome` (including `409` on `Idempotency-Key` payload mismatch). A webhook is
-  verified (`Stripe.verified`) against the time the server stamped on the request.
+- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
+  answering with `Response.ofJson`, and mapping 4-way `Db.Outcome` (including `409` on
+  `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`) against the raw
+  request body and the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` and `schedulePerform` via
   `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
   (`--worker-only` and normal serving). It decides nothing.
