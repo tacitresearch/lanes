@@ -53,11 +53,12 @@ def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Un
 def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
     (calls : Option (IO.Ref (List Q)) := none) (offloadThreads : Nat := 8)
-    (gate : Option (IO.Promise Unit) := none) : IO Running := do
+    (gate : Option (IO.Promise Unit) := none) (metrics : Bool := false) : IO Running := do
   let gate ← gate.getDM IO.Promise.new
   Http.serve (Site.serveBackend arriving (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new))
       { call := arrive held started gate })
-    { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms } }
+    { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms }
+      ops := { metricsPath := if metrics then some "/metrics" else none } }
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do
   for _ in [0:500] do
@@ -136,7 +137,7 @@ def overdue : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let calls ← IO.mkRef []
-  let server ← serve held started 2 (requestTimeout_ms := 300) (calls := some calls)
+  let server ← serve held started 2 (requestTimeout_ms := 300) (calls := some calls) (metrics := true)
   let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let before ← IO.monoMsNow
@@ -146,12 +147,19 @@ def overdue : IO (List (String × Bool)) := do
     IO.sleep 300
     let entered ← calls.get
     let after ← (get port "abort").toBaseIO
+    let metrics ← (get port "metrics").toBaseIO
+    let metricsText := match metrics with
+      | .ok r => if r.status == 200 then (String.fromUTF8? r.body).getD "" else ""
+      | .error _ => ""
+    let hasExpiredMetric := (metricsText.splitOn "lanes_http_offload_expired_total 1").length > 1
     server.stop.block
     return [
       ("offload: a request whose work runs past requestTimeout_ms is answered 504 near it, and the "
         ++ "late result is dropped: nothing reaches the store",
         says answer 504 "the system did not answer in time\n" && took - before < 2000
-          && entered.isEmpty && says after 504 "unknown\n" && (← calls.get) == [false]) ]
+          && entered.isEmpty && says after 504 "unknown\n" && (← calls.get) == [false]),
+      ("offload: Gate 504 timeout increments lanes_http_offload_expired_total",
+        hasExpiredMetric) ]
 
 /-- `offload_max` bounds the calls across the cores: with 1 and two cores, a call on either
 core while one runs is refused, and with 0 every request is. -/

@@ -115,7 +115,8 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Re
     (jobs : JobQueue) (max timeout_ms : Nat) (stopped : IO.Ref Bool)
     (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool OffloadWaiter))
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))
-    (wake waker : UInt32) (holders : IO.Ref Nat) (work : IO β)
+    (wake waker : UInt32) (holders : IO.Ref Nat)
+    (onExpired : BaseIO Unit := pure ()) (work : IO β)
     (tell : Offload.Outcome β → BaseIO Unit) : BaseIO (BaseIO Unit) := do
   let stopped ← stopped.get
   let taken ← offloaded.modifyGet fun n =>
@@ -155,8 +156,9 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Re
     return pure ()
   return do
     cancelled.set true
-    let (_, pool) := Offload.finish id (← calls.get)
+    let (waiter, pool) := Offload.finish id (← calls.get)
     calls.set pool
+    if waiter.isSome then onExpired
 
 /-- Run `work` off the core's thread without retaining the cancel handle. -/
 def offloadWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Ref Nat)
@@ -166,6 +168,6 @@ def offloadWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Ref Nat)
     (wake waker : UInt32) (holders : IO.Ref Nat) (work : IO β)
     (tell : Offload.Outcome β → BaseIO Unit) : BaseIO Unit :=
   discard <| offloadCancellableWith phase offloaded jobs max timeout_ms stopped now_ms calls
-    callDeadlines landed wake waker holders work tell
+    callDeadlines landed wake waker holders (pure ()) work tell
 
 end Lanes.Http.Cores
