@@ -28,3 +28,9 @@ If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Chat.migration_0002_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Chat.migration_0002_keeps
+
+/-- info: 'Chat.parse_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Chat.parse_ok
+
+/-- info: 'Chat.nextLineId_above' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Chat.nextLineId_above

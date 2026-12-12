@@ -126,7 +126,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   declined stores its placed order declined (`Shop.webhookTxn_declines`), a charge answered with a
   payment made or ended done saves its id on the order (`Shop.onChargeAnswered_saves`,
   `Shop.onChargeFinished_saves`), and the first schedule is stored pending under its fresh id
-  (`Shop.scheduleJob_schedules`). On any database with no schedule under its key, `scheduleJob`
+  (`Shop.scheduleJob_schedules`). An order that is stored is answered `refused` under a new
+  key (`Shop.placeOrder_refuses`), and a charge done on an order that has a charge id leaves it
+  (`Shop.onChargeFinished_keeps_id`). On any database with no schedule under its key, `scheduleJob`
   stores the job under the drawn id and changes nothing else, or aborts because that id is taken
   (`Shop.scheduleJob_schedules_or_collides`); a key scheduled already is answered `noted` with
   the database as it was (`Shop.scheduleJob_dedupes`). That a drawn id is free is not proved.

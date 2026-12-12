@@ -47,6 +47,11 @@ SHELF_SESSION_KEY=dev-session SHELF_OAUTH_KEY=dev-oauth AWS_SECRET_ACCESS_KEY=de
   - `Shelf.only_uploader_deletes` — deleting `(who, file)` never removes another member's upload row.
   - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
   - `Shelf.keyed_always` — every reachable SQL state under `Shelf.spec` keeps every upload row indexed under `(owner, id)`.
+  - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which the member had no upload under, and answers that id's form, or aborts because the id is taken.
+  - `Shelf.seen_lists`, `Shelf.seen_unknown` — a `seen` stores the size the store gave on the member's upload and answers `listed`; for an id the member has no upload under it answers `notSeen` and writes nothing.
+  - `Shelf.delete_removes`, `Shelf.delete_refused` — a `delete` removes the member's upload and answers `deleted`; for an id the member has no upload under it answers `refused` with every upload as it was.
+  - `Shelf.list_seen` — every upload a `list` answers has a size.
+  - `Shelf.claimOAuthState_once` — claiming a sign-in state that is stored answers `false` and writes nothing; one that is not is stored and answers `true`.
   - `Shelf.router_routesDisjoint` — no two routes in `Shelf.router` shadow each other.
 - **Model-checked & tested (`Tests/Main.lean`):**
   - `Check.Service` checks ownership and upload invariants on the real `Shelf.exec` (and verifies a seeded cross-user delete bug is caught).

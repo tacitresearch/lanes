@@ -143,3 +143,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.Expiry.kept_of_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Expiry.kept_of_sent
+
+/-- info: 'Shop.onChargeFinished_keeps_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.onChargeFinished_keeps_id
+
+/-- info: 'Shop.placeOrder_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.placeOrder_refuses

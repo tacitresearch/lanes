@@ -13,6 +13,7 @@ lake exe lanesCheck                        # model checks, random runs, scale ch
 lake exe lanes lint                        # static checks + generated counts (--fix updates TRUST.md & README.md)
 lake exe lanesReach --names                # verify backticked dotted names in docs (~1 s)
 lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, and unwitnessed-command gate on a built example
+python3 scripts/app_mutants.py [example]   # mutate an example's commands: its proofs must stop building (~5 min, ~3 with --jobs 4; run after changing an example's commands or theorems)
 scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proof goals (--reopen after import edits, --stop)
 ```
 

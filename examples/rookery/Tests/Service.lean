@@ -127,6 +127,19 @@ def failed :=
         (s.db.failures.get "ann").any fun r => r.locked && r.failures == 2 ])
     { states_max := 500000 } Service.Label.kind
 
+/-- The sessions `ann` holds after three log-ins at seconds 1, 2 and 3, under ids 1, 2 and 3, with
+`maxSessions := 2`. -/
+def afterThree : TableMap Int64 Auth.Rows.SessionRow :=
+  let open_ (state : RookeryDb × Nat) (at_s : Int64) : RookeryDb × Nat :=
+    match (openSessionTxn config at_s "ann").run {} (fun i => Int64.ofNat (i + 1)) state.2 state.1 with
+    | .ok (_, db, i) => (db, i)
+    | .error _ => state
+  (([1, 2, 3] : List Int64).foldl open_ (start, 0)).1.sessions
+
+def tests : List (String × Bool) :=
+  [ ("rookery: a log-in past maxSessions closes the oldest session and keeps the newer ones",
+      (afterThree.get 1).isNone && (afterThree.get 2).isSome && (afterThree.get 3).isSome) ]
+
 def results : List Testing.Result :=
   [ .check "rookery's log-in route, two at once: a stale check opens no session" interleaved
       (interleaved.render (fun _ => "") reprStr),
