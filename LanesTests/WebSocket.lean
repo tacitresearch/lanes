@@ -96,12 +96,12 @@ def sessionTests : List (String × Bool) :=
   let helloText := (String.fromUTF8? (writes hello)).getD ""
   let (_, said) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "hi".toUTF8))]
   let (s, again) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "a".toUTF8 ++ masked .text "b".toUTF8)),
-    (3, .answered 0 busy), (4, .tick), (1005, .tick)]
-  let (_, next) := run {} s [(1006, .answered 0 taken)]
+    (3, .answered 0 .retry), (4, .tick), (1005, .tick)]
+  let (_, next) := run {} s [(1006, .answered 0 .ok)]
   let (_, ponged) := run {} (opened).1 [(1, .sent), (2, .received (masked .ping "p".toUTF8))]
   let (closedS, closing) := run {} (opened).1 [(1, .sent),
     (2, .received (masked .text "last".toUTF8 ++ masked .close (closePayload 1000 "bye")))]
-  let (closedS, _) := run {} closedS [(3, .answered 0 taken), (4, .answered 1 taken)]
+  let (closedS, _) := run {} closedS [(3, .answered 0 .ok), (4, .answered 1 .ok)]
   let small : Session.Config := { frame_max := 200 }
   let (_, long) := run small (opened small).1 [(1, .sent), (2, .push (.text (String.ofList (List.replicate 500 'x'))))]
   let tight : Session.Config := { outbox_max := 100 }
@@ -110,7 +110,7 @@ def sessionTests : List (String × Bool) :=
   let (_, fits) := run room (opened room).1 [(1, .sent), (2, .push (.text "0123456789"))]
   let (_, spills) := run room (opened room).1 [(1, .sent), (2, .push (.text "0123456789a"))]
   let (_, refused) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "x".toUTF8)),
-    (3, .answered 0 (.text "no" 403))]
+    (3, .answered 0 (.close policyViolation ""))]
   let (_, quiet) := run {} (opened).1 [(1, .sent), (20001, .tick)]
   let (_, silent) := run {} (opened).1 [(1, .sent), (20001, .tick), (20002, .sent), (60001, .tick)]
   let (_, reasoned) := run {} (opened).1 [(1, .sent),
