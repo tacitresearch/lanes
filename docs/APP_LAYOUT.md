@@ -10,7 +10,7 @@ and `Web.lean`, as `lake exe lanes new` generates) and splits slots out only as 
 
 ## Top-level trust boundaries
 
-Split every application into three top-level Lake libraries beside `Main.lean`, `migrations/`, and
+Split every application into three top-level Lake libraries beside `Main.lean` and, where used, `migrations/` and
 (for full-stack web apps) `assets/`:
 
 ```text
@@ -30,7 +30,7 @@ my-app/
 │   │   └── Router.lean     #   root Router assembling mounted SubRouters
 │   └── Serve.lean          # (optional) thin store-generic IO wiring (Site.serve, workers)
 ├── Main.lean               # CLI entrypoint: env/flags → DB driver → Serve
-├── migrations/             # Plain SQL migrations (or schema-generated DDL) run in order
+├── migrations/             # (optional) SQL files for `lanes schema check`; the examples declare `Db.Migration`s in Lean
 ├── assets/                 # (optional) static CSS/JS/images embedded via include_str
 ├── Proofs/                 # Separate Lake library (imports MyApp + Lanes.Proofs)
 │   ├── Invariants.lean     # (optional) shared state and authorization predicates
@@ -78,7 +78,7 @@ examples"; verified guarantees and limits in `TRUST.md`). Keep only the slots yo
 | What you are adding | Where it goes |
 | --- | --- |
 | Typed `Config` or `Environment.Reader` | `MyApp/Config.lean` (or `MyApp/Schema.lean` / `Main.lean` in small apps) |
-| Schema (`lanes_data schema`, `live table`), domain subtype, `Db.Migration` (`Db.Migration.ofSchema`) | `MyApp/Schema.lean` (or `MyApp/Domain.lean` in small apps) + `migrations/000N_*.sql` |
+| Schema (`lanes_data schema`, `live table`), domain subtype, `Db.Migration` (`Db.Migration.ofSchema`) | `MyApp/Schema.lean` (or `MyApp/Domain.lean` in small apps); optionally `migrations/000N_*.sql` |
 | Business transaction (`TxnM`) or read-only query (`QueryM`) | `MyApp/Domain.lean` or `MyApp/Domain/<Feature>.lean` |
 | Outbox worker, cron loop, verdict classifier | `MyApp/Jobs.lean` or `MyApp/Jobs/<Worker>.lean` |
 | External API client (e.g. Stripe) | `MyApp/Services/<Vendor>.lean` (its fake goes in `Tests/Fakes/<Vendor>.lean`) |

@@ -152,7 +152,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/ServerConfig.lean` | | Pure HTTP server configuration (`TlsConfig`, `ServerConfig`) and per-core gate budgeting, not a wire format |
 | `Lanes/Db/CountsMetrics.lean` | | An interface, not a format |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`LanesTests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
-| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). No server runs it (WebSocket routes are not in v0.1), so no live run |
+| `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). The server runs it for `Http.Endpoint.ws` routes (one live run in `LanesTests/WebSocket.lean`); no live run is compared with the oracle |
 | `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`LanesTests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |
 
