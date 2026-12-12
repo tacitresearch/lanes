@@ -526,3 +526,43 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Live.Reader.prune_safe_for_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Live.Reader.prune_safe_for_fresh
+
+-- Lanes.Services.Postgres.EngineStateSound
+/-- info: 'Lanes.Postgres.clampWaitMs_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.clampWaitMs_le
+
+/-- info: 'Lanes.Postgres.ResolverMap.lookupAndInc_positive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.ResolverMap.lookupAndInc_positive
+
+/-- info: 'Lanes.Postgres.ResolverMap.insertOrInc_positive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.ResolverMap.insertOrInc_positive
+
+/-- info: 'Lanes.Postgres.ResolverMap.decAndCheckLast_positive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.ResolverMap.decAndCheckLast_positive
+
+/-- info: 'Lanes.Postgres.ResolverMap.decAndCheckLast_true_erases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.ResolverMap.decAndCheckLast_true_erases
+
+/-- info: 'Lanes.Postgres.Wire.stepOpened_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepOpened_any
+
+/-- info: 'Lanes.Postgres.Wire.stepOpened_probing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepOpened_probing
+
+/-- info: 'Lanes.Postgres.Wire.stepReply_probe_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepReply_probe_accepts
+
+/-- info: 'Lanes.Postgres.Wire.stepReply_probe_rejects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepReply_probe_rejects
+
+/-- info: 'Lanes.Postgres.Wire.stepClose_opened' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_opened
+
+/-- info: 'Lanes.Postgres.Wire.stepClose_redial' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_redial
+
+/-- info: 'Lanes.Postgres.Wire.stepClose_failed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_failed
+
+/-- info: 'Lanes.Postgres.Wire.classifyShake_failed' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.classifyShake_failed

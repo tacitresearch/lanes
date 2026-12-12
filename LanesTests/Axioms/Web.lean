@@ -1280,3 +1280,66 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Auth.Rows.OAuthStates.pruneBefore_preserves_unexpired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.OAuthStates.pruneBefore_preserves_unexpired
+
+-- Lanes.Web.ServerConfigSound
+/-- info: 'Lanes.Http.ServerConfig.perCorePending_max_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ServerConfig.perCorePending_max_zero
+
+/-- info: 'Lanes.Http.ServerConfig.perCorePending_max_le' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ServerConfig.perCorePending_max_le
+
+/-- info: 'Lanes.Http.ServerConfig.perCorePending_max_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ServerConfig.perCorePending_max_pos
+
+/-- info: 'Lanes.Http.clampUInt32_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.clampUInt32_le
+
+-- Lanes.Web.Http.ClientSound
+/-- info: 'Lanes.Http.Client.joinChunks_eq' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.joinChunks_eq
+
+/-- info: 'Lanes.Http.Client.canDefer_false_of_ended' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Client.canDefer_false_of_ended
+
+/-- info: 'Lanes.Http.Client.canDefer_false_of_over_limit' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Client.canDefer_false_of_over_limit
+
+/-- info: 'Lanes.Http.Client.canDefer_true_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Client.canDefer_true_iff
+
+/-- info: 'Lanes.Http.Client.canDefer_resume_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.canDefer_resume_more
+
+/-- info: 'Lanes.Http.Client.isSafeToRetry_mutating_false' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Client.isSafeToRetry_mutating_false
+
+-- Lanes.Web.LiveStateSound
+/-- info: 'Lanes.Http.Live.StreamTable.startKey_postgres_watched_refused' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.startKey_postgres_watched_refused
+
+/-- info: 'Lanes.Http.Live.StreamTable.evict_erases_active' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.evict_erases_active
+
+/-- info: 'Lanes.Http.Live.StreamTable.evict_marks_gone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.evict_marks_gone
+
+/-- info: 'Lanes.Http.Live.StreamTable.takeOut_revoked_noop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.takeOut_revoked_noop
+
+/-- info: 'Lanes.Http.Live.StreamTable.createSub_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.createSub_bounded
+
+/-- info: 'Lanes.Http.Live.StreamTable.hydrateStateless_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.hydrateStateless_bounded
+
+/-- info: 'Lanes.Http.Live.StreamTable.closeSub_mismatch_noop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.closeSub_mismatch_noop
+
+/-- info: 'Lanes.Http.Live.StreamTable.pull_revoked_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_revoked_expired
+
+/-- info: 'Lanes.Http.Live.StreamTable.pull_mismatch_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_mismatch_denied
+
+/-- info: 'Lanes.Http.Response.readHead_empty_body' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.readHead_empty_body

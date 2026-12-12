@@ -524,6 +524,37 @@ theorem Response.readHead_ended (limit : Nat) (bytes : ByteArray) :
   · simp
   · simp
 
+private theorem readHeadFrom_empty_body (bytes : ByteArray) (fuel pos : Nat)
+    {response : Response} {stop : Nat}
+    (h : readHeadFrom bytes fuel pos = .done (some (response, stop))) :
+    response.body = ByteArray.empty := by
+  induction fuel generalizing pos with
+  | zero => simp [readHeadFrom] at h
+  | succ fuel ih =>
+    unfold readHeadFrom at h
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · split at h
+        · exact ih _ h
+        · simp only [Reading.done.injEq, Option.some.injEq, Prod.mk.injEq] at h
+          exact h.1 ▸ rfl
+
+/-- `Response.readHead` never attaches a response body, whatever the headers say (RFC 9110 §9.3.2). -/
+theorem Response.readHead_empty_body (limit : Nat) (bytes : ByteArray) (ended : Bool)
+    {response : Response} (h : Response.readHead limit bytes ended = .done (some response)) :
+    response.body = ByteArray.empty := by
+  unfold Response.readHead at h
+  split at h
+  · next r stop hfrom =>
+    split at h
+    · simp only [Reading.done.injEq, Option.some.injEq] at h
+      exact h ▸ readHeadFrom_empty_body bytes _ 0 hfrom
+    · simp at h
+  · simp at h
+  · split at h <;> simp at h
+
 namespace Response
 
 inductive Seen where

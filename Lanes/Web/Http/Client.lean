@@ -158,4 +158,22 @@ def isSafeToRetry (call : Call) : Bool :=
     | .get | .head | .options => true
     | .post | .put | .patch | .delete => false
 
+/-- Join accumulated reverse-ordered received chunks onto `base` with pre-allocated capacity `total`. -/
+def joinChunks (base : ByteArray) (revChunks : List ByteArray) (total : Nat) : ByteArray :=
+  if revChunks.isEmpty then base
+  else
+    let out := ByteArray.emptyWithCapacity total
+    let out := out ++ base
+    revChunks.reverse.foldl (fun acc c => acc ++ c) out
+
+/-- Whether the HTTP client reader can safely defer calling `Response.Reader.receive` until more
+bytes arrive: only for a fixed-length body still below `stop` or an EOF-delimited `.toEnd` body,
+never on EOF or past `limit`, and never while parsing heads, chunks, or trailers. -/
+def canDefer (seen : Response.Seen) (ended : Bool) (total limit : Nat) : Bool :=
+  if ended || limit < total then false
+  else match seen with
+    | .length stop => total < stop
+    | .toEnd => true
+    | .head _ _ | .chunks _ | .trailer _ _ => false
+
 end Lanes.Http.Client

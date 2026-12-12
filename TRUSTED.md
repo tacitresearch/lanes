@@ -217,6 +217,7 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
+`Lanes/Web/CoresTypes.lean`, 133 lines\
 `Lanes/Web/IO/Cores.lean`, 256 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 173 lines\
@@ -486,7 +487,7 @@ Trusted of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 436 lines
+`Lanes/Web/IO/Client.lean`, 404 lines
 
 - **Trusted:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -800,7 +801,7 @@ the store `main` chooses.
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 694 lines\
+`Lanes/Web/Http/Wire.lean`, 725 lines\
 `Lanes/Web/Http/Grammar.lean`, 75 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
@@ -839,15 +840,16 @@ the store `main` chooses.
 ### Unproved runtime and PostgreSQL state-machine modules
 
 `Lanes/Services/Postgres/EngineState.lean`, 208 lines\
-`Lanes/Web/LiveState.lean`, 516 lines\
-`Lanes/Web/CoresTypes.lean`, 133 lines\
-`Lanes/Web/ServerConfig.lean`, 106 lines
+`Lanes/Web/LiveState.lean`, 516 lines
 
-- **Does:** Pure state structures, step transitions, and configuration types extracted from the
-  PostgreSQL engine loop, live-route server hub, and per-core HTTP runtime (`IO/` shells).
-- **Trusted:** These modules have no proved soundness theorems yet; they are exercised by the live
-  PostgreSQL, live-route, and per-core HTTP test suites (`LanesTests/PostgresStore.lean`,
-  `LanesTests/PostgresCores.lean`, `LanesTests/LiveServe.lean`, `LanesTests/CoresLive.lean`).
+- **Does:** Pure state structures and step transitions extracted from the PostgreSQL engine loop
+  and live-route server hub (`IO/` shells).
+- **Trusted:** Partial lemmas cover `ResolverMap` positive refcounts, `Wire` failover/probe step
+  helpers, and selected `StreamTable` guards (`Lanes/Services/Postgres/EngineStateSound.lean`,
+  `Lanes/Web/LiveStateSound.lean`), but full post-state `WellFormed` invariants (heap ordering,
+  `revokeSession`, `attachSub`/`removeSub`/`expireCandidates`) are not yet proved; they are
+  exercised by `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean`, and
+  `LanesTests/LiveServe.lean`.
 - **Not tested:** Formal invariants over arbitrary interleavings of `EngineState` and
   `LiveState` transitions.
 
