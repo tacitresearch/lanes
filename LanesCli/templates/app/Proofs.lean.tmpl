@@ -82,6 +82,20 @@ theorem increment_commits_below {m : Moment} {db : {{Name}}Db}
   db_wp [{{Name}}Db.countsRef_getMap]
   cases hg : db.counts.get "main" <;> simpa [hg] using hlt
 
+/-- **An increment that commits adds one.** Below the limit, `increment` commits, answers the
+count of `"main"` plus one, stores that answer under `"main"`, and leaves every other row as it
+was. -/
+theorem increment_adds_one {m : Moment} {db : {{Name}}Db}
+    (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
+    (increment config).wpTotal (fun r db' =>
+      r = { name := "main",
+            value := ((db.counts.get "main").getD { name := "main", value := 0 }).value + 1 } ∧
+      db'.counts.get "main" = some r ∧
+      ∀ k, k ≠ "main" → db'.counts.get k = db.counts.get k) m db := by
+  unfold increment readCount
+  db_wp [{{Name}}Db.countsRef_getMap, {{Name}}Db.countsRef_setMap]
+  cases hg : db.counts.get "main" <;> simp_all
+
 theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : {{Name}}Db}
     (hge : ¬ ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
     (increment config).run m ids i db =

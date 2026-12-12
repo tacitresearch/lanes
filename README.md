@@ -144,6 +144,10 @@ theorem within_sql_always (config : Config) :
     (.of_commands rfl rfl (cmd_preserves config))
 ```
 
+An invariant says what never happens, and a command that wrote nothing would keep this one. What
+a command does is its own theorem: `Counter.increment_adds_one` proves that an increment below
+the limit commits, answers and stores the count plus one, and changes no other row.
+
 ---
 
 ## The verification ladder

@@ -466,7 +466,7 @@ What a person reads: the statements of the gated theorems and the definitions th
 ## Counter
 
 - The count never passes its limit: in every state `Check.Service.model` reaches of any requests through the router as served, with crashes and store calls failed or not answered, and in every database the store may hold running as SQL every transaction the application writes with (`Counter.spec`). proved: `Counter.within_always`, `Counter.within_sql_always`, `Counter.cmd_preserves`. tested: `examples/counter/Tests/Main.lean`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
-- An increment below the limit commits, and one at the limit aborts with the count unchanged. proved: `Counter.increment_commits_below`, `Counter.increment_aborts_at_limit`
+- An increment below the limit commits, answers the count of `"main"` plus one, stores it under `"main"` and leaves every other row as it was; one at the limit aborts with the count unchanged. proved: `Counter.increment_commits_below`, `Counter.increment_adds_one`, `Counter.increment_aborts_at_limit`
 - `GET /count` shows what is stored: run in `Http.Loopback` on any database, the live fragment's body is the view of what `readCount` reads from it. proved: `Counter.Web.count_shows`
 - A request of a state-changing method that is not from the application's origin is answered with no query and no transaction, whatever its path. proved: `Counter.Web.router_enforces_csrf`. tested: `examples/counter/Tests/Main.lean`
 - The database with no count in it has every count within the limit, and at its start the application's migration makes that table. proved: `Counter.first_keeps`. tested: `examples/counter/Tests/Main.lean`

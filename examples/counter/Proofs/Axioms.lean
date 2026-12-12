@@ -20,6 +20,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Counter.increment_commits_below' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counter.increment_commits_below
 
+/-- info: 'Counter.increment_adds_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counter.increment_adds_one
+
 /-- info: 'Counter.increment_aborts_at_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counter.increment_aborts_at_limit
 
