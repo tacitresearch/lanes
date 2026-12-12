@@ -1,19 +1,16 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Lanes
-import LanesTests.Shelf.Files
 import Lanes.Services.S3
+import Shelf.Domain
 
 /-!
-The edge of the shelf: typed `Router` with `ShelfExt` for S3 `HEAD` and OAuth sign-in,
-served on per-core event loops via `Http.Site.serve`.
+The edge of the shelf: idiomatic `AuthScheme` + `Access.required` / `Access.optional` with
+router-enforced CSRF and security headers, `OAuth.subRouter` for OIDC sign-in, direct-to-S3
+presigned POST uploads + presigned GET downloads, and in-route `RouteM.runCall` for S3 `HEAD`.
 -/
 
 namespace Shelf
 
-open Lanes Lanes.Db Lanes.Db.DbM Lanes.Http Std.Async
+open Lanes Lanes.Db Lanes.Db.DbM Lanes.Http
 open scoped Lanes.Html
 
 structure Settings where
@@ -48,7 +45,7 @@ def delete : Route (Nat × Unit) Unit := .post ("files" /> .append .nat (.seg "d
 
 end Routes
 
-/-! ## Sessions -/
+/-! ## Sessions & `AuthScheme` -/
 
 /-- A member is the identity's issuer and subject, which do not change, in characters a cookie
 and a header may hold. -/
@@ -59,11 +56,17 @@ def Settings.cookieName (s : Settings) : String := hostCookie "shelf-session" s.
 def cookie (s : Settings) (value : String) : Cookie :=
   { name := s.cookieName, value, secure := s.secure, sameSite := .lax }
 
-/-- Legacy header name tested by `EndToEnd.lean` to confirm client-sent headers are ignored. -/
-def storedHeader : String := "shelf-stored"
+def homeResp : Http.Response := .redirect (Routes.home.link ())
 
-def member? (s : Settings) (r : Http.Request) : Option Member :=
-  (r.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } (r.arrived_ms / 1000))
+/-- Router-enforced cookie authentication, CSRF binding, and origin checking. -/
+def shelfAuth (s : Settings) : AuthScheme ShelfDb Member String where
+  verify now_s req :=
+    ((req.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } now_s)).map fun who =>
+      { cred := who, source := .cookie who }
+  keys := some s.keys
+  origin := some s.origin
+  onUnauthenticated _ := homeResp
+  onForbidden _ := .text "forbidden\n" 403
 
 /-! ## The store -/
 
@@ -147,7 +150,7 @@ def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html 
 
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 
-/-! ## `Router` & external calls -/
+/-! ## `Router` & modelled external calls -/
 
 inductive ShelfCall where
   | headObject (file : Nat)
@@ -159,8 +162,6 @@ inductive ShelfReply where
 
 def page (html : Html) (status : Nat := 200) : Http.Response :=
   (Http.Response.html html.document status).noStore.noFraming
-
-def homeResp : Http.Response := .redirect (Routes.home.link ())
 
 def encode (s : Settings) : Answer → Http.Response
   | .shelf who files at_s => page (ShelfPage s who files at_s)
@@ -176,44 +177,28 @@ def onOutcome (s : Settings) : Db.Outcome String Answer → Http.Response
   | .unknown _ =>
     page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 504
 
-def checkSigned (s : Settings) (r : Http.Request) : Except Http.Response Member :=
-  match member? s r with
-  | none => .error homeResp
-  | some who =>
-    if r.sameOrigin s.origin && (r.field? "csrf").any (Auth.checkForm s.keys who) then .ok who
-    else .error (.text "forbidden\n" 403)
-
 def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
     Http.Router ShelfDb String ShelfCmd ShelfCall ShelfReply :=
-  let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
-  let sub : Http.SubRouter ShelfDb String ShelfCmd Unit Unit ShelfCall ShelfReply := {
+  let sub : Http.SubRouter ShelfDb String ShelfCmd Member Unit ShelfCall ShelfReply := {
+    auth := shelfAuth s
     endpoints := [
-      .read "home" Routes.home .anon openPolicy fun () () ctx () => do
-        match member? s ctx.request with
+      .read "home" Routes.home .optional none fun () () ctx who? => do
+        match who? with
         | some who =>
-          let res ← Http.RouteM.runQuery (list config who ctx.arrived_s)
+          let res ← Http.RouteM.runQuery (list config who.user ctx.arrived_s)
           return onOutcome s res
         | none => return page (SignedOut s),
-      .read "script" Routes.script .anon openPolicy fun () () _ () =>
+      .read "script" Routes.script .anon none fun () () _ () =>
         pure (Http.Response.ofText "text/javascript" script),
-      .write "begin" Routes.begin .anon openPolicy fun () () ctx () => do
-        match checkSigned s ctx.request with
-        | .error resp => return resp
-        | .ok who =>
-          return onOutcome s (← Http.RouteM.runCmd (.act (.begin who ctx.arrived_s))),
-      .write "uploaded" Routes.uploaded .anon openPolicy fun (file, ()) () ctx () => do
-        match checkSigned s ctx.request with
-        | .error resp => return resp
-        | .ok who =>
-          let size ← match ← Http.RouteM.runCall (.headObject file) 5000 with
-            | .answer (.headObject sz) => pure sz
-            | .answer (.oauth _) | .unknown => pure none
-          return onOutcome s (← Http.RouteM.runCmd (.act (.seen who (Int64.ofNat file) size))),
-      .write "delete" Routes.delete .anon openPolicy fun (file, ()) () ctx () => do
-        match checkSigned s ctx.request with
-        | .error resp => return resp
-        | .ok who =>
-          return onOutcome s (← Http.RouteM.runCmd (.act (.delete who (Int64.ofNat file))))
+      .write "begin" Routes.begin .required none fun () () ctx who => do
+        return onOutcome s (← Http.RouteM.runCmd (.act (.begin who.user ctx.arrived_s))),
+      .write "uploaded" Routes.uploaded .required none fun (file, ()) () ctx who => do
+        let size ← match ← Http.RouteM.runCall (.headObject file) 5000 with
+          | .answer (.headObject sz) => pure sz
+          | .answer (.oauth _) | .unknown => pure none
+        return onOutcome s (← Http.RouteM.runCmd (.act (.seen who.user (Int64.ofNat file) size))),
+      .write "delete" Routes.delete .required none fun (file, ()) () ctx who => do
+        return onOutcome s (← Http.RouteM.runCmd (.act (.delete who.user (Int64.ofNat file))))
     ]
   }
   let authSub := (OAuth.subRouter signIn
@@ -226,38 +211,5 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
       | .answer (.oauth r) => .answer r
       | .answer (.headObject _) | .unknown => .unknown
   (Http.Router.empty.mount sub).mount authSub
-
-/-! ## External call runner -/
-
-def head (s : Settings) (file : Nat) : IO (Option Nat) := do
-  let some key := S3.Key.of? (s.objectKey (Int64.ofNat file)) | return none
-  let answer ← try (S3.exchange s.bucket s.creds (.head key) { timeout_ms := 5000 }).block
-    catch _ => pure none
-  match answer with
-  | some (.found info) => return some info.size
-  | _ => return none
-
-def performCall (s : Settings) (signIn : OAuth.SignIn)
-    (req : ShelfCall) (deadline_ms : Nat) : IO (Rpc.Reply ShelfReply) := do
-  match req with
-  | .headObject file => return .answer (.headObject (← head s file))
-  | .oauth c =>
-    match ← signIn.performCall c deadline_ms with
-    | .answer r => return .answer (.oauth r)
-    | .unknown => return .unknown
-
-structure Deployment where
-  settings : Settings
-  config : Config := {}
-  server : Http.ServerConfig
-  signIn : OAuth.SignIn.Config
-
-/-- Serve the shelf on any store (memory, SQLite, or PostgreSQL). -/
-def start (store : Db.Store ShelfDb String) (d : Deployment) :
-    Async (Except (List String) Http.Running) := do
-  let signIn ← OAuth.SignIn.start d.signIn
-  let opts : Http.RouterOptions ShelfCall ShelfReply := { call := performCall d.settings signIn }
-  return .ok (← App.start (spec d.config) (router d.settings d.signIn d.config) store d.server
-    (opts := opts))
 
 end Shelf

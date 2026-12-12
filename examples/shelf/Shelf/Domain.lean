@@ -1,15 +1,11 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Lanes
 
 /-!
 # A shelf of files
 
 Typed schema (`lanes_data schema ShelfDb`), `TableMap`, and pure `QueryM` / `TxnM` operations.
-Members put files on a shared shelf and take their own off.
-This file is logic only: no IO, and no theorems.
+Members sign in via OAuth/OIDC, upload files directly to S3 via presigned POST forms, verify
+uploads with an in-route `HEAD` call, and delete only their own files.
 -/
 
 namespace Shelf
@@ -36,6 +32,9 @@ lanes_data schema ShelfDb where
 instance : Hashable ShelfDb where
   hash db := mixHash (hash db.uploads) (hash db.oauthStates)
 
+def migrations : List Db.Migration :=
+  [ Db.Migration.ofSchema "0001_initial" ShelfDb.schema ]
+
 abbrev ShelfQuery := QueryM ShelfDb String
 abbrev ShelfTxn := TxnM ShelfDb String
 
@@ -61,10 +60,6 @@ inductive Answer where
 structure Config where
   /-- Uploads on the shelf at once, begun or seen, at most `Scan.limit_max`. -/
   maxFiles : Nat := 100
-
-/-- The member a request is made as. -/
-def Request.who : Request → Member
-  | .list who _ | .begin who _ | .seen who .. | .delete who _ => who
 
 /-- The uploads on the shelf, at most `maxFiles`. -/
 def onShelf (config : Config) : ShelfQuery (List Upload) :=

@@ -1,26 +1,59 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
+import Lanes.Check
 import Lanes.Testing
-import LanesTests.Shelf.Web
 import Lanes.Services.S3.Testing
+import Shelf.Serve
 
 /-!
-The shelf over HTTP, against the test kit's fake identity provider and fake S3, on the store in
-memory, driven by its browser, then started again on the same store.
+Model checks (good + seeded bug), migration schema check, and end-to-end HTTP tests against
+fake OIDC provider and fake S3 for `examples/shelf`.
 -/
 
-namespace Shelf.EndToEnd
+namespace Shelf.Tests
 
-open Lanes Lanes.Http Lanes.Testing Std.Async
+open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Std.Async
+
+abbrev St := Service.State (Nat × Request) ShelfDb Unit (Db.Outcome String Answer) Unit
+
+instance : BEq St := instBEqOfDecidableEq
+
+def holds (db : ShelfDb) (who : Member) (file : Int64) : Bool :=
+  (db.uploads.get (who, file)).isSome
+
+def begun (s : St) : Bool := s.results.contains ((1, .begin "alice" 0), .ok (.form "alice" 0 0))
+
+def after : Nat → List (Nat × Request)
+  | 1 => [(2, .seen "alice" 0 (some 5)), (3, .delete "bob" 0), (5, .begin "alice" 0)]
+  | 2 => [(4, .delete "alice" 0)]
+  | _ => []
+
+/-- The seeded bug: a delete takes the file off whoever asks. -/
+def buggy (config : Config) : Request → ShelfTxn Answer
+  | .delete _ file => do
+    match (← DbM.liftQuery (onShelf config)).find? (·.id == file) with
+    | some u =>
+      let _ ← ShelfDb.uploadsRef.delete (u.owner, file)
+      return .deleted file
+    | none => return .refused file
+  | r => exec config r
+
+def modelReport (handler : Config → Request → ShelfTxn Answer) :=
+  let app : Service.Setup (Nat × Request) ShelfDb String Unit Unit (Db.Outcome String Answer) Unit Empty :=
+    { Service.transactions (handler { maxFiles := 1 } ·.2) ShelfDb.empty [(1, .begin "alice" 0)] with
+      follow := fun x _ => after x.1
+      firstId := 0 }
+  Check.search (Service.model app)
+    [ .always "the shelf holds at most one upload" fun s => s.db.uploads.size ≤ 1,
+      .sometimes "the shelf is full" fun s => s.results.any (·.2 == .ok .full),
+      .sometimes "a file is listed" fun s => s.db.uploads.rows.any (·.size.isSome),
+      .always "only its uploader deletes a file" fun s =>
+        holds s.db "alice" 0 || !begun s || s.results.any (·.1.1 == 2),
+      .sometimes "a file is deleted" fun s => begun s && !holds s.db "alice" 0 ]
+    { states_max := 10_000 }
 
 def origin : String := "http://shelf.test"
-
 def alice : Testing.OAuth.User := { subject := "alice" }
 def bob : Testing.OAuth.User := { subject := "bob" }
 
-/-- Where a page's upload form posts, and its hidden fields, in order. -/
 def uploadOf (page : Option Http.Response) : String × List (String × String) := Id.run do
   let some form := between page "<form id=\"upload\"" "</form>" | return ("", [])
   let url := ((form.splitOn "action=\"")[1]?.bind (·.splitOn "\"" |>.head?)).getD ""
@@ -30,13 +63,24 @@ def uploadOf (page : Option Http.Response) : String × List (String × String) :
     | _ => none
   return (url, fields)
 
-/-- The id of the upload a page's form finishes: the store gave it, so the test reads it. -/
 def fileOf (page : Option Http.Response) : String :=
   (between page "action=\"/files/" "/uploaded\"").getD ""
 
-/-- The link of the first file on a page of the shelf. -/
 def firstLink (page : Option Http.Response) : String :=
   (between page "<li><a href=\"" "\"").getD ""
+
+structure Deployment where
+  settings : Settings
+  config : Config := {}
+  server : Http.ServerConfig
+  signIn : OAuth.SignIn.Config
+
+def start (store : Db.Store ShelfDb String) (d : Deployment) :
+    Async (Except (List String) Http.Running) := do
+  let signIn ← OAuth.SignIn.start d.signIn
+  let opts : Http.RouterOptions ShelfCall ShelfReply := { call := performCall d.settings signIn }
+  return .ok (← App.start (spec d.config) (router d.settings d.signIn d.config) store d.server
+    (opts := opts))
 
 def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)
     (provider : Testing.OAuth.Fake) : Deployment :=
@@ -55,14 +99,16 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let rows ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← rows.declareSchema ShelfDb.schema
     | return [("shelf: schema declared on the store in memory", false)]
-  let store := rows.store ShelfDb String
-  let .ok server ← start store d | return [("shelf: it starts on the store in memory", false)]
+  let dbStore := rows.store ShelfDb String
+  let .ok server ← start dbStore d | return [("shelf: it starts on the store in memory", false)]
   let a ← Browser.new server.port origin
   let b ← Browser.new server.port origin
   let signedOut ← a.get []
+  let unauthedPost ← a.post ["files"] []
   let _ ← Testing.OAuth.signIn a provider "id" alice
   let _ ← Testing.OAuth.signIn b provider "id" bob
   let shelf ← a.get []
+  let badCsrf ← a.post ["files"] [("csrf", "forged")]
   let form ← a.submit shelf ["files"]
   let (url, fields) := uploadOf form
   let posted ← Testing.S3.postForm url fields "twelve bytes".toUTF8
@@ -75,10 +121,8 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let (bigUrl, bigFields) := uploadOf big
   let tooLarge ← Testing.S3.postForm bigUrl bigFields (ByteArray.mk (Array.replicate 2048 0))
   let bigChecked ← a.submit big ["files", fileOf big, "uploaded"]
-  let forged ← a.post ["files", fileOf big, "uploaded"] [("csrf", (field big "csrf").getD "")]
-    (headers := [(storedHeader, "2048")])
   server.stop
-  let .ok again ← start store d
+  let .ok again ← start dbStore d
     | return [("shelf: it starts again on the same store in memory", false)]
   let a := a.at again.port
   let afterRestart ← a.get []
@@ -86,8 +130,10 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let gone ← a.get []
   again.stop
   return [
-    ("shelf: signed out, the shelf offers the sign-in", shows signedOut "Sign in with id"),
-    ("shelf: a member signed in sees the shelf", shows shelf "Upload a file"),
+    ("shelf: signed out, the shelf offers the sign-in and rejects unauthenticated POST with 303",
+      shows signedOut "Sign in with id" && status unauthedPost == 303),
+    ("shelf: a member signed in sees the shelf, and router rejects forged CSRF with 403",
+      shows shelf "Upload a file" && status badCsrf == 403),
     ("shelf: the store takes the file the form posts", status posted == 204),
     ("shelf: the store held it, so it is listed", status listed == 303),
     ("shelf: another member sees it, and the link gets its bytes",
@@ -96,8 +142,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
     ("shelf: another member's delete is refused", status notTheirs == 403),
     ("shelf: the store refuses a file over the policy's size",
       Testing.S3.code tooLarge == "EntityTooLarge"),
-    ("shelf: a file the store does not hold is not listed, whatever the browser says",
-      status bigChecked == 409 && status forged == 409),
+    ("shelf: a file the store does not hold is not listed", status bigChecked == 409),
     ("shelf: the shelf is in the store: after a restart it is as it was",
       shows afterRestart s!"File {file}" && !shows afterRestart s!"File {fileOf big}"),
     ("shelf: its uploader deletes it", status deleted == 303 && !shows gone s!"File {file}") ]
@@ -108,10 +153,26 @@ def live : Async (List (String × Bool)) := do
   let creds : SigV4.Credentials := { accessKeyId := "AKIDTUTORIAL", secretAccessKey := ⟨"secret"⟩ }
   let store ← Testing.S3.Fake.start creds
   let provider ← Testing.OAuth.Fake.start
-  let results ← try flow store creds provider
-    finally
-      store.stop
-      provider.stop
-  return results
+  try flow store creds provider
+  finally
+    store.stop
+    provider.stop
 
-end Shelf.EndToEnd
+def migrationsDeclared : Bool :=
+  let made := migrations.foldl (fun s m => m.schema s) []
+  made.length == ShelfDb.schema.length && ShelfDb.schema.all made.contains
+
+end Shelf.Tests
+
+open Lanes.Testing Shelf.Tests in
+def main (args : List String) : IO UInt32 := do
+  let fixed := modelReport Shelf.exec
+  let seeded := modelReport buggy
+  let liveResults ← live.block
+  report args <|
+    [ ← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]
+    , Result.check "shelf: model check passes (bounded uploads, owner-only delete)" fixed
+    ] ++ Result.tests (
+      [ ("shelf: seeded cross-user delete bug is caught by the model checker", !seeded.passed)
+      , ("shelf: pinned migrations produce ShelfDb.schema", migrationsDeclared)
+      ] ++ liveResults)

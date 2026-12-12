@@ -29,7 +29,8 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
 | Row-backed sessions & login windows (`Auth.Rows`), Argon2id passwords, bearer API & rate limits | `rookery` |
-| OAuth 2.0 / OpenID Connect sign-in & WebSocket RFC 6455 protocol library | `LanesTests/OAuth.lean`, `LanesTests/Shelf/`, `LanesTests/WebSocket.lean` |
+| OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `RouteM.runCall` | `shelf` |
+| WebSocket RFC 6455 protocol library | `LanesTests/WebSocket.lean` |
 | Stateless multi-replica `/_lanes/live` SSE updates (`docs/LIVE.md`) | `counter`, `chat`, `rookery` |
 
 ## Testing a front end

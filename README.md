@@ -58,6 +58,7 @@ Every package in `examples/` is standalone (`lake build --wfail && lake test`, o
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, keyset pagination, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, scheduled jobs, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
 | **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
+| **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `RouteM.runCall` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
 | **Cloud & infra integrations** | Opt-in `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` with proved S3 presigned/multipart, OAuth state, and wire codecs | `Lanes/Services/README.md` |
 
 ### What application code looks like

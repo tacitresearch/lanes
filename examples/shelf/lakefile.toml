@@ -1,0 +1,30 @@
+name = "shelf"
+version = "0.1.0"
+defaultTargets = ["Shelf", "Proofs", "shelf"]
+testDriver = "check"
+enableArtifactCache = true
+restoreAllArtifacts = true
+
+[[require]]
+name = "lanes"
+path = "../.."
+
+[[lean_lib]]
+name = "Shelf"
+globs = ["Shelf.+"]
+
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[lean_exe]]
+name = "shelf"
+root = "Main"
+
+[[lean_exe]]
+name = "check"
+root = "Tests.Main"
