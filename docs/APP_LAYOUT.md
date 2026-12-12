@@ -45,8 +45,15 @@ my-app/
 │   └── Main.lean           # `lake test` entrypoint (`check`)
 ├── lakefile.toml
 ├── AGENTS.md
+├── SPEC.md                 # Generated receipt: commands, migrations, routes, theorem statements
 └── TRUST.md
 ```
+
+`SPEC.md` is written by `lake exe lanesReach --app . --receipt --write` from the built modules and
+is not edited by hand: `lake exe lanesReach --app .` fails when it differs from the build. Commit
+it with the change that moved it and review its diff, which is what the application guarantees:
+the statement of each gated theorem, the propositions it names, each command and row-changing
+migration with its theorems, and each route with its method, path and whether a login is required.
 
 ## Optional slots by service shape
 
@@ -81,6 +88,7 @@ examples"; verified guarantees and limits in `TRUST.md`). Keep only the slots yo
 | Environment loading, DB driver choice, `main` | `Main.lean` |
 | Theorem (`DbM.Preserves`, `App.Spec.invariant_sql`, `Migration.Keeps`, `RouterSound`) | `Proofs/<Feature>.lean` + one gate line in `Proofs/Axioms.lean` |
 | Model check, `Find.Db` search, `Http.Loopback` test, live test | `Tests/Main.lean` or `Tests/{Model,Web,Live}.lean` |
+| A changed theorem statement, command, row-changing migration, or route | The above, then `lake exe lanesReach --app . --receipt --write` and the `SPEC.md` diff in the same commit |
 
 ## Static assets and Lake's artifact cache
 

@@ -42,7 +42,7 @@ only proves the agent agreed with itself.
 | **Contracts** | Request & response types | By construction: fail-closed route auth, read-only `GET`, CSRF and body limits. Stated and proved per app: data invariants, isolation, read confidentiality |
 | **Concurrency** | Manual locks, ad-hoc retries, raw SQL | Pure `QueryM`/`TxnM` run as `SERIALIZABLE` transactions (isolation assumed of the database, SQL text oracle-tested) + proved lease-fenced outbox & idempotency keys |
 | **Trust boundary** | Entire app, ORM, middleware, and mocks | Thin IO runtime, C bindings, SQL text, and SQL engine (`TRUST.md`), mechanically isolated from pure logic |
-| **Human review** | Every handler, query, migration, and test | The statements of your theorems and the invariants they name, route access policies, migrations, IO adapters, and `TRUST.md` |
+| **Human review** | Every handler, query, migration, and test | The app's generated `SPEC.md` (the statements of your theorems and the invariants they name, each route's access, commands, and row-changing migrations), IO adapters, and `TRUST.md` |
 
 ---
 
@@ -209,6 +209,11 @@ against a model of the store and its faults, not against the IO runtime or a rea
    theorem about each one that changes or drops rows, and does not judge which invariant the
    theorem names. Each top-level write transaction needs a gated theorem stating that it commits
    (`DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits`); under which condition, and with what result, is not judged.
+   What those checks read is committed as the application's `SPEC.md`: theorem statements without
+   proofs, commands, row-changing migrations, and each route with its method, path and whether a
+   login is required. `lake exe lanesReach --app <dir> --receipt --write` writes it, and the gate
+   fails when it differs from the build, so a change of what the application guarantees is in a
+   reviewed diff.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).
@@ -272,6 +277,7 @@ lake exe lanes new my-app --dir ../my-app   # scaffolds App, Proofs, Tests, migr
 lake test                                            # Loopback, Find.Db, Check.search, live suites
 scripts/lean-goals --daemon Proofs/Domain.lean 42    # millisecond LSP proof goals
 lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
+lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md after a guarantee changed
 ```
 
 ---
