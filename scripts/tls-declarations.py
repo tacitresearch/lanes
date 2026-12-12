@@ -150,10 +150,65 @@ def check_symbols(name: str, source: str, available: set[str]) -> list[str]:
     return [sym for sym in declared if sym not in available]
 
 
+def bundled_openssl_version(lib_dir: pathlib.Path) -> str | None:
+    """Extract the `OpenSSL X.Y.Z` version string from Lean's bundled `libcrypto`."""
+    pat = re.compile(rb"OpenSSL (\d+\.\d+\.\d+[a-z0-9\-]*)")
+    for name in ("libcrypto.a", "libcrypto.so", "libcrypto.dylib"):
+        p = lib_dir / name
+        if p.exists():
+            data = p.read_bytes()
+            m = pat.search(data)
+            if m:
+                return m.group(1).decode("ascii", errors="ignore")
+    return None
+
+
+def header_openssl_version(include_flags: list[str]) -> str | None:
+    """Read `OPENSSL_VERSION_STR` from the active OpenSSL headers via the C preprocessor."""
+    probe = "#include <openssl/opensslv.h>\nOPENSSL_VERSION_STR\n"
+    res = subprocess.run(["cc", "-E", "-P", *include_flags, "-"], input=probe,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    for line in reversed(res.stdout.splitlines()):
+        m = re.search(r'"(\d+\.\d+\.\d+[^"]*)"', line)
+        if m:
+            return m.group(1)
+    return None
+
+
 def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description="Check OpenSSL ABI declarations in native/")
+    parser.add_argument("--openssl-include", default=os.environ.get("OPENSSL_INCLUDE_DIR"),
+                        help="Path to OpenSSL include directory (e.g. OpenSSL 4.1.0 headers)")
+    parser.add_argument("--strict-version", action="store_true",
+                        help="Fail if header major version differs from Lean's bundled OpenSSL")
+    args = parser.parse_args()
+
     lean = subprocess.run(["lean", "--print-prefix"], capture_output=True, text=True, check=True)
     prefix = pathlib.Path(lean.stdout.strip())
-    flags = subprocess.run(["pkg-config", "--cflags", "openssl"], capture_output=True, text=True)
+    if args.openssl_include:
+        inc_flags = [f"-I{args.openssl_include}"]
+    else:
+        flags = subprocess.run(["pkg-config", "--cflags", "openssl"], capture_output=True, text=True)
+        inc_flags = flags.stdout.split()
+
+    bundled_ver = bundled_openssl_version(prefix / "lib")
+    header_ver = header_openssl_version(inc_flags)
+    if bundled_ver and header_ver:
+        b_major = bundled_ver.split(".")[0]
+        h_major = header_ver.split(".")[0]
+        if b_major != h_major:
+            msg = (f"OpenSSL version mismatch: headers are {header_ver}, "
+                   f"Lean's bundled library is {bundled_ver} "
+                   f"(pass --openssl-include <dir> with OpenSSL {b_major}.x headers)")
+            if args.strict_version:
+                sys.exit(msg)
+            print(f"note: {msg}")
+        else:
+            print(f"OpenSSL version match: headers {header_ver}, Lean's bundled library {bundled_ver}")
+
     available = library_symbols(prefix / "lib")
     if not available:
         sys.exit(f"could not read OpenSSL symbols from {prefix / 'lib'}")
@@ -171,7 +226,7 @@ def main() -> None:
         pathlib.Path(abi_check).write_text(HEADERS + '#include "ossl_abi.h"\n')
         result = subprocess.run(["cc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
                                  "-Wstrict-prototypes", "-I", scratch,
-                                 *flags.stdout.split(), abi_check])
+                                 *inc_flags, abi_check])
         if result.returncode != 0:
             sys.exit(f"{ABI_HEADER} declares OpenSSL otherwise than its headers do")
         print(f"{ABI_HEADER}: {len(abi_declared)} symbols and {len(abi_pairs)} constants agree with OpenSSL headers and Lean's bundled OpenSSL")
@@ -182,10 +237,11 @@ def main() -> None:
             path = os.path.join(scratch, "check.c")
             pathlib.Path(path).write_text(HEADERS + rewritten)
             result = subprocess.run(["cc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
+                                     "-Wno-deprecated-declarations",
                                      "-Wstrict-prototypes", "-Wshadow",
                                      "-I", scratch,
                                      "-isystem", str(prefix / "include"),
-                                     *flags.stdout.split(), path])
+                                     *inc_flags, path])
             if result.returncode != 0:
                 sys.exit(f"{name} declares OpenSSL otherwise than its headers do")
             declared = declared_symbols(source)

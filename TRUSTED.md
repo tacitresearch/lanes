@@ -219,10 +219,10 @@ Trusted of every C file (`native/`):
 
 `Lanes/Web/IO/Cores.lean`, 256 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 171 lines\
-`Lanes/Web/IO/Cores/Types.lean`, 94 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 173 lines\
+`Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 766 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 768 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -478,7 +478,7 @@ Trusted of every C file (`native/`):
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 155 lines
+`Lanes/Web/IO/Ops.lean`, 159 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -675,12 +675,7 @@ the store `main` chooses.
 - **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
   a request and of a connection that opens, the pool's refusal and a checkout that expires, a
   fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
-  On tasks, no mutant covers these three.
-  - That a driver gives `isolationOf` of the transaction's effect to `LiveStage`, whose first
-    request then opens at it (`LiveStage.advance_begins`, `LanesTests/PostgresAttempt.lean`).
-    Read committed differs only when two calls interleave so that each writes what the other
-    read. A test cannot arrange that through handlers whose transactions run whole, and the
-    oracle's three calls at once find it only by chance.
+  On tasks, no mutant covers these two.
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which
     `Conn.reusable` refuses, so the pool closes it and no test can tell.

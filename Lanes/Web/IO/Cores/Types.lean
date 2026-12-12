@@ -72,9 +72,11 @@ def Shared.inFlight (shared : Shared) : BaseIO Nat :=
   return (← Shared.sum shared.inflight) + (← shared.offloaded.get)
 
 def Shared.probe (shared : Shared) : BaseIO Ops.Probe := do
+  let offloaded ← shared.offloaded.get
   return { stopping := (← shared.phase.get) == .stopping
            connections := (← shared.held).sum
-           inflight := ← shared.inFlight }
+           inflight := (← Shared.sum shared.inflight) + offloaded
+           offloaded }
 
 /-- The cores of a server on loops: `ServerConfig.cores`, or when that is `0` as many as the
 process has CPUs. -/

@@ -319,6 +319,8 @@ structure Stats (bounds : List Nat) where
   /-- Requests a connection refused itself, by status: `400`, `408`, `413`, `414`, `431`, `501`
   and `505`. -/
   refusals : List (Nat × Nat) := []
+  /-- Offloaded calls whose request deadline passed before completion. -/
+  offloadExpired : Nat := 0
 
 namespace Stats
 
@@ -337,13 +339,17 @@ def unaccept (s : Stats bounds) : Stats bounds :=
 def refusal (status : Nat) (s : Stats bounds) : Stats bounds :=
   { s with refusals := bumpKey status s.refusals }
 
+def offloadExpire (s : Stats bounds) : Stats bounds :=
+  { s with offloadExpired := s.offloadExpired + 1 }
+
 /-- The counts of two cores of one server, as one. -/
 @[no_expose] def add (a b : Stats bounds) : Stats bounds :=
   { requests := b.requests.foldl (fun l (k, n) => addKey k n l) a.requests
     latency := a.latency.add b.latency
     refused := a.refused + b.refused
     unaccepted := a.unaccepted + b.unaccepted
-    refusals := b.refusals.foldl (fun l (k, n) => addKey k n l) a.refusals }
+    refusals := b.refusals.foldl (fun l (k, n) => addKey k n l) a.refusals
+    offloadExpired := a.offloadExpired + b.offloadExpired }
 
 end Stats
 
@@ -352,6 +358,9 @@ structure Gauges where
   connections : Nat
   inflight : Nat
   ready : Bool
+  /-- Offloaded calls currently queued or running (including timed-out work still holding a slot
+  within `offload_max`). -/
+  offloaded : Nat := 0
 
 def families {bounds : List Nat} (s : Stats bounds) (g : Gauges) : List Metrics.Family :=
   [ { name := "lanes_http_requests_total", help := "Requests answered, by method and status class."
@@ -361,6 +370,12 @@ def families {bounds : List Nat} (s : Stats bounds) (g : Gauges) : List Metrics.
       series := .histogram bounds [([], s.latency)] },
     { name := "lanes_http_requests_in_flight", help := "Requests the runtime has taken and not answered."
       series := .gauge [([], g.inflight)] },
+    { name := "lanes_http_offload_in_flight"
+      help := "Offloaded jobs queued or running (including timed-out jobs still holding a slot)."
+      series := .gauge [([], g.offloaded)] },
+    { name := "lanes_http_offload_expired_total"
+      help := "Offloaded calls whose deadline passed before completion."
+      series := .counter [([], s.offloadExpired)] },
     { name := "lanes_http_connections", help := "Connections open."
       series := .gauge [([], g.connections)] },
     { name := "lanes_http_connections_refused_total", help := "Connections closed for want of room."
@@ -543,10 +558,11 @@ structure Probe where
   stopping : Bool
   connections : Nat
   inflight : Nat
+  offloaded : Nat := 0
 
 /-- Convert a server probe and readiness flag into metrics gauges. -/
 def Probe.gauges (probe : Probe) (ready : Bool) : Gauges :=
-  { connections := probe.connections, inflight := probe.inflight, ready }
+  { connections := probe.connections, inflight := probe.inflight, ready, offloaded := probe.offloaded }
 
 /-- Extract a validated W3C `traceparent` header when `traceContext` is enabled. -/
 def traceParentOf? (config : OpsConfig) (request : Request) : Option String :=

@@ -67,6 +67,10 @@ def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
   if ops.config.accessLog.isOn then
     ops.config.accessLog.write (Refused.line { time_ms := ← Clock.wallMsOrZero, status })
 
+/-- An offloaded call expired before its work finished. -/
+def offloadExpired (ops : Ops) : BaseIO Unit := do
+  if ops.config.counting then ops.stats.modify (·.offloadExpire)
+
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
   return { stopping := probe.stopping || (← ops.draining.get) }
 

@@ -534,6 +534,7 @@ private def expireCalls (core : Core) : BaseIO Unit := do
     core.calls.set calls
     if let some (_, expired, _, cancelled) := waiter then
       cancelled.set true
+      core.ops.offloadExpired
       expired
 
 def drain (core : Core) : BaseIO Unit := do
@@ -709,6 +710,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
     let calls ← IO.mkRef {}
     let callDeadlines ← IO.mkRef TimerQueue.empty
     let landed ← IO.mkRef #[]
+    let ops ← root.part
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -724,13 +726,13 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
       now_ms := now_ms.get, wall_ms := wall_ms.get
       offloadCancellable := offloadCancellableWith shared.phase shared.offloaded shared.jobs
         config.offload_max config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed
-        wake waker holders }
+        wake waker holders ops.offloadExpired }
     let core : Core := {
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
       active := ← IO.mkRef {}, streams := ← IO.mkRef {}, entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
       conn := config.conn
       gate := { config.gate with pending_max := config.perCorePending_max cores }
-      ops := ← root.part, served := ← make place
+      ops, served := ← make place
       waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}
       deadlines := ← IO.mkRef TimerQueue.empty, deadlineAt := ← IO.mkRef {}
       held := ← IO.mkRef 0, feedEnded := ← IO.mkRef listener.isSome
