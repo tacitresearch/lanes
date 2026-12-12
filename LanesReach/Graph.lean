@@ -23,6 +23,9 @@ are production. The spec, in five lines:
   the application's own definitions: its theorems may name any library definition.
 - `unproved-spec`: when an application has gated theorems, every reached judged executable
   `App.Spec` definition is a subject of at least one gated theorem (`unprovedSpecs`).
+- `unkept-migration`: when an application has gated theorems, every reached judged executable
+  definition that names a migration operation that changes or drops rows (`rowChangingMigrations`)
+  is a subject of a gated theorem whose statement names `Migration.Keeps` (`unkeptMigrations`).
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -341,6 +344,54 @@ def Facts.unprovedSpecs (f : Facts) (a : Analysis) (gated : List Name)
         if returnsHead info.type specHead then
           found := found.push c
   return found.qsort (·.toString < ·.toString)
+
+/-- The migration operations, and the builders of one, that change or drop the rows a database
+holds. A migration of none of them (`createTable`, `createSequence`, an index) leaves every row as
+it was. -/
+def rowChangingMigrations : List Name :=
+  [`Lanes.Db.MigrationOp.dropTable, `Lanes.Db.MigrationOp.renameTable,
+   `Lanes.Db.MigrationOp.addColumn, `Lanes.Db.MigrationOp.dropColumn,
+   `Lanes.Db.MigrationOp.transformRows, `Lanes.Db.MigrationOp.rawSql,
+   `Lanes.Db.Migration.addColumn, `Lanes.Db.Migration.ofRawSql]
+
+/-- Those whose SQL text the application writes itself, beside a Lean function it says the text
+computes: the two are compared by tests only. -/
+def rawMigrations : List Name :=
+  [`Lanes.Db.MigrationOp.transformRows, `Lanes.Db.MigrationOp.rawSql, `Lanes.Db.Migration.ofRawSql]
+
+/-- A reached definition of the application that names a row-changing migration operation, with
+the gated theorems that state `Migration.Keeps` of it. -/
+structure RowMigration where
+  definition : Name
+  ops : Array Name
+  keptBy : Array Name
+  deriving BEq, Repr
+
+/-- Each reached executable definition of the application that directly names one of `ops`, with
+the theorems of `gated` whose statement names `keeps` and is about that definition. A migration
+runs at start, outside `App.Spec`'s alphabet: only such a theorem carries an invariant across it
+(`App.Spec.invariant_sql_after_migration`). -/
+def Facts.rowMigrations (f : Facts) (a : Analysis) (gated : List Name)
+    (keeps : Name := `Lanes.Db.Migration.Keeps) (ops : List Name := rowChangingMigrations) :
+    Array RowMigration := Id.run do
+  let replaced := csimpReplacements f.env
+  let keepers := gated.filter (f.mentionsPrefix keeps)
+  let mut found := #[]
+  for (c, _) in a.reached do
+    if f.judged c && f.executable c then
+      let named := (refs f.env replaced c).filter ops.contains
+      unless named.isEmpty do
+        let named := named.foldl (fun acc n => if acc.contains n then acc else acc.push n) #[]
+        let keptBy := keepers.filter fun t => (f.subjects t).contains c
+        found := found.push ⟨c, named.qsort (·.toString < ·.toString), keptBy.toArray⟩
+  return found.qsort (·.definition.toString < ·.definition.toString)
+
+/-- The row-changing migrations no gated theorem states `Migration.Keeps` of. Empty when `gated`
+is empty: an application that claims nothing claims nothing of its migrations. -/
+def Facts.unkeptMigrations (f : Facts) (a : Analysis) (gated : List Name)
+    (keeps : Name := `Lanes.Db.Migration.Keeps) (ops : List Name := rowChangingMigrations) :
+    Array RowMigration :=
+  if gated.isEmpty then #[] else (f.rowMigrations a gated keeps ops).filter (·.keptBy.isEmpty)
 
 /-- The production declarations of the judged modules that an importer can name: Lean gives a
 declaration outside a `public section`, or marked `private`, a private name. -/
