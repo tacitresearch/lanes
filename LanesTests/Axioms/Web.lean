@@ -1307,6 +1307,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Client.canDefer_true_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Client.canDefer_true_iff
 
+/-- info: 'Lanes.Http.Client.canDefer_resume_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Client.canDefer_resume_more
+
 /-- info: 'Lanes.Http.Client.isSafeToRetry_mutating_false' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Client.isSafeToRetry_mutating_false
 

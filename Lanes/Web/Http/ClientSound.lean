@@ -56,6 +56,15 @@ theorem canDefer_true_iff (seen : Response.Seen) (ended : Bool) (total limit : N
       | chunks _ => simp at h
       | trailer _ _ => simp at h
 
+theorem canDefer_resume_more (body : Bool) (limit : Nat) (bytes : ByteArray) (ended : Bool)
+    (seen : Response.Seen) (h : canDefer seen ended bytes.size limit = true) :
+    Response.resume body limit bytes ended seen = (.more, seen) := by
+  rcases canDefer_true_iff seen ended bytes.size limit h with ⟨rfl, hle, hseen⟩
+  have hnotlt : ¬ limit < bytes.size := Nat.not_lt.mpr hle
+  rcases hseen with ⟨stop, rfl, hlt⟩ | rfl
+  · simp [Response.resume, Response.look, hnotlt, hlt]
+  · simp [Response.resume, Response.look, hnotlt]
+
 theorem isSafeToRetry_mutating_false (call : Call) (hnotHead : call.headOnly = false)
     (hmut : call.request.method ∈ [Method.post, .put, .patch, .delete]) :
     isSafeToRetry call = false := by

@@ -161,7 +161,7 @@ Every rung runs against your **real production definitions**:
 1. **Auditable TCB & anti-bypass gates:** `#print axioms` gates forbid `sorry` and custom axioms.
    `lake exe lanes lint` isolates pure logic from IO, keeps verification code out of production
    binaries, and locks every `unsafe`, `partial`, `@[extern]`, and C file to its line count in
-   `TRUSTED.md` (about 13,000 lines as `lake exe lanes stats` prints it). `lake exe lanesReach --app`
+   `TRUSTED.md` (about 14,000 lines as `lake exe lanes stats` prints it). `lake exe lanesReach --app`
    verifies that proved definitions actually run from `main` and nothing bypasses `App.Spec`.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python

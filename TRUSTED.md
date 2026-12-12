@@ -842,6 +842,22 @@ the store `main` chooses.
   and SQLite 3.52.0 in the oracle and parity suites (`LanesTests/Oracle/Service/Db.lean`,
   `LanesTests/Oracle/Service/Edges.lean`, `LanesTests/Sqlite/Sql.lean`, `LanesTests/StoreParity.lean`).
 
+### Unproved runtime and PostgreSQL state-machine modules
+
+`Lanes/Services/Postgres/EngineState.lean`, 208 lines\
+`Lanes/Web/LiveState.lean`, 516 lines
+
+- **Does:** Pure state structures and step transitions extracted from the PostgreSQL engine loop
+  and live-route server hub (`IO/` shells).
+- **Trusted:** Partial lemmas cover `ResolverMap` positive refcounts, `Wire` failover/probe step
+  helpers, and selected `StreamTable` guards (`Lanes/Services/Postgres/EngineStateSound.lean`,
+  `Lanes/Web/LiveStateSound.lean`), but full post-state `WellFormed` invariants (heap ordering,
+  `revokeSession`, `attachSub`/`removeSub`/`expireCandidates`) are not yet proved; they are
+  exercised by `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean`, and
+  `LanesTests/LiveServe.lean`.
+- **Not tested:** Formal invariants over arbitrary interleavings of `EngineState` and
+  `LiveState` transitions.
+
 ### What pure code decides is not listed
 
 The decisions the entries above perform are pure Lean, proved or tested, so no entry holds
