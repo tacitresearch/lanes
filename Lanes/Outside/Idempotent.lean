@@ -37,11 +37,6 @@ structure Keyed (K Q : Type) where
   request : Q
   deriving DecidableEq, Repr, Hashable
 
-/-- Vendor idempotency-key retention window (e.g. Stripe retains keys for 24 hours = 86,400,000 ms). -/
-structure Retention where
-  ttl_ms : Nat
-  deriving DecidableEq, Repr, Hashable
-
 /-- An effect the service may have had. -/
 structure Slot (K Q A : Type) where
   key : Option K
@@ -342,5 +337,153 @@ theorem expire_allows_duplicate (inner : Rpc.Server S Q A E) (refusal : A → Bo
     intro slot _
     by_cases hk : slot.key = some k <;> simp [hk]
   omega
+
+/-- Per-key scoped retention invariant for `serverWithExpiry`: every slot's `(key, request)`
+satisfies `good`, and for every key `k` in the active retention set `live`, at most one slot
+carries `some k` and any such slot is still `retained`. Unlike global `Holds`, expiring an
+unrelated key `k'` with `¬ live k'` preserves `HoldsFor good live`. -/
+def HoldsFor (good : Option K × Q → Prop) (live : K → Prop) (d : State K Q A S) : Prop :=
+  (∀ r ∈ requests d, good r) ∧
+  (∀ k, live k → (d.slots.filter (·.key == some k)).length ≤ 1) ∧
+  (∀ slot ∈ d.slots, ∀ k, slot.key = some k → live k → slot.retained = true)
+
+theorem serverWithExpiry_holdsFor_receive {good : Option K × Q → Prop} {live : K → Prop}
+    (inner : Rpc.Server S Q A E) (refusal : A → Bool) {d : State K Q A S}
+    {call : Rpc.Call (Keyed K Q)} (h : HoldsFor good live d)
+    (hcall : good (call.request.key, call.request.request)) :
+    HoldsFor good live ((serverWithExpiry inner refusal).receive d call) := by
+  simp only [serverWithExpiry, server]
+  split
+  · exact h
+  · next hholder =>
+    refine ⟨?_, ?_, ?_⟩
+    · intro r hr
+      simp only [requests, List.map_append, List.map_cons, List.map_nil, List.mem_append,
+        List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · exact h.1 r hr
+      · exact hcall
+    · intro k hk
+      simp only [List.filter_append, List.filter_cons, List.filter_nil, List.length_append]
+      by_cases hkeq : call.request.key = some k
+      · have hzero : (d.slots.filter (·.key == some k)).length = 0 := by
+          rw [List.length_eq_zero_iff, List.filter_eq_nil_iff]
+          intro slot hslot hmatch
+          simp only [holder, hkeq, Option.bind_some, List.findIdx?_eq_none_iff] at hholder
+          have hkey : slot.key = some k := by simpa using hmatch
+          have hret := h.2.2 slot hslot k hkey hk
+          have := hholder slot hslot
+          simp [hkey, hret] at this
+        simp [hkeq, hzero]
+      · have hneq : (call.request.key == some k) = false := beq_false_of_ne hkeq
+        simp only [hneq, Bool.false_eq_true, ↓reduceIte, List.length_nil, Nat.add_zero]
+        exact h.2.1 k hk
+    · intro slot hslot k hkey hk
+      simp only [List.mem_append, List.mem_singleton] at hslot
+      rcases hslot with hslot | rfl
+      · exact h.2.2 slot hslot k hkey hk
+      · rfl
+
+theorem serverWithExpiry_holdsFor_answer {good : Option K × Q → Prop} {live : K → Prop}
+    (inner : Rpc.Server S Q A E) (refusal : A → Bool) {d d' : State K Q A S} {call : Nat} {a : A}
+    (h : HoldsFor good live d)
+    (hanswer : (serverWithExpiry inner refusal).answer d call a = some d') :
+    HoldsFor good live d' := by
+  simp only [serverWithExpiry, server] at hanswer
+  split at hanswer
+  · simp at hanswer
+  · next r _ =>
+    split at hanswer
+    · obtain rfl := Option.some.inj hanswer; exact h
+    · split at hanswer
+      · simp at hanswer
+      · split at hanswer
+        · simp at hanswer
+        · next slot hslot =>
+          split at hanswer
+          · split at hanswer
+            · obtain rfl := Option.some.inj hanswer; exact h
+            · simp at hanswer
+          · obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hanswer
+            have hkeys : (d.slots.set r.slot { slot with result := some a }).map (·.key) =
+                d.slots.map (·.key) := by
+              have hn : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
+              have hsl : d.slots[r.slot] = slot := (List.getElem?_eq_some_iff.mp hslot).2
+              rw [List.map_set]
+              have hget : (d.slots.map (·.key))[r.slot]'(by simpa using hn) = slot.key := by simp [hsl]
+              rw [← hget, List.set_getElem_self]
+            refine ⟨?_, ?_, ?_⟩
+            · rw [requests_set hslot]; exact h.1
+            · intro k hk
+              have hlen : ((d.slots.set r.slot { slot with result := some a }).filter (·.key == some k)).length =
+                  (d.slots.filter (·.key == some k)).length := by
+                have h1 : ∀ l : List (Slot K Q A), (l.filter (·.key == some k)).length =
+                    ((l.map (·.key)).filter (· == some k)).length := by
+                  intro l; rw [List.filter_map, List.length_map]; rfl
+                rw [h1, h1, hkeys]
+              rw [hlen]
+              exact h.2.1 k hk
+            · intro sl hsl k hkey hk
+              rcases List.mem_or_eq_of_mem_set hsl with hmem | rfl
+              · exact h.2.2 sl hmem k hkey hk
+              · exact h.2.2 slot (List.mem_of_getElem? hslot) k hkey hk
+
+omit [DecidableEq Q] [DecidableEq A] in
+/-- Expiring an unrelated key `k'` (`¬ live k'`) preserves `HoldsFor good live`. -/
+theorem serverWithExpiry_holdsFor_expire {good : Option K × Q → Prop} {live : K → Prop}
+    {d : State K Q A S} {k' : K} (h : HoldsFor good live d) (hn : ¬ live k') :
+    HoldsFor good live (expire d k') := by
+  have hreq : requests (expire d k') = requests d := by
+    simp only [requests, expire, List.map_map]
+    apply List.map_congr_left
+    intro slot _
+    by_cases hk : slot.key = some k' <;> simp [hk]
+  refine ⟨?_, ?_, ?_⟩
+  · rw [hreq]; exact h.1
+  · intro k hk
+    have hlen : ((expire d k').slots.filter (·.key == some k)).length =
+        (d.slots.filter (·.key == some k)).length := by
+      simp only [expire, List.filter_map, List.length_map]
+      congr 1
+      apply List.filter_congr
+      intro slot _
+      by_cases hk' : slot.key = some k' <;> simp [hk']
+    rw [hlen]
+    exact h.2.1 k hk
+  · intro slot hslot k hkey hk
+    simp only [expire, List.mem_map] at hslot
+    obtain ⟨sl, hsl, rfl⟩ := hslot
+    by_cases hkeq : sl.key = some k'
+    · simp only [hkeq, beq_self_eq_true, ↓reduceIte] at hkey
+      obtain rfl := Option.some.inj hkey
+      exact (hn hk).elim
+    · have hne : (sl.key == some k') = false := beq_false_of_ne hkeq
+      simp only [hne, Bool.false_eq_true, ↓reduceIte] at hkey ⊢
+      exact h.2.2 sl hsl k hkey hk
+
+omit [DecidableEq Q] [DecidableEq A] in
+/-- Per-key at-most-once guarantee under finite retention: for any key `k` still in `live`, at most
+one slot is of a request `p` picks, even while unrelated keys `k' ≠ k` expire. -/
+theorem HoldsFor.at_most_once {good : Option K × Q → Prop} {live : K → Prop}
+    {d : State K Q A S} (h : HoldsFor good live d) (p : Q → Bool) (k : K) (hk_live : live k)
+    (hk : ∀ r, good r → p r.2 = true → r.1 = some k) :
+    (d.slots.filter (p ·.request)).length ≤ 1 := by
+  have hsub : (d.slots.filter (p ·.request)).length ≤ (d.slots.filter (·.key == some k)).length := by
+    have hle : ∀ l : List (Slot K Q A), (∀ slot ∈ l, p slot.request = true → slot.key = some k) →
+        (l.filter (p ·.request)).length ≤ (l.filter (·.key == some k)).length := by
+      intro l hl
+      induction l with
+      | nil => simp
+      | cons s rest ih =>
+        have ih' := ih fun x hx => hl x (List.mem_cons_of_mem _ hx)
+        by_cases hp : p s.request = true
+        · have hsk : s.key = some k := hl s List.mem_cons_self hp
+          simp only [List.filter_cons, hp, ↓reduceIte, hsk, beq_self_eq_true, List.length_cons]
+          omega
+        · simp only [List.filter_cons, hp, Bool.false_eq_true, ↓reduceIte]
+          by_cases hsk : (s.key == some k) = true <;> simp [hsk] <;> omega
+    exact hle d.slots fun slot hslot hp =>
+      hk (slot.key, slot.request) (h.1 _ (List.mem_map.mpr ⟨slot, hslot, rfl⟩)) hp
+  exact Nat.le_trans hsub (h.2.1 k hk_live)
 
 end Lanes.Outside.Idempotent
