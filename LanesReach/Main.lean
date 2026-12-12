@@ -23,8 +23,12 @@ namespace Lanes.Reach
 
 structure Args where
   app : Option String := none
-  /-- Print a human-auditable verification receipt for `--app <dir>`. -/
+  /-- Print the receipt of `--app <dir>` (`LanesReach/Receipt.lean`). -/
   receipt : Bool := false
+  /-- With `receipt`: write it to `<dir>/SPEC.md`, printing nothing. -/
+  write : Bool := false
+  /-- With `receipt`: fail when `<dir>/SPEC.md` is not it, printing the first line that differs. -/
+  check : Bool := false
   /-- Print the library's report. -/
   library : Bool := false
   /-- In the report, the roots are the server and what an importer can name. -/
@@ -44,17 +48,23 @@ structure Args where
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach --app <dir> [--receipt] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
+  "lanesReach --app <dir> [--receipt [--write | --check]] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
   | [], a =>
     if a.fixture || a.names || a.app.isSome != a.library then
       if a.receipt && a.app.isNone then
         .error "lanesReach: `--receipt` requires `--app <dir>`"
+      else if (a.write || a.check) && !a.receipt then
+        .error "lanesReach: `--write` and `--check` require `--receipt`"
+      else if a.write && a.check then
+        .error "lanesReach: give one of `--write` and `--check`"
       else .ok a
     else .error "lanesReach: give one of `--app <dir>`, `--library`, `--names` and `--fixture`"
   | "--app" :: dir :: rest, a => parseArgs rest { a with app := some dir }
   | "--receipt" :: rest, a => parseArgs rest { a with receipt := true }
+  | "--write" :: rest, a => parseArgs rest { a with write := true }
+  | "--check" :: rest, a => parseArgs rest { a with check := true }
   | "--library" :: rest, a => parseArgs rest { a with library := true }
   | "--public-roots" :: rest, a => parseArgs rest { a with publicRoots := true }
   | "--only" :: path :: rest, a => parseArgs rest { a with only := some path }
@@ -120,6 +130,13 @@ def library (root : System.FilePath) : IO Package := do
     gated := ← gatesOf root gateFiles
     scope := { production := libraryProduction, own := libraryOwn, judged := libraryProduction } }
 
+/-- The package's name as a `lakefile.toml` gives it: its first `name = "…"` line. -/
+def packageName (lakefile : String) : Option String :=
+  (lakefile.splitOn "\n").findSome? fun line =>
+    match (line.trimAscii.toString.splitOn "\"") with
+    | [key, name, ""] => if key.trimAscii.toString == "name =" then some name else none
+    | _ => none
+
 /-- An application in `dir`: served from its `main`, with its gates in `Proofs/Axioms.lean`, and
 every module outside its proofs and tests production. -/
 def application (root : System.FilePath) (dir : String) : IO Package := do
@@ -128,8 +145,11 @@ def application (root : System.FilePath) (dir : String) : IO Package := do
   let modules := sources.map moduleName
   let production := (sources.filter fun f => !Lint.isProofFile (System.FilePath.mk f)).map moduleName
   let gateFiles := sources.filter (·.endsWith "Axioms.lean")
+  -- Its name is its package's, whatever path it was given by: `--app .` names no directory.
+  let name := ((← Generated.readIfExists (appRoot / "lakefile.toml")).bind packageName).getD
+    ((System.FilePath.mk dir).fileName.getD dir)
   return {
-    name := (System.FilePath.mk dir).fileName.getD dir
+    name
     searchPath := [appRoot / ".lake" / "build" / "lib" / "lean", root / ".lake" / "build" / "lib" / "lean"]
     sources := [appRoot, root]
     imports := modules
@@ -425,6 +445,10 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
   let served := analyse facts package.roots package.gated
   let withUses := analyse facts (package.roots ++ siteFacts.uses.toList) package.gated
   let listed := facts.report withUses
+  let trusted := "### The fixture's section\n`LanesReach/Fixture/App.lean`, 10 lines\n"
+    ++ "### Not reached\n`LanesReach/Fixture/Nothing.lean`, 5 lines\n"
+  let siteReceipt ← Receipt.render (some trusted) site.name site.gated siteFacts ofSite
+  let siteReceiptAgain ← Receipt.render (some trusted) site.name site.gated siteFacts ofSite
   let specTy := Expr.forallE `cfg (.const `Nat [])
     (.mdata {} (mkApp3 (.const `Lanes.App.Spec []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
@@ -508,13 +532,79 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           parsed == [("Foo", [("Lanes/A.lean", 10), ("native/a.c", 20)]), ("Bar", [("Lanes/B.lean", 5)])] &&
             (Lanes.Cli.parseReceipt []).toOption == some "." &&
             (Lanes.Cli.parseReceipt ["--app", "examples/counter"]).toOption == some "examples/counter" &&
-            (Lanes.Cli.parseReceipt ["--app"]).toOption.isNone)]
+            (Lanes.Cli.parseReceipt ["--app"]).toOption.isNone),
+        ("receipt: `--write` and `--check` need `--receipt`, and are not given together",
+          let parsed := fun (flags : List String) =>
+            (parseArgs (["--app", "x"] ++ flags) {}).toOption.map fun a => (a.receipt, a.write, a.check)
+          parsed ["--receipt"] == some (true, false, false)
+            && parsed ["--receipt", "--write"] == some (true, true, false)
+            && parsed ["--receipt", "--check"] == some (true, false, true)
+            && parsed ["--write"] == none && parsed ["--check"] == none
+            && parsed ["--receipt", "--write", "--check"] == none
+            && (parseArgs ["--receipt"] {}).toOption.isNone),
+        ("receipt: an application is named by its lakefile, not by the path it was given by",
+          packageName "# An app\nname = \"counter\"\n\n[[lean_lib]]\nname = \"Counter\"\n" == some "counter"
+            && packageName "[[lean_lib]]\n" == none),
+        ("receipt: a docstring's first line that says something, and none of an empty one",
+          Receipt.docFirstLine "\n  The count stays in bounds.\nMore.\n" == some "The count stays in bounds."
+            && Receipt.docFirstLine "The count stays\nin bounds." == some "The count stays …"
+            && Receipt.docFirstLine " \n" == none),
+        ("receipt: a route's line has its method, paths under the mount, name, access and a CSRF "
+          ++ "check that is off",
+          Receipt.pathText [] == "/" && Receipt.pathText [] true == "/*"
+            && Receipt.pathText [.lit "api", .lit "posts", .hole "int64"] == "/api/posts/:int64"
+            && Receipt.pathText [.lit "files"] true == "/files/*"
+            && ({ name := some "home", method := "GET", paths := ["/"], login := some false }
+                  : Receipt.RouteLine).text == "GET `/` (`home`): no login required"
+            && ({ name := some "hook", method := "POST", paths := ["/a", "/b"], login := some true,
+                  csrfOff := true } : Receipt.RouteLine).text
+                == "POST `/a`, `/b` (`hook`): login required, CSRF check off"
+            && ({ name := none, method := "?", paths := ["?"], login := none }
+                  : Receipt.RouteLine).text == "? `?`: access not read"),
+        ("receipt: `SPEC.md` is stale at its first line that differs, past either end too, and "
+          ++ "when there is none",
+          Receipt.firstDifference "a\nb\n" "a\nb\n" == none
+            && Receipt.firstDifference "a\nb\n" "a\nc\n" == some (2, some "b", some "c")
+            && Receipt.firstDifference "a" "a\nb" == some (2, none, some "b")
+            && Receipt.firstDifference "a\nb" "a" == some (2, some "b", none)
+            && Receipt.staleHint "examples/x" (some "a\n") "a\n" == none
+            && Receipt.staleHint "examples/x" (some "a\nold\n") "a\nnew\n" == some
+                ("line 2 is not the receipt's\n  - old\n  + new\n  run `lake exe lanesReach "
+                  ++ "--app examples/x --receipt --write` and commit it")
+            && (Receipt.staleHint "examples/x" none "a\n").any (·.startsWith "there is no `SPEC.md`")),
+        ("receipt: the same text on each run, with the gated statements and their docstrings, no "
+          ++ "timing and no count of lines",
+          siteReceipt == siteReceiptAgain
+            && siteReceipt.startsWith ("\n".intercalate (Receipt.header "site"))
+            && (siteReceipt.splitOn "- `LanesReach.Fixture.page_serve`: What `page` serves.\n").length == 2
+            && (siteReceipt.splitOn "Eq (LanesReach.Fixture.page n)").length == 2
+            && (siteReceipt.splitOn "- The fixture's section\n").length == 2
+            && (siteReceipt.splitOn " ms").length == 1
+            && (siteReceipt.splitOn " lines").length == 1)]
     ++ twinsFixture ++ (← lintFixture) ++ Names.fixture
   for (name, ok) in results do
     IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
   unless results.all (·.2) do
+    IO.println siteReceipt
     IO.println s!"  {repr ofSite.unrun}\n  {siteFacts.uses}\n  {repr listed.proved}\n  {listed.unused}"
   return if results.all (·.2) then 0 else 1
+
+/-- Where an application's receipt is committed, in its directory. -/
+def receiptFile : String := "SPEC.md"
+
+/-- The library's directory, from where its built `Lanes` module is
+(`<library>/.lake/build/lib/lean/Lanes.olean`): the gate runs from a checkout of the library and
+from an application that requires it. -/
+def libraryDir : IO (Option System.FilePath) := do
+  let olean ← try findOLean `Lanes catch _ => return none
+  return olean.parent >>= (·.parent) >>= (·.parent) >>= (·.parent) >>= (·.parent)
+
+/-- The receipt of a loaded application, with the library's `TRUST.md` for the sections reached. -/
+def receiptText (package : Package) (facts : Facts) (analysis : Analysis) : IO String := do
+  let trusted ← match ← libraryDir with
+    | some dir => Generated.readIfExists (dir / "TRUST.md")
+    | none => pure none
+  Receipt.render trusted package.name package.gated facts analysis
 
 /-- The gate on the application in `dir`. -/
 def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
@@ -559,6 +649,11 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       s!"unwitnessed-command: `{cmd.definition}` is a write transaction reached from `main`, and \
         no gated theorem about it says that it commits (`DbM.wpTotal` or `DbM.commits`): a \
         command that always aborts keeps every invariant", "unwitnessed-command", ""⟩]
+  -- A committed receipt is what the build says: a guarantee does not change outside a diff.
+  if let some committed ← Generated.readIfExists (root / dir / receiptFile) then
+    let generated ← receiptText package facts analysis
+    if let some hint := Receipt.staleHint dir (some committed) generated then
+      findings := findings ++ [⟨s!"{dir}/{receiptFile}", hint, "stale-receipt", ""⟩]
   let unrun := analysis.unrun.toList
   let failed := unrun.length + findings.length
   if args.json then
@@ -597,12 +692,22 @@ def names (root : System.FilePath) : IO UInt32 := do
     {(← IO.monoMsNow) - start} ms"
   return if findings.isEmpty then 0 else 1
 
-/-- Print the human-auditable verification receipt for the application in `dir`. -/
-def receipt (root : System.FilePath) (dir : String) : IO UInt32 := do
+/-- The receipt of the application in `dir`: printed, written to its `SPEC.md` with `--write`, or
+compared with it with `--check`, which fails when they differ or there is none. -/
+def receipt (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   let package ← application root dir
   let facts ← load package
-  let analysis := analyse facts package.roots package.gated
-  let text ← Receipt.render root dir package.name package.gated facts analysis
+  let text ← receiptText package facts (analyse facts package.roots package.gated)
+  let file := root / dir / receiptFile
+  if args.write then
+    IO.FS.writeFile file text
+    return 0
+  if args.check then
+    match Receipt.staleHint dir (← Generated.readIfExists file) text with
+    | some hint =>
+      IO.println s!"[stale-receipt] {dir}/{receiptFile}: {hint}"
+      return 1
+    | none => return 0
   IO.print text
   return 0
 
@@ -612,7 +717,7 @@ def run (args : Args) : IO UInt32 := do
   if args.names then return ← names root
   match args.app with
   | some dir =>
-    if args.receipt then receipt root dir
+    if args.receipt then receipt root dir args
     else gate root dir args
   | none => report (← library root) (← (← examples root).mapM (application root)) args
 

@@ -37,7 +37,8 @@ jobs:
   # Whether the change touches anything but prose: when a pull request or a merge queue's group
   # changes only documentation, `compile` still builds and lints (the lint checks the docs' links
   # and the generated files), and the other jobs are skipped. A push to main and a run by hand
-  # check everything. `examples/counter`'s Markdown must match `LanesCli/templates/app`, so it is
+  # check everything. `examples/counter`'s Markdown must match `LanesCli/templates/app`, and an
+  # example's `SPEC.md` must be the receipt `lanesReach --app` writes of its build, so they are
   # code.
   changes:
     runs-on: ubuntu-latest
@@ -62,7 +63,7 @@ jobs:
             *) echo "code=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           prose='^(docs/.*|.*\.md|\.github/ISSUE_TEMPLATE/.*|LICENSE|.*\.(png|svg|jpg))$'
-          code='^(examples/counter/.*|LanesCli/templates/.*)$'
+          code='^(examples/counter/.*|examples/[^/]+/SPEC\.md|LanesCli/templates/.*)$'
           if [ -n "$changed" ] && ! grep -vE "$prose" <<<"$changed" | grep -q . \
               && ! grep -qE "$code" <<<"$changed"; then
             echo "Only documentation changed: the jobs after compile are skipped."
@@ -283,7 +284,8 @@ jobs:
             (cd "$package" && lake build --wfail)
             echo "::endgroup::"
           done
-      - name: Each package's theorems are about what its main serves
+      # The gate also fails when the package's `SPEC.md` is not the receipt of this build.
+      - name: Each package's theorems are about what its main serves, and its SPEC.md is current
         env:
           PACKAGES: ${{ matrix.packages }}
         run: |
@@ -345,7 +347,7 @@ jobs:
         with:
           path: examples/rookery/.lake/build
           key: ${{ steps.lean.outputs.system-key }}
-      - name: Its theorems are about what its main serves
+      - name: Its theorems are about what its main serves, and its SPEC.md is current
         working-directory: ${{ github.workspace }}
         run: lake exe lanesReach --app examples/rookery
       - name: PostgreSQL (the distribution's version)

@@ -31,8 +31,9 @@ Usage:
   lanes stats
       Print the total no committed file holds: trusted lines.
   lanes receipt [--app <dir>]
-      Print a 1-page human-auditable verification receipt (App.Spec write set, routers, gated
-      theorem kernel types without tactic code, and reachable TRUST.md footprint).
+      Print the application's receipt, which its SPEC.md holds: commands, migrations, routes,
+      gated theorem statements without proofs, and the TRUST.md sections reached
+      (`lake exe lanesReach --app <dir> --receipt --write` writes SPEC.md, `--check` compares).
   lanes schema <ddl|diff|check|help> [args...]
       Generate canonical DDL for built-in framework tables, diff SQL files, or validate
       migrations (including `-- lanes: no-transaction` directives for CONCURRENTLY).

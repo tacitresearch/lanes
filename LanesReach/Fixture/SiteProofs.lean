@@ -4,6 +4,9 @@ import LanesReach.Fixture.Site
 
 namespace LanesReach.Fixture
 
+/-- What `page` serves.
+
+Its second paragraph is not in a receipt. -/
 theorem page_serve (n : Nat) : page n = serve n + client n := rfl
 
 theorem orphan_eq (n : Nat) : orphan n = n + 2 := rfl

@@ -7,20 +7,95 @@ import LanesCli.Lint
 import LanesReach.Graph
 
 /-!
-# Verification Receipt (`lanes receipt --app <dir>`)
+# The receipt of an application (`lanesReach --app <dir> --receipt`)
 
-Prints a concise, human-auditable summary of a built Lanes application directly from Lean's
-compiled `Environment`:
-1. Closed write alphabet (`App.Spec` values reached from `main` and write-set bypass status).
-2. HTTP surface (routers, sub-routers, and endpoints reached from `main`, noting `.anon` / `.write`).
-3. Every `#print axioms`-gated theorem's **actual kernel type** (hypotheses + conclusion, zero
-   tactics) plus the local `Prop`-valued invariant definitions they reference.
-4. The exact `TRUST.md` sections and line counts actually reached by `main`.
+What a person reads of a built application in place of its proofs, from Lean's compiled
+`Environment`: its `App.Spec`s and commands with the theorems that say they commit, its
+row-changing migrations with their `Migration.Keeps` theorems, each router with its routes, the
+statement of every `#print axioms`-gated theorem with the invariant definitions it names, and the
+sections of `TRUST.md` that `main` reaches.
+
+The text is the same on every run of one build: no timing, no path outside the application, no
+count that an edit of the library alone changes, and every list in a fixed order. So it is
+committed as `<dir>/SPEC.md` (`--write`) and compared (`--check`, and the gate of `--app <dir>`):
+a change of what the application guarantees is a line of a reviewed diff.
+
+Nothing of the application is run. A router's routes are read by reducing its value in the
+kernel's way (`Meta.whnf`) to its list of endpoints, with its arguments left as variables.
 -/
 
 open Lean Lanes.Cli
 
 namespace Lanes.Reach.Receipt
+
+/-- The first line of a docstring that says something, with `…` after it when its paragraph goes
+on past it in the middle of a sentence. -/
+def docFirstLine (doc : String) : Option String :=
+  match ((doc.splitOn "\n").map (·.trimAscii.toString)).dropWhile (·.isEmpty) with
+  | [] => none
+  | line :: rest =>
+    let cut := rest.head?.any (!·.isEmpty) && !line.endsWith "." && !line.endsWith ".**"
+    some (if cut then line ++ " …" else line)
+
+/-- One segment of a route's path. -/
+inductive Seg where
+  | lit (text : String)
+  /-- A segment that is parsed: a number, or any text. -/
+  | hole (kind : String)
+  deriving BEq, Repr
+
+/-- `/api/posts/:int64`, with `/*` after it when the route takes every path under it. -/
+def pathText (segs : List Seg) (wild : Bool := false) : String :=
+  let parts := segs.map fun
+    | .lit text => text
+    | .hole kind => s!":{kind}"
+  let path := "/" ++ "/".intercalate parts
+  if !wild then path else if parts.isEmpty then "/*" else path ++ "/*"
+
+/-- One route of a router, read from the router's value. -/
+structure RouteLine where
+  /-- The endpoint's name, when it is written as a literal. -/
+  name : Option String
+  method : String
+  paths : List String
+  /-- Whether the router refuses a request with no login; `none` when that was not read. -/
+  login : Option Bool
+  /-- The method changes data and the route's policy turns the CSRF check off. -/
+  csrfOff : Bool := false
+  deriving BEq, Repr
+
+def RouteLine.text (r : RouteLine) : String :=
+  let who := match r.login with
+    | some true => "login required"
+    | some false => "no login required"
+    | none => "access not read"
+  let paths := ", ".intercalate (r.paths.map fun p => s!"`{p}`")
+  let name := match r.name with
+    | some name => s!" (`{name}`)"
+    | none => ""
+  s!"{r.method} {paths}{name}: {who}" ++ (if r.csrfOff then ", CSRF check off" else "")
+
+/-- Where `committed` first differs from `generated`: the line's number from 1, and the line of
+each, `none` past its end. -/
+def firstDifference (committed generated : String) : Option (Nat × Option String × Option String) :=
+  let rec go (n : Nat) : List String → List String → Option (Nat × Option String × Option String)
+    | [], [] => none
+    | a :: as, b :: bs => if a == b then go (n + 1) as bs else some (n, some a, some b)
+    | a :: _, [] => some (n, some a, none)
+    | [], b :: _ => some (n, none, some b)
+  go 1 (committed.splitOn "\n") (generated.splitOn "\n")
+
+/-- What to say when `SPEC.md` is not the receipt: the first line that differs, and the fix.
+`none` when it is the receipt. -/
+def staleHint (dir : String) (committed : Option String) (generated : String) : Option String :=
+  let fix := s!"run `lake exe lanesReach --app {dir} --receipt --write` and commit it"
+  match committed with
+  | none => some s!"there is no `SPEC.md`: {fix}"
+  | some text =>
+    (firstDifference text generated).map fun (n, old, new) =>
+      let side := fun (mark : String) (line : Option String) =>
+        s!"\n  {mark} {line.getD "(no line)"}"
+      s!"line {n} is not the receipt's{side "-" old}{side "+" new}\n  {fix}"
 
 private def modulePath (m : Name) : String :=
   Layers.pathOf (m.toString (escape := false))
@@ -61,18 +136,24 @@ def parseTrustedSections (text : String) : List (String × List (String × Nat))
           go rest cur files acc
   go (text.splitOn "\n") none [] []
 
-/-- Format a kernel `Expr` cleanly as a single or compact string. -/
-private def ppType (env : Environment) (e : Expr) : IO String := do
-  let context : Core.Context := { fileName := "<lanesReceipt>", fileMap := default, maxHeartbeats := 0 }
-  let act : MetaM String := do
-    withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
-      let fmt ← Meta.ppExpr e
-      return fmt.pretty (width := 100)
+/-- Run `act` on the built modules: `none` when it fails or takes too long. A recursive function
+is unfolded to its recursor: the equations Lean unfolds it by otherwise are in an extension that
+is not loaded. -/
+private def runMeta {α : Type} (env : Environment) (act : MetaM α) : IO (Option α) := do
+  let context : Core.Context :=
+    { fileName := "<lanesReceipt>", fileMap := default, maxHeartbeats := 400000000 }
   try
-    let (s, _) ← (act.run' {}).toIO context { env }
-    return s
-  catch _ =>
-    return toString e
+    let act := withOptions (·.setBool `smartUnfolding false) act
+    let (a, _) ← (act.run' {}).toIO context { env }
+    return some a
+  catch _ => return none
+
+/-- A kernel term as text, wrapped at 100 columns. -/
+private def ppType (env : Environment) (e : Expr) : IO String := do
+  let act : MetaM String :=
+    withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
+      return (← Meta.ppExpr e).pretty (width := 100)
+  return (← runMeta env act).getD (toString e)
 
 /-- Check whether `e` returns an application of `target`, unfolding reducible `abbrev` heads up to 4 steps. -/
 private def returnsHeadUnfolded (env : Environment) (e : Expr) (target : Name) : Bool :=
@@ -108,185 +189,277 @@ private def referencedInvariants (facts : Facts) (thmType : Expr) : List Name :=
         | _ => false
     | none => false
 
-/-- Check whether `e` or any app-owned definition it transitively references mentions `target`. -/
-private def exprMentionsTransitive (env : Environment) (e : Expr) (target : Name) : Bool :=
-  let rec go (fuel : Nat) (work : List Expr) (seen : Std.HashSet Name) : Bool :=
-    match fuel, work with
-    | 0, _ | _, [] => false
-    | fuel' + 1, cur :: rest =>
-      let found := cur.foldConsts false fun c acc => acc || c == target
-      if found then true
-      else
-        let next := cur.foldConsts (#[] : Array Name) fun c acc =>
-          if seen.contains c then acc else acc.push c
-        let (seen', more) := next.foldl (init := (seen, rest)) fun (s, w) c =>
-          let s := s.insert c
-          match moduleOf env c with
-          | some m =>
-            if m.getRoot != `Lanes && m.getRoot != `LanesTests then
-              match env.find? c with
-              | some (.defnInfo d) => (s, d.value :: w)
-              | _ => (s, w)
-            else (s, w)
-          | none => (s, w)
-        go fuel' more seen'
-  go 256 [e] {}
+private def binderIndex (type : Expr) (field : Name) : Option Nat :=
+  let rec go (i : Nat) : Expr → Option Nat
+    | .forallE n _ body _ => if n == field then some i else go (i + 1) body
+    | _ => none
+  go 0 type
 
-/-- Render the full human-auditable receipt for a built application. -/
-def render (root : System.FilePath) (dir : String) (appName : String) (gated : List Name)
+/-- The field `field` of a structure's value, reduced to its constructor. -/
+private def field? (e : Expr) (field : Name) : MetaM (Option Expr) := do
+  let e ← Meta.whnf e
+  let some ctor := e.getAppFn.constName? | return none
+  let some (.ctorInfo info) := (← getEnv).find? ctor | return none
+  return (binderIndex info.type field).bind (e.getAppArgs[·]?)
+
+/-- The elements of a list's value, at most `fuel` of them. -/
+private def listOf (fuel : Nat) (e : Expr) : MetaM (Option (List Expr)) := do
+  match fuel with
+  | 0 => return none
+  | fuel + 1 =>
+    let e ← Meta.whnf e
+    match e.getAppFn.constName?, e.getAppArgs with
+    | some `List.nil, _ => return some []
+    | some `List.cons, #[_, head, tail] => return (← listOf fuel tail).map (head :: ·)
+    | _, _ => return none
+
+private def stringOf (e : Expr) : MetaM (Option String) := do
+  match ← Meta.whnf e with
+  | .lit (.strVal s) => return some s
+  | _ => return none
+
+private def stringsOf (e : Expr) : MetaM (Option (List String)) := do
+  let some elems ← listOf 256 e | return none
+  return (← elems.mapM stringOf).mapM id
+
+private def segOf (e : Expr) : MetaM (Option Seg) := do
+  let e ← Meta.whnf e
+  match e.getAppFn.constName?, e.getAppArgs with
+  | some `Lanes.Http.SegPat.lit, #[text] => return (← stringOf text).map .lit
+  | some (.str `Lanes.Http.SegPat kind), #[] => return some (.hole kind)
+  | _, _ => return none
+
+/-- The paths a mounted endpoint's `PathPat` takes: its sub-router's prefix is in it. -/
+private def pathsOf (pattern : Expr) : MetaM (Option (List String)) := do
+  let pattern ← Meta.whnf pattern
+  let segments := fun (arg : Expr) (wild : Bool) => do
+    let some elems ← listOf 256 arg | return none
+    let some segs := (← elems.mapM segOf).mapM id | return none
+    return some [pathText segs wild]
+  match pattern.getAppFn.constName?, pattern.getAppArgs with
+  | some `Lanes.Http.PathPat.exact, #[segs] => segments segs false
+  | some `Lanes.Http.PathPat.prefixWild, #[segs] => segments segs true
+  | some `Lanes.Http.PathPat.staticPaths, #[paths] =>
+    let some elems ← listOf 4096 paths | return none
+    let some each := (← elems.mapM stringsOf).mapM id | return none
+    return some (each.map fun path => pathText (path.map .lit))
+  | _, _ => return none
+
+/-- One mounted endpoint's value as a line: what was not read is `?`. -/
+private def routeOf (endpoint : Expr) : MetaM RouteLine := do
+  let constOf := fun (field : Name) => do
+    let some value ← field? endpoint field | return none
+    return (← Meta.whnf value).constName?
+  let name ← (← field? endpoint `name).bindM stringOf
+  let method := match ← constOf `method with
+    | some (.str `Lanes.Http.Method m) => m.toUpper
+    | _ => "?"
+  let login := match ← constOf `auth with
+    | some `Lanes.Http.AuthMode.required => some true
+    | some `Lanes.Http.AuthMode.any => some false
+    | _ => none
+  let paths := (← (← field? endpoint `pathPattern).bindM pathsOf).getD ["?"]
+  let csrf ← match ← field? endpoint `policy with
+    | some policy => do
+      match ← field? policy `csrf with
+      | some value => pure (← Meta.whnf value).constName?
+      | none => pure none
+    | none => pure none
+  let changes := !["GET", "HEAD", "OPTIONS"].contains method
+  return { name, method, paths, login, csrfOff := changes && csrf == some `Bool.false }
+
+/-- The routes of the router or sub-router `c`, in the order it tries them, with its arguments
+left as variables: `none` when its value does not reduce to a list of endpoints. -/
+private def routesOf (c : Name) (sub : Bool) : MetaM (Option (List RouteLine)) := do
+  let info ← getConstInfo c
+  Meta.forallTelescope info.type fun args _ => do
+    let router := mkAppN (← mkConstWithLevelParams c) args
+    let endpoints ← if sub then
+        some <$> Meta.mkAppM `Lanes.Http.SubRouter.mount #[router, mkStrLit ""]
+      else field? router `endpoints
+    let some endpoints := endpoints | return none
+    let some elems ← listOf 4096 endpoints | return none
+    return some (← elems.mapM routeOf)
+
+/-- The auth scheme a router's definition gives where it builds a sub-router, by the head of the
+term: a definition's name, or the default scheme, which logs no request in. -/
+private def authSchemes (env : Environment) (value : Expr) : IO (List String) := do
+  let found ← IO.mkRef (#[] : Array String)
+  let builders := [`Lanes.Http.SubRouter.mk, `Lanes.Http.Router.ofEndpoints]
+  let rec stripLambdas : Expr → Expr
+    | .lam _ _ body _ => stripLambdas body
+    | .mdata _ inner => stripLambdas inner
+    | other => other
+  value.forEach fun e => do
+    let some head := e.getAppFn.constName? | return
+    unless builders.contains head do return
+    let some info := env.find? head | return
+    let some auth := (binderIndex info.type `auth).bind (e.getAppArgs[·]?) | return
+    let auth := auth.consumeMData
+    let text := match auth.getAppFn.constName? with
+      | some `Lanes.Http.AuthScheme.mk =>
+        let verify := (env.find? `Lanes.Http.AuthScheme.mk).bind fun mk =>
+          (binderIndex mk.type `verify).bind (auth.getAppArgs[·]?)
+        if (verify.map stripLambdas).any (·.getAppFn.constName? == some `Option.none) then
+          "none (no request is logged in)"
+        else "written in the definition"
+      | some scheme => s!"`{scheme}`"
+      | none => "written in the definition"
+    found.modify fun acc => if acc.contains text then acc else acc.push text
+  return (← found.get).toList
+
+/-- The definitions that return a sub-router and that `c` names, through the application's own
+definitions, by name. `isSub` leaves out what is made of another sub-router (`SubRouter.mapCall`). -/
+private def subRoutersOf (facts : Facts) (isSub : Name → Bool) (c : Name) : List Name := Id.run do
+  let mut seen : Std.HashSet Name := {}
+  let mut work := [c]
+  let mut found : Array Name := #[]
+  for _ in [0:4096] do
+    let cur :: rest := work | break
+    work := rest
+    let some (.defnInfo d) := facts.env.find? cur | continue
+    for n in d.value.getUsedConstants do
+      if seen.contains n then continue
+      seen := seen.insert n
+      if isSub n then found := found.push n
+      if (moduleOf facts.env n).any facts.scope.judged then work := n :: work
+  return (found.qsort (·.toString < ·.toString)).toList
+
+/-- The lines every receipt starts with: what it is, and what it does not show. -/
+def header (appName : String) : List String :=
+  [s!"# What is proved of `{appName}`",
+   "",
+   "The receipt of this application, written from its built modules by",
+   "`lake exe lanesReach --app <dir> --receipt --write`. Do not edit it: `lake exe lanesReach --app <dir>`",
+   "fails when it is not what that command writes.",
+   "",
+   "It does not show the models of outside services the theorems are about, the IO the application",
+   "gives its routes and workers, or what is only model-checked or tested.",
+   ""]
+
+/-- A term in a `lean` block under a list item. -/
+private def codeBlock (text : String) : List String :=
+  ["  ```lean"] ++ (text.splitOn "\n").map (fun line => if line.isEmpty then "" else s!"  {line}")
+    ++ ["  ```"]
+
+/-- The receipt of a built application. `trusted` is the text of the library's `TRUST.md`. -/
+def render (trusted : Option String) (appName : String) (gated : List Name)
     (facts : Facts) (analysis : Analysis) : IO String := do
-  let mut out : Array String := #[]
+  let env := facts.env
+  let mut out : Array String := (header appName).toArray
   let bypasses := facts.writeBypasses gated
   let unproved := facts.unprovedSpecs analysis gated
   let migrations := facts.rowMigrations analysis gated
-  let unkept := facts.unkeptMigrations analysis gated
   let commands := facts.commands analysis gated
-  let unwitnessed := facts.unwitnessedCommands analysis gated
-  let unrun := analysis.unrun.toList
+  let docOf := fun (c : Name) => do
+    return match (← findDocString? env c).bind docFirstLine with
+      | some line => s!": {line}"
+      | none => ""
 
-  out := out.push s!"# Lanes Verification Receipt: `{appName}` (`{dir}`)"
-  out := out.push ""
-  out := out.push s!"- Gated theorems (`#print axioms`): **{gated.length}**"
-  out := out.push s!"- Constants reached from `main`: **{analysis.reached.size}**"
-  out := out.push s!"- `proved-runs` findings: **{unrun.length}**"
-  out := out.push s!"- Write-set bypasses: **{bypasses.size}**"
-  out := out.push s!"- Unproved `App.Spec`s: **{unproved.size}**"
-  out := out.push s!"- Row-changing migrations with no `Migration.Keeps`: **{unkept.size}**"
-  out := out.push s!"- Commands no theorem says commit: **{unwitnessed.size}**"
-  out := out.push ""
+  -- The reached definitions of the application, by what they return, in the order of their names.
+  let returning := fun (head : Name) =>
+    (analysis.reached.fold (init := #[]) fun acc c _ =>
+      if (moduleOf env c).any facts.scope.judged
+          && (env.find? c).any (returnsHeadUnfolded env ·.type head) then acc.push c else acc)
+      |>.qsort (·.toString < ·.toString)
+  let fileOf := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
 
-  -- 1. Closed write alphabet (App.Spec definitions reached from main)
-  out := out.push "## 1. Closed Write Alphabet (`App.Spec`)"
-  let mut specs : List (Name × String) := []
-  let mut routers : List (Name × String × Bool × Bool) := []
-  for (c, _) in analysis.reached do
-    let some m := moduleOf facts.env c | continue
-    unless facts.scope.judged m do continue
-    let some info := facts.env.find? c | continue
-    if returnsHeadUnfolded facts.env info.type `Lanes.App.Spec then
-      specs := (c, modulePath m) :: specs
-    if returnsHeadUnfolded facts.env info.type `Lanes.Http.Router ||
-       returnsHeadUnfolded facts.env info.type `Lanes.Http.SubRouter then
-      let val? := match info with | .defnInfo d => some d.value | _ => none
-      let hasAnon := val?.any fun v =>
-        exprMentionsTransitive facts.env v `Lanes.Http.Access.anon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.AuthMode.anon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.readAnon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeAnon
-      let hasWrite := val?.any fun v =>
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.write ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeAnon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeGet
-      routers := (c, modulePath m, hasAnon, hasWrite) :: routers
-  let specsSorted := specs.mergeSort (fun a b => a.1.toString < b.1.toString)
-  if specsSorted.isEmpty then
-    out := out.push "- *(no `App.Spec` reached from `main`)*"
-  else
-    for (c, path) in specsSorted do
-      let provedTag := if unproved.contains c then " [UNPROVED]" else " [proved]"
-      out := out.push s!"- `{c}` (`{path}`){provedTag}"
+  out := out.push "## 1. Writes: `App.Spec` and its commands"
+  let specs := returning `Lanes.App.Spec
+  if specs.isEmpty then out := out.push "- No `App.Spec` is reached from `main`."
+  for c in specs do
+    let proved := if unproved.contains c then "**no gated theorem names it**"
+      else "a gated theorem names it"
+    out := out.push s!"- `{c}` (`{fileOf c}`): {proved}"
   if bypasses.isEmpty then
-    out := out.push "- Write-set bypass check: **PASS** (0 bypasses outside `App.Spec`)"
-  else
-    for b in bypasses do
-      out := out.push s!"- **BYPASS**: `{b.caller}` directly references `{b.target}`"
+    out := out.push "- Nothing writes to the store outside an `App.Spec`."
+  for b in bypasses do
+    out := out.push s!"- **Write outside `App.Spec`**: `{b.caller}` names `{b.target}`"
   out := out.push ""
-
-  -- Each top-level write transaction, with the theorems that say it commits.
-  out := out.push "### Commands (top-level write transactions)"
+  out := out.push "Commands (the top-level write transactions):"
   if commands.isEmpty then
     out := out.push "- No reached definition of the application is a write transaction."
-  else
-    for cmd in commands do
-      let by_ := if cmd.commitsBy.isEmpty then "**no theorem says it commits**"
-        else "commits by " ++ ", ".intercalate (cmd.commitsBy.toList.map fun t => s!"`{t}`")
-      out := out.push s!"- `{cmd.definition}`: {by_}"
+  for cmd in commands do
+    let by_ := if cmd.commitsBy.isEmpty then "**no theorem says it commits**"
+      else "commits by " ++ ", ".intercalate (cmd.commitsBy.toList.map fun t => s!"`{t}`")
+    out := out.push s!"- `{cmd.definition}`: {by_}"
   out := out.push ""
 
-  -- Migrations run at start, outside the alphabet.
-  out := out.push "### Migrations (run at start, outside `App.Spec`)"
+  out := out.push "## 2. Migrations that change rows (run at start, outside `App.Spec`)"
   if migrations.isEmpty then
     out := out.push "- No reached definition changes or drops rows in a migration."
-  else
-    for mig in migrations do
-      let opNames := ", ".intercalate (mig.ops.toList.map fun o => s!"`{o}`")
-      let raw := if mig.ops.any rawMigrations.contains then
-        " — **raw SQL**: its text is compared with its Lean function by tests only" else ""
-      let kept := if mig.keptBy.isEmpty then "**no `Migration.Keeps`**"
-        else "kept by " ++ ", ".intercalate (mig.keptBy.toList.map fun t => s!"`{t}`")
-      out := out.push s!"- `{mig.definition}`: {opNames}; {kept}{raw}"
+  for mig in migrations do
+    let opNames := ", ".intercalate (mig.ops.toList.map fun o => s!"`{o}`")
+    let raw := if mig.ops.any rawMigrations.contains then
+      " (**raw SQL**: its text is compared with its Lean function by tests only)" else ""
+    let kept := if mig.keptBy.isEmpty then "**no `Migration.Keeps`**"
+      else "kept by " ++ ", ".intercalate (mig.keptBy.toList.map fun t => s!"`{t}`")
+    out := out.push s!"- `{mig.definition}`: {opNames}; {kept}{raw}"
   out := out.push ""
 
-  -- 2. HTTP surface (routers / sub-routers reached from main)
-  out := out.push "## 2. HTTP Surface (Reached Routers)"
-  let routersSorted := routers.mergeSort (fun a b => a.1.toString < b.1.toString)
-  if routersSorted.isEmpty then
-    out := out.push "- *(no `Http.Router` or `Http.SubRouter` reached from `main`)*"
-  else
-    for (c, path, hasAnon, hasWrite) in routersSorted do
-      let flags :=
-        (if hasAnon then ["uses `.anon`"] else ["no `.anon`"]) ++
-        (if hasWrite then ["has mutating endpoints"] else ["read-only"])
-      out := out.push s!"- `{c}` (`{path}`) — {", ".intercalate flags}"
-  out := out.push ""
-
-  -- 3. Gated theorems (kernel types, zero tactics) + referenced local invariants
-  out := out.push "## 3. Gated Theorems (Kernel Signatures — Zero Tactics)"
-  let mut invSeen : Std.HashSet Name := {}
-  let mut invList : List Name := []
-  for t in gated do
-    match facts.env.find? t with
+  out := out.push "## 3. Routes"
+  let routers := returning `Lanes.Http.Router
+  let isSub := fun (c : Name) =>
+    !(`Lanes.Http.SubRouter).isPrefixOf c && (env.find? c).any (returnsHeadUnfolded env ·.type `Lanes.Http.SubRouter)
+  let named := routers.toList.map fun c => (c, subRoutersOf facts isSub c)
+  let mounted := named.flatMap (·.2)
+  -- A sub-router no listed router names is listed like one.
+  let alone := (returning `Lanes.Http.SubRouter).toList.filter (!mounted.contains ·)
+  if routers.isEmpty && alone.isEmpty then
+    out := out.push "- No `Http.Router` is reached from `main`."
+  for (c, subs, sub) in named.map (fun (c, subs) => (c, subs, false)) ++ alone.map (·, [], true) do
+    out := out.push s!"- `{c}` (`{fileOf c}`)"
+    match (← runMeta env (routesOf c sub)).join with
+    | some routes =>
+      if routes.isEmpty then out := out.push "  - It has no route."
+      for route in routes do out := out.push s!"  - {route.text}"
     | none =>
-      out := out.push s!"- `{t}`: *(MISSING from compiled environment)*"
-    | some info =>
-      let tyStr ← ppType facts.env info.type
-      out := out.push s!"- **`{t}`**"
-      out := out.push s!"  ```lean"
-      out := out.push s!"  {tyStr}"
-      out := out.push s!"  ```"
-      for inv in referencedInvariants facts info.type do
-        unless invSeen.contains inv do
-          invSeen := invSeen.insert inv
-          invList := invList ++ [inv]
+      out := out.push "  - Its routes were not read: its value does not reduce to a list of endpoints."
+    for d in c :: subs do
+      let some (.defnInfo def_) := env.find? d | continue
+      for scheme in ← authSchemes env def_.value do
+        out := out.push s!"  - Auth scheme in `{d}`: {scheme}"
   out := out.push ""
 
-  if !invList.isEmpty then
-    out := out.push "## 4. Referenced Application Invariant Definitions"
-    for inv in invList do
-      match facts.env.find? inv with
-      | some (.defnInfo d) =>
-        let bodyStr ← ppType facts.env d.value
-        out := out.push s!"- **`{inv}`**"
-        out := out.push s!"  ```lean"
-        out := out.push s!"  {bodyStr}"
-        out := out.push s!"  ```"
-      | _ => pure ()
-    out := out.push ""
+  out := out.push "## 4. Gated theorems (statements, without proofs)"
+  if gated.isEmpty then out := out.push "- `Proofs/Axioms.lean` gates no theorem."
+  let mut invariants : Array Name := #[]
+  for t in gated do
+    match env.find? t with
+    | none => out := out.push s!"- `{t}`: **in no module that was read**"
+    | some info =>
+      out := out.push s!"- `{t}`{← docOf t}"
+      out := out ++ codeBlock (← ppType env info.type)
+      for inv in referencedInvariants facts info.type do
+        unless invariants.contains inv do invariants := invariants.push inv
+  out := out.push ""
 
-  -- 5. Reachable TRUST.md footprint
-  let sectionNum := if invList.isEmpty then "4" else "5"
-  out := out.push s!"## {sectionNum}. Reachable Trusted Codebase (`TRUST.md`)"
-  let mut reachedPaths : Std.HashSet String := {}
-  for (c, _) in analysis.reached do
-    if let some m := moduleOf facts.env c then
-      reachedPaths := reachedPaths.insert (modulePath m)
-  match ← Generated.readIfExists (root / "TRUST.md") with
-  | none =>
-    out := out.push "- *(TRUST.md not found in workspace root)*"
+  out := out.push "## 5. The application's propositions those statements name"
+  if invariants.isEmpty then out := out.push "- None."
+  -- Each is followed by the definitions its own body names: `invariants` grows as it is read.
+  let mut next := 0
+  for _ in [0:4096] do
+    let some inv := invariants[next]? | break
+    next := next + 1
+    let some (.defnInfo d) := env.find? inv | continue
+    out := out.push s!"- `{inv}`{← docOf inv}"
+    out := out ++ codeBlock (← ppType env d.value)
+    for named in referencedInvariants facts d.value do
+      unless invariants.contains named do invariants := invariants.push named
+  out := out.push ""
+
+  -- The sections only: a count of lines changes with every edit of the library.
+  out := out.push "## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)"
+  let reachedPaths : Std.HashSet String := analysis.reached.fold (init := {}) fun acc c _ =>
+    match moduleOf env c with
+    | some m => acc.insert (modulePath m)
+    | none => acc
+  match trusted with
+  | none => out := out.push "- `TRUST.md` was not found beside the library."
   | some text =>
-    let sections := parseTrustedSections text
-    let mut totalLines := 0
-    let mut totalFiles := 0
-    for (heading, files) in sections do
-      -- A section is reached if any of its `.lean` files is in `reachedPaths`
-      let leanReached := files.any fun (p, _) => p.endsWith ".lean" && reachedPaths.contains p
-      if leanReached then
-        let secLines := files.foldl (fun acc (_, n) => acc + n) 0
-        totalLines := totalLines + secLines
-        totalFiles := totalFiles + files.length
-        out := out.push s!"- **{heading}**: {Generated.withCommas secLines} lines ({files.length} files)"
-    out := out.push s!"- **Total reached from `main`**: {Generated.withCommas totalLines} lines across {totalFiles} trusted files"
-
+    for (heading, files) in parseTrustedSections text do
+      if files.any fun (path, _) => path.endsWith ".lean" && reachedPaths.contains path then
+        out := out.push s!"- {heading}"
   return "\n".intercalate out.toList ++ "\n"
 
 end Lanes.Reach.Receipt
