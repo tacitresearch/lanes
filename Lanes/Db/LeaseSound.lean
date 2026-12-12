@@ -65,9 +65,9 @@ theorem safe_commit {I : S → Prop} {β : Type} {t : TxnM S E β} {db db' : S} 
       (∀ j : Job W, q.Has db j.run j.work → q.Has db' j.run j.work) ∧
       ∀ (_ : Job W) (_ : Verdict), True → True :=
   have hkeep := htxn _ _ _ _ _ _ _ hworld.1 hworld.2.1 hrun
-  ⟨⟨hkeep.1, hkeep.2.1, hworld.2.2.1, fun r hr =>
-    let ⟨run, hk, hh⟩ := hworld.2.2.2 r hr
-    ⟨run, hk, hkeep.2.2 _ _ hh⟩⟩, fun _ hj => hkeep.2.2 _ _ hj, fun _ _ h => h⟩
+  ⟨⟨hkeep.1, hkeep.2.1, hworld.2.2.1, (fun r hr =>
+    let ⟨run, hk, hh⟩ := hworld.2.2.2.1 r hr
+    ⟨run, hk, hkeep.2.2 _ _ hh⟩), hworld.2.2.2.2⟩, fun _ hj => hkeep.2.2 _ _ hj, fun _ _ h => h⟩
 
 theorem idWell_of_getMap {db db' : S} (hmap : q.ref.getMap db' = q.ref.getMap db)
     (h : q.IdWell db) : q.IdWell db' :=
@@ -133,9 +133,9 @@ def claimed [q.payload.Lawful] (I : S → Prop) (hI : I db)
   event hworld hevent :=
     ⟨⟨hworld.1, hworld.2.1, hslotted.event hworld.2.2 hevent⟩, fun _ h => h, fun _ _ h => h, fun _ _ h => h⟩
   dbCrash hworld :=
-    ⟨hcrash _ hworld.1, idWell_of_getMap (hlogged _) hworld.2.1, hworld.2.2.1, fun r hr =>
-      let ⟨run, hk, hh⟩ := hworld.2.2.2 r hr
-      ⟨run, hk, has_of_getMap (hlogged _) hh⟩⟩
+    ⟨hcrash _ hworld.1, idWell_of_getMap (hlogged _) hworld.2.1, hworld.2.2.1, (fun r hr =>
+      let ⟨run, hk, hh⟩ := hworld.2.2.2.1 r hr
+      ⟨run, hk, has_of_getMap (hlogged _) hh⟩), hworld.2.2.2.2⟩
 
 /-- **Every call the outside received is for a claimed job, and no two share a key.** In every
 state of workers beside an application whose transactions keep `I` and the jobs of the table:
@@ -330,7 +330,7 @@ theorem claimedOnly_oncePerRun [q.payload.Lawful] [BEq (F ⊕ Of W)] [LawfulBEq 
     (Service.model (theApp)).toSpec.Invariant fun s =>
       ClaimedOnly (World.view q s) = true ∧ OncePerRun (World.view q s) = true := by
   intro s hs
-  obtain ⟨-, -, hnodup, hgood⟩ :=
+  obtain ⟨-, -, hnodup, hgood, -⟩ :=
     calls_claimed (workers := workers) (answers := answers) (todo := todo) (events := events)
       (faults := faults) (idleRounds := idleRounds) (tasks_max := tasks_max) (onAnswer := onAnswer)
       I hI hwell hslotted hfront hclaim hfinish honEnd honAnswer hcrash hlogged s hs

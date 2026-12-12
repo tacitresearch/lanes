@@ -25,6 +25,27 @@ import Lanes.Proofs
 /-- info: 'Lanes.Outside.Idempotent.answer_repeat' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Outside.Idempotent.answer_repeat
 
+/-- info: 'Lanes.Outside.Idempotent.serverWithExpiry_holds_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.serverWithExpiry_holds_receive
+
+/-- info: 'Lanes.Outside.Idempotent.serverWithExpiry_holds_inner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.serverWithExpiry_holds_inner
+
+/-- info: 'Lanes.Outside.Idempotent.expire_allows_duplicate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.expire_allows_duplicate
+
+/-- info: 'Lanes.Outside.Idempotent.serverWithExpiry_holdsFor_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.serverWithExpiry_holdsFor_receive
+
+/-- info: 'Lanes.Outside.Idempotent.serverWithExpiry_holdsFor_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.serverWithExpiry_holdsFor_answer
+
+/-- info: 'Lanes.Outside.Idempotent.serverWithExpiry_holdsFor_expire' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.serverWithExpiry_holdsFor_expire
+
+/-- info: 'Lanes.Outside.Idempotent.HoldsFor.at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.HoldsFor.at_most_once
+
 -- Lanes.Outside.ObjectStore
 /-- info: 'Lanes.Outside.ObjectStore.sound_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Outside.ObjectStore.sound_receive

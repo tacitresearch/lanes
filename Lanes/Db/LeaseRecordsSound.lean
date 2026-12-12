@@ -100,9 +100,9 @@ theorem records_receive (inner : Model.Rpc.Server D Q A OE) (refusal : A → Boo
     refine ⟨hnext _ d.routes rfl, ⟨_, d.slots[slotAt], List.find?_cons_of_pos (by simp), ?_, ?_⟩,
       fun id k' h => Routed.cons h hbelow rfl rfl fun _ _ hs => hs, fun _ h => h⟩
     · exact List.getElem?_eq_getElem hlt
-    · simpa using hkey
+    · simpa using (Bool.and_eq_true _ _ |>.mp hkey).1
   · refine ⟨hnext _ d.routes rfl,
-      ⟨_, ⟨some k, request, none⟩, List.find?_cons_of_pos (by simp), by simp, rfl⟩,
+      ⟨_, ⟨some k, request, none, true⟩, List.find?_cons_of_pos (by simp), by simp, rfl⟩,
       fun id k' h => Routed.cons h hbelow rfl rfl fun i slot hs => ?_, fun k' ⟨slot, hmem, h⟩ =>
         ⟨slot, List.mem_append_left _ hmem, h⟩⟩
     exact (List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1).trans hs

@@ -246,6 +246,16 @@ def tests (_ : Unit) : List (String × Bool) :=
     ("payments model: a canceled webhook after success is not",
       !model (recorded ++ [inHook .canceled])),
     ("payments model: a webhook for a payment nobody asked for is not",
-      !model [inHook .succeeded]) ]
+      !model [inHook .succeeded]),
+    ("payments model: serverWithExpiry deduplicates before .expire and duplicates after .expire",
+      let srv := Outside.Idempotent.serverWithExpiry (K := Nat)
+        (Outside.Resource.server (R := Nat) (P := Nat) paySpec) Outside.Resource.Answer.isRefused
+      let s0 := srv.init
+      let s1 := srv.receive s0 ⟨0, 1000, ⟨some 7, 7⟩⟩
+      let s2 := srv.receive s1 ⟨1, 1000, ⟨some 7, 7⟩⟩
+      let s3 := Outside.Idempotent.expire s2 7
+      let s4 := srv.receive s3 ⟨2, 1000, ⟨some 7, 7⟩⟩
+      (s2.slots.filter (·.key == some 7)).length == 1 &&
+        (s4.slots.filter (·.key == some 7)).length == 2) ]
 
 end LanesTests.Outside

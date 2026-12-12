@@ -899,13 +899,17 @@ against their RFCs' vectors and libpq's answers, not proved.
   that is right, and new ones at least five minutes before the old ones expire. IMDSv2's
   session token is required for every request but its own.
 - **Models of external services.** A theorem about a system beside a model of a service holds
-  of the real service only as far as the service does no more than its model allows. That is
-  assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
+  of the real service only as far as the service does no more than its model allows. Open-source
+  infrastructure engines (PostgreSQL, SQLite, Redis/Valkey) are differentially checked against
+  real server binaries (`oracles/README.md`). Cloud/SaaS models (S3, Stripe, OIDC) are
+  contract-assumed specifications with these limits:
   - Moto, which the S3 and multipart models are checked against, is a reference, not AWS.
   - The payment model is tested only against a fake Stripe and runs written by hand.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
-    the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
-    model's do not.
+    the model is recorded from it. Real payment services expire idempotency keys after a finite
+    retention window (e.g. Stripe's 24 hours); `Outside.Idempotent.serverWithExpiry` models
+    expiration explicitly (`expire_allows_duplicate`), while `Outside.Idempotent.server` assumes
+    keys remain retained for the run.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
   - The multipart model assumes that S3 makes the object of exactly the parts a Complete

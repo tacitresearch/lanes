@@ -81,7 +81,7 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
       (onChargeFinished_keeps config) onChargeAnswered_keeps) s hs
   by_cases hsome : ∃ slot ∈ s.outside.slots, slot.request.order = order
   · obtain ⟨slot₀, hmem₀, horder₀⟩ := hsome
-    have hgood₀ := hholds.2 (slot₀.key, slot₀.request) (List.mem_map.mpr ⟨slot₀, hmem₀, rfl⟩)
+    have hgood₀ := hholds.2.1 (slot₀.key, slot₀.request) (List.mem_map.mpr ⟨slot₀, hmem₀, rfl⟩)
     obtain ⟨run₀, hkey₀, hhas₀⟩ := hgood₀
     refine hholds.at_most_once (·.order == order) run₀ ?_
     rintro ⟨key, work⟩ ⟨run, rfl, hhas⟩ hp
