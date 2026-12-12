@@ -233,10 +233,27 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are the fix
 - `lanes-handler` (`Router.decide` and an empty `DbM` transaction) costs 61 µs a request against
   24 for `lanes-par` (`Site.respond`), and serves 520,087 a second where the server of commit
   65114ebf1134 served 1,330,566.
-- Peak RSS grows with requests a second: a request's deadline stays in its core's heap after the
-  request ends, until it is due, so a heap holds about a core's rate times 30 s of entries.
+- Peak RSS grew with requests a second: a request's deadline stayed in its core's heap after the
+  request ended, until it was due, so a heap held about a core's rate times 30 s of entries. Since
+  #1054 a heap is rebuilt from its live deadlines once it holds more than twice as many plus 64
+  (`TimerQueue.prune`); see below.
 - `lanes-db-write-live` fails at 256 and 1,024 connections on both commits: at 1,024, 1.24
   conflicts and 7,926 errors a run, and PostgreSQL at 730 µs a request.
+
+With ended deadlines pruned (#1054), run 48944965625 (commit `ac0d70cd1d8d`), same machine and
+settings, requests a second at 64 / 256 / 1,024 connections and peak RSS at 256 (above, before):
+
+| server | requests a second | server CPU µs/req | peak RSS MB |
+| --- | --- | ---: | ---: |
+| `lanes-par` | 735,115 / 1,237,753 / 1,236,636 | 25.7 | 61 (521) |
+| `lanes-handler` | 468,100 / 513,079 / 510,844 | 62.2 | 69 (268) |
+| `lanes-db-read` | 229,723 / 261,292 / 259,227 | 120.5 | 73 (184) |
+
+Peak RSS no longer grows with the rate: at 1,024 connections it is 80, 90 and 91 MB. Rates are
+within 5% of the run above, about the spread between runs. On a 4-vCPU container (2 server CPUs,
+one 30 s run at 256 connections), `lanes-par` peaked at 20 MB against 107 before and
+`lanes-db-read` at 25 against 43, at 89,165 and 16,027 requests a second against 90,782 and
+17,209.
 
 On one server CPU (a shared 4-vCPU container, Intel Xeon @ 2.10GHz; `SERVER_CPUS=0`,
 `LOAD_CPUS=1-2`, `DB_CPUS=3`, three runs of 5 s; ratios only), at 64 connections, with the fix:
