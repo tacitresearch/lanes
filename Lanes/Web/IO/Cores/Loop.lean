@@ -93,6 +93,7 @@ inductive Work where
   | gate (answer : ReqId × Response)
   | wsPush (id : ReqId) (payload : WebSocket.Session.Push)
   | wsAnswer (id : ReqId) (index : Nat) (verdict : WebSocket.Session.Verdict)
+  | wsRest (id : ReqId) (rest : ByteArray)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
@@ -121,6 +122,8 @@ structure Core where
   streams : IO.Ref (Std.HashMap ReqId ConnHandle)
   /-- Active upgraded WebSocket ids mapped to their generational connection handles. -/
   wsConns : IO.Ref (Std.HashMap ReqId ConnHandle)
+  /-- Per-upgrade `WebSocket.Session.Config` staged before `answer (id, 101)`. -/
+  wsConfigs : IO.Ref (Std.HashMap ReqId WebSocket.Session.Config)
   /-- The ids requests handed on whole entered the gate with, until they are answered: an answer
   that opens a stream is pulled under its id. -/
   entered : IO.Ref (Std.HashMap (ConnHandle × Nat) ReqId)
@@ -587,15 +590,18 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
       let now ← core.now_ms.get
       let head := (askedHead line.conn who.seq).getD { method := .get, path := [] }
       let rest := line.conn.buffer.extract line.conn.pos line.conn.buffer.size
-      let session := WebSocket.Session.start {} now head response
+      let wsCfg ← core.wsConfigs.modifyGet fun m => (m[id]?.getD {}, m.erase id)
+      let session := WebSocket.Session.start wsCfg now head response
       let wsLine : WsLine := {
         id, session, use := line.use, tls := line.tls, farewell := line.farewell
         out := line.out, sent := line.sent, waiting_ms := line.waiting_ms
         readable := line.readable, hungUp := line.hungUp, ended := line.ended }
       core.wsConns.modify (·.insert id ⟨who.handle.socket, line.use⟩)
-      let wsLine ← core.wsReact who.handle.socket wsLine (.attached rest)
+      let wsLine ← core.wsReact who.handle.socket wsLine (.attached .empty)
       core.wsSettle who.handle.socket (← core.wsPump who.handle.socket wsLine)
       core.served.wsAttached id
+      if !rest.isEmpty then
+        core.work.modify (·.push (.wsRest id rest))
       return
     let line := match opened with
       | some id => { line with heads := line.heads.enter line.conn.written who.seq id }
@@ -727,6 +733,17 @@ def drain (core : Core) : BaseIO Unit := do
       | .gate a => core.received a
       | .wsPush id payload => core.wsPushExec id payload
       | .wsAnswer id index verdict => core.wsAnswerExec id index verdict
+      | .wsRest id rest => do
+        let some handle := (← core.wsConns.get)[id]? | pure ()
+        match ← take core.slots handle.socket with
+        | .ws line =>
+          if line.use != handle.gen then put core.slots handle.socket (.ws line)
+          else
+            let line ← core.wsReact handle.socket line (.received rest)
+            core.wsSettle handle.socket (← core.wsPump handle.socket line)
+        | .free => put core.slots handle.socket .free
+        | .http line => put core.slots handle.socket (.http line)
+        | .store => put core.slots handle.socket .store
 
 def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
@@ -909,6 +926,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
     let callDeadlines ← IO.mkRef TimerQueue.empty
     let landed ← IO.mkRef #[]
     let ops ← root.part
+    let wsConfigs ← IO.mkRef ({} : Std.HashMap ReqId WebSocket.Session.Config)
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -921,6 +939,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
       wakeStream := shared.wakeStream
+      wsConfigure := fun id cfg => wsConfigs.modify (·.insert id cfg)
       wsPush := fun id p => work.modify (·.push (.wsPush id p))
       wsAnswer := fun id idx v => work.modify (·.push (.wsAnswer id idx v))
       now_ms := now_ms.get, wall_ms := wall_ms.get
@@ -929,7 +948,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
         wake waker holders ops.offloadExpired }
     let core : Core := {
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
-      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}
+      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}, wsConfigs
       entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
       conn := config.conn
       gate := { config.gate with pending_max := config.perCorePending_max cores }

@@ -107,7 +107,7 @@ def runProgram {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {α
 
 def execProgram {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (lb : Loopback S E Cmd C A)
-    (p : RouteM.Of S E Cmd C A (RouteResult C A)) : Loopback S E Cmd C A × Response :=
+    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) : Loopback S E Cmd C A × Response :=
   lb.runProgram (p.bind (RouteResult.answer lb.streamChunks_max))
 
 def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
@@ -188,8 +188,9 @@ structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   closeCode : Option Nat := none
   closeReason : String := ""
 
-/-- Connect to an `Endpoint.ws` route in `Loopback` (enforcing rate limits, RFC 6455 handshake,
-browser `Origin` CSWSH check, auth/authz, and `onConnect`). Returns `.error resp` on refusal, or
+/-- Connect to an `Endpoint.ws` route in `Loopback` through the unified `router.route` pipeline
+(enforcing rate limits, CORS, trailing-slash, auth/authz, fail-closed CSWSH `checkWsOrigin`,
+RFC 6455 handshake, and `onConnect`). Returns `.error resp` on refusal, or
 `.ok (conn, initialSend)` on upgrade. -/
 def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (lb : Loopback S E Cmd C A) (request : Request) :
@@ -204,19 +205,17 @@ def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   | some resp => (lb, .error (Cors.applyOpt lb.router.cors baseReq resp))
   | none =>
     let req := Router.prepareRequest baseReq
-    match lb.router.routeWs req with
+    let routed := lb.router.route req
+    let (subLim?, lb) := lb.checkSubRateLimit routed.endpoint req
+    match subLim? with
+    | some resp => (lb, .error (Cors.applyOpt lb.router.cors req resp))
     | none =>
-      let (lb', resp) := lb.send request
-      (lb', .error resp)
-    | some (ep, prog) =>
-      let (subLim?, lb) := lb.checkSubRateLimit (some ep) req
-      match subLim? with
-      | some resp => (lb, .error (Cors.applyOpt lb.router.cors req resp))
-      | none =>
-        let (lb', res) := lb.runProgram prog
-        match res with
-        | .error resp => (lb', .error resp)
-        | .ok wsProg => (lb', .ok ({ prog := wsProg, state := wsProg.init }, wsProg.initialSend))
+      let (lb', res) := lb.runProgram routed.program
+      match res with
+      | .ws wsProg => (lb', .ok ({ prog := wsProg, state := wsProg.init }, wsProg.initialSend))
+      | other =>
+        let (lb'', resp) := lb'.runProgram (other.answer lb'.streamChunks_max)
+        (lb'', .error resp)
 
 /-- Send one client frame on a `Loopback.WsConn`, running `onMessage` against `lb` and returning
 the updated `(lb, conn, sentFrames)`. -/

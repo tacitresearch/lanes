@@ -68,7 +68,7 @@ structure Config (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 
 abbrev RouteM (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) :=
-  RouteM.Of S E Cmd C A (RouteResult C A)
+  RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)
 
 abbrev Ask (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) :=
@@ -131,6 +131,8 @@ inductive Effect (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   /-- What runs in IO for `id` is let go: its store call, its work off the core, its live
   stream. -/
   | release (id : ReqId)
+  /-- Upgrade the HTTP connection of `id` to a stateless WebSocket session running `prog`. -/
+  | wsUpgrade (id : ReqId) (prog : WsProgram S E Cmd C A)
 
 variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
@@ -142,8 +144,8 @@ def offCore {γ : Type} : Ask S E Cmd C A γ → Bool
   | .offload (.liveToken ..) | .offload (.randomBytes _) => false
   | .offload (.compute _) => true
 
-/-- What a program that ended with `result` leaves: its answer, and the stream it opens. -/
-def finish (s : State) (id : ReqId) : RouteResult C A → State × List (Effect S E Cmd C A)
+/-- What a program that ended with `result` leaves: its answer, and the stream or WebSocket it opens. -/
+def finish (s : State) (id : ReqId) : RouteResult S E Cmd C A → State × List (Effect S E Cmd C A)
   | .response response => ({ s with running := s.running.erase id }, [.answer id response])
   | .stream status headers chunks =>
     ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
@@ -151,6 +153,8 @@ def finish (s : State) (id : ReqId) : RouteResult C A → State × List (Effect 
   | .streamPull status headers src =>
     ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
       [.hold id src, .answer id (Response.stream status headers)])
+  | .ws prog =>
+    ({ s with running := s.running.erase id }, [.wsUpgrade id prog])
 
 /-- The program of `id` goes on: one `Workflow.Of.step` (fast-forwarding `.watch` asks when the store
 does not watch queries). -/

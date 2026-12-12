@@ -44,6 +44,7 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   /-- Monotonic announcement counter bumped by `opts.announcements` to trigger WS `watch` queries. -/
   wsEpoch : IO.Ref Nat
   lastWsEpoch : IO.Ref Nat
+  lastWsPollMs : IO.Ref Nat
 
 variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
@@ -69,6 +70,109 @@ private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (wor
     | .expired => told (.error .expired)
     | .stopped | .refused => told (.error .refused)
   sh.away.modify (·.insert id cancel)
+
+/-- Run a generic `RouteM.Of S E Cmd C A α` on this core's driver/offload pool and deliver its
+result (or `none` on offload loss) to `done`. -/
+private partial def Shell.runWsM.{u} {α : Type u} (sh : Shell S E Cmd C A) (id : ReqId)
+    (kind : String) (request : Request) (prog : RouteM.Of S E Cmd C A α)
+    (done : Option α → BaseIO Unit) : BaseIO Unit := do
+  match prog with
+  | .done a => done (some a)
+  | .query q k =>
+    sh.driver.query id kind (← sh.moment) q fun o => sh.runWsM id kind request (k o) done
+  | .txn c k =>
+    sh.driver.txn id (← sh.moment) c fun o => sh.runWsM id kind request (k o) done
+  | .watch q k =>
+    match sh.driver.watchQuery with
+    | some watch => watch id kind (← sh.moment) q fun o => sh.runWsM id kind request (k o) done
+    | none => done none
+  | .call req deadline_ms k =>
+    sh.offload id (sh.opts.call req deadline_ms) fun
+      | .ok reply => sh.runWsM id kind request (k reply) done
+      | .error .refused => done none
+      | .error .failed | .error .expired => sh.runWsM id kind request (k .unknown) done
+  | .offload op k =>
+    let work := execOffloadIO (mintLiveToken sh.live request) op
+    if Serving.offCore (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (.offload op) then
+      sh.offload id work fun
+        | .ok g => sh.runWsM id kind request (k g) done
+        | .error _ => done none
+    else
+      match ← work.toBaseIO with
+      | .ok g => sh.runWsM id kind request (k g) done
+      | .error _ => done none
+
+private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name : String)
+    (wsProg : WsProgram S E Cmd C A) : BaseIO WsActive := do
+  let stateRef ← IO.mkRef wsProg.init
+  let busyRef ← IO.mkRef false
+  let pendingWatchRef ← IO.mkRef false
+  let pendingMsgRef ← IO.mkRef (none : Option (Nat × WebSocket.Message))
+  let rec runTurn (task : Option (Nat × WebSocket.Message)) : BaseIO Unit := do
+    let finishTurn : BaseIO Unit := do
+      if !(← sh.ws.get).contains id then
+        busyRef.set false
+        return
+      match ← pendingMsgRef.modifyGet fun m => (m, none) with
+      | some item => runTurn (some item)
+      | none =>
+        if ← pendingWatchRef.modifyGet fun p => (p, false) then
+          runTurn none
+        else
+          busyRef.set false
+    match task with
+    | none =>
+      if let some watch := wsProg.watch then
+        let cur ← stateRef.get
+        sh.driver.query id (name ++ ".watch") (← sh.moment) (watch cur) fun
+          | .ok (nextState, frames) => do
+            if (← sh.ws.get).contains id then
+              stateRef.set nextState
+              for m in frames do sh.place.wsPush id m.push
+            finishTurn
+          | .aborted _ | .failed _ | .unknown _ => finishTurn
+      else
+        finishTurn
+    | some (index, msg) =>
+      let cur ← stateRef.get
+      let dummyReq : Request := { method := .get, path := [] }
+      sh.runWsM id (name ++ ".ws") dummyReq (wsProg.onMessage cur msg) fun
+        | none => do
+          busyRef.set false
+          sh.ws.modify (·.erase id)
+          sh.place.wsAnswer id index (.close WebSocket.internalError "")
+        | some (.reply nextState frames) => do
+          stateRef.set nextState
+          for m in frames do sh.place.wsPush id m.push
+          sh.place.wsAnswer id index .ok
+          sh.wsEpoch.modify (· + 1)
+          finishTurn
+        | some (.close code reason frames) => do
+          busyRef.set false
+          for m in frames do sh.place.wsPush id m.push
+          sh.ws.modify (·.erase id)
+          sh.place.wsAnswer id index (.close code reason)
+  let deliver (index : Nat) (incoming : WebSocket.Session.Incoming) : BaseIO Unit := do
+    match incoming with
+    | .closed _ =>
+      sh.ws.modify (·.erase id)
+      sh.place.wsAnswer id index .ok
+    | .text s =>
+      let busy ← busyRef.modifyGet fun b => (b, true)
+      if busy then pendingMsgRef.set (some (index, .text s))
+      else runTurn (some (index, .text s))
+    | .binary b =>
+      let busy ← busyRef.modifyGet fun b => (b, true)
+      if busy then pendingMsgRef.set (some (index, .binary b))
+      else runTurn (some (index, .binary b))
+  let pollWatch : BaseIO Unit := do
+    if wsProg.watch.isSome then
+      let busy ← busyRef.modifyGet fun b => (b, true)
+      if busy then pendingWatchRef.set true
+      else runTurn none
+  let onAttached : BaseIO Unit := do
+    for m in wsProg.initialSend do sh.place.wsPush id m.push
+  return { onAttached, deliver, pollWatch }
 
 mutual
 
@@ -130,6 +234,12 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
     if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
     if let some runner := sh.live then runner.disconnect id
     return none
+  | .wsUpgrade id wsProg => do
+    let active ← sh.mkWsActive id "ws" wsProg
+    sh.ws.modify (·.insert id active)
+    sh.place.wsConfigure id wsProg.config
+    sh.place.answer (id, WebSocket.accept wsProg.protocol)
+    return none
 
 private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : Request)
     (kind : String) :
@@ -190,100 +300,11 @@ private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
 
 end
 
-/-- Run a generic `RouteM.Of S E Cmd C A α` on this core's driver/offload pool and deliver its
-result (or `none` on offload loss) to `done`. -/
-private partial def Shell.runWsM.{u} {α : Type u} (sh : Shell S E Cmd C A) (id : ReqId)
-    (kind : String) (request : Request) (prog : RouteM.Of S E Cmd C A α)
-    (done : Option α → BaseIO Unit) : BaseIO Unit := do
-  match prog with
-  | .done a => done (some a)
-  | .query q k =>
-    sh.driver.query id kind (← sh.moment) q fun o => sh.runWsM id kind request (k o) done
-  | .txn c k =>
-    sh.driver.txn id (← sh.moment) c fun o => sh.runWsM id kind request (k o) done
-  | .watch q k =>
-    match sh.driver.watchQuery with
-    | some watch => watch id kind (← sh.moment) q fun o => sh.runWsM id kind request (k o) done
-    | none => done none
-  | .call req deadline_ms k =>
-    sh.offload id (sh.opts.call req deadline_ms) fun
-      | .ok reply => sh.runWsM id kind request (k reply) done
-      | .error .refused => done none
-      | .error .failed | .error .expired => sh.runWsM id kind request (k .unknown) done
-  | .offload op k =>
-    let work := execOffloadIO (mintLiveToken sh.live request) op
-    if Serving.offCore (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (.offload op) then
-      sh.offload id work fun
-        | .ok g => sh.runWsM id kind request (k g) done
-        | .error _ => done none
-    else
-      match ← work.toBaseIO with
-      | .ok g => sh.runWsM id kind request (k g) done
-      | .error _ => done none
-
 /-- Re-run read-only `watch` queries for all active WebSocket connections on this core. -/
 private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
   let active ← sh.ws.get
   for (_, slot) in active.toList do
     slot.pollWatch
-
-private def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name : String)
-    (wsProg : WsProgram S E Cmd C A) : BaseIO WsActive := do
-  let stateRef ← IO.mkRef wsProg.init
-  let busyRef ← IO.mkRef false
-  let handleMsg (index : Nat) (msg : WebSocket.Message) : BaseIO Unit := do
-    let cur ← stateRef.get
-    let dummyReq : Request := { method := .get, path := [] }
-    sh.runWsM id (name ++ ".ws") dummyReq (wsProg.onMessage cur msg) fun
-      | none => do
-        sh.ws.modify (·.erase id)
-        sh.place.wsAnswer id index (.close WebSocket.internalError "")
-      | some (.reply nextState frames) => do
-        stateRef.set nextState
-        for m in frames do sh.place.wsPush id m.push
-        sh.place.wsAnswer id index .ok
-        sh.wsEpoch.modify (· + 1)
-      | some (.close code reason frames) => do
-        for m in frames do sh.place.wsPush id m.push
-        sh.ws.modify (·.erase id)
-        sh.place.wsAnswer id index (.close code reason)
-  let deliver (index : Nat) (incoming : WebSocket.Session.Incoming) : BaseIO Unit := do
-    match incoming with
-    | .closed _ =>
-      sh.ws.modify (·.erase id)
-      sh.place.wsAnswer id index .ok
-    | .text s => handleMsg index (.text s)
-    | .binary b => handleMsg index (.binary b)
-  let pollWatch : BaseIO Unit := do
-    if let some watch := wsProg.watch then
-      let busy ← busyRef.modifyGet fun b => (b, true)
-      if !busy then
-        let cur ← stateRef.get
-        sh.driver.query id (name ++ ".watch") (← sh.moment) (watch cur) fun
-          | .ok (nextState, frames) => do
-            busyRef.set false
-            if (← sh.ws.get).contains id then
-              stateRef.set nextState
-              for m in frames do sh.place.wsPush id m.push
-          | .aborted _ | .failed _ | .unknown _ => busyRef.set false
-  let onAttached : BaseIO Unit := do
-    for m in wsProg.initialSend do sh.place.wsPush id m.push
-  return { onAttached, deliver, pollWatch }
-
-/-- Handle a request admitted at the gate: if it matches an `Endpoint.ws`, run its upgrade program;
-otherwise feed `Serving.step` for ordinary HTTP/SSE handling. -/
-private def Shell.enter (sh : Shell S E Cmd C A) (id : ReqId) (request : Request) : BaseIO Unit := do
-  let prep := Router.prepareRequest request
-  match sh.cfg.router.routeWs prep with
-  | none => discard <| sh.feed (.request id request)
-  | some (ep, upgradeProg) =>
-    sh.runWsM id ep.name prep upgradeProg fun
-      | none => sh.place.answer (id, .text "internal error\n" 500)
-      | some (.error resp) => sh.place.answer (id, resp)
-      | some (.ok wsProg) => do
-        let active ← sh.mkWsActive id ep.name wsProg
-        sh.ws.modify (·.insert id active)
-        sh.place.answer (id, WebSocket.accept wsProg.protocol)
 
 private def Shell.wsAttached (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
   if let some slot := (← sh.ws.get)[id]? then
@@ -348,9 +369,10 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
           driver, opts, live, place
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
-          ws := ← IO.mkRef {}, wsEpoch, lastWsEpoch := ← IO.mkRef 0 }
+          ws := ← IO.mkRef {}, wsEpoch, lastWsEpoch := ← IO.mkRef 0
+          lastWsPollMs := ← IO.mkRef (← place.now_ms) }
         return {
-          enter := sh.enter
+          enter := fun id request => discard <| sh.feed (.request id request)
           pull := fun id head index after => do
             return (← sh.feed (.pull id head index after)).getD .cut
           closed := fun id => discard <| sh.feed (.closed id)
@@ -364,8 +386,11 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           tick := do
             driver.tick
             let ep ← sh.wsEpoch.get
-            if ep != (← sh.lastWsEpoch.get) || !(← sh.ws.get).isEmpty then
+            let now ← sh.place.now_ms
+            let lastPoll ← sh.lastWsPollMs.get
+            if ep != (← sh.lastWsEpoch.get) || (now - lastPoll ≥ 1000 && !(← sh.ws.get).isEmpty) then
               sh.lastWsEpoch.set ep
+              sh.lastWsPollMs.set now
               sh.pollWsWatches
           wakeAt := driver.wakeAt
           stop := do

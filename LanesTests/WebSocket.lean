@@ -179,20 +179,20 @@ def sessionTests : List (String × Bool) :=
 
 /-! ### Stateless `Endpoint.ws` (Loopback + live TCP upgrade) -/
 
-def wsEchoRouter : Http.Router Unit String Db.NoCmd :=
+def wsEchoRouter (origin : Option String := some "http://ws.test") : Http.Router Unit String Db.NoCmd :=
   let auth : Http.AuthScheme Unit String String := {
     verify := fun _ req =>
-      (req.header? "x-user").map fun u => { cred := u, sessionKey := u, source := .header }
-    origin := some "http://ws.test"
+      (req.header? "x-user").map fun u => { cred := u, source := .header }
+    origin
     onUnauthenticated := fun _ => .text "unauthorized\n" 401
     onForbidden := fun _ => .text "forbidden\n" 403 }
   let sub : Http.SubRouter Unit String Db.NoCmd String Unit := {
     auth
     endpoints := [
-      .ws "echo" (.get (.seg "ws")) .required none
+      .ws "echo" (.get (.seg "ws")) .required none {}
         (onConnect := fun () () _ who =>
           return .accept who.user [.text s!"hello:{who.user}"])
-        (onMessage := fun user msg =>
+        (onMessage := fun () () _ _ user msg =>
           match msg with
           | .text "bye" => return .close 1000 "done" [.text "cya"]
           | .text s => return .reply user [.text s!"{user}:{s}"]
@@ -205,10 +205,13 @@ def endpointWsTests : List (String × Bool) :=
     { method := .get, path := ["ws"]
       headers := [("upgrade", "websocket"), ("connection", "Upgrade"),
         ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13")] ++ hdrs }
-  let lb := Http.Loopback.ofUnit wsEchoRouter
+  let lb := Http.Loopback.ofUnit (wsEchoRouter (some "http://ws.test"))
   let (_, noUpgrade) := lb.connectWs { method := .get, path := ["ws"], headers := [("origin", "http://ws.test"), ("x-user", "alice")] }
   let (_, badOrigin) := lb.connectWs (wsReq [("origin", "http://evil.test"), ("x-user", "alice")])
   let (_, noAuth) := lb.connectWs (wsReq [("origin", "http://ws.test")])
+  -- Fail-closed CSWSH: when `scheme.origin = none`, any browser `Origin` header is refused (403).
+  let lbNoOrigin := Http.Loopback.ofUnit (wsEchoRouter none)
+  let (_, unconfiguredOrigin) := lbNoOrigin.connectWs (wsReq [("origin", "http://evil.test"), ("x-user", "alice")])
   let (lb, ok?) := lb.connectWs (wsReq [("origin", "http://ws.test"), ("x-user", "alice")])
   let exchanged := match ok? with
     | .ok (conn, init) =>
@@ -219,9 +222,10 @@ def endpointWsTests : List (String × Bool) :=
         | _, _, _ => false)
         && conn.closed && conn.closeCode == some 1000
     | .error _ => false
-  [ ("websocket endpoint: rejects non-upgrade (400), cross-origin (403), and unauthenticated (401)",
+  [ ("websocket endpoint: rejects non-upgrade (400), cross-origin (403), unconfigured origin (403), and unauthenticated (401)",
       (match noUpgrade with | .error r => r.status == 400 | .ok _ => false)
         && (match badOrigin with | .error r => r.status == 403 | .ok _ => false)
+        && (match unconfiguredOrigin with | .error r => r.status == 403 | .ok _ => false)
         && (match noAuth with | .error r => r.status == 401 | .ok _ => false)),
     ("websocket endpoint: accepts authenticated same-origin upgrade, sends initial frames, replies, and closes",
       exchanged) ]
@@ -230,21 +234,14 @@ open Std Std.Async in
 def live : Async (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let store := mem.store Unit String
-  let server ← Http.serve (Http.Site.serve wsEchoRouter store (fun c => nomatch c))
+  let server ← Http.serve (Http.Site.serve (wsEchoRouter (some "http://ws.test")) store (fun c => nomatch c))
     { port := 0, cores := 1, tick_ms := 20 }
   let ok ← try
     let sock ← TCP.Socket.Client.mk
     sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
-    let reqWire :=
-      "GET /ws HTTP/1.1\r\n" ++
-      "Host: 127.0.0.1\r\n" ++
-      "Upgrade: websocket\r\n" ++
-      "Connection: Upgrade\r\n" ++
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++
-      "Sec-WebSocket-Version: 13\r\n" ++
-      "Origin: http://ws.test\r\n" ++
-      "X-User: alice\r\n\r\n"
-    sock.send (reqWire.toUTF8 ++ masked .text "ping-ws".toUTF8)
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["ws"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test"), ("X-User", "alice")]
+    sock.send (reqWire ++ masked .text "ping-ws".toUTF8)
     let splitHead (b : ByteArray) : Option (String × ByteArray) := Id.run do
       for i in [0:b.size] do
         if i + 3 < b.size && b[i]! == 13 && b[i+1]! == 10 && b[i+2]! == 13 && b[i+3]! == 10 then
@@ -260,7 +257,7 @@ def live : Async (List (String × Bool)) := do
         if let some (_, rest) := splitHead buf then
           let texts := (framesOf rest).filterMap fun f =>
             if f.opcode == .text then String.fromUTF8? f.payload else none
-          if texts.contains "hello:alice" && texts.contains "alice:ping-ws" then break
+          if texts.length ≥ 2 then break
       | none => break
     let ok := match splitHead buf with
       | none => false
@@ -269,8 +266,7 @@ def live : Async (List (String × Bool)) := do
           if f.opcode == .text then String.fromUTF8? f.payload else none
         headStr.startsWith "HTTP/1.1 101"
           && (headStr.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2
-          && texts.contains "hello:alice"
-          && texts.contains "alice:ping-ws"
+          && texts == ["hello:alice", "alice:ping-ws"]
     pure ok
   finally
     server.stop

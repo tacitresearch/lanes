@@ -80,6 +80,23 @@ def Refusal.response : Refusal → Http.Response
   | .badVersion => { status := 426, headers := [("sec-websocket-version", "13")] }
   | _ => { status := 400 }
 
+/-- Format a typed HTTP/1.1 WebSocket upgrade request (RFC 6455 §4.1) onto the wire.
+Used by live WebSocket tests and clients so callers never hand-craft raw HTTP strings. -/
+def upgradeWire (host : String) (path : List String) (key : String)
+    (extraHeaders : List (String × String) := [])
+    (query : List (String × String) := []) : ByteArray :=
+  let pairs := query.map fun (k, v) => Http.percentEncode k ++ "=" ++ Http.percentEncode v
+  let q := if pairs.isEmpty then "" else "?" ++ "&".intercalate pairs
+  let target := "/" ++ "/".intercalate (path.map Http.percentEncode) ++ q
+  let headers :=
+    [ ("Host", host),
+      ("Upgrade", "websocket"),
+      ("Connection", "Upgrade"),
+      ("Sec-WebSocket-Key", key),
+      ("Sec-WebSocket-Version", "13") ] ++ extraHeaders
+  let lines := s!"GET {target} HTTP/1.1" :: headers.map fun (k, v) => s!"{k}: {v}"
+  ("\r\n".intercalate lines ++ "\r\n\r\n").toUTF8
+
 /-! ### Frames (§5) -/
 
 inductive Opcode where

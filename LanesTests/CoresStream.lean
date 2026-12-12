@@ -34,7 +34,7 @@ def answering : Router Unit String CoreCmd :=
       Endpoint.writeGet "called" (.get (.seg "called")) .anon
         (some { csrf := false, securityHeaders := false })
         (fun () () _ () => .txn (.call true) fun o =>
-          .done (RouteResult.stream 200 [] [(renderResult o).body] : RouteResult Empty Empty)) ] }).mount (U := Unit) {
+          .done (RouteResult.stream 200 [] [(renderResult o).body] : RouteResult Unit String CoreCmd Empty Empty)) ] }).mount (U := Unit) {
     prefixSegs := ["sink"]
     rateLimit := some {
       config := { bucket := { count := 3, period_ms := 600000, burst := 3 }, keys_max := 8, sweep_ms := 600000 }
@@ -112,7 +112,7 @@ def queried : Router Unit String CoreCmd Unit Unit :=
             step := fun
               | 0 => .yield (renderResult o).body 1
               | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
-              | _ => .done } : RouteResult Unit Unit) ] }
+              | _ => .done } : RouteResult Unit String CoreCmd Unit Unit) ] }
 
 /-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
 of it worked off the core is counted against `offload_max`, and the open stream in flight. -/

@@ -154,6 +154,57 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
   let shown := shows (text (← get b ["lines"])) s
   return (told, shown)
 
+private def wsMaskedText (s : String) : ByteArray :=
+  WebSocket.encode { fin := true, opcode := .text, mask := some #v[1, 2, 3, 4], payload := s.toUTF8 }
+
+private def wsDecodeFrames (bytes : ByteArray) : List WebSocket.Frame := Id.run do
+  let mut out := []
+  let mut rest := bytes
+  for _ in [0:bytes.size] do
+    match WebSocket.decode { maxPayload := 1 <<< 20, maxMessage := 1 <<< 20 } rest (some false) with
+    | .frame f n =>
+      out := out ++ [f]
+      rest := rest.extract n rest.size
+    | _ => break
+  return out
+
+open Std Std.Async in
+def wsLiveCheck (port : UInt16) : IO Bool := do
+  let run : Async Bool := do
+    let sock ← TCP.Socket.Client.mk
+    sock.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["ws"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", testOrigin)]
+    sock.send (reqWire ++ wsMaskedText "from-live-ws")
+    let splitHead (b : ByteArray) : Option (String × ByteArray) := Id.run do
+      for i in [0:b.size] do
+        if i + 3 < b.size && b[i]! == 13 && b[i+1]! == 10 && b[i+2]! == 13 && b[i+3]! == 10 then
+          let head := (String.fromUTF8? (b.extract 0 (i + 4))).getD ""
+          return some (head, b.extract (i + 4) b.size)
+      return none
+    let mut buf := ByteArray.empty
+    for _ in [0:20] do
+      let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 1000; return none)
+      match chunk? with
+      | some b =>
+        buf := buf ++ b
+        if let some (_, rest) := splitHead buf then
+          let texts := (wsDecodeFrames rest).filterMap fun f =>
+            if f.opcode == .text then String.fromUTF8? f.payload else none
+          if texts.any (fun s => shows s "from-live-ws") then break
+      | none => break
+    let ok := match splitHead buf with
+      | none => false
+      | some (headStr, rest) =>
+        let texts := (wsDecodeFrames rest).filterMap fun f =>
+          if f.opcode == .text then String.fromUTF8? f.payload else none
+        headStr.startsWith "HTTP/1.1 101"
+          && texts.any (fun s => shows s "hi")
+          && texts.any (fun s => shows s "from-live-ws")
+    try sock.shutdown catch _ => pure ()
+    return ok
+  Lanes.block run
+
 def servedInMemory : IO (List (String × Bool)) := do
   let db ← Memory.Database.new (migrations := migrations)
   let .ok () ← db.declareSchema ChatDb.schema
@@ -174,6 +225,8 @@ def servedInMemory : IO (List (String × Bool)) := do
   let home1 ← get port []
   let (told, shown) ← tellsAcross port port "again"
   let afterFirst ← get port ["lines"] [("after", firstId)]
+  let wsLiveOk ← wsLiveCheck port
+  let linesAfterWs ← get port ["lines"]
   Lanes.block server.stop
   db.close
   return [
@@ -183,7 +236,9 @@ def servedInMemory : IO (List (String × Bool)) := do
     ("chat: a line said is told on the page's live route, which then shows it", told && shown),
     ("chat: GET /lines?after=<cursor> returns lines strictly after the first id over HTTP",
       !firstId.isEmpty && afterFirst.status == 200
-        && shows (text afterFirst) ">again</li>" && !shows (text afterFirst) ">hi</li>")]
+        && shows (text afterFirst) ">again</li>" && !shows (text afterFirst) ">hi</li>"),
+    ("chat: live /ws upgrades (101), streams initial lines, commits a frame, and shows it on /lines",
+      wsLiveOk && shows (text linesAfterWs) ">from-live-ws</li>")]
 
 def onSqlite : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir

@@ -567,22 +567,38 @@ theorem Routes.fold_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
       exact ih (Routes.drawNext n ds).1 (hp (Routes.drawNext n ds).1) (Routes.drawNext n ds).2
     | compute f => exact ih (f ()) hp ds
 
+private theorem Routes.runWs_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I)
+    (prog : WsProgram S E Cmd C A) :
+    ∀ (msgs : List WebSocket.Message) (st : prog.State) (ds : List ByteArray),
+      Preserves I (rt.runWs observe prog msgs st ds)
+  | [], _, _ => trivial
+  | msg :: rest, st, ds =>
+    rt.fold_preserves hcmd _
+      (fun step ds' => by
+        cases step with
+        | reply st' _ => exact rt.runWs_preserves observe hcmd prog rest st' ds'
+        | close _ _ _ => trivial)
+      (prog.onMessage st msg) ds
+
 private theorem Routes.finishResult_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ res : RouteResult C A, Preserves I (rt.finishResult observe res)
+    ∀ res : RouteResult S E Cmd C A, Preserves I (rt.finishResult observe res)
   | .response _ => trivial
   | .stream .. => trivial
   | .streamPull status headers src =>
     rt.fold_preserves hcmd (fun body _ => .done (observe { status, headers, body }))
       (fun _ _ => trivial) (src.drainRouteM (S := S) (E := E) (Cmd := Cmd) rt.streamChunks_max) []
+  | .ws prog => rt.runWs_preserves observe hcmd prog rt.wsMessages prog.init rt.draws
 
 /-- A route's task preserves what every command of the application preserves, across all `randomBytes`
-draws and modelled `.call` replies. -/
+draws, WebSocket `onMessage` frames, and modelled `.call` replies. -/
 theorem Routes.task_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteM.Of S E Cmd C A (RouteResult C A), Preserves I (rt.task observe e) := by
+    ∀ e : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A), Preserves I (rt.task observe e) := by
   intro e
   exact rt.fold_preserves hcmd _ (fun res _ => rt.finishResult_preserves observe hcmd res) e rt.draws
 
@@ -608,11 +624,25 @@ theorem Routes.fold_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
     | randomBytes _ => exact ih _ _
     | compute _ => exact ih _ ds
 
+private theorem Routes.runWs_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
+    (rt : Routes S E Cmd OQ OA Empty A) (observe : Response → R)
+    (prog : WsProgram S E Cmd Empty A) :
+    ∀ (msgs : List WebSocket.Message) (st : prog.State) (ds : List ByteArray),
+      NoCalls (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.runWs observe prog msgs st ds)
+  | [], _, _ => trivial
+  | msg :: rest, st, ds =>
+    rt.fold_noCalls _
+      (fun step ds' => by
+        cases step with
+        | reply st' _ => exact rt.runWs_noCalls observe prog rest st' ds'
+        | close _ _ _ => trivial)
+      (prog.onMessage st msg) ds
+
 /-- A route's task with `C = Empty` calls nothing outside, and each of its transactions is a command
 of the application. -/
 theorem Routes.task_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
     (rt : Routes S E Cmd OQ OA Empty A) (observe : Response → R) :
-    ∀ e : RouteM.Of S E Cmd Empty A (RouteResult Empty A),
+    ∀ e : RouteM.Of S E Cmd Empty A (RouteResult S E Cmd Empty A),
       NoCalls (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
   refine rt.fold_noCalls _ (fun res _ => ?_) e rt.draws
@@ -622,6 +652,7 @@ theorem Routes.task_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
   | streamPull status headers src =>
     exact rt.fold_noCalls (fun body _ => .done (observe { status, headers, body }))
       (fun _ _ => trivial) (src.drainRouteM (S := S) (E := E) (Cmd := Cmd) rt.streamChunks_max) []
+  | ws prog => exact rt.runWs_noCalls observe prog rt.wsMessages prog.init rt.draws
 
 /-- Routes as served mint a live query's token as the server does. -/
 theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}

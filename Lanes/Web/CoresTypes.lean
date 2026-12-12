@@ -93,6 +93,8 @@ structure Place where
   answer : ReqId × Response → BaseIO Unit
   /-- Wake a streamed response (`headId`) immediately so it pulls newly ready SSE events (#647). -/
   wakeStream : ReqId → BaseIO Unit := fun _ => pure ()
+  /-- Configure WebSocket session limits for an upcoming 101 upgrade on `id`. -/
+  wsConfigure : ReqId → WebSocket.Session.Config → BaseIO Unit := fun _ _ => pure ()
   /-- Push a WebSocket frame or close onto an upgraded socket owned by this core. -/
   wsPush : ReqId → WebSocket.Session.Push → BaseIO Unit := fun _ _ => pure ()
   /-- Answer a delivered WebSocket frame or close notification on this core. -/

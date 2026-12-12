@@ -1344,17 +1344,20 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Response.readHead_empty_body' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.readHead_empty_body
 -- Lanes.Web.Http.Router.WebSocketSound
-/-- info: 'Lanes.Http.guardWs_handshake' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.guardWs_handshake
+/-- info: 'Lanes.Http.checkWsOrigin_none_origin_cookie_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.checkWsOrigin_none_origin_cookie_false
 
-/-- info: 'Lanes.Http.guardWs_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.guardWs_origin
+/-- info: 'Lanes.Http.checkWsOrigin_none_origin_header_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.checkWsOrigin_none_origin_header_false
 
-/-- info: 'Lanes.Http.guardWs_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.guardWs_requires_auth
+/-- info: 'Lanes.Http.checkWsOrigin_cross_origin_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.checkWsOrigin_cross_origin_false
 
-/-- info: 'Lanes.Http.Endpoint.ws_onConnect_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Endpoint.ws_onConnect_readOnly
+/-- info: 'Lanes.Http.checkWsOrigin_same_origin_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.checkWsOrigin_same_origin_true
 
-/-- info: 'Lanes.Http.WsProgram.commandsHold_mapCmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.WsProgram.commandsHold_mapCmd
+/-- info: 'Lanes.Http.Endpoint.ws_resultCommandsHold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Endpoint.ws_resultCommandsHold
+
+/-- info: 'Lanes.Http.Router.commands_allowed_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.commands_allowed_all

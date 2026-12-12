@@ -217,13 +217,13 @@ Trusted of every C file (`native/`):
 
 ### The server on loops
 
-`Lanes/Web/CoresTypes.lean`, 133 lines\
+`Lanes/Web/CoresTypes.lean`, 146 lines\
 `Lanes/Web/IO/Cores.lean`, 256 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 173 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 768 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 988 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1220 lines
@@ -327,7 +327,7 @@ Trusted of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 246 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 411 lines\
 `Lanes/Web/IO/App.lean`, 258 lines
 
 - **Trusted:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
