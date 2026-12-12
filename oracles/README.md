@@ -49,7 +49,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the typed store's answers ("The typed store against PostgreSQL") |
 | `oracles/hiredis` | hiredis's C library, the copy the hiredis wheel ships, loaded with ctypes; the program refuses another wheel | hiredis 1.3.0, in the wheel 3.3.0 | `oracles/hiredis/requirements.txt` | RESP: what Redis's reader reads, and a command's bytes |
 | `oracles/redis` | Redis, and Valkey | the distribution's: recorded on Redis 7.0.15, also run on Valkey 7.2.14 | `oracles/redis/run.sh` (`LANES_REDIS_SERVER`) | the Redis model, the cache model's gets, sets and deletes, and the pub/sub model (`LanesTests/Redis/Oracle.lean`) |
-| `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUSTED.md`, "SQLite" | the typed store on SQLite (`LanesTests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
+| `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUST.md`, "SQLite" | the typed store on SQLite (`LanesTests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
 
 ## Protocol modules
 

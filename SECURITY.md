@@ -9,7 +9,7 @@ advisory's thread; a fix is coordinated there and published with the advisory.
 
 ## In scope
 
-- The trusted code: everything `TRUSTED.md` lists, the cores, the loops and the adapters' IO among
+- The trusted code: everything `TRUST.md` lists, the cores, the loops and the adapters' IO among
   it.
 - The HTTP server and the parsers: the request reader, the response reader, the wire format,
   forms, cookies, routes, JSON, Base64, IP addresses, dates.
@@ -18,7 +18,7 @@ advisory's thread; a fix is coordinated there and published with the advisory.
   digests.
 - A theorem whose statement does not mean what its docs say: a headline theorem that is
   vacuous, has a premise its docs leave out, or states less than `README.md` or
-  `docs/CLAIMS.md` claims. Lanes' claims
+  `TRUST.md` claims. Lanes' claims
   rest on its theorems, so this is a vulnerability, not a documentation bug.
 - The CI workflows and the runner machine (`.github/runners/README.md`).
 

@@ -45,13 +45,13 @@ my-app/
 │   └── Main.lean           # `lake test` entrypoint (`check`)
 ├── lakefile.toml
 ├── AGENTS.md
-└── TRUSTED.md
+└── TRUST.md
 ```
 
 ## Optional slots by service shape
 
 Storage, HTTP interface, outside services, and process mode are orthogonal (`README.md`, "Shapes &
-examples"; verified guarantees and limits in `docs/CLAIMS.md`). Keep only the slots your shape uses:
+examples"; verified guarantees and limits in `TRUST.md`). Keep only the slots your shape uses:
 
 - **Full-stack live web app** (`examples/rookery`, `examples/chat`, `examples/counter`): keep
   `Schema`, `Domain`, `Web`, `migrations/`, and `assets/`.

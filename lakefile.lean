@@ -50,7 +50,7 @@ target verify pkg : FilePath := do
     #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
 /-- `native/wepoll/wepoll.c`: IOCP-backed epoll drop-in for Windows, vendored as released
-(`TRUSTED.md`), compiled and linked only on Windows. -/
+(`TRUST.md`), compiled and linked only on Windows. -/
 target wepoll pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "wepoll" / "wepoll.c")
   buildO (pkg.buildDir / "native" / "wepoll.o") src #[] #["-O2", "-DNDEBUG"]
@@ -214,7 +214,7 @@ lean_lib LanesServices where
     .andSubmodules `Lanes.Services.Redis, .andSubmodules `Lanes.Services.S3,
     .andSubmodules `Lanes.Services.Oidc]
 
-/-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no
+/-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUST.md`), with no
 extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keeps it to the
 symbols of the glibc Lean links against; `off_t` is 64 bits on every 64-bit system. -/
 target sqliteAmalgamation pkg : FilePath := do

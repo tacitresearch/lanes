@@ -6,7 +6,7 @@ route read may have changed, and the client fetches the route again (or dispatch
 the same `Router` endpoint, session check, and encoding as the first fetch.
 
 The server tells clients over Server-Sent Events. WebSocket routes are not in v0.1
-(`docs/CLAIMS.md`), so nothing here runs over a WebSocket.
+(`TRUST.md`), so nothing here runs over a WebSocket.
 
 ## What a subscriber is promised
 
@@ -42,7 +42,7 @@ At each limit and fault:
 - **Several instances.** Each hears the store's announcements itself, through the database, so a
   subscriber is told by its own instance of a write any instance made.
 
-`docs/CLAIMS.md` ("The checker", "Chat") says which of these are proved and which model-checked.
+`TRUST.md` ("The checker", "Chat") says which of these are proved and which model-checked.
 
 ## The pieces
 

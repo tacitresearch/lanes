@@ -15,7 +15,7 @@ compiled `Environment`:
 2. HTTP surface (routers, sub-routers, and endpoints reached from `main`, noting `.anon` / `.write`).
 3. Every `#print axioms`-gated theorem's **actual kernel type** (hypotheses + conclusion, zero
    tactics) plus the local `Prop`-valued invariant definitions they reference.
-4. The exact `TRUSTED.md` sections and line counts actually reached by `main`.
+4. The exact `TRUST.md` sections and line counts actually reached by `main`.
 -/
 
 open Lean Lanes.Cli
@@ -25,7 +25,7 @@ namespace Lanes.Reach.Receipt
 private def modulePath (m : Name) : String :=
   Layers.pathOf (m.toString (escape := false))
 
-/-- Parse `TRUSTED.md` into `(sectionHeading, list of (filePath, lineCount))`. -/
+/-- Parse `TRUST.md` into `(sectionHeading, list of (filePath, lineCount))`. -/
 def parseTrustedSections (text : String) : List (String × List (String × Nat)) :=
   let rec go (lines : List String) (cur : Option String) (files : List (String × Nat))
       (acc : List (String × List (String × Nat))) : List (String × List (String × Nat)) :=
@@ -263,16 +263,16 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
       | _ => pure ()
     out := out.push ""
 
-  -- 5. Reachable TRUSTED.md footprint
+  -- 5. Reachable TRUST.md footprint
   let sectionNum := if invList.isEmpty then "4" else "5"
-  out := out.push s!"## {sectionNum}. Reachable Trusted Codebase (`TRUSTED.md`)"
+  out := out.push s!"## {sectionNum}. Reachable Trusted Codebase (`TRUST.md`)"
   let mut reachedPaths : Std.HashSet String := {}
   for (c, _) in analysis.reached do
     if let some m := moduleOf facts.env c then
       reachedPaths := reachedPaths.insert (modulePath m)
-  match ← Generated.readIfExists (root / "TRUSTED.md") with
+  match ← Generated.readIfExists (root / "TRUST.md") with
   | none =>
-    out := out.push "- *(TRUSTED.md not found in workspace root)*"
+    out := out.push "- *(TRUST.md not found in workspace root)*"
   | some text =>
     let sections := parseTrustedSections text
     let mut totalLines := 0

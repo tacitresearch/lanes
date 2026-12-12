@@ -25,7 +25,7 @@ elan and a C compiler (`README.md`).
   only when every CI job before it passed: the build with warnings as errors, lint, the tests,
   the model checks, the oracles (`oracles/README.md`), and the applications' jobs.
 - Before asking for review, merge `main` into the branch and run the checks again (`AGENTS.md`).
-- What works and what is claimed of it is in `docs/CLAIMS.md`, with the evidence; a limit
+- What works and what is claimed of it is in `TRUST.md`, with the evidence; a limit
   that can be fixed is an issue labelled `known-limit`. A change updates either in the same pull
   request.
 - A vendor's service (a client, its model, its oracle) goes in `Lanes/Services/<Name>/`, with a
@@ -37,7 +37,7 @@ elan and a C compiler (`README.md`).
 ## What is reviewed by a person
 
 A theorem says that code meets its spec, not that the spec says what was meant. So a person
-reviews what proofs cannot: specs, trusted code (`TRUSTED.md`), the C, CI and infrastructure.
+reviews what proofs cannot: specs, trusted code (`TRUST.md`), the C, CI and infrastructure.
 `.github/CODEOWNERS` names who. The rest is evidenced by proofs, model checks and
 tests, which CI runs; a reviewer reads those for what they claim, not line by line.
 

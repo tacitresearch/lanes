@@ -12,7 +12,7 @@ The SQLite binding (`native/sqlite.c`) against the SQLite it links: values of ea
 as written, SQLite's result codes, where a reply stops against its Lean reference
 (`Answer.bounded`), a lock held by another connection, a file kept across connections, and one
 connection called from many threads. Then the vendored files against the checksums
-`TRUSTED.md` gives them, and a program that does not import the service, which links none of it.
+`TRUST.md` gives them, and a program that does not import the service, which links none of it.
 -/
 
 namespace LanesTests.Sqlite.Binding
@@ -149,13 +149,13 @@ def openFails : IO (List (String × Bool)) := do
     catch _ => pure true
   return [("sqlite: a file that cannot be opened throws", refused)]
 
-/-- Each third-party file `TRUSTED.md` lists has the SHA-256 it gives. -/
+/-- Each third-party file `TRUST.md` lists has the SHA-256 it gives. -/
 def vendored : IO (List (String × Bool)) := do
-  let listed := Lanes.Cli.Generated.thirdParty (← IO.FS.readFile "TRUSTED.md")
+  let listed := Lanes.Cli.Generated.thirdParty (← IO.FS.readFile "TRUST.md")
   let mut agree := !listed.isEmpty
   for (path, sum) in listed do
     agree := agree && Bytes.hex (Sha256.hash (← IO.FS.readBinFile path)) == sum
-  return [(s!"sqlite: the {listed.length} vendored files have the checksums TRUSTED.md gives", agree)]
+  return [(s!"sqlite: the {listed.length} vendored files have the checksums TRUST.md gives", agree)]
 
 /-- `lanesStopChild` imports `Lanes` and no service: no symbol of SQLite is in it, while this
 binary, which imports the service, has them. -/

@@ -1,7 +1,7 @@
 # Working on Lanes
 
 Lanes is a web framework, typed database layer, and verified runtime in Lean 4 (`README.md`,
-`docs/CLAIMS.md`, `TRUSTED.md`; fixable limits carry the `known-limit` issue label). Rules enforced
+`TRUST.md`; fixable limits carry the `known-limit` issue label). Rules enforced
 mechanically by types, `lanes lint`, and `lanesReach` are omitted here.
 
 ## Build & Checks
@@ -10,7 +10,7 @@ mechanically by types, `lanes lint`, and `lanesReach` are omitted here.
 lake build --wfail                         # library, warnings as errors
 lake test                                  # pure + live runtime tests (~2 min; scripts/with-postgres lake test adds PG)
 lake exe lanesCheck                        # model checks, random runs, scale checks (~20 s; run once, not in a loop)
-lake exe lanes lint                        # static checks + generated counts (--fix updates TRUSTED.md & README.md)
+lake exe lanes lint                        # static checks + generated counts (--fix updates TRUST.md & README.md)
 lake exe lanesReach --names                # verify backticked dotted names in docs (~1 s)
 lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, and unwitnessed-command gate on a built example
 scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proof goals (--reopen after import edits, --stop)
@@ -20,7 +20,7 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
   `lake exe lanes lint`, and `lake exe lanesReach --names`. When core APIs change, also build and
   test every package in `examples/*` (plus `lake exe lanesReach --app examples/<name>`) **and**
   build `bench/` (`lake build --wfail` in `bench/`). Run `lake exe lanes lint --fix` to update
-  `TRUSTED.md` line counts — never edit them or `.lake/build` by hand.
+  `TRUST.md` line counts — never edit them or `.lake/build` by hand.
 - **Templates, oracles, & HTTP tests:** After editing the `lanes new` project templates, run
   `lake build lanes`, regenerate `examples/counter` (`lake exe lanes new counter --dir examples/counter --lanes-path ../..`,
   restoring `lake-manifest.json`), and build, test, and run `lanesReach --app examples/counter`.
@@ -34,7 +34,7 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
    `Fixes #n`, or `Part of #n` (multiple as `Fixes #1, Fixes #2`).
 2. **Declare renamed or replaced axiom gates:** List any renamed or replaced `#print axioms` gate
    from `main` under a `## Gates replaced` heading in the PR description.
-3. **Sync docs in the same commit:** Update `docs/CLAIMS.md`, `known-limit` issues, `README.md`,
+3. **Sync docs in the same commit:** Update `TRUST.md`, `known-limit` issues, `README.md`,
    and affected `docs/*.md` (checking code snippets, types, and argument orders; current state only).
 4. **Wait for green CI:** Watch `gh pr checks` until every required CI job passes before finishing
    (and merge via the `main` merge queue when asked to land). Use one branch/worktree per change off

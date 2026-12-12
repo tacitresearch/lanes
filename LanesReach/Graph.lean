@@ -35,7 +35,7 @@ are production. The spec, in five lines:
 What Lean makes is followed like what a person wrote and never reported: `match_1`, the
 `_unsafe_rec` of a `partial def`, the target of `implemented_by` and the replacement a `csimp`
 theorem names run in place of their definition, and equation lemmas (`eq_1`) are theorems. An
-`extern` ends the search: C is `TRUSTED.md`'s.
+`extern` ends the search: C is `TRUST.md`'s.
 -/
 
 open Lean

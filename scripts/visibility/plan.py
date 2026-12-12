@@ -188,7 +188,7 @@ def plan(prefix, candidates_path):
     gates = set()
     for path in glob.glob("LanesTests/Axioms/*.lean") + glob.glob("examples/*/Proofs/Axioms.lean"):
         gates |= set(re.findall(r"#print axioms\s+(\S+)", open(path).read()))
-    claims = set(re.findall(r"`([A-Za-z_][\w.'?!]*)`", open("docs/CLAIMS.md").read()))
+    claims = set(re.findall(r"`([A-Za-z_][\w.'?!]*)`", open("TRUST.md").read()))
     candidates = [l.strip() for l in open(candidates_path) if l.strip() and not l.startswith("#")]
     unknown = [n for n in candidates if n not in decls]
     if unknown:

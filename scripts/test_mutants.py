@@ -271,8 +271,7 @@ class AxiomHeaders(unittest.TestCase):
     def test_malformed_header_raises(self):
         files = {
             "LanesTests/Axioms/Bad.lean": "-- Lanes.Db.SequencedSound (Phase 6a)\n#guard_msgs in #print axioms x\n",
-            "TRUSTED.md": "",
-            "docs/CLAIMS.md": "",
+            "TRUST.md": "",
         }
         with directory(files):
             with self.assertRaises(ValueError):
@@ -297,23 +296,22 @@ class AxiomHeaders(unittest.TestCase):
 
 
 class TrustedEntries(unittest.TestCase):
-    """A file is trusted when TRUSTED.md lists it with a line count, not when its prose names it."""
+    """A file is trusted when TRUST.md lists it with a line count, not when its prose names it."""
 
     FILES = {
         "LanesTests/Axioms/Db.lean":
             "-- Lanes.Db.LeaseSound\n#guard_msgs in #print axioms Lanes.Db.Lease.oneLease\n"
             "-- Lanes.Web.RunSound\n#guard_msgs in #print axioms Lanes.Web.run_ok\n",
-        "docs/CLAIMS.md":
-            "- A claim. proved: `Lanes.Db.Lease.oneLease`\n- Another. proved: `Lanes.Web.run_ok`\n",
         "Lanes/Db/Lease.lean": "", "Lanes/Db/LeaseSound.lean": "",
         "Lanes/Web/Run.lean": "", "Lanes/Web/RunSound.lean": "",
-        "TRUSTED.md":
+        "TRUST.md":
             "`Lanes/Web/Run.lean`, 12 lines\n"
-            "- **Does:** Performs the steps of a worker's programs (`Lanes/Db/Lease.lean`).\n",
+            "- **Does:** Performs the steps of a worker's programs (`Lanes/Db/Lease.lean`).\n"
+            "- A claim. proved: `Lanes.Db.Lease.oneLease`\n- Another. proved: `Lanes.Web.run_ok`\n",
     }
 
     def test_entries_are_the_counted_paths(self):
-        self.assertEqual(mutants.trusted_entries(self.FILES["TRUSTED.md"]), {"Lanes/Web/Run.lean"})
+        self.assertEqual(mutants.trusted_entries(self.FILES["TRUST.md"]), {"Lanes/Web/Run.lean"})
 
     def test_a_file_named_in_prose_is_mutated_and_a_listed_one_is_not(self):
         with directory(self.FILES):

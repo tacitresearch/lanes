@@ -8,6 +8,6 @@ Fixes #n
 ## Checklist
 
 - [ ] The spec came first and is model-checked, or no spec changed.
-- [ ] Every new definition is proved, or tested, or listed in `TRUSTED.md`; lint passes.
-- [ ] The claims and limits of the area in `docs/CLAIMS.md`, or a `known-limit` issue, if what works changed.
+- [ ] Every new definition is proved, or tested, or listed in `TRUST.md`; lint passes.
+- [ ] The claims and limits of the area in `TRUST.md`, or a `known-limit` issue, if what works changed.
 - [ ] `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` pass after merging `main`.

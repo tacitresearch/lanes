@@ -22,7 +22,7 @@ is under the tag, and a token is refused from then on (`verify_expired`). A form
 `v1.<key id>.<tag>`, bound to a session, and ends with it.
 
 `verify_sign` proves a token reads back as its payload. That nobody without the key can make a
-token is the assumption that HMAC-SHA-256 is a pseudorandom function (`TRUSTED.md`).
+token is the assumption that HMAC-SHA-256 is a pseudorandom function (`TRUST.md`).
 -/
 
 @[expose] public section
