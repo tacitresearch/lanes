@@ -208,7 +208,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
    Migrations run at start outside that write set: it requires a gated `Migration.Keeps`
    theorem about each one that changes or drops rows, and does not judge which invariant the
    theorem names. Each top-level write transaction needs a gated theorem stating that it commits
-   (`DbM.wpTotal` or `DbM.commits`); under which condition, and with what result, is not judged.
+   (`DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits`); under which condition, and with what result, is not judged.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).

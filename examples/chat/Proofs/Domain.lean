@@ -17,7 +17,8 @@ theorem preserves {R : Type} (cmd : Cmd R) : DbM.Preserves (cmdHandler.run cmd) 
     unfold ValidDb
     rw [TableMap.every_iff_get]
     intro k l hget
-    generalize nextLineId ((ChatDb.linesRef.scanWhereOp WhereClause.true_ lines.col.id.desc 1).eval db) = nextId at hget
+    generalize nextLineId ((ChatDb.linesRef.getMap db).scanInOrder WhereClause.true_.eval
+      lines.col.id.desc.before 1) = nextId at hget
     simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
       ChatDb.linesCodec, lines.keyOf_eq, TableMap.get_insert_snd] at hget
     cases hcon : db.lines.contains nextId
@@ -41,7 +42,8 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     unfold sayLine
     db_wp
     intro hok
-    generalize nextLineId ((ChatDb.linesRef.scanWhereOp WhereClause.true_ lines.col.id.desc 1).eval db) = nextId at hok ⊢
+    generalize nextLineId ((ChatDb.linesRef.getMap db).scanInOrder WhereClause.true_.eval
+      lines.col.id.desc.before 1) = nextId at hok ⊢
     simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
       ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hok ⊢
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
@@ -58,17 +60,13 @@ theorem say_commits (line : Line) {m : Moment} {db : ChatDb}
             body := line.val } ∧
       db'.lines.get r.id = some r ∧
       ∀ k, k ≠ r.id → db'.lines.get k = db.lines.get k) m db := by
+  have hscan : (ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db =
+      db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1 := rfl
   unfold sayLine
   db_wp
-  refine (TableRef.wpTotal_scanWhere ..).mpr ?_
-  simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
-    ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert]
-  have hfree' : db.lines.contains
-      (nextLineId (db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1))
-      = false := hfree
-  have hsame : nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db)
-      = nextLineId (db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1) := rfl
-  simp_all [TableMap.get_upsert]
+  simp only [hscan, ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
+    ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hfree ⊢
+  simp +contextual [hfree, TableMap.get_upsert]
 
 theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 

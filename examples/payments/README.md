@@ -125,11 +125,11 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   unpaid order paid with the PaymentIntent's id (`Shop.webhookTxn_pays`) and one of a payment
   declined stores its placed order declined (`Shop.webhookTxn_declines`), a charge answered with a
   payment made or ended done saves its id on the order (`Shop.onChargeAnswered_saves`,
-  `Shop.onChargeFinished_saves`), and the first schedule is stored pending under its fresh id
-  (`Shop.scheduleJob_schedules`). On any database with no schedule under its key, `scheduleJob`
-  stores the job under the drawn id and changes nothing else, or aborts because that id is taken
-  (`Shop.scheduleJob_schedules_or_collides`); a key scheduled already is answered `noted` with
-  the database as it was (`Shop.scheduleJob_dedupes`). That a drawn id is free is not proved.
+  `Shop.onChargeFinished_saves`). On any database with no schedule under its key, `scheduleJob`
+  commits for every drawn id no stored schedule has (`DbM.wpTotalFresh`), stores the job pending
+  under that id and changes nothing else (`Shop.scheduleJob_schedules`); a key scheduled already
+  is answered `noted` with the database as it was (`Shop.scheduleJob_dedupes`). That the store
+  draws a free id is assumed, not proved: on a taken one `scheduleJob` aborts and is answered `503`.
   Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
   charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
   `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).
