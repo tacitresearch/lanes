@@ -15,14 +15,14 @@ import LanesCli.Twins
 Source-level checks of the rules in `AGENTS.md` that can be decided from the text of a project:
 
 - `no-sorry`: no `sorry`, `admit` or `sorryAx`.
-- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`,
+- `unproved-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`,
   `@[implemented_by]`, `@[extern]`, `native_decide`, `bv_decide`, `+native` and `ofReduceBool`
   appear only in files `TRUST.md` lists with a line count, and so does every C file, all of
   which is trusted, but C vendored as released, which it lists as third-party with its version
   and checksum.
-- `trusted-size`: a file that `TRUST.md` lists as `` `path`, N lines `` has `N`
+- `unproved-size`: a file that `TRUST.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
-- `trusted-total`: the number before `` lines as `lake exe lanes stats` prints it `` in
+- `unproved-total`: the number before `` lines as `lake exe lanes stats` prints it `` in
   `README.md` is the trusted lines `lanes stats` counts, to the nearest thousand; `--fix`
   rewrites it. A README that names
   `lake exe lanes stats` with no total before it, on one line, is a finding.
@@ -42,7 +42,7 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   `#guard_msgs` reads, Lean's answer about its name with only the three standard axioms, and its
   file is a root or under a glob of its package's lakefile. Where there is a `TRUST.md`,
   every name a line gives after `proved:` is in an axiom gate by its full name, and every quoted
-  `TRUST.md` title after `trusts:` or `trusted:` exists in `TRUST.md`.
+  `TRUST.md` title after `rests on:` exists in `TRUST.md`.
 - `seams`: no arm and no `catch` that takes every case in a seam, which is a file in a directory
   `IO`.
 - `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
@@ -656,7 +656,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
     for word in trustedHere do
       let hit := if strictTrustedWords.contains word then hasStrictWord text word else hasWord text word
       if hit || ((word == "ofReduceBool" || word == "ofReduceNat" || word == "trustCompiler") && occurs text word) then
-        findings := ⟨relative, line, "trusted-listed",
+        findings := ⟨relative, line, "unproved-listed",
           s!"`{word}` in a file that TRUST.md does not list with its line count"⟩
           :: findings
     if checkPureIo then
@@ -744,7 +744,7 @@ def sourceFiles (root : System.FilePath) (extension : String := "lean") :
 def checkC (root file : System.FilePath) (trusted : List String) : List Finding :=
   let relative := relativeTo root file
   if trusted.contains relative then []
-  else [⟨relative, 1, "trusted-listed",
+  else [⟨relative, 1, "unproved-listed",
     "C in a file that TRUST.md does not list with its line count, or as third-party with its checksum"⟩]
 
 /-- `layering`, in Lanes itself (a project with `Lanes.lean` and `LanesCli/Layers.lean`): each
@@ -1132,7 +1132,8 @@ def packageOf (root : System.FilePath) (file : String) : IO (Option (String × S
   return none
 
 private def claimStopTags : List String :=
-  ["proved:", "tested:", "checked:", "trusted:", "trusts:", "measured:", "limit:", "not proved"]
+  ["proved:", "tested:", "differentially tested:", "model-checked:", "enforced:", "rests on:", "measured:",
+   "limit:", "not proved"]
 
 private def startsWithAt (chars : Array Char) (idx : Nat) (s : String) : Bool := Id.run do
   let target := s.toList.toArray
@@ -1230,14 +1231,15 @@ def trustedSections (trusted : String) : List String :=
       | _ => none
     else none
 
-/-- The double-quoted `TRUST.md` titles a claim line cites after `trusts:` or `trusted:`, outside
+/-- The double-quoted `TRUST.md` titles a claim line cites after `rests on:`, outside
 inline backtick spans and up to the next status word. -/
 def trustedRefs (line : String) : List String :=
-  ["trusts:", "trusted:"].flatMap fun marker =>
+  ["rests on:"].flatMap fun marker =>
     let pieces := line.splitOn marker
     (pieces.zip (pieces.drop 1)).flatMap fun (before, after) =>
       if before.toList.getLast?.any Char.isAlpha then [] else
-      let cut := [" proved:", " tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
+      let cut := [" proved:", " tested:", " differentially tested:", " model-checked:", " enforced:", " rests on:",
+        " measured:"].foldl
         (fun s m => (s.splitOn m).headD s) after
       let outsideCode := "".intercalate
         (((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 0).map (·.1))
@@ -1246,7 +1248,7 @@ def trustedRefs (line : String) : List String :=
 /-- `claims`: every gate in `Axioms.lean` or `Axioms/` expects Lean's answer with only the three
 standard axioms and is built by its package's lakefile; where `TRUST.md` exists, every
 theorem it gives as proved is in an axiom gate by its full name, and every quoted `TRUST.md`
-entry after `trusts:` or `trusted:` exists in `TRUST.md`. -/
+entry after `rests on:` exists in `TRUST.md`. -/
 def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   let mut gated : Array String := #[]
   let mut findings : List Finding := []

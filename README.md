@@ -17,7 +17,7 @@ Routes, database reads (`QueryM`), `SERIALIZABLE` transactions (`TxnM`), HTML vi
 workers are pure values with zero IO. Because pure logic decides and a thin runtime shell performs
 IO, the **same pure logic you deploy** runs through in-memory HTTP tests, property search and
 seeded simulation of a fault model (DST), exhaustive model checking, and Lean 4 kernel proofs. The
-shell that performs its decisions (event loop, drivers, C) is tested and trusted, not proved
+shell that performs its decisions (event loop, drivers, C) is tested, not proved
 (`TRUST.md`).
 
 > [!NOTE]
@@ -213,7 +213,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).
 3. **Mutation testing & claims ledger:** Nightly mutation runs (`scripts/mutants.py`) inject faults
-   into trusted runtime and parser code to verify tests fail closed, and `TRUST.md` links
+   into the unproved runtime and parser code to verify tests fail closed, and `TRUST.md` links
    every claim to its theorem or test.
 
 ---
@@ -224,7 +224,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
 ┌────────┐       ┌─────────────────────────────────┐       ┌──────────────┐
 │        │ HTTP/ │          Lanes Process          │       │   Database   │
 │ Client │ HTML/ │ ┌────────────┐   ┌────────────┐ │ TxnM /│  PostgreSQL  │
-│Browser │◄─────►│ │ Trusted IO │◄─►│ Pure Core  │ │◄─────►│  / SQLite /  │
+│Browser │◄─────►│ │ Tested IO  │◄─►│ Pure Core  │ │◄─────►│  / SQLite /  │
 │ or API │ JSON/ │ │ loop · TLS │   │ (zero IO)  │ │QueryM │  Memory / ∅  │
 │        │ SSE   │ │ gate · SSE │   │ Router·DbM │ │       │ SERIALIZABLE │
 └────────┘       │ └────────────┘   └────────────┘ │       └──────┬───────┘
@@ -282,7 +282,7 @@ lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 | :--- | :--- |
 | `docs/APP_LAYOUT.md` | Application directory layout, optional shape slots, and import DAG |
 | `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
-| `TRUST.md` | One ledger: how strong each status is, the line-counted trusted code and assumptions, and every claim and limit |
+| `TRUST.md` | One ledger: how strong each status is, the line-counted unproved code and assumptions, and every claim and limit |
 | `docs/SCHEMA.md` & `docs/LIVE.md` | `lanes_data` schemas, migrations, and stateless live SSE routes |
 | `docs/DEPLOY.md` & `AGENTS.md` | Deployment across shapes (static, store-less, SQLite, PostgreSQL, workers) and agent rules |
 

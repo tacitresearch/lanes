@@ -1,6 +1,6 @@
-# Trusted code
+# Code outside the proofs
 
-Everything in this application that is trusted rather than proved: each file
+Everything in this application that cannot be proved and is tested instead: each file
 with `axiom`, `@[extern]`, `@[implemented_by]`, `unsafe`, `partial`, `panic!`, `unreachable!`,
 `native_decide` or `bv_decide`, listed as `` `path/to/File.lean`, N lines `` with a reason and a
 test that exercises it (`lanes lint --fix` updates line counts). `lanes lint` fails on any that
