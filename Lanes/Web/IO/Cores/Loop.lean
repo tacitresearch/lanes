@@ -131,7 +131,9 @@ structure Core where
   closedBatch : IO.Ref (Std.HashSet UInt32)
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
   pending : IO.Ref Gate.Pending
-  /-- O(log n) min-heap of armed gate request deadlines, paired with `deadlineAt` for O(1) disarm. -/
+  /-- O(log n) min-heap of gate request deadlines, paired with `deadlineAt` for O(1) disarm: an
+  entry is armed while `deadlineAt` maps its id to its due time, and is pruned on push once
+  disarmed ones outnumber armed ones. -/
   deadlines : IO.Ref (TimerQueue ReqId)
   deadlineAt : IO.Ref (Std.HashMap ReqId Nat)
   held : IO.Ref Nat
@@ -147,7 +149,8 @@ structure Core where
   stopped : IO.Ref Bool
   /-- Offloaded calls awaiting completion on this core. -/
   calls : IO.Ref (Offload.Pool OffloadWaiter)
-  /-- O(log n) min-heap of armed offload call deadlines. -/
+  /-- O(log n) min-heap of offload call deadlines: an entry is live while its call is in `calls`,
+  and is pruned on push once finished ones outnumber live ones. -/
   callDeadlines : IO.Ref (TimerQueue Nat)
   /-- The calls whose work ended, by number: written by the offload threads. -/
   landed : IO.Ref (Array Nat)
@@ -187,6 +190,14 @@ def publish (core : Core) : BaseIO Unit := do
     let streams := (← core.streams.get).size
     core.shared.inflight[core.index].set (waiters + streams)
 
+/-- Push request `id`'s deadline `due` onto `q`, which also holds deadlines since disarmed: those
+`armed` no longer maps to their due time. Once they outnumber the armed ones, `prune` drops them,
+so `q` holds at most `2 * armed.size + TimerQueue.pruneSlack` entries (`TimerQueue.size_prune_le`)
+and keeps every armed one (`TimerQueue.perm_prune_filter`). -/
+def pushArmed (armed : Std.HashMap ReqId Nat) (q : TimerQueue ReqId) (due : Nat) (id : ReqId) :
+    TimerQueue ReqId :=
+  (q.push due id).prune armed.size fun e => armed[e.value]? == some e.due
+
 /-- Do what the single gate decided. -/
 def perform (core : Core) (acts : List (Gate.Act (ReqId × Request))) : BaseIO Unit := do
   for act in acts do
@@ -197,7 +208,10 @@ def perform (core : Core) (acts : List (Gate.Act (ReqId × Request))) : BaseIO U
     | .arm id =>
       let due := (← core.now_ms.get) + core.gate.requestTimeout_ms
       core.deadlineAt.modify (·.insert id due)
-      core.deadlines.modify (·.push due id)
+      -- A disarmed deadline stays in the heap until due; `prune` drops those once they outnumber
+      -- the armed ones, so the heap holds within a constant of what is in flight.
+      let armed ← core.deadlineAt.get
+      core.deadlines.modify (pushArmed armed · due id)
     | .disarm id =>
       core.deadlineAt.modify (·.erase id)
   core.publish

@@ -710,6 +710,99 @@ theorem popDue_spec {q : TimerQueue α} (hwf : q.WellFormed) (now : Nat) :
     ((q.popDue now).1.map (·.due)).Pairwise (· ≤ ·) := by
   simpa [popDue] using popDueAux_spec now q [] hwf (by simp) (by simp) (by simp)
 
+/-! ### Dropping stale entries -/
+
+/-- The entries `keep` holds, rebuilt into a fresh heap in O(n log n). `q` is only read: the new
+heap is built in an array of its own, so neither is copied. -/
+@[no_expose] def filter (q : TimerQueue α) (keep : Entry α → Bool) : TimerQueue α :=
+  q.heap.foldl (fun acc e => if keep e then acc.push e.due e.value else acc) empty
+
+/-- How many entries a queue may hold beyond twice its `live` ones before `prune` rebuilds it. -/
+def pruneSlack : Nat := 64
+
+/-- Rebuild `q` from the entries `keep` holds once it holds more than `2 * live + pruneSlack`
+entries. With `live` the number `keep` holds, the result holds at most `2 * live + pruneSlack`
+(`size_prune_le`), and a rebuild leaves at most `live`, so at least `live + pruneSlack` pushes
+come before the next: amortised O(log n) a push. -/
+@[no_expose] def prune (q : TimerQueue α) (live : Nat) (keep : Entry α → Bool) : TimerQueue α :=
+  if q.size ≤ 2 * live + pruneSlack then q else q.filter keep
+
+private theorem filterList_spec (keep : Entry α → Bool) :
+    ∀ (l : List (Entry α)) (acc : TimerQueue α), acc.WellFormed →
+      let r := l.foldl (fun acc e => if keep e then acc.push e.due e.value else acc) acc
+      r.WellFormed ∧ r.toList.Perm (acc.toList ++ l.filter keep)
+  | [], acc, hwf => by simpa using hwf
+  | e :: l, acc, hwf => by
+    simp only [List.foldl_cons]
+    by_cases hk : keep e
+    · simp only [hk, ↓reduceIte, List.filter_cons_of_pos hk]
+      obtain ⟨h1, h2⟩ := filterList_spec keep l (acc.push e.due e.value) (hwf.push _ _)
+      refine ⟨h1, h2.trans ?_⟩
+      have := (perm_push acc e.due e.value).append_right (l.filter keep)
+      refine this.trans ?_
+      simp only [List.cons_append]
+      exact List.perm_middle.symm
+    · simp only [hk, Bool.false_eq_true, ↓reduceIte, List.filter_cons_of_neg hk]
+      exact filterList_spec keep l acc hwf
+
+theorem WellFormed.filter (q : TimerQueue α) (keep : Entry α → Bool) :
+    (q.filter keep).WellFormed := by
+  unfold TimerQueue.filter
+  rw [← Array.foldl_toList]
+  exact (filterList_spec keep q.heap.toList TimerQueue.empty WellFormed.empty).1
+
+/-- Filtering keeps exactly the entries `keep` holds. -/
+theorem perm_filter (q : TimerQueue α) (keep : Entry α → Bool) :
+    (q.filter keep).toList.Perm (q.toList.filter keep) := by
+  unfold TimerQueue.filter
+  rw [← Array.foldl_toList]
+  simpa [toList, empty] using (filterList_spec keep q.heap.toList TimerQueue.empty WellFormed.empty).2
+
+theorem WellFormed.prune {q : TimerQueue α} (hwf : q.WellFormed) (live : Nat)
+    (keep : Entry α → Bool) : (q.prune live keep).WellFormed := by
+  unfold TimerQueue.prune
+  split
+  · exact hwf
+  · exact WellFormed.filter q keep
+
+/-- Pruning drops no entry `keep` holds, and adds none: it is `q` itself, or the entries `keep`
+holds. -/
+theorem prune_eq_or_perm (q : TimerQueue α) (live : Nat) (keep : Entry α → Bool) :
+    q.prune live keep = q ∨ (q.prune live keep).toList.Perm (q.toList.filter keep) := by
+  unfold TimerQueue.prune
+  split
+  · exact .inl rfl
+  · exact .inr (perm_filter q keep)
+
+/-- The entries `keep` holds are the same before and after pruning, as a multiset. -/
+theorem perm_prune_filter (q : TimerQueue α) (live : Nat) (keep : Entry α → Bool) :
+    ((q.prune live keep).toList.filter keep).Perm (q.toList.filter keep) := by
+  rcases prune_eq_or_perm q live keep with h | h
+  · rw [h]
+  · refine (h.filter keep).trans ?_
+    rw [List.filter_filter]
+    simp
+
+/-- Every entry left after pruning was in `q`. -/
+theorem mem_prune {q : TimerQueue α} {live : Nat} {keep : Entry α → Bool} {e : Entry α}
+    (h : e ∈ (q.prune live keep).toList) : e ∈ q.toList := by
+  rcases prune_eq_or_perm q live keep with heq | hp
+  · rwa [heq] at h
+  · exact (List.mem_filter.mp (hp.subset h)).1
+
+/-- With at most `live` entries that `keep` holds, a pruned queue holds at most
+`2 * live + pruneSlack`, whatever `q` held. -/
+theorem size_prune_le (q : TimerQueue α) (live : Nat) (keep : Entry α → Bool)
+    (hlive : (q.toList.filter keep).length ≤ live) :
+    (q.prune live keep).size ≤ 2 * live + pruneSlack := by
+  unfold TimerQueue.prune
+  split
+  · assumption
+  · have h := (perm_filter q keep).length_eq
+    simp only [toList, Array.length_toList] at h
+    simp only [size, toList] at hlive ⊢
+    omega
+
 end TimerQueue
 
 end Lanes
