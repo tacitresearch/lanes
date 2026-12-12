@@ -1,5 +1,5 @@
 import Lanes.Proofs
-import Shelf.Domain
+import Shelf.Web
 
 /-!
 The shelf's per-owner isolation and SQL-level `App.Spec` proofs. Nothing executable imports this file.
@@ -140,5 +140,10 @@ theorem keyed_always (config : Config) :
     unfold Auth.Rows.OAuthStates.pruneTask Auth.Rows.OAuthStates.pruneBefore
     db_wp
     exact hinv
+
+/-- **No route shadowing in Shelf**: every endpoint in `Shelf.router` (including the mounted
+`OAuth.subRouter` routes) is pairwise disjoint. -/
+theorem router_routesDisjoint (s : Settings) (cfg : OAuth.SignIn.Config) (c : Config) :
+    (router s cfg c).routesDisjoint = true := rfl
 
 end Shelf

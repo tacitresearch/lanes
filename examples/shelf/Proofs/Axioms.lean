@@ -12,3 +12,6 @@ The axiom gate: each headline theorem depends only on Lean's three standard axio
 
 /-- info: 'Shelf.keyed_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.keyed_always
+
+/-- info: 'Shelf.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.router_routesDisjoint

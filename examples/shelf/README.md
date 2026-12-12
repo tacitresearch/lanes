@@ -1,0 +1,53 @@
+# shelf
+
+A cloud SaaS file shelf with OAuth/OIDC sign-in (`OAuth.subRouter`), direct-to-S3 presigned POST
+uploads and presigned GET downloads (`S3.Post.form`, `S3.presign`), and in-route modelled
+external calls (`RouteM.runCall` for S3 `HEAD` and OAuth token exchange), served through
+`App.run` with router-enforced `AuthScheme`, `Access.required`, CSRF, and security headers.
+
+```bash
+cd examples/shelf
+lake build            # the application, proofs, and tests
+lake test             # model checks, ownership proof gate, Loopback, and live fake-OIDC/S3 tests
+SHELF_SESSION_KEY=dev-session SHELF_OAUTH_KEY=dev-oauth AWS_SECRET_ACCESS_KEY=dev-s3 \
+  lake exe shelf --memory 8080
+```
+
+## Over HTTP
+
+- `GET /` — renders the sign-in links when signed out, or the authenticated member's uploaded
+  files with presigned S3 download links and a direct-to-S3 upload form.
+- `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback` — mounted via
+  `OAuth.subRouter`, binding browser state cookies, claiming one-time `oauth_states` rows in
+  `ShelfDb`, exchanging authorization codes via modelled `OAuth.Call`, and setting the signed
+  session cookie.
+- `POST /files` — allocates a file row (`ShelfCmd.act` / `Request.begin`) and returns a direct-to-S3 presigned POST
+  form bound to `files/<id>` and the configured byte-length range.
+- `POST /files/<id>/uploaded` — checks S3 via an in-route `RouteM.runCall` (`HEAD`), records the
+  observed object size (`ShelfCmd.act` / `Request.seen`) only when S3 confirms it exists, and redirects to `/`.
+- `POST /files/<id>/delete` — deletes the file row only for its uploader (`ShelfCmd.act` / `Request.delete`).
+
+## Environment
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SHELF_SESSION_KEY` | required | HMAC signing key for session cookies and CSRF tokens |
+| `SHELF_OAUTH_KEY` | required | HMAC signing key for OAuth callback state cookies |
+| `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
+| `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
+| `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
+| `AWS_ACCESS_KEY_ID` | `dev` | S3 access key ID |
+| `AWS_SECRET_ACCESS_KEY` | required | S3 secret access key |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in when both are set |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in when both are set |
+
+## What is proved and checked
+
+- **Proved (`Proofs/Domain.lean`, `Proofs/Axioms.lean`):**
+  - `Shelf.only_uploader_deletes` — deleting `(who, file)` never removes another member's upload row.
+  - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
+  - `Shelf.keyed_always` — every reachable SQL state under `Shelf.spec` keeps every upload row indexed under `(owner, id)`.
+  - `Shelf.router_routesDisjoint` — no two routes in `Shelf.router` shadow each other.
+- **Model-checked & tested (`Tests/Main.lean`):**
+  - `Check.Service` checks ownership and upload invariants on the real `Shelf.exec` (and verifies a seeded cross-user delete bug is caught).
+  - End-to-end live HTTP test against the test kit's fake OIDC provider and fake S3 server.
