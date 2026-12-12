@@ -3,9 +3,11 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lean
+import LanesCli.Args
 import LanesCli.Lint
 import LanesReach.Graph
 import LanesReach.Names
+import LanesReach.Receipt
 
 /-!
 # `lanesReach`
@@ -21,6 +23,8 @@ namespace Lanes.Reach
 
 structure Args where
   app : Option String := none
+  /-- Print a human-auditable verification receipt for `--app <dir>`. -/
+  receipt : Bool := false
   /-- Print the library's report. -/
   library : Bool := false
   /-- In the report, the roots are the server and what an importer can name. -/
@@ -40,13 +44,17 @@ structure Args where
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach --app <dir> [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
+  "lanesReach --app <dir> [--receipt] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
   | [], a =>
-    if a.fixture || a.names || a.app.isSome != a.library then .ok a
+    if a.fixture || a.names || a.app.isSome != a.library then
+      if a.receipt && a.app.isNone then
+        .error "lanesReach: `--receipt` requires `--app <dir>`"
+      else .ok a
     else .error "lanesReach: give one of `--app <dir>`, `--library`, `--names` and `--fixture`"
   | "--app" :: dir :: rest, a => parseArgs rest { a with app := some dir }
+  | "--receipt" :: rest, a => parseArgs rest { a with receipt := true }
   | "--library" :: rest, a => parseArgs rest { a with library := true }
   | "--public-roots" :: rest, a => parseArgs rest { a with publicRoots := true }
   | "--only" :: path :: rest, a => parseArgs rest { a with only := some path }
@@ -462,7 +470,14 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             == #[ns ++ `page, ns ++ `start]
         && returnsHead specTy `Lanes.App.Spec
         && !returnsHead (.const `Nat []) `Lanes.App.Spec)]
-    ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0)]
+    ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0),
+        ("receipt parses TRUSTED.md sections and CLI flags",
+          let parsed := Receipt.parseTrustedSections
+            "## Web\n### Foo\n`Lanes/A.lean`, 10 lines\\\n`native/a.c`, 20 lines\n### Bar\n`Lanes/B.lean`, 5 lines\n"
+          parsed == [("Foo", [("Lanes/A.lean", 10), ("native/a.c", 20)]), ("Bar", [("Lanes/B.lean", 5)])] &&
+            (Lanes.Cli.parseReceipt []).toOption == some "." &&
+            (Lanes.Cli.parseReceipt ["--app", "examples/counter"]).toOption == some "examples/counter" &&
+            (Lanes.Cli.parseReceipt ["--app"]).toOption.isNone)]
     ++ twinsFixture ++ (← lintFixture) ++ Names.fixture
   for (name, ok) in results do
     IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
@@ -538,12 +553,23 @@ def names (root : System.FilePath) : IO UInt32 := do
     {(← IO.monoMsNow) - start} ms"
   return if findings.isEmpty then 0 else 1
 
+/-- Print the human-auditable verification receipt for the application in `dir`. -/
+def receipt (root : System.FilePath) (dir : String) : IO UInt32 := do
+  let package ← application root dir
+  let facts ← load package
+  let analysis := analyse facts package.roots package.gated
+  let text ← Receipt.render root dir package.name package.gated facts analysis
+  IO.print text
+  return 0
+
 def run (args : Args) : IO UInt32 := do
   let root : System.FilePath := "."
   if args.fixture then return ← runFixture root
   if args.names then return ← names root
   match args.app with
-  | some dir => gate root dir args
+  | some dir =>
+    if args.receipt then receipt root dir
+    else gate root dir args
   | none => report (← library root) (← (← examples root).mapM (application root)) args
 
 end Lanes.Reach

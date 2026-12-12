@@ -30,6 +30,9 @@ Usage:
       build's failure when the driver did not build.
   lanes stats
       Print the total no committed file holds: trusted lines.
+  lanes receipt [--app <dir>]
+      Print a 1-page human-auditable verification receipt (App.Spec write set, routers, gated
+      theorem kernel types without tactic code, and reachable TRUSTED.md footprint).
   lanes schema <ddl|diff|check|help> [args...]
       Generate canonical DDL for built-in framework tables, diff SQL files, or validate
       migrations (including `-- lanes: no-transaction` directives for CONCURRENTLY).
@@ -82,6 +85,9 @@ def main (args : List String) : IO UInt32 := do
     let options : Lint.Options := { fix := cfg.fix, json := cfg.json }
     return if (← Lint.run cfg.path options) == 0 then 0 else 1
   | .ok .stats => stats "."
+  | .ok (.receipt dir) =>
+    let child ← IO.Process.spawn { cmd := "lake", args := #["exe", "lanesReach", "--receipt", "--app", dir] }
+    return (← child.wait)
   | .ok (.check false) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }
     return (← child.wait)

@@ -51,6 +51,7 @@ inductive Command where
   | lint (args : LintArgs)
   | check (json : Bool)
   | stats
+  | receipt (dir : String)
   | schema (cmd : SchemaCommand)
   deriving DecidableEq, Repr
 
@@ -159,12 +160,26 @@ def parseSchema : List String → Except String SchemaCommand
     if arg.startsWith "-" then throw s!"lanes schema: unknown flag '{arg}'"
     else throw s!"lanes schema: unknown subcommand '{arg}'"
 
+def parseReceipt : List String → Except String String
+  | [] => .ok "."
+  | ["--app"] => throw "lanes receipt: --app requires a directory path"
+  | ["--app", dir] =>
+    if dir.startsWith "-" then throw s!"lanes receipt: --app requires a path, got flag '{dir}'"
+    else .ok dir
+  | [dir] =>
+    if dir.startsWith "-" then throw s!"lanes receipt: unknown flag '{dir}'"
+    else .ok dir
+  | arg :: _ =>
+    if arg.startsWith "-" then throw s!"lanes receipt: unknown flag '{arg}'"
+    else throw s!"lanes receipt: unexpected argument '{arg}'"
+
 def parseArgs : List String → Except String Command
   | [] | ["--help"] | ["-h"] | ["help"] => .ok .help
   | "new" :: rest => .new <$> parseNew rest
   | "lint" :: rest => .lint <$> parseLint rest
   | "check" :: rest => .check <$> parseCheck rest
   | "stats" :: rest => do parseStats rest; return .stats
+  | "receipt" :: rest => .receipt <$> parseReceipt rest
   | "schema" :: rest => .schema <$> parseSchema rest
   | arg :: _ =>
     if arg.startsWith "-" then throw s!"lanes: unknown flag '{arg}'"
