@@ -35,7 +35,7 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let trusted ← read root "TRUST.md"
   let readme ← read root "README.md"
   return [
-    ("lint: a wrong count is reported", rules before == ["trusted-size"]),
+    ("lint: a wrong count is reported", rules before == ["unproved-size"]),
     ("lint --fix: no findings after it", fixed.findings.isEmpty && fixed.fixed.length == 1),
     ("lint --fix: a second run changes nothing", again.fixed.isEmpty && again.findings.isEmpty),
     ("lint --fix: the count is the file's", trusted == "| The shell | `Shell.lean`, 60 lines | |\n"),
@@ -64,18 +64,18 @@ def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "README.md" wrapped
   let broken ← lint root { fix := true }
   return [
-    ("lint trusted-total: a README total that is not what `lanes stats` counts, to the nearest thousand, is reported",
-      rules stale == ["trusted-total"]),
-    ("lint trusted-total: --fix writes the rounded count, and a second run changes nothing",
+    ("lint unproved-total: a README total that is not what `lanes stats` counts, to the nearest thousand, is reported",
+      rules stale == ["unproved-total"]),
+    ("lint unproved-total: --fix writes the rounded count, and a second run changes nothing",
       fixed.findings.isEmpty && readme == says "3,000" && again.fixed.isEmpty && again.findings.isEmpty),
-    ("lint trusted-total: a change that keeps the nearest thousand leaves the total, and one past it moves it",
+    ("lint unproved-total: a change that keeps the nearest thousand leaves the total, and one past it moves it",
       near == says "3,000" && grown.findings.isEmpty && readmeGrown == says "4,000"),
-    ("lint trusted-total: a total its sentence no longer gives on one line is a finding --fix cannot repair",
-      rules broken == ["trusted-total"] && broken.fixed.isEmpty),
-    ("lint trusted-total: the number before the sentence is replaced, and what it held is told",
+    ("lint unproved-total: a total its sentence no longer gives on one line is a finding --fix cannot repair",
+      rules broken == ["unproved-total"] && broken.fixed.isEmpty),
+    ("lint unproved-total: the number before the sentence is replaced, and what it held is told",
       Generated.rewriteReadmeTotal (s!"a {says "7"}b {says ""}") 1587
         == (s!"a {says "1,587"}b {says "1,587"}", ["7", ""])),
-    ("lint trusted-total: totals round to the nearest thousand, half up",
+    ("lint unproved-total: totals round to the nearest thousand, half up",
       [0, 499, 500, 10979, 11091, 11499, 11500].map Generated.roundedTotal
         == [0, 0, 1000, 11000, 11000, 11000, 12000])]
 
@@ -221,12 +221,12 @@ def wordTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "theorem h : False := Lean.ofReduceNat _ _ rfl\n")
   let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule)
   return [
-    ("lint trusted-listed: a trusted word is allowed where `TRUST.md` gives the file a line "
+    ("lint unproved-listed: a trusted word is allowed where `TRUST.md` gives the file a line "
         ++ "count, and not where it only names the file",
-      found.filter (·.1 != "Words.lean") == [("Named.lean", 1, "trusted-listed")]),
-    ("lint trusted-listed: `native_decide`, `bv_decide`, `+native`, `unreachable!`, "
+      found.filter (·.1 != "Words.lean") == [("Named.lean", 1, "unproved-listed")]),
+    ("lint unproved-listed: `native_decide`, `bv_decide`, `+native`, `unreachable!`, "
         ++ "`ofReduceBool`, `ofReduceNat` and qualified `Init.panic!` are trusted words",
-      (found.filter (·.2.2 == "trusted-listed")).map (·.2.1) == [1, 1, 2, 3, 4, 5, 10, 11]),
+      (found.filter (·.2.2 == "unproved-listed")).map (·.2.1) == [1, 1, 2, 3, 4, 5, 10, 11]),
     ("lint no-sorry: `sorryAx`, `sorry` after a quote literal, and `s!\"{sorry}\"` are found",
       (found.filter (·.2.2 == "no-sorry")).map (·.2.1) == [6, 8, 9])]
 
@@ -357,7 +357,7 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "#print axioms Lanes.Area.unguarded\n"
     ++ "/-- info: 'Tests.Fixtures.App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Tests.Fixtures.App.safe\n")
   write root "app/Proofs/Axioms.lean" "/-- info: 'App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms App.safe\n"
-  write root "TRUST.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. trusts: the shell\n"
+  write root "TRUST.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. rests on: the shell\n"
     ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
     ++ "- It is lost. proved: `Lanes.Area.lost`, `Area.kept`\n- It is bare. proved: none\n- It is open. not proved\n"
     ++ "- A comment is no gate. proved: `Lanes.Area.noted`, `Lanes.Area.blocked`\n"
@@ -461,10 +461,10 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ("import all Mathlib.Data.List\npublic import Mathlib.Tactic\n"
       ++ "public meta import all Cslib.Basic\n")
   write root "TRUST.md"
-    ("- Good. trusted: \"Kept\". trusts: \"Assumed\"\n"
-      ++ "- Code quotes ok. trusts: `text COLLATE \"C\"` orders bytes\n"
-      ++ "- Stale trusted. trusted: \"Missing Heading\"\n"
-      ++ "- Stale trusts. trusts: \"Gone\"\n"
+    ("- Good. rests on: \"Kept\". rests on: \"Assumed\"\n"
+      ++ "- Code quotes ok. rests on: `text COLLATE \"C\"` orders bytes\n"
+      ++ "- Stale one. rests on: \"Missing Heading\"\n"
+      ++ "- Stale two. rests on: \"Gone\"\n"
       ++ "### Kept\n\n`native/ok.h`, 1 lines\n"
       ++ s!"`native/vendor.h`, third-party: V 1.0, SHA-256 `{hsum}`\n\n"
       ++ "## Assumptions\n\n- **Assumed.** Holds.\n")
@@ -491,9 +491,9 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
       domFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "layering"), (3, "layering")]
         && webFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "layering"), (3, "layering")]
         && tstFindings.isEmpty),
-    ("lint trusted-listed: unlisted `.h` is reported; counted and third-party `.h` pass",
-      hdrFindings.map (fun x => (x.1, x.2.2.1)) == [("native/unlisted.h", "trusted-listed")]),
-    ("lint claims: quoted `TRUST.md` refs after `trusts:`/`trusted:` must exist; code-span quotes are ignored",
+    ("lint unproved-listed: unlisted `.h` is reported; counted and third-party `.h` pass",
+      hdrFindings.map (fun x => (x.1, x.2.2.1)) == [("native/unlisted.h", "unproved-listed")]),
+    ("lint claims: quoted `TRUST.md` refs after `rests on:` must exist; code-span quotes are ignored",
       claimFindings.map (fun x => (x.2.1, x.2.2.2)) == [
         (3, "`\"Missing Heading\"` is not a heading or assumption in `TRUST.md`"),
         (4, "`\"Gone\"` is not a heading or assumption in `TRUST.md`")])]
@@ -555,8 +555,8 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
   return [
     ("lint splitComments: `m!\"{sorry}\"` and `f!\"{sorry}\"` are caught, literal text inside them is not",
       (interpFindings.filter (·.2.2.1 == "no-sorry")).map (·.2.1) == [1, 2]),
-    ("lint trusted-listed: `panic`, `panicWithPos`, `dbgTrace`, `debug.skipKernelTC`, and `m!\"{panic ...}\"` are flagged without double-flagging `panic!`",
-      (interpFindings.filter (·.2.2.1 == "trusted-listed")).map (·.2.1) == [4, 5, 6, 7, 8, 9]),
+    ("lint unproved-listed: `panic`, `panicWithPos`, `dbgTrace`, `debug.skipKernelTC`, and `m!\"{panic ...}\"` are flagged without double-flagging `panic!`",
+      (interpFindings.filter (·.2.2.1 == "unproved-listed")).map (·.2.1) == [4, 5, 6, 7, 8, 9]),
     ("lint builds: commented-out roots and globs in `lakefile.lean` do not count as built",
       !builds "-- globs := #[.submodules `Foo]\n" "Foo.Axioms"
         && !builds "/- roots := #[`Foo.Axioms] -/\n" "Foo.Axioms"
@@ -564,7 +564,7 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
         && lakefileCommented.length == 1),
     ("lint provedNames: multi-line `proved:` lists continue across lines until sentence end, next tag, blank line, or bullet",
       provedNames "proved: `A`,\n  `B`,\n  `C`.\n  tested: `D`" == ["A", "B", "C"]
-        && provedNames "proved:\n  `A`, `B`\n  trusts: `C`" == ["A", "B"]
+        && provedNames "proved:\n  `A`, `B`\n  rests on: `C`" == ["A", "B"]
         && provedNames "proved: `A`,\n  `B`\n- Next `C`" == ["A", "B"]
         && provedNames "proved: `A`,\n  `B`\n\nParagraph `C`" == ["A", "B"]),
     ("lint claims: multi-line `proved:` checks theorems on continuation lines and rejects gates from commented lakefiles",
@@ -603,8 +603,8 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && relativeTo "./" "./Main.lean" == "Main.lean"
         && relativeTo "./" ".//.github/runners/README.md" == ".github/runners/README.md"
         && relativeTo "/" "/a/b.lean" == "a/b.lean"),
-    ("lint downstream: README mentioning `lake exe lanes stats` has no trusted-total finding, and seams report clean finding messages",
-      (found.filter (·.2.2.1 == "trusted-total")).isEmpty
+    ("lint downstream: README mentioning `lake exe lanes stats` has no unproved-total finding, and seams report clean finding messages",
+      (found.filter (·.2.2.1 == "unproved-total")).isEmpty
         && seamMsgs == ["a seam names every case, and this takes the rest"]),
     ("lint raw-strings: 0-hash raw string r\"\\\" does not hide subsequent sorry",
       byFile "App/RawZero.lean" == [(2, "no-sorry")]),

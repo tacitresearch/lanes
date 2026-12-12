@@ -29,7 +29,7 @@ Usage:
       kind (build, proof, check or test): the test driver's (`lake test -- --json`), or the
       build's failure when the driver did not build.
   lanes stats
-      Print the total no committed file holds: trusted lines.
+      Print the total no committed file holds: unproved lines (IO, C and listed pure modules).
   lanes receipt [--app <dir>]
       Print a 1-page human-auditable verification receipt (App.Spec write set, routers, gated
       theorem kernel types without tactic code, and reachable TRUST.md footprint).
@@ -41,7 +41,7 @@ Usage:
 /-- The total no committed file holds, since it would change with every item. -/
 def stats (root : System.FilePath) : IO UInt32 := do
   let (files, lines) ← Generated.trustedTotal root
-  IO.println s!"- Trusted code (TRUST.md): {Generated.withCommas lines} lines in {files} files"
+  IO.println s!"- Unproved code (TRUST.md): {Generated.withCommas lines} lines in {files} files"
   return 0
 
 /-- `lake test -- --json`, whose driver prints the results as JSON, on its last line that starts

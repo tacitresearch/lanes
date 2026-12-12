@@ -136,16 +136,16 @@ def trustedPlan (root : System.FilePath) : IO Plan := do
   let some trusted ← readIfExists (root / "TRUST.md") | return {}
   let mut actual : List (String × Nat) := []
   let mut problems : List Problem := (countless trusted).map fun path =>
-    ("TRUST.md", 1, "trusted-size", s!"`{path}` is listed with no line count: write `{path}`, N lines")
+    ("TRUST.md", 1, "unproved-size", s!"`{path}` is listed with no line count: write `{path}`, N lines")
   for (path, _) in trustedSizes trusted do
     match ← readIfExists (root / path) with
     | some text => actual := (path, lineCount text) :: actual
-    | none => problems := ("TRUST.md", 1, "trusted-size", s!"`{path}` does not exist") :: problems
+    | none => problems := ("TRUST.md", 1, "unproved-size", s!"`{path}` does not exist") :: problems
   let lookup := fun path => (actual.find? (·.1 == path)).map (·.2)
   let wrong := (trustedSizes trusted).filterMap fun (path, listed) =>
     (lookup path).bind fun n =>
       if n == listed then none else some s!"`{path}` has {n} lines, not {listed}"
-  let edits ← writeIfChanged root "TRUST.md" (rewriteSizes trusted lookup) "trusted-size"
+  let edits ← writeIfChanged root "TRUST.md" (rewriteSizes trusted lookup) "unproved-size"
     s!"{"; ".intercalate wrong}: run `lake exe lanes lint --fix`"
   return { edits, problems := problems.reverse }
 
@@ -186,10 +186,10 @@ def readmePlan (root : System.FilePath) : IO Plan := do
   let (rewritten, held) := rewriteReadmeTotal readme (roundedTotal total)
   if held.isEmpty then
     if occursIn "`lake exe lanes stats`".toUTF8 readme.toUTF8 then
-      return { problems := [("README.md", 1, "trusted-total",
+      return { problems := [("README.md", 1, "unproved-total",
         s!"`lake exe lanes stats` is named with no total before it: write `N{readmeTotalTail}` on one line")] }
     return {}
-  let edits ← writeIfChanged root "README.md" rewritten "trusted-total"
+  let edits ← writeIfChanged root "README.md" rewritten "unproved-total"
     s!"the README gives {", ".intercalate held} trusted lines, and `lanes stats` counts {withCommas total}, about {withCommas (roundedTotal total)}: run `lake exe lanes lint --fix`"
   return { edits }
 
