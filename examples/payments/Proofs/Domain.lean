@@ -315,39 +315,6 @@ def scheduledJob (id : Int64) (key work : String) (every_ms now_ms : Int64) : Jo
   { id, key, work, due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms
     created_at_ms := now_ms }
 
-/-- **The first schedule is stored.** With a positive period, no schedule stored yet and a row
-that fits under whichever id is drawn, `scheduleJob` commits, answers `noted`, and stores exactly
-one schedule: the pending job of `key` and `work`, due now and repeating every `every_ms`, under
-its fresh id, leaving the other tables as they were. -/
-theorem scheduleJob_schedules (key work : String) (every_ms : Int64) {m : Moment} {db : ShopDb}
-    (hpos : 0 < every_ms) (hempty : ∀ id : Int64, db.schedules.get id = none)
-    (hfit : ∀ id, schedules.fitsHeadroom
-      (scheduledJob id key work every_ms (Int64.ofNat m.now_ms)) = true) :
-    (scheduleJob key work every_ms).wpTotal (fun r db' =>
-      r = .noted ∧
-      (∃ id, db'.schedules.get id =
-          some (schedules.encodeJobRow (scheduledJob id key work every_ms (Int64.ofNat m.now_ms))) ∧
-        ∀ k : Int64, k ≠ id → db'.schedules.get k = none) ∧
-      db'.orders = db.orders ∧ db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
-  have hclash : ∀ r, ShopDb.schedulesRef.clashes db.schedules r = false := fun r => by
-    rw [← schedules_ref, Queue.KeyIndexed.of_codec schedules rfl, Bool.eq_false_iff]
-    intro hany
-    obtain ⟨⟨k, u⟩, hmem, -⟩ := List.any_eq_true.mp hany
-    have := (TableMap.get_some_iff_mem _ _ _).mpr hmem
-    rw [hempty] at this
-    cases this
-  have hkc : ∀ j : Job String, ShopDb.schedulesCodec.keyOf (schedules.encodeJobRow j) = j.id :=
-    fun _ => rfl
-  unfold scheduleJob Queue.enqueueWithId
-  unfold scheduledJob at hfit
-  db_wp [schedules_ref, ShopDb.schedulesRef_getMap, ShopDb.schedulesRef_setMap, TableMap.insert,
-    hfit, hclash]
-  have hnc : ∀ id, db.schedules.contains id = false := fun id => by
-    simp [TableMap.contains, hempty]
-  refine ⟨fun h => absurd hpos (Int64.not_lt.mpr h), fun _ id => ?_⟩
-  simp [hkc, hnc, scheduledJob]
-  exact ⟨id, by simp, fun k hk => by simp [hk, hempty]⟩
-
 /-- No stored schedule is under `key`. -/
 def Unscheduled (db : ShopDb) (key : String) : Prop :=
   ∀ id r, db.schedules.get id = some r → r.key ≠ key
@@ -360,18 +327,6 @@ theorem schedules_noClash {db : ShopDb} {key : String} (hkey : Unscheduled db ke
   obtain ⟨⟨k, u⟩, hmem, hp⟩ := List.any_eq_true.mp hany
   simp only [Bool.and_eq_true, beq_iff_eq] at hp
   exact hkey k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem) (hp.2.trans hr)
-
-/-- A lookup that only rows under `key` answer finds nothing while no stored schedule is under
-it. -/
-theorem schedules_scan_nil {db : ShopDb} {key : String} (hkey : Unscheduled db key)
-    (p : JobRow → Bool) (hp : ∀ r, p r = true → r.key = key) (cmp : JobRow → JobRow → Bool)
-    (limit : Nat) : db.schedules.scanInOrder p cmp limit = [] := by
-  have hnone : db.schedules.filter p = [] := by
-    simp only [TableMap.filter, List.map_eq_nil_iff, List.filter_eq_nil_iff]
-    rintro ⟨k, u⟩ hmem hpu
-    exact hkey k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem) (hp u hpu)
-  rw [TableMap.scanInOrder, hnone]
-  simp
 
 /-- A lookup a stored schedule answers finds a row. -/
 theorem schedules_scan_ne_nil {db : ShopDb} {id : Int64} {r : JobRow}
@@ -386,42 +341,34 @@ theorem schedules_scan_ne_nil {db : ShopDb} {id : Int64} {r : JobRow}
   | nil => rw [hsort] at hmem; cases hmem
   | cons r' rest => simp [hsort] at hnil
 
-/-- **A schedule is stored, or its drawn id is taken.** With a positive period, no schedule
-stored under `key` yet and a row that fits under whichever id is drawn, `scheduleJob` on any
-database either commits, answers `noted`, and stores the pending job of `key` and `work` under
-the drawn id, which no row had, leaving every other schedule and the other tables as they were;
-or it aborts, with the error that the job's id is taken, and nothing else. -/
-theorem scheduleJob_schedules_or_collides (key work : String) (every_ms : Int64) {m : Moment}
-    {db : ShopDb} (hpos : 0 < every_ms) (hkey : Unscheduled db key)
+/-- **A schedule is stored under a free id.** With a positive period, no schedule stored under
+`key` yet and a row that fits under whichever id is drawn, `scheduleJob` on any database commits
+for every drawn id no stored schedule has (`DbM.wpTotalFresh`), answers `noted`, and stores the
+pending job of `key` and `work`, due now and repeating every `every_ms`, under that id, leaving
+every other schedule and the other tables as they were. -/
+theorem scheduleJob_schedules (key work : String) (every_ms : Int64) {m : Moment} {db : ShopDb}
+    (hpos : 0 < every_ms) (hkey : Unscheduled db key)
     (hfit : ∀ id, schedules.fitsHeadroom
       (scheduledJob id key work every_ms (Int64.ofNat m.now_ms)) = true) :
-    (scheduleJob key work every_ms).wpResult (fun r db' =>
-      r = .noted ∧
-      (∃ id, db.schedules.get id = none ∧
-        db'.schedules.get id =
-          some (schedules.encodeJobRow (scheduledJob id key work every_ms (Int64.ofNat m.now_ms))) ∧
-        ∀ k : Int64, k ≠ id → db'.schedules.get k = db.schedules.get k) ∧
-      db'.orders = db.orders ∧ db'.charges = db.charges ∧ db'.placed = db.placed)
-      (fun e => e = .jobError "the job's id is taken") m db := by
+    (scheduleJob key work every_ms).wpTotalFresh (fun id db => db.schedules.get id = none)
+      (fun r db' =>
+        r = .noted ∧
+        (∃ id, db.schedules.get id = none ∧
+          db'.schedules.get id =
+            some (schedules.encodeJobRow (scheduledJob id key work every_ms (Int64.ofNat m.now_ms))) ∧
+          ∀ k : Int64, k ≠ id → db'.schedules.get k = db.schedules.get k) ∧
+        db'.orders = db.orders ∧ db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   have hkc : ∀ j : Job String, ShopDb.schedulesCodec.keyOf (schedules.encodeJobRow j) = j.id :=
     fun _ => rfl
   unfold scheduleJob Queue.enqueueWithId
   unfold scheduledJob at hfit
   db_wp [schedules_ref, ShopDb.schedulesRef_getMap, ShopDb.schedulesRef_setMap, TableMap.insert,
     hfit, hkc]
-  refine ⟨fun h => absurd hpos (Int64.not_lt.mpr h), fun _ id => ?_⟩
+  refine ⟨fun h => absurd hpos (Int64.not_lt.mpr h), fun _ id hfree => ?_⟩
+  have hc : db.schedules.contains id = false := by simpa [TableMap.contains] using hfree
   rw [schedules_noClash hkey _ rfl]
-  cases hc : db.schedules.contains id
-  · simp [hkc, hc, scheduledJob]
-    have hnone : db.schedules.get id = none := by simpa [TableMap.contains] using hc
-    exact ⟨id, hnone, by simp, fun k hk hki => absurd hki hk⟩
-  · simp [hkc, hc]
-    split
-    · next heq =>
-      refine absurd ((schedules_scan_nil hkey _ ?_ _ _).symm.trans heq) (by simp)
-      intro r h
-      simpa [Column.eq, JobRow.colKey, Column.of] using h
-    · simp
+  simp [hkc, hc, scheduledJob]
+  exact ⟨id, hfree, by simp, fun k hk hki => absurd hki hk⟩
 
 /-- **A key scheduled already is not scheduled again.** With a positive period, a schedule
 stored under `key` at its own id and a row that fits under whichever id is drawn, `scheduleJob`

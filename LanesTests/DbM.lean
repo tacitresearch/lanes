@@ -622,13 +622,10 @@ theorem withdrawTxn_wpResult (acctId amount : Int64) (m : Moment) (db : LedgerDb
     exact Or.inl trivial
   | some acct =>
     db_wp
-    refine (TableRef.wpResult_patch ..).mpr ?_
     refine ⟨fun _ => Or.inr ⟨acct, hget, rfl⟩, fun _ => ?_⟩
     rw [LedgerDb.accountsRef_getMap] at hget
-    unfold TableRef.patchMap
-    simp only [TableRef.clashes_eq_false_of_no_unique (t := LedgerDb.accountsRef) (by decide),
-      Bool.false_eq_true, ↓reduceIte, LedgerDb.accountsRef_setMap, LedgerDb.accountsRef_getMap,
-      hget, TableMap.get_upsert, beq_self_eq_true, Option.map_some]
+    simp only [LedgerDb.accountsRef_setMap, LedgerDb.accountsRef_getMap,
+      TableMap.get_updateReturning_snd, hget, beq_self_eq_true, ↓reduceIte, Option.map_some]
     rfl
 
 def testTypedAbort : Bool :=
@@ -899,6 +896,60 @@ theorem miniDelete_commits_of_contains (m : Moment) (db : MiniDb) (k : Int64)
     ((do if ← miniRef.delete k then DbM.pure () else DbM.abort "missing" : TxnM MiniDb String Unit)).commits m db := by
   db_wp
   simpa [miniRef] using h
+
+/-! ## `DbM.wpTotalFresh`: a command that draws an id and aborts when it is taken -/
+
+/-- Opens an account under a drawn id, and aborts when an account holds that id. -/
+def miniOpen : TxnM MiniDb String Int64 := do
+  let id ← DbM.freshId
+  if ← miniRef.insert { id, balance := 0 } then return id else DbM.abort "taken"
+
+/-- No account holds `id`. -/
+def miniFree (id : Int64) (db : MiniDb) : Prop := db.get id = none
+
+/-- On any database, under an id no account holds, `miniOpen` commits and stores the account. -/
+theorem miniOpen_commits (m : Moment) (db : MiniDb) :
+    miniOpen.wpTotalFresh miniFree (fun id db' =>
+      db'.get id = some { id, balance := 0 } ∧ ∀ k, k ≠ id → db'.get k = db.get k) m db := by
+  unfold miniOpen
+  db_wp
+  intro id hfree
+  have hnew : db.contains id = false := by simpa [TableMap.contains, miniFree] using hfree
+  simp +contextual [miniRef, mini_accounts.keyOf_eq, TableMap.insert, hnew]
+
+/-- A database holding account 1. -/
+def miniOne : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]
+
+/-- `miniFree` is not vacuous: the stream of 2s draws an id `miniOne` does not hold. -/
+theorem miniOpen_drawsFresh (m : Moment) : miniOpen.drawsFresh miniFree m (fun _ => 2) 0 miniOne :=
+  ⟨by unfold miniFree; decide, trivial⟩
+
+/-- So that run commits, by `DbM.wpTotalFresh_sound`. -/
+theorem miniOpen_runs (m : Moment) :
+    ∃ db' i', miniOpen.run m (fun _ => 2) 0 miniOne = .ok (2, db', i') ∧
+      db'.get 2 = some { id := 2, balance := 0 } := by
+  obtain ⟨a, db', i', hrun, hget, -⟩ := DbM.wpTotalFresh_sound miniOpen miniFree _ m miniOne
+    (miniOpen_commits m miniOne) (fun _ => 2) 0 (miniOpen_drawsFresh m)
+  have ha : a = 2 := by
+    have h : miniOpen.run m (fun _ => 2) 0 miniOne =
+        .ok (2, (miniOne.insert 2 { id := 2, balance := 0 }).2, 1) := rfl
+    rw [h] at hrun
+    cases hrun
+    rfl
+  subst ha
+  exact ⟨db', i', hrun, hget⟩
+
+/-- The stream of 1s is not fresh there, the run on it aborts, and so `wpTotal`, which is for every
+stream, does not hold of `miniOpen` on `miniOne`. -/
+theorem miniOpen_collides (m : Moment) :
+    ¬ miniOpen.drawsFresh miniFree m (fun _ => 1) 0 miniOne ∧
+      miniOpen.run m (fun _ => 1) 0 miniOne = .error "taken" ∧
+      ¬ miniOpen.wpTotal (fun _ _ => True) m miniOne := by
+  have hrun : miniOpen.run m (fun _ => 1) 0 miniOne = .error "taken" := rfl
+  refine ⟨fun h => absurd h.1 (by unfold miniFree; decide), hrun, fun h => ?_⟩
+  obtain ⟨a, db', i', hok, -⟩ := DbM.wpTotal_sound miniOpen _ m miniOne h (fun _ => 1) 0
+  rw [hrun] at hok
+  cases hok
 
 def testServiceCheckAndDst : Bool :=
   let init : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]

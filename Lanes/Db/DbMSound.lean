@@ -9,7 +9,7 @@ public import Lanes.Proof.DbSimp
 
 /-!
 Soundness proofs and verification toolkit for `DbM`: partial/total/typed-outcome weakest
-preconditions (`wp`, `wpTotal`, `wpResult`, `commits`), `StepPreserves`, read-congruence lemmas,
+preconditions (`wp`, `wpTotal`, `wpTotalFresh`, `wpResult`, `commits`), `StepPreserves`, read-congruence lemmas,
 `QueryM.preserves_all`, extensible `db_wp` / `db_frame` tactics, and the whole-program SQL simulation
 theorem for every `DbM` term (`DbM.refused`, `DbM.runViaSql_eq_run`).
 -/
@@ -71,6 +71,46 @@ def wpResult {eff : Effect} {Db E α : Type} [DbState Db] :
     l.wpResult
       (fun a db₁ => r.wpResult (fun b db₂ => (k (a, b)).wpResult postOk postErr m db₂) postErr m db₁)
       postErr m db
+
+/-- Total weakest precondition under an assumption on the ids drawn: `t` commits (never aborts)
+with `post a db'` for every id stream whose every drawn id satisfies `fresh id db` at the database
+`db` of its draw. `wpTotal` is its instance at `fun _ _ => True` (`wpTotalFresh_true`); what a
+stream must satisfy is `drawsFresh` (`wpTotalFresh_sound`). -/
+def wpTotalFresh {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop) :
+    DbM eff Db E α → (α → Db → Prop) → Moment → Db → Prop
+  | .pure a, post, _, db => post a db
+  | .abort _, _, _, _ => False
+  | .moment k, post, m, db => (k m).wpTotalFresh fresh post m db
+  | .freshIdK _ k, post, m, db => ∀ id : Int64, fresh id db → (k id).wpTotalFresh fresh post m db
+  | .read op k, post, m, db => (k (op.eval db)).wpTotalFresh fresh post m db
+  | .write _ op k, post, m, db =>
+    let (r, db') := op.eval db
+    (k r).wpTotalFresh fresh post m db'
+  | .bothK l r k, post, m, db =>
+    l.wpTotalFresh fresh (fun a db₁ => r.wpTotalFresh fresh
+      (fun b db₂ => (k (a, b)).wpTotalFresh fresh post m db₂) m db₁) m db
+
+/-- Every id the run of `t` at `m` from `db` draws from `ids`, starting at index `i`, satisfies
+`fresh` at the database of its draw. Defined along `DbM.run`: a run that aborts is asked nothing
+past its abort. -/
+def drawsFresh {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop) :
+    DbM eff Db E α → Moment → (Nat → Int64) → Nat → Db → Prop
+  | .pure _, _, _, _, _ | .abort _, _, _, _, _ => True
+  | .moment k, m, ids, i, db => (k m).drawsFresh fresh m ids i db
+  | .freshIdK _ k, m, ids, i, db => fresh (ids i) db ∧ (k (ids i)).drawsFresh fresh m ids (i + 1) db
+  | .read op k, m, ids, i, db => (k (op.eval db)).drawsFresh fresh m ids i db
+  | .write _ op k, m, ids, i, db =>
+    let (r, db') := op.eval db
+    (k r).drawsFresh fresh m ids i db'
+  | .bothK l r k, m, ids, i, db =>
+    l.drawsFresh fresh m ids i db ∧
+      match l.run m ids i db with
+      | .error _ => True
+      | .ok (a, db₁, i₁) =>
+        r.drawsFresh fresh m ids i₁ db₁ ∧
+          match r.run m ids i₁ db₁ with
+          | .error _ => True
+          | .ok (b, db₂, i₂) => (k (a, b)).drawsFresh fresh m ids i₂ db₂
 
 /-- Commit-existence predicate: `t` commits without aborting from `db` at `m` for every id stream. -/
 def commits {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (m : Moment) (db : Db) : Prop :=
@@ -242,6 +282,140 @@ theorem wpTotal_implies_wp {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM
     simp only [wpTotal, wp] at h ⊢
     exact wp_mono (ihl h) fun a db₁ h₁ =>
       wp_mono (ihr h₁) fun b db₂ h₂ => ihk (a, b) h₂
+
+/-- **Soundness of `wpTotalFresh`.** A transaction that meets `post` under the assumption `fresh`
+commits with `post` in every run whose drawn ids satisfy `fresh` (`drawsFresh`). -/
+theorem wpTotalFresh_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db)
+    (hwp : t.wpTotalFresh fresh post m db) (ids : Nat → Int64) (i : Nat)
+    (hdraws : t.drawsFresh fresh m ids i db) :
+    ∃ a db' i', t.run m ids i db = .ok (a, db', i') ∧ post a db' := by
+  induction t generalizing db i with
+  | pure a => exact ⟨a, db, i, rfl, hwp⟩
+  | abort _ => exact False.elim hwp
+  | moment k ih => exact ih m post db hwp i hdraws
+  | freshIdK _ k ih => exact ih (ids i) post db (hwp (ids i) hdraws.1) (i + 1) hdraws.2
+  | read op k ih => exact ih (op.eval db) post db hwp i hdraws
+  | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2 hwp i hdraws
+  | bothK l r k ihl ihr ihk =>
+    simp only [drawsFresh] at hdraws
+    obtain ⟨a₁, db₁, i₁, hl, hp₁⟩ := ihl _ db hwp i hdraws.1
+    have hrest := hdraws.2
+    simp only [hl] at hrest
+    obtain ⟨b₁, db₂, i₂, hr, hp₂⟩ := ihr _ db₁ hp₁ i₁ hrest.1
+    have hk := hrest.2
+    simp only [hr] at hk
+    obtain ⟨a', db', i', hk, hp'⟩ := ihk (a₁, b₁) post db₂ hp₂ i₂ hk
+    exact ⟨a', db', i', by simp [run, hl, hr, hk], hp'⟩
+
+/-- `wpTotalFresh` is monotone in its postcondition and antitone in its assumption: a weaker
+assumption on the ids says more. -/
+theorem wpTotalFresh_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {fresh fresh' : Int64 → Db → Prop} {P Q : α → Db → Prop} {m : Moment} {db : Db}
+    (h : t.wpTotalFresh fresh P m db) (hfresh : ∀ id db', fresh' id db' → fresh id db')
+    (himpl : ∀ a db', P a db' → Q a db') : t.wpTotalFresh fresh' Q m db := by
+  induction t generalizing db with
+  | pure a => exact himpl a db h
+  | abort _ => exact False.elim h
+  | moment k ih => exact ih m h himpl
+  | freshIdK _ k ih => exact fun id hid => ih id (h id (hfresh id db hid)) himpl
+  | read op k ih => exact ih (op.eval db) h himpl
+  | write _ op k ih => exact ih (op.eval db).1 h himpl
+  | bothK l r k ihl ihr ihk =>
+    exact ihl h fun a db₁ h₁ => ihr h₁ fun b db₂ h₂ => ihk (a, b) h₂ himpl
+
+/-- A transaction that commits for every drawn id commits under any assumption on them. -/
+theorem wpTotalFresh_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {fresh : Int64 → Db → Prop} {post : α → Db → Prop} {m : Moment} {db : Db}
+    (h : t.wpTotal post m db) : t.wpTotalFresh fresh post m db := by
+  induction t generalizing db with
+  | pure _ => exact h
+  | abort _ => exact False.elim h
+  | moment k ih => exact ih m h
+  | freshIdK _ k ih => exact fun id _ => ih id (h id)
+  | read op k ih => exact ih (op.eval db) h
+  | write _ op k ih => exact ih (op.eval db).1 h
+  | bothK l r k ihl ihr ihk =>
+    exact ihl (wpTotal_mono h fun a db₁ h₁ => ihr (wpTotal_mono h₁ fun b db₂ h₂ => ihk (a, b) h₂))
+
+/-- **`wpTotal` is `wpTotalFresh` with nothing assumed of the ids.** -/
+theorem wpTotalFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    t.wpTotalFresh (fun _ _ => True) post m db ↔ t.wpTotal post m db := by
+  refine ⟨fun h => ?_, wpTotalFresh_of_wpTotal⟩
+  induction t generalizing db with
+  | pure _ => exact h
+  | abort _ => exact False.elim h
+  | moment k ih => exact ih m _ _ h
+  | freshIdK _ k ih => exact fun id => ih id _ _ (h id trivial)
+  | read op k ih => exact ih (op.eval db) _ _ h
+  | write _ op k ih => exact ih (op.eval db).1 _ _ h
+  | bothK l r k ihl ihr ihk =>
+    exact ihl _ _ (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+      ihr _ _ (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => ihk (a, b) _ _ h₂))
+
+/-- Every id stream satisfies the assumption that assumes nothing, so `wpTotal_sound` is
+`wpTotalFresh_sound` at `fun _ _ => True`. -/
+theorem drawsFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) (db : Db) :
+    t.drawsFresh (fun _ _ => True) m ids i db := by
+  induction t generalizing db i with
+  | pure _ => trivial
+  | abort _ => trivial
+  | moment k ih => exact ih m i db
+  | freshIdK _ k ih => exact ⟨trivial, ih (ids i) (i + 1) db⟩
+  | read op k ih => exact ih (op.eval db) i db
+  | write _ op k ih => exact ih (op.eval db).1 i (op.eval db).2
+  | bothK l r k ihl ihr ihk =>
+    simp only [drawsFresh]
+    refine ⟨ihl i db, ?_⟩
+    split
+    · trivial
+    · refine ⟨ihr _ _, ?_⟩
+      split
+      · trivial
+      · exact ihk _ _ _
+
+/-- A transaction that commits for every drawn id meets any typed-outcome postcondition. -/
+theorem wpResult_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {post : α → Db → Prop} {postErr : E → Prop} {m : Moment} {db : Db}
+    (h : t.wpTotal post m db) : t.wpResult post postErr m db := by
+  induction t generalizing db with
+  | pure _ => exact h
+  | abort _ => exact h.elim
+  | moment k ih => exact ih m h
+  | freshIdK _ k ih => exact fun id => ih id (h id)
+  | read op k ih => exact ih _ h
+  | write _ op k ih => exact ih _ h
+  | bothK l r k ihl ihr ihk =>
+    exact ihl (wpTotal_mono h fun a db₁ h₁ => ihr (wpTotal_mono h₁ fun b db₂ h₂ => ihk (a, b) h₂))
+
+/-- A transaction that draws no id: under any assumption on drawn ids it commits exactly as
+`wpTotal` says, so `db_wp` reads it with the `wpTotal` lemma of its operation
+(`wpTotalFresh_noDraw`). Every `TableRef` operation and every lifted query is an instance. -/
+class NoDraw {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) : Prop where
+  wpTotalFresh_iff : ∀ (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db),
+    t.wpTotalFresh fresh post m db ↔ t.wpTotal post m db
+
+theorem wpTotalFresh_noDraw {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) [NoDraw t]
+    (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    t.wpTotalFresh fresh post m db ↔ t.wpTotal post m db :=
+  NoDraw.wpTotalFresh_iff fresh post m db
+
+/-- A read-only query draws no id. -/
+instance {Db E α : Type} [DbState Db] (q : QueryM Db E α) : NoDraw q where
+  wpTotalFresh_iff fresh post m db := by
+    refine ⟨fun h => ?_, wpTotalFresh_of_wpTotal⟩
+    induction q generalizing db with
+    | pure _ => exact h
+    | abort _ => exact False.elim h
+    | moment k ih => exact ih m _ _ h
+    | freshIdK hw _ => cases hw
+    | read op k ih => exact ih (op.eval db) _ _ h
+    | write hw _ _ => cases hw
+    | bothK l r k ihl ihr ihk =>
+      exact ihl _ _ (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+        ihr _ _ (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => ihk (a, b) _ _ h₂))
 
 /-- Every read-only `QueryM` leaves `db` completely unchanged. -/
 theorem query_run_db_eq {Db E α : Type} [DbState Db] (q : QueryM Db E α) (m : Moment) (ids : Nat → Int64)
@@ -630,6 +804,154 @@ theorem wpTotal_both {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r : 
     (post : α × β → Db → Prop) (m : Moment) (db : Db) :
     (both l r).wpTotal post m db ↔
       l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => post (a, b) db₂) m db₁) m db := .rfl
+
+/-! ### `wpTotalFresh` rewrite lemmas -/
+
+@[simp] theorem wpTotalFresh_pure {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (a : α) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (DbM.pure (eff := eff) (E := E) a).wpTotalFresh fresh post m db ↔ post a db := .rfl
+
+@[simp] theorem wpTotalFresh_abort {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (e : E) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (DbM.abort (eff := eff) (α := α) e).wpTotalFresh fresh post m db ↔ False := .rfl
+
+@[simp] theorem wpTotalFresh_moment {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (k : Moment → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (DbM.moment k).wpTotalFresh fresh post m db ↔ (k m).wpTotalFresh fresh post m db := .rfl
+
+@[simp] theorem wpTotalFresh_freshIdK {eff : Effect} {Db E α : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (hw : eff = .write) (k : Int64 → DbM eff Db E α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (DbM.freshIdK hw k).wpTotalFresh fresh post m db ↔
+      ∀ id : Int64, fresh id db → (k id).wpTotalFresh fresh post m db := .rfl
+
+@[simp] theorem wpTotalFresh_read {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (op : ReadOp Db β) (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (DbM.read op k).wpTotalFresh fresh post m db ↔ (k (op.eval db)).wpTotalFresh fresh post m db := .rfl
+
+@[simp] theorem wpTotalFresh_write {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (hw : eff = .write) (op : WriteOp Db β) (k : β → DbM eff Db E α) (post : α → Db → Prop)
+    (m : Moment) (db : Db) :
+    (DbM.write hw op k).wpTotalFresh fresh post m db ↔
+      (k (op.eval db).1).wpTotalFresh fresh post m (op.eval db).2 := .rfl
+
+@[simp] theorem wpTotalFresh_bothK {eff : Effect} {Db E α β γ : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (l : DbM eff Db E β) (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (DbM.bothK l r k).wpTotalFresh fresh post m db ↔
+      l.wpTotalFresh fresh (fun a db₁ => r.wpTotalFresh fresh
+        (fun b db₂ => (k (a, b)).wpTotalFresh fresh post m db₂) m db₁) m db := .rfl
+
+theorem wpTotalFresh_bind {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db E α) (f : α → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
+    (t.bind f).wpTotalFresh fresh post m db ↔
+      t.wpTotalFresh fresh (fun a db' => (f a).wpTotalFresh fresh post m db') m db := by
+  induction t generalizing db with
+  | pure a => rfl
+  | abort _ => rfl
+  | moment k ih => exact ih m f db
+  | freshIdK _ k ih =>
+    simp only [bind, wpTotalFresh]
+    exact forall_congr' fun id => imp_congr_right fun _ => ih id f db
+  | read op k ih => exact ih (op.eval db) f db
+  | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
+  | bothK l r k ihl ihr ihk =>
+    simp only [bind, wpTotalFresh]
+    constructor
+    · intro h
+      exact wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+        wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) f db₂).mp h₂
+    · intro h
+      exact wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+        wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂
+
+theorem wpTotalFresh_map {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (f : α → β) (t : DbM eff Db E α) (post : β → Db → Prop) (m : Moment) (db : Db) :
+    (f <$> t).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh (fun a db' => post (f a) db') m db :=
+  wpTotalFresh_bind fresh t (fun a => DbM.pure (f a)) post m db
+
+theorem wpTotalFresh_seq {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
+    (SeqRight.seqRight t u).wpTotalFresh fresh post m db ↔
+      t.wpTotalFresh fresh (fun _ db' => (u ()).wpTotalFresh fresh post m db') m db :=
+  wpTotalFresh_bind fresh t (fun _ => u ()) post m db
+
+theorem wpTotalFresh_seqLeft {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (SeqLeft.seqLeft t u).wpTotalFresh fresh post m db ↔
+      t.wpTotalFresh fresh
+        (fun a db' => (u ()).wpTotalFresh fresh (fun _ db'' => post a db'') m db') m db := by
+  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpTotalFresh fresh post m db ↔ _
+  simp only [wpTotalFresh_bind, wpTotalFresh_pure]
+
+theorem wpTotalFresh_discard {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db E α) (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (discard t : DbM eff Db E Unit).wpTotalFresh fresh post m db ↔
+      t.wpTotalFresh fresh (fun _ db' => post () db') m db :=
+  wpTotalFresh_map fresh (fun _ => ()) t post m db
+
+theorem wpTotalFresh_ite {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (c : Prop) [Decidable c] (t e : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (if c then t else e).wpTotalFresh fresh post m db ↔
+      (c → t.wpTotalFresh fresh post m db) ∧ (¬ c → e.wpTotalFresh fresh post m db) := by
+  by_cases hc : c <;> simp [hc]
+
+theorem wpTotalFresh_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (f : E → E') (t : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (t.mapError f).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh post m db := by
+  induction t generalizing db with
+  | pure _ => rfl
+  | abort _ => rfl
+  | moment k ih => exact ih m post db
+  | freshIdK _ k ih =>
+    simp only [mapError, wpTotalFresh]
+    exact forall_congr' fun id => imp_congr_right fun _ => ih id post db
+  | read op k ih => exact ih (op.eval db) post db
+  | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2
+  | bothK l r k ihl ihr ihk =>
+    simp only [mapError, wpTotalFresh]
+    constructor
+    · intro h
+      exact (ihl _ db).mp (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+        (ihr _ db₁).mp (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) post db₂).mp h₂))
+    · intro h
+      exact (ihl _ db).mpr (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+        (ihr _ db₁).mpr (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) post db₂).mpr h₂))
+
+/-- A lifted query draws no id, so it commits as `wpTotal` says of the query. -/
+theorem wpTotalFresh_liftQuery {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (q : QueryM Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (liftQuery q).wpTotalFresh fresh post m db ↔ q.wpTotal post m db := by
+  refine Iff.trans ⟨fun h => ?_, wpTotalFresh_of_wpTotal⟩ (wpTotal_liftQuery q post m db)
+  induction q generalizing db with
+  | pure _ => exact h
+  | abort _ => exact False.elim h
+  | moment k ih => exact ih m _ _ h
+  | freshIdK hw _ => cases hw
+  | read op k ih => exact ih (op.eval db) _ _ h
+  | write hw _ _ => cases hw
+  | bothK l r k ihl ihr ihk =>
+    exact ihl _ _ (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
+      ihr _ _ (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => ihk (a, b) _ _ h₂))
+
+instance {Db E α : Type} [DbState Db] (q : QueryM Db E α) : NoDraw (liftQuery q) where
+  wpTotalFresh_iff fresh post m db :=
+    (wpTotalFresh_liftQuery fresh q post m db).trans (wpTotal_liftQuery q post m db).symm
+
+theorem wpTotalFresh_getMoment {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (post : Moment → Db → Prop) (m : Moment) (db : Db) :
+    (getMoment (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔ post m db := .rfl
+
+theorem wpTotalFresh_nowMs {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
+    (nowMs (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔
+      post (Int64.ofNat m.now_ms) db := .rfl
+
+/-- The drawn id is one the assumption admits at the database of the draw. -/
+theorem wpTotalFresh_freshId {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
+    (freshId (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔ ∀ id : Int64, fresh id db → post id db :=
+  .rfl
 
 @[simp] theorem wpResult_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (postOk : α → Db → Prop)
     (postErr : E → Prop) (m : Moment) (db : Db) :
@@ -1509,6 +1831,101 @@ theorem wpTotal_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
     (t.delete_ (E := E) k).wpTotal post m db ↔
       post () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
 
+/-! ### No `TableRef` operation draws an id (`DbM.NoDraw`)
+
+So under `DbM.wpTotalFresh` each is read by its `wpTotal` lemma (`DbM.wpTotalFresh_noDraw`). -/
+
+instance noDraw_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
+    DbM.NoDraw (t.get (eff := eff) (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
+    DbM.NoDraw (t.contains (eff := eff) (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K) :
+    DbM.NoDraw (t.getMany (eff := eff) (E := E) ks) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
+    DbM.NoDraw (t.countWhere (eff := eff) (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
+    DbM.NoDraw (t.existsWhere (eff := eff) (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (limit : Nat) :
+    DbM.NoDraw (t.scanWhere (eff := eff) (E := E) w order limit) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat) :
+    DbM.NoDraw (t.scanKeyset (eff := eff) (E := E) w order after? limit) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
+    DbM.NoDraw (t.sumWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
+    DbM.NoDraw (t.minWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
+    DbM.NoDraw (t.maxWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
+    DbM.NoDraw (t.avgWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.insert (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.insert_ (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.upsert (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.upsert_ (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.replace (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.replace_ (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
+    DbM.NoDraw (t.replaceReturning (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (sets : SetClause t.codec) :
+    DbM.NoDraw (t.patch (E := E) k sets) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (sets : SetClause t.codec) :
+    DbM.NoDraw (t.patchReturning (E := E) k sets) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) :
+    DbM.NoDraw (t.updateWhere (E := E) w sets) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) :
+    DbM.NoDraw (t.updateWhereCount (E := E) w sets) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
+    DbM.NoDraw (t.delete (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
+    DbM.NoDraw (t.delete_ (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
+    DbM.NoDraw (t.deleteReturning (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
+    DbM.NoDraw (t.deleteWhere (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
+    DbM.NoDraw (t.deleteWhereCount (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
+
 /-! ### `TableRef` read evaluation & congruence lemmas -/
 
 @[simp] theorem get_runQuery {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
@@ -1594,6 +2011,12 @@ attribute [db_wp_simps]
   DbM.wpTotal_discard DbM.wpTotal_ite
   DbM.wpTotal_mapError DbM.wpTotal_liftQuery DbM.wpTotal_getMoment DbM.wpTotal_nowMs
   DbM.wpTotal_freshId DbM.wpTotal_both
+  DbM.wpTotalFresh_pure DbM.wpTotalFresh_abort DbM.wpTotalFresh_moment DbM.wpTotalFresh_freshIdK
+  DbM.wpTotalFresh_read DbM.wpTotalFresh_write DbM.wpTotalFresh_bothK
+  DbM.wpTotalFresh_bind DbM.wpTotalFresh_map DbM.wpTotalFresh_seq DbM.wpTotalFresh_seqLeft
+  DbM.wpTotalFresh_discard DbM.wpTotalFresh_ite
+  DbM.wpTotalFresh_mapError DbM.wpTotalFresh_liftQuery DbM.wpTotalFresh_getMoment
+  DbM.wpTotalFresh_nowMs DbM.wpTotalFresh_freshId DbM.wpTotalFresh_noDraw
   DbM.wpResult_pure DbM.wpResult_abort DbM.wpResult_moment DbM.wpResult_freshIdK
   DbM.wpResult_read DbM.wpResult_write DbM.wpResult_bothK
   DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
