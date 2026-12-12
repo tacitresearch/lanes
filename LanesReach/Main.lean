@@ -647,7 +647,7 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
     let file := ((moduleOf facts.env cmd.definition).map fun m => s!"{dir}/{modulePath m}").getD dir
     findings := findings ++ [⟨file,
       s!"unwitnessed-command: `{cmd.definition}` is a write transaction reached from `main`, and \
-        no gated theorem about it says that it commits (`DbM.wpTotal` or `DbM.commits`): a \
+        no gated theorem about it says that it commits (`DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits`): a \
         command that always aborts keeps every invariant", "unwitnessed-command", ""⟩]
   -- A committed receipt is what the build says: a guarantee does not change outside a diff.
   if let some committed ← Generated.readIfExists (root / dir / receiptFile) then

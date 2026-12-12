@@ -310,6 +310,36 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.DbM.commits_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.commits_sound
 
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_sound
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_true
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_mono
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_of_wpTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_of_wpTotal
+
+/-- info: 'Lanes.Db.DbM.drawsFresh_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.drawsFresh_true
+
+/-- info: 'Lanes.Db.DbM.wpResult_of_wpTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpResult_of_wpTotal
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_noDraw' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_noDraw
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_bind
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_mapError' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_mapError
+
+/-- info: 'Lanes.Db.DbM.wpTotalFresh_liftQuery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_liftQuery
+
 /-- info: 'Lanes.Db.DbM.QueryM.preserves_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.QueryM.preserves_all
 

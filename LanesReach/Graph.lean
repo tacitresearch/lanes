@@ -28,7 +28,7 @@ are production. The spec, in five lines:
   is a subject of a gated theorem whose statement names `Migration.Keeps` (`unkeptMigrations`).
 - `unwitnessed-command`: when an application has gated theorems, every reached judged executable
   write transaction that no other one names (`commands`) is a subject of a gated theorem whose
-  statement names `DbM.wpTotal` or `DbM.commits` (`unwitnessedCommands`).
+  statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`).
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -412,7 +412,8 @@ def returnsWrite (e : Expr) : Bool :=
 
 /-- The predicates that say a transaction commits: a theorem naming one says what the transaction
 does, where `DbM.wp` alone says only what holds if it commits. -/
-def commitPredicates : List Name := [`Lanes.Db.DbM.wpTotal, `Lanes.Db.DbM.commits]
+def commitPredicates : List Name :=
+  [`Lanes.Db.DbM.wpTotal, `Lanes.Db.DbM.wpTotalFresh, `Lanes.Db.DbM.commits]
 
 /-- A reached write transaction of the application, with the gated theorems about it that say it
 commits. -/

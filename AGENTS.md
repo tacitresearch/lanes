@@ -60,7 +60,7 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
   and batch in its type or config with explicit limit behaviour (`503`/refuse/shed). Outbound calls
   carry an id, deadline, and endpoint idempotency or explicit repeat semantics.
 - **Deep modules, one canonical way, every line earns its place:** Weigh library reach against
-  code, proofs, trusted lines, and conceptual load (always consider the zero-line option; rewrite
+  code, proofs, unproved lines, and conceptual load (always consider the zero-line option; rewrite
   old code rather than layering workarounds). Delete replaced APIs and move their theorems in the
   same PR — never leave two parallel ways to write the same thing, and **every new database,
   router, or model combinator must ship with its weakest-precondition simp lemmas and soundness
