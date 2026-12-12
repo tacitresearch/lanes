@@ -309,14 +309,43 @@ theorem form_encodeForm {r : Request} {fields : List (String × String)}
     String.fromUTF8, dite_true]
   exact parseForm_encodeForm fields
 
-/-- Parse the request body as UTF-8 JSON within explicit depth and node bounds and decode it via
-`FromJson`. Returns `none` on invalid UTF-8, malformed/oversized JSON, or schema mismatch. -/
+/-- True when `Content-Type` parses as `application/json` or an `application/*+json` media type. -/
+def isJsonContentType (r : Request) : Bool :=
+  match (r.header? "content-type").bind MediaType.parse with
+  | some m => m.type == "application" && (m.subtype == "json" || m.subtype.endsWith "+json")
+  | none => false
+
+/-- Parse the request body as UTF-8 JSON within explicit depth and digit bounds and decode it via
+`FromJson`. Returns `none` when an explicit `Content-Type` is not `application/json` (or
+`application/*+json`), on invalid UTF-8, on malformed/oversized JSON, or on schema mismatch. -/
 def json? {α : Type} [FromJson α] (r : Request)
-    (maxDepth : Nat := 32) (maxNodes : Nat := 4096) : Option α :=
-  r.text?.bind fun s =>
-    match Json.parse s maxDepth maxNodes with
-    | .ok j => (fromJson? j).toOption
-    | .error _ => none
+    (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Option α :=
+  if (r.header? "content-type").isSome && !r.isJsonContentType then none
+  else
+    r.text?.bind fun s =>
+      match Json.parse s maxDepth maxDigits with
+      | .ok j => (fromJson? j).toOption
+      | .error _ => none
+
+theorem json?_of_nonJson {α : Type} [FromJson α] {r : Request} {ct : String}
+    {maxDepth maxDigits : Nat}
+    (hct : r.header? "content-type" = some ct) (hnot : r.isJsonContentType = false) :
+    r.json? (α := α) maxDepth maxDigits = none := by
+  simp [json?, hct, hnot]
+
+theorem json?_of_text {α : Type} [FromJson α] {r : Request} {s : String} {j : Json} {a : α}
+    {maxDepth maxDigits : Nat}
+    (hct : r.header? "content-type" = none ∨ r.isJsonContentType = true)
+    (hb : r.body = s.toUTF8)
+    (hp : Json.parse s maxDepth maxDigits = .ok j)
+    (hf : fromJson? j = .ok a) :
+    r.json? maxDepth maxDigits = some a := by
+  have hnot : ((r.header? "content-type").isSome && !r.isJsonContentType) = false := by
+    rcases hct with hnone | hjson
+    · simp [hnone]
+    · simp [hjson]
+  simp [json?, hnot, text?, hb, String.toUTF8_eq_toByteArray, String.fromUTF8?, s.isValidUTF8,
+    String.fromUTF8, hp, hf, Except.toOption]
 
 end Request
 
@@ -342,6 +371,12 @@ def json (body : String) (status : Nat := 200) : Response :=
 def ofJson {α : Type} [ToJson α] (v : α) (status : Nat := 200) : Response :=
   json (toJson v).compress status
 
+@[simp] theorem ofJson_status {α : Type} [ToJson α] (v : α) (status : Nat := 200) :
+    (ofJson v status).status = status := rfl
+
+@[simp] theorem ofJson_body {α : Type} [ToJson α] (v : α) (status : Nat := 200) :
+    (ofJson v status).body = (toJson v).compress.toUTF8 := rfl
+
 def empty (status : Nat := 204) : Response where
   status
 
@@ -355,6 +390,10 @@ def withHeader (r : Response) (name value : String) : Response :=
 /-- The value of the first header named `name`, in any case: a response keeps the case its
 headers were written in. -/
 def header? (r : Response) (name : String) : Option String := headerValue? r.headers name
+
+@[simp] theorem ofJson_contentType {α : Type} [ToJson α] (v : α) (status : Nat := 200) :
+    (ofJson v status).header? "content-type" = some "application/json" := by
+  simp [ofJson, json, ofText, header?, headerValue?]
 
 end Response
 
