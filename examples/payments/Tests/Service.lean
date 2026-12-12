@@ -25,8 +25,8 @@ inductive Ask where
 def Ask.request : Ask → Http.Request
   | .place key order amount =>
     { method := .post, path := ["orders"]
-      headers := [("idempotency-key", key), ("content-type", "application/x-www-form-urlencoded")]
-      body := (Http.encodeForm [("order", toString order.toInt), ("amount", toString amount.toInt)]).toUTF8 }
+      headers := [("idempotency-key", key), ("content-type", "application/json")]
+      body := (ToJson.toJson (Web.PlaceOrderBody.mk order amount)).compress.toUTF8 }
   | .hook w =>
     { webhook settings.webhookSecret 1000 ["stripe", "webhook"]
         ((eventBody 0 ⟨w.id, w.state, config.create w.params⟩).getD .empty) with
