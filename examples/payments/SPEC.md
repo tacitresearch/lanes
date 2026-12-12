@@ -13,8 +13,8 @@ gives its routes and workers, or what is only model-checked or tested.
 
 Commands (the top-level write transactions):
 - `Shop.onChargeAnswered`: commits by `Shop.onChargeAnswered_saves`
-- `Shop.onChargeFinished`: commits by `Shop.onChargeFinished_saves`
-- `Shop.placeOrder`: commits by `Shop.placeOrder_places`
+- `Shop.onChargeFinished`: commits by `Shop.onChargeFinished_saves`, `Shop.onChargeFinished_keeps_id`
+- `Shop.placeOrder`: commits by `Shop.placeOrder_places`, `Shop.placeOrder_refuses`
 - `Shop.scheduleJob`: commits by `Shop.scheduleJob_schedules`, `Shop.scheduleJob_dedupes`
 - `Shop.webhookTxn`: commits by `Shop.webhookTxn_pays`, `Shop.webhookTxn_declines`
 
@@ -590,6 +590,32 @@ Commands (the top-level write transactions):
                 instLTNat.lt read_ms (instHAdd.hAdd c.placed_ms.toNatClampNeg config.key_ms.val) →
                   And (Eq k.kept Bool.true)
                     (Eq k.key (Shop.Stripe.jobKey config.name (Shop.Expiry.call c).run))
+  ```
+- `Shop.onChargeFinished_keeps_id`: **A charge done leaves Stripe's id on its order.** When a charge ends done and its order …
+  ```lean
+  ∀ (config : Shop.Config) (j : Lanes.Db.Jobs.Job Shop.Charge) {m : Lanes.Moment} {db : Shop.ShopDb}
+    {o : Shop.Order} {id : String},
+    Eq (db.orders.get j.work.order) (Option.some o) →
+      Eq o.stripeChargeId (Option.some id) →
+        Lanes.Db.DbM.wpTotal (Shop.onChargeFinished config (Lanes.Db.Jobs.Ending.done j))
+          (fun x db' ↦ Eq db' db) m db
+  ```
+- `Shop.placeOrder_refuses`: **An order placed already is refused under a new key.** Under a key not used yet, for an …
+  ```lean
+  ∀ (key : String) (order amount : Int64) {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
+    Eq (db.placed.get key) Option.none →
+      Eq (db.orders.get order) (Option.some o) →
+        Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
+          (fun r db' ↦
+            And (Eq r Shop.Reply.refused)
+              (And (Eq db'.orders db.orders)
+                (And (Eq db'.charges db.charges)
+                  (And
+                    (Eq (db'.placed.get key)
+                      (Option.some (Shop.refusedEntry key order amount (Int64.ofNat m.now_ms))))
+                    (And (∀ (k : String), Ne k key → Eq (db'.placed.get k) (db.placed.get k))
+                      (Eq db'.schedules db.schedules))))))
+          m db
   ```
 
 ## 5. The application's propositions those statements name
