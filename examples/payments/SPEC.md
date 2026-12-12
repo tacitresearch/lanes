@@ -471,27 +471,29 @@ Commands (the top-level write transactions):
                                 (Eq db'.schedules db.schedules))))))))
                 m db
   ```
-- `Shop.scheduleJob_schedules`: **The first schedule is stored.** With a positive period, no schedule stored yet and a row …
+- `Shop.scheduleJob_schedules`: **A schedule is stored under a free id.** With a positive period, no schedule stored under …
   ```lean
   ∀ (key work : String) (every_ms : Int64) {m : Lanes.Moment} {db : Shop.ShopDb},
     instLTInt64.lt 0 every_ms →
-      (∀ (id : Int64), Eq (db.schedules.get id) Option.none) →
+      Shop.Unscheduled db key →
         (∀ (id : Int64),
             Eq
               (Shop.schedules.fitsHeadroom
                 (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))
               Bool.true) →
-          Lanes.Db.DbM.wpTotal (Shop.scheduleJob key work every_ms)
+          Lanes.Db.DbM.wpTotalFresh (fun id db ↦ Eq (db.schedules.get id) Option.none)
+            (Shop.scheduleJob key work every_ms)
             (fun r db' ↦
               And (Eq r Shop.Reply.noted)
                 (And
                   (Exists fun id ↦
-                    And
-                      (Eq (db'.schedules.get id)
-                        (Option.some
-                          (Shop.schedules.encodeJobRow
-                            (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))))
-                      (∀ (k : Int64), Ne k id → Eq (db'.schedules.get k) Option.none))
+                    And (Eq (db.schedules.get id) Option.none)
+                      (And
+                        (Eq (db'.schedules.get id)
+                          (Option.some
+                            (Shop.schedules.encodeJobRow
+                              (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))))
+                        (∀ (k : Int64), Ne k id → Eq (db'.schedules.get k) (db.schedules.get k))))
                   (And (Eq db'.orders db.orders)
                     (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
             m db
@@ -536,32 +538,6 @@ Commands (the top-level write transactions):
     instLENat.le (instHAdd.hAdd call.work.placed_ms.toNatClampNeg config.key_ms.val) now_ms →
       And (Eq (config.send call now_ms) (Shop.Send.giveUp Shop.expired))
         (Eq (Shop.classify Shop.expired) (Lanes.Db.Jobs.Verdict.fatal "400 idempotency_key_expired"))
-  ```
-- `Shop.scheduleJob_schedules_or_collides`: **A schedule is stored, or its drawn id is taken.** With a positive period, no schedule …
-  ```lean
-  ∀ (key work : String) (every_ms : Int64) {m : Lanes.Moment} {db : Shop.ShopDb},
-    instLTInt64.lt 0 every_ms →
-      Shop.Unscheduled db key →
-        (∀ (id : Int64),
-            Eq
-              (Shop.schedules.fitsHeadroom
-                (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))
-              Bool.true) →
-          Lanes.Db.DbM.wpResult (Shop.scheduleJob key work every_ms)
-            (fun r db' ↦
-              And (Eq r Shop.Reply.noted)
-                (And
-                  (Exists fun id ↦
-                    And (Eq (db.schedules.get id) Option.none)
-                      (And
-                        (Eq (db'.schedules.get id)
-                          (Option.some
-                            (Shop.schedules.encodeJobRow
-                              (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))))
-                        (∀ (k : Int64), Ne k id → Eq (db'.schedules.get k) (db.schedules.get k))))
-                  (And (Eq db'.orders db.orders)
-                    (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
-            (fun e ↦ Eq e (Shop.ShopError.jobError "the job's id is taken")) m db
   ```
 - `Shop.scheduleJob_dedupes`: **A key scheduled already is not scheduled again.** With a positive period, a schedule …
   ```lean

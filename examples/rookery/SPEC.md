@@ -393,7 +393,7 @@ Commands (the top-level write transactions):
                   db)))
           m db
   ```
-- `Rookery.logIn_commits`: **A right password at an unlocked account logs in.** For a member whose stored hash is the one …
+- `Rookery.logIn_commits`: **A right password at an unlocked account logs in.** On any database whose sessions are stored …
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : String) (rehash : Option String) (m : Lanes.Moment)
     {db : Rookery.RookeryDb} {mem : Rookery.Member},
@@ -402,30 +402,53 @@ Commands (the top-level write transactions):
         (∀ (r : Rookery.RookeryDb.failuresCodec.RowType),
             Eq (db.failures.get n) (Option.some r) →
               Eq (Lanes.Auth.Rows.Failures.isLocked config.failures r at_s) Bool.false) →
-          Eq db.sessions.size 0 →
-            instLTNat.lt 0 config.maxSessions →
-              Lanes.Db.DbM.wpTotal
-                (Rookery.logInTxn config at_s n (Rookery.Checked.right mem.hash rehash))
-                (fun res db' ↦
-                  Exists fun sid ↦
-                    And (Eq res (Rookery.LogInResult.loggedIn sid at_s))
+          Rookery.SessionsKeyed db →
+            Lanes.Db.DbM.wpTotalFresh (fun id d ↦ Eq (d.sessions.get id) Option.none)
+              (Rookery.logInTxn config at_s n (Rookery.Checked.right mem.hash rehash))
+              (fun res db' ↦
+                Exists fun sid ↦
+                  And (Eq res (Rookery.LogInResult.loggedIn sid at_s))
+                    (And (Eq (db.sessions.get sid) Option.none)
                       (And
-                        (Eq (db'.sessions.get sid)
-                          (Option.some { id := sid, user := n, started_s := at_s, used_s := at_s }))
+                        (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
+                          (r : Rookery.RookeryDb.sessionsCodec.RowType),
+                          Eq (db'.sessions.get k) (Option.some r) →
+                            Or (Eq (db.sessions.get k) (Option.some r))
+                              (And (Eq k sid)
+                                (Eq r { id := sid, user := n, started_s := at_s, used_s := at_s })))
                         (And
-                          (Eq (db'.members.get n)
-                            (Option.some
-                              { name := mem.name, hash := rehash.getD mem.hash, bot := mem.bot,
-                                token := mem.token, lastSeq := mem.lastSeq }))
-                          (And (∀ (k : String), Ne k n → Eq (db'.members.get k) (db.members.get k))
+                          (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
+                            (r : Rookery.RookeryDb.sessionsCodec.RowType),
+                            Eq (db.sessions.get k) (Option.some r) →
+                              Ne r.user n → Eq (db'.sessions.get k) (Option.some r))
+                          (And
+                            (instLTNat.lt
+                                (db.sessions.countWhere fun s ↦
+                                  String.instLinearOrderPackage.beq s.user n)
+                                config.maxSessions →
+                              And
+                                (Eq (db'.sessions.get sid)
+                                  (Option.some
+                                    { id := sid, user := n, started_s := at_s, used_s := at_s }))
+                                (∀ (k : Int64),
+                                  Ne k sid → Eq (db'.sessions.get k) (db.sessions.get k)))
                             (And
-                              (∀ (k : String), Ne k n → Eq (db'.failures.get k) (db.failures.get k))
-                              (Eq
-                                { members := db.members, posts := db'.posts, follows := db'.follows,
-                                  windows := db'.windows, apiKeys := db'.apiKeys,
-                                  failures := db.failures, sessions := db.sessions }
-                                db))))))
-                m db
+                              (Eq (db'.members.get n)
+                                (Option.some
+                                  { name := mem.name, hash := rehash.getD mem.hash, bot := mem.bot,
+                                    token := mem.token, lastSeq := mem.lastSeq }))
+                              (And
+                                (∀ (k : String), Ne k n → Eq (db'.members.get k) (db.members.get k))
+                                (And
+                                  (∀ (k : String),
+                                    Ne k n → Eq (db'.failures.get k) (db.failures.get k))
+                                  (Eq
+                                    { members := db.members, posts := db'.posts,
+                                      follows := db'.follows, windows := db'.windows,
+                                      apiKeys := db'.apiKeys, failures := db.failures,
+                                      sessions := db.sessions }
+                                    db)))))))))
+              m db
   ```
 - `Rookery.logOut_commits`: **Logging out of an open session commits and closes it:** its row is gone, and every other …
   ```lean
@@ -468,38 +491,37 @@ Commands (the top-level write transactions):
                         db)))))
             m db
   ```
-- `Rookery.webAct_post_commits`: **A signed-in member's first post is stored under their account** (`postTxn_first`): the …
+- `Rookery.webAct_post_commits`: **A signed-in member's post under the rate limit is stored under their account.** On any …
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : String) (sid : Int64) (body : Rookery.Body)
     (m : Lanes.Moment) {db : Rookery.RookeryDb},
     Rookery.SessionOpen config at_s n sid db →
       Eq (db.members.get n).isSome Bool.true →
-        (∀ (id : Int64), Eq (db.posts.get { fst := n, snd := id }) Option.none) →
-          Eq (db.windows.get n) Option.none →
-            instLTInt64.lt 0 config.maxPerWindow →
-              Lanes.Db.DbM.wpTotal (Rookery.webActTxn config at_s n sid (Rookery.Action.post body))
-                (fun reply db' ↦
-                  Exists fun id ↦
-                    And (Eq reply (Option.some (Rookery.ActReply.posted id)))
+        instLTNat.lt (Rookery.windowAt config at_s n db).snd config.maxPerWindow.toInt.toNat →
+          Lanes.Db.DbM.wpTotalFresh (fun id d ↦ Eq (d.posts.get { fst := n, snd := id }) Option.none)
+            (Rookery.webActTxn config at_s n sid (Rookery.Action.post body))
+            (fun reply db' ↦
+              Exists fun id ↦
+                And (Eq reply (Option.some (Rookery.ActReply.posted id)))
+                  (And (Eq (db.posts.get { fst := n, snd := id }) Option.none)
+                    (And
+                      (Eq (db'.posts.get { fst := n, snd := id })
+                        (Option.some { author := n, id := id, body := body.val, posted_s := at_s }))
                       (And
-                        (Eq (db'.posts.get { fst := n, snd := id })
-                          (Option.some { author := n, id := id, body := body.val, posted_s := at_s }))
+                        (∀ (k : Prod String Int64),
+                          Ne k { fst := n, snd := id } → Eq (db'.posts.get k) (db.posts.get k))
                         (And
-                          (∀ (k : Prod String Int64),
-                            Ne k { fst := n, snd := id } → Eq (db'.posts.get k) (db.posts.get k))
-                          (And
-                            (Eq (db'.windows.get n)
-                              (Option.some { name := n, start_s := at_s, count := 1 }))
-                            (And (∀ (k : String), Ne k n → Eq (db'.windows.get k) (db.windows.get k))
-                              (And
-                                (∀ (k : Int64),
-                                  Ne k sid → Eq (db'.sessions.get k) (db.sessions.get k))
-                                (Eq
-                                  { members := db'.members, posts := db.posts, follows := db'.follows,
-                                    windows := db.windows, apiKeys := db'.apiKeys,
-                                    failures := db'.failures, sessions := db.sessions }
-                                  db)))))))
-                m db
+                          (Eq (db'.windows.get n)
+                            (Option.some (Rookery.windowAfter config at_s n db)))
+                          (And (∀ (k : String), Ne k n → Eq (db'.windows.get k) (db.windows.get k))
+                            (And
+                              (∀ (k : Int64), Ne k sid → Eq (db'.sessions.get k) (db.sessions.get k))
+                              (Eq
+                                { members := db'.members, posts := db.posts, follows := db'.follows,
+                                  windows := db.windows, apiKeys := db'.apiKeys,
+                                  failures := db'.failures, sessions := db.sessions }
+                                db))))))))
+            m db
   ```
 - `Rookery.webAct_follow_commits`: **A signed-in member's follow is stored:** following another member, not yet followed and …
   ```lean
@@ -572,7 +594,7 @@ Commands (the top-level write transactions):
                     db)))))
         m db
   ```
-- `Rookery.api_post_commits`: **A bot's first post is stored and recorded** (`postTxn_first`): with its token and a new …
+- `Rookery.api_post_commits`: **A bot's post under the rate limit is stored and recorded.** On any database where `n` holds …
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : String) (seq : Int64) (body : Rookery.Body)
     (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
@@ -581,57 +603,55 @@ Commands (the top-level write transactions):
         Ne mem.token 0 →
           instLTInt64.lt mem.lastSeq seq →
             Eq (db.apiKeys.get (Rookery.keyOf n seq)) Option.none →
-              (∀ (id : Int64), Eq (db.posts.get { fst := n, snd := id }) Option.none) →
-                Eq (db.windows.get n) Option.none →
-                  instLTInt64.lt 0 config.maxPerWindow →
-                    Lanes.Db.DbM.wpTotal
-                      (Rookery.apiTxn config at_s n mem.token seq (Rookery.Action.post body))
-                      (fun reply db' ↦
-                        Exists fun id ↦
-                          And (Eq reply (Rookery.ActReply.posted id))
+              instLTNat.lt (Rookery.windowAt config at_s n db).snd config.maxPerWindow.toInt.toNat →
+                Lanes.Db.DbM.wpTotalFresh
+                  (fun id d ↦ Eq (d.posts.get { fst := n, snd := id }) Option.none)
+                  (Rookery.apiTxn config at_s n mem.token seq (Rookery.Action.post body))
+                  (fun reply db' ↦
+                    Exists fun id ↦
+                      And (Eq reply (Rookery.ActReply.posted id))
+                        (And (Eq (db.posts.get { fst := n, snd := id }) Option.none)
+                          (And
+                            (Eq (db'.posts.get { fst := n, snd := id })
+                              (Option.some
+                                { author := n, id := id, body := body.val, posted_s := at_s }))
                             (And
-                              (Eq (db'.posts.get { fst := n, snd := id })
-                                (Option.some
-                                  { author := n, id := id, body := body.val, posted_s := at_s }))
+                              (∀ (k : Prod String Int64),
+                                Ne k { fst := n, snd := id } → Eq (db'.posts.get k) (db.posts.get k))
                               (And
-                                (∀ (k : Prod String Int64),
-                                  Ne k { fst := n, snd := id } →
-                                    Eq (db'.posts.get k) (db.posts.get k))
+                                (Eq (db'.windows.get n)
+                                  (Option.some (Rookery.windowAfter config at_s n db)))
                                 (And
-                                  (Eq (db'.windows.get n)
-                                    (Option.some { name := n, start_s := at_s, count := 1 }))
+                                  (∀ (k : String), Ne k n → Eq (db'.windows.get k) (db.windows.get k))
                                   (And
-                                    (∀ (k : String),
-                                      Ne k n → Eq (db'.windows.get k) (db.windows.get k))
+                                    (Eq (db'.members.get n)
+                                      (Option.some
+                                        { name := mem.name, hash := mem.hash, bot := mem.bot,
+                                          token := mem.token, lastSeq := seq }))
                                     (And
-                                      (Eq (db'.members.get n)
-                                        (Option.some
-                                          { name := mem.name, hash := mem.hash, bot := mem.bot,
-                                            token := mem.token, lastSeq := seq }))
+                                      (∀ (k : String),
+                                        Ne k n → Eq (db'.members.get k) (db.members.get k))
                                       (And
-                                        (∀ (k : String),
-                                          Ne k n → Eq (db'.members.get k) (db.members.get k))
+                                        (Eq (db'.apiKeys.get (Rookery.keyOf n seq))
+                                          (Option.some
+                                            { key := Rookery.keyOf n seq,
+                                              requestHash := (Rookery.Action.post body).text,
+                                              answer :=
+                                                Rookery.apiKeysCodec.payload.encode
+                                                  (Rookery.ActReply.posted id),
+                                              created_at_ms := Int64.ofNat m.now_ms }))
                                         (And
-                                          (Eq (db'.apiKeys.get (Rookery.keyOf n seq))
-                                            (Option.some
-                                              { key := Rookery.keyOf n seq,
-                                                requestHash := (Rookery.Action.post body).text,
-                                                answer :=
-                                                  Rookery.apiKeysCodec.payload.encode
-                                                    (Rookery.ActReply.posted id),
-                                                created_at_ms := Int64.ofNat m.now_ms }))
-                                          (And
-                                            (∀ (k : String),
-                                              Ne k (Rookery.keyOf n seq) →
-                                                Ne k (Rookery.keyOf n mem.lastSeq) →
-                                                  Eq (db'.apiKeys.get k) (db.apiKeys.get k))
-                                            (Eq
-                                              { members := db.members, posts := db.posts,
-                                                follows := db'.follows, windows := db.windows,
-                                                apiKeys := db.apiKeys, failures := db'.failures,
-                                                sessions := db'.sessions }
-                                              db))))))))))
-                      m db
+                                          (∀ (k : String),
+                                            Ne k (Rookery.keyOf n seq) →
+                                              Ne k (Rookery.keyOf n mem.lastSeq) →
+                                                Eq (db'.apiKeys.get k) (db.apiKeys.get k))
+                                          (Eq
+                                            { members := db.members, posts := db.posts,
+                                              follows := db'.follows, windows := db.windows,
+                                              apiKeys := db.apiKeys, failures := db'.failures,
+                                              sessions := db'.sessions }
+                                            db)))))))))))
+                  m db
   ```
 - `Rookery.api_follow_commits`: **A bot's follow is stored and recorded:** with its token and a new `seq`, following another …
   ```lean
@@ -776,152 +796,6 @@ Commands (the top-level write transactions):
                                     failures := db'.failures, sessions := db'.sessions }
                                   db))))))))
                 m db
-  ```
-- `Rookery.logIn_commits_or_collides`: **A right password at an unlocked account logs in, or the drawn id collides.** On any database …
-  ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : String) (rehash : Option String) (m : Lanes.Moment)
-    {db : Rookery.RookeryDb} {mem : Rookery.Member},
-    Eq (db.members.get n) (Option.some mem) →
-      Eq mem.name n →
-        (∀ (r : Rookery.RookeryDb.failuresCodec.RowType),
-            Eq (db.failures.get n) (Option.some r) →
-              Eq (Lanes.Auth.Rows.Failures.isLocked config.failures r at_s) Bool.false) →
-          Rookery.SessionsKeyed db →
-            Lanes.Db.DbM.wpResult
-              (Rookery.logInTxn config at_s n (Rookery.Checked.right mem.hash rehash))
-              (fun res db' ↦
-                Exists fun sid ↦
-                  And (Eq res (Rookery.LogInResult.loggedIn sid at_s))
-                    (And (Eq (db.sessions.get sid) Option.none)
-                      (And
-                        (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
-                          (r : Rookery.RookeryDb.sessionsCodec.RowType),
-                          Eq (db'.sessions.get k) (Option.some r) →
-                            Or (Eq (db.sessions.get k) (Option.some r))
-                              (And (Eq k sid)
-                                (Eq r { id := sid, user := n, started_s := at_s, used_s := at_s })))
-                        (And
-                          (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
-                            (r : Rookery.RookeryDb.sessionsCodec.RowType),
-                            Eq (db.sessions.get k) (Option.some r) →
-                              Ne r.user n → Eq (db'.sessions.get k) (Option.some r))
-                          (And
-                            (instLTNat.lt
-                                (db.sessions.countWhere fun s ↦
-                                  String.instLinearOrderPackage.beq s.user n)
-                                config.maxSessions →
-                              And
-                                (Eq (db'.sessions.get sid)
-                                  (Option.some
-                                    { id := sid, user := n, started_s := at_s, used_s := at_s }))
-                                (∀ (k : Int64),
-                                  Ne k sid → Eq (db'.sessions.get k) (db.sessions.get k)))
-                            (And
-                              (Eq (db'.members.get n)
-                                (Option.some
-                                  { name := mem.name, hash := rehash.getD mem.hash, bot := mem.bot,
-                                    token := mem.token, lastSeq := mem.lastSeq }))
-                              (And
-                                (∀ (k : String), Ne k n → Eq (db'.members.get k) (db.members.get k))
-                                (And
-                                  (∀ (k : String),
-                                    Ne k n → Eq (db'.failures.get k) (db.failures.get k))
-                                  (Eq
-                                    { members := db.members, posts := db'.posts,
-                                      follows := db'.follows, windows := db'.windows,
-                                      apiKeys := db'.apiKeys, failures := db.failures,
-                                      sessions := db.sessions }
-                                    db)))))))))
-              (fun e ↦ Eq e Rookery.RookeryError.idCollision) m db
-  ```
-- `Rookery.webAct_post_commits_or_collides`: **A signed-in member's post under the rate limit is stored, or the drawn id collides.** On any …
-  ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : String) (sid : Int64) (body : Rookery.Body)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb},
-    Rookery.SessionOpen config at_s n sid db →
-      Eq (db.members.get n).isSome Bool.true →
-        instLTNat.lt (Rookery.windowAt config at_s n db).snd config.maxPerWindow.toInt.toNat →
-          Lanes.Db.DbM.wpResult (Rookery.webActTxn config at_s n sid (Rookery.Action.post body))
-            (fun reply db' ↦
-              Exists fun id ↦
-                And (Eq reply (Option.some (Rookery.ActReply.posted id)))
-                  (And (Eq (db.posts.get { fst := n, snd := id }) Option.none)
-                    (And
-                      (Eq (db'.posts.get { fst := n, snd := id })
-                        (Option.some { author := n, id := id, body := body.val, posted_s := at_s }))
-                      (And
-                        (∀ (k : Prod String Int64),
-                          Ne k { fst := n, snd := id } → Eq (db'.posts.get k) (db.posts.get k))
-                        (And
-                          (Eq (db'.windows.get n)
-                            (Option.some (Rookery.windowAfter config at_s n db)))
-                          (And (∀ (k : String), Ne k n → Eq (db'.windows.get k) (db.windows.get k))
-                            (And
-                              (∀ (k : Int64), Ne k sid → Eq (db'.sessions.get k) (db.sessions.get k))
-                              (Eq
-                                { members := db'.members, posts := db.posts, follows := db'.follows,
-                                  windows := db.windows, apiKeys := db'.apiKeys,
-                                  failures := db'.failures, sessions := db.sessions }
-                                db))))))))
-            (fun e ↦ Eq e Rookery.RookeryError.idCollision) m db
-  ```
-- `Rookery.api_post_commits_or_collides`: **A bot's post under the rate limit is stored and recorded, or the drawn id collides.** On any …
-  ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : String) (seq : Int64) (body : Rookery.Body)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
-    Eq (db.members.get n) (Option.some mem) →
-      Eq mem.name n →
-        Ne mem.token 0 →
-          instLTInt64.lt mem.lastSeq seq →
-            Eq (db.apiKeys.get (Rookery.keyOf n seq)) Option.none →
-              instLTNat.lt (Rookery.windowAt config at_s n db).snd config.maxPerWindow.toInt.toNat →
-                Lanes.Db.DbM.wpResult
-                  (Rookery.apiTxn config at_s n mem.token seq (Rookery.Action.post body))
-                  (fun reply db' ↦
-                    Exists fun id ↦
-                      And (Eq reply (Rookery.ActReply.posted id))
-                        (And (Eq (db.posts.get { fst := n, snd := id }) Option.none)
-                          (And
-                            (Eq (db'.posts.get { fst := n, snd := id })
-                              (Option.some
-                                { author := n, id := id, body := body.val, posted_s := at_s }))
-                            (And
-                              (∀ (k : Prod String Int64),
-                                Ne k { fst := n, snd := id } → Eq (db'.posts.get k) (db.posts.get k))
-                              (And
-                                (Eq (db'.windows.get n)
-                                  (Option.some (Rookery.windowAfter config at_s n db)))
-                                (And
-                                  (∀ (k : String), Ne k n → Eq (db'.windows.get k) (db.windows.get k))
-                                  (And
-                                    (Eq (db'.members.get n)
-                                      (Option.some
-                                        { name := mem.name, hash := mem.hash, bot := mem.bot,
-                                          token := mem.token, lastSeq := seq }))
-                                    (And
-                                      (∀ (k : String),
-                                        Ne k n → Eq (db'.members.get k) (db.members.get k))
-                                      (And
-                                        (Eq (db'.apiKeys.get (Rookery.keyOf n seq))
-                                          (Option.some
-                                            { key := Rookery.keyOf n seq,
-                                              requestHash := (Rookery.Action.post body).text,
-                                              answer :=
-                                                Rookery.apiKeysCodec.payload.encode
-                                                  (Rookery.ActReply.posted id),
-                                              created_at_ms := Int64.ofNat m.now_ms }))
-                                        (And
-                                          (∀ (k : String),
-                                            Ne k (Rookery.keyOf n seq) →
-                                              Ne k (Rookery.keyOf n mem.lastSeq) →
-                                                Eq (db'.apiKeys.get k) (db.apiKeys.get k))
-                                          (Eq
-                                            { members := db.members, posts := db.posts,
-                                              follows := db'.follows, windows := db.windows,
-                                              apiKeys := db.apiKeys, failures := db'.failures,
-                                              sessions := db'.sessions }
-                                            db)))))))))))
-                  (fun e ↦ Eq e Rookery.RookeryError.idCollision) m db
   ```
 - `Rookery.timeline_confidential`: **Read confidentiality on `GET /timeline` (`Rookery.timeline_confidential`).** Across any two …
   ```lean
@@ -1167,6 +1041,12 @@ Commands (the top-level write transactions):
         And (Eq (db.members.get f.follower).isSome Bool.true)
           (Eq (db.members.get f.followee).isSome Bool.true)
   ```
+- `Rookery.SessionsKeyed`: Every session row is stored under its own `id`.
+  ```lean
+  fun db ↦
+    ∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType) (s : Rookery.RookeryDb.sessionsCodec.RowType),
+      Eq (db.sessions.get k) (Option.some s) → Eq s.id k
+  ```
 - `Rookery.SessionOpen`: Session `sid` is `n`'s and open at `at_s`: stored under its own id, neither idle nor too old.
   ```lean
   fun config at_s n sid db ↦
@@ -1178,12 +1058,6 @@ Commands (the top-level write transactions):
               (Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r
                 (instMaxInt64.max at_s r.used_s))
               Bool.true)))
-  ```
-- `Rookery.SessionsKeyed`: Every session row is stored under its own `id`.
-  ```lean
-  fun db ↦
-    ∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType) (s : Rookery.RookeryDb.sessionsCodec.RowType),
-      Eq (db.sessions.get k) (Option.some s) → Eq s.id k
   ```
 - `Rookery.MembersKeyed`: Every member row is stored under its own `name`.
   ```lean
