@@ -193,6 +193,58 @@ jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no res
 The warm machine is a c7a.16xlarge (64 vCPUs); unless noted otherwise (as in the 2-vCPU devbox
 runs below), each result is three runs of 10 s after a 1 s warm-up, medians.
 
+### v0.1 on 32 cores, before and after the deadline heap stopped copying
+
+c7a.16xlarge (AMD EPYC 9R14, 64 vCPUs), idle, 2026-12-12, runs 48927285780 (`main`, commit
+`7b103dbbdc47`) and 48929050941 (the fix, commit `d96d55c738c9`). The server is pinned to CPUs 0
+to 31, the load generator to 32 to 47 and PostgreSQL 16.15 to 48 to 63. Three runs of 10 s, medians,
+`POOL` 64, `WAITING` 8,192. No run was disturbed.
+
+Each core pushes a deadline for every request into its `TimerQueue` and keeps it until it is due
+(`requestTimeout_ms`, 30 s). On `main`, `TimerQueue.push` read the array after pushing to it and
+`popDue` held it across `pop?`, so every push and every tick copied the whole heap: about a
+request rate times 30 s of entries. `lanesCheck` now times the heaps at 8,192 and 65,536 entries
+(`LanesTests/HeapScale.lean`).
+
+Requests a second at 64 / 256 / 1,024 connections. The other columns are the fix at 256.
+
+| server | `main` | fix | server CPU µs/req | PostgreSQL CPU µs/req | peak RSS MB |
+| --- | --- | --- | ---: | ---: | ---: |
+| `go` | 138,034 / 416,415 / 656,457 | 137,895 / 418,714 / 657,990 | 50.8 | | 30 |
+| `std` | 7,012 / 7,137 / 6,951 | 7,049 / 7,133 / 6,920 | 2,351.2 | | 51 |
+| `lanes-par` | 85,506 / 83,305 / 83,765 | 824,367 / 1,305,637 / 1,304,183 | 24.4 | | 521 |
+| `lanes-handler` | 85,836 / 82,927 / 83,043 | 467,992 / 520,087 / 512,912 | 61.3 | | 268 |
+| `go-db-read` | 123,739 / 131,612 / 131,957 | 123,419 / 131,684 / 132,260 | 192.7 | | 38 |
+| `go-db-read-begin` | 115,370 / 140,496 / 147,123 | 114,965 / 141,420 / 147,473 | 170.9 | 56.0 | 38 |
+| `lanes-db-read` | 85,460 / 83,865 / 84,035 | 237,789 / 272,292 / 266,710 | 115.4 | 50.4 | 184 |
+| `lanes-db-read-live` | 81,756 / 81,966 / 81,730 | 152,968 / 170,063 / 167,551 | 177.8 | 85.2 | 187 |
+| `go-db-write-begin` | 32,890 / 33,416 / 32,507 | 32,121 / 32,642 / 32,953 | 221.0 | 125.3 | 39 |
+| `lanes-db-write` | 31,405 / 31,628 / 31,624 | 31,459 / 31,579 / 31,599 | 166.3 | 138.6 | 138 |
+| `lanes-db-write-live` | 28,018 / 7,913 / 10,682 | 26,169 / 21,851 / 5,114 | 207.5 | 451.3 | 110 |
+| `go-db-contend` | 1,006 / 1,697 / 4,693 | 1,018 / 1,703 / 4,698 | 1,019.9 | | 35 |
+| `lanes-db-contend` | 1,215 / 2,603 / 5,173 | 1,222 / 2,608 / 5,134 | 591.8 | | 75 |
+
+- On `main` every Lanes route that PostgreSQL does not cap stopped near 84,000 a second with the
+  server's 32 cores busy, about 380 µs a request: the copies, not the route.
+- With the fix, a read serves 272,292 a second against Go's 141,420 for the same round trips, at
+  115 µs of the server's CPU a request against 171. PostgreSQL ran one attempt and 3 statements a
+  request, at 50 µs a read, on 13.7 of its 16 CPUs.
+- Writes stop at PostgreSQL's commits, near 32,000 a second, for both.
+- `lanes-handler` (`Router.decide` and an empty `DbM` transaction) costs 61 µs a request against
+  24 for `lanes-par` (`Site.respond`), and serves 520,087 a second where the server of commit
+  65114ebf1134 served 1,330,566.
+- Peak RSS grows with requests a second: a request's deadline stays in its core's heap after the
+  request ends, until it is due, so a heap holds about a core's rate times 30 s of entries.
+- `lanes-db-write-live` fails at 256 and 1,024 connections on both commits: at 1,024, 1.24
+  conflicts and 7,926 errors a run, and PostgreSQL at 730 µs a request. Its excess prunes were
+  the cause ("Writes to a live table no longer collapse at 256 and 1,024 connections").
+
+On one server CPU (a shared 4-vCPU container, Intel Xeon @ 2.10GHz; `SERVER_CPUS=0`,
+`LOAD_CPUS=1-2`, `DB_CPUS=3`, three runs of 5 s; ratios only), at 64 connections, with the fix:
+`go1` 55,694, `std` 5,645, `lanes` 33,140, `lanes-handler` 24,493; reads `go-db-read-begin`
+14,830 and `lanes-db-read` 10,339 (61 against 95 µs of the server's CPU a request); writes
+`go-db-write-begin` 5,882 and `lanes-db-write` 5,595. On `main`, `lanes` served 7,159 there.
+
 ### v0.1 post-Wave-5 baseline & `SERIALIZABLE` contention (1 server CPU devbox)
 
 2026-12-08, commit `58ef9cd1c765` (after Wave 3A unified `DbMCore`, Wave 4A route-effect lowering +
@@ -402,11 +454,6 @@ ca2af5b, `DIAG=1`), on the warm machine, idle; three runs of 10 s, medians, `POO
   prunes skip the rows another holds: PostgreSQL logged no deadlock and no serialization failure.
 - `lanes-db-write` on the same machine: 33,331 / 32,502 / 32,332; announcing costs 11% / 12% / 12%
   of it. `lanes-db-read-live`: 80,555 / 80,774 / 80,399.
-
-### What has no result
-
-- Multi-core 64-vCPU runner numbers on the v0.1 `Router` + `DbM` stack (re-run
-  `.github/workflows/bench.yml` on the warm machine before tagging `v0.1.0`).
 
 ## Why a request wakes more threads in Lean than in Go
 
