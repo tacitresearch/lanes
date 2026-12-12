@@ -5,8 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Router.Policy
+public import Lanes.Web.Http.Router.WebSocket
 
-/-! Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`), mounted `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` with `route`, `decide`, and decidable `routesDisjoint`. -/
+/-! Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`, `ws`), mounted `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` with `route`, `decide`, and decidable `routesDisjoint`. -/
 
 @[expose] public section
 
@@ -25,8 +26,11 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   name : String
   method : Method
   /-- Whether `HEAD` requests fall back to this `GET` route (`true` for `Endpoint.read` and
-  `Endpoint.static`, `false` for `Endpoint.write` and `Endpoint.writeGet`). -/
+  `Endpoint.static`, `false` for `Endpoint.write`, `Endpoint.writeGet`, and `Endpoint.ws`). -/
   allowHead : Bool := true
+  /-- Whether this endpoint is a WebSocket upgrade route (`Endpoint.ws`), subject to fail-closed
+  Cross-Site WebSocket Hijacking (`checkWsOrigin`) enforcement when `policy.csrf = true`. -/
+  isWebSocket : Bool := false
   auth : AuthMode := .required
   /-- Optional per-endpoint policy override (`none` inherits `SubRouter.defaultPolicy`, or `{}`). -/
   policy : Option RoutePolicy := none
@@ -35,7 +39,7 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   pathPattern : PathPat
   matchPath : List String → Bool
   match? : Request → Option ((Request → Nat → String → Response) → Ctx Env →
-    Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult C A))
+    Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
   fitsPattern : ∀ req, (match? req).isSome = true →
     req.method = method ∧ pathPattern.accepts req.path = true
 
@@ -45,7 +49,7 @@ namespace Endpoint
 are impossible by type) and `access` (defaulting to `.required`, fail-closed). Malformed typed query
 parameters return `400` via the enclosing `SubRouter.formatError`. -/
 def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
     (access : Access U := .required) (policy : Option RoutePolicy := none)
     (handle : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A R)
     (_hmethod : route.method = .get ∨ route.method = .head := by decide) :
@@ -70,7 +74,7 @@ enforces `access` (defaulting to `.required`, fail-closed). Malformed typed quer
 `400` via the enclosing `SubRouter.formatError`. For state-changing `GET` callbacks (such as OAuth
 redirect callbacks), use `Endpoint.writeGet`. -/
 def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
     (access : Access U := .required) (policy : Option RoutePolicy := none)
     (handle : α → β → Ctx Env → access.Cap → RouteM.Of S E Cmd C A R)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
@@ -95,7 +99,7 @@ signed single-use verification links; never matched by `HEAD` fallback): enforce
 (defaulting to `.required`, fail-closed). Because `Method.get.isMutating = false`, callers must
 verify their own anti-CSRF state or signed link token. -/
 def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
     (access : Access U := .required) (policy : Option RoutePolicy := none)
     (handle : α → β → Ctx Env → access.Cap → RouteM.Of S E Cmd C A R)
     (_hmethod : route.method = .get := by decide) :
@@ -118,7 +122,7 @@ def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A :
 /-- Shorthand for an anonymous read-only route with no path or query parameters (`Route Unit Unit`),
 avoiding positional `none` and `fun () () ctx () =>` noise. -/
 def readAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
-    {R : Type r} [RouteEnd C A R] (name : String) (route : Route Unit Unit)
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route Unit Unit)
     (handle : Ctx Env → ReadRouteM.Of S E C A R)
     (policy : Option RoutePolicy := none)
     (_hmethod : route.method = .get ∨ route.method = .head := by decide) :
@@ -128,7 +132,7 @@ def readAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
 /-- Shorthand for an anonymous command-issuing route with no path or query parameters
 (`Route Unit Unit`), avoiding positional `none` and `fun () () ctx () =>` noise. -/
 def writeAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
-    {R : Type r} [RouteEnd C A R] (name : String) (route : Route Unit Unit)
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route Unit Unit)
     (handle : Ctx Env → RouteM.Of S E Cmd C A R)
     (policy : Option RoutePolicy := none)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
@@ -161,12 +165,59 @@ def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
     · have hne : (req.method != .get) = true := bne_iff_ne.mpr hget
       simp [hne] at hm
 
+/-- Stateless, actor-free WebSocket endpoint (`GET` upgrade, never matched by `HEAD` fallback):
+dispatches through the unified `Router.decide` / `Policy.guard` / `Serving.enter` pipeline
+(enforcing rate limits, `body_max`, `access`, `AuthResolver.db`, `authz`, fail-closed CSWSH
+`checkWsOrigin`, and RFC 6455 `WebSocket.check`), runs read-only `onConnect` to seed a losable
+per-connection cursor `σ`, handles incoming frames via `onMessage` (`RouteM.Of`, issuing writes
+only through `Cmd` in `App.Spec`), and optionally pushes updates via a read-only `watch` query. -/
+def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Type}
+    (name : String) (route : Route α β)
+    (access : Access U := .required) (policy : Option RoutePolicy := none)
+    (config : WebSocket.Session.Config := {})
+    (onConnect : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A (WsConnect σ))
+    (onMessage : α → β → Ctx Env → access.Cap → σ → WebSocket.Message →
+      RouteM.Of S E Cmd C A (WsStep σ))
+    (watch : Option (α → β → Ctx Env → access.Cap → σ → QueryM S E (σ × List WebSocket.Message)) := none)
+    (_hmethod : route.method = .get := by decide) :
+    Endpoint S E Cmd U Env C A where
+  name := name
+  method := route.method
+  allowHead := false
+  isWebSocket := true
+  auth := access.authMode
+  policy := policy
+  authz := access.authz
+  pathPattern := route.path.pattern
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) formatErr ctx auth =>
+    match access.resolve auth, eb with
+    | .ok cap, .ok b =>
+      match WebSocket.check ctx.request with
+      | .error e => .done (.response e.response)
+      | .ok _ =>
+        ((onConnect a b ctx cap).mapCmd (fun c => nomatch c)).map fun
+          | .reject resp => .response resp
+          | .accept init initialSend protocol =>
+            .ws {
+              State := σ
+              init
+              initialSend
+              protocol
+              config
+              onMessage := onMessage a b ctx cap
+              watch := watch.map fun w => w a b ctx cap }
+    | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
+    | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
+  fitsPattern req hm := route.fits_match? req (by simpa using hm)
+
 /-- Map every command issued by `ep` through `f`. -/
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
     {U Env C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
     (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd' U Env C A :=
   { ep with
-    match? := fun req => (ep.match? req).map fun fn fmt ctx auth => (fn fmt ctx auth).mapCmd f
+    match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
+      ((fn fmt ctx auth).mapCmd f).map (·.mapCmd f)
     fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm) }
 
 /-- Map every outside call and reply in `ep` through `toCall` and `fromReply`. -/
@@ -181,14 +232,14 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : 
 /-- Every `Endpoint.read` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
 theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd C A R] (name : String) (route : Route α β)
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
     (access : Access U) (policy : Option RoutePolicy)
     (handle : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A R)
     (hmethod : route.method = .get ∨ route.method = .head)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult C A)}
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
     (hm : (read name route access policy handle hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
     RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
@@ -211,7 +262,7 @@ theorem static_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult C A)}
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
     (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A) name assets).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
     RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
@@ -288,7 +339,7 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
   onTooLarge : Request → Response
   onDbFailed : Request → Response
   onDbUnknown : Request → Response
-  run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A (RouteResult C A))
+  run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
   fitsPattern : ∀ req, matchesReq req = true →
     req.method = method ∧ pathPattern.accepts req.path = true
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
@@ -317,7 +368,7 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
       (∀ limit, policy.body_max = some limit → req.body.size ≤ limit) →
       (policy.csrf = true → req.method.isMutating = true → csrfOk req = true) →
       ∃ (β : Type) (q : QueryM S E β)
-        (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult C A)),
+        (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)),
         run cfg req = some (.query q k) ∧
         (∀ db m, checkDbVerdict db m req = .forbidden →
           match q.runQuery m db with
@@ -432,8 +483,14 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
       (matchSub req).map fun fn =>
         let ctx := sub.auth.context cfg req sub.env
         let extracted := sub.auth.extract req
+        let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+          fun auth =>
+            if ep.isWebSocket && !checkWsOrigin sub.auth effPolicy req auth then
+              .done (.response (sub.auth.onForbidden req))
+            else
+              fn sub.formatError ctx auth
         (guard sub.auth ep.auth effPolicy ep.authz sub.formatError ctx extracted
-          (fn sub.formatError ctx)).mapResponse (post req)
+          runEp).mapResponse (post req)
     fitsPattern := fun req hm => by
       dsimp only [matchSub, subReq] at hm
       cases hstrip : Http.Endpoint.stripPrefix sub.prefixSegs req.path with
@@ -449,24 +506,21 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
       | none => simp [h] at hm
       | some fn =>
         simp only [Option.map_some, Option.some.injEq]
-        rw [guard_maxBody sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-          (fn sub.formatError _) hlim hbig]
+        rw [guard_maxBody sub.auth ep.auth effPolicy ep.authz sub.formatError _ _ _ hlim hbig]
         rfl
     run_requires_auth := fun cfg req hm hauth hv hbody => by
       cases h : matchSub req with
       | none => simp [h] at hm
       | some fn =>
         simp only [Option.map_some, Option.some.injEq]
-        rw [guard_auth sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-          (fn sub.formatError _) hauth hv hbody]
+        rw [guard_auth sub.auth ep.auth effPolicy ep.authz sub.formatError _ _ _ hauth hv hbody]
         rfl
     run_enforces_csrf := fun cfg req hm hcsrf hmut hfail hbody hauth => by
       cases h : matchSub req with
       | none => simp [h] at hm
       | some fn =>
         simp only [Option.map_some, Option.some.injEq]
-        rw [guard_csrf sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-          (fn sub.formatError _) hcsrf hmut hfail hbody hauth]
+        rw [guard_csrf sub.auth ep.auth effPolicy ep.authz sub.formatError _ _ _ hcsrf hmut hfail hbody hauth]
         rfl
     run_enforces_authz := fun cfg req hm hdb hv hdeny hbody hcsrf => by
       cases h : matchSub req with
@@ -482,8 +536,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
           | some a =>
             have haDeny : ep.authz a.user = false := by simpa [hauthEq, ha] using hdeny
             simp only [Option.map_some, Option.some.injEq]
-            rw [guard_authz sub.auth ep.auth effPolicy ep.authz sub.formatError _ _
-              (fn sub.formatError _) hres ha haDeny hbody
+            rw [guard_authz sub.auth ep.auth effPolicy ep.authz sub.formatError _ _ _ hres ha haDeny hbody
               (fun hcp hmp => by simpa [AuthScheme.context] using hcsrf hcp hmp)]
             rfl
     run_enforces_authz_checkDb := fun cfg req hm hdb hv hbody hcsrf => by
@@ -496,15 +549,19 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
           cases hex : sub.auth.extract req with
           | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, hex] at hv
           | some a =>
+            let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+              fun auth =>
+                if ep.isWebSocket && !checkWsOrigin sub.auth effPolicy req auth then
+                  .done (.response (sub.auth.onForbidden req))
+                else
+                  fn sub.formatError (sub.auth.context cfg req sub.env) auth
             obtain ⟨hg, hforb, hrev, hfail, hunk⟩ :=
               guard_authz_checkDb sub.auth ep.auth effPolicy ep.authz sub.formatError
-                (sub.auth.context cfg req sub.env)
-                (fn sub.formatError (sub.auth.context cfg req sub.env)) hres hbody
+                (sub.auth.context cfg req sub.env) runEp hres hbody
                 (fun hcp hmp => by simpa [AuthScheme.context, hex] using hcsrf hcp hmp)
             refine ⟨Option U, q a.user a.source,
               fun o => (guard.afterDbCheck sub.auth ep.auth effPolicy ep.authz sub.formatError
-                (sub.auth.context cfg req sub.env)
-                (fn sub.formatError (sub.auth.context cfg req sub.env)) a o).mapResponse (post req),
+                (sub.auth.context cfg req sub.env) runEp a o).mapResponse (post req),
               ?_, ?_, ?_, ?_, ?_⟩
             · simp only [Option.map_some, Option.some.injEq]
               rw [hg]
@@ -656,7 +713,7 @@ def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 fallback only onto `allowHead` read-only endpoints). -/
 def findEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (req : Request) :
-    Option (MountedEndpoint S E Cmd C A × RouteM.Of S E Cmd C A (RouteResult C A)) :=
+    Option (MountedEndpoint S E Cmd C A × RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
   | some hit => some hit
@@ -686,7 +743,7 @@ def subPreflight? {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 structure Routed (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   endpoint : Option (MountedEndpoint S E Cmd C A)
-  program : RouteM.Of S E Cmd C A (RouteResult C A)
+  program : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)
 
 /-- Match `req` once and decide its `Handler`: enforces top-level/sub-router CORS preflight and
 trailing-slash redirect (`308`) before running `findEndpoint` (so preflights and redirects leave
@@ -720,7 +777,7 @@ def route {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- The `Handler` for `req`. -/
 def decide {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) : RouteM.Of S E Cmd C A (RouteResult C A) :=
+    (router : Router S E Cmd C A) (req : Request) : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
   (router.route req).program
 
 /-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/

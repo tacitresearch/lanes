@@ -328,7 +328,7 @@ private def checkDbReq : Request :=
 theorem checkDbRouter_enforces_authz_checkDb :
     ∃ (β : Type) (q : Db.QueryM CheckDbStore String β)
       (k : Db.Outcome String β →
-        RouteM.Of CheckDbStore String Db.NoCmd Empty Empty (RouteResult Empty Empty)),
+        RouteM.Of CheckDbStore String Db.NoCmd Empty Empty (RouteResult CheckDbStore String Db.NoCmd Empty Empty)),
       checkDbRouter.decide checkDbReq = .query q k ∧
       (∀ m, match q.runQuery m (.active "bob" false) with
         | .ok b =>

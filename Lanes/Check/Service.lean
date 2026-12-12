@@ -450,6 +450,9 @@ structure Routes (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   now_ms : Nat := 0
   /-- The token a live query's route is given, as the server gives one with no live keys. -/
   mint : String → Version → List Span → LiveToken := RouteM.defaultMint
+  /-- Client WebSocket frames stepped through `WsProgram.onMessage` whenever a route upgrades via
+  `Endpoint.ws` inside `Check.Service`. -/
+  wsMessages : List WebSocket.Message := []
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Shell.mint`). -/
@@ -485,22 +488,37 @@ def Routes.foldGo {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
         go b ds'
       | .compute f => go (f ()) ds
 
-/-- Finish a terminal `RouteResult C A` inside `Workflow S E OQ OA R` (draining pull streams via
-`StreamSource.drainRouteM` and `Routes.foldGo`). -/
+/-- Step a sequence of client WebSocket frames through `prog.onMessage` inside `Workflow`. -/
+def Routes.runWs {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
+    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    (prog : WsProgram S E Cmd C A) :
+    List WebSocket.Message → prog.State → List ByteArray → Workflow S E OQ OA R
+  | [], _, _ => .done (observe { status := 101 })
+  | msg :: rest, st, ds =>
+    rt.foldGo (fun step ds' =>
+      match step with
+      | .reply st' _ => rt.runWs observe prog rest st' ds'
+      | .close _ _ _ => .done (observe { status := 101 }))
+      (prog.onMessage st msg) ds
+
+/-- Finish a terminal `RouteResult S E Cmd C A` inside `Workflow S E OQ OA R` (draining pull
+streams via `StreamSource.drainRouteM` and stepping `WsProgram.onMessage` across `rt.wsMessages`). -/
 def Routes.finishResult {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
     {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R) :
-    RouteResult C A → Workflow S E OQ OA R
+    RouteResult S E Cmd C A → Workflow S E OQ OA R
   | .response resp => .done (observe resp)
   | .stream status headers chunks =>
     .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
   | .streamPull status headers src =>
     rt.foldGo (fun body _ => .done (observe { status, headers, body }))
       (src.drainRouteM (S := S) (E := E) (Cmd := Cmd) rt.streamChunks_max) []
+  | .ws prog =>
+    rt.runWs observe prog rt.wsMessages prog.init rt.draws
 
 /-- A route's program as a task of `Service.model`. -/
 def Routes.task {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (p : RouteM.Of S E Cmd C A (RouteResult C A)) :
+    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
     Workflow S E OQ OA R :=
   rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws
 

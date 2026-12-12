@@ -149,6 +149,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "sqlite store" LanesTests.Sqlite.Store.live)
     ++ (← safely "sqlite oracle" LanesTests.Oracle.Service.SqliteStore.live)
     ++ (← safely "cores" LanesTests.CoresLive.live) ++ (← safely "cores stream" LanesTests.CoresStream.live) ++ (← safely "cores tls" LanesTests.CoresTls.live)
+    ++ (← safely "websocket" LanesTests.WebSocket.live)
     ++ (← safely "cores offload" LanesTests.CoresOffload.live) ++ (← safely "runner" LanesTests.Runner.live)
     ++ (← safely "postgres on a loop" LanesTests.PostgresCores.live)
     ++ (← safely "postgres pool on a server" LanesTests.PostgresCores.pooled)

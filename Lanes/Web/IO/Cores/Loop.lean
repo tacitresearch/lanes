@@ -64,9 +64,25 @@ structure Line where
   /-- Accepted TCP peer IP address, populated onto every incoming `Request.peerAddr`. -/
   peer : Option Ip.Addr := none
 
+structure WsLine where
+  id : ReqId
+  cfg : WebSocket.Session.Config := {}
+  session : WebSocket.Session
+  use : Nat
+  tls : Option Tls.Session := none
+  farewell : Bool := false
+  out : ByteArray := .empty
+  sent : Nat := 0
+  waiting_ms : Nat := 0
+  readable : Bool := true
+  hungUp : Bool := false
+  ended : Bool := false
+  closing : Bool := false
+
 inductive Slot where
   | free
   | http (line : Line)
+  | ws (line : WsLine)
   | store
 
 instance : Inhabited Slot := ⟨.free⟩
@@ -75,6 +91,9 @@ inductive Work where
   | arrive (who : Who) (request : Request) (answer : Response → BaseIO Unit)
   | answer (who : Who) (reply : who.kind.Answer)
   | gate (answer : ReqId × Response)
+  | wsPush (id : ReqId) (payload : WebSocket.Session.Push)
+  | wsAnswer (id : ReqId) (index : Nat) (verdict : WebSocket.Session.Verdict)
+  | wsRest (id : ReqId) (rest : ByteArray)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
@@ -97,10 +116,14 @@ structure Core where
   served : Served
   /-- By socket. -/
   slots : IO.Ref (Array Slot)
-  /-- Active HTTP sockets mapped to their monotonic generation (`O(open)` scans). -/
+  /-- Active HTTP/WebSocket sockets mapped to their monotonic generation (`O(open)` scans). -/
   active : IO.Ref (Std.HashMap UInt32 Nat)
   /-- Active SSE/stream head ids mapped to their generational connection handles. -/
   streams : IO.Ref (Std.HashMap ReqId ConnHandle)
+  /-- Active upgraded WebSocket ids mapped to their generational connection handles. -/
+  wsConns : IO.Ref (Std.HashMap ReqId ConnHandle)
+  /-- Per-upgrade `WebSocket.Session.Config` staged before `answer (id, 101)`. -/
+  wsConfigs : IO.Ref (Std.HashMap ReqId WebSocket.Session.Config)
   /-- The ids requests handed on whole entered the gate with, until they are answered: an answer
   that opens a stream is pulled under its id. -/
   entered : IO.Ref (Std.HashMap (ConnHandle × Nat) ReqId)
@@ -407,22 +430,178 @@ private def httpReady (core : Core) (socket : UInt32) (line : Line) (flags : UIn
   if flags &&& 4 != 0 then line := { line with hungUp := true }
   core.settle socket (← core.pump socket line)
 
+private def wsBroke (core : Core) (line : WsLine) : BaseIO WsLine := do
+  let now ← core.now_ms.get
+  let (session, actions) := WebSocket.Session.step line.cfg now line.session .broken
+  for a in actions do
+    if let .deliver index msg := a then core.served.wsDeliver line.id index msg
+  return { line with session, out := .empty, sent := 0, waiting_ms := 0, readable := false,
+                     ended := true, closing := true }
+
+private def wsStep (core : Core) (socket : UInt32) (line : WsLine) (input : WebSocket.Session.Input) :
+    BaseIO WsLine := do
+  let now ← core.now_ms.get
+  let { id, cfg, session, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing } := line
+  let (session, actions) := WebSocket.Session.step cfg now session input
+  let mut bytes := ByteArray.empty
+  let mut closing := closing
+  for action in actions do
+    match action with
+    | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
+    | .deliver index msg => core.served.wsDeliver id index msg
+    | .close => closing := true
+  if bytes.isEmpty then
+    return { id, cfg, session, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing }
+  else match ← Channel.encrypt tls bytes with
+    | none => core.wsBroke { id, cfg, session, use, tls, farewell, hungUp, ended }
+    | some sealed =>
+      match ← push socket out sent sealed with
+      | some (out, sent) =>
+        let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
+        return { id, cfg, session, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing }
+      | none => core.wsBroke { id, cfg, session, use, tls, farewell, hungUp, ended }
+
+private def wsReact (core : Core) (socket : UInt32) (line : WsLine) (input : WebSocket.Session.Input) :
+    BaseIO WsLine := do
+  let mut line ← core.wsStep socket line input
+  for _ in [0:Streaming.sentRounds] do
+    if line.session.writing && line.out.size ≤ line.sent then
+      line ← core.wsStep socket line .sent
+  return line
+
+private def wsEmit (core : Core) (socket : UInt32) (line : WsLine) (bytes : ByteArray) :
+    BaseIO WsLine := do
+  if bytes.isEmpty then return line
+  let out := line.out
+  let line := { line with out := .empty }
+  match ← push socket out line.sent bytes with
+  | some (out, sent) =>
+    let now ← core.now_ms.get
+    let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
+    return { line with out, sent, waiting_ms }
+  | none => core.wsBroke line
+
+private def wsPump (core : Core) (socket : UInt32) (line : WsLine) : BaseIO WsLine := do
+  let mut line := line
+  let mut rounds := 0
+  repeat
+    let wants := line.session.wantsInput line.cfg
+    unless line.readable && !line.closing && line.out.size ≤ line.sent && wants do break
+    if rounds == 16 then
+      core.again.modify (·.push ⟨socket, line.use⟩)
+      break
+    rounds := rounds + 1
+    let want := min line.cfg.read_max 65536
+    let got ← Channel.read socket line.tls want.toUSize
+    line ← core.wsEmit socket line (← Channel.pending line.tls)
+    match got with
+    | .bytes b =>
+      if Channel.drained line.tls.isSome line.hungUp want b.size then
+        line := { line with readable := false }
+      unless b.isEmpty do
+        line ← core.wsReact socket line (.received b)
+    | .again => line := { line with readable := false }
+    | .ended =>
+      line := { line with readable := false, ended := true }
+      line ← core.wsReact socket line .ended
+    | .broken =>
+      line := { line with readable := false, ended := true }
+      line ← core.wsReact socket line .broken
+  return line
+
+private def wsSettle (core : Core) (socket : UInt32) (line : WsLine) : BaseIO Unit := do
+  let line : WsLine ←
+    if line.closing && line.out.size ≤ line.sent && line.tls.isSome && !line.farewell then
+      core.wsEmit socket { line with farewell := true } (← Channel.farewell line.tls)
+    else pure line
+  if line.closing && line.out.size ≤ line.sent then
+    core.wsConns.modify (·.erase line.id)
+    core.served.wsClosed line.id
+    core.leave socket
+  else
+    put core.slots socket (.ws line)
+
+private def wsReady (core : Core) (socket : UInt32) (line : WsLine) (flags : UInt64) : BaseIO Unit := do
+  let mut line := line
+  if flags &&& 2 != 0 && line.sent < line.out.size then
+    let out := line.out
+    line := { line with out := .empty }
+    match ← flush socket out line.sent with
+    | some (out, sent) =>
+      line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
+    | none => line ← core.wsBroke line
+  if line.session.writing && line.out.size ≤ line.sent then
+    line ← core.wsReact socket line .sent
+  if flags &&& 1 != 0 then line := { line with readable := true }
+  if flags &&& 4 != 0 then line := { line with hungUp := true }
+  core.wsSettle socket (← core.wsPump socket line)
+
+private def wsPushExec (core : Core) (id : ReqId) (payload : WebSocket.Session.Push) : BaseIO Unit := do
+  let some handle := (← core.wsConns.get)[id]? | return
+  match ← take core.slots handle.socket with
+  | .ws line =>
+    if line.use != handle.gen then put core.slots handle.socket (.ws line)
+    else
+      let line ← core.wsReact handle.socket line (.push payload)
+      core.wsSettle handle.socket (← core.wsPump handle.socket line)
+  | .http line => put core.slots handle.socket (.http line)
+  | .store => put core.slots handle.socket .store
+  | .free => pure ()
+
+private def wsAnswerExec (core : Core) (id : ReqId) (index : Nat) (verdict : WebSocket.Session.Verdict) :
+    BaseIO Unit := do
+  let some handle := (← core.wsConns.get)[id]? | return
+  match ← take core.slots handle.socket with
+  | .ws line =>
+    if line.use != handle.gen then put core.slots handle.socket (.ws line)
+    else
+      let line ← core.wsReact handle.socket line (.answered index verdict)
+      core.wsSettle handle.socket (← core.wsPump handle.socket line)
+  | .http line => put core.slots handle.socket (.http line)
+  | .store => put core.slots handle.socket .store
+  | .free => pure ()
+
+private def askedHead (conn : Conn) (seq : Nat) : Option Request :=
+  match conn.slots[seq - conn.written]? with
+  | some (.asked head _ _) => some head
+  | some (.ready _) | some (.stream _) | none => none
+
 def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := do
-  let opened ← (fun (k : Streaming.Kind) (r : k.Answer) => match k, r with
+  let (upgrade?, opened) ← (fun (k : Streaming.Kind) (r : k.Answer) => match k, r with
     | .whole, response => do
       let entered ← core.entered.modifyGet fun m =>
         (m[(who.handle, who.seq)]?, m.erase (who.handle, who.seq))
-      pure <| match entered, Stream.mode? response with
-        | some id, some _ => some id
-        | some _, none | none, _ => none
-    | .pull _, _ => pure none) who.kind reply
+      match entered with
+      | some id =>
+        if response.status == 101 then pure (some (id, response), none)
+        else pure (none, match Stream.mode? response with | some _ => some id | none => none)
+      | none => pure (none, none)
+    | .pull _, _ => pure (none, none)) who.kind reply
   let unopened : BaseIO Unit := do
     if let some id := opened then core.served.closed id
+    if let some (id, _) := upgrade? then core.served.wsClosed id
   match ← take core.slots who.handle.socket with
   | .http line =>
     if line.use != who.handle.gen then
       put core.slots who.handle.socket (.http line)
       unopened
+      return
+    if let some (id, response) := upgrade? then
+      let now ← core.now_ms.get
+      let head := (askedHead line.conn who.seq).getD { method := .get, path := [] }
+      let rest := line.conn.buffer.extract line.conn.pos line.conn.buffer.size
+      let wsCfg ← core.wsConfigs.modifyGet fun m => (m[id]?.getD {}, m.erase id)
+      let session := WebSocket.Session.start wsCfg now head response
+      let wsLine : WsLine := {
+        id, session, use := line.use, tls := line.tls, farewell := line.farewell
+        out := line.out, sent := line.sent, waiting_ms := line.waiting_ms
+        readable := line.readable, hungUp := line.hungUp, ended := line.ended }
+      core.wsConns.modify (·.insert id ⟨who.handle.socket, line.use⟩)
+      let wsLine ← core.wsReact who.handle.socket wsLine (.attached .empty)
+      core.wsSettle who.handle.socket (← core.wsPump who.handle.socket wsLine)
+      core.served.wsAttached id
+      if !rest.isEmpty then
+        core.work.modify (·.push (.wsRest id rest))
       return
     let line := match opened with
       | some id => { line with heads := line.heads.enter line.conn.written who.seq id }
@@ -430,6 +609,9 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
     let line ← core.react who.handle.socket line (who.kind.event who.seq reply)
     if !line.conn.streamOpen who.seq && line.streamId != opened then unopened
     core.settle who.handle.socket (← core.pump who.handle.socket line)
+  | .ws wsLine =>
+    put core.slots who.handle.socket (.ws wsLine)
+    unopened
   | .store =>
     put core.slots who.handle.socket .store
     unopened
@@ -515,6 +697,7 @@ private def drainStreamWakes (core : Core) : BaseIO Unit := do
           core.settle handle.socket (← core.pump handle.socket line)
         else
           put core.slots handle.socket (.http line)
+      | .ws line => put core.slots handle.socket (.ws line)
       | .store => put core.slots handle.socket .store
       | .free => pure ()
 
@@ -548,6 +731,19 @@ def drain (core : Core) : BaseIO Unit := do
       | .arrive who request answer => core.arrive who request answer
       | .answer who reply => core.answer who reply
       | .gate a => core.received a
+      | .wsPush id payload => core.wsPushExec id payload
+      | .wsAnswer id index verdict => core.wsAnswerExec id index verdict
+      | .wsRest id rest => do
+        let some handle := (← core.wsConns.get)[id]? | pure ()
+        match ← take core.slots handle.socket with
+        | .ws line =>
+          if line.use != handle.gen then put core.slots handle.socket (.ws line)
+          else
+            let line ← core.wsReact handle.socket line (.received rest)
+            core.wsSettle handle.socket (← core.wsPump handle.socket line)
+        | .free => put core.slots handle.socket .free
+        | .http line => put core.slots handle.socket (.http line)
+        | .store => put core.slots handle.socket .store
 
 def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
@@ -560,6 +756,7 @@ def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if (← core.closedBatch.get).contains socket then return
   match ← take core.slots socket with
   | .http line => core.httpReady socket line flags
+  | .ws line => core.wsReady socket line flags
   | .store =>
     put core.slots socket .store
     core.served.ready socket flags
@@ -571,12 +768,15 @@ private def replayAgain (core : Core) (handle : ConnHandle) : BaseIO Unit := do
   | .http line =>
     if line.use == handle.gen then core.httpReady handle.socket line 1
     else put core.slots handle.socket (.http line)
+  | .ws line =>
+    if line.use == handle.gen then core.wsReady handle.socket line 1
+    else put core.slots handle.socket (.ws line)
   | .store => put core.slots handle.socket .store
   | .free => pure ()
 
 /-- Stop the core in safe order:
-1. Close/stop all active SSE/HTTP streams FIRST (so `Served.closed` runs while what is served is
-   still alive).
+1. Close/stop all active SSE/HTTP/WebSocket streams FIRST (so `Served.closed`/`wsClosed` runs
+   while what is served is still alive).
 2. Cancel & drop all waiting gate requests (`503 busy`) and pending offload calls.
 3. Stop `Served` LAST so store drivers and hubs tear down after all client sessions are closed. -/
 private def halt (core : Core) : BaseIO Unit := do
@@ -592,6 +792,12 @@ private def halt (core : Core) : BaseIO Unit := do
         core.settle socket (← core.pump socket line)
       else
         put core.slots socket (.http line)
+    | .ws line =>
+      if line.use == gen then
+        let line ← core.wsReact socket line .stop
+        core.wsSettle socket (← core.wsPump socket line)
+      else
+        put core.slots socket (.ws line)
     | .store => put core.slots socket .store
     | .free => pure ()
   for (hid, _) in (← core.streams.get).toList do
@@ -632,6 +838,15 @@ def tick (core : Core) : BaseIO Unit := do
         let line ← core.react socket line .tick
         core.settle socket (← core.pump socket line)
       else put core.slots socket (.http line)
+    | .ws line =>
+      if line.use != gen then
+        put core.slots socket (.ws line)
+      else if line.waiting_ms != 0 && line.waiting_ms + core.config.write_ms ≤ now then
+        core.wsSettle socket (← core.wsBroke line)
+      else if (line.session.wakeAt line.cfg).any (· ≤ now) then
+        let line ← core.wsReact socket line .tick
+        core.wsSettle socket (← core.wsPump socket line)
+      else put core.slots socket (.ws line)
     | .store => put core.slots socket .store
     | .free => pure ()
   let dueEntries ← core.deadlines.modifyGet (·.popDue now)
@@ -711,6 +926,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
     let callDeadlines ← IO.mkRef TimerQueue.empty
     let landed ← IO.mkRef #[]
     let ops ← root.part
+    let wsConfigs ← IO.mkRef ({} : Std.HashMap ReqId WebSocket.Session.Config)
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -723,13 +939,17 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
       wakeStream := shared.wakeStream
+      wsConfigure := fun id cfg => wsConfigs.modify (·.insert id cfg)
+      wsPush := fun id p => work.modify (·.push (.wsPush id p))
+      wsAnswer := fun id idx v => work.modify (·.push (.wsAnswer id idx v))
       now_ms := now_ms.get, wall_ms := wall_ms.get
       offloadCancellable := offloadCancellableWith shared.phase shared.offloaded shared.jobs
         config.offload_max config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed
         wake waker holders ops.offloadExpired }
     let core : Core := {
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
-      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
+      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}, wsConfigs
+      entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
       conn := config.conn
       gate := { config.gate with pending_max := config.perCorePending_max cores }
       ops, served := ← make place

@@ -6,6 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Web.Http.Gate
+public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.ServerConfig
 public import Lanes.Db.Backend
 
@@ -92,6 +93,12 @@ structure Place where
   answer : ReqId × Response → BaseIO Unit
   /-- Wake a streamed response (`headId`) immediately so it pulls newly ready SSE events (#647). -/
   wakeStream : ReqId → BaseIO Unit := fun _ => pure ()
+  /-- Configure WebSocket session limits for an upcoming 101 upgrade on `id`. -/
+  wsConfigure : ReqId → WebSocket.Session.Config → BaseIO Unit := fun _ _ => pure ()
+  /-- Push a WebSocket frame or close onto an upgraded socket owned by this core. -/
+  wsPush : ReqId → WebSocket.Session.Push → BaseIO Unit := fun _ _ => pure ()
+  /-- Answer a delivered WebSocket frame or close notification on this core. -/
+  wsAnswer : ReqId → Nat → WebSocket.Session.Verdict → BaseIO Unit := fun _ _ _ => pure ()
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
   /-- Run work off the core's thread, told on it what became of it; the action returned cancels it. -/
@@ -119,6 +126,12 @@ structure Served where
   closed : ReqId → BaseIO Unit
   /-- The gate answered `id` itself, for taking too long or for stopping (`#323`). -/
   cancel : ReqId → BaseIO Unit
+  /-- The upgraded WebSocket socket for `id` is now attached and ready to accept `wsPush`. -/
+  wsAttached : ReqId → BaseIO Unit := fun _ => pure ()
+  /-- Deliver an incoming WebSocket message or close notification to the handler for `id`. -/
+  wsDeliver : ReqId → Nat → WebSocket.Session.Incoming → BaseIO Unit := fun _ _ _ => pure ()
+  /-- The upgraded WebSocket socket for `id` has closed. -/
+  wsClosed : ReqId → BaseIO Unit := fun _ => pure ()
   ready : UInt32 → UInt64 → BaseIO Unit
   tick : BaseIO Unit
   /-- When it next has work, on the monotonic clock. -/

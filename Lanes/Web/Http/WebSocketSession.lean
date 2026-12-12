@@ -355,14 +355,14 @@ def step (now_ms : Nat) (s : Session) : Session.Input → Session × List Sessio
   | .answered index r => advance now_ms (answered cfg now_ms index r s)
   | .push p => advance now_ms (push cfg now_ms p s)
 
-private def wantsInput (s : Session) : Bool :=
+def wantsInput (s : Session) : Bool :=
   s.attached && s.ended.isNone && s.inbox.isEmpty && s.outbox.size ≤ cfg.outbox_max
 
 def earlier : Option Nat → Option Nat → Option Nat
   | some a, some b => some (min a b)
   | a, b => a <|> b
 
-private def wakeAt (s : Session) : Option Nat :=
+def wakeAt (s : Session) : Option Nat :=
   let timers :=
     if !s.attached || s.ended.isSome then none
     else

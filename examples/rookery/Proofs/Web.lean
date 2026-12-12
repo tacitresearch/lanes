@@ -116,7 +116,7 @@ private theorem mounted_run_commandsHold {U Env : Type}
     (mountKey : String)
     (ep : Endpoint RookeryDb RookeryError Cmd U Env)
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
-    {r : Http.Request} {eff : RouteM RookeryDb RookeryError Cmd (RouteResult Empty Empty)}
+    {r : Http.Request} {eff : RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty)}
     (hrun : (sub.mountEndpoint mountKey ep).run {} r = some eff)
     (hfn : ∀ rest fn ctx auth',
       Http.Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
@@ -128,8 +128,10 @@ private theorem mounted_run_commandsHold {U Env : Type}
   simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
   obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
   exact RouteM.CommandsHold.mapResponse _
-    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ =>
-      hfn rest fn _ auth' hstrip hdb hm)
+    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ => by
+      split
+      · trivial
+      · exact hfn rest fn _ auth' hstrip hdb hm)
 
 private theorem apiMutationEndpoint_commandsHold (name : String)
     (route : Route Unit Unit) (op : Web.Change → Option Action)
@@ -137,7 +139,7 @@ private theorem apiMutationEndpoint_commandsHold (name : String)
     {a : AuthenticatedAs Web.BotUser} {r' : Http.Request}
     {fn : (Http.Request → Nat → String → Http.Response) → Ctx Web.AppEnv →
       Option (AuthenticatedAs Web.BotUser) →
-      RouteM RookeryDb RookeryError Cmd (RouteResult Empty Empty)}
+      RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty)}
     (hm : (Web.apiMutationEndpoint name route op hmethod).match? r' = some fn)
     (fmt : Http.Request → Nat → String → Http.Response) (ctx : Ctx Web.AppEnv) :
     RouteM.CommandsHold (fun c => c.name = a.user.name) (fn fmt ctx (some a)) := by
@@ -403,7 +405,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   let env : Web.AppEnv := { config, settings := s }
   let ctx := scheme.context {} preq env
   let runFn : Option (AuthenticatedAs Web.BrowserUser) →
-      RouteM RookeryDb RookeryError Cmd (RouteResult Empty Empty) := fun auth =>
+      RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty) := fun auth =>
     match (Access.anon (U := Web.BrowserUser)).resolve auth, Web.Routes.cursorQuery.parse preq.query with
     | .ok cap, .ok cursor? =>
       ((Web.profileHandle slug cursor? ctx cap).map RouteEnd.toResult).mapCmd fun c => nomatch c

@@ -22,6 +22,7 @@ public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
+public import Lanes.Web.Http.WebSocketSession
 
 /-! Route programs (`Handler`, `ReadRouteM`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), and pull streams. -/
 
@@ -198,44 +199,6 @@ def sliceOrPad (raw : ByteArray) (n : Nat) : { b : ByteArray // b.size = n } :=
 
 end OffloadOp
 
-/-- Terminal result of an HTTP route handler. -/
-inductive RouteResult (C : Type := Empty) (A : Type := Empty) : Type 1 where
-  | response (resp : Response)
-  | stream (status : Nat) (headers : List (String × String)) (chunks : List ByteArray)
-  | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource C A)
-
-instance {C A : Type} : Coe Response (RouteResult C A) where
-  coe := .response
-
-/-- What a route handler may finish with: a `Response` or a `RouteResult`. -/
-class RouteEnd (C : Type) (A : Type) (R : Type r) where
-  toResult : R → RouteResult C A
-
-@[default_instance]
-instance {C A : Type} : RouteEnd C A Response where
-  toResult := .response
-
-instance {C A : Type} : RouteEnd C A (RouteResult C A) where
-  toResult r := r
-
-/-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
-uniformly across `.response`, `.stream`, and `.streamPull`. -/
-def RouteResult.mapResponse {C A : Type} (f : Response → Response) :
-    RouteResult C A → RouteResult C A
-  | .response r => .response (f r)
-  | .stream s hs cs =>
-    let r := f { status := s, headers := hs, body := ByteArray.empty }
-    .stream r.status r.headers cs
-  | .streamPull s hs src =>
-    let r := f { status := s, headers := hs, body := ByteArray.empty }
-    .streamPull r.status r.headers src
-
-def RouteResult.mapCall {C A C' A' : Type} (toCall : C → C')
-    (fromReply : Rpc.Reply A' → Rpc.Reply A) : RouteResult C A → RouteResult C' A'
-  | .response r => .response r
-  | .stream s hs cs => .stream s hs cs
-  | .streamPull s hs src => .streamPull s hs (src.mapCall toCall fromReply)
-
 /-- What a route handler with modelled outside calls `(C, A)` does: a `Db.Workflow.Of` over typed
 `QueryM S E` queries, commands `Cmd`, parameterless `OffloadOp`s (`liveToken`, `randomBytes`,
 `compute`), and outside calls `(C, A)`. -/
@@ -256,6 +219,126 @@ abbrev ReadRouteM.Of (S : Type) [DbState S] (E : Type)
 offload, and cannot issue any database write transaction by type. -/
 abbrev ReadRouteM (S : Type) [DbState S] (E : Type := String) (α : Type w) :=
   ReadRouteM.Of S E Empty Empty α
+
+/-- Outcome of `onConnect` when a WebSocket upgrade passes auth, origin, and RFC 6455 checks. -/
+inductive WsConnect (σ : Type) where
+  /-- Accept the upgrade (`101 Switching Protocols`) with initial cursor `state`, optional initial
+  frames sent immediately after `101`, and optional negotiated subprotocol. -/
+  | accept (state : σ) (send : List WebSocket.Message := []) (protocol : Option String := none)
+  /-- Reject the upgrade with an ordinary HTTP response (e.g. `403`, `404`, `503`). -/
+  | reject (response : Response)
+
+/-- Outcome of handling one incoming WebSocket frame (`onMessage`). -/
+inductive WsStep (σ : Type) where
+  /-- Keep the connection open with updated cursor `state` and zero or more frames to send. -/
+  | reply (state : σ) (send : List WebSocket.Message := [])
+  /-- Close the connection with RFC 6455 `code` and `reason` (after sending any final frames). -/
+  | close (code : Nat := 1000) (reason : String := "")
+      (send : List WebSocket.Message := [])
+  deriving Repr
+
+/-- Type-erased stateless WebSocket session program returned once an upgrade is accepted. -/
+structure WsProgram (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
+    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  State : Type
+  init : State
+  initialSend : List WebSocket.Message := []
+  protocol : Option String := none
+  config : WebSocket.Session.Config := {}
+  onMessage : State → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep State)
+  watch : Option (State → QueryM S E (State × List WebSocket.Message)) := none
+
+namespace WsProgram
+
+/-- Map every command issued by `onMessage` through `f`. -/
+def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
+    (p : WsProgram S E Cmd C A) : WsProgram S E Cmd' C A where
+  State := p.State
+  init := p.init
+  initialSend := p.initialSend
+  protocol := p.protocol
+  config := p.config
+  onMessage s msg := (p.onMessage s msg).mapCmd f
+  watch := p.watch
+
+/-- Map every outside call and reply in `onMessage` through `toCall` and `fromReply`. -/
+def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
+    (p : WsProgram S E Cmd C A) : WsProgram S E Cmd C' A' where
+  State := p.State
+  init := p.init
+  initialSend := p.initialSend
+  protocol := p.protocol
+  config := p.config
+  onMessage s msg := (p.onMessage s msg).mapCall toCall fromReply
+  watch := p.watch
+
+end WsProgram
+
+/-- Terminal result of an HTTP route handler. -/
+inductive RouteResult (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
+    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  | response (resp : Response)
+  | stream (status : Nat) (headers : List (String × String)) (chunks : List ByteArray)
+  | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource C A)
+  | ws (prog : WsProgram S E Cmd C A)
+
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
+    Coe Response (RouteResult S E Cmd C A) where
+  coe := .response
+
+/-- What a route handler may finish with: a `Response` or a `RouteResult`. -/
+class RouteEnd (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
+    (C : Type) (A : Type) (R : Type r) where
+  toResult : R → RouteResult S E Cmd C A
+
+@[default_instance]
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
+    RouteEnd S E Cmd C A Response where
+  toResult := .response
+
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
+    RouteEnd S E Cmd C A (RouteResult S E Cmd C A) where
+  toResult r := r
+
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
+    RouteEnd S E Cmd C A (RouteResult S E Db.NoCmd C A) where
+  toResult r := match r with
+    | .response resp => .response resp
+    | .stream s hs cs => .stream s hs cs
+    | .streamPull s hs src => .streamPull s hs src
+    | .ws prog => .ws (prog.mapCmd fun c => nomatch c)
+
+/-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
+uniformly across `.response`, `.stream`, and `.streamPull` (leaving `.ws` upgrades intact). -/
+def RouteResult.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (f : Response → Response) :
+    RouteResult S E Cmd C A → RouteResult S E Cmd C A
+  | .response r => .response (f r)
+  | .stream s hs cs =>
+    let r := f { status := s, headers := hs, body := ByteArray.empty }
+    .stream r.status r.headers cs
+  | .streamPull s hs src =>
+    let r := f { status := s, headers := hs, body := ByteArray.empty }
+    .streamPull r.status r.headers src
+  | .ws prog => .ws prog
+
+def RouteResult.mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) :
+    RouteResult S E Cmd C A → RouteResult S E Cmd' C A
+  | .response r => .response r
+  | .stream s hs cs => .stream s hs cs
+  | .streamPull s hs src => .streamPull s hs src
+  | .ws prog => .ws (prog.mapCmd f)
+
+def RouteResult.mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) :
+    RouteResult S E Cmd C A → RouteResult S E Cmd C' A'
+  | .response r => .response r
+  | .stream s hs cs => .stream s hs cs
+  | .streamPull s hs src => .streamPull s hs (src.mapCall toCall fromReply)
+  | .ws prog => .ws (prog.mapCall toCall fromReply)
 
 namespace StreamSource
 
@@ -290,23 +373,24 @@ end StreamSource
 `streamChunks_max` chunks, executing stream `.call` and `.compute` steps inside the handler. -/
 def RouteResult.answer {S E : Type} [DbState S] {Cmd : Type → Type v}
     {C A : Type} (streamChunks_max : Nat) :
-    RouteResult C A → RouteM.Of S E Cmd C A Response
+    RouteResult S E Cmd C A → RouteM.Of S E Cmd C A Response
   | .response resp => .done resp
   | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
   | .streamPull status headers src =>
     (src.drainRouteM streamChunks_max).map fun body => { status, headers, body }
+  | .ws _ => .done { status := 101 }
 
 namespace RouteM
 
 variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- Apply response post-processing `f` to every terminal `RouteResult` the program produces. -/
-def mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (RouteResult C A)) :
-    RouteM.Of S E Cmd C A (RouteResult C A) :=
+def mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
   p.map (·.mapResponse f)
 
-abbrev Of.mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (RouteResult C A)) :
-    RouteM.Of S E Cmd C A (RouteResult C A) :=
+abbrev Of.mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
   RouteM.mapResponse f p
 
 def runQuery {β : Type} (q : QueryM S E β) : RouteM.Of S E Cmd C A (Db.Outcome E β) :=
@@ -338,11 +422,11 @@ def compute {β : Type} (f : Unit → β) : RouteM.Of S E Cmd C A β :=
   .offload (.compute f) .done
 
 def streamResponse (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    RouteM.Of S E Cmd C A (RouteResult C A) :=
+    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
   .done (.stream status headers chunks)
 
 def streamPullResponse (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
-    RouteM.Of S E Cmd C A (RouteResult C A) :=
+    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
   .done (.streamPull status headers source)
 
 /-- Default `503` / `504` response for infrastructure failures. -/
