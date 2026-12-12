@@ -122,8 +122,11 @@ decreasing_by
 
 /-- Insert `(due, value)` in O(log n) time. -/
 @[no_expose] def push (q : TimerQueue α) (due : Nat) (value : α) : TimerQueue α :=
+  -- The size is read before the push: reading `q.heap` after it would keep the old array
+  -- alive, and the push would copy the whole heap.
+  let n := q.heap.size
   let a := q.heap.push ⟨due, value⟩
-  ⟨siftUp a q.heap.size (by simp [a])⟩
+  ⟨siftUp a n (by simp [a, n])⟩
 
 /-- Remove and return a minimum-deadline entry in O(log n) time, or `none` if empty. -/
 @[no_expose] def pop? (q : TimerQueue α) : Option (Entry α × TimerQueue α) :=
