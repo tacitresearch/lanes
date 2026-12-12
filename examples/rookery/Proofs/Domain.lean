@@ -1,7 +1,7 @@
 import Rookery.Domain
 import Lanes.Proofs
 
-/-! # Rookery's commands: each changes only its account's rows and keeps `Valid`, in every run of the store and as SQL, and commits what it is asked under stated preconditions -/
+/-! # Rookery's commands: each changes only its account's rows and keeps `Valid`, in every run of the store and as SQL, and commits what it is asked under stated preconditions; one that draws an id commits or aborts `.idCollision` on any database -/
 
 namespace Rookery
 
@@ -970,6 +970,321 @@ theorem api_unfollow_commits (at_s : Int64) (n : String) (seq : Int64) (whom : N
   unfold actTxn unfollowTxn
   db_wp [RookeryDb.followsRef_getMap, RookeryDb.followsRef_setMap]
   simp +contextual [hmem]
+
+/-! ## What a command that draws an id commits, on any database
+
+`DbM.wpResult`: under the hypotheses, for every clock and every drawn id, the command either
+commits with the result and rows stated or aborts with exactly `.idCollision`. A drawn id is not
+proved disjoint from the stored rows, so the abort is not ruled out; `logIn_commits`,
+`webAct_post_commits` and `api_post_commits` above are the witnesses that the commit is real. -/
+
+/-- A transaction that commits for every drawn id meets any typed-outcome postcondition. -/
+private theorem wpResult_of_wpTotal {eff : Effect} {α : Type} {t : DbM eff RookeryDb RookeryError α}
+    {post : α → RookeryDb → Prop} {postErr : RookeryError → Prop} {m : Moment} {db : RookeryDb}
+    (h : t.wpTotal post m db) : t.wpResult post postErr m db := by
+  induction t generalizing db with
+  | pure _ => exact h
+  | abort _ => exact h.elim
+  | moment k ih => exact ih m h
+  | freshIdK _ k ih => exact fun id => ih id (h id)
+  | read op k ih => exact ih _ h
+  | write _ op k ih => exact ih _ h
+  | bothK l r k ihl ihr ihk =>
+    exact ihl (DbM.wpTotal_mono h fun a db₁ h₁ => ihr (DbM.wpTotal_mono h₁ fun b db₂ h₂ => ihk (a, b) h₂))
+
+/-- The rate-limit window a post by `n` at `at_s` counts in, as `postTxn` reads it: its start and
+the posts counted so far. A window that has run out, or none stored, starts a new one at `at_s`. -/
+def windowAt (at_s : Int64) (n : String) (db : RookeryDb) : Int64 × Nat :=
+  let w := (db.windows.get n).getD { name := n, start_s := at_s, count := 0 }
+  if w.start_s.toInt + config.window_s ≤ at_s.toInt then (at_s, 0) else (w.start_s, w.count.toInt.toNat)
+
+/-- `n`'s rate-limit window once a post at `at_s` is counted in it. -/
+def windowAfter (at_s : Int64) (n : String) (db : RookeryDb) : Window :=
+  { name := n, start_s := (windowAt config at_s n db).1,
+    count := Int64.ofNat ((windowAt config at_s n db).2 + 1) }
+
+/-- A member under the rate limit who posts stores the post and counts it in the window, unless
+the drawn id is one of `n`'s posts already. -/
+private theorem postTxn_commits_or_collides (at_s : Int64) (n body : String) (m : Moment) {db : RookeryDb}
+    (hme : (db.members.get n).isSome = true)
+    (hunder : (windowAt config at_s n db).2 < config.maxPerWindow.toInt.toNat) :
+    (postTxn config at_s n body).wpResult (fun reply db' => ∃ id, reply = .posted id ∧
+      db.posts.get (n, id) = none ∧ db' =
+      { db with posts := db.posts.upsert (n, id) { author := n, id, body, posted_s := at_s },
+                windows := db.windows.upsert n (windowAfter config at_s n db) })
+      (fun e => e = .idCollision) m db := by
+  obtain ⟨me, hme⟩ := Option.isSome_iff_exists.mp hme
+  unfold postTxn
+  db_wp [RookeryDb.membersRef_getMap, RookeryDb.windowsRef_getMap, RookeryDb.windowsRef_setMap,
+    RookeryDb.postsRef_getMap, RookeryDb.postsRef_setMap, posts_keyOf, windows_keyOf, hme]
+  refine ⟨(fun hc => nomatch hc), fun _ => ⟨fun hc => absurd hc (Nat.not_le.mpr hunder),
+    fun _ id hins => ⟨id, rfl, ?_⟩⟩⟩
+  unfold TableMap.insert at hins ⊢
+  cases hc : db.posts.contains (n, id) <;> simp only [hc, Bool.false_eq_true, ↓reduceIte] at hins ⊢
+  exact ⟨by simpa [TableMap.contains_eq_isSome] using hc, rfl⟩
+
+/-- `webActTxn_open` for typed outcomes: with an open session of `n`'s, `webActTxn` commits or
+aborts as `actTxn` does. -/
+private theorem webActTxn_open_result (at_s : Int64) (n : String) (sid : Int64) (op : Action) (m : Moment)
+    {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) (post : Option ActReply → RookeryDb → Prop)
+    (postErr : RookeryError → Prop)
+    (hact : ∀ s : TableMap Int64 Auth.Rows.SessionRow, (∀ k, k ≠ sid → s.get k = db.sessions.get k) →
+      (actTxn config at_s n op).wpResult (fun a db' => post (some a) db') postErr m { db with sessions := s }) :
+    (webActTxn config at_s n sid op).wpResult post postErr m db := by
+  obtain ⟨r, hget, hid, huser, hlive⟩ := hopen
+  unfold webActTxn
+  rw [DbM.bind_eq, DbM.wpResult_bind]
+  refine DbM.wpResult_mono (wpResult_of_wpTotal (sessionTxn_open config at_s n sid m hget hid huser hlive))
+    (fun ok db₁ ⟨hok, hdb⟩ => ?_) fun _ he => he
+  subst hok
+  simp only [↓reduceIte]
+  db_wp
+  rcases hdb with rfl | rfl
+  · exact hact _ fun _ _ => rfl
+  · exact hact _ fun k hk => by simp [hk]
+
+/-- **A signed-in member's post under the rate limit is stored, or the drawn id collides.** On any
+database where `n` has an open session and fewer than `maxPerWindow` posts counted in the window
+`windowAt` reads, the action either commits `.posted id` for an id none of `n`'s posts held, with
+the post under `(n, id)` and the window counting it (`windowAfter`), only those two rows and the
+session's time of last use changing, or aborts `.idCollision`. That the drawn id is free is not
+proved, so the abort is not ruled out; `webAct_post_commits` is the witness of a commit. -/
+theorem webAct_post_commits_or_collides (at_s : Int64) (n : String) (sid : Int64) (body : Body) (m : Moment)
+    {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) (hme : (db.members.get n).isSome = true)
+    (hunder : (windowAt config at_s n db).2 < config.maxPerWindow.toInt.toNat) :
+    (webActTxn config at_s n sid (.post body)).wpResult (fun reply db' => ∃ id,
+      reply = some (.posted id) ∧
+      db.posts.get (n, id) = none ∧
+      db'.posts.get (n, id) = some { author := n, id, body := body.val, posted_s := at_s } ∧
+      (∀ k, k ≠ (n, id) → db'.posts.get k = db.posts.get k) ∧
+      db'.windows.get n = some (windowAfter config at_s n db) ∧
+      (∀ k, k ≠ n → db'.windows.get k = db.windows.get k) ∧
+      (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+      { db' with posts := db.posts, windows := db.windows, sessions := db.sessions } = db)
+      (fun e => e = .idCollision) m db := by
+  refine webActTxn_open_result config at_s n sid _ m hopen _ _ fun s hs => ?_
+  refine DbM.wpResult_mono (postTxn_commits_or_collides config at_s n body.val m (db := { db with sessions := s })
+    hme hunder) (fun a db' ⟨id, ha, hfree, hdb⟩ => ⟨id, ?_⟩) fun _ he => he
+  subst ha hdb
+  simp +contextual [hs, hfree, windowAfter, windowAt]
+
+/-- `apiTxn_fresh` for typed outcomes: with `n`'s token and a new `seq`, `apiTxn` commits or aborts
+as `actTxn` does, then moves `lastSeq`, drops the last change's key and records the reply. -/
+private theorem apiTxn_fresh_result (at_s : Int64) (n : String) (seq : Int64) (op : Action) (m : Moment)
+    {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
+    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (post : ActReply → RookeryDb → Prop) (postErr : RookeryError → Prop)
+    (hact : (actTxn config at_s n op).wpResult (fun a db₁ => db₁.apiKeys = db.apiKeys ∧ post a { db₁ with
+      members := (db₁.members.update n fun _ => { mem with lastSeq := seq }).2,
+      apiKeys := (db.apiKeys.deleteReturning (keyOf n mem.lastSeq)).2.upsert (keyOf n seq)
+        { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode a,
+          created_at_ms := Int64.ofNat m.now_ms } }) postErr m db) :
+    (apiTxn config at_s n mem.token seq op).wpResult post postErr m db := by
+  subst hname
+  have hfilter : Option.filter (fun m : Member => decide (m.token ≠ 0 ∧ mem.token = m.token)) (some mem) =
+      some mem := by simp [Option.filter, htoken]
+  have hnot : ¬seq < mem.lastSeq := Int64.lt_asymm hseq
+  unfold apiTxn bearerQuery apiChangeTxn IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record
+  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, RookeryDb.apiKeysRef_getMap,
+    RookeryDb.apiKeysRef_setMap, members_keyOf, apiKeysCodec_ref, hmem, hkey, hfilter, hnot, hseq]
+  refine ⟨False.elim, fun _ => DbM.wpResult_mono hact (fun a db₁ ⟨hkeys, hpost⟩ => ?_) fun _ he => he⟩
+  have hkeyOf : ∀ e : IdempotencyKeys.Entry, RookeryDb.apiKeysCodec.keyOf e = e.key := fun _ => rfl
+  simp [hkeyOf, hkeys, TableMap.insert, TableMap.contains, hkey, hpost]
+
+/-- **A bot's post under the rate limit is stored and recorded, or the drawn id collides.** On any
+database where `n` holds the token, `seq` is new and fewer than `maxPerWindow` posts are counted in
+the window `windowAt` reads, the call either commits `.posted id` for an id none of `n`'s posts
+held, with the post under `(n, id)`, the window counting it (`windowAfter`), `lastSeq` at `seq` and
+the reply recorded under `keyOf n seq`, or aborts `.idCollision`. That the drawn id is free is not
+proved, so the abort is not ruled out; `api_post_commits` is the witness of a commit. -/
+theorem api_post_commits_or_collides (at_s : Int64) (n : String) (seq : Int64) (body : Body) (m : Moment)
+    {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
+    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (hunder : (windowAt config at_s n db).2 < config.maxPerWindow.toInt.toNat) :
+    (apiTxn config at_s n mem.token seq (.post body)).wpResult (fun reply db' => ∃ id,
+      reply = .posted id ∧
+      db.posts.get (n, id) = none ∧
+      db'.posts.get (n, id) = some { author := n, id, body := body.val, posted_s := at_s } ∧
+      (∀ k, k ≠ (n, id) → db'.posts.get k = db.posts.get k) ∧
+      db'.windows.get n = some (windowAfter config at_s n db) ∧
+      (∀ k, k ≠ n → db'.windows.get k = db.windows.get k) ∧
+      db'.members.get n = some { mem with lastSeq := seq } ∧
+      (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
+      db'.apiKeys.get (keyOf n seq) = some
+        { key := keyOf n seq, requestHash := (Action.post body).text,
+          answer := apiKeysCodec.payload.encode (.posted id), created_at_ms := Int64.ofNat m.now_ms } ∧
+      (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
+      { db' with members := db.members, posts := db.posts, windows := db.windows,
+                 apiKeys := db.apiKeys } = db)
+      (fun e => e = .idCollision) m db := by
+  refine apiTxn_fresh_result config at_s n seq _ m hmem hname htoken hseq hkey _ _ ?_
+  refine DbM.wpResult_mono (postTxn_commits_or_collides config at_s n body.val m (by simp [hmem]) hunder)
+    (fun a db' ⟨id, ha, hfree, hdb⟩ => ?_) fun _ he => he
+  subst ha hdb
+  exact ⟨rfl, id, by simp +contextual [hmem, hfree]⟩
+
+/-- The sessions table once each of `ss` is closed. -/
+private def closeAll (ss : List Auth.Rows.SessionRow) (t : TableMap Int64 Auth.Rows.SessionRow) :
+    TableMap Int64 Auth.Rows.SessionRow :=
+  ss.foldl (fun t s => (t.deleteReturning s.id).2) t
+
+private theorem get_closeAll (ss : List Auth.Rows.SessionRow) (t : TableMap Int64 Auth.Rows.SessionRow)
+    (k : Int64) : (closeAll ss t).get k = if ss.any (·.id == k) then none else t.get k := by
+  induction ss generalizing t with
+  | nil => rfl
+  | cons s rest ih =>
+    change (closeAll rest (t.deleteReturning s.id).2).get k = _
+    rw [ih, TableMap.get_deleteReturning_snd, List.any_cons]
+    by_cases hk : k = s.id
+    · simp [hk]
+    · have hne : ¬ s.id = k := fun h => hk h.symm
+      simp [hk, hne]
+
+/-- Closing sessions never aborts: it leaves `closeAll` of them. -/
+private theorem closeAll_wpResult (ss : List Auth.Rows.SessionRow) (post : Unit → RookeryDb → Prop)
+    (postErr : RookeryError → Prop) (m : Moment) (db : RookeryDb)
+    (h : post () { db with sessions := closeAll ss db.sessions }) :
+    (ss.forM fun s => Auth.Rows.Sessions.close (E := RookeryError) RookeryDb.sessionsRef s.id).wpResult
+      post postErr m db := by
+  induction ss generalizing db with
+  | nil => exact h
+  | cons s rest ih =>
+    change (DbM.bind (Auth.Rows.Sessions.close RookeryDb.sessionsRef s.id) fun _ => rest.forM _).wpResult _ _ m db
+    unfold Auth.Rows.Sessions.close
+    db_wp [RookeryDb.sessionsRef_getMap, RookeryDb.sessionsRef_setMap]
+    exact ih _ h
+
+/-- Opening a session on any database: unless the drawn id is a stored session's, the session is
+stored under it and then the sessions `closed` are closed. Each of those is one of `n`'s, and there
+is none when `n` held fewer than `maxSessions`. -/
+private theorem openSessionTxn_commits_or_collides (at_s : Int64) (n : String) (m : Moment) {db : RookeryDb} :
+    (openSessionTxn config at_s n).wpResult (fun sid db' => db.sessions.get sid = none ∧
+      ∃ closed : List Auth.Rows.SessionRow,
+        (∀ s ∈ closed, s.user = n ∧ ∃ k, (db.sessions.upsert sid
+          { id := sid, user := n, started_s := at_s, used_s := at_s }).get k = some s) ∧
+        (db.sessions.countWhere (fun s => s.user == n) < config.maxSessions → closed = []) ∧
+        db' = { db with sessions := closeAll closed (db.sessions.upsert sid
+          { id := sid, user := n, started_s := at_s, used_s := at_s }) })
+      (fun e => e = .idCollision) m db := by
+  unfold openSessionTxn Auth.Rows.Sessions.create Auth.Rows.Sessions.ofUser
+  db_wp [RookeryDb.sessionsRef_getMap, RookeryDb.sessionsRef_setMap, sessions_keyOf]
+  intro id hins
+  have hfree : db.sessions.contains id = false := by
+    unfold TableMap.insert at hins
+    cases hc : db.sessions.contains id <;> simp [hc] at hins ⊢
+  rw [show ∀ row, (db.sessions.insert id row).2 = db.sessions.upsert id row from fun _ => by
+    simp [TableMap.insert, hfree]]
+  refine closeAll_wpResult _ _ _ m _ ⟨by simpa [TableMap.contains_eq_isSome] using hfree, _,
+    fun s hs => ?_, fun hroom => ?_, rfl⟩
+  · obtain ⟨hk, huser⟩ := mem_scanInOrder (List.mem_mergeSort.mp (mem_of_mem_take hs))
+    exact ⟨beq_iff_eq.mp huser, hk⟩
+  · have hcount := TableMap.countWhere_upsert_le db.sessions id
+      { id, user := n, started_s := at_s, used_s := at_s } (fun s => s.user == n)
+    rw [TableMap.countWhere_eq_length_filter] at hcount
+    have hlen : ∀ limit, ((db.sessions.upsert id { id, user := n, started_s := at_s, used_s := at_s }).scanInOrder
+        (fun s => s.user == n) (OrderBy.pk (t := RookeryDb.sessionsRef.codec)).before limit).length ≤
+        config.maxSessions := fun limit => by
+      unfold TableMap.scanInOrder
+      rw [List.length_take, List.length_mergeSort]
+      split at hcount <;> omega
+    exact (congrArg (List.take · _) (Nat.sub_eq_zero_of_le (hlen _))).trans (List.take_zero)
+
+/-- What `openSessionTxn_commits_or_collides` leaves of the sessions: none but the stored ones and
+the new one, every other account's, and with room for the new one all of them. -/
+private theorem sessions_after_open {n : String} {sid : Int64} {row : Auth.Rows.SessionRow}
+    {db : RookeryDb} {closed : List Auth.Rows.SessionRow} {limit : Nat} (hkeyed : SessionsKeyed db)
+    (hrow : row.id = sid ∧ row.user = n) (hfree : db.sessions.get sid = none)
+    (hclosed : ∀ s ∈ closed, s.user = n ∧ ∃ k, (db.sessions.upsert sid row).get k = some s)
+    (hroom : db.sessions.countWhere (fun s => s.user == n) < limit → closed = []) :
+    let after := closeAll closed (db.sessions.upsert sid row)
+    (∀ k r, after.get k = some r → db.sessions.get k = some r ∨ (k = sid ∧ r = row)) ∧
+    (∀ k r, db.sessions.get k = some r → r.user ≠ n → after.get k = some r) ∧
+    (db.sessions.countWhere (fun s => s.user == n) < limit →
+      after.get sid = some row ∧ ∀ k, k ≠ sid → after.get k = db.sessions.get k) := by
+  intro after
+  have hget : ∀ k, after.get k =
+      if closed.any (·.id == k) then none else (db.sessions.upsert sid row).get k := get_closeAll closed _
+  refine ⟨fun k r h => ?_, fun k r h hne => ?_, fun hr => ?_⟩
+  · rw [hget] at h
+    split at h
+    · cases h
+    · rw [TableMap.get_upsert] at h
+      by_cases hk : k = sid
+      · subst hk; simp at h; exact .inr ⟨rfl, h.symm⟩
+      · simp [hk] at h; exact .inl h
+  · have hk : k ≠ sid := fun e => by subst e; rw [hfree] at h; cases h
+    have hnot : closed.any (·.id == k) = false := by
+      rw [List.any_eq_false]
+      intro s hs hid
+      obtain ⟨hu, k', hk'⟩ := hclosed s hs
+      rw [TableMap.get_upsert] at hk'
+      by_cases hks : k' = sid
+      · subst hks; simp at hk'; subst hk'; exact hk ((beq_iff_eq.mp hid).symm.trans hrow.1)
+      · simp [hks] at hk'
+        have hkk : k' = k := (hkeyed k' s hk').symm.trans (beq_iff_eq.mp hid)
+        subst hkk; rw [h] at hk'; cases hk'; exact hne hu
+    rw [hget]
+    simp [hnot, TableMap.get_upsert, hk, h]
+  · have hc := hroom hr
+    subst hc
+    exact ⟨by simp [after, closeAll], fun k hk => by simp [after, closeAll, hk]⟩
+
+/-- **A right password at an unlocked account logs in, or the drawn id collides.** On any database
+whose sessions are stored under their own ids (`SessionsKeyed`, part of `Valid`), for a member
+whose stored hash is the one checked and who is not locked out at `at_s`, the log-in either commits
+`.loggedIn sid at_s` for an id no stored session held, with the member's hash replaced by `rehash`
+if there is one and only `n`'s member and failure rows and the sessions written, or aborts
+`.idCollision`. Of the sessions: none appears but the new one, and no other account's is closed.
+While `n` holds fewer than `maxSessions`, the new session is stored and every other is as it was.
+At the limit the log-in also closes sessions of `n`'s, oldest by start and then id, and which is
+**not pinned down**: nothing here says the new session is not among them, as it is when
+`maxSessions = 0` or when `n`'s other sessions all began later (a clock set back) or in the same
+second under greater ids. That the drawn id is free is not proved either, so the abort is not ruled
+out; `logIn_commits` is the witness of a commit. -/
+theorem logIn_commits_or_collides (at_s : Int64) (n : String) (rehash : Option String) (m : Moment)
+    {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
+    (hunlocked : ∀ r, db.failures.get n = some r → Auth.Rows.Failures.isLocked config.failures r at_s = false)
+    (hkeyed : SessionsKeyed db) :
+    (logInTxn config at_s n (.right mem.hash rehash)).wpResult (fun res db' =>
+      ∃ sid, res = .loggedIn sid at_s ∧
+        db.sessions.get sid = none ∧
+        (∀ k r, db'.sessions.get k = some r → db.sessions.get k = some r ∨
+          (k = sid ∧ r = { id := sid, user := n, started_s := at_s, used_s := at_s })) ∧
+        (∀ k r, db.sessions.get k = some r → r.user ≠ n → db'.sessions.get k = some r) ∧
+        (db.sessions.countWhere (fun s => s.user == n) < config.maxSessions →
+          db'.sessions.get sid = some { id := sid, user := n, started_s := at_s, used_s := at_s } ∧
+          ∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+        db'.members.get n = some { mem with hash := rehash.getD mem.hash } ∧
+        (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
+        (∀ k, k ≠ n → db'.failures.get k = db.failures.get k) ∧
+        { db' with members := db.members, failures := db.failures, sessions := db.sessions } = db)
+      (fun e => e = .idCollision) m db := by
+  subst hname
+  have hnot : Auth.Rows.Failures.isLocked config.failures (((db.failures.get mem.name).map fun r =>
+      { r with user := mem.name }).getD (Auth.Rows.AttemptsRow.of mem.name {})) at_s = false := by
+    cases hg : db.failures.get mem.name with
+    | none => rfl
+    | some r => exact hunlocked r hg
+  have hkey : ∀ cur, RookeryDb.failuresRef.codec.keyOf
+      (Auth.Rows.Failures.succeedRow config.failures mem.name cur at_s) = mem.name := fun cur => by
+    change (Auth.Rows.Failures.succeedRow config.failures mem.name cur at_s).user = mem.name
+    unfold Auth.Rows.Failures.succeedRow; split <;> rfl
+  unfold logInTxn memberWithTxn Auth.Rows.Failures.locked Auth.Rows.Failures.succeeded
+    Auth.Rows.Failures.readRow
+  cases rehash <;>
+  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, RookeryDb.failuresRef_getMap,
+    RookeryDb.failuresRef_setMap, members_keyOf, hmem, hnot, hkey, Checked.stored]
+  all_goals
+    simp only [Option.map_some, false_imp_iff, not_false_eq_true, true_imp_iff, true_and, and_true,
+      not_true_eq_false]
+    refine ⟨fun _ => ?_, fun _ => ?_⟩ <;>
+    refine DbM.wpResult_mono (openSessionTxn_commits_or_collides config at_s _ m)
+      (fun sid db' ⟨hfree, closed, hclosed, hroom, hdb⟩ => ?_) (fun _ he => he) <;>
+    subst hdb <;>
+    obtain ⟨h1, h2, h3⟩ := sessions_after_open (db := db) (n := mem.name) (limit := config.maxSessions)
+      (row := { id := sid, user := mem.name, started_s := at_s, used_s := at_s })
+      hkeyed ⟨rfl, rfl⟩ hfree hclosed hroom <;>
+    exact ⟨sid, rfl, hfree, h1, h2, h3, by simp +contextual [hmem]⟩
 
 /-! ## Whole-program SQL simulation (`App.Spec.invariant_sql`) -/
 
