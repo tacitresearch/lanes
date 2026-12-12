@@ -55,6 +55,26 @@ def Config.create (config : Config) (c : Charge) : Stripe.Create :=
     metadata := [("shop", config.name.val), ("order", Payload.int64.encode c.order),
       ("placed_ms", Payload.int64.encode c.placed_ms)] }
 
+/-- What an attempt of a charge does: sends the payment under a key, or answers without
+sending. -/
+inductive Send where
+  | send (key : String) (create : Stripe.Create)
+  /-- No request is made, and the attempt is answered `answer`. -/
+  | giveUp (answer : Stripe.Answer)
+  deriving DecidableEq, Repr
+
+/-- The answer of an attempt not sent because Stripe may have forgotten its key: a rejection,
+which fails the charge at once (`classify`). -/
+def expired : Stripe.Answer := .rejected 400 "idempotency_key_expired"
+
+/-- What an attempt of a charge does at `now_ms` by the worker's clock: within `key_ms` of when
+the order was placed it sends the payment under the run's idempotency key, and after that it
+gives up, since Stripe may have forgotten the key and would take a repeat for a new payment. -/
+def Config.send (config : Config) (call : Lease.Call Charge) (now_ms : Nat) : Send :=
+  if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms then
+    .send (Stripe.jobKey config.name call.run) (config.create call.work)
+  else .giveUp expired
+
 /-- The charge a payment was made for, if this shop made it: by its metadata and its amount. -/
 def Config.charge? (config : Config) (e : Stripe.Event) : Option Charge :=
   if e.metadata.lookup "shop" = some config.name.val then

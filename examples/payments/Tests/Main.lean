@@ -6,6 +6,7 @@ import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 import Tests.Fakes.Stripe
 import Tests.Service
+import Tests.Expiry
 
 /-!
 `lake test`.
@@ -412,8 +413,9 @@ def main (args : List String) : IO UInt32 := do
   if args.contains "--large" then
     Lanes.Testing.report args
       (Shop.ServiceTests.results (Shop.ServiceTests.small ++ Shop.ServiceTests.large)
-        ++ [Shop.ServiceTests.dst 500])
+        ++ [Shop.ServiceTests.dst 500] ++ Shop.ExpiryTests.results)
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
+    ++ Shop.ExpiryTests.results
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)]
