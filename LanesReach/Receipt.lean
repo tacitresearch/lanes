@@ -140,6 +140,8 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   let unproved := facts.unprovedSpecs analysis gated
   let migrations := facts.rowMigrations analysis gated
   let unkept := facts.unkeptMigrations analysis gated
+  let commands := facts.commands analysis gated
+  let unwitnessed := facts.unwitnessedCommands analysis gated
   let unrun := analysis.unrun.toList
 
   out := out.push s!"# Lanes Verification Receipt: `{appName}` (`{dir}`)"
@@ -150,6 +152,7 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   out := out.push s!"- Write-set bypasses: **{bypasses.size}**"
   out := out.push s!"- Unproved `App.Spec`s: **{unproved.size}**"
   out := out.push s!"- Row-changing migrations with no `Migration.Keeps`: **{unkept.size}**"
+  out := out.push s!"- Commands no theorem says commit: **{unwitnessed.size}**"
   out := out.push ""
 
   -- 1. Closed write alphabet (App.Spec definitions reached from main)
@@ -187,6 +190,17 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   else
     for b in bypasses do
       out := out.push s!"- **BYPASS**: `{b.caller}` directly references `{b.target}`"
+  out := out.push ""
+
+  -- Each top-level write transaction, with the theorems that say it commits.
+  out := out.push "### Commands (top-level write transactions)"
+  if commands.isEmpty then
+    out := out.push "- No reached definition of the application is a write transaction."
+  else
+    for cmd in commands do
+      let by_ := if cmd.commitsBy.isEmpty then "**no theorem says it commits**"
+        else "commits by " ++ ", ".intercalate (cmd.commitsBy.toList.map fun t => s!"`{t}`")
+      out := out.push s!"- `{cmd.definition}`: {by_}"
   out := out.push ""
 
   -- Migrations run at start, outside the alphabet.

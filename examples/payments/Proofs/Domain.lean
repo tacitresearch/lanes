@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Proofs.Service
 
-/-! What the shop reads of Stripe's answers and webhooks, that its migration keeps its tables, and that an order placed twice under its key is placed once. -/
+/-! What the shop reads of Stripe's answers and webhooks, that its migration keeps its tables, that an order placed twice under its key is placed once, and that each write command commits and what it then stores. -/
 
 namespace Shop
 
@@ -168,5 +168,159 @@ theorem onChargeAnswered_fenced (config : Config) (job : Job Charge) (verdict : 
   rcases charges.finishWith_run hfalse with ⟨-, rfl, -⟩ | ⟨_, _, _, _, _, _, _, _, _, htrue⟩
   · rfl
   · cases htrue
+
+/-! ## Each command commits, and what it stores -/
+
+/-- **A payment made is saved on its order.** When Stripe answers a charge with a payment made
+and the charge's order is stored under its id, `onChargeAnswered` commits, saves the
+PaymentIntent's id on that order, and leaves every other order and every other table as it was. -/
+theorem onChargeAnswered_saves (j : Job Charge) (intent : String) (st : Payments.Status)
+    (v : Verdict) {m : Moment} {db : ShopDb} {o : Order}
+    (hget : db.orders.get j.work.order = some o) (hid : o.id = j.work.order) :
+    (onChargeAnswered j (.made intent st) v).wpTotal (fun _ db' =>
+      db'.orders.get j.work.order = some { o with stripeChargeId := some intent } ∧
+      (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
+      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+  unfold onChargeAnswered
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  rw [hget]
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  simp_all [TableMap.get_update_snd]
+
+/-- **A charge done is saved on its order.** When a charge ends done, its order is stored under
+its id and has no charge id yet, `onChargeFinished` commits, saves the charge's idempotency key
+on that order, and leaves every other order and every other table as it was. -/
+theorem onChargeFinished_saves (config : Config) (j : Job Charge) {m : Moment} {db : ShopDb}
+    {o : Order} (hget : db.orders.get j.work.order = some o) (hid : o.id = j.work.order)
+    (hnone : o.stripeChargeId = none) :
+    (onChargeFinished config (.done j)).wpTotal (fun _ db' =>
+      db'.orders.get j.work.order =
+        some { o with stripeChargeId := some (Stripe.jobKey config.name j.run) } ∧
+      (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
+      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+  unfold onChargeFinished
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  rw [hget]
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  simp_all [TableMap.get_update_snd]
+
+/-- **A payment succeeded pays its order.** When a webhook says the payment of an order's amount
+succeeded, the order is stored under its id and is not paid yet, `webhookTxn` commits, answers
+`noted`, stores the order paid with the PaymentIntent's id, and leaves every other order and
+every other table as it was. -/
+theorem webhookTxn_pays (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
+    (hget : db.orders.get w.params.order = some o) (hid : o.id = w.params.order)
+    (hamount : o.amount = w.params.amount) (hstate : w.state = .succeeded)
+    (hunpaid : o.status ≠ .paid) :
+    (webhookTxn w).wpTotal (fun r db' =>
+      r = .noted ∧
+      db'.orders.get w.params.order =
+        some { o with status := .paid, stripeChargeId := some w.id } ∧
+      (∀ k, k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
+      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+  have hsettle : settle o w.params.amount w.state (some w.id) =
+      some { o with status := .paid, stripeChargeId := some w.id } := by
+    simp [settle, hamount, hstate, hunpaid]
+  unfold webhookTxn
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  rw [hget]
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  rw [hsettle]
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  simp_all [TableMap.get_update_snd]
+
+/-- The charge `placeOrder` enqueues for an order placed at `now_ms`. -/
+def placedCharge (now_ms order amount : Int64) : Job Charge :=
+  { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms }
+    due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms := 0
+    created_at_ms := now_ms }
+
+/-- The entry `placeOrder` records under an idempotency key used at `now_ms`. -/
+def placedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.Entry where
+  key := key
+  requestHash := placeHash order amount
+  answer := placed.payload.encode true
+  created_at_ms := now_ms
+
+/-- **An order placed is stored with its charge and its key.** Under a key not used yet, for an
+order not placed yet whose charge the outbox can take (no row at its id or under its key, and
+the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge
+and the key's entry, leaving every other row of the three tables and the schedules as they were. -/
+theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
+    (hkey : db.placed.get key = none) (horder : db.orders.get order = none)
+    (hcharge : db.charges.get order = none)
+    (hfit : charges.fitsHeadroom (placedCharge (Int64.ofNat m.now_ms) order amount) = true)
+    (hclash : ShopDb.chargesRef.clashes db.charges
+      (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) = false) :
+    (placeOrder key order amount).wpTotal (fun r db' =>
+      r = .placed ∧
+      db'.orders.get order = some { id := order, amount, status := .placed, stripeChargeId := none } ∧
+      (∀ k, k ≠ order → db'.orders.get k = db.orders.get k) ∧
+      db'.charges.get order =
+        some (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
+      (∀ k, k ≠ order → db'.charges.get k = db.charges.get k) ∧
+      db'.placed.get key = some (placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
+      (∀ k, k ≠ key → db'.placed.get k = db.placed.get k) ∧
+      db'.schedules = db.schedules) m db := by
+  unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record addOrder
+    Queue.enqueueWithId
+  db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
+    ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap, ShopDb.chargesRef_getMap,
+    ShopDb.chargesRef_setMap]
+  rw [hkey]
+  db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
+    ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap, ShopDb.chargesRef_getMap,
+    ShopDb.chargesRef_setMap]
+  rw [horder]
+  have hno : db.orders.contains order = false := by simp [TableMap.contains, horder]
+  have hnc : db.charges.contains order = false := by simp [TableMap.contains, hcharge]
+  have hnk : db.placed.contains key = false := by simp [TableMap.contains, hkey]
+  unfold placedCharge at hfit hclash
+  db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
+    ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap, ShopDb.chargesRef_getMap,
+    ShopDb.chargesRef_setMap, TableMap.insert, hfit]
+  have hkc : ∀ j : Job Charge, ShopDb.chargesCodec.keyOf (charges.encodeJobRow j) = j.id :=
+    fun _ => rfl
+  have hkp : ∀ e : IdempotencyKeys.Entry, ShopDb.placedCodec.keyOf e = e.key := fun _ => rfl
+  simp [hkc, hkp, hno, hnc, hnk, hclash, placedCharge, placedEntry]
+  exact ⟨fun _ h h' => absurd h' h, fun _ h h' => absurd h' h, fun _ h h' => absurd h' h⟩
+
+/-- The job `scheduleJob` enqueues under the fresh id `id` at `now_ms`. -/
+def scheduledJob (id : Int64) (key work : String) (every_ms now_ms : Int64) : Job String :=
+  { id, key, work, due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms
+    created_at_ms := now_ms }
+
+/-- **The first schedule is stored.** With a positive period, no schedule stored yet and a row
+that fits under whichever id is drawn, `scheduleJob` commits, answers `noted`, and stores exactly
+one schedule: the pending job of `key` and `work`, due now and repeating every `every_ms`, under
+its fresh id, leaving the other tables as they were. -/
+theorem scheduleJob_schedules (key work : String) (every_ms : Int64) {m : Moment} {db : ShopDb}
+    (hpos : 0 < every_ms) (hempty : ∀ id : Int64, db.schedules.get id = none)
+    (hfit : ∀ id, schedules.fitsHeadroom
+      (scheduledJob id key work every_ms (Int64.ofNat m.now_ms)) = true) :
+    (scheduleJob key work every_ms).wpTotal (fun r db' =>
+      r = .noted ∧
+      (∃ id, db'.schedules.get id =
+          some (schedules.encodeJobRow (scheduledJob id key work every_ms (Int64.ofNat m.now_ms))) ∧
+        ∀ k : Int64, k ≠ id → db'.schedules.get k = none) ∧
+      db'.orders = db.orders ∧ db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
+  have hclash : ∀ r, ShopDb.schedulesRef.clashes db.schedules r = false := fun r => by
+    rw [← schedules_ref, Queue.KeyIndexed.of_codec schedules rfl, Bool.eq_false_iff]
+    intro hany
+    obtain ⟨⟨k, u⟩, hmem, -⟩ := List.any_eq_true.mp hany
+    have := (TableMap.get_some_iff_mem _ _ _).mpr hmem
+    rw [hempty] at this
+    cases this
+  have hkc : ∀ j : Job String, ShopDb.schedulesCodec.keyOf (schedules.encodeJobRow j) = j.id :=
+    fun _ => rfl
+  unfold scheduleJob Queue.enqueueWithId
+  unfold scheduledJob at hfit
+  db_wp [schedules_ref, ShopDb.schedulesRef_getMap, ShopDb.schedulesRef_setMap, TableMap.insert,
+    hfit, hclash]
+  have hnc : ∀ id, db.schedules.contains id = false := fun id => by
+    simp [TableMap.contains, hempty]
+  refine ⟨fun h => absurd hpos (Int64.not_lt.mpr h), fun _ id => ?_⟩
+  simp [hkc, hnc, scheduledJob]
+  exact ⟨id, by simp, fun k hk => by simp [hk, hempty]⟩
 
 end Shop

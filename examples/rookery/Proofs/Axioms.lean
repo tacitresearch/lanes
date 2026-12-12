@@ -69,3 +69,39 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Rookery.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.router_routesDisjoint
+
+/-- info: 'Rookery.signUp_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.signUp_commits
+
+/-- info: 'Rookery.logIn_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.logIn_commits
+
+/-- info: 'Rookery.logOut_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.logOut_commits
+
+/-- info: 'Rookery.newToken_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.newToken_commits
+
+/-- info: 'Rookery.webAct_post_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.webAct_post_commits
+
+/-- info: 'Rookery.webAct_follow_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.webAct_follow_commits
+
+/-- info: 'Rookery.webAct_delete_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.webAct_delete_commits
+
+/-- info: 'Rookery.webAct_unfollow_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.webAct_unfollow_commits
+
+/-- info: 'Rookery.api_post_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_post_commits
+
+/-- info: 'Rookery.api_follow_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_follow_commits
+
+/-- info: 'Rookery.api_delete_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_delete_commits
+
+/-- info: 'Rookery.api_unfollow_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_unfollow_commits

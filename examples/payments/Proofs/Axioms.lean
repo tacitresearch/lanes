@@ -103,3 +103,18 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.shopInv_ofApp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.shopInv_ofApp
+
+/-- info: 'Shop.onChargeAnswered_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.onChargeAnswered_saves
+
+/-- info: 'Shop.onChargeFinished_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.onChargeFinished_saves
+
+/-- info: 'Shop.webhookTxn_pays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.webhookTxn_pays
+
+/-- info: 'Shop.placeOrder_places' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.placeOrder_places
+
+/-- info: 'Shop.scheduleJob_schedules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.scheduleJob_schedules

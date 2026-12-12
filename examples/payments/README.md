@@ -105,6 +105,13 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
+  Each write command commits under stated preconditions, and stores what it says, leaving every
+  other row as it was: an order placed under an unused key is stored with its pending charge and
+  the key's entry (`Shop.placeOrder_places`), a webhook of a payment that succeeded stores its
+  unpaid order paid with the PaymentIntent's id (`Shop.webhookTxn_pays`), a charge answered with a
+  payment made or ended done saves its id on the order (`Shop.onChargeAnswered_saves`,
+  `Shop.onChargeFinished_saves`), and the first schedule is stored pending under its fresh id
+  (`Shop.scheduleJob_schedules`).
   Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
   charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
   `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).

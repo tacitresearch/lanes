@@ -62,10 +62,11 @@ A property of a deployed application rests on three things, and is as strong as 
 2. **What you state and prove about your application.** Data invariants, per-account isolation,
    at-most-once effects, read confidentiality, migration safety. Lanes gives the tactic (`db_wp`)
    and the lifting theorems; the content is yours. The guarantee is the statement you wrote and
-   nothing more: an application with no `Proofs/` has none of these, an invariant that a command
-   keeps by doing nothing is kept, and a migration is outside the proved write set, so
-   `lanesReach --app` fails one that changes or drops rows until a gated theorem states
-   `Migration.Keeps` of it, for the invariant you chose.
+   nothing more: an application with no `Proofs/` has none of these. A command that aborts on
+   every input keeps every invariant, so `lanesReach --app` fails a command until a gated
+   theorem says when it commits; what it then stores is the theorem's to say. A migration is
+   outside the proved write set, so the same gate fails one that changes or drops rows until a
+   gated theorem states `Migration.Keeps` of it, for the invariant you chose.
 3. **What both rest on, tested or assumed.** That the runtime performs what the pure logic
    decides (`TRUSTED.md`); that the SQL text Lanes sends means on PostgreSQL and SQLite what the
    model says, checked against the real engines on generated calls (`oracles/README.md`); that
@@ -206,7 +207,8 @@ against a model of the store and its faults, not against the IO runtime or a rea
    and that the application's code names no store, driver or server API outside `App.Spec`.
    Migrations run at start outside that write set: it requires a gated `Migration.Keeps`
    theorem about each one that changes or drops rows, and does not judge which invariant the
-   theorem names.
+   theorem names. Each top-level write transaction needs a gated theorem stating that it commits
+   (`DbM.wpTotal` or `DbM.commits`); under which condition, and with what result, is not judged.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).

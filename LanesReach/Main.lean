@@ -480,7 +480,27 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && (siteFacts.rowMigrations ofSite site.gated (keeps := ns ++ `serve)
               (ops := [ns ++ `client]))
             == #[⟨ns ++ `page, #[ns ++ `client], #[ns ++ `page_serve]⟩]
-        && (siteFacts.unkeptMigrations ofSite site.gated (ops := [ns ++ `step])).isEmpty)]
+        && (siteFacts.unkeptMigrations ofSite site.gated (ops := [ns ++ `step])).isEmpty),
+    ("unwitnessed-command flags a reached command no gated theorem naming a commit predicate is "
+      ++ "about, and nothing with no gate; a write transaction is a command and a read is not",
+      (siteFacts.unwitnessedCommands ofSite [] (isCommand := (returnsHead · `Nat))
+          (positive := [ns ++ `serve])).isEmpty
+        -- `start` names `page`: `page` is a step of it, and only `start` is a command.
+        && (siteFacts.unwitnessedCommands ofSite site.gated (isCommand := (returnsHead · `Nat))
+              (positive := [ns ++ `serve])).map (·.definition) == #[ns ++ `start]
+        -- Of the functions alone, `page` is the command, and `page_serve` names `serve`.
+        && (siteFacts.commands ofSite site.gated
+              (isCommand := fun e => e.isForall && returnsHead e `Nat)
+              (positive := [ns ++ `serve])).map (fun c => (c.definition, c.commitsBy))
+            == #[(ns ++ `page, #[ns ++ `page_serve])]
+        && (siteFacts.unwitnessedCommands ofSite site.gated
+              (isCommand := fun e => e.isForall && returnsHead e `Nat)
+              (positive := [ns ++ `orphan])).map (·.definition) == #[ns ++ `page]
+        && returnsWrite (mkApp4 (.const `Lanes.Db.DbM []) (.const `Lanes.Db.Effect.write [])
+              (.const `Nat []) (.const `Nat []) (.const `Nat []))
+        && returnsWrite (.const `Lanes.Db.TxnM [])
+        && !returnsWrite (mkApp4 (.const `Lanes.Db.DbM []) (.const `Lanes.Db.Effect.read [])
+              (.const `Nat []) (.const `Nat []) (.const `Nat [])))]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0),
         ("receipt parses TRUSTED.md sections and CLI flags",
           let parsed := Receipt.parseTrustedSections
@@ -533,6 +553,12 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       s!"unkept-migration: `{mig.definition}` names {opNames}, which changes rows outside \
         `App.Spec`, and no gated theorem states `Migration.Keeps` of it; define the migration on \
         its own and prove that it keeps the invariant", "unkept-migration", ""⟩]
+  for cmd in facts.unwitnessedCommands analysis package.gated do
+    let file := ((moduleOf facts.env cmd.definition).map fun m => s!"{dir}/{modulePath m}").getD dir
+    findings := findings ++ [⟨file,
+      s!"unwitnessed-command: `{cmd.definition}` is a write transaction reached from `main`, and \
+        no gated theorem about it says that it commits (`DbM.wpTotal` or `DbM.commits`): a \
+        command that always aborts keeps every invariant", "unwitnessed-command", ""⟩]
   let unrun := analysis.unrun.toList
   let failed := unrun.length + findings.length
   if args.json then
