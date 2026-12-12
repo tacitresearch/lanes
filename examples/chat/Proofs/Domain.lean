@@ -1,7 +1,7 @@
 import Lanes.Proofs
 import Chat.Web
 
-/-! Every command of the room keeps its lines valid, in every database the store may hold, and a line said is stored. -/
+/-! Every command of the room keeps its lines valid, in every database the store may hold, a line said is stored, and saying one commits when its id is free. -/
 
 namespace Chat
 
@@ -46,6 +46,29 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
       ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hok ⊢
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
+
+/-- **A line is said when its id is free.** When no stored line has the id `sayLine` picks, it
+commits, answers the row with that id and `line`'s text, stores it, and leaves every other line as
+it was. -/
+theorem say_commits (line : Line) {m : Moment} {db : ChatDb}
+    (hfree : db.lines.contains
+      (nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db)) = false) :
+    (sayLine line).wpTotal (fun r db' =>
+      r = { id := nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db),
+            body := line.val } ∧
+      db'.lines.get r.id = some r ∧
+      ∀ k, k ≠ r.id → db'.lines.get k = db.lines.get k) m db := by
+  unfold sayLine
+  db_wp
+  refine (TableRef.wpTotal_scanWhere ..).mpr ?_
+  simp only [ChatDb.linesRef_getMap, ChatDb.linesRef_setMap, ChatDb.linesRef_codec,
+    ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert]
+  have hfree' : db.lines.contains
+      (nextLineId (db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1))
+      = false := hfree
+  have hsame : nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db)
+      = nextLineId (db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1) := rfl
+  simp_all [TableMap.get_upsert]
 
 theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 

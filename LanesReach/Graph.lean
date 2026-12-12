@@ -26,6 +26,9 @@ are production. The spec, in five lines:
 - `unkept-migration`: when an application has gated theorems, every reached judged executable
   definition that names a migration operation that changes or drops rows (`rowChangingMigrations`)
   is a subject of a gated theorem whose statement names `Migration.Keeps` (`unkeptMigrations`).
+- `unwitnessed-command`: when an application has gated theorems, every reached judged executable
+  write transaction that no other one names (`commands`) is a subject of a gated theorem whose
+  statement names `DbM.wpTotal` or `DbM.commits` (`unwitnessedCommands`).
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -392,6 +395,63 @@ def Facts.unkeptMigrations (f : Facts) (a : Analysis) (gated : List Name)
     (keeps : Name := `Lanes.Db.Migration.Keeps) (ops : List Name := rowChangingMigrations) :
     Array RowMigration :=
   if gated.isEmpty then #[] else (f.rowMigrations a gated keeps ops).filter (·.keptBy.isEmpty)
+
+/-- Whether `e`, past outer `∀` binders and metadata, is a write transaction: `TxnM …`, or
+`DbM .write …`. -/
+def returnsWrite (e : Expr) : Bool :=
+  match e with
+  | .forallE _ _ body _ => returnsWrite body
+  | .mdata _ inner => returnsWrite inner
+  | _ =>
+    let e := e.consumeMData
+    match e.getAppFn.consumeMData.constName? with
+    | some `Lanes.Db.TxnM => true
+    | some `Lanes.Db.DbM =>
+      (e.getAppArgs[0]?.bind (·.consumeMData.constName?)) == some `Lanes.Db.Effect.write
+    | _ => false
+
+/-- The predicates that say a transaction commits: a theorem naming one says what the transaction
+does, where `DbM.wp` alone says only what holds if it commits. -/
+def commitPredicates : List Name := [`Lanes.Db.DbM.wpTotal, `Lanes.Db.DbM.commits]
+
+/-- A reached write transaction of the application, with the gated theorems about it that say it
+commits. -/
+structure Command where
+  definition : Name
+  commitsBy : Array Name
+  deriving BEq, Repr
+
+/-- Each reached executable definition of the application that returns a write transaction and
+that no other such definition names (a step of a larger transaction is covered by the theorem about
+the whole), with the theorems of `gated` whose statement is about it and names one of `positive`.
+A command that aborts on every input keeps every invariant: only such a theorem says it does its
+work. -/
+def Facts.commands (f : Facts) (a : Analysis) (gated : List Name)
+    (isCommand : Expr → Bool := returnsWrite) (positive : List Name := commitPredicates) :
+    Array Command := Id.run do
+  let witnesses := gated.filter fun t => positive.any (f.mentionsPrefix · t)
+  let replaced := csimpReplacements f.env
+  let mut all : Array Name := #[]
+  for (c, _) in a.reached do
+    if f.judged c && f.executable c then
+      if let some info := f.env.find? c then
+        if isCommand info.type then all := all.push c
+  let mut steps : Std.HashSet Name := {}
+  for c in all do
+    for d in refs f.env replaced c do
+      if d != c && all.contains d then steps := steps.insert d
+  let mut found := #[]
+  for c in all do
+    unless steps.contains c do
+      found := found.push ⟨c, (witnesses.filter fun t => (f.subjects t).contains c).toArray⟩
+  return found.qsort (·.definition.toString < ·.definition.toString)
+
+/-- The commands no gated theorem says commit. Empty when `gated` is empty. -/
+def Facts.unwitnessedCommands (f : Facts) (a : Analysis) (gated : List Name)
+    (isCommand : Expr → Bool := returnsWrite) (positive : List Name := commitPredicates) :
+    Array Command :=
+  if gated.isEmpty then #[]
+  else (f.commands a gated isCommand positive).filter (·.commitsBy.isEmpty)
 
 /-- The production declarations of the judged modules that an importer can name: Lean gives a
 declaration outside a `public section`, or marked `private`, a private name. -/

@@ -12,7 +12,7 @@ lake test                                  # pure + live runtime tests (~2 min; 
 lake exe lanesCheck                        # model checks, random runs, scale checks (~20 s; run once, not in a loop)
 lake exe lanes lint                        # static checks + generated counts (--fix updates TRUSTED.md & README.md)
 lake exe lanesReach --names                # verify backticked dotted names in docs (~1 s)
-lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, and unkept-migration gate on a built example
+lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, and unwitnessed-command gate on a built example
 scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proof goals (--reopen after import edits, --stop)
 ```
 
