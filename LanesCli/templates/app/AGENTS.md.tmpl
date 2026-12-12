@@ -8,6 +8,14 @@ lake exe check find
 lake exe {{name}} --memory 8080
 DATABASE_URL=sqlite:app.db lake exe {{name}} 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe {{name}} 8080
+lake exe lanesReach --app .
+lake exe lanesReach --app . --receipt --write
 ```
 
-Run `lake build --wfail && lake test && lake exe lanes lint` before finishing.
+Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
+finishing.
+
+`SPEC.md` is what is proved of this application: its commands, migrations, routes and the
+statements of its gated theorems. `lanesReach --app .` fails when it is not what the build says,
+and `--receipt --write` rewrites it: review its diff like code. Write it once after `lanes new`,
+since its line breaks follow the application's name.

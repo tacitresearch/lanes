@@ -52,7 +52,7 @@ to run it by hand.
 ## What is reviewed by a person
 
 A theorem says that code meets its spec, not that the spec says what was meant. So a person
-reviews what proofs cannot: specs, trusted code (`TRUST.md`), the C, CI and infrastructure.
+reviews what proofs cannot: specs, unproved code (`TRUST.md`), the C, CI and infrastructure.
 `.github/CODEOWNERS` names who. The rest is evidenced by proofs, model checks and
 tests, which CI runs; a reviewer reads those for what they claim, not line by line.
 
@@ -60,7 +60,7 @@ tests, which CI runs; a reviewer reads those for what they claim, not line by li
 
 Contributions written by agents are welcome under the same rules and the same checks; most of
 Lanes was written that way. The person who opens the pull request, or on whose behalf an agent
-opens it, answers for it, and its specs and trusted code are reviewed by a person like any
+opens it, answers for it, and its specs and unproved code are reviewed by a person like any
 other.
 
 ## Reporting

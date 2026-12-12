@@ -12,7 +12,7 @@ lake test                                  # pure + live runtime tests (~2 min; 
 lake exe lanesCheck                        # model checks, random runs, scale checks (~20 s; run once, not in a loop)
 lake exe lanes lint                        # static checks + generated counts (--fix updates TRUST.md & README.md)
 lake exe lanesReach --names                # verify backticked dotted names in docs (~1 s)
-lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, and unwitnessed-command gate on a built example
+lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, unwitnessed-command, and stale-receipt gate on a built example (--receipt --write updates its SPEC.md)
 python3 scripts/app_mutants.py [example]   # mutate an example's commands: its proofs must stop building (~5 min, ~3 with --jobs 4; run after changing an example's commands or theorems)
 scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proof goals (--reopen after import edits, --stop)
 ```
@@ -25,6 +25,8 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
 - **Templates, oracles, & HTTP tests:** After editing the `lanes new` project templates, run
   `lake build lanes`, regenerate `examples/counter` (`lake exe lanes new counter --dir examples/counter --lanes-path ../..`,
   restoring `lake-manifest.json`), and build, test, and run `lanesReach --app examples/counter`.
+  When its receipt changed, write it (`--receipt --write`) and copy it back into the template:
+  `sed -e 's/Counter/{{Name}}/g' -e 's/counter/{{name}}/g' examples/counter/SPEC.md > LanesCli/templates/app/SPEC.md.tmpl`.
   Check protocol/model changes against the external reference oracles (`lake exe lanesOracle`).
   Test front ends via the in-memory loopback harness and live servers via the typed HTTP client —
   never hand-craft raw HTTP strings.
@@ -59,7 +61,7 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
   and batch in its type or config with explicit limit behaviour (`503`/refuse/shed). Outbound calls
   carry an id, deadline, and endpoint idempotency or explicit repeat semantics.
 - **Deep modules, one canonical way, every line earns its place:** Weigh library reach against
-  code, proofs, trusted lines, and conceptual load (always consider the zero-line option; rewrite
+  code, proofs, unproved lines, and conceptual load (always consider the zero-line option; rewrite
   old code rather than layering workarounds). Delete replaced APIs and move their theorems in the
   same PR — never leave two parallel ways to write the same thing, and **every new database,
   router, or model combinator must ship with its weakest-precondition simp lemmas and soundness

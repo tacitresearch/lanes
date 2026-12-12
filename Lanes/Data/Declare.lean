@@ -904,7 +904,7 @@ meta def schemaCmd (doc : Option (TSyntax `Lean.Parser.Command.docComment)) (T :
     let frameVals ← fields.mapM fun g =>
       if g.getId == f.getId then pure (hmVar : TSyntax `term)
       else `(_root_.Lanes.Db.TableCodec.Represents.frame ($hVar).$g:ident (by decide) $hholdsVar $hrowsVar)
-    cmds := cmds.push (← `($refDoc:docComment def $refIdent : _root_.Lanes.Db.TableRef $T $k $v where
+    cmds := cmds.push (← `($refDoc:docComment @[implicit_reducible] def $refIdent : _root_.Lanes.Db.TableRef $T $k $v where
       codec := $cid
       getMap := fun $dbVar => $dbVar.$f:ident
       setMap := fun $dbVar $mVar => $setBody

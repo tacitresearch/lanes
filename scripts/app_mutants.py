@@ -394,7 +394,7 @@ TESTED = {
         "tells two payloads apart is that two decimal numbers around a colon can be split, a "
         "proof about text longer than any the shop has",
     "rookery logIn: the newest session is closed, not the oldest":
-        "`logIn_commits_or_collides` leaves open which sessions a log-in at the limit closes: "
+        "`logIn_commits` leaves open which sessions a log-in at the limit closes: "
         "the order is a merge sort of a scan, with no lemma about either",
     "site theme: the theme is not switched":
         "the site has no store and no command: a theorem of `POST /theme` is a run of the "

@@ -132,9 +132,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.Expiry.send_past' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Expiry.send_past
 
-/-- info: 'Shop.scheduleJob_schedules_or_collides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.scheduleJob_schedules_or_collides
-
 /-- info: 'Shop.scheduleJob_dedupes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.scheduleJob_dedupes
 
