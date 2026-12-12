@@ -59,8 +59,6 @@ structure Core where
   supply : IO.Ref Ids.Supply
   todo : IO.Ref (Array Core.Todo)
   moreReadable : IO.Ref (Array (UInt32 × UInt64))
-  announcedWrites : IO.Ref Nat
-  pruning : IO.Ref Bool
   /-- Why the last connection that failed to open closed. -/
   lastFailure : IO.Ref (Option Closing)
 
@@ -207,15 +205,15 @@ private partial def handleSignals (core : Core) (id : Nat) (line : Line) (sigs :
       | .prune awaited =>
         if replied == awaited then
           line := { line with use := .idle }
-          core.pruning.set false
+          core.pool.pruner.modify (·.finished)
           core.checkin id line.wire.conn.reusable
     | .failed why =>
       if let some w := why then core.lastFailure.set (some w)
-      if line.use matches .prune _ then line := { line with use := .idle }; core.pruning.set false
+      if line.use matches .prune _ then line := { line with use := .idle }; core.pool.pruner.modify (·.finished)
       if ← core.opening.modifyGet fun l => (l.contains id, l.erase id) then
         core.push (.pool .failed)
     | .closed _ =>
-      if line.use matches .prune _ then line := { line with use := .idle }; core.pruning.set false
+      if line.use matches .prune _ then line := { line with use := .idle }; core.pool.pruner.modify (·.finished)
       core.push (.pool (.checkin id false))
   return line
 
@@ -273,7 +271,7 @@ def checkout (core : Core) (want : Want) : BaseIO Unit := do
 
 def refused (core : Core) : Want → BaseIO Unit
   | .ids job .. | .attempt job .. => core.push (.ended job .dropped (pure ()))
-  | .prune => core.pruning.set false
+  | .prune => core.pool.pruner.modify (·.finished)
 
 def pooled (core : Core) (event : Lanes.Pool.Event) : BaseIO Unit := do
   let actions ← core.poolState.modifyGet fun state =>
@@ -328,10 +326,8 @@ def ended (core : Core) (job : Job) (attempt : Attempt Unit Unit) (deliver : Bas
     | .ok () =>
       deliver
       if job.call matches .announces _ then
-        let n ← core.announcedWrites.modifyGet fun k => (k + 1, k + 1)
-        if Live.shouldPrune n then
-          if ← core.pruning.modifyGet fun busy => (!busy, true) then
-            core.checkout .prune
+        if ← core.pool.pruner.modifyGet (·.wrote (Live.pruneEvery core.announced_max)) then
+          core.checkout .prune
     | .aborted () => deliver
     | .failed why => job.onFinalFailure (.failed why)
     | .unknown why => job.onFinalFailure (.unknown why)
@@ -443,7 +439,7 @@ def stop (core : Core) : BaseIO Unit := do
   let lines := (← core.lines.get).toList
   let (finishes, clearedPrune) := collectStopFinishes lines (← core.clients.get).toList
     (← core.retries.get) (← core.todo.get)
-  if clearedPrune then core.pruning.set false
+  if clearedPrune then core.pool.pruner.modify (·.finished)
   for (job, res) in finishes do
     core.count job.call (·.ended res)
     job.onFinalFailure res
@@ -471,7 +467,7 @@ def openOnPlace (pool : Pool) (policy : Lanes.Pool.Config) (source : Option Sour
     cancels := ← IO.mkRef {}, opening := ← IO.mkRef []
     clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0, retries := ← IO.mkRef #[]
     supply := ← IO.mkRef {}, todo := ← IO.mkRef #[], moreReadable := ← IO.mkRef #[]
-    announcedWrites := ← IO.mkRef 0, pruning := ← IO.mkRef false, lastFailure := ← IO.mkRef none }
+    lastFailure := ← IO.mkRef none }
 
 /-- The hooks a `Runtime.Runner` calls of a core on its thread. -/
 def hooks (core : Core) : Runtime.Runner.Hooks where

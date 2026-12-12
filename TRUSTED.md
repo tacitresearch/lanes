@@ -581,7 +581,7 @@ Trusted of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 417 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 421 lines
 
 Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -610,7 +610,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/CoreState.lean`, 181 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 514 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 510 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 

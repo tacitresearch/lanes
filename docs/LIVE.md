@@ -251,7 +251,14 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
   before the current read began. A reader whose last read began less than half of `keep_ms` before
   its next read finishes saw them all, since a later snapshot sees what an earlier one saw. To keep
   `lanes_announced` bounded even when no listener runs, writers also prune excess rows past
-  `announced_max` (16,384) every `pruneInterval` (256) committed writes to live tables.
+  `announced_max` (16,384) every `pruneEvery announced_max` (4,096) committed writes to live tables
+  of an instance, with one such prune in flight an instance whatever its cores
+  (`Live.Pruner`), so its walk past the newest `announced_max` rows costs a write a constant share.
+- Both prunes skip the rows another prune holds (`FOR UPDATE SKIP LOCKED`), so the prunes of
+  several cores, readers, and instances never wait on each other or deadlock. A row skipped stays
+  for a later prune; keeping a row loses nothing (`Live.pruneExcessModel_keeps_held`). Writers
+  never read `lanes_announced`, so its rows take no `SERIALIZABLE` predicate lock and an
+  announcement adds no read-write dependency between writers of different rows.
 - A read is bounded in bytes: at most `rows_max` (4,096) rows of at most `changes_max` (7,900)
   bytes each, and at most `told_max` (65,536) bytes of serialized changes told before coarsening
   to table names.

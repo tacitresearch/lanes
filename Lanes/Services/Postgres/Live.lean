@@ -72,25 +72,53 @@ def announcement (liveTables : List String) (cs : List Change) : Option Statemen
 so active readers within `rows_max` are unaffected while headless writers stay bounded. -/
 def announced_max : Nat := 16384
 
-/-- How many committed writes to live tables between periodic excess-row prunes. -/
-def pruneInterval : Nat := 256
+/-- How many committed writes to live tables an instance makes between excess-row prunes that keep
+`keep` rows: a quarter of `keep`, so a prune's walk past the `keep` newest rows costs a write a
+constant share however large `keep` is, and the table holds at most `keep` and a quarter more rows
+an instance. -/
+def pruneEvery (keep : Nat) : Nat := max 1 (keep / 4)
 
-/-- Whether the `writes`-th committed write to live tables triggers a periodic excess-row prune. -/
-def shouldPrune (writes : Nat) : Bool :=
-  writes > 0 && writes % pruneInterval == 0
+/-- An instance's writer-side excess-row prune, one for all its cores: idle, or one prune in
+flight; either way with the committed writes to live tables since the last prune began, at most
+the interval. -/
+inductive Pruner where
+  | idle (writes : Nat)
+  | pruning (writes : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Pruner
+
+/-- The writes since the last prune began. -/
+def writes : Pruner → Nat
+  | .idle w | .pruning w => w
+
+/-- A committed write to a live table: whether to begin a prune now, which is only when none is in
+flight and `every` writes were made since the last began. -/
+def wrote (every : Nat) : Pruner → Bool × Pruner
+  | .idle w => if w + 1 < every then (false, .idle (w + 1)) else (true, .pruning 0)
+  | .pruning w => (false, .pruning (min (w + 1) every))
+
+/-- The prune in flight answered, failed, or was never sent. -/
+def finished : Pruner → Pruner
+  | .idle w | .pruning w => .idle w
+
+end Pruner
 
 /-- Snapshot-safe excess-row prune: deletes oldest rows past `keep` only when strictly below
 `pg_snapshot_xmin(pg_current_snapshot())` (so no active snapshot or long-running transaction can
 lose unseen rows) and atomically inserts an `unread` tombstone at `pg_current_xact_id()` whenever
 any row is deleted so lagging readers observe `lost` instead of silently missing invalidations.
+It skips the rows another prune holds (`FOR UPDATE SKIP LOCKED`), so prunes of several cores or
+instances never wait on each other or deadlock; a row skipped stays, which loses nothing.
 Must run outside any `SERIALIZABLE` transaction (in autocommit `READ COMMITTED`). -/
 def pruneExcess (keep : Nat := announced_max) : Statement :=
   { sql :=
       s!"WITH over AS (SELECT 1 FROM {table} ORDER BY xid DESC OFFSET $1::bigint LIMIT 1), \
-         doomed AS (DELETE FROM {table} \
+         doomed AS (DELETE FROM {table} WHERE xid IN (SELECT xid FROM {table} \
          WHERE EXISTS (SELECT 1 FROM over) \
          AND xid <= (SELECT xid FROM {table} ORDER BY xid DESC OFFSET GREATEST($1::bigint - 1, 0) LIMIT 1) \
          AND xid < pg_snapshot_xmin(pg_current_snapshot()) \
+         FOR UPDATE SKIP LOCKED) \
          RETURNING xid) \
          INSERT INTO {table} (xid, changes) \
          SELECT pg_current_xact_id(), '{unread}' WHERE EXISTS (SELECT 1 FROM doomed)"
@@ -104,9 +132,11 @@ structure AnnouncedRow where
   deriving DecidableEq, Repr
 
 /-- Pure model of `pruneExcess`: when `rows.length > keep`, deletes only rows at or below the
-`keep`-th newest `xid` that are strictly older than `snapXmin`, and inserts an `unread` tombstone
-at `curXid` whenever at least one row is deleted. -/
-def pruneExcessModel (keep snapXmin curXid : Nat) (rows : List AnnouncedRow) :
+`keep`-th newest `xid` that are strictly older than `snapXmin` and that no other transaction
+holds (`held`, which `FOR UPDATE SKIP LOCKED` skips), and inserts an `unread` tombstone at
+`curXid` whenever at least one row is deleted. -/
+def pruneExcessModel (keep snapXmin curXid : Nat) (rows : List AnnouncedRow)
+    (held : AnnouncedRow → Bool := fun _ => false) :
     List AnnouncedRow :=
   if rows.length ≤ keep then rows
   else
@@ -114,7 +144,7 @@ def pruneExcessModel (keep snapXmin curXid : Nat) (rows : List AnnouncedRow) :
     let cutoff? := sorted[keep - 1]?.map (·.xid)
     let isDoomed (r : AnnouncedRow) : Bool :=
       match cutoff? with
-      | some cut => decide (r.xid ≤ cut) && decide (r.xid < snapXmin)
+      | some cut => decide (r.xid ≤ cut) && decide (r.xid < snapXmin) && !held r
       | none => false
     let kept := rows.filter (!isDoomed ·)
     if rows.any isDoomed then kept ++ [{ xid := curXid, changes := unread }]
@@ -165,9 +195,11 @@ def rows? (rows : List (List (Option String))) : Option (Version × List String)
       | [] | [_] | [some _, _] | [none, none] | _ :: _ :: _ :: _ => unread)
   | [] | [] :: _ | [_] :: _ | [none, _] :: _ | [some _, some _] :: _ | (_ :: _ :: _ :: _) :: _ => none
 
-/-- Let go of the rows `v` saw: every version read after it sees them too. -/
+/-- Let go of the rows `v` saw: every version read after it sees them too. Rows another prune
+holds are skipped (`FOR UPDATE SKIP LOCKED`), so instances' prunes never wait on each other. -/
 def prune (v : Version) : Statement :=
-  { sql := s!"DELETE FROM {table} WHERE xid < $1::xid8 AND pg_visible_in_snapshot(xid, $2::pg_snapshot)"
+  { sql := s!"DELETE FROM {table} WHERE xid IN (SELECT xid FROM {table} WHERE xid < $1::xid8 \
+        AND pg_visible_in_snapshot(xid, $2::pg_snapshot) FOR UPDATE SKIP LOCKED)"
     params := [some (toString v.xmax), some (Db.Live.version v)] }
 
 /-- The changes of one read, or past `told_max` bytes their tables. -/

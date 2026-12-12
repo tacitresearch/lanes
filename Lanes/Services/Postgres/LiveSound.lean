@@ -368,18 +368,18 @@ theorem Reader.heard_unread_lost (cfg : Reader.Config) (r : Reader) (now_ms : Na
 
 /-- When `rows` is already within `keep`, `pruneExcessModel` leaves the table untouched. -/
 theorem pruneExcessModel_idempotent_within_keep (keep snapXmin curXid : Nat)
-    {rows : List AnnouncedRow} (hle : rows.length ≤ keep) :
-    pruneExcessModel keep snapXmin curXid rows = rows := by
+    (held : AnnouncedRow → Bool) {rows : List AnnouncedRow} (hle : rows.length ≤ keep) :
+    pruneExcessModel keep snapXmin curXid rows held = rows := by
   simp [pruneExcessModel, hle]
 
 /-- **No silent drops**: for every row `r ∈ rows`, either `r` remains in `pruneExcessModel` OR
 (`r.xid < snapXmin` AND the `unread` tombstone `{ xid := curXid, changes := unread }` is present in
 the post-prune table). -/
 theorem pruneExcessModel_no_silent_drop (keep snapXmin curXid : Nat)
-    {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows) :
-    r ∈ pruneExcessModel keep snapXmin curXid rows ∨
-      (r.xid < snapXmin ∧
-        { xid := curXid, changes := unread } ∈ pruneExcessModel keep snapXmin curXid rows) := by
+    (held : AnnouncedRow → Bool) {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows) :
+    r ∈ pruneExcessModel keep snapXmin curXid rows held ∨
+      (r.xid < snapXmin ∧ held r = false ∧
+        { xid := curXid, changes := unread } ∈ pruneExcessModel keep snapXmin curXid rows held) := by
   unfold pruneExcessModel
   by_cases hle : rows.length ≤ keep
   · left; simp [hle, hmem]
@@ -388,20 +388,20 @@ theorem pruneExcessModel_no_silent_drop (keep snapXmin curXid : Nat)
     let cutoff? := sorted[keep - 1]?.map (·.xid)
     let isDoomed (x : AnnouncedRow) : Bool :=
       match cutoff? with
-      | some cut => decide (x.xid ≤ cut) && decide (x.xid < snapXmin)
+      | some cut => decide (x.xid ≤ cut) && decide (x.xid < snapXmin) && !held x
       | none => false
     by_cases hdoom : isDoomed r = true
     · have hany : rows.any isDoomed = true := List.any_eq_true.mpr ⟨r, hmem, hdoom⟩
-      have hlt : r.xid < snapXmin := by
+      have hlt : r.xid < snapXmin ∧ held r = false := by
         dsimp only [isDoomed] at hdoom
         cases hcut : cutoff? with
         | none => simp [hcut] at hdoom
         | some cut =>
           rw [hcut] at hdoom
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hdoom
-          exact hdoom.2
+          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hdoom
+          exact ⟨hdoom.1.2, hdoom.2⟩
       right
-      refine ⟨hlt, ?_⟩
+      refine ⟨hlt.1, hlt.2, ?_⟩
       change { xid := curXid, changes := unread } ∈
         if rows.any isDoomed then rows.filter (!isDoomed ·) ++ [{ xid := curXid, changes := unread }] else rows
       simp [hany]
@@ -421,31 +421,69 @@ theorem pruneExcessModel_no_silent_drop (keep snapXmin curXid : Nat)
 could still be unseen by an in-progress transaction `T_slow` whose snapshot has `xmin ≥ snapXmin`)
 is ever deleted by `pruneExcessModel`. -/
 theorem pruneExcessModel_preserves_in_progress (keep snapXmin curXid : Nat)
-    {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows) (hge : snapXmin ≤ r.xid) :
-    r ∈ pruneExcessModel keep snapXmin curXid rows := by
-  rcases pruneExcessModel_no_silent_drop keep snapXmin curXid hmem with hin | ⟨hlt, _⟩
+    (held : AnnouncedRow → Bool) {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows)
+    (hge : snapXmin ≤ r.xid) :
+    r ∈ pruneExcessModel keep snapXmin curXid rows held := by
+  rcases pruneExcessModel_no_silent_drop keep snapXmin curXid held hmem with hin | ⟨hlt, _⟩
   · exact hin
   · omega
+
+/-- **Held rows stay**: a row another prune holds (`FOR UPDATE SKIP LOCKED` skips it) is never
+deleted, so concurrent prunes never wait on each other and skipping loses nothing. -/
+theorem pruneExcessModel_keeps_held (keep snapXmin curXid : Nat)
+    (held : AnnouncedRow → Bool) {rows : List AnnouncedRow} {r : AnnouncedRow} (hmem : r ∈ rows)
+    (hheld : held r = true) :
+    r ∈ pruneExcessModel keep snapXmin curXid rows held := by
+  rcases pruneExcessModel_no_silent_drop keep snapXmin curXid held hmem with hin | ⟨_, hfree, _⟩
+  · exact hin
+  · simp [hheld] at hfree
 
 /-- **End-to-end reader soundness under excess pruning**: if `pruneExcessModel` drops any row
 `r ∈ rows`, then any reader scanning the post-prune table whose prior snapshot `v_last` did not see
 the prune transaction `curXid` (`v_last.sees curXid = false`) observes `unread` and emits
 `[.lost v_now]` (forcing resync rather than silently dropping invalidations). -/
 theorem pruneExcessModel_reader_sound (cfg : Reader.Config) (reader : Reader)
-    (now_ms keep snapXmin curXid : Nat) (v_last v_now : Version)
+    (now_ms keep snapXmin curXid : Nat) (held : AnnouncedRow → Bool) (v_last v_now : Version)
     {rows : List AnnouncedRow} {r : AnnouncedRow}
     (hmem : r ∈ rows)
-    (hpruned : r ∉ pruneExcessModel keep snapXmin curXid rows)
+    (hpruned : r ∉ pruneExcessModel keep snapXmin curXid rows held)
     (hunseen : v_last.sees curXid = false) :
-    let post := pruneExcessModel keep snapXmin curXid rows
+    let post := pruneExcessModel keep snapXmin curXid rows held
     let scanned := (post.filter fun row => !v_last.sees row.xid).map (·.changes)
     Reader.heard cfg reader now_ms v_now scanned = [.lost v_now] := by
-  have hnd := pruneExcessModel_no_silent_drop keep snapXmin curXid hmem
-  have htomb : { xid := curXid, changes := unread } ∈ pruneExcessModel keep snapXmin curXid rows :=
-    (hnd.resolve_left hpruned).2
+  have hnd := pruneExcessModel_no_silent_drop keep snapXmin curXid held hmem
+  have htomb : { xid := curXid, changes := unread } ∈ pruneExcessModel keep snapXmin curXid rows held :=
+    (hnd.resolve_left hpruned).2.2
   apply Reader.heard_unread_lost
   refine List.mem_map.mpr ⟨{ xid := curXid, changes := unread }, ?_, rfl⟩
   exact List.mem_filter.mpr ⟨htomb, by simp [hunseen]⟩
+
+/-! ## One writer-side prune in flight an instance -/
+
+/-- **Single flight**: a write begins a prune only when none is in flight, and leaves one in
+flight; while one is in flight no write begins another. -/
+theorem Pruner.wrote_begins_only_idle (every : Nat) (p : Pruner)
+    (h : (p.wrote every).1 = true) :
+    (∃ w, p = .idle w) ∧ (p.wrote every).2 = .pruning 0 := by
+  cases p with
+  | idle w =>
+    refine ⟨⟨w, rfl⟩, ?_⟩
+    by_cases hw : w + 1 < every
+    · simp [Pruner.wrote, hw] at h
+    · simp only [Pruner.wrote, hw, ↓reduceIte]
+  | pruning w => simp [Pruner.wrote] at h
+
+/-- **Progress**: an idle pruner `every` writes after its last prune began begins one. -/
+theorem Pruner.wrote_begins_at_interval (every w : Nat) (hw : every ≤ w + 1) :
+    (Pruner.idle w).wrote every = (true, .pruning 0) := by
+  simp [Pruner.wrote, Nat.not_lt.mpr hw]
+
+/-- **Bounded**: the writes a pruner counts never pass the interval. -/
+theorem Pruner.wrote_writes_le (every : Nat) (p : Pruner) (hp : p.writes ≤ every) :
+    ((p.wrote every).2).writes ≤ every := by
+  cases p with
+  | idle w => by_cases hw : w + 1 < every <;> simp [Pruner.wrote, Pruner.writes, hw] <;> omega
+  | pruning w => simp only [Pruner.wrote, Pruner.writes]; exact Nat.min_le_right _ _
 
 /-- **Freshness safety of `Reader.prune`**: every row `k` deleted by `Reader.prune m`
 (`m.sees k = true`) is already seen by every version `v` at least `m` (`v.atLeast m = true`), so
