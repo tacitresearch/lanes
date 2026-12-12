@@ -558,9 +558,9 @@ def receipt (root : System.FilePath) (dir : String) : IO UInt32 := do
   let package ← application root dir
   let facts ← load package
   let analysis := analyse facts package.roots package.gated
-  let text ← Receipt.render root dir package.name package.gated facts analysis
+  let (text, findings) ← Receipt.render root dir package.name package.gated facts analysis
   IO.print text
-  return 0
+  return if findings == 0 then 0 else 1
 
 def run (args : Args) : IO UInt32 := do
   let root : System.FilePath := "."

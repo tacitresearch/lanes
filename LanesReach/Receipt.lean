@@ -132,13 +132,82 @@ private def exprMentionsTransitive (env : Environment) (e : Expr) (target : Name
         go fuel' more seen'
   go 256 [e] {}
 
-/-- Render the full human-auditable receipt for a built application. -/
+/-- Check whether `e` contains a `RoutePolicy.mk` constructor with `csrf := false`. -/
+private def exprHasCsrfFalse (env : Environment) (e : Expr) : Bool :=
+  let rec hasInExpr : Expr → Bool
+    | cur@(.app f a) =>
+      let fn := cur.getAppFn
+      let args := cur.getAppArgs
+      if fn.isConstOf `Lanes.Http.RoutePolicy.mk && args.size ≥ 1 && args[0]!.isConstOf `Bool.false then
+        true
+      else
+        hasInExpr f || hasInExpr a
+    | .lam _ d b _ => hasInExpr d || hasInExpr b
+    | .forallE _ d b _ => hasInExpr d || hasInExpr b
+    | .letE _ t v b _ => hasInExpr t || hasInExpr v || hasInExpr b
+    | .mdata _ b => hasInExpr b
+    | .proj _ _ b => hasInExpr b
+    | _ => false
+  let rec go (fuel : Nat) (work : List Expr) (seen : Std.HashSet Name) : Bool :=
+    match fuel, work with
+    | 0, _ | _, [] => false
+    | fuel' + 1, cur :: rest =>
+      if hasInExpr cur then true
+      else
+        let next := cur.foldConsts (#[] : Array Name) fun c acc =>
+          if seen.contains c then acc else acc.push c
+        let (seen', more) := next.foldl (init := (seen, rest)) fun (s, w) c =>
+          let s := s.insert c
+          match moduleOf env c with
+          | some m =>
+            if m.getRoot != `Lanes && m.getRoot != `LanesTests then
+              match env.find? c with
+              | some (.defnInfo d) => (s, d.value :: w)
+              | _ => (s, w)
+            else (s, w)
+          | none => (s, w)
+        go fuel' more seen'
+  go 256 [e] {}
+
+/-- Render the full human-auditable receipt for a built application, returning `(markdown, findings)`. -/
 def render (root : System.FilePath) (dir : String) (appName : String) (gated : List Name)
-    (facts : Facts) (analysis : Analysis) : IO String := do
+    (facts : Facts) (analysis : Analysis) : IO (String × Nat) := do
   let mut out : Array String := #[]
+  let hasSpecProof := gated.any (facts.mentionsPrefix `Lanes.App.Spec)
   let bypasses := facts.writeBypasses gated
-  let unproved := facts.unprovedSpecs analysis gated
   let unrun := analysis.unrun.toList
+  let mut provedSubjects : Std.HashSet Name := {}
+  for claim in gated do
+    provedSubjects := provedSubjects.insertMany (facts.subjects claim)
+
+  -- Collect reached App.Spec definitions and reached routers
+  let mut specs : List (Name × String) := []
+  let mut routers : List (Name × String × Bool × Bool × Bool × Bool) := []
+  for (c, _) in analysis.reached do
+    let some m := moduleOf facts.env c | continue
+    unless facts.scope.judged m do continue
+    let some info := facts.env.find? c | continue
+    if facts.executable c && returnsHeadUnfolded facts.env info.type `Lanes.App.Spec then
+      specs := (c, modulePath m) :: specs
+    if returnsHeadUnfolded facts.env info.type `Lanes.Http.Router ||
+       returnsHeadUnfolded facts.env info.type `Lanes.Http.SubRouter then
+      let val? := match info with | .defnInfo d => some d.value | _ => none
+      let hasAnon := val?.any fun v =>
+        exprMentionsTransitive facts.env v `Lanes.Http.Access.anon ||
+        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.readAnon ||
+        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeAnon
+      let hasOptional := val?.any fun v =>
+        exprMentionsTransitive facts.env v `Lanes.Http.Access.optional
+      let hasWrite := val?.any fun v =>
+        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.write ||
+        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeAnon ||
+        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeGet
+      let hasCsrfOff := val?.any fun v => exprHasCsrfFalse facts.env v
+      routers := (c, modulePath m, hasAnon, hasOptional, hasWrite, hasCsrfOff) :: routers
+  let specsSorted := specs.mergeSort (fun a b => a.1.toString < b.1.toString)
+  let unprovedSpecs := specsSorted.filter fun (c, _) => !provedSubjects.contains c
+  let missingGated := gated.filter fun t => (facts.env.find? t).isNone
+  let findings := unrun.length + bypasses.size + unprovedSpecs.length + missingGated.length
 
   out := out.push s!"# Lanes Verification Receipt: `{appName}` (`{dir}`)"
   out := out.push ""
@@ -146,40 +215,20 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   out := out.push s!"- Constants reached from `main`: **{analysis.reached.size}**"
   out := out.push s!"- `proved-runs` findings: **{unrun.length}**"
   out := out.push s!"- Write-set bypasses: **{bypasses.size}**"
-  out := out.push s!"- Unproved `App.Spec`s: **{unproved.size}**"
+  out := out.push s!"- Unproved `App.Spec`s: **{unprovedSpecs.length}**"
   out := out.push ""
 
   -- 1. Closed write alphabet (App.Spec definitions reached from main)
   out := out.push "## 1. Closed Write Alphabet (`App.Spec`)"
-  let mut specs : List (Name × String) := []
-  let mut routers : List (Name × String × Bool × Bool) := []
-  for (c, _) in analysis.reached do
-    let some m := moduleOf facts.env c | continue
-    unless facts.scope.judged m do continue
-    let some info := facts.env.find? c | continue
-    if returnsHeadUnfolded facts.env info.type `Lanes.App.Spec then
-      specs := (c, modulePath m) :: specs
-    if returnsHeadUnfolded facts.env info.type `Lanes.Http.Router ||
-       returnsHeadUnfolded facts.env info.type `Lanes.Http.SubRouter then
-      let val? := match info with | .defnInfo d => some d.value | _ => none
-      let hasAnon := val?.any fun v =>
-        exprMentionsTransitive facts.env v `Lanes.Http.Access.anon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.AuthMode.anon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.readAnon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeAnon
-      let hasWrite := val?.any fun v =>
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.write ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeAnon ||
-        exprMentionsTransitive facts.env v `Lanes.Http.Endpoint.writeGet
-      routers := (c, modulePath m, hasAnon, hasWrite) :: routers
-  let specsSorted := specs.mergeSort (fun a b => a.1.toString < b.1.toString)
   if specsSorted.isEmpty then
     out := out.push "- *(no `App.Spec` reached from `main`)*"
   else
     for (c, path) in specsSorted do
-      let provedTag := if unproved.contains c then " [UNPROVED]" else " [proved]"
+      let provedTag := if provedSubjects.contains c then " [proved]" else " [UNPROVED]"
       out := out.push s!"- `{c}` (`{path}`){provedTag}"
-  if bypasses.isEmpty then
+  if !hasSpecProof then
+    out := out.push "- Write-set bypass check: **NOT CHECKED** (no gated theorem proves an `App.Spec`)"
+  else if bypasses.isEmpty then
     out := out.push "- Write-set bypass check: **PASS** (0 bypasses outside `App.Spec`)"
   else
     for b in bypasses do
@@ -192,10 +241,12 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   if routersSorted.isEmpty then
     out := out.push "- *(no `Http.Router` or `Http.SubRouter` reached from `main`)*"
   else
-    for (c, path, hasAnon, hasWrite) in routersSorted do
+    for (c, path, hasAnon, hasOptional, hasWrite, hasCsrfOff) in routersSorted do
       let flags :=
         (if hasAnon then ["uses `.anon`"] else ["no `.anon`"]) ++
-        (if hasWrite then ["has mutating endpoints"] else ["read-only"])
+        (if hasOptional then ["uses `.optional`"] else []) ++
+        (if hasWrite then ["has mutating endpoints"] else ["read-only"]) ++
+        (if hasCsrfOff then ["has `csrf := false`"] else [])
       out := out.push s!"- `{c}` (`{path}`) — {", ".intercalate flags}"
   out := out.push ""
 
@@ -256,6 +307,6 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
         out := out.push s!"- **{heading}**: {Generated.withCommas secLines} lines ({files.length} files)"
     out := out.push s!"- **Total reached from `main`**: {Generated.withCommas totalLines} lines across {totalFiles} trusted files"
 
-  return "\n".intercalate out.toList ++ "\n"
+  return ("\n".intercalate out.toList ++ "\n", findings)
 
 end Lanes.Reach.Receipt
