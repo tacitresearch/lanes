@@ -8,23 +8,24 @@
 
 <p align="center"><strong>Verifiable web services and full-stack applications in Lean 4.</strong></p>
 
-Lean on Lanes is a web framework, typed database layer, and verified runtime for building JSON APIs,
+Lean on Lanes is a web framework, typed database layer, and runtime with a proved pure core for building JSON APIs,
 microservices, transactional outbox workers, static or session-cookie sites, CLIs, and full-stack
 live web apps in [Lean 4](https://lean-lang.org/) — built for an era where coding agents write
 software faster than people can review it.
 
 Routes, database reads (`QueryM`), `SERIALIZABLE` transactions (`TxnM`), HTML views, and background
 workers are pure values with zero IO. Because pure logic decides and a thin runtime shell performs
-IO, the **exact code you deploy** runs through in-memory HTTP tests, property search and
-deterministic simulation (DST), exhaustive model checking, and Lean 4 kernel proofs.
+IO, the **same pure logic you deploy** runs through in-memory HTTP tests, property search and
+seeded simulation of a fault model (DST), exhaustive model checking, and Lean 4 kernel proofs. The
+shell that performs its decisions (event loop, drivers, C) is tested and trusted, not proved
+(`TRUSTED.md`).
 
 > [!NOTE]
 > **Status (`v0.1.0` — early, experimental):** Lanes is a young, experimental framework under active
 > development — expect rough edges, breaking API changes before `1.0`, and bugs (especially in
 > unproved runtime and adapter layers). Every verified claim and design limit is listed in
 > `docs/CLAIMS.md`, and every unproved runtime or C file is tracked in `TRUSTED.md`. Linux and macOS
-> are primary platforms; Windows (`wepoll`) is experimental. WebSocket routes are scheduled for
-> `v0.2` (the proved RFC 6455 codec ships today).
+> are primary platforms; Windows (`wepoll`) is experimental.
 
 ---
 
@@ -38,10 +39,38 @@ only proves the agent agreed with itself.
 | | Typical Web Framework | Lean on Lanes |
 | :--- | :--- | :--- |
 | **Verification** | Unit & integration tests over mocks | In-memory HTTP tests → property search & DST → model checking → Lean 4 kernel proofs |
-| **Contracts** | Request & response types | Types + fail-closed route auth & read-only `GET` + data invariants & read confidentiality |
-| **Concurrency** | Manual locks, ad-hoc retries, raw SQL | Pure `QueryM`/`TxnM` compiled to `SERIALIZABLE` SQL + proved lease-fenced outbox & idempotency keys |
-| **Trust boundary** | Entire app, ORM, middleware, and mocks | Thin IO runtime, C bindings, and SQL engine (`TRUSTED.md`), mechanically isolated from pure logic |
-| **Human review** | Every handler, query, migration, and test | Stated invariants, route access policies, closed write set (`App.Spec`), and `TRUSTED.md` |
+| **Contracts** | Request & response types | By construction: fail-closed route auth, read-only `GET`, CSRF and body limits. Stated and proved per app: data invariants, isolation, read confidentiality |
+| **Concurrency** | Manual locks, ad-hoc retries, raw SQL | Pure `QueryM`/`TxnM` run as `SERIALIZABLE` transactions (isolation assumed of the database, SQL text oracle-tested) + proved lease-fenced outbox & idempotency keys |
+| **Trust boundary** | Entire app, ORM, middleware, and mocks | Thin IO runtime, C bindings, SQL text, and SQL engine (`TRUSTED.md`), mechanically isolated from pure logic |
+| **Human review** | Every handler, query, migration, and test | The statements of your theorems and the invariants they name, route access policies, migrations, IO adapters, and `TRUSTED.md` |
+
+---
+
+## What is guaranteed, and by whom
+
+A property of a deployed application rests on three things, and is as strong as the weakest
+(`docs/CLAIMS.md`, "How strong each status is"):
+
+1. **What every application gets, with no proof of its own.** Proved once in Lanes, of its pure
+   library: an `Http.Endpoint.read` cannot write the database, by its type; a route without an
+   explicit `.anon` refuses a request that is not authenticated, and body limits, authentication
+   and CSRF checks answer before any handler or transaction runs
+   (`Http.Router.decide_requires_auth`, `Http.Router.decide_enforces_csrf`,
+   `Http.Router.decide_enforces_maxBody`); a link printed from a typed route is matched by that
+   route (`Http.Route.match?_link`); and every `QueryM`/`TxnM` term means on Lanes' model of SQL
+   tables what it means on typed maps (`DbM.runViaSql_eq_run`).
+2. **What you state and prove about your application.** Data invariants, per-account isolation,
+   at-most-once effects, read confidentiality, migration safety. Lanes gives the tactic (`db_wp`)
+   and the lifting theorems; the content is yours. The guarantee is the statement you wrote and
+   nothing more: an application with no `Proofs/` has none of these, an invariant that a command
+   keeps by doing nothing is kept, and a migration is outside the proved write set unless you
+   prove `Migration.Keeps` for it.
+3. **What both rest on, tested or assumed.** That the runtime performs what the pure logic
+   decides (`TRUSTED.md`); that the SQL text Lanes sends means on PostgreSQL and SQLite what the
+   model says, checked against the real engines on generated calls (`oracles/README.md`); that
+   PostgreSQL's `SERIALIZABLE` makes concurrent transactions behave as some order of them; and
+   that an outside service does no more than its model allows. No proof is about time or memory:
+   those are measured (`bench/README.md`).
 
 ---
 
@@ -79,7 +108,7 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
     Http.Endpoint.write "create-post" Routes.createPost .required fun () () ctx me => ... ]
 ```
 
-**2. Pure transaction → millisecond counterexample → 4-line proof (`examples/counter`):**
+**2. Pure transaction → millisecond counterexample → proof (`examples/counter`):**
 
 ```lean
 def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
@@ -102,8 +131,10 @@ after:   * counts { name: "main", value: 3 }
 broken:  every count is within the limit
 ```
 
-Fix it, prove local preservation per command with `db_wp`, and Lanes lifts it across all concurrent
-`SERIALIZABLE` SQL executions and crashes:
+Fix it and prove that each command keeps the invariant with `db_wp` (`cmd_preserves`, about 20
+lines in `examples/counter/Proofs/Domain.lean`). Lanes then lifts that lemma to every sequence of
+committed transactions and database crashes of its SQL model; that concurrent transactions behave
+as such a sequence is the database's `SERIALIZABLE`, which is assumed:
 
 ```lean
 theorem within_sql_always (config : Config) :
@@ -113,11 +144,16 @@ theorem within_sql_always (config : Config) :
     (.of_commands rfl rfl (cmd_preserves config))
 ```
 
+An invariant says what never happens, and a command that wrote nothing would keep this one. What
+a command does is its own theorem: `Counter.increment_adds_one` proves that an increment below
+the limit commits, answers and stores the count plus one, and changes no other row.
+
 ---
 
 ## The verification ladder
 
-Every rung runs against your **real production definitions**:
+Every rung runs your **real production definitions**, the pure ones. Rungs 2 and 3 run them
+against a model of the store and its faults, not against the IO runtime or a real database:
 
 1. **Types & `Http.Loopback` tests (ms):** Compile-time internal links (`Http.Route.link`) and
    read-only `GET`s; socket-free HTTP, cookie, CSRF, and HTML tests via `Http.Loopback` and
@@ -135,9 +171,10 @@ Every rung runs against your **real production definitions**:
 ### Why proofs stay short
 
 - **Proved once in Lanes (`docs/CLAIMS.md`):**
-  - *SQL & concurrency lifting:* Typed table operations match a pure SQL evaluator
-    (`DbM.runViaSql_eq_run`), lifting single-transaction proofs across `SERIALIZABLE` histories,
-    crashes, and migrations (`App.Spec.invariant_sql`).
+  - *SQL model & lifting:* Typed table operations match a pure evaluator of the same operations
+    on SQL tables (`DbM.runViaSql_eq_run`), and single-transaction proofs lift to every sequence
+    of commits and crashes (`App.Spec.invariant_sql`) and across a migration proved to keep the
+    invariant (`App.Spec.invariant_sql_after_migration`).
   - *Outbox, leases, & idempotency:* At-most-once execution per run, lease fencing, poison-job
     dead-lettering, and idempotency-key replay/mismatch safety.
   - *Web, auth, & protocols:* Router body-limit, auth, CSRF, CORS, and open-redirect guards; HTML
@@ -161,8 +198,12 @@ Every rung runs against your **real production definitions**:
 1. **Auditable TCB & anti-bypass gates:** `#print axioms` gates forbid `sorry` and custom axioms.
    `lake exe lanes lint` isolates pure logic from IO, keeps verification code out of production
    binaries, and locks every `unsafe`, `partial`, `@[extern]`, and C file to its line count in
-   `TRUSTED.md` (about 14,000 lines as `lake exe lanes stats` prints it). `lake exe lanesReach --app`
-   verifies that proved definitions actually run from `main` and nothing bypasses `App.Spec`.
+   `TRUSTED.md` (about 14,000 lines as `lake exe lanes stats` prints it). That total is the
+   files `TRUSTED.md` lists: IO, C, and the pure modules it names as tested and not proved, such
+   as SQL text generation. Other pure code is proved or tested, and not every definition has a
+   theorem. `lake exe lanesReach --app` checks that proved definitions run from `main`
+   and that the application's code names no store, driver or server API outside `App.Spec`. It
+   does not check migrations, which run at start outside the proved write set.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).
@@ -193,10 +234,11 @@ Every rung runs against your **real production definitions**:
   SQL catalog on boot, and recover in-flight work from durable lease/outbox rows.
 - **Lean production binaries:** `import Lanes` links zero checker or proof modules; service drivers
   are opt-in (`docs/ARCHITECTURE.md`).
-- **v0.1 performance (`bench/README.md`):** Against Go 1.24 + `pgxpool` on PostgreSQL 16 at
-  `SERIALIZABLE`, Lanes's per-core `Loop` cuts server context switches/req by **4–5×**, cuts
-  PostgreSQL read CPU by **10%**, and beats Go + `pgxpool` under single-row `SERIALIZABLE`
-  contention (`485` vs `418 req/s`, `238` vs `324 ms` p99).
+- **v0.1 performance (`bench/README.md`):** On 32 server cores at 256 connections, a
+  `SERIALIZABLE` read through the router and PostgreSQL 16 serves `272,292 req/s` against
+  `141,420` for Go `net/http` + pgx making the same round trips; writes stop at PostgreSQL's
+  commits for both, near `32,000`; and a handler with no database serves `1,305,637` against Go's
+  `418,714`. Measured, not proved: no theorem is about time or memory.
 
 ---
 

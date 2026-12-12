@@ -10,6 +10,24 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - **not proved**: stated so that nobody reads it into another claim.
 - **limit**: something the design accepts.
 
+## How strong each status is
+
+A claim is as strong as the weakest thing it rests on. A line whose theorems are followed by trusted entries is proved of Lanes' pure code and its models, and holds of a running system only as far as the trusted entries do. A theorem beside a model of PostgreSQL, a browser or a payment service says nothing of the real one beyond what the tests of that model show.
+
+| Status | What backs it | What can still be wrong |
+| --- | --- | --- |
+| **proved** | The Lean kernel, for every input | The statement says less than its sentence; the model it is about differs from the real thing |
+| **checked** | Every run of a small instance, by a checker proved sound (`Check.search_sound`) | A fault the model lacks, or a failure that needs a larger instance |
+| **tested**, against a reference (`oracles/README.md`) | Generated inputs compared with the real engine or another implementation | An input the generator does not draw; for PostgreSQL, histories of more than three transactions |
+| **tested**, by examples | The cases someone wrote | Any other case |
+| **trusted** | Nothing mechanical: an entry of `TRUSTED.md`, with what is not tested | Anything |
+| assumed (`TRUSTED.md`, "Assumptions the runtime makes") | Nothing, by design: cryptography, durability, clocks, vendors' contracts | The world differs |
+| **measured** | A benchmark run | Another machine or load. Time and memory have no other evidence: no theorem bounds either |
+
+Three subjects carry these statuses, and a property of a deployed application needs all three. An application's own theorems (its `Proofs/`) are as strong as the invariants it states, and absent by default. Lanes' pure library is proved once for every application. The runtime and the outside world are tested, trusted or assumed.
+
+What a person reads: the statements of the gated theorems and the definitions they name (`lake exe lanesReach --app <dir> --receipt` prints an application's, without proofs), the models of outside services, an application's migrations and the IO it gives its routes and workers, and the **Trusted** and **Not tested** lines of `TRUSTED.md`. Proofs need no reading.
+
 `lanes lint` (rule `claims`) fails when a name given as proved is not, in full, a name an axiom gate checks. The gates are the files of `LanesTests/Axioms/` and each example's own, such as `examples/rookery/Proofs/Axioms.lean`. A new claim or limit is added here in the change that makes it true. A claim whose evidence says less than its sentence is a defect (`SECURITY.md`).
 
 ## Specification model and semantics
@@ -448,7 +466,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Counter
 
 - The count never passes its limit: in every state `Check.Service.model` reaches of any requests through the router as served, with crashes and store calls failed or not answered, and in every database the store may hold running as SQL every transaction the application writes with (`Counter.spec`). proved: `Counter.within_always`, `Counter.within_sql_always`, `Counter.cmd_preserves`. tested: `examples/counter/Tests/Main.lean`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
-- An increment below the limit commits, and one at the limit aborts with the count unchanged. proved: `Counter.increment_commits_below`, `Counter.increment_aborts_at_limit`
+- An increment below the limit commits, answers the count of `"main"` plus one, stores it under `"main"` and leaves every other row as it was; one at the limit aborts with the count unchanged. proved: `Counter.increment_commits_below`, `Counter.increment_adds_one`, `Counter.increment_aborts_at_limit`
 - `GET /count` shows what is stored: run in `Http.Loopback` on any database, the live fragment's body is the view of what `readCount` reads from it. proved: `Counter.Web.count_shows`
 - A request of a state-changing method that is not from the application's origin is answered with no query and no transaction, whatever its path. proved: `Counter.Web.router_enforces_csrf`. tested: `examples/counter/Tests/Main.lean`
 - The database with no count in it has every count within the limit, and at its start the application's migration makes that table. proved: `Counter.first_keeps`. tested: `examples/counter/Tests/Main.lean`
