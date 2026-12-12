@@ -9,6 +9,21 @@ tables, pure transition systems, a proved per-core runtime, a model checker, pro
 `docs/ARCHITECTURE.md` and `docs/APP_LAYOUT.md` describe the architecture and layout. A clone needs
 elan and a C compiler (`README.md`).
 
+## Mutants
+
+Two scripts break the code on purpose and require a check to notice; both run nightly and on a
+pull request labelled `mutants` (`.github/workflows/mutants.yml`), and `--help` of each says how
+to run it by hand.
+
+- `scripts/mutants.py` changes trusted code, which a test must fail on, and the code under the
+  library's theorems, which it only reports.
+- `scripts/app_mutants.py` changes an example application's commands, and its proofs must stop
+  building: `lanesReach --app` asks that a command has a gated theorem, and this asks that the
+  theorem says something. A change to an example's commands or theorems adds or updates its
+  mutants in the same pull request. A mutant that only the tests kill is either given a theorem
+  or listed in the script's `TESTED` with the reason no theorem is asked; one nothing kills is a
+  theorem or a test to write.
+
 ## How a change is made
 
 - Work is trunk-based: `main` is the only long-lived branch. Make one branch per change, from

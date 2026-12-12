@@ -68,6 +68,21 @@ theorem say_commits (line : Line) {m : Moment} {db : ChatDb}
     ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hfree ⊢
   simp +contextual [hfree, TableMap.get_upsert]
 
+/-- **A line parsed is the text given, and not empty.** `Line.parse` answers a line only for a
+text that is not empty, and the line is that text. -/
+theorem parse_ok {text : String} {line : Line} (h : Line.parse text = .ok line) :
+    line.val = text ∧ text.isEmpty = false := by
+  unfold Line.parse at h
+  repeat' split at h
+  all_goals first | cases h | skip
+  all_goals simp_all
+
+/-- **The id picked is one above the latest line's.** Unless the latest line has the last id of
+`Int64`, the next id is its id plus one as integers: it does not wrap, and is not the latest's. -/
+theorem nextLineId_above (last : ChatLine) (rest : List ChatLine) {bound : Int64}
+    (hlt : last.id < bound) : (nextLineId (last :: rest)).toInt = last.id.toInt + 1 :=
+  Int64.toInt_add_one_of_lt hlt
+
 theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running

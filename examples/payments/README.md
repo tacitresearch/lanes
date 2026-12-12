@@ -125,7 +125,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   unpaid order paid with the PaymentIntent's id (`Shop.webhookTxn_pays`) and one of a payment
   declined stores its placed order declined (`Shop.webhookTxn_declines`), a charge answered with a
   payment made or ended done saves its id on the order (`Shop.onChargeAnswered_saves`,
-  `Shop.onChargeFinished_saves`). On any database with no schedule under its key, `scheduleJob`
+  `Shop.onChargeFinished_saves`). An order that is stored is answered `refused` under a new
+  key (`Shop.placeOrder_refuses`), and a charge done on an order that has a charge id leaves it
+  (`Shop.onChargeFinished_keeps_id`). On any database with no schedule under its key, `scheduleJob`
   commits for every drawn id no stored schedule has (`DbM.wpTotalFresh`), stores the job pending
   under that id and changes nothing else (`Shop.scheduleJob_schedules`); a key scheduled already
   is answered `noted` with the database as it was (`Shop.scheduleJob_dedupes`). That the store

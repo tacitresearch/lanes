@@ -11,6 +11,11 @@ name: Mutants
 # when the code as it is does not pass, on an error of the run (a timeout, a signal, a full
 # disk, a linker error), and on a mutant that only hangs; never on a survivor.
 #
+# The same runs also mutate the example applications (`scripts/app_mutants.py`), one job for each:
+# an application's proofs must stop building on every mutant of its commands, or its tests
+# fail on those the script lists as tested and not proved. `apps` fails on a mutant nothing
+# kills and on one only a test kills that is not listed.
+#
 # A schedule gives no inputs, and an expression compares a missing input with a text as numbers
 # (`null != '0'` is `0 != 0`): every condition on an input names its default.
 #
@@ -224,6 +229,31 @@ jobs:
           { echo '```'; cat verdicts.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+  # The mutants of the example applications. Each job builds its application's proofs and runs
+  # its tests on the code as it is, then on each mutant; the job's summary has the verdicts.
+  apps:
+    needs: [plan, mutants-build]
+    if: ${{ !cancelled() && needs.mutants-build.result == 'success' && (inputs.listed || 'yes') != 'no' }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.label) }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [chat, counter, payments, rookery, shelf, site]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - uses: ./.github/actions/lean
+        with:
+          system: ${{ matrix.app }}
+      - name: Mutants of examples/${{ matrix.app }}
+        run: |
+          python3 scripts/app_mutants.py --only examples/${{ matrix.app }} | tee "$RUNNER_TEMP/app-mutants.txt"
+          status=${PIPESTATUS[0]}
+          { echo '```'; cat "$RUNNER_TEMP/app-mutants.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
   theorems:
     needs: [plan, mutants-build]
     if: >-
@@ -289,7 +319,7 @@ jobs:
           exit "$status"
 
   stop:
-    needs: [plan, start, mutants-build, shard, theorems]
+    needs: [plan, start, mutants-build, shard, theorems, apps]
     if: always() && (needs.plan.outputs.route == 'box' || needs.plan.outputs.route == 'fresh')
     runs-on: ubuntu-latest
     timeout-minutes: 30

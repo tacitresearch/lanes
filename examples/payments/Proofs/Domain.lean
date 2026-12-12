@@ -204,6 +204,19 @@ theorem onChargeFinished_saves (config : Config) (j : Job Charge) {m : Moment} {
   db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
   simp_all [TableMap.get_update_snd]
 
+/-- **A charge done leaves Stripe's id on its order.** When a charge ends done and its order
+already has a charge id, as it has once Stripe answered (`onChargeAnswered_saves`),
+`onChargeFinished` commits and leaves the database as it was. -/
+theorem onChargeFinished_keeps_id (config : Config) (j : Job Charge) {m : Moment} {db : ShopDb}
+    {o : Order} {id : String} (hget : db.orders.get j.work.order = some o)
+    (hsome : o.stripeChargeId = some id) :
+    (onChargeFinished config (.done j)).wpTotal (fun _ db' => db' = db) m db := by
+  unfold onChargeFinished
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  rw [hget]
+  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  simp [hsome]
+
 /-- **A payment succeeded pays its order.** When a webhook says the payment of an order's amount
 succeeded, the order is stored under its id and is not paid yet, `webhookTxn` commits, answers
 `noted`, stores the order paid with the PaymentIntent's id, and leaves every other order and
@@ -309,6 +322,33 @@ theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db
   have hkp : ∀ e : IdempotencyKeys.Entry, ShopDb.placedCodec.keyOf e = e.key := fun _ => rfl
   simp [hkc, hkp, hno, hnc, hnk, hclash, placedCharge, placedEntry]
   exact ⟨fun _ h h' => absurd h' h, fun _ h h' => absurd h' h, fun _ h h' => absurd h' h⟩
+
+/-- The entry `placeOrder` records under a key whose order was placed already. -/
+def refusedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.Entry :=
+  { placedEntry key order amount now_ms with answer := placed.payload.encode false }
+
+/-- **An order placed already is refused under a new key.** Under a key not used yet, for an
+order that is stored, `placeOrder` commits, answers `refused`, and records the key with that
+answer, leaving the orders, the charges, every other key and the schedules as they were. -/
+theorem placeOrder_refuses (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
+    {o : Order} (hkey : db.placed.get key = none) (horder : db.orders.get order = some o) :
+    (placeOrder key order amount).wpTotal (fun r db' =>
+      r = .refused ∧ db'.orders = db.orders ∧ db'.charges = db.charges ∧
+      db'.placed.get key = some (refusedEntry key order amount (Int64.ofNat m.now_ms)) ∧
+      (∀ k, k ≠ key → db'.placed.get k = db.placed.get k) ∧
+      db'.schedules = db.schedules) m db := by
+  unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record addOrder
+  db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, ShopDb.ordersRef_getMap,
+    ShopDb.ordersRef_setMap]
+  rw [hkey]
+  db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, ShopDb.ordersRef_getMap,
+    ShopDb.ordersRef_setMap]
+  rw [horder]
+  have hnk : db.placed.contains key = false := by simp [TableMap.contains, hkey]
+  have hkp : ∀ e : IdempotencyKeys.Entry, ShopDb.placedCodec.keyOf e = e.key := fun _ => rfl
+  db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, TableMap.insert]
+  simp [hkp, hnk, refusedEntry, placedEntry]
+  exact fun _ h h' => absurd h' h
 
 /-- The job `scheduleJob` enqueues under the fresh id `id` at `now_ms`. -/
 def scheduledJob (id : Int64) (key work : String) (every_ms now_ms : Int64) : Job String :=

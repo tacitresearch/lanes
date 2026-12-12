@@ -101,6 +101,17 @@ Commands (the top-level write transactions):
   ```lean
   Chat.migration0002.Keeps Chat.ValidV1Sql Chat.ValidV2Sql
   ```
+- `Chat.parse_ok`: **A line parsed is the text given, and not empty.** `Line.parse` answers a line only for a …
+  ```lean
+  ∀ {text : String} {line : Chat.Line},
+    Eq (Chat.Line.parse text) (Except.ok line) → And (Eq line.val text) (Eq text.isEmpty Bool.false)
+  ```
+- `Chat.nextLineId_above`: **The id picked is one above the latest line's.** Unless the latest line has the last id of …
+  ```lean
+  ∀ (last : Chat.ChatLine) (rest : List Chat.ChatLine) {bound : Int64},
+    instLTInt64.lt last.id bound →
+      Eq (Chat.nextLineId (List.cons last rest)).toInt (instHAdd.hAdd last.id.toInt 1)
+  ```
 
 ## 5. The application's propositions those statements name
 - `Chat.ValidDb`: Every line stored is valid.

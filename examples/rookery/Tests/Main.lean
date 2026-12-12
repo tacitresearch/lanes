@@ -110,6 +110,7 @@ def main (args : List String) : IO UInt32 := do
     ++ [← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Testing.Result.tests RouterTests.tests
     ++ ServiceTests.results
+    ++ Testing.Result.tests ServiceTests.tests
     ++ Testing.Result.tests (← liveEmbedded)
     ++ Testing.Result.tests (← livePostgres))
 

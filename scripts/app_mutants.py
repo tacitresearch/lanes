@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+"""Mutation gate for the example applications' theorems.
+
+`lanesReach --app` checks that each command and each row-changing migration of an application
+has a gated theorem, not that the theorem says anything. Each mutant below breaks one duty of an
+application's production code: a write dropped or changed, an answer that is not what was
+stored, a guard weakened, a migration's default. The application's proofs must stop building on
+it. Run from the repository root with the applications built; the whole list takes about five
+minutes, so it is run by hand and nightly (`.github/workflows/mutants.yml`), not on every push.
+
+    python3 scripts/app_mutants.py              # every mutant, one application after another
+    python3 scripts/app_mutants.py --jobs 3     # three applications at a time
+    python3 scripts/app_mutants.py payments     # those of examples/payments
+    python3 scripts/app_mutants.py "say "       # those whose name contains "say "
+    python3 scripts/app_mutants.py --list       # print every mutant and run nothing
+    python3 scripts/app_mutants.py --help       # print this and run nothing
+
+A mutant is the text of `scripts/mutants.py`'s: (name, file, old text, new text). Its name
+starts with its application's, a directory of `examples/`. For each, in that directory, with
+the file changed and written back however the run ends:
+
+1. `lake build +Proofs.Axioms`, the axiom gate and every proof it imports. A Lean error at a
+   line of `Proofs/` is `proved`: the report names the declarations that stopped building. A
+   proof may stop building because its steps no longer fit the code, not because its statement
+   became false: the report says which proof to read, not that the statement is strong. A
+   Lean error elsewhere is `INVALID`: the mutant does not compile as production code, and is to
+   be rewritten.
+2. If the proofs still build, `lake test`. A test that fails, or a file of `Tests/` that no
+   longer builds, is `tested`; a run in which every test passes is `SURVIVED`.
+
+The gate fails on a mutant that survives, and on one that is `tested` unless `TESTED` lists it
+with the reason no theorem is asked of it: that list is the inventory of what the applications'
+tests check and their proofs do not. It also fails on an entry of `TESTED` that a proof now
+kills or that names no mutant, on a mutant whose text is not in its file exactly once, on one
+that is invalid, only hangs or only crashes, and on an error of the run (a timeout, a signal, a
+full disk), which is never a kill. Every run first builds the proofs and runs the tests of each
+application as it is, and stops if they do not pass.
+
+`--only examples/<name>` keeps the mutants of one application: CI runs a job for each. `--jobs
+n` runs n applications at once, each in a process of its own started with `--only` and `--json
+file`, which writes that application's verdicts to a file and prints no report. The verdicts
+are printed as they are found on the standard error, and the report on the standard output in
+the order of the list, whichever application ends first.
+"""
+import concurrent.futures
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+import mutants
+from mutants import INFRASTRUCTURE, LEAN_ERROR, mutated, sh
+
+MUTANTS = [
+    # examples/chat: the command `say`, and the migration that adds `channel`.
+    ("chat say: the line stored has another text", "examples/chat/Chat/Domain.lean",
+     "  let row : ChatLine := { id := nextId, body := line.val }",
+     "  let row : ChatLine := { id := nextId, body := \"\" }"),
+    ("chat say: the line is stored in another channel", "examples/chat/Chat/Domain.lean",
+     "  let row : ChatLine := { id := nextId, body := line.val }",
+     "  let row : ChatLine := { id := nextId, body := line.val, channel := \"random\" }"),
+    ("chat say: nothing is stored", "examples/chat/Chat/Domain.lean",
+     "  if ← ChatDb.linesRef.insert row then\n    return row",
+     "  if !(← ChatDb.linesRef.contains row.id) then\n    return row"),
+    ("chat say: the answer is not the line stored", "examples/chat/Chat/Domain.lean",
+     "  if ← ChatDb.linesRef.insert row then\n    return row",
+     "  if ← ChatDb.linesRef.insert row then\n    return { row with id := nextId + 1 }"),
+    ("chat say: a line whose id is taken is written over", "examples/chat/Chat/Domain.lean",
+     "  if ← ChatDb.linesRef.insert row then\n    return row\n  else\n    DbM.abort (.idTaken nextId)",
+     "  ChatDb.linesRef.upsert_ row\n  return row"),
+    ("chat say: the next line takes the id of the last", "examples/chat/Chat/Domain.lean",
+     "  | last :: _ => last.id + 1", "  | last :: _ => last.id"),
+    ("chat say: an empty line is said", "examples/chat/Chat/Domain.lean",
+     "        if text.isEmpty then .error (400, \"a line is not empty\\n\")",
+     "        if false then .error (400, \"a line is not empty\\n\")"),
+    ("chat migration 0002: lines already stored get another channel",
+     "examples/chat/Chat/Domain.lean",
+     "{ name := \"channel\", ty := .text } (.text \"general\")",
+     "{ name := \"channel\", ty := .text } (.text \"\")"),
+
+    # examples/counter: the command `increment`.
+    ("counter increment: the count is stored under another name",
+     "examples/counter/Counter/Domain.lean",
+     "    let next : Count := { name := \"main\", value := c.value + 1 }",
+     "    let next : Count := { name := \"other\", value := c.value + 1 }"),
+    ("counter increment: the count goes up by two", "examples/counter/Counter/Domain.lean",
+     "    let next : Count := { name := \"main\", value := c.value + 1 }",
+     "    let next : Count := { name := \"main\", value := c.value + 2 }"),
+    ("counter increment: nothing is stored", "examples/counter/Counter/Domain.lean",
+     "    CounterDb.countsRef.upsert_ next\n", ""),
+    ("counter increment: the answer is the count before", "examples/counter/Counter/Domain.lean",
+     "    CounterDb.countsRef.upsert_ next\n    return next",
+     "    CounterDb.countsRef.upsert_ next\n    return c"),
+    ("counter increment: a count at the limit goes up", "examples/counter/Counter/Domain.lean",
+     "  if c.value < config.limit then", "  if c.value ≤ config.limit then"),
+    ("counter increment: at the limit it commits instead of aborting",
+     "examples/counter/Counter/Domain.lean",
+     "    DbM.abort (.outOfBounds c.value config.limit)", "    return c"),
+    ("counter increment: a count not stored is read as one",
+     "examples/counter/Counter/Domain.lean",
+     "  | none => return { name := \"main\", value := 0 }",
+     "  | none => return { name := \"main\", value := 1 }"),
+    # examples/shelf: the commands `act` (list, begin, seen, delete) and `claimOAuthState`.
+    ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
+     "    if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full\n", ""),
+    ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
+     "    if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then",
+     "    if ← ShelfDb.uploadsRef.insert { owner := \"\", id, size := none } then"),
+    ("shelf begin: an upload begun is listed before the store holds it",
+     "examples/shelf/Shelf/Domain.lean",
+     "    if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then",
+     "    if ← ShelfDb.uploadsRef.insert { owner := who, id, size := some 0 } then"),
+    ("shelf begin: the form is for another upload than the one stored",
+     "examples/shelf/Shelf/Domain.lean",
+     "      return .form who id at_s", "      return .form who (id + 1) at_s"),
+    ("shelf begin: an upload whose id is taken is written over", "examples/shelf/Shelf/Domain.lean",
+     "    if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then\n"
+     "      return .form who id at_s\n    else\n      DbM.abort \"the upload's id is taken\"",
+     "    ShelfDb.uploadsRef.upsert_ { owner := who, id, size := none }\n"
+     "    return .form who id at_s"),
+    ("shelf seen: the size stored is not the one the store gave",
+     "examples/shelf/Shelf/Domain.lean",
+     "{ owner := who, id := file, size := some (Int64.ofNat n) }",
+     "{ owner := who, id := file, size := some 0 }"),
+    ("shelf seen: an upload never begun is listed", "examples/shelf/Shelf/Domain.lean",
+     "      if ← ShelfDb.uploadsRef.replace { owner := who, id := file, size := some (Int64.ofNat n) } then",
+     "      if (← ShelfDb.uploadsRef.upsert { owner := who, id := file, size := some (Int64.ofNat n) }) || true then"),
+    ("shelf seen: an upload that is not the member's is answered listed",
+     "examples/shelf/Shelf/Domain.lean",
+     "      else return .notSeen file", "      else return .listed file"),
+    ("shelf delete: a member takes another's upload off", "examples/shelf/Shelf/Domain.lean",
+     "    if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted file",
+     "    if (← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file)) > 0 then return .deleted file"),
+    ("shelf delete: the upload stays on the shelf", "examples/shelf/Shelf/Domain.lean",
+     "    if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted file",
+     "    if ← ShelfDb.uploadsRef.contains (who, file) then return .deleted file"),
+    ("shelf delete: an upload that is not the member's is answered deleted",
+     "examples/shelf/Shelf/Domain.lean",
+     "    else return .refused file", "    else return .deleted file"),
+    ("shelf list: uploads the store does not hold are listed", "examples/shelf/Shelf/Domain.lean",
+     "((← onShelf config).filter (·.size.isSome))", "(← onShelf config)"),
+    ("shelf claimOAuthState: a state is accepted and not used up",
+     "examples/shelf/Shelf/Domain.lean",
+     "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
+     "      Pure.pure true"),
+
+    # examples/payments: the commands `place`, `webhook` and `schedule`, what the charge worker
+    # records, and whether an attempt is sent (`Shop.Config.send`).
+    ("payments place: the order is stored as paid", "examples/payments/Shop/Domain.lean",
+     "{ id := order, amount, status := .placed, stripeChargeId := none }",
+     "{ id := order, amount, status := .paid, stripeChargeId := none }"),
+    ("payments place: the order is stored with another amount",
+     "examples/payments/Shop/Domain.lean",
+     "{ id := order, amount, status := .placed, stripeChargeId := none }",
+     "{ id := order, amount := 0, status := .placed, stripeChargeId := none }"),
+    ("payments place: the charge is of another amount than the order",
+     "examples/payments/Shop/Domain.lean",
+     "work := { order, amount, placed_ms := now_ms }",
+     "work := { order, amount := 0, placed_ms := now_ms }"),
+    ("payments place: the charge is under another order's key",
+     "examples/payments/Shop/Domain.lean",
+     "{ id := order, key := chargeKey order, work", "{ id := order, key := chargeKey 0, work"),
+    ("payments place: the charge is due a day late", "examples/payments/Shop/Domain.lean",
+     "            due_ms := now_ms, created_at_ms := now_ms } ShopError.jobError with",
+     "            due_ms := now_ms + 86400000, created_at_ms := now_ms } ShopError.jobError with"),
+    ("payments place: an order whose charge is taken is placed without one",
+     "examples/payments/Shop/Domain.lean",
+     "      | .already _ => DbM.abort (.chargeTaken order)", "      | .already _ => pure true"),
+    ("payments place: an order already there is answered as placed",
+     "examples/payments/Shop/Domain.lean",
+     "  | some _ => pure false\n  | none =>\n    if ← ShopDb.ordersRef.insert",
+     "  | some _ => pure true\n  | none =>\n    if ← ShopDb.ordersRef.insert"),
+    ("payments place: the answer is placed whatever was done",
+     "examples/payments/Shop/Domain.lean",
+     "  return if added then .placed else .refused", "  return if added || true then .placed else .refused"),
+    ("payments place: a key used again for another amount is answered as before",
+     "examples/payments/Shop/Domain.lean",
+     "  s!\"{order.toInt}:{amount.toInt}\"", "  s!\"{order.toInt}:{(amount - amount).toInt}\""),
+    ("payments place: the key is not recorded", "examples/payments/Shop/Domain.lean",
+     "  let added ← placed.once key (placeHash order amount)\n"
+     "    (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)\n"
+     "    (.keyPayloadMismatch key)",
+     "  let added ← (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)"),
+    ("payments webhook: a payment of another amount settles the order",
+     "examples/payments/Shop/Domain.lean",
+     "  if o.amount = amount then\n    let cid", "  if o.amount = amount || true then\n    let cid"),
+    ("payments webhook: a paid order is declined", "examples/payments/Shop/Domain.lean",
+     "      if o.status = .placed then some { o with status := .declined, stripeChargeId := cid } else none",
+     "      some { o with status := .declined, stripeChargeId := cid }"),
+    ("payments webhook: a payment that succeeded declines the order",
+     "examples/payments/Shop/Domain.lean",
+     "some { o with status := .paid, stripeChargeId := cid }",
+     "some { o with status := .declined, stripeChargeId := cid }"),
+    ("payments webhook: the order settled is not stored", "examples/payments/Shop/Domain.lean",
+     "    | some o' => ShopDb.ordersRef.replace_ o'", "    | some _ => pure ()"),
+    ("payments webhook: the payment's id is not stored", "examples/payments/Shop/Domain.lean",
+     "    let cid := intentId.orElse fun _ => o.stripeChargeId",
+     "    let cid := (intentId.filter fun _ => false).orElse fun _ => o.stripeChargeId"),
+    ("payments webhook: a webhook noted is answered as an order refused",
+     "examples/payments/Shop/Domain.lean",
+     "    | none => pure ()\n    pure .noted", "    | none => pure ()\n    pure .refused"),
+    ("payments schedule: a job that never repeats is taken", "examples/payments/Shop/Domain.lean",
+     "  if every_ms ≤ 0 then DbM.abort", "  if every_ms < 0 then DbM.abort"),
+    ("payments schedule: the job is stored as one that runs once",
+     "examples/payments/Shop/Domain.lean",
+     "{ id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }",
+     "{ id, key, work, due_ms := now_ms, every_ms := 0, created_at_ms := now_ms }"),
+    ("payments schedule: the job is stored with other work", "examples/payments/Shop/Domain.lean",
+     "{ id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }",
+     "{ id, key, work := \"\", due_ms := now_ms, every_ms, created_at_ms := now_ms }"),
+    ("payments schedule: the answer is that of an order placed",
+     "examples/payments/Shop/Domain.lean",
+     "      ShopError.jobError\n    return .noted", "      ShopError.jobError\n    return .placed"),
+    ("payments charge done: Stripe's id on the order is written over by the key",
+     "examples/payments/Shop/Jobs.lean",
+     "      if o.stripeChargeId.isNone then", "      if o.stripeChargeId.isNone || true then"),
+    ("payments charge done: the key is not saved on the order", "examples/payments/Shop/Jobs.lean",
+     "        ShopDb.ordersRef.replace_\n"
+     "          { o with stripeChargeId := some (Stripe.jobKey config.name j.run) }",
+     "        pure ()"),
+    ("payments charge answered: Stripe's id is not saved on the order",
+     "examples/payments/Shop/Jobs.lean",
+     "    | some o => ShopDb.ordersRef.replace_ { o with stripeChargeId := some intent }",
+     "    | some _ => pure ()"),
+    ("payments charge answered: a payment made marks the order paid",
+     "examples/payments/Shop/Jobs.lean",
+     "{ o with stripeChargeId := some intent }",
+     "{ o with stripeChargeId := some intent, status := .paid }"),
+    ("payments classify: a 429 fails the charge", "examples/payments/Shop/Jobs.lean",
+     "    if status = 429 then .retry s!\"{status} {code}\" else .fatal s!\"{status} {code}\"",
+     "    if status = 429 then .fatal s!\"{status} {code}\" else .fatal s!\"{status} {code}\""),
+    ("payments classify: a rejection no attempt will mend is tried again",
+     "examples/payments/Shop/Jobs.lean",
+     "    if status = 429 then .retry s!\"{status} {code}\" else .fatal s!\"{status} {code}\"",
+     "    if status = 429 then .retry s!\"{status} {code}\" else .retry s!\"{status} {code}\""),
+    ("payments send: a charge is sent after Stripe may have forgotten its key",
+     "examples/payments/Shop/Jobs.lean",
+     "  if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms then",
+     "  if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms || true then"),
+    ("payments send: the time is counted from the attempt, not from the order",
+     "examples/payments/Shop/Jobs.lean",
+     "  if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms then",
+     "  if Stripe.sendable config.key_ms (min now_ms call.work.placed_ms.toNatClampNeg + now_ms - call.work.placed_ms.toNatClampNeg) now_ms then"),
+    ("payments send: every order's charge is sent under one key",
+     "examples/payments/Shop/Jobs.lean",
+     "    .send (Stripe.jobKey config.name call.run) (config.create call.work)",
+     "    .send (Stripe.jobKey config.name { call.run with job := 0 }) (config.create call.work)"),
+    ("payments send: the payment asked is of another amount", "examples/payments/Shop/Jobs.lean",
+     "  { amount := c.amount.toNatClampNeg, currency", "  { amount := c.amount.toNatClampNeg + 1, currency"),
+    ("payments send: an attempt given up is tried again", "examples/payments/Shop/Jobs.lean",
+     "def expired : Stripe.Answer := .rejected 400 \"idempotency_key_expired\"",
+     "def expired : Stripe.Answer := .rejected 429 \"idempotency_key_expired\""),
+    ("payments hook: another shop's payment is taken for this shop's",
+     "examples/payments/Shop/Jobs.lean",
+     "  if e.metadata.lookup \"shop\" = some config.name.val then",
+     "  if e.metadata.lookup \"shop\" = some config.name.val || true then"),
+
+    # examples/rookery: the commands `signUp`, `logIn`, `logOut`, `newToken`, `web` and `api`,
+    # with the session and the token that say whose a request is.
+    ("rookery signUp: a name taken is signed up again", "examples/rookery/Rookery/Domain.lean",
+     "  if existing?.isSome then DbM.abort .nameTaken\n", ""),
+    ("rookery signUp: an account past maxAccounts is made", "examples/rookery/Rookery/Domain.lean",
+     "  if config.maxAccounts ≤ count then DbM.abort .accountsFull",
+     "  if config.maxAccounts < count then DbM.abort .accountsFull"),
+    ("rookery signUp: a new account has a token the API takes",
+     "examples/rookery/Rookery/Domain.lean",
+     "{ name := n, hash, bot, token := 0, lastSeq := 0 }",
+     "{ name := n, hash, bot, token := 1, lastSeq := 0 }"),
+    ("rookery signUp: the hash stored is not the one given", "examples/rookery/Rookery/Domain.lean",
+     "{ name := n, hash, bot, token := 0, lastSeq := 0 }",
+     "{ name := n, hash := \"\", bot, token := 0, lastSeq := 0 }"),
+    ("rookery logIn: a password checked against a hash since replaced logs in",
+     "examples/rookery/Rookery/Domain.lean",
+     "  if found.map (·.hash) = stored then return found else DbM.abort .staleHash",
+     "  if found.map (·.hash) = stored || true then return found else DbM.abort .staleHash"),
+    ("rookery logIn: a locked account logs in", "examples/rookery/Rookery/Domain.lean",
+     "      DbM.abort .locked", "      Pure.pure ()"),
+    ("rookery logIn: a wrong password is not counted", "examples/rookery/Rookery/Domain.lean",
+     "      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n at_s\n", ""),
+    ("rookery logIn: a wrong password opens a session", "examples/rookery/Rookery/Domain.lean",
+     "      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n at_s\n"
+     "      return .refused",
+     "      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n at_s\n"
+     "      return .loggedIn (← openSessionTxn config at_s n) at_s"),
+    ("rookery logIn: the answer names another session than the one opened",
+     "examples/rookery/Rookery/Domain.lean",
+     "      return .loggedIn sid at_s", "      return .loggedIn (sid + 1) at_s"),
+    ("rookery logIn: the new hash is not stored", "examples/rookery/Rookery/Domain.lean",
+     "        RookeryDb.membersRef.replace_ { m with hash }", "        Pure.pure ()"),
+    ("rookery logIn: the session is opened for another account",
+     "examples/rookery/Rookery/Domain.lean",
+     "Auth.Rows.Sessions.create RookeryDb.sessionsRef id n at_s",
+     "Auth.Rows.Sessions.create RookeryDb.sessionsRef id \"\" at_s"),
+    ("rookery logIn: sessions past maxSessions stay open", "examples/rookery/Rookery/Domain.lean",
+     "(oldest.take (open_.length - config.maxSessions))", "(oldest.take 0)"),
+    ("rookery logIn: the newest session is closed, not the oldest",
+     "examples/rookery/Rookery/Domain.lean",
+     "older (a.started_s, a.id) (b.started_s, b.id)", "older (b.started_s, b.id) (a.started_s, a.id)"),
+    ("rookery session: another account's session is taken", "examples/rookery/Rookery/Domain.lean",
+     "    if r.user = n then\n"
+     "      return (← Auth.Rows.Sessions.accepts config.sessions RookeryDb.sessionsRef sid at_s) == some n",
+     "    if r.user = n || true then\n"
+     "      return (← Auth.Rows.Sessions.accepts config.sessions RookeryDb.sessionsRef sid at_s).isSome"),
+    ("rookery logOut: the session stays open", "examples/rookery/Rookery/Domain.lean",
+     "    Auth.Rows.Sessions.close RookeryDb.sessionsRef sid\n    return true", "    return true"),
+    ("rookery newToken: the token is not stored", "examples/rookery/Rookery/Domain.lean",
+     "      RookeryDb.membersRef.replace_ { m with token := next }\n", ""),
+    ("rookery newToken: the answer is the token before", "examples/rookery/Rookery/Domain.lean",
+     "      return some next", "      return some m.token"),
+    ("rookery newToken: a token is made without a session", "examples/rookery/Rookery/Domain.lean",
+     "  if ← sessionTxn config at_s n sid then\n    match ← RookeryDb.membersRef.get n with",
+     "  if (fun _ => true) (← sessionTxn config at_s n sid) then\n    match ← RookeryDb.membersRef.get n with"),
+    ("rookery web: an action is done without a session", "examples/rookery/Rookery/Domain.lean",
+     "  if ← sessionTxn config at_s n sid then\n    return some (← actTxn config at_s n op)",
+     "  if (fun _ => true) (← sessionTxn config at_s n sid) then\n    return some (← actTxn config at_s n op)"),
+    ("rookery post: a post past the window's limit is taken",
+     "examples/rookery/Rookery/Domain.lean",
+     "  if config.maxPerWindow.toInt.toNat ≤ count then return .rateLimited",
+     "  if config.maxPerWindow.toInt.toNat < count then return .rateLimited"),
+    ("rookery post: a post is not counted in its window", "examples/rookery/Rookery/Domain.lean",
+     "count := Int64.ofNat (count + 1) }", "count := Int64.ofNat count }"),
+    ("rookery post: the post is stored under another author",
+     "examples/rookery/Rookery/Domain.lean",
+     "{ author := n, id, body, posted_s := at_s }", "{ author := \"\", id, body, posted_s := at_s }"),
+    ("rookery post: the post stored has another text", "examples/rookery/Rookery/Domain.lean",
+     "{ author := n, id, body, posted_s := at_s }", "{ author := n, id, body := \"\", posted_s := at_s }"),
+    ("rookery post: the answer names another post", "examples/rookery/Rookery/Domain.lean",
+     "    return .posted id", "    return .posted (id + 1)"),
+    ("rookery post: an account that is not there posts", "examples/rookery/Rookery/Domain.lean",
+     "  if member?.isNone then return .noSuchAccount\n", ""),
+    ("rookery delete: an account deletes another's post", "examples/rookery/Rookery/Domain.lean",
+     "  if ← RookeryDb.postsRef.delete (n, postId) then return .deleted",
+     "  if (← RookeryDb.postsRef.deleteWhereCount (posts.col.id.eq postId)) > 0 then return .deleted"),
+    ("rookery delete: the post stays", "examples/rookery/Rookery/Domain.lean",
+     "  if ← RookeryDb.postsRef.delete (n, postId) then return .deleted",
+     "  if ← RookeryDb.postsRef.contains (n, postId) then return .deleted"),
+    ("rookery delete: a post that is not the account's is answered deleted",
+     "examples/rookery/Rookery/Domain.lean",
+     "  else return .notYours", "  else return .deleted"),
+    ("rookery follow: an account that is not there is followed",
+     "examples/rookery/Rookery/Domain.lean",
+     "  if me?.isNone || target?.isNone then return .noSuchAccount\n", ""),
+    ("rookery follow: a follow past the limit is taken", "examples/rookery/Rookery/Domain.lean",
+     "  if current.length ≥ maxFollowed then return .followLimit",
+     "  if current.length > maxFollowed then return .followLimit"),
+    ("rookery follow: the follow is stored the other way round",
+     "examples/rookery/Rookery/Domain.lean",
+     "{ follower := n, followee := whom }", "{ follower := whom, followee := n }"),
+    ("rookery follow: nothing is stored", "examples/rookery/Rookery/Domain.lean",
+     "  RookeryDb.followsRef.insert_ { follower := n, followee := whom }\n", ""),
+    ("rookery unfollow: another account's follow is removed",
+     "examples/rookery/Rookery/Domain.lean",
+     "  RookeryDb.followsRef.delete_ (n, whom)", "  RookeryDb.followsRef.delete_ (whom, n)"),
+    ("rookery unfollow: nothing is removed", "examples/rookery/Rookery/Domain.lean",
+     "  RookeryDb.followsRef.delete_ (n, whom)\n", ""),
+    ("rookery api: an account with no token is reached with token zero",
+     "examples/rookery/Rookery/Domain.lean",
+     ".filter fun m => m.token ≠ 0 ∧ token = m.token", ".filter fun m => token = m.token"),
+    ("rookery api: any token is taken", "examples/rookery/Rookery/Domain.lean",
+     ".filter fun m => m.token ≠ 0 ∧ token = m.token",
+     ".filter fun m => m.token ≠ 0 ∧ (token = m.token ∨ True)"),
+    ("rookery api: a change numbered below the last is taken",
+     "examples/rookery/Rookery/Domain.lean",
+     "    if seq < m.lastSeq then DbM.abort .staleSeq",
+     "    if seq < m.lastSeq && false then DbM.abort .staleSeq"),
+    ("rookery api: the number of the last change is not stored",
+     "examples/rookery/Rookery/Domain.lean",
+     "      RookeryDb.membersRef.replace_ { m with lastSeq := seq }\n", ""),
+    ("rookery api: another action under a number used is answered as the first",
+     "examples/rookery/Rookery/Domain.lean",
+     "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
+    ("rookery api: a change is recorded under another account's key",
+     "examples/rookery/Rookery/Domain.lean",
+     "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf \"\" seq) op.text (do"),
+
+    # examples/site has no store and no command; its one write is the theme's cookie.
+    ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
+     "      let next : SessionPrefs := { theme := cur.theme.toggle }",
+     "      let next : SessionPrefs := { theme := cur.theme }"),
+    ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
+     "      return writePrefsCookie keys origin ctx.arrived_s next (.html (HomePage next).document),",
+     "      return (fun _ r => r) (writePrefsCookie keys origin ctx.arrived_s next) (.html (HomePage next).document),"),
+    ("site theme: the dark theme is read back as the light one", "examples/site/Site/Web.lean",
+     "  else if b == ⟨#[1]⟩ then some { theme := .dark }",
+     "  else if b == ⟨#[1]⟩ then some { theme := .light }"),
+]
+
+# Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
+TESTED = {
+    "payments place: a key used again for another amount is answered as before":
+        "`placeOrder_payload_mismatch` assumes the two fingerprints differ: that `placeHash` "
+        "tells two payloads apart is that two decimal numbers around a colon can be split, a "
+        "proof about text longer than any the shop has",
+    "rookery logIn: the newest session is closed, not the oldest":
+        "`logIn_commits` leaves open which sessions a log-in at the limit closes: "
+        "the order is a merge sort of a scan, with no lemma about either",
+    "site theme: the theme is not switched":
+        "the site has no store and no command: a theorem of `POST /theme` is a run of the "
+        "router in `Http.Loopback`, as long again as `home_renders`",
+    "site theme: the cookie is not written":
+        "as the mutant before: the cookie is set by a handler only a run of the router reaches",
+}
+
+LIMIT_S = dict(build=1800, test=600)
+
+
+def app_of(path):
+    """The application's directory: `examples/<name>`."""
+    return "/".join(path.split("/")[:2])
+
+
+def declaration(lines, number):
+    """The declaration or command that holds line `number` (from 1) of `lines`: `theorem
+    say_visible`, or `gate Chat.say_visible` for a `#print axioms` of the axiom gate."""
+    for text in reversed(lines[:number]):
+        if m := re.search(r"#print axioms (\S+)", text):
+            return f"gate {m.group(1)}"
+        if m := mutants.DECLARATION.match(text):
+            name = re.match(r"\s*([^\s:({\[]+)", text[m.end():])
+            return f"{m.group(1)} {name.group(1)}" if name else m.group(1)
+    return "no declaration"
+
+
+def build_verdict(code, out, limit_s, read=lambda path: []):
+    """How a build of a mutant ended: `passed`; `proved` at a Lean error in `Proofs/`, with the
+    first place and each declaration that stopped building (`read` gives a file's lines);
+    `tested` at one in `Tests/`; `invalid` at one in the application's own code; and `error`
+    when the build fails with no Lean error at a line or for a reason of the machine, which is
+    no kill."""
+    if code is None:
+        return "error", f"the build had not ended after {limit_s} s"
+    if code == 0:
+        return "passed", "builds"
+    if code < 0 or code > 128:
+        return "error", f"the build was stopped by a signal (code {code})"
+    if infra := INFRASTRUCTURE.search(out):
+        return "error", f"the build failed on the machine ({infra.group(0)})"
+    places = sorted({(p, int(n)) for p, n in LEAN_ERROR.findall(out)})
+    if not places:
+        errors = [t.strip() for t in out.splitlines() if "error" in t]
+        return "error", ("the build failed with no Lean error at a line"
+                         f" ({errors[0] if errors else 'nothing reported'})")
+    for p, n in places:
+        if not p.startswith(("Proofs/", "Tests/")):
+            return "invalid", f"{p}:{n} does not build: it is no mutant"
+    p, n = places[0]
+    if not p.startswith("Proofs/"):
+        return "tested", f"{p}:{n} does not build"
+    stopped = list(dict.fromkeys(declaration(read(q), k) for q, k in places
+                                 if q.startswith("Proofs/")))
+    more = f", and {len(stopped) - 1} more ({', '.join(stopped[1:])})" if stopped[1:] else ""
+    return "proved", f"{p}:{n}, {stopped[0]}{more}"
+
+
+def test_verdict(how, word):
+    """The verdict of `mutants.verdict` on the tests, as this gate names it."""
+    return {"failed": "tested", "passed": "survived"}.get(how, how), word
+
+
+def verdict(app):
+    """How the application in `app` ends as its code now is: its proofs, then its tests."""
+    def read(path):
+        try:
+            return pathlib.Path(app, path).read_text().splitlines()
+        except OSError:
+            return []
+    for target in ("+Proofs.Axioms", "check"):
+        code, out = sh(f"lake build {target}", app, LIMIT_S["build"])
+        how, word = build_verdict(code, out, LIMIT_S["build"], read)
+        if how != "passed":
+            return how, word
+    return test_verdict(*mutants.verdict(dict(cwd=app, build="true", run="lake test",
+                                              limit_s=LIMIT_S["test"])))
+
+
+WORDS = {
+    "proved": "proved  ", "tested": "tested  ", "unlisted": "UNLISTED", "listed": "LISTED  ",
+    "survived": "SURVIVED", "invalid": "INVALID ", "stale": "STALE   ", "hung": "HUNG    ",
+    "crashed": "CRASHED ", "error": "ERROR   ", "missing": "MISSING ",
+}
+
+
+def gate(entries, verdicts, tested, names=None):
+    """The lines of the report, the count of each verdict for each application, and whether the
+    gate fails. `verdicts` gives a mutant's name its (how, word); a `tested` mutant that `tested`
+    does not list is `unlisted`, and one it lists that a proof kills is `listed`: both fail, as
+    does every verdict but `proved` and `tested`, and a name `tested` lists that is not among
+    `names`, every mutant's (those of `entries` unless given)."""
+    lines, counts, failed = [], {}, False
+    for name, path, *_ in entries:
+        how, word = verdicts.get(name, ("missing", "no verdict"))
+        if how == "tested" and name not in tested:
+            how, word = "unlisted", f"{word}; no proof fails, and TESTED does not list it"
+        elif how == "tested":
+            word = f"{word}; listed: {tested[name]}"
+        elif how == "proved" and name in tested:
+            how, word = "listed", f"{word}; a proof fails, so it is not for TESTED"
+        row = counts.setdefault(app_of(path), {})
+        row[how] = row.get(how, 0) + 1
+        failed = failed or how not in ("proved", "tested")
+        lines.append(f"{WORDS[how]} {name}: {word}")
+    for name in tested:
+        if name not in (names or {name for name, *_ in entries}):
+            failed = True
+            lines.append(f"UNKNOWN  {name}: TESTED lists it, and it is no mutant")
+    return lines, counts, failed
+
+
+def table(counts):
+    """The report's table: for each application its mutants, those a proof kills, those only a
+    test kills, and those nothing kills; anything else is a problem of the run."""
+    columns = ("mutants", "killed by proofs", "killed by tests (listed)", "survive all", "other")
+    total = {}
+    for row in counts.values():
+        for how, n in row.items():
+            total[how] = total.get(how, 0) + n
+    rows = []
+    for app, row in [*counts.items(), ("total", total)]:
+        n = sum(row.values())
+        kept = (row.get("proved", 0), row.get("tested", 0), row.get("survived", 0))
+        rows.append((app.removeprefix("examples/"), n, *kept, n - sum(kept)))
+    width = max(len(r[0]) for r in rows)
+    return [" " * width + "".join(f"  {c}" for c in columns)] + [
+        f"{r[0]:<{width}}" + "".join(f"  {v:>{len(c)}}" for v, c in zip(r[1:], columns))
+        for r in rows]
+
+
+def report(entries, verdicts):
+    """Prints the verdicts and the table, and exits as the gate does."""
+    lines, counts, failed = gate(entries, verdicts, TESTED, {name for name, *_ in MUTANTS})
+    print("\n".join(lines + table(counts)))
+    sys.exit(1 if failed else 0)
+
+
+def run(app, entries, save):
+    """The verdicts of the mutants of one application, after its baseline; `save` is given
+    the report so far."""
+    found = {"baseline": [], "verdicts": {}}
+    how, word = verdict(app)
+    print(f"baseline {app}: {word}", file=sys.stderr, flush=True)
+    if how != "survived":
+        found["baseline"].append(f"{app} as it is: {word}")
+        save(found)
+        return found
+    for name, path, old, new in entries:
+        file = pathlib.Path(path)
+        source = file.read_text()
+        if source.count(old) != 1:
+            how, word = "stale", f"the text to change is not in {path} exactly once"
+        else:
+            with mutated(file, source.replace(old, new)):
+                how, word = verdict(app)
+        found["verdicts"][name] = (how, word)
+        save(found)
+        print(f"{WORDS[how]} {name}: {word}", file=sys.stderr, flush=True)
+    sh("lake build +Proofs.Axioms check", app, LIMIT_S["build"])
+    return found
+
+
+def run_apart(apps, wanted, jobs):
+    """The same, `jobs` applications at once, each in a process of its own. A run that is
+    stopped stops them, and each writes back the file it mutated."""
+    children, stopping = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        def one(app):
+            file = pathlib.Path(tmp, app.replace("/", "-") + ".json")
+            if not stopping:
+                children.append(subprocess.Popen(
+                    [sys.executable, __file__, *wanted, "--only", app, "--json", str(file)]))
+                children[-1].wait()
+            if not file.exists():
+                return {"baseline": [f"{app}: its run ended with no report"], "verdicts": {}}
+            return json.loads(file.read_text())
+        pool = concurrent.futures.ThreadPoolExecutor(jobs)
+        try:
+            return list(pool.map(one, apps))
+        finally:
+            stopping.append(True)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+            for child in children:
+                child.wait()
+
+
+def main():
+    args = sys.argv[1:]
+    if {"--help", "-h"} & set(args):
+        print(__doc__.strip())
+        return
+    mutants.stop_on_signals()
+    value = {}
+    for flag in ("--jobs", "--json", "--only"):
+        if flag in args:
+            k = args.index(flag)
+            if k + 1 == len(args):
+                sys.exit(f"{flag} needs a value")
+            value[flag] = args.pop(k + 1)
+            args.pop(k)
+    unknown = [a for a in args if a.startswith("-") and a != "--list"]
+    if unknown:
+        sys.exit(f"unknown option {unknown[0]}: see --help")
+    wanted = [a for a in args if not a.startswith("--")]
+    chosen = [m for m in MUTANTS if not wanted or any(w in m[0] for w in wanted)]
+    chosen = [m for m in chosen if value.get("--only", app_of(m[1])) == app_of(m[1])]
+    if not chosen:
+        sys.exit("no mutant is chosen")
+    if "--list" in args:
+        for name, path, *_ in chosen:
+            print(f"{name}\n    {path}")
+        print(f"{len(chosen)} mutants")
+        return
+    apps = list(dict.fromkeys(app_of(m[1]) for m in chosen))
+
+    def save(found):
+        if "--json" in value:
+            pathlib.Path(value["--json"]).write_text(json.dumps(found, indent=1) + "\n")
+
+    jobs = int(value.get("--jobs", 1))
+    if jobs > 1 and len(apps) > 1:
+        reports = run_apart(apps, wanted, jobs)
+    else:
+        reports = [run(app, [m for m in chosen if app_of(m[1]) == app], save) for app in apps]
+    if "--json" in value:
+        return
+    baseline = [b for r in reports for b in r["baseline"]]
+    if baseline:
+        sys.exit("\n".join(f"BASELINE {b}" for b in baseline))
+    report(chosen, {name: tuple(v) for r in reports for name, v in r["verdicts"].items()})
+
+
+if __name__ == "__main__":
+    main()
