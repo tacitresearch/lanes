@@ -122,8 +122,11 @@ decreasing_by
 
 /-- Insert `(due, value)` in O(log n) time. -/
 @[no_expose] def push (q : TimerQueue α) (due : Nat) (value : α) : TimerQueue α :=
+  -- The size is read before the push: reading `q.heap` after it would keep the old array
+  -- alive, and the push would copy the whole heap.
+  let n := q.heap.size
   let a := q.heap.push ⟨due, value⟩
-  ⟨siftUp a q.heap.size (by simp [a])⟩
+  ⟨siftUp a n (by simp [a, n])⟩
 
 /-- Remove and return a minimum-deadline entry in O(log n) time, or `none` if empty. -/
 @[no_expose] def pop? (q : TimerQueue α) : Option (Entry α × TimerQueue α) :=
@@ -181,16 +184,18 @@ theorem size_pop? {q q' : TimerQueue α} {e : Entry α} (h : q.pop? = some (e, q
     · cases h; simp [size, size_siftDown]; omega
   · cases h
 
+/-- Looks at the earliest entry before popping it, so `q` is not held across `pop?`: the heap
+stays unshared and `pop?` updates it in place rather than copying it each call. -/
 private def popDueAux (now : Nat) (q : TimerQueue α) (acc : List (Entry α)) :
     List (Entry α) × TimerQueue α :=
-  match h : q.pop? with
-  | none => (acc.reverse, q)
-  | some (e, q') =>
-    if e.due ≤ now then
+  if q.peek?.any (·.due ≤ now) then
+    match h : q.pop? with
+    | none => (acc.reverse, empty)
+    | some (e, q') =>
       have : q'.size < q.size := by have := size_pop? h; omega
       popDueAux now q' (e :: acc)
-    else
-      (acc.reverse, q)
+  else
+    (acc.reverse, q)
 termination_by q.size
 
 /-- Drain all entries with `due ≤ now` in non-decreasing `due` order. -/
@@ -599,15 +604,18 @@ theorem WellFormed.pop? {q q' : TimerQueue α} {e : Entry α} (hwf : q.WellForme
       exact hwf i (by omega) hi0
   · cases h
 
-theorem pop?_min {q q' : TimerQueue α} {e : Entry α} (hwf : q.WellFormed)
-    (h : q.pop? = some (e, q')) : ∀ x ∈ q.toList, e.due ≤ x.due := by
-  apply hwf.min_le
+theorem peek?_of_pop? {q q' : TimerQueue α} {e : Entry α} (h : q.pop? = some (e, q')) :
+    q.peek? = some e := by
   unfold TimerQueue.pop? at h
   split at h
   · rename_i h0
     dsimp only at h
     split at h <;> cases h <;> simp [peek?, h0]
   · cases h
+
+theorem pop?_min {q q' : TimerQueue α} {e : Entry α} (hwf : q.WellFormed)
+    (h : q.pop? = some (e, q')) : ∀ x ∈ q.toList, e.due ≤ x.due :=
+  hwf.min_le (peek?_of_pop? h)
 
 private theorem popDueAux_spec (now : Nat) (q : TimerQueue α) (acc : List (Entry α))
     (hwf : q.WellFormed)
@@ -640,24 +648,25 @@ private theorem popDueAux_spec (now : Nat) (q : TimerQueue α) (acc : List (Entr
     rw [popDueAux]
     cases hpop : q.pop? with
     | none =>
+      have hzero : q.heap.size = 0 := by
+        unfold TimerQueue.pop? at hpop
+        split at hpop
+        · dsimp only at hpop; split at hpop <;> cases hpop
+        · omega
+      have hpeek : q.peek? = none := by simp [peek?, hzero]
+      have hnil : q.toList = [] := List.eq_nil_of_length_eq_zero (by simpa [toList] using hzero)
+      simp only [hpeek, Option.any_none, Bool.false_eq_true, ↓reduceIte]
       refine ⟨hwf, fun e he => hacc_le e (List.mem_reverse.mp he), ?_, List.Perm.refl _, hacc_sorted⟩
       intro e he
-      exfalso
-      unfold TimerQueue.pop? at hpop
-      split at hpop
-      · dsimp only at hpop; split at hpop <;> cases hpop
-      · rename_i h0
-        have hzero : q.heap.size = 0 := by omega
-        have hnil : q.toList = [] := List.eq_nil_of_length_eq_zero (by simpa [toList] using hzero)
-        rw [hnil] at he; cases he
+      rw [hnil] at he; cases he
     | some pair =>
       obtain ⟨e, q'⟩ := pair
-      dsimp only
-      split
-      · rename_i hdue
+      have hpeek := peek?_of_pop? hpop
+      have hmin := pop?_min hwf hpop
+      by_cases hdue : e.due ≤ now
+      · simp only [hpeek, Option.any_some, decide_eq_true hdue, ↓reduceIte]
         have hsz : q'.size < k := by have := size_pop? hpop; omega
         have hwf' := hwf.pop? hpop
-        have hmin := pop?_min hwf hpop
         have hperm := perm_pop? hpop
         have he_mem : e ∈ q.toList := hperm.symm.subset List.mem_cons_self
         have hacc_le' : ∀ x ∈ e :: acc, x.due ≤ now := by
@@ -685,8 +694,7 @@ private theorem popDueAux_spec (now : Nat) (q : TimerQueue α) (acc : List (Entr
           simp only [List.reverse_cons, List.append_assoc, List.singleton_append]
           exact hperm.append_left _
         exact hstep.trans h4
-      · rename_i hgt
-        have hmin := pop?_min hwf hpop
+      · simp only [hpeek, Option.any_some, decide_eq_false hdue, Bool.false_eq_true, ↓reduceIte]
         refine ⟨hwf, fun x hx => hacc_le x (List.mem_reverse.mp hx), fun x hx => ?_,
           List.Perm.refl _, hacc_sorted⟩
         have := hmin x hx

@@ -120,7 +120,9 @@ structure StreamTable where
 namespace Shell
 
 def heapPush (h : Array (Nat × Nat)) (item : Nat × Nat) : Array (Nat × Nat) :=
-  siftUp h.size (h.push item) h.size
+  -- The size is read before the push, so the push does not copy a still-referenced heap.
+  let n := h.size
+  siftUp n (h.push item) n
 where
   siftUp : Nat → Array (Nat × Nat) → Nat → Array (Nat × Nat)
     | 0, a, _ => a
@@ -162,9 +164,11 @@ where
       match h[0]? with
       | some (dueAt, _) =>
         if dueAt < now then
+          -- `h` is not mentioned past `heapPop`, so the pop updates the heap in place. A heap with
+          -- a first entry always pops.
           match heapPop h with
           | some ((_, c), rest) => go fuel rest (acc.push c)
-          | none => (acc, h)
+          | none => (acc, #[])
         else (acc, h)
       | none => (acc, h)
 
