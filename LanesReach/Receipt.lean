@@ -138,6 +138,8 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   let mut out : Array String := #[]
   let bypasses := facts.writeBypasses gated
   let unproved := facts.unprovedSpecs analysis gated
+  let migrations := facts.rowMigrations analysis gated
+  let unkept := facts.unkeptMigrations analysis gated
   let unrun := analysis.unrun.toList
 
   out := out.push s!"# Lanes Verification Receipt: `{appName}` (`{dir}`)"
@@ -147,6 +149,7 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   out := out.push s!"- `proved-runs` findings: **{unrun.length}**"
   out := out.push s!"- Write-set bypasses: **{bypasses.size}**"
   out := out.push s!"- Unproved `App.Spec`s: **{unproved.size}**"
+  out := out.push s!"- Row-changing migrations with no `Migration.Keeps`: **{unkept.size}**"
   out := out.push ""
 
   -- 1. Closed write alphabet (App.Spec definitions reached from main)
@@ -184,6 +187,20 @@ def render (root : System.FilePath) (dir : String) (appName : String) (gated : L
   else
     for b in bypasses do
       out := out.push s!"- **BYPASS**: `{b.caller}` directly references `{b.target}`"
+  out := out.push ""
+
+  -- Migrations run at start, outside the alphabet.
+  out := out.push "### Migrations (run at start, outside `App.Spec`)"
+  if migrations.isEmpty then
+    out := out.push "- No reached definition changes or drops rows in a migration."
+  else
+    for mig in migrations do
+      let opNames := ", ".intercalate (mig.ops.toList.map fun o => s!"`{o}`")
+      let raw := if mig.ops.any rawMigrations.contains then
+        " — **raw SQL**: its text is compared with its Lean function by tests only" else ""
+      let kept := if mig.keptBy.isEmpty then "**no `Migration.Keeps`**"
+        else "kept by " ++ ", ".intercalate (mig.keptBy.toList.map fun t => s!"`{t}`")
+      out := out.push s!"- `{mig.definition}`: {opNames}; {kept}{raw}"
   out := out.push ""
 
   -- 2. HTTP surface (routers / sub-routers reached from main)

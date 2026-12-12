@@ -63,8 +63,9 @@ A property of a deployed application rests on three things, and is as strong as 
    at-most-once effects, read confidentiality, migration safety. Lanes gives the tactic (`db_wp`)
    and the lifting theorems; the content is yours. The guarantee is the statement you wrote and
    nothing more: an application with no `Proofs/` has none of these, an invariant that a command
-   keeps by doing nothing is kept, and a migration is outside the proved write set unless you
-   prove `Migration.Keeps` for it.
+   keeps by doing nothing is kept, and a migration is outside the proved write set, so
+   `lanesReach --app` fails one that changes or drops rows until a gated theorem states
+   `Migration.Keeps` of it, for the invariant you chose.
 3. **What both rest on, tested or assumed.** That the runtime performs what the pure logic
    decides (`TRUSTED.md`); that the SQL text Lanes sends means on PostgreSQL and SQLite what the
    model says, checked against the real engines on generated calls (`oracles/README.md`); that
@@ -202,8 +203,10 @@ against a model of the store and its faults, not against the IO runtime or a rea
    files `TRUSTED.md` lists: IO, C, and the pure modules it names as tested and not proved, such
    as SQL text generation. Other pure code is proved or tested, and not every definition has a
    theorem. `lake exe lanesReach --app` checks that proved definitions run from `main`
-   and that the application's code names no store, driver or server API outside `App.Spec`. It
-   does not check migrations, which run at start outside the proved write set.
+   and that the application's code names no store, driver or server API outside `App.Spec`.
+   Migrations run at start outside that write set: it requires a gated `Migration.Keeps`
+   theorem about each one that changes or drops rows, and does not judge which invariant the
+   theorem names.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).

@@ -469,7 +469,18 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && siteFacts.unprovedSpecs ofSite [ns ++ `orphan_eq] (specHead := `Nat)
             == #[ns ++ `page, ns ++ `start]
         && returnsHead specTy `Lanes.App.Spec
-        && !returnsHead (.const `Nat []) `Lanes.App.Spec)]
+        && !returnsHead (.const `Nat []) `Lanes.App.Spec),
+    ("unkept-migration flags a reached definition naming a row-changing operation unless a gated "
+      ++ "theorem naming `keeps` is about it, and nothing with no gate",
+      (siteFacts.unkeptMigrations ofSite [] (keeps := ns ++ `page) (ops := [ns ++ `client])).isEmpty
+        && (siteFacts.unkeptMigrations ofSite site.gated (keeps := ns ++ `orphan)
+              (ops := [ns ++ `client])).map (·.definition) == #[ns ++ `page]
+        && (siteFacts.unkeptMigrations ofSite site.gated (keeps := ns ++ `serve)
+              (ops := [ns ++ `client])).isEmpty
+        && (siteFacts.rowMigrations ofSite site.gated (keeps := ns ++ `serve)
+              (ops := [ns ++ `client]))
+            == #[⟨ns ++ `page, #[ns ++ `client], #[ns ++ `page_serve]⟩]
+        && (siteFacts.unkeptMigrations ofSite site.gated (ops := [ns ++ `step])).isEmpty)]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0),
         ("receipt parses TRUSTED.md sections and CLI flags",
           let parsed := Receipt.parseTrustedSections
@@ -515,6 +526,13 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
     findings := findings ++ [⟨file,
       s!"unproved-spec: `{c}` is reached from `main`, and no gated theorem names it",
       "unproved-spec", specsJson⟩]
+  for mig in facts.unkeptMigrations analysis package.gated do
+    let file := ((moduleOf facts.env mig.definition).map fun m => s!"{dir}/{modulePath m}").getD dir
+    let opNames := ", ".intercalate (mig.ops.toList.map fun o => s!"`{o}`")
+    findings := findings ++ [⟨file,
+      s!"unkept-migration: `{mig.definition}` names {opNames}, which changes rows outside \
+        `App.Spec`, and no gated theorem states `Migration.Keeps` of it; define the migration on \
+        its own and prove that it keeps the invariant", "unkept-migration", ""⟩]
   let unrun := analysis.unrun.toList
   let failed := unrun.length + findings.length
   if args.json then
