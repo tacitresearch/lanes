@@ -7,4 +7,4 @@ test that exercises it (`lanes lint --fix` updates line counts). `lanes lint` fa
 is not listed here.
 
 Nothing yet. The Lanes runtime and adapters this application runs on are listed in Lanes' own
-`TRUSTED.md`.
+`TRUST.md`.

@@ -19,7 +19,7 @@ Usage:
       Create a new application.
   lanes lint [--fix] [--json] [<path>]
       Check a project against the rules of Lanes (AGENTS.md), and the files derived from others.
-      --fix rewrites the derived files: the line counts of TRUSTED.md.
+      --fix rewrites the derived files: the line counts of TRUST.md.
       --json prints the findings as JSON, each with its kind: proof for a `sorry`, build for
       a build that failed, else check.
   lanes check [--json]
@@ -32,7 +32,7 @@ Usage:
       Print the total no committed file holds: trusted lines.
   lanes receipt [--app <dir>]
       Print a 1-page human-auditable verification receipt (App.Spec write set, routers, gated
-      theorem kernel types without tactic code, and reachable TRUSTED.md footprint).
+      theorem kernel types without tactic code, and reachable TRUST.md footprint).
   lanes schema <ddl|diff|check|help> [args...]
       Generate canonical DDL for built-in framework tables, diff SQL files, or validate
       migrations (including `-- lanes: no-transaction` directives for CONCURRENTLY).
@@ -41,7 +41,7 @@ Usage:
 /-- The total no committed file holds, since it would change with every item. -/
 def stats (root : System.FilePath) : IO UInt32 := do
   let (files, lines) ← Generated.trustedTotal root
-  IO.println s!"- Trusted code (TRUSTED.md): {Generated.withCommas lines} lines in {files} files"
+  IO.println s!"- Trusted code (TRUST.md): {Generated.withCommas lines} lines in {files} files"
   return 0
 
 /-- `lake test -- --json`, whose driver prints the results as JSON, on its last line that starts

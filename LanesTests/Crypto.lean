@@ -8,7 +8,7 @@ import Lanes
 SHA-256 against the examples of FIPS 180-4 (as NIST publishes them) and HMAC-SHA-256 against
 RFC 4231, each run on OpenSSL's and on the Lean reference; then the two compared on thousands
 of random inputs of every length around a block, which is what the trust in the binding rests on
-(`TRUSTED.md`). SHA-512 and SHA-384, pure Lean, against the same examples, as `openssl dgst`
+(`TRUST.md`). SHA-512 and SHA-384, pure Lean, against the same examples, as `openssl dgst`
 computes them. Argon2id has no reference: it is tested against RFC 9106's example, against
 hashes libsodium made when Lanes linked it, and for its properties.
 -/

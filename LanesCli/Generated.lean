@@ -7,7 +7,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 # What `lanes lint --fix` writes
 
 Text that is derived from other files, so that no one types it and two branches never edit it
-by hand: the line counts in `TRUSTED.md` (`` `path.lean`, N lines `` or `` `path.c`, N lines ``),
+by hand: the line counts in `TRUST.md` (`` `path.lean`, N lines `` or `` `path.c`, N lines ``),
 from the files, and the README's trusted-line total, the number `lanes stats` prints rounded to
 the nearest thousand.
 
@@ -88,13 +88,13 @@ def parseCount (after : String) : Option (Nat × String) := do
 def isTrustedSource (path : String) : Bool :=
   path.endsWith ".lean" || path.endsWith ".c" || path.endsWith ".h"
 
-/-- The `` `path.lean`, N lines ``, `` `path.c`, N lines `` and `` `path.h`, N lines `` entries of `TRUSTED.md`. -/
+/-- The `` `path.lean`, N lines ``, `` `path.c`, N lines `` and `` `path.h`, N lines `` entries of `TRUST.md`. -/
 def trustedSizes (trusted : String) : List (String × Nat) :=
   let parts := trusted.splitOn "`"
   (parts.zip (parts.drop 1)).filterMap fun (path, after) =>
     if isTrustedSource path then (parseCount after).map fun (n, _) => (path, n) else none
 
-/-- The `` `path`, third-party: what, SHA-256 `hex` `` entries of `TRUSTED.md`, each a path and
+/-- The `` `path`, third-party: what, SHA-256 `hex` `` entries of `TRUST.md`, each a path and
 its checksum: C vendored as its authors released it, trusted as theirs and not counted.
 `LanesTests/Sqlite/Binding.lean` checks each file against its checksum. -/
 def thirdParty (trusted : String) : List (String × String) :=
@@ -104,7 +104,7 @@ def thirdParty (trusted : String) : List (String × String) :=
         && after.endsWith " SHA-256 " && sum.length == 64 then some (path, sum)
     else none
 
-/-- `TRUSTED.md` with each entry's count replaced by `actual path`, where that is known. -/
+/-- `TRUST.md` with each entry's count replaced by `actual path`, where that is known. -/
 def rewriteSizes (trusted : String) (actual : String → Option Nat) : String :=
   let parts := trusted.splitOn "`"
   let fixed := (parts.zip ("" :: parts)).map fun (part, path) =>
@@ -133,25 +133,25 @@ def countless (trusted : String) : List String :=
     then some path else none
 
 def trustedPlan (root : System.FilePath) : IO Plan := do
-  let some trusted ← readIfExists (root / "TRUSTED.md") | return {}
+  let some trusted ← readIfExists (root / "TRUST.md") | return {}
   let mut actual : List (String × Nat) := []
   let mut problems : List Problem := (countless trusted).map fun path =>
-    ("TRUSTED.md", 1, "trusted-size", s!"`{path}` is listed with no line count: write `{path}`, N lines")
+    ("TRUST.md", 1, "trusted-size", s!"`{path}` is listed with no line count: write `{path}`, N lines")
   for (path, _) in trustedSizes trusted do
     match ← readIfExists (root / path) with
     | some text => actual := (path, lineCount text) :: actual
-    | none => problems := ("TRUSTED.md", 1, "trusted-size", s!"`{path}` does not exist") :: problems
+    | none => problems := ("TRUST.md", 1, "trusted-size", s!"`{path}` does not exist") :: problems
   let lookup := fun path => (actual.find? (·.1 == path)).map (·.2)
   let wrong := (trustedSizes trusted).filterMap fun (path, listed) =>
     (lookup path).bind fun n =>
       if n == listed then none else some s!"`{path}` has {n} lines, not {listed}"
-  let edits ← writeIfChanged root "TRUSTED.md" (rewriteSizes trusted lookup) "trusted-size"
+  let edits ← writeIfChanged root "TRUST.md" (rewriteSizes trusted lookup) "trusted-size"
     s!"{"; ".intercalate wrong}: run `lake exe lanes lint --fix`"
   return { edits, problems := problems.reverse }
 
-/-- The trusted files `TRUSTED.md` counts, and their lines as the files have them now. -/
+/-- The trusted files `TRUST.md` counts, and their lines as the files have them now. -/
 def trustedTotal (root : System.FilePath) : IO (Nat × Nat) := do
-  let some trusted ← readIfExists (root / "TRUSTED.md") | return (0, 0)
+  let some trusted ← readIfExists (root / "TRUST.md") | return (0, 0)
   let paths := (trustedSizes trusted).map (·.1) |>.eraseDups
   let mut total := 0
   for path in paths do

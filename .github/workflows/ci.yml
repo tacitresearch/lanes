@@ -116,7 +116,7 @@ jobs:
         with:
           path: .lake/build
           key: ${{ steps.lean.outputs.build-key }}
-      # Also fails on a stale generated file (the line counts of TRUSTED.md).
+      # Also fails on a stale generated file (the line counts of TRUST.md).
       - name: Lint
         run: lake exe lanes lint
       # The tests of proved-runs (AGENTS.md, "What `lanesReach` checks") and of twins. The examples'

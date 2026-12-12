@@ -502,7 +502,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && !returnsWrite (mkApp4 (.const `Lanes.Db.DbM []) (.const `Lanes.Db.Effect.read [])
               (.const `Nat []) (.const `Nat []) (.const `Nat [])))]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0),
-        ("receipt parses TRUSTED.md sections and CLI flags",
+        ("receipt parses TRUST.md sections and CLI flags",
           let parsed := Receipt.parseTrustedSections
             "## Web\n### Foo\n`Lanes/A.lean`, 10 lines\\\n`native/a.c`, 20 lines\n### Bar\n`Lanes/B.lean`, 5 lines\n"
           parsed == [("Foo", [("Lanes/A.lean", 10), ("native/a.c", 20)]), ("Bar", [("Lanes/B.lean", 5)])] &&

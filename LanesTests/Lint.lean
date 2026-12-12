@@ -24,7 +24,7 @@ def rules (report : Report) : List String :=
 
 def project (root : System.FilePath) : IO Unit := do
   write root "Shell.lean" (String.join (List.replicate 60 "-- a line\n"))
-  write root "TRUSTED.md" "| The shell | `Shell.lean`, 7 lines | |\n"
+  write root "TRUST.md" "| The shell | `Shell.lean`, 7 lines | |\n"
   write root "README.md" "Trusted code.\n"
 
 def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
@@ -32,7 +32,7 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let before ← lint root
   let fixed ← lint root { fix := true }
   let again ← lint root { fix := true }
-  let trusted ← read root "TRUSTED.md"
+  let trusted ← read root "TRUST.md"
   let readme ← read root "README.md"
   return [
     ("lint: a wrong count is reported", rules before == ["trusted-size"]),
@@ -210,7 +210,7 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
 
 
 def wordTests (root : System.FilePath) : IO (List (String × Bool)) := do
-  write root "TRUSTED.md" "| Counted | `Counted.lean`, 2 lines | |\nSee also `Named.lean`.\n"
+  write root "TRUST.md" "| Counted | `Counted.lean`, 2 lines | |\nSee also `Named.lean`.\n"
   write root "Counted.lean" "partial def f : Nat := f\nunsafe def g := 1\n"
   write root "Named.lean" "partial def f : Nat := f\n"
   write root "Words.lean" ("theorem a : True := by native_decide\ntheorem b : True := by bv_decide\n"
@@ -221,7 +221,7 @@ def wordTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "theorem h : False := Lean.ofReduceNat _ _ rfl\n")
   let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule)
   return [
-    ("lint trusted-listed: a trusted word is allowed where `TRUSTED.md` gives the file a line "
+    ("lint trusted-listed: a trusted word is allowed where `TRUST.md` gives the file a line "
         ++ "count, and not where it only names the file",
       found.filter (·.1 != "Words.lean") == [("Named.lean", 1, "trusted-listed")]),
     ("lint trusted-listed: `native_decide`, `bv_decide`, `+native`, `unreachable!`, "
@@ -357,7 +357,7 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "#print axioms Lanes.Area.unguarded\n"
     ++ "/-- info: 'Tests.Fixtures.App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Tests.Fixtures.App.safe\n")
   write root "app/Proofs/Axioms.lean" "/-- info: 'App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms App.safe\n"
-  write root "docs/CLAIMS.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. trusts: the shell\n"
+  write root "TRUST.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. trusts: the shell\n"
     ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
     ++ "- It is lost. proved: `Lanes.Area.lost`, `Area.kept`\n- It is bare. proved: none\n- It is open. not proved\n"
     ++ "- A comment is no gate. proved: `Lanes.Area.noted`, `Lanes.Area.blocked`\n"
@@ -369,11 +369,11 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "- Prose. What is proved holds, as `Lanes.Area.kept` says. proved: `Lanes.Area.kept`\n"
     ++ "- An error is no answer. proved: `Lanes.Area.missing`\n")
   let gateFindings := ((← lint root).findings.filter fun f =>
-    f.rule == "claims" && f.file.toString != "docs/CLAIMS.md").map fun f =>
+    f.rule == "claims" && f.file.toString != "TRUST.md").map fun f =>
       (f.file.toString, f.message)
   let claimsOf (root : System.FilePath) : IO (List (Nat × String)) := do
     return ((← lint root).findings.filter fun f =>
-      f.rule == "claims" && f.file.toString == "docs/CLAIMS.md").map fun f => (f.line, f.message)
+      f.rule == "claims" && f.file.toString == "TRUST.md").map fun f => (f.line, f.message)
   let claims ← claimsOf root
   IO.FS.removeFile (root / "app/Proofs/Axioms.lean")
   let ungated ← claimsOf root
@@ -450,9 +450,6 @@ def blockTests : IO (List (String × Bool)) := do
 
 def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let hsum := String.ofList (List.replicate 64 'a')
-  write root "TRUSTED.md" ("### Kept\n\n`native/ok.h`, 1 lines\n"
-    ++ s!"`native/vendor.h`, third-party: V 1.0, SHA-256 `{hsum}`\n\n"
-    ++ "## Assumptions\n\n- **Assumed.** Holds.\n")
   write root "native/ok.h" "int ok(void);\n"
   write root "native/vendor.h" "int vendor(void);\n"
   write root "native/unlisted.h" "int hidden(void);\n"
@@ -463,11 +460,14 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Imports.lean"
     ("import all Mathlib.Data.List\npublic import Mathlib.Tactic\n"
       ++ "public meta import all Cslib.Basic\n")
-  write root "docs/CLAIMS.md"
+  write root "TRUST.md"
     ("- Good. trusted: \"Kept\". trusts: \"Assumed\"\n"
       ++ "- Code quotes ok. trusts: `text COLLATE \"C\"` orders bytes\n"
       ++ "- Stale trusted. trusted: \"Missing Heading\"\n"
-      ++ "- Stale trusts. trusts: \"Gone\"\n")
+      ++ "- Stale trusts. trusts: \"Gone\"\n"
+      ++ "### Kept\n\n`native/ok.h`, 1 lines\n"
+      ++ s!"`native/vendor.h`, third-party: V 1.0, SHA-256 `{hsum}`\n\n"
+      ++ "## Assumptions\n\n- **Assumed.** Holds.\n")
   write root "App/Domain.lean"
     "import Lanes\nimport App.Web\nimport Lanes.Services.Postgres\n"
   write root "App/Web.lean"
@@ -481,7 +481,7 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let webFindings := found.filter (·.1 == "App/Web.lean")
   let tstFindings := found.filter (·.1 == "Tests/Web.lean")
   let hdrFindings := found.filter (·.1.endsWith ".h")
-  let claimFindings := found.filter (·.1 == "docs/CLAIMS.md")
+  let claimFindings := found.filter (·.1 == "TRUST.md")
   return [
     ("lint raw-strings: `r#\"...\"#` ignores backslashes and keeps code after it visible",
       rawFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "no-sorry")]),
@@ -493,13 +493,12 @@ def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && tstFindings.isEmpty),
     ("lint trusted-listed: unlisted `.h` is reported; counted and third-party `.h` pass",
       hdrFindings.map (fun x => (x.1, x.2.2.1)) == [("native/unlisted.h", "trusted-listed")]),
-    ("lint claims: quoted `TRUSTED.md` refs after `trusts:`/`trusted:` must exist; code-span quotes are ignored",
+    ("lint claims: quoted `TRUST.md` refs after `trusts:`/`trusted:` must exist; code-span quotes are ignored",
       claimFindings.map (fun x => (x.2.1, x.2.2.2)) == [
-        (3, "`\"Missing Heading\"` is not a heading or assumption in `TRUSTED.md`"),
-        (4, "`\"Gone\"` is not a heading or assumption in `TRUSTED.md`")])]
+        (3, "`\"Missing Heading\"` is not a heading or assumption in `TRUST.md`"),
+        (4, "`\"Gone\"` is not a heading or assumption in `TRUST.md`")])]
 
 def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) := do
-  write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
   write root "Shell.lean" "-- ok\n"
   write root "App/Interp.lean"
     ("def a := m!\"{sorry}\"\n"
@@ -540,17 +539,18 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
       ++ "/-- info: 'Lanes.M.b' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.M.b\n")
   write root "lakefile.lean"
     "lean_lib LanesTests where\n  globs := #[.submodules `LanesTests]\n"
-  write root "docs/CLAIMS.md"
+  write root "TRUST.md"
     ("- Multi ok. proved: `Lanes.M.a`,\n  `Lanes.M.b`.\n  tested: `LanesTests/Fake.lean`\n"
       ++ "- Multi missing. proved: `Lanes.M.a`,\n  `Lanes.M.missing`.\n  tested: `LanesTests/Fake.lean`\n"
       ++ "- Multi next line. proved:\n  `Lanes.M.a`, `Lanes.M.missing2`\n"
       ++ "- Next bullet `NotAClaim`.\n"
-      ++ "- Commented lakefile. proved: `Commented.th`\n")
+      ++ "- Commented lakefile. proved: `Commented.th`\n"
+      ++ "\n| Shell | `Shell.lean`, 1 lines |\n")
   let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
   let interpFindings := found.filter (·.1 == "App/Interp.lean")
   let seamEdgeLines := (found.filter fun f => f.1 == "App/SeamEdges.lean" && f.2.2.1 == "seams").map (·.2.1)
   let ioParenLines := (found.filter fun f => f.1 == "App/IO/Paren.lean" && f.2.2.1 == "seams").map (·.2.1)
-  let claimFindings := found.filter fun f => f.1 == "docs/CLAIMS.md" && f.2.2.1 == "claims"
+  let claimFindings := found.filter fun f => f.1 == "TRUST.md" && f.2.2.1 == "claims"
   let lakefileCommented := found.filter fun f => f.1 == "commented/Commented/Axioms.lean" && f.2.2.1 == "claims"
   return [
     ("lint splitComments: `m!\"{sorry}\"` and `f!\"{sorry}\"` are caught, literal text inside them is not",
@@ -579,7 +579,6 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
           == ["def", "classify", ":", "Nat"])]
 
 def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
-  write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
   write root "Shell.lean" "-- ok\n"
   write root "README.md" "Run `lake exe lanes stats` to check trusted lines.\n"
   write root "App/IO/Client.lean" "def f : Nat → Nat\n  | 0 => 0\n  | (x : Nat) => x\n"
@@ -593,7 +592,7 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Tabs.lean" "import\tMathlib.Tactic\n"
   write root "toml/lakefile.toml" "# [[lean_lib]]\n# globs = [\"Toml.+\"]\n[[lean_lib]]\nname = \"Other\"\n"
   write root "toml/Toml/Axioms.lean" "/-- info: 'Toml.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Toml.th\n"
-  write root "docs/CLAIMS.md" "- Toml commented. proved: `Toml.th`\n"
+  write root "TRUST.md" "- Toml commented. proved: `Toml.th`\n| Shell | `Shell.lean`, 1 lines |\n"
   let rep ← lint (root.toString ++ "/")
   let found := rep.findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
   let byFile (p : String) := (found.filter (·.1 == p)).map fun x => (x.2.1, x.2.2.1)
@@ -631,7 +630,7 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && byFile "App/Serve.lean" == [(2, "layering"), (3, "layering")]) ]
 
 def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bool)) := do
-  write root "TRUSTED.md" "| Shell | `Shell.lean`, 1 lines |\n"
+  write root "TRUST.md" "| Shell | `Shell.lean`, 1 lines |\n"
   write root "Shell.lean" "-- ok\n"
   write root "README.md" "Standalone app.\n"
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Proofs\"\nroots = [\"Proofs.Axioms\"]\n"
@@ -653,9 +652,9 @@ def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bo
   let broken ← lint root
   let found := broken.findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
   return [
-    ("lint claims without docs/CLAIMS.md: a valid built `Proofs/Axioms.lean` passes and `LanesCli/templates/` is skipped",
+    ("lint claims without TRUST.md: a valid built `Proofs/Axioms.lean` passes and `LanesCli/templates/` is skipped",
       clean.findings.isEmpty),
-    ("lint claims without docs/CLAIMS.md: catches `sorryAx` gates, missing answers, bare `#print axioms`, and unbuilt gate files",
+    ("lint claims without TRUST.md: catches `sorryAx` gates, missing answers, bare `#print axioms`, and unbuilt gate files",
       (found.filter (·.2.2.1 == "claims")) == [
         ("Proofs/Axioms.lean", 1, "claims", "the gate of `App.sorried` expects sorryAx"),
         ("Proofs/Axioms.lean", 1, "claims",

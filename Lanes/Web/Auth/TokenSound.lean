@@ -9,7 +9,7 @@ public import Lanes.Proof.Utf8
 import all Lanes.Web.Auth.Token
 
 /-!
-What signed tokens and form tokens accept, up to the one assumption `TRUSTED.md` makes of
+What signed tokens and form tokens accept, up to the one assumption `TRUST.md` makes of
 HMAC-SHA-256: that nobody without the key finds two messages with one tag. `verify` accepts
 exactly the tokens `Signer.sign` makes, before their expiry, with a key the keys name by its id
 (`verify_eq_some`); one made for another purpose passes only if two different messages have one
@@ -126,7 +126,7 @@ private theorem hex_inj {a b : ByteArray} (h : Bytes.hex a = Bytes.hex b) : a = 
   exact Option.some.inj this
 
 /-- A token signed for one purpose passes for another only if HMAC gives two different messages
-one tag, which `TRUSTED.md` assumes nobody without the key can bring about. -/
+one tag, which `TRUST.md` assumes nobody without the key can bring about. -/
 theorem verify_sign_other {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
     {purpose purpose' : Purpose} {payload payload' : String} {now_s expires_s : Nat}
     (hne : purpose.name ≠ purpose'.name)

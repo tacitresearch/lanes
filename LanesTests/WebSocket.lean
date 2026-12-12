@@ -8,7 +8,7 @@ import Lanes.Testing
 
 /-!
 WebSockets: frames, a connection's reading, and the session alone. No server runs a socket:
-WebSocket routes are not in v0.1 (`docs/CLAIMS.md`).
+WebSocket routes are not in v0.1 (`TRUST.md`).
 -/
 
 namespace LanesTests.WebSocket

@@ -1,8 +1,8 @@
 # Architecture
 
 How a request and its side effects move through Lanes, and how the repository's Lake libraries are
-layered. Verified claims and limits live in `docs/CLAIMS.md`, engineering rules in `AGENTS.md`, and
-every unproved runtime or C file in `TRUSTED.md`.
+layered. Verified claims, limits and every unproved runtime or C file live in `TRUST.md`, and engineering
+rules in `AGENTS.md`.
 
 ## Request & execution lifecycle
 

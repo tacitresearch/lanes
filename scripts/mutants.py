@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mutation gate for trusted code.
 
-Each mutant below breaks one duty of a file listed in TRUSTED.md. A check must fail on every
+Each mutant below breaks one duty of a file listed in TRUST.md. A check must fail on every
 one of them: a mutant that passes is a claim nothing checks. The check is `lanesTest` unless
 the entry names another as its fifth part (see `CHECKS`): `postgres` runs the same tests beside
 a PostgreSQL that `scripts/with-postgres` makes, so it needs PostgreSQL's binaries, which the
@@ -37,7 +37,7 @@ on: the mutant is HUNG with the group's name, soon after that limit. A run that 
 end, as one of `lanesCheck` whose search no longer ends, is killed at the check's `limit_s`.
 
 This is a list of known ways to break trusted code, each caught. It is not a measure of what
-the tests cover: each row of TRUSTED.md says what its tests check and what they do not.
+the tests cover: each row of TRUST.md says what its tests check and what they do not.
 
 Mutants against theorems are not listed: they are made from the text.
 
@@ -45,7 +45,7 @@ Mutants against theorems are not listed: they are made from the text.
     python3 scripts/mutants.py --generated --shard 1/8 --minutes 150 --json g1.json
     python3 scripts/mutants.py --collect-generated --shards 8 g*.json
 
-A file is mutated when a theorem that docs/CLAIMS.md gives as proved is gated under its module
+A file is mutated when a theorem that TRUST.md gives as proved is gated under its module
 in LanesTests/Axioms/, and it is not trusted code. The theorems of `WireSound` rest on `Wire.lean`,
 and those of `Db.Sound` on the modules of Lanes that `Db/Sound.lean` imports, outside the proof
 layer. In each `def` or `abbrev` of it whose type does not end in `Prop` (a statement, not code),
@@ -524,14 +524,14 @@ def sources(module):
 
 
 def trusted_entries(trusted):
-    """The files TRUSTED.md lists as trusted, each with its line count (`` `path`, N lines ``, as
+    """The files TRUST.md lists as trusted, each with its line count (`` `path`, N lines ``, as
     `lanes lint` reads them): not those its prose names."""
     return set(re.findall(r"`([^`\n]+\.(?:lean|c|h))`, \d+ lines", trusted))
 
 
 def claimed_files():
     """The files to mutate, each with the claims that rest on it: those `sources` gives for the
-    modules under which LanesTests/Axioms/ gates a theorem docs/CLAIMS.md gives as proved, without
+    modules under which LanesTests/Axioms/ gates a theorem TRUST.md gives as proved, without
     trusted code."""
     module_of = {}
     for gate in sorted(pathlib.Path("LanesTests/Axioms").glob("*.lean")):
@@ -543,9 +543,9 @@ def claimed_files():
                 raise ValueError(f"{gate}:{lineno}: malformed module header: {text!r}")
             elif m := re.match(r"#guard_msgs in #print axioms (\S+)", text):
                 module_of[m.group(1)] = module
-    trusted = trusted_entries(pathlib.Path("TRUSTED.md").read_text())
+    trusted = trusted_entries(pathlib.Path("TRUST.md").read_text())
     files = {}
-    for text in pathlib.Path("docs/CLAIMS.md").read_text().splitlines():
+    for text in pathlib.Path("TRUST.md").read_text().splitlines():
         for after in text.split("proved:")[1:]:
             after = re.split(r" (?:tested|checked|trusted|trusts|measured):", after)[0]
             for name in re.findall(r"`([^`]+)`", after):

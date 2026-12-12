@@ -18,14 +18,14 @@ workers are pure values with zero IO. Because pure logic decides and a thin runt
 IO, the **same pure logic you deploy** runs through in-memory HTTP tests, property search and
 seeded simulation of a fault model (DST), exhaustive model checking, and Lean 4 kernel proofs. The
 shell that performs its decisions (event loop, drivers, C) is tested and trusted, not proved
-(`TRUSTED.md`).
+(`TRUST.md`).
 
 > [!NOTE]
 > **Status (`v0.1.0` — early, experimental):** Lanes is a young, experimental framework under active
 > development — expect rough edges, breaking API changes before `1.0`, and bugs (especially in
-> unproved runtime and adapter layers). Every verified claim and design limit is listed in
-> `docs/CLAIMS.md`, and every unproved runtime or C file is tracked in `TRUSTED.md`. Linux and macOS
-> are primary platforms; Windows (`wepoll`) is experimental.
+> unproved runtime and adapter layers). Every verified claim, every design
+> limit, and every unproved runtime or C file is listed in `TRUST.md`. Linux and macOS are
+> primary platforms; Windows (`wepoll`) is experimental.
 
 ---
 
@@ -41,15 +41,15 @@ only proves the agent agreed with itself.
 | **Verification** | Unit & integration tests over mocks | In-memory HTTP tests → property search & DST → model checking → Lean 4 kernel proofs |
 | **Contracts** | Request & response types | By construction: fail-closed route auth, read-only `GET`, CSRF and body limits. Stated and proved per app: data invariants, isolation, read confidentiality |
 | **Concurrency** | Manual locks, ad-hoc retries, raw SQL | Pure `QueryM`/`TxnM` run as `SERIALIZABLE` transactions (isolation assumed of the database, SQL text oracle-tested) + proved lease-fenced outbox & idempotency keys |
-| **Trust boundary** | Entire app, ORM, middleware, and mocks | Thin IO runtime, C bindings, SQL text, and SQL engine (`TRUSTED.md`), mechanically isolated from pure logic |
-| **Human review** | Every handler, query, migration, and test | The statements of your theorems and the invariants they name, route access policies, migrations, IO adapters, and `TRUSTED.md` |
+| **Trust boundary** | Entire app, ORM, middleware, and mocks | Thin IO runtime, C bindings, SQL text, and SQL engine (`TRUST.md`), mechanically isolated from pure logic |
+| **Human review** | Every handler, query, migration, and test | The statements of your theorems and the invariants they name, route access policies, migrations, IO adapters, and `TRUST.md` |
 
 ---
 
 ## What is guaranteed, and by whom
 
 A property of a deployed application rests on three things, and is as strong as the weakest
-(`docs/CLAIMS.md`, "How strong each status is"):
+(`TRUST.md`, "How strong each status is"):
 
 1. **What every application gets, with no proof of its own.** Proved once in Lanes, of its pure
    library: an `Http.Endpoint.read` cannot write the database, by its type; a route without an
@@ -68,7 +68,7 @@ A property of a deployed application rests on three things, and is as strong as 
    outside the proved write set, so the same gate fails one that changes or drops rows until a
    gated theorem states `Migration.Keeps` of it, for the invariant you chose.
 3. **What both rest on, tested or assumed.** That the runtime performs what the pure logic
-   decides (`TRUSTED.md`); that the SQL text Lanes sends means on PostgreSQL and SQLite what the
+   decides (`TRUST.md`); that the SQL text Lanes sends means on PostgreSQL and SQLite what the
    model says, checked against the real engines on generated calls (`oracles/README.md`); that
    PostgreSQL's `SERIALIZABLE` makes concurrent transactions behave as some order of them; and
    that an outside service does no more than its model allows. No proof is about time or memory:
@@ -172,7 +172,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
 
 ### Why proofs stay short
 
-- **Proved once in Lanes (`docs/CLAIMS.md`):**
+- **Proved once in Lanes (`TRUST.md`):**
   - *SQL model & lifting:* Typed table operations match a pure evaluator of the same operations
     on SQL tables (`DbM.runViaSql_eq_run`), and single-transaction proofs lift to every sequence
     of commits and crashes (`App.Spec.invariant_sql`) and across a migration proved to keep the
@@ -200,8 +200,8 @@ against a model of the store and its faults, not against the IO runtime or a rea
 1. **Auditable TCB & anti-bypass gates:** `#print axioms` gates forbid `sorry` and custom axioms.
    `lake exe lanes lint` isolates pure logic from IO, keeps verification code out of production
    binaries, and locks every `unsafe`, `partial`, `@[extern]`, and C file to its line count in
-   `TRUSTED.md` (about 14,000 lines as `lake exe lanes stats` prints it). That total is the
-   files `TRUSTED.md` lists: IO, C, and the pure modules it names as tested and not proved, such
+   `TRUST.md` (about 14,000 lines as `lake exe lanes stats` prints it). That total is the
+   files `TRUST.md` lists: IO, C, and the pure modules it names as tested and not proved, such
    as SQL text generation. Other pure code is proved or tested, and not every definition has a
    theorem. `lake exe lanesReach --app` checks that proved definitions run from `main`
    and that the application's code names no store, driver or server API outside `App.Spec`.
@@ -213,7 +213,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
    fuzzed and replayed against real PostgreSQL, SQLite, Redis, Moto/S3, Go, and Python
    implementations (`lake exe lanesOracle`).
 3. **Mutation testing & claims ledger:** Nightly mutation runs (`scripts/mutants.py`) inject faults
-   into trusted runtime and parser code to verify tests fail closed, and `docs/CLAIMS.md` links
+   into trusted runtime and parser code to verify tests fail closed, and `TRUST.md` links
    every claim to its theorem or test.
 
 ---
@@ -282,7 +282,7 @@ lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 | :--- | :--- |
 | `docs/APP_LAYOUT.md` | Application directory layout, optional shape slots, and import DAG |
 | `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
-| `docs/CLAIMS.md` & `TRUSTED.md` | Verified claims ledger, design limits, and line-counted TCB |
+| `TRUST.md` | One ledger: how strong each status is, the line-counted trusted code and assumptions, and every claim and limit |
 | `docs/SCHEMA.md` & `docs/LIVE.md` | `lanes_data` schemas, migrations, and stateless live SSE routes |
 | `docs/DEPLOY.md` & `AGENTS.md` | Deployment across shapes (static, store-less, SQLite, PostgreSQL, workers) and agent rules |
 
