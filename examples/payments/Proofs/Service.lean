@@ -59,7 +59,8 @@ shop's charge workers beside any tasks that commit only the shop's router comman
 outside, and the payment service's model: the service has made at most one payment for each
 order, seen or not. Every interleaving of the tasks' steps is a run, with crashes, store calls
 failed or not answered that commit late or never, attempts not answered, webhooks, and moves of
-the clock. -/
+the clock. The payment service's model keeps every idempotency key for good; beside a Stripe
+that forgets them, see `Shop.Expiry.charged_at_most_once`. -/
 theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     [LawfulBEq (F ⊕ Lease.Of Charge)] (config : Config)
     (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)

@@ -12,19 +12,17 @@ def stripeExchange (a : Stripe.Account) (key : String) (c : Stripe.Create)
     (config : Client.Config := {}) : Async (Except Client.Failure Stripe.Answer) := do
   return (← Client.exchange (Stripe.call a key c) config).map Stripe.interpret
 
-/-- An attempt of a charge: sends the payment under the run's idempotency key while the key is
-within `key_ms` of when the order was placed, and answers a rejection once it is not. -/
+/-- An attempt of a charge: reads the clock and performs what `Config.send` decides. -/
 def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config := {}) :
     Db.Lease.Call Charge → Nat → Async (Rpc.Reply Stripe.Answer) :=
   fun call deadline_ms => do
     let now ← Std.Time.Timestamp.now
-    if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg
-        now.toMillisecondsSinceUnixEpoch.toInt.toNat then
-      let answer ← stripeExchange a (Stripe.jobKey config.name call.run) (config.create call.work)
+    match config.send call now.toMillisecondsSinceUnixEpoch.toInt.toNat with
+    | .send key create =>
+      let answer ← stripeExchange a key create
         { http with timeout_ms := min http.timeout_ms deadline_ms }
       return Client.Failure.toReply answer
-    else
-      return .answer (.rejected 400 "idempotency_key_expired")
+    | .giveUp answer => return .answer answer
 
 /-- Execute one attempt of a recurring scheduled task (`schedules`). -/
 def schedulePerform (onRun : Db.Lease.Call String → Async Unit := fun _ => pure ()) :

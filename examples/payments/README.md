@@ -61,9 +61,11 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - Every order is charged to one payment method, on the server, with the customer absent. A
   shop that keeps its customers' methods would name each order's. `pm_card_visa` works in test
   mode only.
-- A charge is sent only within 12 hours of its order's placing (`Config.key_ms`). Stripe
-  forgets an idempotency key after 24, so a later repeat could be a second payment. A charge
-  that old is left failed, for a person to resolve.
+- A charge is sent only within 12 hours of its order's placing (`Config.key_ms`), by the
+  worker's clock against the order's stamp (`Config.send`). Stripe forgets an idempotency key
+  after 24, so a later repeat could be a second payment. A charge that old is left failed, for
+  a person to resolve. This keeps an order to one payment while each clock the shop reads is
+  within six hours of Stripe's (`Shop.Expiry.charged_at_most_once`).
 - `STRIPE_URL=http://127.0.0.1:12111` runs the shop against stripe-mock, which answers every
   charge and sends no webhook.
 
@@ -76,7 +78,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,
   `Config.scheduleLease`, `Shop.chargeWorker`, `Shop.scheduleWorker`), how it reads Stripe's
   answers (`classify`), `onChargeFinished` and `onChargeAnswered` (saving Stripe's PaymentIntent id
-  or idempotency key on the order in one lease-fenced transaction), `Shop.Cmd` / `cmdHandler`,
+  or idempotency key on the order in one lease-fenced transaction), `Config.send` (whether an
+  attempt is sent, under which key, or given up because Stripe may have forgotten the key),
+  `Shop.Cmd` / `cmdHandler`,
   `Shop.pruneTasks`, and the pure `Shop.spec` (`App.Spec`). `Config.create` builds the
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
@@ -86,7 +90,8 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   request body and the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` and `schedulePerform` via
   `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
-  (`--worker-only` and normal serving). It decides nothing.
+  (`--worker-only` and normal serving). It decides nothing: `stripePerform` reads the clock and
+  performs what `Config.send` says.
 - `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`.
 
 ## The claims
@@ -95,6 +100,15 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   makes at most one payment for each order, in every state `Check.Service.model` reaches of the
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
   crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_noCalls`).
+  That payment model's keys do not expire. Beside a Stripe that forgets a key any time from 24
+  hours after first taking a request under it (`Proofs/Expiry.lean`, `Shop.Expiry.machine`),
+  with clocks of the shop's that read within `skew` of Stripe's, the worker's send decision
+  alone keeps each order to one payment while `key_ms` plus twice `skew` is within the 24 hours
+  (`Shop.Expiry.charged_at_most_once`): a request sent finds its order's key still kept
+  (`Shop.Expiry.kept_of_sent`), an attempt within its key's time is sent and makes the payment
+  (`Shop.Expiry.send_within`, `Shop.Expiry.attempt_charges`), and one past it is given up and
+  fails the charge (`Shop.Expiry.send_past`). Not proved: the two models as one, with the
+  workers, the store's faults and expiring keys together.
   Every order is placed with the charge of its id or not at all, whichever of the shop's
   transactions commit: commands, the charge and schedule workers, and the pruner's,
   which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_preserves`,
@@ -108,10 +122,14 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   Each write command commits under stated preconditions, and stores what it says, leaving every
   other row as it was: an order placed under an unused key is stored with its pending charge and
   the key's entry (`Shop.placeOrder_places`), a webhook of a payment that succeeded stores its
-  unpaid order paid with the PaymentIntent's id (`Shop.webhookTxn_pays`), a charge answered with a
+  unpaid order paid with the PaymentIntent's id (`Shop.webhookTxn_pays`) and one of a payment
+  declined stores its placed order declined (`Shop.webhookTxn_declines`), a charge answered with a
   payment made or ended done saves its id on the order (`Shop.onChargeAnswered_saves`,
   `Shop.onChargeFinished_saves`), and the first schedule is stored pending under its fresh id
-  (`Shop.scheduleJob_schedules`).
+  (`Shop.scheduleJob_schedules`). On any database with no schedule under its key, `scheduleJob`
+  stores the job under the drawn id and changes nothing else, or aborts because that id is taken
+  (`Shop.scheduleJob_schedules_or_collides`); a key scheduled already is answered `noted` with
+  the database as it was (`Shop.scheduleJob_dedupes`). That a drawn id is free is not proved.
   Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
   charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
   `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).
@@ -125,6 +143,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   every order has its charge job, an order paid has a payment that succeeded, and an order is paid;
   with a crash, an attempt not answered, a store call not answered that commits late, and a
   rejection. Simulated runs take two orders and every fault at once.
+- Checked (`Tests/Expiry.lean`): beside a Stripe whose keys expire, with `key_ms` of 12 hours
+  and the clocks six hours apart either way, no order is charged twice, an order is charged, a
+  key is forgotten and an attempt past its key's time is given up; with the clocks a
+  millisecond further apart, and without the guard of `Config.send`, an order is charged twice.
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, `409` on payload mismatch, refused under another key; webhooks forged, late, repeated, of
   another amount, about no order, and about another shop's payment for an order of the same number.

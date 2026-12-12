@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Proofs.Domain
+import Proofs.Expiry
 import Proofs.Leases
 import Proofs.Spec
 
@@ -118,3 +119,27 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.scheduleJob_schedules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.scheduleJob_schedules
+
+/-- info: 'Shop.Expiry.charged_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Expiry.charged_at_most_once
+
+/-- info: 'Shop.Expiry.attempt_charges' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Expiry.attempt_charges
+
+/-- info: 'Shop.Expiry.send_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Expiry.send_within
+
+/-- info: 'Shop.Expiry.send_past' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Expiry.send_past
+
+/-- info: 'Shop.scheduleJob_schedules_or_collides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.scheduleJob_schedules_or_collides
+
+/-- info: 'Shop.scheduleJob_dedupes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.scheduleJob_dedupes
+
+/-- info: 'Shop.webhookTxn_declines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.webhookTxn_declines
+
+/-- info: 'Shop.Expiry.kept_of_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Expiry.kept_of_sent
