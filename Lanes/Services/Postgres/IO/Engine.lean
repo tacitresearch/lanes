@@ -14,6 +14,7 @@ public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Resolve
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Services.Postgres.EngineState
+public import Lanes.Services.Postgres.Live
 public import Lanes.Runtime.IO.Socket
 
 /-!
@@ -406,11 +407,14 @@ structure Pool where
   cfg : Client.Config
   policy : Lanes.Pool.Config
   resolvers : ResolverTable
+  /-- The writer-side excess-row prune of `lanes_announced`, one for every core on the pool, so an
+  instance has at most one in flight (`Live.Pruner`). -/
+  pruner : IO.Ref Live.Pruner
 
 namespace Pool
 
 def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :=
-  return { cfg, policy, resolvers := ← IO.mkRef (0, {}) }
+  return { cfg, policy, resolvers := ← IO.mkRef (0, {}), pruner := ← IO.mkRef (.idle 0) }
 
 end Pool
 

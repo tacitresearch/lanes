@@ -141,9 +141,13 @@ def live : IO (List (String × Bool)) := do
                  announcements := some dbPrune.announcements }))
     { port := 0, cores := 1 }
   let prunePort := pruneSrv.port
-  for k in [0:Live.pruneInterval] do
+  for k in [0:2 * Live.pruneEvery 5 + 5] do
     discard <| Http.Client.fetch prunePort { method := .get, path := ["write", toString (100 + k)] }
+  -- A write that finds a prune in flight begins none, so write on until one has pruned.
+  let written ← IO.mkRef (0 : Nat)
   let pruned ← within 5000 do
+    let k ← written.modifyGet fun k => (k, k + 1)
+    discard <| Http.Client.fetch prunePort { method := .get, path := ["write", toString (200 + k)] }
     match ← (dbPrune.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" }).block with
     | some [[some txt]] => return txt.toNat?.any (· ≤ 5)
     | _ => return false
@@ -258,6 +262,37 @@ def prune_live : IO (List (String × Bool)) := do
       | _, _ => false
     results := results ++
       [(s!"postgres live prune: {old} rows below xmin and {ahead} above, kept to {keep}, are left as the model says", ok)]
+  -- A row another transaction holds (here a prepared one, which outlives its connection) is
+  -- skipped, not waited for: the prune ends while the lock is held and leaves what the model
+  -- says with that row held.
+  let hold := "lanes_prune_hold"
+  discard <| db.exec { sql := s!"ROLLBACK PREPARED '{hold}'" } |>.block
+  discard <| db.exec { sql := s!"DELETE FROM {Live.table}" } |>.block
+  discard <| db.exec { sql := s!"INSERT INTO {Live.table} (xid, changes) VALUES \
+    ('3'::xid8, 'v1:t'), ('4'::xid8, 'v1:t'), ('5'::xid8, 'v1:t'), ('6'::xid8, 'v1:t')" } |>.block
+  let held := db.script do
+    let began ← Script.exec (.begin .readCommitted)
+    let locked ← Script.statement { sql := s!"SELECT xid FROM {Live.table} WHERE xid = '3'::xid8 FOR UPDATE" }
+    let prepared ← Script.statement { sql := s!"PREPARE TRANSACTION '{hold}'" }
+    return (Sql.rowsOf began).isSome && (Sql.rowsOf locked).isSome && (Sql.rowsOf prepared).isSome
+  let held := match ← held.block with | Outcome.ok b => b | _ => false
+  let before ← table
+  let task ← (db.exec (Live.pruneExcess 2)).asTask
+  let mut ended := false
+  for _ in [0:500] do
+    if ← IO.hasFinished task then ended := true; break
+    IO.sleep 10
+  let after ← table
+  discard <| db.exec { sql := s!"ROLLBACK PREPARED '{hold}'" } |>.block
+  discard <| IO.wait task
+  let skipped := match before, after with
+    | some before, some after =>
+      let cur := ((after.find? (!before.contains ·)).map (·.xid)).getD 0
+      byXid after == byXid (Live.pruneExcessModel 2 xmin cur before (·.xid == 3))
+        && after.any (·.xid == 3) && !after.any (·.xid == 4)
+    | _, _ => false
+  results := results ++
+    [("postgres live prune: a row another transaction holds is skipped, not waited for", held && ended && skipped)]
   db.close.block
   return results
 
@@ -396,9 +431,21 @@ def tests : List (String × Bool) :=
         && (st.sql.splitOn "pg_snapshot_xmin(pg_current_snapshot())").length > 1
         && (st.sql.splitOn "pg_current_xact_id()").length > 1
         && (st.sql.splitOn Live.unread).length > 1
+        && (st.sql.splitOn "FOR UPDATE SKIP LOCKED").length == 2
+        && ((Live.Reader.prune at0).sql.splitOn "FOR UPDATE SKIP LOCKED").length == 2
         && ({} : Live.Reader.Config).announced_max == Live.announced_max
-        && !Live.shouldPrune 0 && !Live.shouldPrune 1
-        && Live.shouldPrune Live.pruneInterval && Live.shouldPrune (2 * Live.pruneInterval)),
+        && Live.pruneEvery Live.announced_max == 4096 && Live.pruneEvery 0 == 1),
+    ("postgres live: an instance's cores begin one excess prune at a time, every pruneEvery writes",
+      let every := 3
+      let step (acc : List Bool × Live.Pruner) (_ : Nat) :=
+        let (b, p) := acc.2.wrote every
+        (acc.1 ++ [b], p)
+      -- Idle: the third write begins a prune; while it is in flight no write begins another.
+      let (began, inFlight) := (List.range 7).foldl step ([], .idle 0)
+      -- Finished after more than `every` writes: the next write begins one at once.
+      let (next, _) := (inFlight.finished).wrote every
+      began == [false, false, true, false, false, false, false]
+        && inFlight == .pruning every && next),
     ("postgres live: pruneExcessModel preserves in-progress xids and emits unread tombstone on drop",
       let rows : List Live.AnnouncedRow :=
         [{ xid := 10, changes := "v1:t|i1" }, { xid := 11, changes := "v1:t|i2" },

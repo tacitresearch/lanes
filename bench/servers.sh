@@ -117,6 +117,10 @@ start_postgres() {
   # Without a locale, PostgreSQL does not start on macOS.
   LC_ALL=${LC_ALL:-C} "$@" bash ../scripts/postgres-test-server "$pgdir" "$pgport" > /dev/null
   db_sql "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
+  if [ "${DIAG:-0}" = 1 ]; then
+    db_sql "ALTER SYSTEM SET log_autovacuum_min_duration = 0"
+    db_sql "ALTER SYSTEM SET log_lock_waits = on"
+  fi
   LC_ALL=${LC_ALL:-C} "$@" pg_ctl -D "$pgdir/data" -l "$pgdir/log" -w restart > /dev/null
   db_sql "CREATE EXTENSION pg_stat_statements"
   db_pid=$(head -1 "$pgdir/data/postmaster.pid")

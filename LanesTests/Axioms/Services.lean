@@ -524,6 +524,18 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Live.pruneExcessModel_reader_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Live.pruneExcessModel_reader_sound
 
+/-- info: 'Lanes.Postgres.Live.pruneExcessModel_keeps_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.pruneExcessModel_keeps_held
+
+/-- info: 'Lanes.Postgres.Live.Pruner.wrote_begins_only_idle' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.Pruner.wrote_begins_only_idle
+
+/-- info: 'Lanes.Postgres.Live.Pruner.wrote_begins_at_interval' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.Pruner.wrote_begins_at_interval
+
+/-- info: 'Lanes.Postgres.Live.Pruner.wrote_writes_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.Pruner.wrote_writes_le
+
 /-- info: 'Lanes.Postgres.Live.Reader.prune_safe_for_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Live.Reader.prune_safe_for_fresh
 

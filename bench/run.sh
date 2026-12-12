@@ -24,6 +24,8 @@
 #   BUILD (1)                0: use the binaries already built
 #   LEAN_NUM_THREADS         Lean's worker threads in each process; by default as many as the
 #                            process has CPUs
+#   DIAG (0)                 1: for a database server, print PostgreSQL's waits, locks and slowest
+#                            statements halfway through each run, then its log's lines and table sizes
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.elan/bin:/usr/local/go/bin:$PATH"
@@ -262,6 +264,18 @@ for name in "${SERVERS[@]}"; do
         measure_db=$db_pid
         db_sql "SELECT pg_stat_statements_reset(), pg_stat_reset()" > /dev/null
       fi
+      if [ "${DIAG:-0}" = 1 ] && uses_db "$name"; then
+        logstart=$(wc -l < "$pgdir/log")
+        ( set +e; sleep $((WARMUP_SECONDS + SECONDS_EACH / 2))
+          echo "DIAG $name c=$conns run=$run wait events:"
+          db_sql "SELECT coalesce(wait_event_type,'-')||':'||coalesce(wait_event,'-')||' '||coalesce(state,'-')||' '||count(*) FROM pg_stat_activity WHERE usename='lanes_trust' GROUP BY wait_event_type, wait_event, state ORDER BY count(*) DESC" | sed 's/^/DIAG   /'
+          echo "DIAG $name c=$conns run=$run locks:"
+          db_sql "SELECT l.locktype||' '||l.mode||' '||coalesce(c.relname,'-')||' granted='||l.granted||' '||count(*) FROM pg_locks l LEFT JOIN pg_class c ON c.oid=l.relation GROUP BY l.locktype,l.mode,c.relname,l.granted ORDER BY count(*) DESC LIMIT 25" | sed 's/^/DIAG   /'
+          echo "DIAG $name c=$conns run=$run slow statements:"
+          db_sql "SELECT round(total_exec_time)::text||' ms '||calls||' calls '||left(regexp_replace(query,'\s+',' ','g'),110) FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 8" | sed 's/^/DIAG   /'
+        ) &
+        diagpid=$!
+      fi
       "${PIN[@]}" .build/load -addr "$(join "${addrs[@]}")" -path "$(server_path "$name")" \
         -c "$conns" -d "${SECONDS_EACH}s" -warmup "${WARMUP_SECONDS}s" -pid "$(join "${pids[@]}")" \
         -db-pid "$measure_db" -cpus "$cpus" $(server_load_args "$name") ${CLOSE:+$([ "$CLOSE" = 1 ] && echo -close)} -json \
@@ -273,6 +287,12 @@ for name in "${SERVERS[@]}"; do
       pids=()
       db=null
       if uses_db "$name"; then db=$(db_counts); fi
+      if [ "${DIAG:-0}" = 1 ] && uses_db "$name"; then
+        wait "$diagpid" 2>/dev/null || true
+        echo "DIAG $name c=$conns run=$run log:"
+        tail -n +"$((logstart + 1))" "$pgdir/log" | sed -E 's/^[0-9-]+ [0-9:.]+ [A-Z]+ \[[0-9]+\] //; s/[0-9]+/N/g' | sort | uniq -c | sort -rn | head -30 | sed 's/^/DIAG   /'
+        db_sql "SELECT relname||' live='||n_live_tup||' dead='||n_dead_tup||' autovacuum='||autovacuum_count||' size='||pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables" | sed 's/^/DIAG   /'
+      fi
       printf '{"server":"%s","run":%d,"load1":%s,"other_jobs":%d,"alive":%s,"db":%s,"load":%s}\n' \
         "$name" "$run" "$run_load1" "$run_jobs" "$alive" "$db" "$(cat "$SCRATCH/load.json")" \
         | tee -a "$base.jsonl"

@@ -161,7 +161,7 @@ ratios and counts a request mean something.
 The settings are in the head of `run.sh`: `RUNS`, `SECONDS_EACH`, `WARMUP_SECONDS`, `CONNS`,
 `CLOSE` (a connection a request),
 `SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `WAITING`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`,
-`REQUIRE_IDLE`, `BUILD` and `LEAN_NUM_THREADS`. It builds the Go programs into `.build/` and
+`REQUIRE_IDLE`, `BUILD`, `LEAN_NUM_THREADS` and `DIAG`. It builds the Go programs into `.build/` and
 the Lean ones with Lake. `bench/` is a Lake package of its own that requires Lanes at `..` and
 uses the repository's `.lake/packages`, so its `lake-manifest.json` must pin what the
 repository's pins (`run.sh` checks; after a dependency bump, copy the pins).
@@ -238,7 +238,8 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are the fix
   #1054 a heap is rebuilt from its live deadlines once it holds more than twice as many plus 64
   (`TimerQueue.prune`); see below.
 - `lanes-db-write-live` fails at 256 and 1,024 connections on both commits: at 1,024, 1.24
-  conflicts and 7,926 errors a run, and PostgreSQL at 730 µs a request.
+  conflicts and 7,926 errors a run, and PostgreSQL at 730 µs a request. Its excess prunes were
+  the cause ("Writes to a live table no longer collapse at 256 and 1,024 connections").
 
 With ended deadlines pruned (#1054), run 48944965625 (commit `ac0d70cd1d8d`), same machine and
 settings, requests a second at 64 / 256 / 1,024 connections and peak RSS at 256 (above, before):
@@ -446,6 +447,30 @@ failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the sa
   CPU a request: 163 µs against 135 at 64, 160 against 132 at 256.
 - One call at a time a key (`hot`) is bounded by one transaction's round trips at a time, about
   880 a second, and queues the rest: p99 295 ms at 256 connections.
+
+### Writes to a live table no longer collapse at 256 and 1,024 connections
+
+Bench runs 48929050941 (before, at d96d55c, the branch of #1053) and 48945933333 (after, at
+ca2af5b, `DIAG=1`), on the warm machine, idle; three runs of 10 s, medians, `POOL` 64,
+`WAITING` 8,192.
+`lanes-db-write-live` at 64 / 256 / 1,024 connections:
+
+| | req/s | non-2xx a run | PostgreSQL CPU µs/req | conflicts/req |
+| --- | --- | --- | --- | --- |
+| before | 26,169 / 21,851 / 5,114 | 0 / 4,705 / 7,926 | 320 / 451 / 731 | 0 / 0 / 1.24 |
+| after | 29,558 / 28,575 / 28,531 | 0 / 0 / 0 | 213 / 253 / 264 | 0 / 0 / 0 |
+
+- Before, a run collapsed once `lanes_announced` had bloated, whatever its connection count:
+  run 48944684012 (`DIAG=1`) collapsed in its third run at 64. Every core ran its own excess
+  prune every 256 of its writes, 614 prunes in 10 s at 35 ms each, and the prunes deadlocked
+  and queued on each other's rows (`deadlock detected ... while deleting tuple in relation
+  "lanes_announced"`, 23 connections of 64 waiting on a row lock), so the writes behind them
+  ran out of time and the serializable ones failed as `conflict out to old pivot`.
+  No writer held a predicate lock on `lanes_announced`.
+- After, an instance has one excess prune in flight, every 4,096 of its writes (17 in 10 s), and
+  prunes skip the rows another holds: PostgreSQL logged no deadlock and no serialization failure.
+- `lanes-db-write` on the same machine: 33,331 / 32,502 / 32,332; announcing costs 11% / 12% / 12%
+  of it. `lanes-db-read-live`: 80,555 / 80,774 / 80,399.
 
 ## Why a request wakes more threads in Lean than in Go
 
