@@ -55,8 +55,8 @@ ENTRYPOINT ["myapp", "8080"]
   "Cores, processes and connections to PostgreSQL" below).
 - **`LANES_ORIGIN` (browser/cookie routes behind a proxy):** Set `LANES_ORIGIN` to the public origin
   (e.g. `https://example.com`) whenever `LANES_HOST=0.0.0.0` or TLS terminates upstream; otherwise
-  `App.run` defaults its same-origin CSRF check to `http://0.0.0.0:8080` and rejects browser `POST`s
-  with `403`. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
+  `App.run` defaults its same-origin CSRF check to `http://localhost:<port>` (a wildcard host is
+  read as `localhost`) and rejects browser `POST`s from the public origin with `403`. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
   `--worker-only` containers do not use browser CSRF checks.
 
 ## Configuration, from the environment

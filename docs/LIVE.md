@@ -5,8 +5,8 @@ route read may have changed, and the client fetches the route again (or dispatch
 `lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
 the same `Router` endpoint, session check, and encoding as the first fetch.
 
-The server tells clients over Server-Sent Events. WebSocket routes are not in v0.1
-(`TRUST.md`), so nothing here runs over a WebSocket.
+The server tells clients over Server-Sent Events. WebSocket routes (`Http.Endpoint.ws`,
+`TRUST.md`) are a separate endpoint type: nothing here runs over a WebSocket.
 
 ## What a subscriber is promised
 

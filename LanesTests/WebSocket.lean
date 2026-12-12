@@ -7,8 +7,8 @@ import Lanes.Web.Http.WebSocketSession
 import Lanes.Testing
 
 /-!
-WebSockets: frames, a connection's reading, and the session alone. No server runs a socket:
-WebSocket routes are not in v0.1 (`TRUST.md`).
+WebSockets: frames, a connection's reading, the session alone, and (`live`) one `Http.Endpoint.ws`
+route served over TCP: the `101`, its first frames and a text frame each way.
 -/
 
 namespace LanesTests.WebSocket
