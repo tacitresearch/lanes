@@ -32,11 +32,10 @@ def answering : Router Unit String CoreCmd :=
       Endpoint.read "orphan" (.get (.seg "orphan")) .anon (policy := some { csrf := false, securityHeaders := false })
         (fun _ => return Response.stream),
       Endpoint.writeGet "called" (.get (.seg "called")) .anon (policy := some { csrf := false, securityHeaders := false })
-        -- A handler's monad has one universe: one ending in a `RouteResult` (`Type 1`) cannot bind
-        -- the `Response` of `committed`, so the program is mapped in `RouteM` and lifted whole.
-        (fun _ => monadLift ((committed true).map fun answer =>
-          (RouteResult.stream 200 [] [answer.body] : RouteResult Unit String CoreCmd Empty Empty) :
-            RouteM.Of Unit String CoreCmd Empty Empty _)) ] },
+        -- A `do` block keeps one universe, and a `RouteResult` is of the next: `andThen` crosses.
+        (fun _ => HandlerM.andThen
+          (monadLift (committed true : RouteM.Of Unit String CoreCmd Empty Empty Response))
+          fun answer => HandlerM.streamResponse 200 [] [answer.body]) ] },
     SubRouter.mount (U := Unit) {
     name := "sink"
     prefixSegs := ["sink"]
@@ -109,14 +108,14 @@ def queried : Router Unit String CoreCmd Unit Unit :=
     name := "main"
     endpoints := [
       Endpoint.writeGet "queried" (.get (.seg "queried")) .anon (policy := some { csrf := false, securityHeaders := false })
-        fun _ => monadLift ((committed true).map fun answer =>
-          (RouteResult.streamPull 200 [] {
+        fun _ => HandlerM.andThen
+          (monadLift (committed true : RouteM.Of Unit String CoreCmd Unit Unit Response))
+          fun answer => HandlerM.streamPullResponse 200 [] {
             State := Nat, init := 0
             step := fun
               | 0 => .yield answer.body 1
               | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
-              | _ => .done } : RouteResult Unit String CoreCmd Unit Unit) :
-            RouteM.Of Unit String CoreCmd Unit Unit _) ] }]
+              | _ => .done } ] }]
 
 /-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
 of it worked off the core is counted against `offload_max`, and the open stream in flight. -/
