@@ -298,9 +298,13 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
                 | .unknown => return clear (Http.Response.text "sign-in outcome unknown\n" 504)
                 | .answer (.error why) => return clear (onRefused p.name why r)
                 | .answer (.ok id) =>
-                  let resp ← Http.HandlerM.mk
-                    ((Http.HandlerM.run (onSignedIn p.name id r)).mapCall Empty.elim (fun _ => .unknown))
-                  return clear resp
+                  -- The binding cookie is cleared on every answer, a store fault of `onSignedIn`'s
+                  -- included: its state is claimed, so the ticket is spent whatever happens next.
+                  let signedIn : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response) :=
+                    (Http.HandlerM.run (onSignedIn p.name id r)).mapCall Empty.elim (fun _ => .unknown)
+                  match ← (monadLift signedIn : Http.HandlerM.Of S E Cmd Call CallReply _) with
+                  | .ok resp => return clear resp
+                  | .error fault => return clear (fault.response Http.formatError r.request)
     ] }
 
 end Lanes.OAuth
