@@ -43,8 +43,8 @@ Each field `<f>` (shorthand for `<f> : <f>`) or `<f> : <codec>` stores a `TableM
 | `<S>.<f>Codec` | `abbrev` | Table codec for `<S>.<f>` |
 | `<S>.<f>Ref` | `TableRef <S> K V` | Lens into `<S>.<f>` used for `DbM` reads and writes (`get`, `insert`, `upsert`, `replace`, `delete`, `scanWhere`, ...) |
 | `<S>.<f>Ref_codec` | `@[simp]` theorem | `(<S>.<f>Ref).codec = <S>.<f>Codec` |
-| `<S>.<f>Ref_getMap` | `@[simp]` theorem | `(<S>.<f>Ref).getMap db = db.<f>` |
-| `<S>.<f>Ref_setMap` | `@[simp]` theorem | `(<S>.<f>Ref).setMap db m = { db with <f> := m }` |
+| `<S>.<f>Ref_getMap` | `@[simp]` theorem (`db_wp` does this rewrite unasked) | `(<S>.<f>Ref).getMap db = db.<f>` |
+| `<S>.<f>Ref_setMap` | `@[simp]` theorem (`db_wp` does this rewrite unasked) | `(<S>.<f>Ref).setMap db m = { db with <f> := m }` |
 | `<S>.empty` | `<S>` | Empty database snapshot (`∅`) |
 | `<S>.Stores` | `Db.Sql.State → <S> → Prop` | Representation relation tying a raw SQL `Db.Sql.State` to typed `<S>` (backs `instance : DbState <S>`) |
 | `<S>.stores_empty` | theorem | `<S>.Stores (Db.Sql.State.empty <S>.schema) <S>.empty` |

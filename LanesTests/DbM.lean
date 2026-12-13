@@ -100,12 +100,11 @@ theorem depositTxn_preserves (acctId amount : Int64) :
   · db_wp; exact hinv
   · next hpos =>
     db_wp
-    cases hget : (LedgerDb.accountsRef.getMap db).get acctId with
+    cases hget : db.accounts.get acctId with
     | none => db_wp; exact hinv
     | some acct =>
       db_wp
       refine ⟨fun _ => hinv, fun hno_ovf id k a hget' => ?_⟩
-      simp only [LedgerDb.accountsRef_setMap, LedgerDb.entriesRef_setMap, LedgerDb.accountsRef_getMap] at hget hget'
       by_cases hkeq : k = acct.id
       · subst hkeq
         rw [TableMap.get_upsert] at hget'
@@ -137,9 +136,29 @@ theorem depositTxn_commits (acctId amount : Int64) (db : LedgerDb) (m : Moment) 
   split
   · db_wp
   · db_wp
-    cases (LedgerDb.accountsRef.getMap db).get acctId with
+    cases db.accounts.get acctId with
     | none => db_wp
     | some acct => db_wp
+
+/-! ## `db_wp` reads a schema's tables as fields of the database -/
+
+/-- A read then a write through a generated `TableRef` leave a goal about `db.accounts`. -/
+example (db : LedgerDb) (m : Moment) (a : Account) :
+    (do let _ ← LedgerDb.accountsRef.get a.id; LedgerDb.accountsRef.upsert a :
+      TxnM LedgerDb String Bool).wp (fun _ db' => db'.accounts.get a.id = some a) m db := by
+  db_wp
+  guard_target = (db.accounts.upsert (LedgerDb.accountsRef.codec.keyOf a) a).get a.id = some a
+  simp [LedgerDb.accountsCodec, accounts.keyOf_eq]
+
+example (db : LedgerDb) (m : TableMap Int64 Account) :
+    LedgerDb.accountsRef.getMap (LedgerDb.accountsRef.setMap db m) = m := by
+  simp only [tableRefGetMap, tableRefSetMap]
+
+/-- A `TableRef` that is a variable is left as it is. -/
+example (t : TableRef LedgerDb Int64 Account) (db : LedgerDb) (h : t.getMap db = db.accounts) :
+    t.getMap db = db.accounts := by
+  fail_if_success simp only [tableRefGetMap]
+  exact h
 
 /-! ## Mixed logged + `unlogged` `Semantics.invariant_sql` crash soundness -/
 
@@ -180,13 +199,13 @@ theorem mixedCrashHandler_preserves_logged :
     intro m db hinv
     dsimp only [mixedCrashHandler]
     unfold LoggedNonNeg
-    db_wp [MixedCrashDb.countsRef_setMap, MixedCrashDb.countsRef_getMap]
+    db_wp
     exact TableMap.every_upsert hinv (by dsimp; decide)
   | _, .recordHit id => by
     intro m db hinv
     dsimp only [mixedCrashHandler]
     unfold LoggedNonNeg
-    db_wp [MixedCrashDb.slotsRef_setMap]
+    db_wp
     exact hinv
 
 theorem mixedCrashHandler_preserves_unlogged :
@@ -195,13 +214,13 @@ theorem mixedCrashHandler_preserves_unlogged :
     intro m db hinv
     dsimp only [mixedCrashHandler]
     unfold UnloggedBounded
-    db_wp [MixedCrashDb.countsRef_setMap]
+    db_wp
     exact hinv
   | _, .recordHit id => by
     intro m db hinv
     dsimp only [mixedCrashHandler]
     unfold UnloggedBounded
-    db_wp [MixedCrashDb.slotsRef_setMap, MixedCrashDb.slotsRef_getMap]
+    db_wp
     exact TableMap.every_upsert hinv (by dsimp; decide)
 
 theorem mixedCrash_logged_invariant_sql :
@@ -624,16 +643,14 @@ theorem withdrawTxn_wpResult (acctId amount : Int64) (m : Moment) (db : LedgerDb
       m db := by
   unfold withdrawTxn
   db_wp
-  cases hget : (LedgerDb.accountsRef.getMap db).get acctId with
+  cases hget : db.accounts.get acctId with
   | none =>
     db_wp
     exact Or.inl trivial
   | some acct =>
     db_wp
-    refine ⟨fun _ => Or.inr ⟨acct, hget, rfl⟩, fun _ => ?_⟩
-    rw [LedgerDb.accountsRef_getMap] at hget
-    simp only [LedgerDb.accountsRef_setMap, LedgerDb.accountsRef_getMap,
-      TableMap.get_updateReturning_snd, hget, beq_self_eq_true, ↓reduceIte, Option.map_some]
+    refine ⟨fun _ => Or.inr ⟨acct, rfl, rfl⟩, fun _ => ?_⟩
+    simp only [TableMap.get_updateReturning_snd, hget, beq_self_eq_true, ↓reduceIte, Option.map_some]
     rfl
 
 def testTypedAbort : Bool :=
@@ -896,6 +913,15 @@ def miniRef : TableRef MiniDb Int64 MiniAccount where
   stores_get _ _ h := h.elim
   stores_set _ _ _ _ h _ _ _ := h.elim
 
+/-- `db_wp`'s table simprocs leave a `TableRef` behind a definition that is not reducible. -/
+example (db : MiniDb) : miniRef.getMap db = db := by
+  fail_if_success simp only [tableRefGetMap]
+  rfl
+
+example (db m : MiniDb) : miniRef.setMap db m = m := by
+  fail_if_success simp only [tableRefSetMap]
+  rfl
+
 def miniDbNonNeg (db : MiniDb) : Bool :=
   db.rows.all fun a => 0 ≤ a.balance.toInt
 
@@ -912,7 +938,7 @@ theorem both3_commits (m : Moment) (db : LedgerDb) :
     (DbM.both3 (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
       (LedgerDb.entriesRef.get 1)).wpTotal
       (fun r db' => db' = db ∧ r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1)) m db := by
-  db_wp [LedgerDb.accountsRef_getMap, LedgerDb.entriesRef_getMap]
+  db_wp
 
 /-- Four reads likewise (`DbM.wpTotal_both4`). -/
 theorem both4_commits (m : Moment) (db : LedgerDb) :
@@ -920,7 +946,7 @@ theorem both4_commits (m : Moment) (db : LedgerDb) :
       (LedgerDb.entriesRef.get 1) (LedgerDb.entriesRef.get 2)).wpTotal
       (fun r db' => db' = db ∧
         r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1, db.entries.get 2)) m db := by
-  db_wp [LedgerDb.accountsRef_getMap, LedgerDb.entriesRef_getMap]
+  db_wp
 
 abbrev OnceDb := TableMap String IdempotencyKeys.Entry
 
