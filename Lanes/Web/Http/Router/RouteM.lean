@@ -36,6 +36,33 @@ universe v w r
 
 /-! ## `Db.Outcome` HTTP response helpers -/
 
+/-- What the store did not do on one call: the call `failed` and changed nothing, or its outcome
+is `unknown`. It is said of that call alone: a command the handler ran before it stays committed.
+A handler in `HandlerM` does not answer these: the endpoint does, with its sub-router's error
+formatter (`StoreFault.response`), as the guard answers a fault of a database-backed
+authentication. -/
+inductive StoreFault where
+  | failed
+  | unknown
+  deriving DecidableEq, Repr
+
+namespace StoreFault
+
+def status : StoreFault → Nat
+  | .failed => 503
+  | .unknown => 504
+
+def message : StoreFault → String
+  | .failed => "temporary error, please try again"
+  | .unknown => "request outcome unknown"
+
+/-- The answer to a fault, as the sub-router's `formatError` writes it. -/
+def response (fault : StoreFault) (formatError : Request → Nat → String → Response)
+    (request : Request) : Response :=
+  formatError request fault.status fault.message
+
+end StoreFault
+
 /-- Map a 4-way `Db.Outcome E α` to an HTTP `Response`:
 - `.ok a` → `onOk a`
 - `.aborted e` → `onAborted e` (typically `4xx` domain error; transaction rolled back)
@@ -55,14 +82,14 @@ def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
     | some f => f why
     | none =>
       match request with
-      | some r => Http.formatError r 503 "temporary error, please try again"
+      | some r => StoreFault.failed.response Http.formatError r
       | none => Response.text "temporary error, please try again\n" 503
   | .unknown why =>
     match onUnknown with
     | some f => f why
     | none =>
       match request with
-      | some r => Http.formatError r 504 "request outcome unknown"
+      | some r => StoreFault.unknown.response Http.formatError r
       | none => Response.text "request outcome unknown\n" 504
 
 /-! ## Live tokens and pull streams -/
@@ -436,13 +463,13 @@ def defaultUnknownResponse : Response := Response.text "request outcome unknown\
 /-- `Accept`-negotiated `503` response when `request` is supplied, or `defaultFailedResponse`. -/
 def failedResponse (request : Option Request := none) : Response :=
   match request with
-  | some r => Http.formatError r 503 "temporary error, please try again"
+  | some r => StoreFault.failed.response Http.formatError r
   | none => defaultFailedResponse
 
 /-- `Accept`-negotiated `504` response when `request` is supplied, or `defaultUnknownResponse`. -/
 def unknownResponse (request : Option Request := none) : Response :=
   match request with
-  | some r => Http.formatError r 504 "request outcome unknown"
+  | some r => StoreFault.unknown.response Http.formatError r
   | none => defaultUnknownResponse
 
 /-- Run a query, answering `503` on `.failed` and `504` on `.unknown` automatically, passing
@@ -544,32 +571,6 @@ def tryTotalQuery {β : Type} (q : QueryM S Empty β) (request : Option Request 
 end RouteM
 
 /-! ## Handlers whose store faults the endpoint answers -/
-
-/-- What the store did not do for a handler: the attempt `failed` with nothing changed, or its
-outcome is `unknown`. A handler does not answer these: the endpoint does, with its sub-router's
-error formatter (`StoreFault.response`). -/
-inductive StoreFault where
-  | failed
-  | unknown
-  deriving DecidableEq, Repr
-
-namespace StoreFault
-
-def status : StoreFault → Nat
-  | .failed => 503
-  | .unknown => 504
-
-def message : StoreFault → String
-  | .failed => "temporary error, please try again"
-  | .unknown => "request outcome unknown"
-
-/-- The answer to a fault, as the sub-router's `formatError` writes it: what a database-backed
-authentication answers on the same faults. -/
-def response (fault : StoreFault) (formatError : Request → Nat → String → Response)
-    (request : Request) : Response :=
-  formatError request fault.status fault.message
-
-end StoreFault
 
 /-- A handler's program: a `RouteM.Of` that may end in a `StoreFault`, which the endpoint answers.
 Its helpers hand back values, so a handler is `let rows ← HandlerM.total q; return page rows`,
@@ -719,6 +720,23 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
 @[simp] theorem run_cmd_eq {R : Type} (c : Cmd R) :
     run (cmd c : HandlerM.Of S E Cmd C A _) = .txn c fun o => .done (ofOutcome o) := rfl
 
+@[simp] theorem run_total {β : Type} (q : QueryM S Empty β) :
+    run (total q : HandlerM.Of S E Cmd C A β) = .query (q.mapError Empty.elim) fun
+      | .ok a => .done (.ok a)
+      | .aborted _ => .done (.error .failed)
+      | .failed _ => .done (.error .failed)
+      | .unknown _ => .done (.error .unknown) := rfl
+
+@[simp] theorem run_live {β : Type} (q : QueryM S E β) (topic : String)
+    (k : Except E β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
+    run (live q topic k) = .watch q fun
+      | .ok (a, v, spans) =>
+        .offload (.liveToken topic v spans) fun tok =>
+          (run (k (.ok a) (some tok))).map (Except.map tok.applyHeaders)
+      | .aborted e => run (k (.error e) none)
+      | .failed _ => .done (.error .failed)
+      | .unknown _ => .done (.error .unknown) := rfl
+
 @[simp] theorem ofOutcome_ok {β : Type} (a : β) :
     ofOutcome (E := E) (.ok a) = .ok (.ok a) := rfl
 
@@ -795,7 +813,7 @@ theorem answer_bind_total.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type}
       | .aborted _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answer_eq, run_bind, total, run_mk, Db.Workflow.Of.bind, Db.Workflow.Of.map]
+  simp only [answer_eq, run_bind, run_total, Db.Workflow.Of.bind, Db.Workflow.Of.map]
   congr 1; funext o; cases o <;> rfl
 
 instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=

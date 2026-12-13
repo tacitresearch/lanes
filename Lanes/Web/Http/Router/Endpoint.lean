@@ -583,8 +583,8 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
     onUnauthenticated := sub.auth.onUnauthenticated
     onForbidden := sub.auth.onForbidden
     onTooLarge := fun req => sub.formatError req 413 "request body too large"
-    onDbFailed := fun req => sub.formatError req 503 "temporary error, please try again"
-    onDbUnknown := fun req => sub.formatError req 504 "request outcome unknown"
+    onDbFailed := StoreFault.failed.response sub.formatError
+    onDbUnknown := StoreFault.unknown.response sub.formatError
     run := fun cfg req =>
       (matchSub req).map fun fn =>
         let ctx := sub.auth.context cfg req sub.env

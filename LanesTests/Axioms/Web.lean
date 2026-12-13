@@ -1364,6 +1364,24 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerAnswer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerAnswer
 
+/-- info: 'Lanes.Http.HandlerM.commandsHold_monadLift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.commandsHold_monadLift
+
+/-- info: 'Lanes.Http.Loopback.NoWatch.handlerLift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.NoWatch.handlerLift
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerLift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerLift
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerRandomBytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerRandomBytes
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerCompute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerCompute
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerCall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerCall
+
 /-- info: 'Lanes.Http.Router.of_endpoints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.of_endpoints
 

@@ -795,6 +795,11 @@ theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A α}
     | .ok a => hf a
     | .error _ => trivial
 
+theorem commandsHold_monadLift {α : Type w} {p : RouteM.Of S E Cmd C A α}
+    (h : RouteM.CommandsHold Allowed p) :
+    RouteM.CommandsHold Allowed (run (monadLift p : HandlerM.Of S E Cmd C A α)) :=
+  RouteM.CommandsHold.map _ h
+
 theorem commandsHold_query {β : Type} (q : QueryM S E β) :
     RouteM.CommandsHold Allowed (run (query q : HandlerM.Of S E Cmd C A _)) := fun _ => trivial
 

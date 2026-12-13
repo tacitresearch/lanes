@@ -184,6 +184,57 @@ theorem ReadQueriesAgree.handlerBind {S E C A : Type} [Db.DbState S] {α β : Ty
     | .ok a, rng' => hf a rng'
     | .error _, _ => trivial
 
+theorem NoWatch.handlerFail {S E C A : Type} [Db.DbState S] {α : Type w} (fault : StoreFault) :
+    NoWatch (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A α)) := trivial
+
+theorem ReadQueriesAgree.handlerFail {S E C A : Type} [Db.DbState S] {α : Type w}
+    {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
+    {rng : Nat} (fault : StoreFault) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A α)) :=
+  trivial
+
+@[simp] theorem NoWatch.handlerRandomBytes {S E C A : Type} [Db.DbState S] (n : Nat) :
+    NoWatch (HandlerM.run (HandlerM.randomBytes n : ReadHandlerM.Of S E C A _)) := fun _ => trivial
+
+@[simp] theorem ReadQueriesAgree.handlerRandomBytes {S E C A : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
+    {rng : Nat} (n : Nat) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (HandlerM.run (HandlerM.randomBytes n : ReadHandlerM.Of S E C A _)) := fun _ => trivial
+
+@[simp] theorem NoWatch.handlerCompute {S E C A β : Type} [Db.DbState S] (f : Unit → β) :
+    NoWatch (HandlerM.run (HandlerM.compute f : ReadHandlerM.Of S E C A β)) := fun _ => trivial
+
+@[simp] theorem ReadQueriesAgree.handlerCompute {S E C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (f : Unit → β) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (HandlerM.run (HandlerM.compute f : ReadHandlerM.Of S E C A β)) := trivial
+
+@[simp] theorem NoWatch.handlerCall {S E C A : Type} [Db.DbState S] (request : C)
+    (deadline_ms : Nat) :
+    NoWatch (HandlerM.run (HandlerM.call request deadline_ms : ReadHandlerM.Of S E C A _)) :=
+  fun _ => trivial
+
+@[simp] theorem ReadQueriesAgree.handlerCall {S E C A : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (request : C) (deadline_ms : Nat) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (HandlerM.run (HandlerM.call request deadline_ms : ReadHandlerM.Of S E C A _)) :=
+  fun _ => trivial
+
+/-- A `RouteM` step lifted into a handler asks what the step asks. -/
+theorem NoWatch.handlerLift {S E C A : Type} [Db.DbState S] {α : Type w}
+    {p : ReadRouteM.Of S E C A α} (h : NoWatch p) :
+    NoWatch (HandlerM.run (monadLift p : ReadHandlerM.Of S E C A α)) :=
+  NoWatch.map _ h
+
+theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type w}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {p : ReadRouteM.Of S E C A α} (h : ReadQueriesAgree now_ms q₁ q₂ rng p) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (monadLift p : ReadHandlerM.Of S E C A α)) :=
+  ReadQueriesAgree.map _ h
+
 @[simp] theorem NoWatch.handlerQuery {S E C A β : Type} [Db.DbState S] (q : Db.QueryM S E β) :
     NoWatch (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A _)) :=
   fun _ => trivial

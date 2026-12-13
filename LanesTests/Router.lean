@@ -624,6 +624,15 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
     .readIn "h-total" (.get (.seg "h-total")) .anon fun _ => do
       let n ← HandlerM.total (NotesDb.notesRef.countWhere .true_)
       return Response.text s!"total:{n}",
+    .writeIn "h-twice" (.post (.seg "h-twice")) .anon (policy := RoutePolicy.api) fun _ => do
+      let _ ← HandlerM.cmd (.addTagged "t" "first")
+      let _ ← HandlerM.cmd (.addTagged "t" "second")
+      return Response.text "both" 201,
+    .readIn "h-live" (.get (.seg "h-live")) .anon fun _ =>
+      HandlerM.live (NotesDb.notesRef.countWhere .true_) "/h-live" fun res tok? =>
+        match res with
+        | .ok n => return Response.text s!"live:{n}:{tok?.isSome}"
+        | .error e => return Response.text s!"{e}:{tok?.isSome}" 422,
     .writeIn "h-tagged" (.post (.seg "h-tagged")) .anon (policy := RoutePolicy.api) fun r => do
       match ← HandlerM.cmd (.addTagged "t" (r.request.text?.getD "")) with
       | .ok note => return Response.text s!"saved:{note.body}:{r.params}:{r.captures}" 201
@@ -662,7 +671,26 @@ def handlerTests : List (String × Bool) :=
         && is (sent queryUnknown total) 504 "fmt:request outcome unknown"
         && is (sent cmdUnknown (tagged "hi")) 504 "fmt:request outcome unknown"),
     ("handler: a total query whose run aborts all the same is answered 503, not as rows",
-      is (sent queryAborts total) 503 "fmt:temporary error, please try again") ]
+      is (sent queryAborts total) 503 "fmt:temporary error, please try again"),
+    ("handler: a live query's answer carries its token's headers, an abort has no token, and a fault is the endpoint's to answer",
+      let live : Request := { method := .get, path := ["h-live"] }
+      let tok := lb.mint "/h-live" (Version.ofCount lb.commits) []
+      is (sent lb live) 200 "live:0:true"
+        && (sent lb live).headers.length > (sent lb count).headers.length
+        && (sent lb live) == tok.applyHeaders (Response.text "live:0:true")
+        && is (sent queryAborts live) 422 "refused:false"
+        && (sent queryAborts live).headers.length == (sent lb count).headers.length
+        && is (sent queryFails live) 503 "fmt:temporary error, please try again"
+        && is (sent queryUnknown live) 504 "fmt:request outcome unknown"),
+    ("handler: a fault is said of its own call: a command before it stays committed, and nothing after it runs",
+      let twice : Request := { method := .post, path := ["h-twice"] }
+      let secondFails : Loopback NotesDb String OfAppCmd := { lb with
+        runCmd := fun m ids db c =>
+          if db.notes.entries.isEmpty then lb.runCmd m ids db c else .failed .unavailable }
+      let (after, resp) := secondFails.send twice
+      is (sent lb twice) 201 "both" && (lb.send twice).1.db.notes.entries.length == 2
+        && is resp 503 "fmt:temporary error, please try again"
+        && after.db.notes.entries.map (·.2.body) == ["t:first"]) ]
 
 def checkDbProofKitOk : Bool :=
   let mkLb (mode : CheckDbStore) : Loopback CheckDbStore String Db.NoCmd := {
