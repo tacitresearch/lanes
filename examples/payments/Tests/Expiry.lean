@@ -27,7 +27,7 @@ def readings (skew now_ms : Nat) : List Nat := [now_ms - skew, now_ms, now_ms + 
 
 def offer (skew : Nat) (orders : List Int64) (s : World) : List Step :=
   times.map .tick
-    ++ orders.flatMap (fun order => (readings skew s.now_ms).map fun r => .place ⟨order, 5, Int64.ofNat r⟩)
+    ++ orders.flatMap (fun order => (readings skew s.now_ms).map fun r => .place ⟨order, ⟨5, by decide⟩, Int64.ofNat r⟩)
     ++ s.placed.flatMap (fun c => (readings skew s.now_ms).map fun r => .attempt c r)
     ++ s.keys.map (.forget ·.key)
 

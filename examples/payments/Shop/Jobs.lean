@@ -21,14 +21,20 @@ def classify : Stripe.Answer → Verdict
     if status = 429 then .retry s!"{status} {code}" else .fatal s!"{status} {code}"
   | .uncertain status code => .retry s!"{status} {code}"
 
+/-- What the shop is called: its binary's name, and its name at its Stripe account unless
+`STRIPE_NAME` gives another. -/
+def appName : Stripe.Name := ⟨"shop", by decide⟩
+
 structure Config where
   jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
   attempt_ms : Nat := 10000
   attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
+  /-- How long the charge worker waits between rounds that find nothing due. -/
+  poll_ms : Nat := 1000
   /-- What the shop is called at its Stripe account: before a charge's id in its idempotency
   key, and in the metadata of its payments. Two databases that charge one account take two
   names. -/
-  name : Stripe.Name := ⟨"shop", by decide⟩
+  name : Stripe.Name := appName
   /-- How long after an order was placed its charge is still sent: under the 24 hours Stripe
   keeps an idempotency key. -/
   key_ms : Fin Stripe.keyLifetime_ms := ⟨12 * 3600 * 1000, by decide⟩
@@ -46,7 +52,7 @@ def Config.lease (config : Config) : Lease.Config Stripe.Answer :=
 /-- The payment Stripe is asked to make for a charge. Its metadata names the shop, the order
 and when it was placed. -/
 def Config.create (config : Config) (c : Charge) : Stripe.Create :=
-  { amount := c.amount.toNatClampNeg, currency := config.currency, method := config.method
+  { amount := c.amount.toNat, currency := config.currency, method := config.method
     customer := config.customer
     metadata := [("shop", config.name.val), ("order", Payload.int64.encode c.order),
       ("placed_ms", Payload.int64.encode c.placed_ms)] }
@@ -75,8 +81,8 @@ def Config.send (config : Config) (call : Lease.Call Charge) (now_ms : Nat) : Se
 def Config.charge? (config : Config) (e : Stripe.Event) : Option Charge :=
   if e.metadata.lookup "shop" = some config.name.val then
     ((e.metadata.lookup "order").bind Payload.int64.decode).bind fun order =>
-      ((e.metadata.lookup "placed_ms").bind Payload.int64.decode).map
-        (⟨order, Int64.ofNat e.amount, ·⟩)
+      (Amount.ofNat? e.amount).bind fun amount =>
+        ((e.metadata.lookup "placed_ms").bind Payload.int64.decode).map (⟨order, amount, ·⟩)
   else none
 
 /-- What an event of Stripe's says to the shop, if its payment is one the shop made. The
@@ -109,8 +115,8 @@ def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
 /-- Every transaction the shop's HTTP router or CLI commits: placing an order or handling a Stripe
 webhook. Worker transactions (`claim`/`finish`) live in `Lease.Cmd`. -/
 lanes_data inductive Cmd : Type → Type where
-  | place (key : String) (order amount : Int64) : Cmd Reply
-  | webhook (w : Webhook) : Cmd Reply
+  | place (key : String) (order : OrderId) (amount : Amount) : Cmd Placed
+  | webhook (w : Webhook) : Cmd Unit
   deriving CmdKind
 
 def cmdHandler : CmdHandler ShopDb ShopError Cmd where
@@ -123,20 +129,22 @@ every order keeps its charge (`Charged`). -/
 def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
   [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
 
-def chargeWorker (config : Config) (poll_ms : Nat := 1000) : App.Worker ShopDb ShopError where
+/-- The pure half of the charge worker. `Serve.workers` pairs it with how it asks Stripe, and
+`App.Config` checks that pairing against `spec` by `rfl`. -/
+def chargeWorker (config : Config) : App.Worker ShopDb ShopError where
   W := Charge
   A := Stripe.Answer
   queue := charges
   lease := config.lease
   onEnd := onChargeFinished config
   onAnswer := onChargeAnswered
-  poll_ms := poll_ms
+  poll_ms := config.poll_ms
 
 /-- Everything the shop writes with (100% pure): its router's commands, its Stripe charge worker,
 and the task of its pruner. -/
-def spec (config : Config) (poll_ms : Nat := 1000) : App.Spec ShopDb ShopError Cmd where
+def spec (config : Config) : App.Spec ShopDb ShopError Cmd where
   handler := cmdHandler
-  workers := [chargeWorker config poll_ms]
+  workers := [chargeWorker config]
   prunes := pruneTasks config
 
 end Shop
