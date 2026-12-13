@@ -46,6 +46,9 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   file is a root or under a glob of its package's lakefile. Where there is a `TRUST.md`,
   every name a line gives after `proved:` is in an axiom gate by its full name, and every quoted
   `TRUST.md` title after `rests on:` exists in `TRUST.md`.
+- `gate-docstring`: every theorem a file named `Axioms.lean` gates (an application's, whose
+  receipt prints each statement with the first paragraph of its docstring as its claim) has a
+  docstring, above its attributes and any `open … in`.
 - `seams`: no arm and no `catch` that takes every case in a seam, which is a file in a directory
   `IO`.
 - `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
@@ -1007,6 +1010,55 @@ def docstringBefore (lines : Array String) (k : Nat) (before : String) : Option 
     | _ => text := lines[k - back - 1]! ++ "\n" ++ text
   return none
 
+/-- What is left of `text` once the attributes and modifiers it ends with are dropped: the
+docstring of a declaration ends where they start. -/
+def beforeAttributes (text : String) : String := Id.run do
+  let mut t := text.trimAsciiEnd.toString
+  for _ in [0:16] do
+    if t.endsWith "]" && (t.splitOn "@[").length > 1 then
+      t := ("@[".intercalate (t.splitOn "@[").dropLast).trimAsciiEnd.toString
+    else
+      let words := t.splitOn " "
+      match words.getLast? with
+      | some word =>
+        unless Seams.modifiers.contains word do return t
+        t := (" ".intercalate words.dropLast).trimAsciiEnd.toString
+      | none => return t
+  return t
+
+/-- Whether the theorem on line `k` (from 0) of `lines` has a docstring: one that ends where its
+attributes and modifiers start, on its line or above lines of attributes and `open … in` alone. -/
+def theoremDocumented (lines : Array String) (k : Nat) : Bool := Id.run do
+  let mut k := k
+  let mut before := beforeAttributes ("theorem ".intercalate (lines[k]!.splitOn "theorem ").dropLast)
+  for _ in [0:k] do
+    unless before.trimAscii.isEmpty && k > 0 do break
+    let above := lines[k - 1]!.trimAscii.toString
+    let opens := above.startsWith "open " && above.endsWith " in"
+    unless above.startsWith "@[" || opens do break
+    k := k - 1
+    before := if opens then "" else beforeAttributes above
+  return (docstringBefore lines k before).isSome
+
+/-- `gate-docstring`: of `gated`, the names that a file of `sources` (each a path and its text)
+declares as a theorem with no docstring, each with that file and line from 1. A name no source
+declares is not judged: `lanesReach --app` finds a gate of nothing. -/
+def undocumentedGates (gated : List String) (sources : List (String × String)) :
+    List (String × String × Nat) := Id.run do
+  let mut declared : Std.HashMap String (List (String × Nat × Bool)) := {}
+  for (path, text) in sources do
+    let raw := (text.splitOn "\n").toArray
+    for (name, line) in Twins.declarations (splitComments text).1 ["theorem"] do
+      if gated.contains name then
+        declared := declared.insert name ((path, line, theoremDocumented raw (line - 1)) ::
+          (declared.getD name []))
+  return gated.filterMap fun name =>
+    match declared.getD name [] with
+    | [] => none
+    | places =>
+      if places.any (·.2.2) then none
+      else places.getLast?.map fun (path, line, _) => (name, path, line)
+
 /-- The gates of a file, `#guard_msgs in #print axioms X` in its code before any `#exit`: each
 name with the axioms beyond the standard three that its docstring expects, or with `none` when
 the docstring is not Lean's answer about that name. -/
@@ -1297,12 +1349,14 @@ theorem it gives as proved is in an axiom gate by its full name, and every quote
 entry after `rests on:` exists in `TRUST.md`. -/
 def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   let mut gated : Array String := #[]
+  let mut receiptGated : List String := []
   let mut findings : List Finding := []
   for file in files do
     let relative := relativeTo root file
     if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
       let text ← IO.FS.readFile file
       let found := gates text
+      if file.fileName == some "Axioms.lean" then receiptGated := receiptGated ++ found.map (·.1)
       let mut answered := #[]
       for (name, answer) in found do
         match answer with
@@ -1326,6 +1380,12 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
           s!"`{module}` is neither a root nor under a glob of its lakefile, so no build checks "
             ++ "its gates"⟩ :: findings
       | none => findings := ⟨relative, 1, "claims", "a gate in no package"⟩ :: findings
+  unless receiptGated.isEmpty do
+    let sources ← files.toList.mapM fun file => return (relativeTo root file, ← IO.FS.readFile file)
+    for (name, path, line) in undocumentedGates receiptGated sources do
+      findings := ⟨path, line, "gate-docstring",
+        s!"`{name}` is gated in an `Axioms.lean` and has no docstring: the application's receipt "
+          ++ "prints the first paragraph of its docstring as the claim its statement makes"⟩ :: findings
   if let some claims ← Generated.readIfExists (root / claimsDoc) then
     let trustedHeadings := (← Generated.readIfExists (root / "TRUST.md")).map trustedSections
     let claimLines := claims.splitOn "\n"

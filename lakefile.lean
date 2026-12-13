@@ -332,3 +332,6 @@ lean_lib LanesReach where
 @[default_target]
 lean_exe lanesReach where
   root := `LanesReach.Main
+  -- The receipt loads the modules' extensions, running their initializers in the interpreter,
+  -- which reaches the `Init` functions they call (`IO.getRandomBytes`) by this binary's symbols.
+  supportInterpreter := true

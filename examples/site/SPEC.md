@@ -4,8 +4,10 @@ The receipt of this application, written from its built modules by
 `lake exe lanesReach --app <dir> --receipt --write`. Do not edit it: `lake exe lanesReach --app <dir>`
 fails when it is not what that command writes.
 
-It does not show the models of outside services the theorems are about, the IO the application
-gives its routes and workers, or what is only model-checked or tested.
+Of what the application does, only what the statements of section 4 say is proved. Anything
+else is at most model-checked or tested, and this file does not say which. Nor does it show the
+models of outside services the theorems are about, or the IO the application gives its routes
+and workers.
 
 ## 1. Writes: `App.Spec` and its commands
 - No `App.Spec` is reached from `main`.
@@ -33,49 +35,49 @@ Commands (the top-level write transactions):
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Site.Web.prefs_roundtrip`: Encrypting `SessionPrefs` with `boxPrefs` and decrypting with `unboxPrefs?` before expiry …
+- `Site.Web.prefs_roundtrip`: Encrypting `SessionPrefs` with `boxPrefs` and decrypting with `unboxPrefs?` before expiry recovers the exact preferences.
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (now_s : Nat) (prefs : Site.Web.SessionPrefs),
-    Eq (Site.Web.unboxPrefs? keys now_s (Site.Web.boxPrefs keys now_s prefs)) (Option.some prefs)
+    Site.Web.unboxPrefs? keys now_s (Site.Web.boxPrefs keys now_s prefs) = some prefs
   ```
-- `Site.Web.router_routesDisjoint`: No two routes of the site answer one request or share a name, and its sub-router's name is …
+- `Site.Web.router_routesDisjoint`: No two routes of the site answer one request or share a name, and its sub-router's name is its own: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String),
-    Eq (Lanes.Http.Router.routesDisjoint (Site.Web.router keys origin)) Bool.true
+    Lanes.Http.Router.routesDisjoint (Site.Web.router keys origin) = true
   ```
-- `Site.Web.exportRouter_routesDisjoint`: The static host's router passes the same check, so `--export` does not fail for two of its …
+- `Site.Web.exportRouter_routesDisjoint`: The static host's router passes the same check, so `--export` does not fail for two of its routes answering one path.
   ```lean
-  Eq (Lanes.Http.Router.routesDisjoint Site.Web.exportRouter) Bool.true
+  Lanes.Http.Router.routesDisjoint Site.Web.exportRouter = true
   ```
-- `Site.Web.router_enforces_csrf`: Every state-changing request failing `sameOrigin origin` is answered immediately without …
+- `Site.Web.router_enforces_csrf`: Every state-changing request failing `sameOrigin origin` is answered immediately without invoking any handler.
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String) (req : Lanes.Http.Request),
-    Eq req.method.isMutating Bool.true →
-      Eq (req.sameOrigin origin) Bool.false →
-        Eq (Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router keys origin) req))
-          Bool.true
+    req.method.isMutating = true →
+      req.sameOrigin origin = false →
+        Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router keys origin) req) =
+          true
   ```
-- `Site.Web.home_renders`: Running `GET /` in `Loopback.ofUnit` with a valid encrypted preference cookie answers `200` and …
+- `Site.Web.home_renders`: Running `GET /` in `Loopback.ofUnit` with a valid encrypted preference cookie answers `200` and renders `HomePage` for those preferences.
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String) (req : Lanes.Http.Request)
     (prefs : Site.Web.SessionPrefs),
-    Eq req.method Lanes.Http.Method.get →
-      Eq req.path List.nil →
-        Eq req.query List.nil →
-          Eq req.arrived_ms 0 →
+    req.method = Lanes.Http.Method.get →
+      req.path = [] →
+        req.query = [] →
+          req.arrived_ms = 0 →
             (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
-              Eq
-                ((Lanes.Http.Router.prepareRequest
+              (Lanes.Http.Router.prepareRequest
                       { method := req.method, path := req.path, query := req.query,
                         headers := req.headers, body := req.body, arrived_ms := lb.now_ms Empty Empty,
                         peerAddr := req.peerAddr, parsedMultipart := req.parsedMultipart }).cookie?
-                  Site.Web.prefsCookieName)
-                (Option.some
-                  (Site.Web.boxPrefs keys (instHDiv.hDiv (lb.now_ms Empty Empty) 1000) prefs))) →
+                  Site.Web.prefsCookieName =
+                some (Site.Web.boxPrefs keys (lb.now_ms Empty Empty / 1000) prefs)) →
               have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
-              And (Eq (lb.send req).snd.status 200)
-                (Eq (lb.send req).snd.body (Site.Web.HomePage prefs).document.toUTF8)
+              (lb.send req).snd.status = 200 ∧
+                (lb.send req).snd.body = (Site.Web.HomePage prefs).document.toUTF8
   ```
+
+They print with the notation of Lean and Lanes only.
 
 ## 5. The application's propositions those statements name
 - None.

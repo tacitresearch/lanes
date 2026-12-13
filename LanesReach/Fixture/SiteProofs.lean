@@ -9,6 +9,12 @@ namespace LanesReach.Fixture
 Its second paragraph is not in a receipt. -/
 theorem page_serve (n : Nat) : page n = serve n + client n := rfl
 
+/-- The application's own notation, which its receipt names. -/
+infixl:65 " ⊞ " => Nat.add
+
+/-- Adding zero, printed with the application's notation. -/
+theorem add_zero_right (n : Nat) : Nat.add n 0 = n := rfl
+
 theorem orphan_eq (n : Nat) : orphan n = n + 2 := rfl
 
 theorem keep_n (n : Nat) : (keep n).n = n := rfl
