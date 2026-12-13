@@ -207,7 +207,8 @@ against a model of the store and its faults, not against the IO runtime or a rea
    and that the application's code names no store, driver or server API outside `App.Spec`.
    Migrations run at start outside that write set: it requires a gated `Migration.Keeps`
    theorem about each one that changes or drops rows, and does not judge which invariant the
-   theorem names. Each top-level write transaction needs a gated theorem stating that it commits
+   theorem names. Each top-level write transaction (a definition returning `TxnM` or `DbM .write`,
+   by that name or an `abbrev` or `def` of it) needs a gated theorem stating that it commits
    (`DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits`); under which condition, and with what result, is not judged.
    What those checks read is committed as the application's `SPEC.md`: theorem statements without
    proofs, commands, row-changing migrations, and each route with its method, path and whether a
