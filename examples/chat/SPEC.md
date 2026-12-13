@@ -23,7 +23,6 @@ Commands (the top-level write transactions):
   - GET `/lines` (`lines`): no login required
   - POST `/say` (`say`): no login required
   - GET `/style.css` (`assets`): no login required
-  - GET `/ws` (`ws`): no login required
   - Auth scheme in `Chat.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)

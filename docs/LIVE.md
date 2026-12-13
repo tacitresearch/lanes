@@ -9,8 +9,7 @@ The server tells clients over Server-Sent Events. Nothing in a live route runs o
 
 ## Live routes or WebSocket routes
 
-Lanes has two ways to keep a client current, and an application may use both (`examples/chat`
-does, on the same table):
+Lanes has two ways to keep a client current, and an application may use both on the same table:
 
 | | Live route (`RouteM.withLiveQuery` in a read) | WebSocket route (`Http.Endpoint.ws`) |
 | --- | --- | --- |
@@ -287,7 +286,9 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
 
 A WebSocket route is one endpoint of a router, `Http.Endpoint.ws`, on a `GET` route. It goes
 through the same `Router.decide` as every other endpoint: the same rate limits, the same `Access`
-check, and commands allowed by the same rule. `examples/chat/Chat/Web.lean` has one at `/ws`.
+check, and commands allowed by the same rule. No example application has one: their pages stay
+current on live routes. The route shown here is `feedRouter` in `LanesTests/WebSocket.lean`, which
+`lake test` builds and runs in `Http.Loopback` and on a live server.
 
 It has three parts and a cursor type of the application's choosing, kept per socket in memory:
 
@@ -301,20 +302,37 @@ It has three parts and a cursor type of the application's choosing, kept per soc
   send. It is how one client's change reaches the others.
 
 ```lean
-.ws "ws" Routes.ws .anon none {}
+.ws "feed" (.get (.seg "feed")) .anon none {}
   (onConnect := fun () () _ () => do
-    match ← Http.RouteM.runQuery recentLines with
-    | .ok ns =>
-      let cursor := (ns.getLast?.map (·.id)).getD 0
-      return .accept cursor (ns.map fun l => .text (ToJson.toJson l).compress)
+    match ← Http.RouteM.runQuery (feedAfter 0) with
+    | .ok rows =>
+      let (cursor, messages) := feedMessages 0 rows
+      return .accept cursor messages
     | .aborted _ | .failed _ | .unknown _ =>
       return .reject (.text "Nothing was read. Try again.\n" 503))
-  (onMessage := fun () () _ () cursor msg => do …)
+  (onMessage := fun () () _ () cursor msg => do
+    match msg with
+    | .text body =>
+      match ← Http.RouteM.runCmd (FeedCmd.post body) with
+      | .ok _ =>
+        match ← Http.RouteM.runQuery (feedAfter cursor) with
+        | .ok rows =>
+          let (cursor', messages) := feedMessages cursor rows
+          return .reply cursor' messages
+        | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+      | .aborted _ | .failed _ => return .reply cursor [.text "not posted"]
+      | .unknown _ => return .reply cursor []
+    | .binary _ => return .close 1003 "text frames only")
   (watch := some fun () () _ () cursor => do
-    let ns ← linesAfter cursor
-    let cursor' := (ns.getLast?.map (·.id)).getD cursor
-    return (cursor', ns.map fun l => .text (ToJson.toJson l).compress))
+    return feedMessages cursor (← feedAfter cursor))
 ```
+
+`feedAfter cursor` is a query of the rows whose id is after the cursor, and `feedMessages` turns
+rows into text messages and the cursor after them. The cursor is the id of the last row the socket
+was sent. `onMessage` answers with every row since the cursor, not only the row it posted, so a
+row another socket committed just before is not skipped; when that read fails it answers nothing
+and `watch` sends the rows. A post whose outcome is unknown may have committed, so it is not
+answered "not posted": `watch` sends the row if it did. Each socket is sent each row once.
 
 Before `onConnect`, a request that is not a valid RFC 6455 upgrade is refused, and so is a
 browser's upgrade from another origin (`403`): with no origin configured, an upgrade that carries
@@ -324,7 +342,7 @@ an `Origin` header or a cookie is refused.
 announces a commit, and at least once a second while it holds any socket. That is one query per
 open socket per round. A socket whose handler is still running is marked and runs `watch` once
 when it finishes, so rounds do not queue up. Write `watch` as a query on an index from the cursor
-(`linesAfter cursor`), not a read of the whole table.
+(`feedAfter cursor`), not a read of the whole table.
 
 **Bounds** (`WebSocket.Session.Config`, the `{}` above): a frame is at most `frame_max` bytes
 (64 KiB), the bytes waiting to be written to one socket at most `outbox_max` (4 MiB), and a
