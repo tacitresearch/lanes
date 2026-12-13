@@ -292,25 +292,27 @@ current on live routes. The route shown here is `feedRouter` in `LanesTests/WebS
 
 It has three parts and a cursor type of the application's choosing, kept per socket in memory:
 
-- `onConnect` runs once, read-only, before the `101`. It answers `.accept cursor messages`, with
-  the first messages to send, or `.reject response` with an ordinary HTTP response.
-- `onMessage` runs for each message the client sends, with the cursor. It may run queries and the
-  application's commands (`RouteM.runCmd`), so a write over a socket is the same command, under
+- `onConnect` runs once, read-only, before the `101`, in `HandlerM` like any handler: it is given
+  the request's record (`r.me`, `r.captures`, …) and answers `.accept cursor messages`, with the
+  first messages to send, or `.reject response` with an ordinary HTTP response; a store fault is
+  answered `503`/`504` by the sub-router's formatter.
+- `onMessage` runs for each message the client sends, with the record and the cursor. It may run
+  queries and the application's commands (`RouteM.runCmd`, `RouteM.Of`: there is no HTTP answer to
+  a fault mid-socket, so it sees every outcome itself), so a write over a socket is the same command, under
   the same theorems, as a write over HTTP. It answers `.reply cursor messages` or
   `.close code reason`.
 - `watch`, optional, is a read-only query from the cursor to a new cursor and the messages to
   send. It is how one client's change reaches the others.
 
 ```lean
-.ws "feed" (.get (.seg "feed")) .anon none {}
-  (onConnect := fun () () _ () => do
-    match ← Http.RouteM.runQuery (feedAfter 0) with
+.ws "feed" (.get (.seg "feed")) .anon
+  (onConnect := fun _ => do
+    match ← Http.HandlerM.query (feedAfter 0) with
     | .ok rows =>
       let (cursor, messages) := feedMessages 0 rows
       return .accept cursor messages
-    | .aborted _ | .failed _ | .unknown _ =>
-      return .reject (.text "Nothing was read. Try again.\n" 503))
-  (onMessage := fun () () _ () cursor msg => do
+    | .error _ => return .reject (.text "Nothing was read. Try again.\n" 503))
+  (onMessage := fun _ cursor msg => do
     match msg with
     | .text body =>
       match ← Http.RouteM.runCmd (FeedCmd.post body) with
@@ -323,7 +325,7 @@ It has three parts and a cursor type of the application's choosing, kept per soc
       | .aborted _ | .failed _ => return .reply cursor [.text "not posted"]
       | .unknown _ => return .reply cursor []
     | .binary _ => return .close 1003 "text frames only")
-  (watch := some fun () () _ () cursor => do
+  (watch := some fun _ cursor => do
     return feedMessages cursor (← feedAfter cursor))
 ```
 
