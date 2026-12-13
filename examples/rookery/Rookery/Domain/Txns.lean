@@ -68,7 +68,7 @@ def logOutTxn (at_s : Int64) (n : String) (sid : Int64) : TxnM RookeryDb Rookery
     return false
 
 def newTokenTxn (at_s : Int64) (n : String) (sid : Int64) : TxnM RookeryDb RookeryError (Option Int64) := do
-  if (fun _ => true) (← sessionTxn config at_s n sid) then
+  if ← sessionTxn config at_s n sid then
     match ← RookeryDb.membersRef.get n with
     | some m =>
       let next := m.token + 1

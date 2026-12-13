@@ -67,7 +67,7 @@ def expired : Stripe.Answer := .rejected 400 "idempotency_key_expired"
 the order was placed it sends the payment under the run's idempotency key, and after that it
 gives up, since Stripe may have forgotten the key and would take a repeat for a new payment. -/
 def Config.send (config : Config) (call : Lease.Call Charge) (now_ms : Nat) : Send :=
-  if Stripe.sendable config.key_ms (min now_ms call.work.placed_ms.toNatClampNeg + now_ms - call.work.placed_ms.toNatClampNeg) now_ms then
+  if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms then
     .send (Stripe.jobKey config.name call.run) (config.create call.work)
   else .giveUp expired
 
