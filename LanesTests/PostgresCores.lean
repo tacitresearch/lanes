@@ -29,52 +29,40 @@ local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
 
 def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
   Router.of [SubRouter.mount ({ name := "main", endpoints := [
-        Endpoint.writeGet "add" (Route.get (.seg "add")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runCmd addTxn with
-            | .ok n => return .text s!"{n}"
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500),
-        Endpoint.read "count" (Route.get (.seg "count")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runQuery countQuery with
-            | .ok s => return .text s
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500),
-        Endpoint.read "mode" (Route.get (.seg "mode")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runQuery modeQuery with
-            | .ok s => return .text s
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500),
-        Endpoint.writeGet "modeOfTransaction" (Route.get (.seg "modeOfTransaction")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runCmd modeTxn with
-            | .ok s => return .text s
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500)] } :
+        Endpoint.writeGet "add" (Route.get (.seg "add")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.cmd addTxn with
+            | .ok n => return Response.text s!"{n}"
+            | .error e => return Response.text e 500),
+        Endpoint.read "count" (Route.get (.seg "count")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.query countQuery with
+            | .ok s => return Response.text s
+            | .error e => return Response.text e 500),
+        Endpoint.read "mode" (Route.get (.seg "mode")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.query modeQuery with
+            | .ok s => return Response.text s
+            | .error e => return Response.text e 500),
+        Endpoint.writeGet "modeOfTransaction" (Route.get (.seg "modeOfTransaction")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.cmd modeTxn with
+            | .ok s => return Response.text s
+            | .error e => return Response.text e 500)] } :
       SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)]
 
 def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb String (TxnM PgStoreDb String) :=
   Router.of [SubRouter.mount ({ name := "main", endpoints := [
-        Endpoint.writeGet "ids" (Route.get (.seg "ids")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runCmd txn with
-            | .ok xs => return .text s!"{xs}"
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500),
-        Endpoint.writeGet "none" (Route.get (.seg "none")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runCmd txn with
-            | .ok xs => return .text s!"{xs}"
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500)] } :
+        Endpoint.writeGet "ids" (Route.get (.seg "ids")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.cmd txn with
+            | .ok xs => return Response.text s!"{xs}"
+            | .error e => return Response.text e 500),
+        Endpoint.writeGet "none" (Route.get (.seg "none")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.cmd txn with
+            | .ok xs => return Response.text s!"{xs}"
+            | .error e => return Response.text e 500)] } :
       SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)]
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do

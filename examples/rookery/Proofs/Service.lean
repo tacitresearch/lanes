@@ -105,55 +105,61 @@ private theorem credentialsForm_password {minPassword : Nat} {req : Http.Request
         simp only [Option.some.injEq, Prod.mk.injEq] at hsome
         rw [← Form.Data.lookup_ofRequest, hf, hsome.2]
 
-/-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, each member
-row it adds or changes holds the Argon2id encoding of the request's password under the drawn salt. -/
+/-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the
+endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id
+encoding of the request's password under the drawn salt. -/
 theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
-    (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (observe : Http.Response → R) :
+    (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (observe : Http.Response → R)
+    (formatError : Http.Request → Nat → String → Http.Response) :
     let salt := (Service.Routes.drawNext 16 draws).1
     Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
           ∃ password phc, ctx.request.field? "password" = some password ∧
             ctx.env.settings.password.hash salt.val salt.property password = some phc ∧
             row.hash = phc.encode)
-      ((routes config draws).task observe ((Web.signUp ctx csrf).map .response)) := by
+      ((routes config draws).task observe
+        (Http.HandlerM.answer (Cmd := Cmd) formatError ctx.request (Web.signUp ctx csrf))) := by
   intro salt
   unfold Web.signUp
   cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
   | error msg =>
-    simp only [Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo,
+    simp only [Http.HandlerM.answer_pure, Http.RouteEnd.toResult_response, Service.Routes.task, Service.Routes.foldGo,
       Db.Workflow.Of.fold, Service.Routes.finishResult, Service.NoCalls]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
-    simp only [Bind.bind, Pure.pure, Http.RouteM.randomBytes, Http.RouteM.compute,
-      Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo,
-      Db.Workflow.Of.fold, routes]
+    simp only [Http.HandlerM.answer_eq, Http.HandlerM.run_bind, Http.HandlerM.run_randomBytes,
+      Http.HandlerM.run_compute, Http.RouteEnd.toResult_response, Db.Workflow.Of.bind,
+      Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo, Db.Workflow.Of.fold, routes]
     cases hh : ctx.env.settings.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp only [Option.map_none, Db.Workflow.Of.map, Db.Workflow.Of.fold,
+      simp only [Option.map_none, Http.HandlerM.run_pure, Db.Workflow.Of.map, Db.Workflow.Of.fold,
         Service.Routes.finishResult, Service.NoCalls]
     | some phc =>
-      simp only [Option.map_some, Http.RouteM.withCmd, Db.Workflow.Of.map,
-        Db.Workflow.Of.fold, Service.NoCalls]
+      simp only [Option.map_some, Http.HandlerM.run_bind, Http.HandlerM.run_cmd_eq,
+        Db.Workflow.Of.bind, Db.Workflow.Of.map, Db.Workflow.Of.fold, Service.NoCalls]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
 
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
-stored hash, it commits on a database where the member's hash is still the one read: the one
-the password was checked against. -/
+stored hash, as the endpoint runs it under any error formatter, it commits on a database where
+the member's hash is still the one read: the one the password was checked against. -/
 theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArray)
     (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (name : Name) (password : String)
-    (stored : Option String) (observe : Http.Response → R) :
+    (stored : Option String) (observe : Http.Response → R)
+    (formatError : Http.Request → Nat → String → Http.Response) :
     Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         (db.members.get name.val).map (·.hash) = stored)
       ((routes config draws).task observe
-        ((Web.logInAgainst ctx csrf name password stored).map .response)) := by
+        (Http.HandlerM.answer (Cmd := Cmd) formatError ctx.request
+          (Web.logInAgainst ctx csrf name password stored))) := by
   let salt := (Service.Routes.drawNext 16 draws).1
-  simp only [Web.logInAgainst, Bind.bind, Pure.pure, Http.RouteM.randomBytes,
-    Http.RouteM.compute, Http.RouteM.withCmd, Db.Workflow.Of.bind, Db.Workflow.Of.map,
-    Service.Routes.task, Service.Routes.foldGo, Db.Workflow.Of.fold, routes, Service.NoCalls]
+  simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.run_bind,
+    Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute, Http.HandlerM.run_cmd_eq,
+    Http.RouteEnd.toResult_response, Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo,
+    Db.Workflow.Of.fold, routes, Service.NoCalls]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1

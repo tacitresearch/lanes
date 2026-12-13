@@ -452,20 +452,22 @@ def claimTests : List (String × Bool) :=
         && !DisplayName.allowed '\x7f' && !DisplayName.allowed '\u202a' && DisplayName.allowed '~'
         && DisplayName.allowed '\u2030') ]
 
-def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
+def oauthRouter (cfg : SignIn.Config)
+    (onSignedIn : String → Identity → Http.Ctx Unit → Http.HandlerM OAuthDummyDb String OAuthCmd Http.Response :=
+      fun _ id _ =>
+        return (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
+          name={(id.name.map (·.val)).getD "-"}")) :
+    Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let rootSub : Http.SubRouter OAuthDummyDb String OAuthCmd Unit Unit OAuth.Call OAuth.CallReply := {
     name := "root"
     endpoints := [
-      Http.Endpoint.read "root" (Http.Route.get .root) .anon openPolicy
-        (fun () () _ () => .done (Http.Response.text "who?" 401))
+      Http.Endpoint.read "root" (Http.Route.get .root) .anon
+        (fun _ => return Http.Response.text "who?" 401) (policy := openPolicy)
     ]
   }
   let authSub := OAuth.subRouter cfg (prefixSegs := ["sign-in"])
-    (claimState := OAuthCmd.claimState)
-    (onSignedIn := fun _ id _ =>
-      .done (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
-        name={(id.name.map (·.val)).getD "-"}"))
+    (claimState := OAuthCmd.claimState) (onSignedIn := onSignedIn)
   Http.Router.of [rootSub.mount, authSub.mount]
 
 /-- Two sign-ins at two prefixes are two sub-routers of two names, as their endpoints' names are
@@ -473,7 +475,7 @@ two: a router takes both. -/
 def twoSignIns (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
   let signIn (prefixSegs : List String) (clean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg) :=
     OAuth.subRouter cfg prefixSegs clean (claimState := OAuthCmd.claimState)
-      (onSignedIn := fun _ _ _ => .done (Http.Response.text "in"))
+      (onSignedIn := fun _ _ _ => return Http.Response.text "in")
   Http.Router.of [(signIn ["sign-in"] (by decide)).mount, (signIn ["admin", "sign-in"] (by decide)).mount]
 
 def edgeTests : List (String × Bool) :=
@@ -705,9 +707,11 @@ def newOAuthMemory : IO Db.Memory.Database := do
     mem.close
     throw (IO.userError s!"oauth schema failed: {", ".intercalate ps}")
 
-def serveOAuthOn (signIn : SignIn) (store : Db.Store OAuthDummyDb String) : Async Http.Running := do
+def serveOAuthOn (signIn : SignIn) (store : Db.Store OAuthDummyDb String)
+    (router : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
+      oauthRouter signIn.config) : Async Http.Running := do
   Http.serve
-    (Http.Site.serve (oauthRouter signIn.config) store oauthCmdHandler.run
+    (Http.Site.serve router store oauthCmdHandler.run
       (opts := { call := signIn.performCall }))
     { port := 0, cores := 1 }
 
@@ -829,6 +833,17 @@ def live : Async (List (String × Bool)) := do
           preClaimApp.stop
       finally
         preMem.close
+      let faultMem ← newOAuthMemory
+      let faulted ← try
+        let faultApp ← serveOAuthOn signIn (faultMem.store OAuthDummyDb String)
+          (oauthRouter signIn.config (onSignedIn := fun _ _ _ => Http.HandlerM.fail .failed))
+        try
+          let (r, _, _) ← flow faultApp.port p "id" .good
+          pure r
+        finally
+          faultApp.stop
+      finally
+        faultMem.close
       let sharedKey := Hmac.Key.of "cluster-oauth-key, thirty-two bytes or more of it".toUTF8
       let inst1 ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
@@ -871,6 +886,10 @@ def live : Async (List (String × Bool)) := do
           status good == 200
             && text good == "https://id.example user-1 (some u@example.com) true name=Ada <L>"),
         ("oauth live: the same callback again is refused", refused replay "used already"),
+        ("oauth live: a store fault of onSignedIn is answered 503 and still clears the ticket cookie",
+          status faulted == 503
+            && faulted.any fun r => (r.headers.filter (·.1 == "set-cookie")).any fun (_, c) =>
+              c.startsWith "lanes-sign-in=;" && c.contains "Max-Age=0"),
         ("oauth live: a state never issued is refused", refused wrongState "another browser"),
         ("oauth live: a callback with another browser's ticket is refused",
           refused otherBrowser "another browser"),

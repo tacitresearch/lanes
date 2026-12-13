@@ -48,56 +48,36 @@ def spanQ : Nat → QueryM LiveNotesDb String (Option LiveNoteRow)
 def writeTxn (id : Int64) (body : String) : TxnM LiveNotesDb String Unit :=
   discard <| LiveNotesDb.notesRef.upsert { id, body }
 
-def withLiveHeaders (resp : Response) (tok? : Option LiveToken) : Response :=
-  match tok? with
-  | none => resp
-  | some tok =>
-    let r := match tok.token with
-      | some t =>
-        let rewatch := if tok.rewatch then "1" else "0"
-        (resp.withHeader Live.tokenHeader t).withHeader Live.rewatchHeader rewatch
-      | none => resp
-    match tok.versionHeader with
-    | some v => r.withHeader "lanes-version" v
-    | none => r
-
 local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
   Router.of [SubRouter.mount ({ name := "main", endpoints := [
-        Endpoint.read "note" (Route.get ("notes" /> .slug)) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun n () ctx () =>
+        Endpoint.read "note" (Route.get ("notes" /> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun r =>
+            match r.captures.text.toInt? with
+            | some i =>
+              HandlerM.live (readQ (Int64.ofInt i)) (Live.Shell.route r.request) fun
+                | .ok a, _ => return Response.text s!"{a.map (·.body)}"
+                | .error e, _ => return Response.text e 500
+            | none => return Response.text "not found\n" 404),
+        Endpoint.read "span" (Route.get ("span" /> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun r =>
+            match r.captures.text.toNat? with
+            | some k =>
+              HandlerM.live (spanQ k) (Live.Shell.route r.request) fun
+                | .ok a, _ => return Response.text s!"{a.map (·.body)}"
+                | .error e, _ => return Response.text e 500
+            | none => return Response.text "not found\n" 404),
+        Endpoint.writeGet "write" (Route.get ("write" /> (.append .slug .slug))) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun r => do
+            let (n, body) := r.captures
             match n.text.toInt? with
-            | some i => do
-              let (res, tok?) ← RouteM.runLiveQuery (readQ (Int64.ofInt i)) (Live.Shell.route ctx.request)
-              match res with
-              | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
-              | .aborted e | .unknown e => return .text e 500
-              | .failed e => return .text e.describe 500
-            | none => .done (.text "not found\n" 404)),
-        Endpoint.read "span" (Route.get ("span" /> .slug)) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun n () ctx () =>
-            match n.text.toNat? with
-            | some k => do
-              let (res, tok?) ← RouteM.runLiveQuery (spanQ k) (Live.Shell.route ctx.request)
-              match res with
-              | .ok a => return withLiveHeaders (.text s!"{a.map (·.body)}") tok?
-              | .aborted e | .unknown e => return .text e 500
-              | .failed e => return .text e.describe 500
-            | none => .done (.text "not found\n" 404)),
-        Endpoint.writeGet "write" (Route.get ("write" /> (.append .slug .slug))) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun (n, body) () _ () =>
-            match n.text.toInt? with
-            | some i => do
-              match ← RouteM.runCmd (writeTxn (Int64.ofInt i) body.text) with
-              | .ok () => return .text "ok"
-              | .aborted e | .unknown e => return .text e 500
-              | .failed e => return .text e.describe 500
-            | none => .done (.text "not found\n" 404))] } :
+            | some i =>
+              match ← HandlerM.cmd (writeTxn (Int64.ofInt i) body.text) with
+              | .ok () => return Response.text "ok"
+              | .error e => return Response.text e 500
+            | none => return Response.text "not found\n" 404)] } :
       SubRouter LiveNotesDb String (TxnM LiveNotesDb String) Unit)]
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8

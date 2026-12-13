@@ -5,7 +5,7 @@ import Shelf.Domain
 /-!
 The edge of the shelf: idiomatic `AuthScheme` + `Access.required` / `Access.optional` with
 router-enforced CSRF and security headers, `OAuth.subRouter` for OIDC sign-in, direct-to-S3
-presigned POST uploads + presigned GET downloads, and in-route `RouteM.runCall` for S3 `HEAD`.
+presigned POST uploads + presigned GET downloads, and in-route `HandlerM.call` for S3 `HEAD`.
 -/
 
 namespace Shelf
@@ -178,35 +178,35 @@ def encode (s : Settings) : Answer → Http.Response
   | .refused _ => page (Message "Not yours" "Only its uploader can delete a file.") 403
   | .full => page (Message "Full" "The shelf holds as many files as it may.") 503
 
-def onOutcome (s : Settings) : Db.Outcome String Answer → Http.Response
+def onOutcome (s : Settings) : Except String Answer → Http.Response
   | .ok a => encode s a
-  | .aborted _ | .failed _ => page (Message "Not now" "Nothing was changed. Try again.") 503
-  | .unknown _ =>
-    page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 504
+  | .error _ => page (Message "Not now" "Nothing was changed. Try again.") 503
 
 def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
     Http.Router ShelfDb String ShelfCmd ShelfCall ShelfReply :=
   let sub : Http.SubRouter ShelfDb String ShelfCmd Member Unit ShelfCall ShelfReply := {
     name := "shelf"
     auth := shelfAuth s
+    formatError := fun _ status msg =>
+      page (Message (match status with | 503 => "Not now" | 504 => "Not known" | _ => "Not done") msg)
+        status
     endpoints := [
-      .read "home" Routes.home .optional none fun () () ctx who? => do
-        match who? with
-        | some who =>
-          let res ← Http.RouteM.runQuery (list config who.user ctx.arrived_s)
-          return onOutcome s res
+      .read "home" Routes.home .optional fun r => do
+        match r.me with
+        | some who => return onOutcome s (← Http.HandlerM.query (list config who.user r.arrived_s))
         | none => return page (SignedOut s),
-      .read "script" Routes.script .anon none fun () () _ () =>
+      .read "script" Routes.script .anon fun _ =>
         pure (Http.Response.ofText "text/javascript" script),
-      .write "begin" Routes.begin .required none fun () () ctx who => do
-        return onOutcome s (← Http.RouteM.runCmd (.act (.begin who.user ctx.arrived_s))),
-      .write "uploaded" Routes.uploaded .required none fun (file, ()) () ctx who => do
-        let size ← match ← Http.RouteM.runCall (.headObject file) 5000 with
+      .write "begin" Routes.begin .required fun r => do
+        return onOutcome s (← Http.HandlerM.cmd (.act (.begin r.me.user r.arrived_s))),
+      .write "uploaded" Routes.uploaded .required fun r => do
+        let file := r.captures.1
+        let size ← match ← Http.HandlerM.call (.headObject file) 5000 with
           | .answer (.headObject sz) => pure sz
           | .answer (.oauth _) | .unknown => pure none
-        return onOutcome s (← Http.RouteM.runCmd (.act (.seen who.user (Int64.ofNat file) size))),
-      .write "delete" Routes.delete .required none fun (file, ()) () ctx who => do
-        return onOutcome s (← Http.RouteM.runCmd (.act (.delete who.user (Int64.ofNat file)))),
+        return onOutcome s (← Http.HandlerM.cmd (.act (.seen r.me.user (Int64.ofNat file) size))),
+      .write "delete" Routes.delete .required fun r => do
+        return onOutcome s (← Http.HandlerM.cmd (.act (.delete r.me.user (Int64.ofNat r.captures.1)))),
       .static "assets" [stylesheet]
     ]
   }

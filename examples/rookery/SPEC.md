@@ -116,7 +116,8 @@ Commands (the top-level write transactions):
   ```lean
   ∀ {R : Type} (config : Rookery.Config) (draws : List ByteArray)
     (ctx : Lanes.Http.Ctx Rookery.Web.AppEnv) (csrf : Option String) (name : Rookery.Name)
-    (password : String) (stored : Option String) (observe : Lanes.Http.Response → R),
+    (password : String) (stored : Option String) (observe : Lanes.Http.Response → R)
+    (formatError : Lanes.Http.Request → Nat → String → Lanes.Http.Response),
     Lanes.Check.Service.NoCalls
       (fun {x} t ↦
         ∀ (m : Lanes.Moment) (ids : Nat → Int64) (i : Nat) (db : Rookery.RookeryDb) (r : x)
@@ -125,14 +126,15 @@ Commands (the top-level write transactions):
               (Except.ok { fst := r, snd := { fst := db', snd := i' } }) →
             Eq (Option.map (fun x ↦ x.hash) (db.members.get name.val)) stored)
       ((Rookery.routes config draws).task observe
-        (Lanes.Db.Workflow.Of.map Lanes.Http.RouteResult.response
+        (Lanes.Http.HandlerM.answer formatError ctx.request
           (Rookery.Web.logInAgainst ctx csrf name password stored)))
   ```
-- `Rookery.signUp_stores_hash`: **A password is hashed before it is stored.** Whatever the sign-up handler commits, each member …
+- `Rookery.signUp_stores_hash`: **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the …
   ```lean
   ∀ {R : Type} (config : Rookery.Config) (draws : List ByteArray)
     (ctx : Lanes.Http.Ctx Rookery.Web.AppEnv) (csrf : Option String)
-    (observe : Lanes.Http.Response → R),
+    (observe : Lanes.Http.Response → R)
+    (formatError : Lanes.Http.Request → Nat → String → Lanes.Http.Response),
     have salt := (Lanes.Check.Service.Routes.drawNext 16 draws).fst;
     Lanes.Check.Service.NoCalls
       (fun {x} t ↦
@@ -151,7 +153,7 @@ Commands (the top-level write transactions):
                           (Eq (ctx.env.settings.password.hash salt.val ⋯ password) (Option.some phc))
                           (Eq row.hash phc.encode))))
       ((Rookery.routes config draws).task observe
-        (Lanes.Db.Workflow.Of.map Lanes.Http.RouteResult.response (Rookery.Web.signUp ctx csrf)))
+        (Lanes.Http.HandlerM.answer formatError ctx.request (Rookery.Web.signUp ctx csrf)))
   ```
 - `Rookery.check_stored`: What the check says of a password is about the hash it was given, and a hash it says to store …
   ```lean

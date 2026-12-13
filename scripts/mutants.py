@@ -217,9 +217,9 @@ MUTANTS = [
      "  if let some url := urls.find? (Endpoint.parse · config.secure |>.isNone) then",
      "  if let some url := urls.find? (Endpoint.parse · false |>.isNone) then"),
     ("sign-in: the state of a sign-in callback is not claimed", "Lanes/Web/Auth/Callback.lean",
-     "                | .ok false => .done (clear (onRefused p.name .used ctx))\n"
-     "                | .ok true => do",
-     "                | .ok false | .ok true => do"),
+     "              | .ok false => return clear (onRefused p.name .used r)\n"
+     "              | .ok true =>",
+     "              | .ok false | .ok true =>"),
     ("router: a call's result is given to the gate under another call's id",
      "Lanes/Web/Http/Router/Serving.lean",
      "  | .response response => ({ s with running := s.running.erase id }, [.answer id response])",

@@ -29,13 +29,13 @@ def answering : Router Unit String CoreCmd :=
   Router.of [SubRouter.mount (U := Unit) {
     name := "main"
     endpoints := [
-      Endpoint.read "orphan" (.get (.seg "orphan")) .anon
-        (some { csrf := false, securityHeaders := false })
-        (fun () () _ () => .done Response.stream),
-      Endpoint.writeGet "called" (.get (.seg "called")) .anon
-        (some { csrf := false, securityHeaders := false })
-        (fun () () _ () => .txn (.call true) fun o =>
-          .done (RouteResult.stream 200 [] [(renderResult o).body] : RouteResult Unit String CoreCmd Empty Empty)) ] },
+      Endpoint.read "orphan" (.get (.seg "orphan")) .anon (policy := some { csrf := false, securityHeaders := false })
+        (fun _ => return Response.stream),
+      Endpoint.writeGet "called" (.get (.seg "called")) .anon (policy := some { csrf := false, securityHeaders := false })
+        -- A `do` block keeps one universe, and a `RouteResult` is of the next: `andThen` crosses.
+        (fun _ => HandlerM.andThen
+          (monadLift (committed true : RouteM.Of Unit String CoreCmd Empty Empty Response))
+          fun answer => HandlerM.streamResponse 200 [] [answer.body]) ] },
     SubRouter.mount (U := Unit) {
     name := "sink"
     prefixSegs := ["sink"]
@@ -43,9 +43,8 @@ def answering : Router Unit String CoreCmd :=
       config := { bucket := { count := 3, period_ms := 600000, burst := 3 }, keys_max := 8, sweep_ms := 600000 }
       keyOf := fun _ _ => some "sink" }
     endpoints := [
-      Endpoint.writeAnon "sink" (.post .root)
-        (fun _ => .done (.text "sunk\n"))
-        (some { csrf := false, securityHeaders := false }) ] }]
+      Endpoint.write "sink" (.post .root) .anon
+        (fun _ => return Response.text "sunk\n") (policy := some { csrf := false, securityHeaders := false }) ] }]
 
 /-- The streams a handler opens: their heads. -/
 def heads (r : Request) : Response :=
@@ -108,15 +107,15 @@ def queried : Router Unit String CoreCmd Unit Unit :=
   Router.of [SubRouter.mount (U := Unit) {
     name := "main"
     endpoints := [
-      Endpoint.writeGet "queried" (.get (.seg "queried")) .anon
-        (some { csrf := false, securityHeaders := false })
-        fun () () _ () => .txn (.call true) fun o =>
-          .done (RouteResult.streamPull 200 [] {
+      Endpoint.writeGet "queried" (.get (.seg "queried")) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun _ => HandlerM.andThen
+          (monadLift (committed true : RouteM.Of Unit String CoreCmd Unit Unit Response))
+          fun answer => HandlerM.streamPullResponse 200 [] {
             State := Nat, init := 0
             step := fun
-              | 0 => .yield (renderResult o).body 1
+              | 0 => .yield answer.body 1
               | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
-              | _ => .done } : RouteResult Unit String CoreCmd Unit Unit) ] }]
+              | _ => .done } ] }]
 
 /-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
 of it worked off the core is counted against `offload_max`, and the open stream in flight. -/

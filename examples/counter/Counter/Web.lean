@@ -55,8 +55,8 @@ def renderResult : Except CounterError Count → Html × Nat
     (CounterView cur (some s!"The counter is at its limit ({lim})."), 422)
 
 def serveCount (render : Html → Nat → Option Http.LiveToken → Http.Response) :
-    Http.ReadRouteM CounterDb CounterError Http.Response :=
-  Http.RouteM.withLiveQuery readCount (Routes.count.link ()) fun res tok? =>
+    Http.ReadHandlerM CounterDb CounterError Http.Response :=
+  Http.HandlerM.live readCount (Routes.count.link ()) fun res tok? =>
     let (view, status) := renderResult res
     return render view status tok?
 
@@ -69,15 +69,13 @@ def subRouter (origin : String) : Http.SubRouter CounterDb CounterError Cmd wher
   name := "counter"
   auth := { origin := some origin }
   endpoints := [
-    .readAnon "home" Routes.home fun _ =>
+    .read "home" Routes.home .anon fun _ =>
       serveCount fun view status tok? => .html (Page view tok?).document status,
-    .readAnon "count" Routes.count fun _ =>
+    .read "count" Routes.count .anon fun _ =>
       serveCount fun view status _ => .html view.render status,
-    .writeAnon "increment" Routes.increment fun ctx =>
-      Http.RouteM.respond do
-        let res ← Http.RouteM.tryCmd Cmd.increment (request := some ctx.request)
-        let (view, status) := renderResult res
-        return Http.Response.view ctx.request (Page ·) view status,
+    .write "increment" Routes.increment .anon fun r => do
+      let (view, status) := renderResult (← Http.HandlerM.cmd Cmd.increment)
+      return Http.Response.view r.request (Page ·) view status,
     .static "assets" [stylesheet, Hx.script]
   ]
 

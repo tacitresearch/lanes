@@ -60,23 +60,23 @@ theorem checkWsOrigin_same_origin_true {S U E Cred : Type} [DbState S]
   split <;> simp [hsame]
 
 /-- Every `Endpoint.ws` route satisfies `RouteM.ResultCommandsHold Allowed` (both during read-only
-`onConnect` and for every `onMessage s msg` frame) whenever `onMessage` satisfies
-`RouteM.CommandsHold Allowed`. -/
+`onConnect`, whatever it ends in, a fault included, and for every `onMessage s msg` frame)
+whenever `onMessage` satisfies `RouteM.CommandsHold Allowed`. -/
 theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v}
     {U Env α β σ C A : Type}
-    (name : String) (route : Route α β) (access : Access U) (policy : Option RoutePolicy)
-    (config : WebSocket.Session.Config)
-    (onConnect : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A (WsConnect σ))
-    (onMessage : α → β → Ctx Env → access.Cap → σ → WebSocket.Message →
-      RouteM.Of S E Cmd C A (WsStep σ))
-    (watch : Option (α → β → Ctx Env → access.Cap → σ → QueryM S E (σ × List WebSocket.Message)))
+    (name : String) (route : Route α β) (access : Access U)
+    (onConnect : In U Env α β access → ReadHandlerM.Of S E C A (WsConnect σ))
+    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+    (watch : Option (In U Env α β access → σ → QueryM S E (σ × List WebSocket.Message)))
+    (policy : Option RoutePolicy) (config : WebSocket.Session.Config)
     (hmethod : route.method = .get)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
-    (hmsg : ∀ a b ctx cap s msg, RouteM.CommandsHold Allowed (onMessage a b ctx cap s msg))
+    (hmsg : ∀ r s msg, RouteM.CommandsHold Allowed (onMessage r s msg))
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
       RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
-    (hm : (Endpoint.ws name route access policy config onConnect onMessage watch hmethod).match? req = some fn)
+    (hm : (Endpoint.ws name route access onConnect onMessage watch policy config hmethod).match? req
+      = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
     RouteM.ResultCommandsHold Allowed (fn fmt ctx auth) := by
   simp only [Endpoint.ws, Option.map_eq_some_iff] at hm
@@ -93,27 +93,31 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
       cases WebSocket.check ctx.request with
       | error _ => trivial
       | ok _ =>
-        have hread : ∀ p : ReadRouteM.Of S E C A (WsConnect σ),
+        let r : In U Env α β access := { ctx with captures := a, params := b, me := cap }
+        have hread : ∀ p : ReadRouteM.Of S E C A (Except StoreFault (WsConnect σ)),
             RouteM.ResultCommandsHold Allowed
               ((p.mapCmd (fun c => nomatch c)).map fun
-                | .reject resp => RouteResult.response resp
-                | .accept init initialSend protocol =>
+                | .ok (.reject resp) => RouteResult.response resp
+                | .ok (.accept init initialSend protocol) =>
                   RouteResult.ws {
                     State := σ, init, initialSend, protocol, config
-                    onMessage := onMessage a b ctx cap
-                    watch := watch.map fun w => w a b ctx cap }) := by
+                    onMessage := onMessage r
+                    watch := watch.map fun w => w r }
+                | .error fault => .response (fault.response fmt ctx.request)) := by
           intro p
           induction p with
           | done res =>
             cases res with
-            | reject resp => trivial
-            | accept init initialSend protocol =>
-              exact fun s msg => hmsg a b ctx cap s msg
+            | error _ => trivial
+            | ok c =>
+              cases c with
+              | reject resp => trivial
+              | accept init initialSend protocol => exact fun s msg => hmsg r s msg
           | query _ _ ih => exact fun o => ih o
           | watch _ _ ih => exact fun o => ih o
           | txn c _ => nomatch c
           | call _ _ _ ih => exact fun r => ih r
           | offload _ _ ih => exact fun x => ih x
-        exact hread (onConnect a b ctx cap)
+        exact hread (HandlerM.run (onConnect r))
 
 end Lanes.Http

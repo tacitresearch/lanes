@@ -190,22 +190,22 @@ def subRouter (keys : Auth.Keys) (origin : String) :
   name := "site"
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon none fun () () ctx () =>
-      let prefs := readPrefs keys ctx.arrived_s ctx.request
+    .read "home" Routes.home .anon fun r =>
+      let prefs := readPrefs keys r.arrived_s r.request
       return .html (HomePage prefs).document,
-    .read "about" Routes.about .anon none fun () () ctx () =>
-      let prefs := readPrefs keys ctx.arrived_s ctx.request
+    .read "about" Routes.about .anon fun r =>
+      let prefs := readPrefs keys r.arrived_s r.request
       return .html (AboutPage prefs).document,
-    .read "post" Routes.post .anon none fun slug () ctx () =>
-      let prefs := readPrefs keys ctx.arrived_s ctx.request
-      match posts.find? (·.slug == slug) with
+    .read "post" Routes.post .anon fun r =>
+      let prefs := readPrefs keys r.arrived_s r.request
+      match posts.find? (·.slug == r.captures) with
       | some p => return .html (PostPage prefs p).document
       | none => return .html (NotFoundPage prefs).document 404,
-    .write "theme" Routes.theme .anon none fun () () ctx () =>
-      let cur := readPrefs keys ctx.arrived_s ctx.request
+    .write "theme" Routes.theme .anon fun r =>
+      let cur := readPrefs keys r.arrived_s r.request
       let next : SessionPrefs := { theme := cur.theme.toggle }
-      return writePrefsCookie keys origin ctx.arrived_s next
-        (.redirect (returnPath origin ctx.request)),
+      return writePrefsCookie keys origin r.arrived_s next
+        (.redirect (returnPath origin r.request)),
     .static "assets" [stylesheet]
   ]
 

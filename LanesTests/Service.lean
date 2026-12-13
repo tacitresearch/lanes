@@ -126,14 +126,14 @@ def crashTickSpec : App.Spec CrashTickDb String CrashTickCmd where
 def crashTickSub : Http.SubRouter CrashTickDb String CrashTickCmd Unit := {
   name := "crashTick"
   endpoints := [
-    Http.Endpoint.write "stamp" (.post (.seg "stamp")) .anon Http.RoutePolicy.api
-      fun () () ctx () =>
-        Http.RouteM.withCmd (.stamp (Int64.ofNat ctx.arrived_ms)) fun _ =>
-          return Http.Response.text "stamped" 201,
-    Http.Endpoint.write "hold" (.post (.seg "hold")) .anon Http.RoutePolicy.api
-      fun () () _ () =>
-        Http.RouteM.withCmd .noop fun _ =>
-          return Http.Response.text "ok" 200
+    Http.Endpoint.write "stamp" (.post (.seg "stamp")) .anon (policy := Http.RoutePolicy.api)
+      fun r => do
+        let _ ← Http.HandlerM.cmd (.stamp (Int64.ofNat r.arrived_ms))
+        return Http.Response.text "stamped" 201,
+    Http.Endpoint.write "hold" (.post (.seg "hold")) .anon (policy := Http.RoutePolicy.api)
+      fun _ => do
+        let _ ← Http.HandlerM.cmd .noop
+        return Http.Response.text "ok" 200
   ]
 }
 

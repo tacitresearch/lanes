@@ -89,13 +89,14 @@ Every package in `examples/` is standalone (`lake build --wfail && lake test`, o
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, keyset pagination, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
 | **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
-| **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `RouteM.runCall` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
+| **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `HandlerM.call` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
 | **Cloud & infra integrations** | Opt-in `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` with proved S3 presigned/multipart, OAuth state, and wire codecs | `Lanes/Services/README.md` |
 
 ### What application code looks like
 
-**1. Fail-closed routes:** `Http.Endpoint.read` cannot write the database by type, and `Http.Access`
-requires explicit `.anon` to expose a public route:
+**1. Fail-closed routes:** `Http.Endpoint.read` cannot write the database by type, `Http.Access`
+requires explicit `.anon` to expose a public route, a handler takes one record (`r.me`,
+`r.captures`, `r.params`, `r.env`), and a store fault is answered `503`/`504` by the endpoint:
 
 ```lean
 def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
@@ -104,11 +105,11 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
   auth := bearerAuth origin
   defaultPolicy := some .api
   endpoints := [
-    Http.Endpoint.read "get-profile" Routes.profile .required fun handle () _ me =>
-      Http.RouteM.withQuery (loadProfile me.user handle) (fun
-        | .ok p    => pure (Http.Response.json (toJson p))
-        | .error _ => pure (Http.Response.json (jsonObj [("error", "not_found")]) 404)),
-    Http.Endpoint.write "create-post" Routes.createPost .required fun () () ctx me => ... ]
+    Http.Endpoint.read "get-profile" Routes.profile .required fun r => do
+      match ← Http.HandlerM.query (loadProfile r.me.user r.captures) with
+      | .ok p    => return Http.Response.json (toJson p)
+      | .error _ => return Http.Response.json (jsonObj [("error", "not_found")]) 404,
+    Http.Endpoint.write "create-post" Routes.createPost .required fun r => ... ]
 ```
 
 **2. Pure transaction → millisecond counterexample → proof (`examples/counter`):**

@@ -84,13 +84,11 @@ def migration : String × String :=
 
 def router : Router PgLiveDb String (TxnM PgLiveDb String) :=
   Router.of [SubRouter.mount ({ name := "main", endpoints := [
-        Endpoint.writeGet "write" (Route.get ("write" /> .slug)) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun n () _ () => do
-            match ← RouteM.runCmd (writeTxn (Int64.ofNat n.text.toNat!) "loop") with
-            | .ok () => return .text "ok"
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500)] } :
+        Endpoint.writeGet "write" (Route.get ("write" /> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun r => do
+            match ← HandlerM.cmd (writeTxn (Int64.ofNat r.captures.text.toNat!) "loop") with
+            | .ok () => return Response.text "ok"
+            | .error e => return Response.text e 500)] } :
       SubRouter PgLiveDb String (TxnM PgLiveDb String) Unit)]
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
@@ -517,37 +515,37 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let sub : SubRouter Schema String (TxnM Schema String) Unit := {
     name := "sub"
     endpoints := [
-      Endpoint.write "put" (.post ("put" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
-        fun k () ctx () => do
-          let body := ctx.request.text?.getD ""
-          let res ← RouteM.runCmd (putNote k body)
-          return res.toResponse (fun _ => Response.text "ok" 201) (fun e => Response.text e 400),
-      Endpoint.read "get" (.get ("get" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
-        fun k () _ () => do
-          let res ← RouteM.runQuery (getNote k)
-          return res.toResponse (fun v => Response.text (v.map (·.2) |>.getD "none")) (fun e => Response.text e 400),
-      Endpoint.writeGet "abort" (.get (.seg "abort")) .anon (some { csrf := false, securityHeaders := false })
-        fun () () _ () => do
-          let res ← RouteM.runCmd (show TxnM Schema String Unit from DbM.abort "domain-boom")
-          return res.toResponse (fun () => Response.text "never")
-            (fun e => Response.text s!"aborted:{e}" 422),
-      Endpoint.read "live" (.get ("live" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
-        fun k () _ () => do
-          let (res, tok?) ← RouteM.runLiveQuery (getNote k) s!"/live/{k.toInt}"
-          return res.toResponse (fun v =>
-            let resp := Response.text (v.map (·.2) |>.getD "none")
-            match tok?.bind (·.token) with
-            | some t => resp.withHeader Live.tokenHeader t
-            | none => resp) (fun e => Response.text e 400),
-      Endpoint.read "slow" (.get (.seg "slow")) .anon (some { csrf := false, securityHeaders := false })
-        fun () () _ () => do
+      Endpoint.write "put" (.post ("put" /> .int64)) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun r => do
+          let body := r.request.text?.getD ""
+          match ← HandlerM.cmd (putNote r.captures body) with
+          | .ok _ => return Response.text "ok" 201
+          | .error e => return Response.text e 400,
+      Endpoint.read "get" (.get ("get" /> .int64)) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun r => do
+          match ← HandlerM.query (getNote r.captures) with
+          | .ok v => return Response.text (v.map (·.2) |>.getD "none")
+          | .error e => return Response.text e 400,
+      Endpoint.writeGet "abort" (.get (.seg "abort")) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun _ => do
+          match ← HandlerM.cmd (show TxnM Schema String Unit from DbM.abort "domain-boom") with
+          | .ok () => return Response.text "never"
+          | .error e => return Response.text s!"aborted:{e}" 422,
+      Endpoint.read "live" (.get ("live" /> .int64)) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun r =>
+          HandlerM.live (getNote r.captures) s!"/live/{r.captures.toInt}" fun
+            | .ok v, _ => return Response.text (v.map (·.2) |>.getD "none")
+            | .error e, _ => return Response.text e 400,
+      Endpoint.read "slow" (.get (.seg "slow")) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun _ => do
           let lockedQ : QueryM Schema String Unit :=
             DbM.read (.vacuous {
               sql := .get slowTable [.int 1]
               decode := fun | .row _ => .ok () | _ => .error "expected row"
               eval := fun _ => () }) .pure
-          let res ← RouteM.runQuery lockedQ
-          return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
+          match ← HandlerM.query lockedQ with
+          | .ok _ => return Response.text "slept"
+          | .error e => return Response.text e 400
     ]
   }
   let effRouter : Router Schema String (TxnM Schema String) := Router.of [sub.mount]

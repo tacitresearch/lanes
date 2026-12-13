@@ -56,12 +56,12 @@ def router : Router Unit String Db.NoCmd :=
     name := "forms"
     auth := scheme
     endpoints := [
-      .read "page" Routes.page .required none fun () () _ me =>
-        return .html (Page (.token me.csrfToken)).document,
+      .read "page" Routes.page .required fun r =>
+        return Response.html (Page (.token r.me.csrfToken)).document,
       .static "htmx" [Hx.script],
-      .write "save" Routes.save .required none fun () () _ me => return .text s!"saved by {me.user}",
-      .write "remove" Routes.remove .required none fun n () _ _ => return .text s!"removed {n}",
-      .write "hello" Routes.hello .anon none fun () () _ () => return .text "hello" ] }
+      .write "save" Routes.save .required fun r => return Response.text s!"saved by {r.me.user}",
+      .write "remove" Routes.remove .required fun r => return Response.text s!"removed {r.captures}",
+      .write "hello" Routes.hello .anon fun _ => return Response.text "hello" ] }
   Router.of [sub.mount]
 
 def token : String := Auth.formToken keys "ada"

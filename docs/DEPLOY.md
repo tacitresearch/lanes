@@ -224,7 +224,7 @@ For outbox (`Lanes/Db/Lease.lean`) and `IdempotencyKeys.once` shapes:
 
 ### Live routes need one key on every instance
 
-Only apps declaring `live table`s and `RouteM.withLiveQuery` enable `/_lanes/live`
+Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
 (`docs/LIVE.md`):
 
 - **Shared `LANES_LIVE_KEY`:** Watch tokens and the `Path=/_lanes/live`-scoped `HttpOnly`

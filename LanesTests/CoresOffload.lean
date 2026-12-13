@@ -26,12 +26,12 @@ def arriving : Router Unit String CoreCmd (List String) Arrival :=
   Router.of [SubRouter.mount (U := Unit) {
     name := "main"
     endpoints := [
-      Endpoint.writeGet "arrive" (.catchAllGet .root) .anon
-        (some { csrf := false, securityHeaders := false })
-        fun (_, segs) () _ () => .call (segs.map (·.text)) 5000 fun
-          | .unknown => .done Serving.Lost.failed.response
-          | .answer (.answer response) => .done response
-          | .answer (.call commit) => .txn (.call commit) fun o => .done (renderResult o) ] }]
+      Endpoint.writeGet "arrive" (.catchAllGet .root) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun r => do
+          match ← HandlerM.call (r.captures.2.map (·.text)) 5000 with
+          | .unknown => return Serving.Lost.failed.response
+          | .answer (.answer response) => return response
+          | .answer (.call commit) => monadLift (committed commit : RouteM.Of Unit String CoreCmd (List String) Arrival Response) ] }]
 
 /-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
 `throw` throws; `cpus` answers the CPUs the thread its work runs on may use; `wait` waits for `gate`; any other request calls as `commit` or `abort`.
