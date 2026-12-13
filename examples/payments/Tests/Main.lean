@@ -137,6 +137,37 @@ def webTests : List (String × Bool) :=
             == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
           && otherShop.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == none) ]
 
+/-! ## What is not enqueued, and what each cause is answered -/
+
+def enqueueErrorTests : List (String × Bool) :=
+  let ran {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) (id : Int64 := 7) :=
+    t.run {} (fun _ => id) 0 db
+  let after {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) : ShopDb :=
+    match ran t db with
+    | .ok (_, db', _) => db'
+    | .error _ => db
+  let aborts {α : Type} (r : Except ShopError α) (e : ShopError) : Bool :=
+    match r with
+    | .error e' => e' == e
+    | .ok _ => false
+  let strayCharge := after
+    (charges.enqueueWithId { id := 5, key := "stray", work := ⟨9, 1, 0⟩, due_ms := 0 } (chargeError 5))
+    ShopDb.empty
+  let scheduled := after (scheduleJob "a" "a" 10) ShopDb.empty
+  let huge := String.ofList (List.replicate Sql.Table.rowBytes_max 'a')
+  let status (e : ShopError) := (Web.onOutcome (.aborted e)).status
+  [ ("payments: an order whose charge id another job holds aborts as a charge taken",
+      aborts (ran (addOrder 0 5 100) strayCharge) (.chargeTaken 5)),
+    ("payments: a schedule drawn the id of another aborts as a collision, and is stored under a free one",
+      aborts (ran (scheduleJob "b" "b" 10) scheduled) .idCollision
+        && (ran (scheduleJob "b" "b" 10) scheduled 8 matches .ok (.noted, _, _))
+        && (ran (scheduleJob "a" "b" 10) scheduled matches .ok (.noted, _, _))),
+    ("payments: a schedule too large for its row, and one that never repeats, abort as such",
+      aborts (ran (scheduleJob "big" huge 10) ShopDb.empty) .jobTooLarge
+        && aborts (ran (scheduleJob "b" "b" 0) ShopDb.empty) .periodNotPositive),
+    ("payments web: a charge taken is a 409, a job too large and a period not positive a 422, a collision a 503",
+      [.chargeTaken 5, .jobTooLarge, .periodNotPositive, .idCollision].map status == [409, 422, 422, 503]) ]
+
 /-! ## `Loopback` and the server answer alike -/
 
 def parityRequests : List Request :=
@@ -417,6 +448,6 @@ def main (args : List String) : IO UInt32 := do
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ Shop.ExpiryTests.results
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Lanes.Testing.Result.tests (webTests
+    ++ Lanes.Testing.Result.tests (webTests ++ enqueueErrorTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)]
       ++ (← parity) ++ (← opsTests) ++ (← live)))

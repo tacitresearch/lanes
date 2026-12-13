@@ -83,8 +83,24 @@ abbrev Webhook := Payments.Webhook IntentId Charge
 inductive ShopError where
   | chargeTaken (order : Int64) -- Separate `charges` table has no SQL FK tying its keys to `orders`.
   | keyPayloadMismatch (key : String)
-  | jobError (msg : String)
+  /-- A job's row leaves no headroom in its queue: the same request is refused again. -/
+  | jobTooLarge
+  /-- The id drawn for a schedule is taken: another attempt draws another id. -/
+  | idCollision
+  /-- A schedule's period is not above zero. -/
+  | periodNotPositive
   deriving DecidableEq, Repr, Hashable
+
+/-- Why the charge of `order` was not enqueued. Its job's id is the order's, so an id taken is a
+charge taken. -/
+def chargeError (order : Int64) : Queue.EnqueueError → ShopError
+  | .idTaken => .chargeTaken order
+  | .noHeadroom => .jobTooLarge
+
+/-- Why a schedule was not enqueued. Its job's id is drawn, so an id taken is a collision. -/
+def scheduleError : Queue.EnqueueError → ShopError
+  | .idTaken => .idCollision
+  | .noHeadroom => .jobTooLarge
 
 inductive Reply where
   | placed
@@ -107,7 +123,7 @@ def addOrder (now_ms order amount : Int64) : TxnM ShopDb ShopError Bool := do
     if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed, stripeChargeId := none } then
       match ← charges.enqueueWithId
           { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms },
-            due_ms := now_ms, created_at_ms := now_ms } ShopError.jobError with
+            due_ms := now_ms, created_at_ms := now_ms } (chargeError order) with
       | .added _ => pure true
       | .already _ => DbM.abort (.chargeTaken order)
     else pure false
@@ -150,13 +166,13 @@ def orderQuery (order : Int64) : QueryM ShopDb ShopError (Option Order) :=
 
 /-- Enqueue a recurring scheduled job (`every_ms > 0`) under `key` (deduplicated on `key`). -/
 def scheduleJob (key work : String) (every_ms : Int64) : TxnM ShopDb ShopError Reply := do
-  if every_ms ≤ 0 then DbM.abort (.jobError "every_ms must be positive")
+  if every_ms ≤ 0 then DbM.abort .periodNotPositive
   else
     let id ← DbM.freshId
     let now_ms ← DbM.nowMs
     let _ ← schedules.enqueueWithId
       { id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }
-      ShopError.jobError
+      scheduleError
     return .noted
 
 def scheduleQuery (key : String) : QueryM ShopDb ShopError (Option (Job String)) :=

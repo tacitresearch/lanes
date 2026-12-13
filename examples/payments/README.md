@@ -86,7 +86,8 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
   answering with `Response.ofJson`, and mapping 4-way `Db.Outcome` (including `409` on
-  `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`) against the raw
+  `Idempotency-Key` payload mismatch and on a charge taken). Its table answers every
+  `ShopError`, those no route raises too. A webhook is verified (`Stripe.verified`) against the raw
   request body and the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` and `schedulePerform` via
   `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
@@ -131,7 +132,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   commits for every drawn id no stored schedule has (`DbM.wpTotalFresh`), stores the job pending
   under that id and changes nothing else (`Shop.scheduleJob_schedules`); a key scheduled already
   is answered `noted` with the database as it was (`Shop.scheduleJob_dedupes`). That the store
-  draws a free id is assumed, not proved: on a taken one `scheduleJob` aborts and is answered `503`.
+  draws a free id is assumed, not proved: on a taken one `scheduleJob` aborts with
+  `ShopError.idCollision`, and `shop cli schedule` says to try again, as another attempt draws
+  another id.
   Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
   charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
   `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).
@@ -152,6 +155,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, `409` on payload mismatch, refused under another key; webhooks forged, late, repeated, of
   another amount, about no order, and about another shop's payment for an order of the same number.
+- Tested on the transactions (`Tests/Main.lean`): a charge whose id another job holds aborts
+  the order as `ShopError.chargeTaken`, a schedule drawn a taken id as `ShopError.idCollision`,
+  a schedule too large for its row as `ShopError.jobTooLarge` and one with a period not above
+  zero as `ShopError.periodNotPositive`; `Web.onOutcome` gives them `409`, `503`, `422` and `422`.
 - Tested as served, on PostgreSQL and the fake Stripe: an order is charged once, under one key,
   `onChargeFinished` persists `stripe_charge_id` on `orders` before any webhook arrives, retries on
   `429` and lost answer reuse the same key, the answer to a charge pays nothing and the webhook does,
