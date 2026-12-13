@@ -8,7 +8,9 @@ import Lanes.Testing
 /-!
 What the default CSRF check (`Http.defaultCheckCsrf`) answers to a write, in `Http.Loopback`: a
 form post and an htmx request under a cookie session, a write with no session, and a bearer token;
-and what a view can render to carry the token.
+and what a view renders to carry the token: `Form`, which does not compile for a route that is not
+`GET` unless it says how its submit passes the check, and `Hx.Head`, whose token `Hx.script` sends
+with a page's htmx requests.
 -/
 
 namespace LanesTests.Csrf
@@ -23,6 +25,8 @@ namespace Routes
 def save : Route Unit Unit := .post (.seg "save")
 def remove : Route Nat Unit := .delete ("items" /> .nat)
 def hello : Route Unit Unit := .post (.seg "hello")
+def page : Route Unit Unit := .get (.seg "page")
+def find : Route Unit Unit := .get (.seg "find")
 end Routes
 
 /-- A session is the cookie `sid`, whose value is the user and the key its token is bound to; a
@@ -36,11 +40,25 @@ def scheme : AuthScheme Unit String where
   keys := some keys
   origin := some origin
 
+/-- A page of a session, with a form, an htmx form and an htmx button that is in no form. -/
+def Page (csrf : Form.Csrf) : Html :=
+  <html lang="en">
+    <head><title>"forms"</title><Hx.Head csrf={csrf}/></head>
+    <body>
+      <Form route={Routes.save} csrf={csrf}><button type="submit">"Save"</button></Form>
+      <Form route={Routes.remove} path={7} csrf={csrf} htmx><button type="submit">"Remove"</button></Form>
+      <button {Hx.request Routes.remove 7}>"Remove"</button>
+    </body>
+  </html>
+
 def router : Router Unit String Db.NoCmd :=
   let sub : SubRouter Unit String Db.NoCmd String Unit := {
     name := "forms"
     auth := scheme
     endpoints := [
+      .read "page" Routes.page .required none fun () () _ me =>
+        return .html (Page (.token me.csrfToken)).document,
+      .static "htmx" [Hx.script],
       .write "save" Routes.save .required none fun () () _ me => return .text s!"saved by {me.user}",
       .write "remove" Routes.remove .required none fun n () _ _ => return .text s!"removed {n}",
       .write "hello" Routes.hello .anon none fun () () _ () => return .text "hello" ] }
@@ -120,17 +138,115 @@ def viewTests : List (String × Bool) :=
     .element "button" (Hx.request Routes.save () ++ [⟨attr, some value⟩]) [.text "Save"]
   let headers := button "hx-headers" s!"\{\"X-CSRF-Token\":\"{token}\"}"
   let vals := button "hx-vals" s!"\{\"csrf\":\"{token}\"}"
-  let form := Form.form Routes.save () (csrf := some "tok") (htmx := true)
-    (children := [<button type="submit">"Save"</button>])
-  let bare := Form.form Routes.save () (htmx := true)
   [ ("csrf, views: hx-headers and hx-vals are not rendered, so an htmx element cannot carry the token in either",
       headers.render == "<button hx-post=\"/save\">Save</button>"
-        && vals.render == "<button hx-post=\"/save\">Save</button>"),
-    ("csrf, views: Form.form with htmx renders the token as a hidden field when given one, and nothing when not",
-      form.render == "<form hx-post=\"/save\"><input type=\"hidden\" name=\"csrf\" value=\"tok\">\
-        <button type=\"submit\">Save</button></form>"
-        && bare.render == "<form hx-post=\"/save\"></form>") ]
+        && vals.render == "<button hx-post=\"/save\">Save</button>") ]
 
-def tests : List (String × Bool) := sessionTests ++ deleteTests ++ otherTests ++ viewTests
+/-- error: could not synthesize default value for parameter 'csrf' using tactics
+---
+error: this form needs `csrf={.token t}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is
+⊢ Form.Csrf.For Routes.save -/
+#guard_msgs in
+example : Html := <Form route={Routes.save}><button type="submit">"Save"</button></Form>
+
+/-- error: could not synthesize default value for parameter 'csrf' using tactics
+---
+error: this form needs `csrf={.token t}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is
+⊢ Form.Csrf.For Routes.remove -/
+#guard_msgs in
+example : Html := <Form route={Routes.remove} path={7} htmx/>
+
+/-- A `GET` form takes no `csrf`. -/
+example : Html := <Form route={Routes.find}/>
+
+def occurrences (haystack needle : String) : Nat := (haystack.splitOn needle).length - 1
+
+def formTests : List (String × Bool) :=
+  let hiddenField := "<input type=\"hidden\" name=\"csrf\" value=\"tok\">"
+  let plain : Html := <Form route={Routes.save} csrf={.token "tok"}><button type="submit">"Save"</button></Form>
+  let viaHtmx : Html := <Form route={Routes.save} csrf={.token "tok"} htmx {Hx.target "#out"}/>
+  let noSession : Html := <Form route={Routes.save} csrf={.originOnly}/>
+  let search : Html := <Form route={Routes.find}><input name="q"/></Form>
+  let searchGiven : Html := <Form route={Routes.find} csrf={.token "tok"} htmx/>
+  let remove : Html := <Form route={Routes.remove} path={7} csrf={.token "tok"}/>
+  let removeHtmx : Html := <Form route={Routes.remove} path={7} csrf={.token "tok"} htmx/>
+  [ ("csrf, Form: a token renders the hidden field once, before the children",
+      plain.render == s!"<form method=\"post\" action=\"/save\">{hiddenField}<button type=\"submit\">Save</button></form>"
+        && occurrences plain.render "name=\"csrf\"" == 1),
+    ("csrf, Form: with htmx a POST is the plain form with hx-post, so it submits where the script did not load",
+      viaHtmx.render == s!"<form method=\"post\" action=\"/save\" hx-post=\"/save\" hx-target=\"#out\">{hiddenField}</form>"
+        && occurrences viaHtmx.render "name=\"csrf\"" == 1),
+    ("csrf, Form: originOnly renders no field",
+      noSession.render == "<form method=\"post\" action=\"/save\"></form>"),
+    ("csrf, Form: a GET form takes no csrf and renders none, also when given a token",
+      search.render == "<form method=\"get\" action=\"/find\"><input name=\"q\"></form>"
+        && searchGiven.render == "<form method=\"get\" action=\"/find\" hx-get=\"/find\"></form>"),
+    ("csrf, Form: a plain DELETE form posts with _method and the token field; an htmx DELETE is that form \
+      with hx-delete, and hx-params keeps both fields out of the URL htmx sends",
+      remove.render == s!"<form method=\"post\" action=\"/items/7\">{hiddenField}\
+        <input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+        && removeHtmx.render == s!"<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" \
+          hx-params=\"not csrf,_method\">{hiddenField}<input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+        && (Form Routes.remove 7 (csrf := .originOnly) (htmx := true) (methodField := "m")).render
+          == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not m\">\
+            <input type=\"hidden\" name=\"m\" value=\"DELETE\"></form>"),
+    ("csrf, Hx.Head: a token renders the meta tag Hx.script reads, and originOnly renders the script alone",
+      (Hx.Head (.token "tok")).render
+          == "<meta name=\"csrf-token\" content=\"tok\"><script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
+        && (Hx.Head .originOnly).render == "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"),
+    ("csrf, Hx.Head: a sub-router's own header name is rendered for Hx.script, and the default one is not",
+      (Hx.Head (.token "tok") (csrfHeader := "X-XSRF-Token")).render.startsWith
+          "<meta name=\"csrf-token\" content=\"tok\" data-header=\"X-XSRF-Token\">"
+        && (Hx.Head (.token "tok") (csrfHeader := "X-CSRF-Token")).render.startsWith
+          "<meta name=\"csrf-token\" content=\"tok\"><script") ]
+
+/-- A session's page end to end: what it renders is what the check accepts. The header is set by
+`Hx.script` in a browser; here the test sets it to the meta tag's content, as the script does. -/
+def pageTests : List (String × Bool) :=
+  let lb := Loopback.ofUnit router
+  let (lb, page) := lb.send { method := .get, path := ["page"], headers := [cookie] }
+  let html := (String.fromUTF8? page.body).getD ""
+  let between (start stop : String) : String :=
+    match html.splitOn start with
+    | _ :: rest :: _ => (rest.splitOn stop).headD ""
+    | _ => ""
+  let metaToken := between "<meta name=\"csrf-token\" content=\"" "\""
+  let field := between "name=\"csrf\" value=\"" "\""
+  let status (request : Request) : Nat := (lb.send request).2.status
+  let htmx (extra : List (String × String)) : List (String × String) :=
+    [cookie, sameOrigin, ("hx-request", "true")] ++ extra
+  let (_, script) := lb.send { method := .get, path := ["_lanes", "htmx.js"] }
+  let js := (String.fromUTF8? script.body).getD ""
+  [ ("csrf, page: a session's page renders its token in the meta tag and in the field of each form",
+      page.status == 200 && metaToken == token && field == token
+        && occurrences html "name=\"csrf\"" == 2 && occurrences html token == 3),
+    ("csrf, page: an htmx POST with the meta tag's token in X-CSRF-Token is accepted, and without it refused",
+      status { method := .post, path := ["save"], headers := htmx [("x-csrf-token", metaToken)] } == 200
+        && status { method := .post, path := ["save"], headers := htmx [] } == 403),
+    ("csrf, page: an htmx DELETE with the meta tag's token in X-CSRF-Token is accepted, and without it refused",
+      status { method := .delete, path := ["items", "7"], headers := htmx [("x-csrf-token", metaToken)] } == 200
+        && status { method := .delete, path := ["items", "7"], headers := htmx [] } == 403),
+    ("csrf, page: the plain form's submit with its field is accepted, and so is the htmx DELETE form's \
+      where the script did not load: a POST with _method and the field",
+      status { method := .post, path := ["save"], headers := [urlencoded, cookie, sameOrigin]
+               body := (encodeForm [("csrf", field)]).toUTF8 } == 200
+        && status { method := .post, path := ["items", "7"], headers := [urlencoded, cookie, sameOrigin]
+                    body := (encodeForm [("csrf", field), ("_method", "DELETE")]).toUTF8 } == 200),
+    ("csrf, page: Hx.script is htmx followed by the lines that turn evaluation and script tags off, \
+      swap a 422 in, and send the token of the meta tag, or else of the form's field, in X-CSRF-Token \
+      or the header the tag names",
+      script.status == 200 && script.header? "content-type" == some "text/javascript; charset=utf-8"
+        && js.startsWith "var htmx=function()"
+        && occurrences js "htmx:configRequest" ≥ 2
+        && occurrences js "meta[name=\"csrf-token\"]" == 1
+        && occurrences js "htmx.config.allowEval = false;" == 1
+        && occurrences js "htmx.config.responseHandling.unshift({ code: '422', swap: true });" == 1
+        && occurrences js "htmx.config.allowScriptTags = false;" == 1
+        && occurrences js "var field = form && form.elements.namedItem('csrf');" == 1
+        && occurrences js "var token = meta ? meta.content : field && field.value;" == 1
+        && occurrences js "headers[(meta && meta.getAttribute('data-header')) || 'X-CSRF-Token'] = token" == 1) ]
+
+def tests : List (String × Bool) :=
+  sessionTests ++ deleteTests ++ otherTests ++ viewTests ++ formTests ++ pageTests
 
 end LanesTests.Csrf

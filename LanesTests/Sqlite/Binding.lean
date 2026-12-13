@@ -157,7 +157,8 @@ def vendored : IO (List (String × Bool)) := do
   let mut agree := !listed.isEmpty
   for (path, sum) in listed do
     agree := agree && Bytes.hex (Sha256.hash (← IO.FS.readBinFile path)) == sum
-  return [(s!"sqlite: the {listed.length} vendored files have the checksums TRUST.md gives", agree)]
+  return [(s!"vendored: the {listed.length} third-party files TRUST.md lists (SQLite, htmx) have the checksums it gives",
+    agree && listed.any (·.1.endsWith "htmx.min.js"))]
 
 /-- `lanesStopChild` imports `Lanes` and no service: no symbol of SQLite is in it, while this
 binary, which imports the service, has them. -/

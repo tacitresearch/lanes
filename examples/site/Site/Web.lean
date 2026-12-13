@@ -122,9 +122,9 @@ def Layout (title : String) (prefs : SessionPrefs) (body : Html) (host : Host :=
         <nav><a href={Routes.about.link ()}>"About"</a></nav>
         {match host with
          | .server =>
-           <form route={Routes.theme}>
+           <Form route={Routes.theme} csrf={.originOnly}>
              <button type="submit">{s!"{prefs.theme.toggle.name.capitalize} theme"}</button>
-           </form>
+           </Form>
          | .files => Html.empty}
       </header>
       <main>{body}</main>

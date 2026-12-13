@@ -2,8 +2,8 @@ import Lanes
 import {{Name}}.Domain
 
 /-!
-The HTTP edge of `{{name}}`: typed `Router`, HTML views with `<form route={...}>`, `Hx.*`, a
-live region (`live={...}`), and an embedded stylesheet, served directly on per-core loops via `Http.Site.serve`.
+The HTTP edge of `{{name}}`: typed `Router`, HTML views with a `<Form>` that htmx submits
+(`Hx.Head`, `Hx.script`), a live region (`live={...}`), and an embedded stylesheet, served directly on per-core loops via `Http.Site.serve`.
 -/
 
 namespace {{Name}}.Web
@@ -26,9 +26,9 @@ def {{Name}}View (value : Int64) (error : Option String := none) : Html :=
   <>
     <p class="count">{s!"Count: {value}"}</p>
     {error.map fun msg => <p class="error">{msg}</p>}
-    <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .innerHTML}>
+    <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target "#counter"} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
-    </form>
+    </Form>
   </>
 
 def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
@@ -39,6 +39,7 @@ def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
       <title>"{{name}}"</title>
       <link rel="stylesheet" href={stylesheet.url}/>
       <script src="/_lanes/live.js" defer="defer"></script>
+      <Hx.Head csrf={.originOnly}/>
     </head>
     <body>
       <h1>"{{name}}"</h1>
@@ -77,7 +78,7 @@ def subRouter (origin : String) : Http.SubRouter {{Name}}Db {{Name}}Error Cmd wh
         let res ← Http.RouteM.tryCmd Cmd.increment (request := some ctx.request)
         let (view, status) := renderResult res
         return Http.Response.view ctx.request (Page ·) view status,
-    .static "assets" [stylesheet]
+    .static "assets" [stylesheet, Hx.script]
   ]
 
 def router (origin : String) : Router :=

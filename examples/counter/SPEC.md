@@ -22,7 +22,7 @@ Commands (the top-level write transactions):
   - GET `/` (`home`): no login required
   - GET `/count` (`count`): no login required
   - POST `/increment` (`increment`): no login required
-  - GET `/style.css` (`assets`): no login required
+  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): no login required
   - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)

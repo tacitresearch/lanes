@@ -882,6 +882,44 @@ the store `main` chooses.
 - **Assumed:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.
 
+### htmx
+
+`Lanes/Web/Html/htmx.min.js`, third-party: htmx 2.0.11, the minified build as released, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`\
+`Lanes/Web/Html/htmx-lanes.js`, run by the browser, which `lanes lint` does not count
+
+- **Does:** `Hx.script` (`Lanes/Web/Html/Form.lean`) is htmx, under the Zero-Clause BSD licence,
+  vendored as its authors released it and not counted in the line total, followed by the lines
+  of `htmx-lanes.js`. Those turn off htmx's evaluation of attributes as script (`allowEval`) and
+  its running of `<script>` elements it swaps in (`allowScriptTags`), have it swap in a `422`,
+  and add the content of the page's `<meta name="csrf-token">`, which `Hx.Head` renders for a
+  session, or else the `csrf` field of the form a request comes from, as the `X-CSRF-Token`
+  header (or the one the tag names) of each htmx request that is not a `GET`. Only an application that puts `Hx.script` in a `.static` endpoint serves it. `lake test`
+  checks `htmx.min.js` against this checksum.
+- **Assumed:**
+  - htmx does what its documentation says of version 2: it sends requests to the page's own
+    origin only (`selfRequestsOnly`), evaluates no attribute with `allowEval` off and runs no
+    swapped-in `<script>` with `allowScriptTags` off, leaves the fields `hx-params` excludes out
+    of a request, picks what to do
+    with an answer from the first entry of `responseHandling` that matches its status, fires `htmx:configRequest` before each request with the
+    request's method in `detail.verb` and its headers in `detail.headers`, and sends the fields of
+    a `GET` and of a `DELETE` in the URL. The `Hx` vocabulary (`Lanes/Web/Html/Htmx.lean`) is
+    written against it.
+  - The file is `dist/htmx.min.js` of the npm package `htmx.org` 2.0.11, whose archive
+    `htmx.org-2.0.11.tgz` has the SHA-256
+    `165a2655073e9e6e55e307a7c74e8ebcdb76afb7701f9c16cfd106a13add408e`.
+- **Checked** on 2026-12-13: `https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz`,
+  downloaded from the npm registry, has that SHA-256 and the registry's SHA-1
+  `a85363c4c5af94cd634df04c4b83d06dd0e91aa7`, and the `dist/htmx.min.js` in it has the checksum
+  above.
+- **Tested:** `LanesTests/Csrf.lean` checks that the asset is htmx followed by those lines, and
+  that the header they send passes the CSRF check. `scripts/htmx_browser_test.py` runs the script
+  in Chromium against `examples/counter`: a click is an htmx `POST`, it carries the token of a
+  meta tag when the page has one, a `422` is swapped in and its `<script>` does not run, and an
+  htmx `DELETE` form's request has neither hidden field in its URL and the form's token in the
+  header.
+- **Not tested:** a session's page in a browser. No example has both htmx and cookie sessions; the
+  browser test adds the meta tag to `counter`'s page by hand.
+
 ### SQL compilation
 
 `Lanes/Services/Postgres/Sql.lean`, 829 lines\
@@ -1094,6 +1132,8 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - Rendered HTML is read by a model of the browser's tokenizer as the tree it was rendered from (including escaping closing tags and `<!--` inside raw-text `<script>`/`<style>` nodes so `<script>` never enters HTML5's script-data-escaped state, and omitting `.raw` nodes inside `<svg>` and `<math>` foreign content), and sanitized HTML holds only the policy's elements, attributes and URL schemes. proved: `Lanes.Html.lex_render`, `Lanes.Html.escapeRaw_no_comment_open`, `Lanes.Html.sanitize_safe`
 - Cookies and forms read back as written. proved: `Lanes.Http.setCookie_read`, `Lanes.Http.parseCookies_cookieHeader`, `Lanes.Http.parseForm_encodeForm`
 - A form's origin check passes exactly when at least one of `Origin` or `Sec-Fetch-Site` is present, `Origin` is absent or appears once equal to the form's origin, and `Sec-Fetch-Site` is absent or appears once equal to `same-origin` or `none` (duplicate or missing-both headers fail closed). proved: `Lanes.Http.Request.sameOrigin_iff`
+- A `Form` for a route that is not `GET` does not compile unless it says how its submit passes the CSRF check (`Form.Csrf`); given a token it renders the hidden field `Http.defaultCheckCsrf` reads once, and none for a `GET` route and for `.originOnly`. A form with `htmx` is also the plain form, with `method`, `action` and its hidden fields, so it submits where the script did not load; an htmx `DELETE`, whose fields htmx sends in the URL, keeps the token and `_method` fields out of htmx's request with `hx-params`. `Hx.Head` renders a session's token in a meta tag, and `Hx.script` sends it, or else the `csrf` field of the form the request comes from, in `X-CSRF-Token` with each htmx request of the page that is not a `GET`, which the check accepts. tested: `LanesTests/Csrf.lean`, `scripts/htmx_browser_test.py` (Chromium, `examples/counter`). rests on: "htmx"
+- limit: `.originOnly` on a form served under a cookie session compiles and its submit is answered `403`. An htmx element that is in no form sends a token only when its page renders `Hx.Head` with one, which nothing checks. The header `Hx.Head` names (`csrfHeader`, by default `X-CSRF-Token`) and the field `Hx.script` falls back to (`csrf`) are not taken from the sub-router's `AuthScheme.csrfHeader` and `csrfField`: an application that changes those passes the header's name to `Hx.Head`, and nothing checks that they agree.
 - A token is accepted exactly when it was signed for its purpose and session and is before its expiry, and another's only through an HMAC collision; a purpose's type holds no zero byte. proved: `Lanes.Auth.verify_eq_some`, `Lanes.Auth.verify_sign_other`, of the Lean references. rests on: HMAC-SHA-256 is a pseudorandom function ("Cryptography"), and the C computes the references and compares in constant time ("The C")
 - A form token is accepted only for its session under its key, and its MAC input (`formMessage`) is structurally disjoint from every application token's `message` (even for purpose `"form"` or `""`). proved: `Lanes.Auth.checkForm_iff`, `Lanes.Auth.checkForm_other`, `Lanes.Auth.formMessage_ne_message`. rests on: HMAC-SHA-256 is a pseudorandom function ("Cryptography")
 - Encrypted `v2` tokens decrypt back to their plaintext before expiry and across key rotation, refuse expired tokens, and derive ChaCha20-Poly1305 nonces from a length-framed MAC input injective in `(ad, plain)` and in `(id, expires_s, purpose, scope, plain)` and disjoint from `v1` token `message` inputs. proved: `Lanes.Auth.unbox?_box`, `Lanes.Auth.unbox?_box_rotate`, `Lanes.Auth.unbox?_box_expired`, `Lanes.Auth.boxAd_inj`, `Lanes.Auth.boxNonceInput_inj`, `Lanes.Auth.boxNonceInput_boxAd_inj`, `Lanes.Auth.boxNonceInput_ne_message`. tested: `LanesTests/Auth.lean`. rests on: HMAC-SHA-256 is a pseudorandom function ("Cryptography"), and AEAD encryption/decryption computes the spec ("Authenticated encryption")

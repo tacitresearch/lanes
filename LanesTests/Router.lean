@@ -914,7 +914,7 @@ def tests : List (String × Bool) :=
   let noKeysRouter := Router.of [(appSub { authScheme with keys := none }).mount]
   let (_, noKeysRes) := lbPostForm (startNotesLb noKeysRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
-  let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
+  let formHtml := Form Routes.create (csrf := .token "tok123") (htmx := true)
     (children := [<button>"Go"</button>])
   let corsAllowCfg : Cors.Config := {
     origins := .allowList ["https://app.example"] (credentials := true)
@@ -1068,15 +1068,15 @@ def tests : List (String × Bool) :=
     ("router ctx: requestId? and traceparent? return validated values and reject malformed headers",
       ctxWithTrace.requestId? == some "req-42" && ctxWithTrace.traceparent? == some goodTp
         && ctxBadTrace.requestId? == none && ctxBadTrace.traceparent? == none),
-    ("form: Form.form renders typed htmx action and hidden CSRF field",
-      formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
-    ("form: Form.form supports custom csrfField and non-GET/POST methods for htmx and plain HTML",
+    ("form: Form with htmx renders the plain form's method and action, the typed htmx action and the hidden CSRF field",
+      formHtml.render == "<form method=\"post\" action=\"/items\" hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
+    ("form: Form supports custom csrfField and non-GET/POST methods; an htmx DELETE keeps its hidden fields out of the URL htmx sends",
       let delRoute : Route Nat Unit := .delete ("items" /> .nat)
       let getRoute : Route Unit Unit := .get (.seg "search")
-      let delHtmx := Form.form delRoute 7 (csrf := some "t1") (htmx := true) (csrfField := "_csrf")
-      let delPlain := Form.form delRoute 7 (csrf := some "t2") (htmx := false) (csrfField := "_csrf")
-      let getPlain := Form.form getRoute () (htmx := false)
-      delHtmx.render == "<form hx-delete=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"></form>"
+      let delHtmx := Form delRoute 7 (csrf := .token "t1") (htmx := true) (csrfField := "_csrf")
+      let delPlain := Form delRoute 7 (csrf := .token "t2") (csrfField := "_csrf")
+      let getPlain := Form getRoute
+      delHtmx.render == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not _csrf,_method\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && delPlain.render == "<form method=\"post\" action=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && getPlain.render == "<form method=\"get\" action=\"/search\"></form>"),
     ("form: Form.int64 accepts Int64 bounds and rejects overflow/underflow without wraparound",
@@ -1612,8 +1612,8 @@ where
           let (_, dAbort) := lbDom.send { method := .get, path := ["dom", "abort"] }
           let (_, dFail) := { lbDom with db := .fail }.send { method := .get, path := ["dom", "fail"] }
           let (_, dUnk) := { lbDom with db := .unknown }.send { method := .get, path := ["dom", "unk"] }
-          -- Route directly accepted by Form.form and Hx.* helpers
-          let trForm := (Form.form rDel 42 (htmx := true)).render
+          -- Route directly accepted by Form and Hx.* helpers
+          let trForm := (Form rDel 42 (csrf := .originOnly) (htmx := true)).render
           let trHx := (<div {Hx.request rRead () ++ Hx.liveRegion rPage () (some "tok") (some "1")}></div>).render
           let trRedir := (Response.empty 200).hxRedirect rRead ()
           rCount.status == 200 && bodyText rCount == "count=0"

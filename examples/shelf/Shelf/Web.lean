@@ -97,8 +97,9 @@ def script : String :=
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
-def csrf (s : Settings) (who : Member) : Html :=
-  <input type="hidden" name="csrf" value={Auth.formToken s.keys who}/>
+/-- The token of `who`'s session, which every form of a member's page carries. -/
+def csrf (s : Settings) (who : Member) : Form.Csrf :=
+  .token (Auth.formToken s.keys who)
 
 def Layout (children : List Html) : Html :=
   <html lang="en">
@@ -131,17 +132,15 @@ def ShelfPage (s : Settings) (who : Member) (files : List Upload) (at_s : Nat) :
           <a href={link s u.id at_s}>{s!"File {u.id.toInt}"}</a>
           <span class="size">{s!"{(u.size.getD 0).toInt} bytes"}</span>
           {if u.owner == who then
-            <form method="post" action={Routes.delete.link (u.id.toInt.toNat, ())}>
-              {csrf s who}
+            <Form route={Routes.delete} path={(u.id.toInt.toNat, ())} csrf={csrf s who}>
               <button type="submit">"Delete"</button>
-            </form>
+            </Form>
           else Html.empty}
         </li>}
     </ul>,
-    <form method="post" action={Routes.begin.link ()}>
-      {csrf s who}
+    <Form route={Routes.begin} csrf={csrf s who}>
       <button type="submit">"Upload a file"</button>
-    </form>]
+    </Form>]
 
 def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html :=
   Layout [
@@ -154,9 +153,7 @@ def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html 
         <span id="status" role="status"></span>
       </form>
     | none => <p>"This file cannot be uploaded."</p>,
-    <form id="uploaded" method="post" action={Routes.uploaded.link (file.toInt.toNat, ())}>
-      {csrf s who}
-    </form>]
+    <Form route={Routes.uploaded} path={(file.toInt.toNat, ())} csrf={csrf s who} id="uploaded"/>]
 
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 

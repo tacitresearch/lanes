@@ -35,10 +35,10 @@ def Page (ns : List ChatLine) (live : Option LiveToken := none) : Html :=
       <ul id="lines" live={(Routes.lines, live)}>
         {LinesView ns}
       </ul>
-      <form id="say" route={Routes.say}>
+      <Form route={Routes.say} csrf={.originOnly} id="say">
         <input id="line" name="line" autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
         <button type="submit">"Say"</button>
-      </form>
+      </Form>
       <script src="/_lanes/live.js"></script>
     </body>
   </html>

@@ -105,12 +105,12 @@ lean_lib LanesDb where
   roots := #[`Lanes.Db]
   globs := #[.submodules `Lanes.Db]
 
-/-- HTTP, HTML, auth, live routes, and web IO (`Lanes/Web/`), the sole owner of `@/liveScript`. -/
+/-- HTTP, HTML, auth, live routes, and web IO (`Lanes/Web/`), the sole owner of `@/liveScript`, `@/htmxScript` and `@/htmxLanesScript`. -/
 @[default_target]
 lean_lib LanesWeb where
   roots := #[`Lanes.Web]
   globs := #[.submodules `Lanes.Web]
-  needs := #[`@/liveScript]
+  needs := #[`@/liveScript, `@/htmxScript, `@/htmxLanesScript]
 
 /-- Transition specs, the remote-service model, models of outside services, and co-located `*Model` modules
 (`Lanes/Model/`, `Lanes/Outside/`, plus `*Model.lean`). -/
@@ -248,6 +248,16 @@ artifact cache serves a module built from older copies. A new `include_str` adds
 /-- The client of live routes, which `Lanes.Web.IO.Live` embeds. -/
 input_file liveScript where
   path := "Lanes/Web/IO/live.js"
+  text := true
+
+/-- htmx, vendored, which `Lanes.Web.Html.Form` embeds in `Hx.script`. -/
+input_file htmxScript where
+  path := "Lanes/Web/Html/htmx.min.js"
+  text := true
+
+/-- The lines after htmx in `Hx.script`: its settings, and the page's CSRF token sent. -/
+input_file htmxLanesScript where
+  path := "Lanes/Web/Html/htmx-lanes.js"
   text := true
 
 /-- The template of `lanes new`, embedded by `LanesCli.New` and `LanesTests.New`. -/
