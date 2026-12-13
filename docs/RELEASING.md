@@ -16,7 +16,8 @@ A release is a tag `vX.Y.Z` on `main`, at a commit whose `version` in `lakefile.
 or that checkout's commit when no tag is at it, unless it is given `--rev`. When run from an
 untagged commit, a new app is pinned to that commit, and its lakefile says so. It warns when the
 commit is on no branch of a remote, where nobody else can fetch it, and when the checkout has
-changes not committed, which the app does not get.
+changes not committed, which the app does not get. This is how a first application is made
+(the README's Quick start): from a clone of Lanes, with no project of one's own to run it from.
 
 ## Toolchain
 

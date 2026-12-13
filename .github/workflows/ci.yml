@@ -222,9 +222,22 @@ jobs:
       - name: Generated app builds and passes its checks
         run: |
           lake exe lanes new demo-app --dir "$RUNNER_TEMP/demo-app" --lanes-path "$GITHUB_WORKSPACE"
+          # What a newcomer runs (README, "Quick start"): the same files, requiring this checkout's
+          # release tag or commit by git rather than by path.
+          lake exe lanes new demo-app --dir "$RUNNER_TEMP/pinned"
+          diff -r --exclude=lakefile.toml "$RUNNER_TEMP/demo-app" "$RUNNER_TEMP/pinned"
+          diff <(grep -vE '^(#|git =|rev =|path =)' "$RUNNER_TEMP/demo-app/lakefile.toml") \
+            <(grep -vE '^(#|git =|rev =|path =)' "$RUNNER_TEMP/pinned/lakefile.toml")
+          grep -qxF 'git = "https://github.com/tacitresearch/lanes"' "$RUNNER_TEMP/pinned/lakefile.toml"
+          rev=$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || git rev-parse HEAD)
+          grep -qxF "rev = \"$rev\"" "$RUNNER_TEMP/pinned/lakefile.toml"
           cd "$RUNNER_TEMP/demo-app"
           lake build
           lake test
+      - name: lanes dev serves, restarts at a change, and stops at SIGTERM
+        run: |
+          python3 scripts/dev_restart.py "$GITHUB_WORKSPACE/.lake/build/bin/lanes" \
+            "$RUNNER_TEMP/demo-app" "$((20000 + RANDOM % 20000))"
 
   # The small examples, each a package of its own: built with their proofs,
   # and their checks run, in three groups at once. Their builds are kept in the Actions cache,

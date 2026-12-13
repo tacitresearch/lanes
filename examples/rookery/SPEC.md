@@ -25,26 +25,26 @@ Commands (the top-level write transactions):
 ## 3. Routes
 - `Rookery.Web.router` (`Rookery/Web/Router.lean`)
   - GET `/style.css` (`assets`): no login required
-  - GET `/` (`home`): no login required
-  - GET `/login` (`login-page`): no login required
-  - POST `/signup` (`signup`): no login required
-  - POST `/login` (`login`): no login required
-  - POST `/logout` (`logout`): login required
-  - POST `/token` (`token`): login required
+  - GET `/` (`home`): login optional
+  - GET `/login` (`login-page`): login optional
+  - POST `/signup` (`signup`): login optional, CSRF checked
+  - POST `/login` (`login`): login optional, CSRF checked
+  - POST `/logout` (`logout`): login required, CSRF checked
+  - POST `/token` (`token`): login required, CSRF checked
   - GET `/timeline` (`timeline`): login required
   - GET `/timeline/live` (`timeline-live`): login required
-  - POST `/post` (`post`): login required
-  - POST `/delete` (`delete`): login required
-  - POST `/follow` (`follow`): login required
-  - POST `/unfollow` (`unfollow`): login required
-  - GET `/u/:any` (`profile`): no login required
-  - GET `/u/:any/posts` (`profile-posts`): no login required
+  - POST `/post` (`post`): login required, CSRF checked
+  - POST `/delete` (`delete`): login required, CSRF checked
+  - POST `/follow` (`follow`): login required, CSRF checked
+  - POST `/unfollow` (`unfollow`): login required, CSRF checked
+  - GET `/u/:any` (`profile`): login optional
+  - GET `/u/:any/posts` (`profile-posts`): anonymous
   - GET `/api/timeline` (`api-timeline`): login required
   - POST `/api/post` (`api-post`): login required, CSRF check off
   - POST `/api/delete` (`api-delete`): login required, CSRF check off
   - POST `/api/follow` (`api-follow`): login required, CSRF check off
   - POST `/api/unfollow` (`api-unfollow`): login required, CSRF check off
-  - GET `/api/u/:any` (`api-profile`): no login required
+  - GET `/api/u/:any` (`api-profile`): anonymous
   - Auth scheme in `Rookery.Web.apiSubRouter`: `Rookery.Web.apiAuthScheme`
   - Auth scheme in `Rookery.Web.browserSubRouter`: `Rookery.Web.browserAuth`
 

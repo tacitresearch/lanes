@@ -44,6 +44,7 @@ import LanesTests.Environment
 import LanesTests.Signal
 import LanesTests.Auth
 import LanesTests.Lint
+import LanesTests.Dev
 import LanesTests.New
 import LanesTests.CoresLive
 import LanesTests.CoresStream
@@ -199,6 +200,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
       ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests
       ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
+      ++ LanesTests.Dev.tests
   unit
     ++ LanesTests.OAuth.reportModelChecks oauthTasks.1.get oauthTasks.2.get
     ++ LanesTests.LiveWatch.report "" (liveWatchTasks.map fun (name, t) => (name, t.get))

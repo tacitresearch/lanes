@@ -52,28 +52,52 @@ def pathText (segs : List Seg) (wild : Bool := false) : String :=
   let path := "/" ++ "/".intercalate parts
   if !wild then path else if parts.isEmpty then "/*" else path ++ "/*"
 
+/-- Who a route serves, as its definition wrote it. -/
+inductive Access where
+  /-- `Access.anon`: no login, and the handler sees none. -/
+  | anon
+  /-- `Access.optional`: no login required, and the handler sees one when there is. -/
+  | optional
+  /-- `Access.required`: the router refuses a request with no login. -/
+  | required
+  /-- `Access.role`: a login required, and its role checked. -/
+  | role
+  /-- Only the router's `AuthMode` was read: `.any`, no login required. -/
+  | any
+  deriving BEq, Repr
+
+def Access.text : Access → String
+  | .anon => "anonymous"
+  | .optional => "login optional"
+  | .required => "login required"
+  | .role => "login required, role checked"
+  | .any => "no login required"
+
 /-- One route of a router, read from the router's value. -/
 structure RouteLine where
   /-- The endpoint's name, when it is written as a literal. -/
   name : Option String
   method : String
   paths : List String
-  /-- Whether the router refuses a request with no login; `none` when that was not read. -/
-  login : Option Bool
-  /-- The method changes data and the route's policy turns the CSRF check off. -/
-  csrfOff : Bool := false
+  /-- Who the route serves; `none` when that was not read. -/
+  access : Option Access
+  /-- Whether the route's policy checks CSRF; `none` when that was not read. -/
+  csrf : Option Bool := none
   deriving BEq, Repr
 
+/-- The line of a route, such as POST `/posts` (`create`): login required, CSRF checked. Its CSRF
+check is said only for a method that changes data, the only one checked. -/
 def RouteLine.text (r : RouteLine) : String :=
-  let who := match r.login with
-    | some true => "login required"
-    | some false => "no login required"
-    | none => "access not read"
+  let who := (r.access.map Access.text).getD "access not read"
   let paths := ", ".intercalate (r.paths.map fun p => s!"`{p}`")
   let name := match r.name with
     | some name => s!" (`{name}`)"
     | none => ""
-  s!"{r.method} {paths}{name}: {who}" ++ (if r.csrfOff then ", CSRF check off" else "")
+  let csrf := if ["GET", "HEAD", "OPTIONS"].contains r.method then "" else match r.csrf with
+    | some true => ", CSRF checked"
+    | some false => ", CSRF check off"
+    | none => ", CSRF not read"
+  s!"{r.method} {paths}{name}: {who}{csrf}"
 
 /-- Where `committed` first differs from `generated`: the line's number from 1, and the line of
 each, `none` past its end. -/
@@ -228,6 +252,28 @@ private def pathsOf (pattern : Expr) : MetaM (Option (List String)) := do
     return some (each.map fun path => pathText (path.map .lit))
   | _, _ => return none
 
+/-- The constructor of the `Access` an `auth` field was written with (`Access.authMode acc`),
+found by unfolding it one step at a time before it reduces to an `AuthMode`, which `.anon` and
+`.optional` both reduce to `.any`. At most `fuel` steps. -/
+private def accessOf (fuel : Nat) (e : Expr) : MetaM (Option Name) := do
+  match fuel with
+  | 0 => return none
+  | fuel + 1 =>
+    let e := e.consumeMData.headBeta
+    if e.isAppOfArity `Lanes.Http.Access.authMode 2 then
+      return (← Meta.whnf e.appArg!).getAppFn.constName?
+    if let .proj _ i s := e then
+      let s ← Meta.whnf s
+      let some ctor := s.getAppFn.constName? | return none
+      let some (.ctorInfo info) := (← getEnv).find? ctor | return none
+      let some arg := s.getAppArgs[info.numParams + i]? | return none
+      return ← accessOf fuel arg
+    let next ← Meta.whnfCore e
+    if next != e then return ← accessOf fuel next
+    match ← Meta.unfoldDefinition? e with
+    | some next => accessOf fuel next
+    | none => return none
+
 /-- One mounted endpoint's value as a line: what was not read is `?`. -/
 private def routeOf (endpoint : Expr) : MetaM RouteLine := do
   let constOf := fun (field : Name) => do
@@ -237,19 +283,29 @@ private def routeOf (endpoint : Expr) : MetaM RouteLine := do
   let method := match ← constOf `method with
     | some (.str `Lanes.Http.Method m) => m.toUpper
     | _ => "?"
-  let login := match ← constOf `auth with
-    | some `Lanes.Http.AuthMode.required => some true
-    | some `Lanes.Http.AuthMode.any => some false
-    | _ => none
+  let written ← match ← field? endpoint `auth with
+    | some auth => accessOf 64 auth
+    | none => pure none
+  let access ← match written with
+    | some `Lanes.Http.Access.anon => pure (some .anon)
+    | some `Lanes.Http.Access.optional => pure (some .optional)
+    | some `Lanes.Http.Access.required => pure (some .required)
+    | some `Lanes.Http.Access.role => pure (some .role)
+    | _ => pure <| match ← constOf `auth with
+      | some `Lanes.Http.AuthMode.required => some .required
+      | some `Lanes.Http.AuthMode.any => some .any
+      | _ => none
   let paths := (← (← field? endpoint `pathPattern).bindM pathsOf).getD ["?"]
   let csrf ← match ← field? endpoint `policy with
     | some policy => do
       match ← field? policy `csrf with
-      | some value => pure (← Meta.whnf value).constName?
+      | some value => pure <| match (← Meta.whnf value).constName? with
+        | some `Bool.true => some true
+        | some `Bool.false => some false
+        | _ => none
       | none => pure none
     | none => pure none
-  let changes := !["GET", "HEAD", "OPTIONS"].contains method
-  return { name, method, paths, login, csrfOff := changes && csrf == some `Bool.false }
+  return { name, method, paths, access, csrf }
 
 /-- The routes of the router or sub-router `c`, in the order it tries them, with its arguments
 left as variables: `none` when its value does not reduce to a list of endpoints. -/

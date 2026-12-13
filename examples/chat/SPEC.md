@@ -19,9 +19,9 @@ Commands (the top-level write transactions):
 
 ## 3. Routes
 - `Chat.Web.router` (`Chat/Web.lean`)
-  - GET `/` (`home`): no login required
-  - GET `/lines` (`lines`): no login required
-  - POST `/say` (`say`): no login required
+  - GET `/` (`home`): anonymous
+  - GET `/lines` (`lines`): anonymous
+  - POST `/say` (`say`): anonymous, CSRF checked
   - GET `/style.css`, `/_lanes/htmx.js` (`assets`): no login required
   - Auth scheme in `Chat.Web.subRouter`: none (no request is logged in)
 
