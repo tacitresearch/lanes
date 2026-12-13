@@ -207,7 +207,8 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.profile.method := by rfl)
     (hpath : req.path = Web.Routes.profile.path.print slug := by rfl)
-    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
+    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
     (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.members.get name.val = lb₂.db.members.get name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
@@ -226,7 +227,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
         rcases r with _ | ⟨_, _⟩ <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         rcases r with _ | ⟨_, _⟩ <;> trivial⟩
-    exact alike.runQuery_eq _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
+    exact pure₁.runQuery_eq pure₂ _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
 
 /-! ## Read confidentiality of the timeline, the `/api` reads and a profile's posts -/
 
@@ -302,7 +303,8 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
     (hmethod : req.method = Web.Routes.timeline.method := by rfl)
     (hpath : req.path = Web.Routes.timeline.path.print () := by rfl)
-    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
+    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
     (hsee : ∀ me : AuthenticatedAs Web.BrowserUser,
       (Web.browserAuth s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
       lb₁.db.sessions.get me.user.session = lb₂.db.sessions.get me.user.session ∧
@@ -322,7 +324,7 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun _ => trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_)
         fun _ _ => trivial⟩
-    exact alike.runQuery_eq _ _ (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
+    exact pure₁.runQuery_eq pure₂ _ _ (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
 `timeline_confidential`, for a bot: the two responses are the same if, for whoever the request's
@@ -332,7 +334,8 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
     (hmethod : req.method = Web.Routes.apiTimeline.method := by rfl)
     (hpath : req.path = ((Web.apiSubRouter config s).under Web.Routes.apiTimeline).path.print () := by rfl)
-    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
+    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
     (hsee : ∀ me : AuthenticatedAs Web.BotUser,
       (Web.apiAuthScheme s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
       lb₁.db.members.get me.user.name.val = lb₂.db.members.get me.user.name.val ∧
@@ -353,7 +356,7 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
         cases r <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         cases r <;> trivial⟩
-    exact alike.runQuery_eq _ _ (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
+    exact pure₁.runQuery_eq pure₂ _ _ (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
 `profile_confidential`, for the JSON API: if the two databases agree on `slug`'s member row and
@@ -363,7 +366,8 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.apiProfile.method := by rfl)
     (hpath : req.path = ((Web.apiSubRouter config s).under Web.Routes.apiProfile).path.print slug := by rfl)
-    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
+    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
     (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.members.get name.val = lb₂.db.members.get name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
@@ -382,7 +386,7 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
         rcases r with _ | ⟨_, _⟩ <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         rcases r with _ | ⟨_, _⟩ <;> trivial⟩
-    exact alike.runQuery_eq _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
+    exact pure₁.runQuery_eq pure₂ _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
 
 /-- **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The
 fragment of `slug`'s posts depends on those posts alone: if the two databases agree on them,
@@ -392,7 +396,8 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.profilePosts.method := by rfl)
     (hpath : req.path = Web.Routes.profilePosts.path.print slug := by rfl)
-    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
+    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
@@ -409,6 +414,6 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
         cases r <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         cases r <;> trivial⟩
-    exact alike.runQuery_eq _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
+    exact pure₁.runQuery_eq pure₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 end Rookery

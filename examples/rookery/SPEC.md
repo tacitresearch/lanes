@@ -300,18 +300,20 @@ Commands (the top-level write transactions):
           Rookery.profile_confidential._auto_3 →
         autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router config s) lb₁ lb₂)
             Rookery.profile_confidential._auto_5 →
-          (∀ (name : Rookery.Name),
-              Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
-                Eq ((lb₁.db Empty Empty).members.get name.val)
-                  ((lb₂.db Empty Empty).members.get name.val)) →
-            (∀ (name : Rookery.Name),
-                Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
-                  Eq
-                    ((lb₁.db Empty Empty).posts.filter fun x ↦
-                      String.instLinearOrderPackage.beq x.author name.val)
-                    ((lb₂.db Empty Empty).posts.filter fun x ↦
-                      String.instLinearOrderPackage.beq x.author name.val)) →
-              Eq (lb₁.send req).snd (lb₂.send req).snd
+          autoParam lb₁.AnswersPure Rookery.profile_confidential._auto_7 →
+            autoParam lb₂.AnswersPure Rookery.profile_confidential._auto_9 →
+              (∀ (name : Rookery.Name),
+                  Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
+                    Eq ((lb₁.db Empty Empty).members.get name.val)
+                      ((lb₂.db Empty Empty).members.get name.val)) →
+                (∀ (name : Rookery.Name),
+                    Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
+                      Eq
+                        ((lb₁.db Empty Empty).posts.filter fun x ↦
+                          String.instLinearOrderPackage.beq x.author name.val)
+                        ((lb₂.db Empty Empty).posts.filter fun x ↦
+                          String.instLinearOrderPackage.beq x.author name.val)) →
+                  Eq (lb₁.send req).snd (lb₂.send req).snd
   ```
 - `Rookery.router_routesDisjoint`: **No route shadowing in Rookery (`Rookery.router_routesDisjoint`)**: no two endpoints across …
   ```lean
@@ -752,16 +754,19 @@ Commands (the top-level write transactions):
           Rookery.timeline_confidential._auto_3 →
         autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router config s) lb₁ lb₂)
             Rookery.timeline_confidential._auto_5 →
-          (∀ (me : Lanes.Http.AuthenticatedAs Rookery.Web.BrowserUser),
-              Eq
-                  ((Rookery.Web.browserAuth s).authenticate
-                    (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req))
-                  (Option.some me) →
-                And
-                  (Eq ((lb₁.db Empty Empty).sessions.get me.user.session)
-                    ((lb₂.db Empty Empty).sessions.get me.user.session))
-                  (Rookery.SameTimeline me.user.name.val (lb₁.db Empty Empty) (lb₂.db Empty Empty))) →
-            Eq (lb₁.send req).snd (lb₂.send req).snd
+          autoParam lb₁.AnswersPure Rookery.timeline_confidential._auto_7 →
+            autoParam lb₂.AnswersPure Rookery.timeline_confidential._auto_9 →
+              (∀ (me : Lanes.Http.AuthenticatedAs Rookery.Web.BrowserUser),
+                  Eq
+                      ((Rookery.Web.browserAuth s).authenticate
+                        (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req))
+                      (Option.some me) →
+                    And
+                      (Eq ((lb₁.db Empty Empty).sessions.get me.user.session)
+                        ((lb₂.db Empty Empty).sessions.get me.user.session))
+                      (Rookery.SameTimeline me.user.name.val (lb₁.db Empty Empty)
+                        (lb₂.db Empty Empty))) →
+                Eq (lb₁.send req).snd (lb₂.send req).snd
   ```
 - `Rookery.api_timeline_confidential`: **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As …
   ```lean
@@ -777,16 +782,19 @@ Commands (the top-level write transactions):
           Rookery.api_timeline_confidential._auto_3 →
         autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router config s) lb₁ lb₂)
             Rookery.api_timeline_confidential._auto_5 →
-          (∀ (me : Lanes.Http.AuthenticatedAs Rookery.Web.BotUser),
-              Eq
-                  ((Rookery.Web.apiAuthScheme s).authenticate
-                    (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req))
-                  (Option.some me) →
-                And
-                  (Eq ((lb₁.db Empty Empty).members.get me.user.name.val)
-                    ((lb₂.db Empty Empty).members.get me.user.name.val))
-                  (Rookery.SameTimeline me.user.name.val (lb₁.db Empty Empty) (lb₂.db Empty Empty))) →
-            Eq (lb₁.send req).snd (lb₂.send req).snd
+          autoParam lb₁.AnswersPure Rookery.api_timeline_confidential._auto_7 →
+            autoParam lb₂.AnswersPure Rookery.api_timeline_confidential._auto_9 →
+              (∀ (me : Lanes.Http.AuthenticatedAs Rookery.Web.BotUser),
+                  Eq
+                      ((Rookery.Web.apiAuthScheme s).authenticate
+                        (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req))
+                      (Option.some me) →
+                    And
+                      (Eq ((lb₁.db Empty Empty).members.get me.user.name.val)
+                        ((lb₂.db Empty Empty).members.get me.user.name.val))
+                      (Rookery.SameTimeline me.user.name.val (lb₁.db Empty Empty)
+                        (lb₂.db Empty Empty))) →
+                Eq (lb₁.send req).snd (lb₂.send req).snd
   ```
 - `Rookery.api_profile_confidential`: **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As …
   ```lean
@@ -802,18 +810,20 @@ Commands (the top-level write transactions):
           Rookery.api_profile_confidential._auto_3 →
         autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router config s) lb₁ lb₂)
             Rookery.api_profile_confidential._auto_5 →
-          (∀ (name : Rookery.Name),
-              Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
-                Eq ((lb₁.db Empty Empty).members.get name.val)
-                  ((lb₂.db Empty Empty).members.get name.val)) →
-            (∀ (name : Rookery.Name),
-                Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
-                  Eq
-                    ((lb₁.db Empty Empty).posts.filter fun x ↦
-                      String.instLinearOrderPackage.beq x.author name.val)
-                    ((lb₂.db Empty Empty).posts.filter fun x ↦
-                      String.instLinearOrderPackage.beq x.author name.val)) →
-              Eq (lb₁.send req).snd (lb₂.send req).snd
+          autoParam lb₁.AnswersPure Rookery.api_profile_confidential._auto_7 →
+            autoParam lb₂.AnswersPure Rookery.api_profile_confidential._auto_9 →
+              (∀ (name : Rookery.Name),
+                  Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
+                    Eq ((lb₁.db Empty Empty).members.get name.val)
+                      ((lb₂.db Empty Empty).members.get name.val)) →
+                (∀ (name : Rookery.Name),
+                    Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
+                      Eq
+                        ((lb₁.db Empty Empty).posts.filter fun x ↦
+                          String.instLinearOrderPackage.beq x.author name.val)
+                        ((lb₂.db Empty Empty).posts.filter fun x ↦
+                          String.instLinearOrderPackage.beq x.author name.val)) →
+                  Eq (lb₁.send req).snd (lb₂.send req).snd
   ```
 - `Rookery.profile_posts_confidential`: **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The …
   ```lean
@@ -826,14 +836,16 @@ Commands (the top-level write transactions):
           Rookery.profile_posts_confidential._auto_3 →
         autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router config s) lb₁ lb₂)
             Rookery.profile_posts_confidential._auto_5 →
-          (∀ (name : Rookery.Name),
-              Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
-                Eq
-                  ((lb₁.db Empty Empty).posts.filter fun x ↦
-                    String.instLinearOrderPackage.beq x.author name.val)
-                  ((lb₂.db Empty Empty).posts.filter fun x ↦
-                    String.instLinearOrderPackage.beq x.author name.val)) →
-            Eq (lb₁.send req).snd (lb₂.send req).snd
+          autoParam lb₁.AnswersPure Rookery.profile_posts_confidential._auto_7 →
+            autoParam lb₂.AnswersPure Rookery.profile_posts_confidential._auto_9 →
+              (∀ (name : Rookery.Name),
+                  Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
+                    Eq
+                      ((lb₁.db Empty Empty).posts.filter fun x ↦
+                        String.instLinearOrderPackage.beq x.author name.val)
+                      ((lb₂.db Empty Empty).posts.filter fun x ↦
+                        String.instLinearOrderPackage.beq x.author name.val)) →
+                Eq (lb₁.send req).snd (lb₂.send req).snd
   ```
 
 ## 5. The application's propositions those statements name
@@ -863,6 +875,21 @@ Commands (the top-level write transactions):
         And (Eq (db.members.get f.follower).isSome Bool.true)
           (Eq (db.members.get f.followee).isSome Bool.true)
   ```
+- `Rookery.protectedRoutes`: The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the …
+  ```lean
+  List.cons "logout"
+    (List.cons "token"
+      (List.cons "timeline"
+        (List.cons "timeline-live"
+          (List.cons "post"
+            (List.cons "delete"
+              (List.cons "follow"
+                (List.cons "unfollow"
+                  (List.cons "api-timeline"
+                    (List.cons "api-post"
+                      (List.cons "api-delete"
+                        (List.cons "api-follow" (List.cons "api-unfollow" List.nil))))))))))))
+  ```
 - `Rookery.SessionsKeyed`: Every session row is stored under its own `id`.
   ```lean
   fun db ↦
@@ -880,6 +907,19 @@ Commands (the top-level write transactions):
               (Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r
                 (instMaxInt64.max at_s r.used_s))
               Bool.true)))
+  ```
+- `Rookery.windowAt`: The rate-limit window a post by `n` at `at_s` counts in, as `postTxn` reads it: its start and …
+  ```lean
+  fun config at_s n db ↦
+    have w := (db.windows.get n).getD { name := n, start_s := at_s, count := 0 };
+    ite (Int.instLEInt.le (instHAdd.hAdd w.start_s.toInt config.window_s.cast) at_s.toInt)
+      { fst := at_s, snd := 0 } { fst := w.start_s, snd := w.count.toInt.toNat }
+  ```
+- `Rookery.windowAfter`: `n`'s rate-limit window once a post at `at_s` is counted in it.
+  ```lean
+  fun config at_s n db ↦
+    { name := n, start_s := (Rookery.windowAt config at_s n db).fst,
+      count := Int64.ofNat (instHAdd.hAdd (Rookery.windowAt config at_s n db).snd 1) }
   ```
 - `Rookery.MembersKeyed`: Every member row is stored under its own `name`.
   ```lean

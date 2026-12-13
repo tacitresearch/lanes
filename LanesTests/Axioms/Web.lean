@@ -136,6 +136,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Rows.Failures.auto_unlock_after_window' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Failures.auto_unlock_after_window
 
+/-- info: 'Lanes.Auth.Rows.Sessions.holder_runQuery_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.holder_runQuery_congr
+
 -- Lanes.Web.Auth.Token
 /-- info: 'Lanes.Auth.verify_sign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.verify_sign
@@ -1457,12 +1460,6 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.AuthScheme.authenticate_eq_extract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.AuthScheme.authenticate_eq_extract
 
-/-- info: 'Lanes.Http.Loopback.Alike.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Loopback.Alike.runQuery_eq
-
-/-- info: 'Lanes.Auth.Rows.Sessions.holder_runQuery_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.holder_runQuery_congr
-
 -- Lanes.Web.Http.Router.LoopbackSound
 /-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr
@@ -1472,6 +1469,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Loopback.read_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential
+
+/-- info: 'Lanes.Http.Loopback.AnswersPure.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.AnswersPure.runQuery_eq
 
 /-- info: 'Lanes.Http.Router.route_endpoint_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.route_endpoint_mem

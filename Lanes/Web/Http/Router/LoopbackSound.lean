@@ -491,11 +491,10 @@ def arriving (now_ms : Nat) (req : Request) : Request :=
     { req with arrived_ms := if req.arrived_ms == 0 then now_ms else req.arrived_ms }
 
 /-- **Two `Loopback` states serving `router` alike**: the same router, clock, random draw counter,
-outside-call counter and handler, and live-token minter, each store answering a query by its own
-semantics (as `Loopback`'s default `runQuery` does). Their databases, commit counts and id
-counters may differ: what a read-confidentiality theorem compares (`read_confidential`). The
-default argument `by constructor <;> intros <;> rfl` proves it of two states that differ only
-there. -/
+outside-call counter and handler, and live-token minter. Their stores, databases, commit counts
+and id counters may differ, and a store may fail or not answer a query: what a
+read-confidentiality theorem compares (`read_confidential`). A theorem about two states that
+differ only in their databases can default it to `by constructor <;> rfl`. -/
 structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (lb₁ lb₂ : Loopback S E Cmd C A) : Prop where
   router₁ : lb₁.router = router
@@ -505,17 +504,21 @@ structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
   nextCall : lb₁.nextCall = lb₂.nextCall
   runCall : lb₁.runCall = lb₂.runCall
   mint : lb₁.mint = lb₂.mint
-  runQuery₁ : ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
-    lb₁.runQuery m lb₁.db q = match q.runQuery m lb₁.db with | .ok a => .ok a | .error e => .aborted e
-  runQuery₂ : ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
-    lb₂.runQuery m lb₂.db q = match q.runQuery m lb₂.db with | .ok a => .ok a | .error e => .aborted e
 
-/-- Two stores serving alike answer a query alike when its semantics does on their databases. -/
-theorem Alike.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
-    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (h : Alike router lb₁ lb₂)
+/-- A store that answers each query on its database by the query's own semantics, as `Loopback`'s
+default `runQuery` does: it never fails and always answers. -/
+def AnswersPure {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) : Prop :=
+  ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
+    lb.runQuery m lb.db q = match q.runQuery m lb.db with | .ok a => .ok a | .error e => .aborted e
+
+/-- Two stores that answer by the queries' semantics answer a query alike when its semantics does
+on their databases. -/
+theorem AnswersPure.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
+    {lb₁ lb₂ : Loopback S E Cmd C A} (h₁ : lb₁.AnswersPure) (h₂ : lb₂.AnswersPure)
     (m : Moment) (q : Db.QueryM S E β) (hq : q.runQuery m lb₁.db = q.runQuery m lb₂.db) :
     lb₁.runQuery m lb₁.db q = lb₂.runQuery m lb₂.db q := by
-  rw [h.runQuery₁, h.runQuery₂, hq]
+  rw [h₁, h₂, hq]
 
 section ReadConfidential
 
@@ -623,8 +626,9 @@ private theorem guard_read_shape {U Cred Env : Type}
 
 /-- **Read confidentiality of a route (`Loopback.read_confidential`).** Two `Loopback` states
 serving `router` alike (`Alike`) answer a `GET` of a non-live `Endpoint.read` route of it alike,
-whatever else differs between their databases, when for whoever the request authenticates as the
-route's handler asks no live query and each query it asks has the same outcome on both. The
+whatever else differs between their databases and their stores, failing or not, when for whoever
+the request authenticates as the route's handler asks no live query and each query it asks has
+the same outcome on both stores. The
 router is one a server starts on (`routesDisjoint`), with no rate limit, and the sub-router's
 scheme resolves without the database; the defaults prove these of a router that has them. -/
 theorem read_confidential {U Env Cred α β : Type}
