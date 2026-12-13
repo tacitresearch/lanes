@@ -42,7 +42,9 @@ namespace Lanes.Http
 load balancer on the path as written (`/metrics`) lets `/%6Detrics` by; this is what keeps the
 page from the internet. -/
 inductive MetricsAccess where
-  /-- A peer on a loopback address: a scraper on the same machine. -/
+  /-- A peer on a loopback address whose request no proxy passed on (`relayed`): a scraper on
+  the same machine. A reverse proxy there that adds none of those headers must refuse the path
+  itself. -/
   | loopback
   /-- A request with `Authorization: Bearer` and this token, compared in a time that depends on the
   lengths only. -/
@@ -116,15 +118,22 @@ def bearer? (r : Request) : Option String :=
     | [scheme, token] => if scheme.toLower == "bearer" && !token.isEmpty then some token else none
     | _ => none
 
+/-- Whether a proxy says it passed `r` on: it carries a header a proxy adds for the client it
+speaks for. A reverse proxy on the same machine reaches the server from a loopback address
+whoever its client is, so such a request is not the machine's own. -/
+def relayed (r : Request) : Bool :=
+  ["x-forwarded-for", "forwarded", "x-real-ip", "via"].any fun name => (r.header? name).isSome
+
 /-- Whether `access` lets `peer` read the metrics page with request `r`. -/
 def allows : MetricsAccess → Option Ip.Addr → Request → Bool
-  | .loopback, peer, _ => fromLoopback peer
+  | .loopback, peer, r => fromLoopback peer && !relayed r
   | .token secret, _, r =>
     (bearer? r).any fun given => Bytes.same given.toUTF8 secret.toUTF8
   | .anyone, _, _ => true
 
 theorem allows_eq_true {a : MetricsAccess} {peer : Option Ip.Addr} {r : Request} :
-    allows a peer r = true ↔ (a = .loopback ∧ fromLoopback peer = true) ∨ a = .anyone ∨
+    allows a peer r = true ↔
+      (a = .loopback ∧ fromLoopback peer = true ∧ relayed r = false) ∨ a = .anyone ∨
       ∃ secret, a = .token secret ∧ bearer? r = some secret := by
   cases a with
   | loopback => simp [allows]
@@ -175,7 +184,8 @@ theorem route?_some {c : OpsConfig} {peer : Option Ip.Addr} {r : Request} {e : E
 once decoded, so this holds however it was written. -/
 theorem route?_metrics {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
     (h : route? c peer r = some .metrics) :
-    (c.metricsAccess = .loopback ∧ fromLoopback peer = true) ∨ c.metricsAccess = .anyone ∨
+    (c.metricsAccess = .loopback ∧ fromLoopback peer = true ∧ relayed r = false) ∨
+      c.metricsAccess = .anyone ∨
       ∃ secret, c.metricsAccess = .token secret ∧ bearer? r = some secret := by
   refine allows_eq_true.mp ?_
   dsimp only [route?] at h
@@ -189,10 +199,11 @@ theorem route?_metrics {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
       · simp at h
       · split at h <;> simp at h
 
-/-- By default, only to a peer on a loopback address. -/
+/-- By default, only to a peer on a loopback address, and not through a proxy that names the
+client it speaks for. -/
 theorem route?_metrics_loopback {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
     (hc : c.metricsAccess = .loopback) (h : route? c peer r = some .metrics) :
-    fromLoopback peer = true := by
+    fromLoopback peer = true ∧ relayed r = false := by
   rcases route?_metrics h with ⟨_, h⟩ | h | ⟨_, h, _⟩ <;> simp_all
 
 /-- A `GET` at the metrics page's path, from a peer it is not for, is answered as no page. -/

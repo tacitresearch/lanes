@@ -59,7 +59,11 @@ private def Shell.moment (sh : Shell S E Cmd C A) : BaseIO Moment := do
 private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (work : IO γ)
     (told : Except Serving.Lost γ → BaseIO Unit) : BaseIO Unit := do
   let out ← IO.mkRef (none : Option γ)
+  -- A call refused is told before `offloadCancellable` returns: its cancel is then not kept, as
+  -- nothing would ever remove it.
+  let ended ← IO.mkRef false
   let cancel ← sh.place.offloadCancellable (do out.set (some (← work))) fun t => do
+    ended.set true
     sh.away.modify (·.erase id)
     match t with
     | .done () =>
@@ -69,7 +73,7 @@ private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (wor
     | .failed => told (.error .failed)
     | .expired => told (.error .expired)
     | .stopped | .refused => told (.error .refused)
-  sh.away.modify (·.insert id cancel)
+  unless ← ended.get do sh.away.modify (·.insert id cancel)
 
 /-- Run a generic `RouteM.Of S E Cmd C A α` on this core's driver/offload pool and deliver its
 result (or `none` on offload loss) to `done`. -/

@@ -280,8 +280,31 @@ def stopThenStream : Bool :=
     && dlActions.getLast? == some .close && dl.closed && noPull dlActions
     && !dlActions.any (· matches .write ..)
 
+/-- A stream of bytes whose second part is empty: the chunk of no bytes is the one that ends a
+response, so nothing is written for it and the stream is asked again `poll_ms` later. What is
+written in all is the head, the two parts with bytes and one last chunk, at the end. -/
+def emptyPart : Bool :=
+  let cfg : Config := {}
+  let events : List (Nat × Event) := [
+    (0, .received "GET /dl HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8), (0, .answered 0 Response.stream),
+    (0, .sent), (0, .pulled 0 0 (.data "hello".toUTF8)), (0, .sent),
+    (0, .pulled 0 1 (.data .empty)), (0, .sent), (cfg.poll_ms, .tick),
+    (cfg.poll_ms, .pulled 0 2 (.data "second".toUTF8)), (cfg.poll_ms, .sent),
+    (cfg.poll_ms, .pulled 0 3 .finish)]
+  let (_, actions) := ({} : Conn).run cfg events
+  let wrote := actions.foldl (init := ByteArray.empty) fun out a => match a with
+    | .write _ bytes | .part _ bytes => out ++ bytes
+    | _ => out
+  let pulls := actions.filterMap fun | .pull _ index _ _ => some index | _ => none
+  let body := "5\r\nhello\r\n6\r\nsecond\r\n0\r\n\r\n".toUTF8
+  pulls == [0, 1, 2, 3] && wrote.size ≥ body.size
+    && wrote.extract (wrote.size - body.size) wrote.size == body
+    && (((String.fromUTF8? wrote).getD "").splitOn "0\r\n\r\n").length == 2
+
 def tests : List (String × Bool) :=
-  [ ("http conn: a stream that opens after the server stops ends at once, of events with its last "
+  [ ("http conn: an empty part of a stream of bytes writes nothing, not the chunk that ends the "
+      ++ "response, and the parts after it still come", emptyPart),
+    ("http conn: a stream that opens after the server stops ends at once, of events with its last "
       ++ "chunk, of bytes cut short", stopThenStream),
     ("http conn: a stream of events after a head that says Connection: close is read for its end, "
       ++ "what else comes is dropped, and the client leaving ends it", hangUp),

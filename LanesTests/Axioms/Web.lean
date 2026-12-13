@@ -418,6 +418,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.pulled_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.pulled_part
 
+/-- info: 'Lanes.Http.Conn.pulled_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.pulled_empty
+
 /-- info: 'Lanes.Http.Conn.pulled_ignored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.pulled_ignored
 
@@ -1168,6 +1171,9 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Static.respond_partial_content' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Static.respond_partial_content
 
+/-- info: 'Lanes.Http.Static.respond_stale_range' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.respond_stale_range
+
 /-- info: 'Lanes.Http.Static.respond_range_not_satisfiable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Static.respond_range_not_satisfiable
 
@@ -1337,6 +1343,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Live.StreamTable.pull_revoked_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_revoked_expired
+
+/-- info: 'Lanes.Http.Live.StreamTable.pull_foreign_finished' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_foreign_finished
 
 /-- info: 'Lanes.Http.Live.StreamTable.pull_mismatch_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_mismatch_denied

@@ -462,13 +462,16 @@ def attachSub (st : StreamTable) (handle : String) (session : Option String) (no
           { st with active := st.active.insert c slot', byHead := byHead' })
 
 /-- Process a subsequent SSE pull on connection `c`: validate revocation/expiry/session, refresh
-lease + `headId`, and dequeue the next pending event if any. -/
+the lease, and dequeue the next pending event if any. The client names `c` (in
+`Last-Event-ID`), so a pull from a stream `headId` that is not the one attached to `c` is
+answered `finished` and changes nothing: it may neither read nor evict another's connection. -/
 def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : Option String)
     (headId : Option ReqId) : PullOutcome × StreamTable :=
   match st.active.get? c with
   | none => (.finished, st)
   | some slot =>
-    if slot.revoked then
+    if slot.headId != headId then (.finished, st)
+    else if slot.revoked then
       (.expired, st.evict c)
     else
       let validTime := match now_s? with
@@ -477,26 +480,15 @@ def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : Optio
       if !validTime || session != slot.session then
         (.denied, st.evict c)
       else
-        let (slotHead, byHead') := match headId with
-          | some hid =>
-            if slot.headId == some hid then (slot.headId, st.byHead)
-            else
-              let bh0 := match slot.headId with | some old => st.byHead.erase old | none => st.byHead
-              (some hid, bh0.insert hid c)
-          | none => (slot.headId, st.byHead)
         match slot.pending.next with
         | none =>
-          (.nothing,
-            { st with
-              active := st.active.insert c { slot with lastPulled_ms := now, headId := slotHead }
-              byHead := byHead' })
+          (.nothing, { st with active := st.active.insert c { slot with lastPulled_ms := now } })
         | some (e, rest) =>
           let nextEv := slot.lastEvent + 1
           (.emit nextEv e.1 e.2,
             { st with
               active := st.active.insert c { slot with lastPulled_ms := now, lastEvent := nextEv,
-                                                       pending := rest, headId := slotHead }
-              byHead := byHead' })
+                                                       pending := rest } })
 
 /-- Handle SSE socket disconnect for `headId`: detach `headId` on POST handles so the handle stays
 valid until explicit `close` or `lease_ms` expiry, and evict stateless streams immediately. -/

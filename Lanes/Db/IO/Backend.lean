@@ -130,13 +130,17 @@ private def offload {E β : Type} (place : LoopPlace)
     (cancels : IO.Ref (Std.HashMap ReqId (BaseIO Unit))) (id : ReqId)
     (call : Async (Outcome E β)) (onDone : Outcome E β → BaseIO Unit) : BaseIO Unit := do
   let ran ← IO.mkRef (none : Option (Outcome E β))
+  -- A call refused is told before `offloadCancellable` returns: its cancel is then not kept, as
+  -- nothing would ever remove it.
+  let ended ← IO.mkRef false
   let cancel ← place.offloadCancellable (do
     match ← IO.wait (← call.asTask) with
     | .ok outcome => ran.set (some outcome)
     | .error _ => ran.set (some (.failed .unavailable))) fun told => do
+    ended.set true
     cancels.modify (·.erase id)
     onDone (Offloaded.classify (← ran.get) told)
-  cancels.modify (·.insert id cancel)
+  unless ← ended.get do cancels.modify (·.insert id cancel)
 
 /-- A store's calls as work in IO, each at the moment and counted under the kind it is given. -/
 structure Calls (S E : Type) [DbState S] where

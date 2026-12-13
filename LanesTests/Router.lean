@@ -730,6 +730,35 @@ def authCredNeqUserOk : Bool :=
     && rForbid.status == 403
     && rAdm.status == 200 && bodyText rAdm == "admin=42"
 
+/-- What an audit of the edge found: a forwarded hop that is no address, and a `Range` under an
+`If-Range` for another version. -/
+def edgeTests : List (String × Bool) :=
+  let fallbackCidr : Ip.Cidr := ⟨Ip.Addr.localhost, 32, by decide⟩
+  let proxyCfg : TrustedProxyConfig :=
+    { trustedCidrs := [(Ip.Prefix.parse "10.0.0.0/8").getD fallbackCidr] }
+  let peerTrusted := (Ip.parse "10.2.3.4").getD Ip.Addr.localhost
+  let forwarded (value : String) : Request :=
+    { method := .get, path := [], peerAddr := some peerTrusted
+      headers := [("x-forwarded-for", value)] }
+  let resUnreadable := (forwarded "9.9.9.9, 203.0.113.9:51234").resolveClient proxyCfg
+  let resUnknown := (forwarded "9.9.9.9, unknown, 198.51.100.7, 10.9.8.7").resolveClient proxyCfg
+  let asset : Static.Asset :=
+    (Static.Asset.ofBytes ["static", "app.bin"] "0123456789".toUTF8).withLastModifiedUnix 1767225600
+  let date := (TimeFormat.printHttpDate? (Civil.DateTime.ofUnix 1767225600)).getD ""
+  let ranged (ifRange : String) := Static.respond asset
+    { method := .get, path := ["static", "app.bin"]
+      headers := [("range", "bytes=2-5"), ("if-range", ifRange)] }
+  [ ("trusted proxy: the walk stops at an X-Forwarded-For entry that is no address, and never \
+      takes an entry left of it for the client",
+      resUnreadable.clientIp == some peerTrusted
+        && resUnknown.clientIp == Ip.parse "198.51.100.7"),
+    ("static: a Range under an If-Range for another version is answered the whole body, and \
+      under the asset's ETag or Last-Modified the range",
+      (ranged "\"an-older-version\"").status == 200
+        && bodyText (ranged "\"an-older-version\"") == "0123456789"
+        && (ranged asset.etag).status == 206 && bodyText (ranged asset.etag) == "2345"
+        && !date.isEmpty && (ranged date).status == 206) ]
+
 def tests : List (String × Bool) :=
   let lb0 := startNotesLb appRouter (now_ms := 200_000)
   let cookieHdr := [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin)]
@@ -1005,7 +1034,7 @@ def tests : List (String × Bool) :=
         && resLeft.status == 200 && (bodyText resLeft).startsWith "L:"
         && resUnauth.status == 303
         && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
-        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests
+        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests ++ edgeTests
 where
   p2cTests : List (String × Bool) :=
     -- 1. TrustedProxyConfig CIDR resolution & spoof resistance

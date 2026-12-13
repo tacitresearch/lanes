@@ -113,7 +113,11 @@ gate and logs access lines to stderr:
 - `/readyz` — returns `200`, switching to `503` immediately on `SIGTERM` so the load balancer drains
   traffic while in-flight requests finish.
 - `/healthz` — process liveness probe.
-- `/metrics` — answered to loopback (`127.0.0.1` / `::1`) only. When a store is attached, `App.run`
+- `/metrics` — answered to loopback (`127.0.0.1` / `::1`) only, and not to a request a proxy
+  passed on (one with `X-Forwarded-For`, `Forwarded`, `X-Real-IP` or `Via`): a reverse proxy on
+  the same host reaches the app from loopback for every client. A proxy that adds none of those
+  headers (nginx's `proxy_pass` by default) must refuse the path itself, or set
+  `metricsAccess := .token …`. When a store is attached, `App.run`
   wires `Db.Counts.new` (`kinds_max := 32`, overflow bucketed under `other`), exposing per-kind
   `lanes_store_calls_total`, `lanes_store_attempts_total`, `lanes_store_conflicts_total`, and
   `lanes_store_calls_ended_total` (by `outcome`, with `conflict` counting exhausted `attempts_max`).

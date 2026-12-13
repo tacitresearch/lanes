@@ -391,11 +391,11 @@ def pulled (now_ms seq index : Nat) (part : Stream.Part) (c : Conn) : Conn :=
         let o := match part with
           | .data bytes =>
             if cfg.part_max < bytes.size then { o with state := .cut }
+            -- A part of no bytes is nothing: its chunk would be the one that ends the response.
+            else if bytes.isEmpty then { o with again := some (now_ms + cfg.poll_ms) }
             else if o.events then
-              if bytes.isEmpty then { o with again := some (now_ms + cfg.poll_ms) }
-              else
-                let e := ({ data := (String.fromUTF8? bytes).getD "" } : Sse.Event).sanitize
-                { o with pending := o.pending ++ Response.chunk e.encode }
+              let e := ({ data := (String.fromUTF8? bytes).getD "" } : Sse.Event).sanitize
+              { o with pending := o.pending ++ Response.chunk e.encode }
             else { o with pending := o.pending ++ Response.chunk bytes }
           | .event raw =>
             let e := raw.sanitize

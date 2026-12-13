@@ -38,10 +38,13 @@ namespace TrustedProxyConfig
 def isTrusted (cfg : TrustedProxyConfig) (ip : Ip.Addr) : Bool :=
   cfg.trustedCidrs.any (·.contains ip)
 
-/-- Parse all valid IP addresses listed across `X-Forwarded-For` headers in left-to-right order. -/
-private def parseXff (req : Request) : List Ip.Addr :=
-  (req.headerValues "x-forwarded-for").flatMap fun raw =>
-    (raw.splitOn ",").filterMap fun item => Ip.parse item.trimAscii.toString
+/-- The addresses at the end of the `X-Forwarded-For` headers, in left-to-right order, from after
+the last entry that is not an address (`unknown`, an address with a port): the walk from the
+right stops there, so it never steps over a hop it cannot read onto an entry the client wrote. -/
+def parseXff (req : Request) : List Ip.Addr :=
+  let entries := (req.headerValues "x-forwarded-for").flatMap fun raw =>
+    (raw.splitOn ",").map fun item => Ip.parse item.trimAscii.toString
+  (entries.reverse.takeWhile (·.isSome)).reverse.filterMap id
 
 /-- Resolve client IP, scheme, and host from `req.peerAddr` and `X-Forwarded-*` headers.
 When `req.peerAddr` is `none` or outside `cfg.trustedCidrs`, all forwarded headers are ignored.

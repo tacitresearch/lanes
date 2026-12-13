@@ -1353,11 +1353,23 @@ after what came before it. -/
 theorem pulled_part {seq index : Nat} {c : Conn} {o : Outflow} (hw : c.written ≤ seq)
     (h : c.slots[seq - c.written]? = some (.stream o)) (hask : o.asking = true)
     (hi : o.index = index) (hst : o.state = .going) (hev : o.events = false)
-    {d : ByteArray} (hd : d.size ≤ cfg.part_max) :
+    {d : ByteArray} (hd : d.size ≤ cfg.part_max) (hne : 0 < d.size) :
     (pulled cfg now seq index (.data d) c).slots = c.slots.set (seq - c.written)
       (.stream { o with asking := false, index := index + 1
                         pending := o.pending ++ Response.chunk d }) := by
-  simp [pulled, hw, h, hask, hi, hst, hev, show ¬ cfg.part_max < d.size by omega]
+  have hne' : d.isEmpty = false := by
+    simp only [ByteArray.isEmpty, beq_eq_false_iff_ne, ne_eq]; omega
+  simp [pulled, hw, h, hask, hi, hst, hev, hne', show ¬ cfg.part_max < d.size by omega]
+
+/-- A part of no bytes writes nothing, whatever the stream: the chunk of no bytes is the one
+that ends a response, so the stream is asked again later instead. -/
+theorem pulled_empty {seq index : Nat} {c : Conn} {o : Outflow} (hw : c.written ≤ seq)
+    (h : c.slots[seq - c.written]? = some (.stream o)) (hask : o.asking = true)
+    (hi : o.index = index) (hst : o.state = .going) :
+    (pulled cfg now seq index (.data .empty) c).slots = c.slots.set (seq - c.written)
+      (.stream { o with asking := false, index := index + 1
+                        again := some (now + cfg.poll_ms) }) := by
+  simp [pulled, hw, h, hask, hi, hst, ByteArray.isEmpty]
 
 /-- An answer to a pull that is not the one a stream waits for changes nothing. -/
 theorem pulled_ignored {seq index : Nat} {c : Conn}
