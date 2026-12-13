@@ -8,6 +8,7 @@ namespace Chat
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
+/-- Every command keeps every stored line valid. -/
 theorem preserves {R : Type} (cmd : Cmd R) : DbM.Preserves (cmdHandler.run cmd) ValidDb := by
   cases cmd with
   | say line =>
@@ -81,6 +82,7 @@ theorem nextLineId_above (last : ChatLine) (rest : List ChatLine) {bound : Int64
     (hlt : last.id < bound) : (nextLineId (last :: rest)).toInt = last.id.toInt + 1 :=
   Int64.toInt_add_one_of_lt hlt
 
+/-- The empty database, which the room starts from, has every line valid. -/
 theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running

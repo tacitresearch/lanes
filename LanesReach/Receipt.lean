@@ -21,22 +21,31 @@ count that an edit of the library alone changes, and every list in a fixed order
 committed as `<dir>/SPEC.md` (`--write`) and compared (`--check`, and the gate of `--app <dir>`):
 a change of what the application guarantees is a line of a reviewed diff.
 
-Nothing of the application is run. A router's routes are read by reducing its value in the
-kernel's way (`Meta.whnf`) to its list of endpoints, with its arguments left as variables.
+Of the application's code, only its modules' initializers run, which loading the notation that
+statements print with needs (`importWithExtensions`), and the unexpanders and delaborators that
+print them: sections 4 and 5 list any from outside Lean and Lanes. A router's routes are read by reducing its
+value in the kernel's way (`Meta.whnf`) to its list of endpoints, with its arguments left as
+variables.
 -/
 
 open Lean Lanes.Cli
 
 namespace Lanes.Reach.Receipt
 
-/-- The first line of a docstring that says something, with `…` after it when its paragraph goes
-on past it in the middle of a sentence. -/
-def docFirstLine (doc : String) : Option String :=
-  match ((doc.splitOn "\n").map (·.trimAscii.toString)).dropWhile (·.isEmpty) with
+/-- The first paragraph of a docstring, on one line: where its author wrapped it does not cut
+the claim. `none` of an empty one. -/
+def docFirstParagraph (doc : String) : Option String :=
+  match (((doc.splitOn "\n").map (·.trimAscii.toString)).dropWhile (·.isEmpty)).takeWhile
+      (!·.isEmpty) with
   | [] => none
-  | line :: rest =>
-    let cut := rest.head?.any (!·.isEmpty) && !line.endsWith "." && !line.endsWith ".**"
-    some (if cut then line ++ " …" else line)
+  | lines => some (" ".intercalate lines)
+
+/-- The gated theorems in `env` whose docstring has no first paragraph, or that have none: a
+receipt prints that paragraph as the claim each statement makes (`undocumented-gate`). -/
+def undocumentedGates (env : Environment) (gated : List Name) : IO (List Name) :=
+  gated.filterM fun t => do
+    if !env.contains t then return false
+    return ((← findDocString? env t).bind docFirstParagraph).isNone
 
 /-- One segment of a route's path. -/
 inductive Seg where
@@ -167,14 +176,11 @@ def parseTrustedSections (text : String) : List (String × List (String × Nat))
           go rest cur files acc
   go (text.splitOn "\n") none [] []
 
-/-- Run `act` on the built modules: `none` when it fails or takes too long. A recursive function
-is unfolded to its recursor: the equations Lean unfolds it by otherwise are in an extension that
-is not loaded. -/
+/-- Run `act` on the built modules: `none` when it fails or takes too long. -/
 private def runMeta {α : Type} (env : Environment) (act : MetaM α) : IO (Option α) := do
   let context : Core.Context :=
     { fileName := "<lanesReceipt>", fileMap := default, maxHeartbeats := 400000000 }
   try
-    let act := withOptions (·.setBool `smartUnfolding false) act
     let (a, _) ← (act.run' {}).toIO context { env }
     return some a
   catch _ => return none
@@ -185,6 +191,46 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
     withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
       return (← Meta.ppExpr e).pretty (width := 100)
   return (← runMeta env act).getD (toString e)
+
+/-- The keys a delaborator of a subterm of `e` may have: its kind as Lean's delaborator names it
+(`app.c` for `c` or an application of it, `mdata.k` for one key of metadata, `forallE`), and the root of
+that kind, which Lean falls back to. -/
+def termKinds (e : Expr) : IO (Array Name) := do
+  let found ← IO.mkRef (#[] : Array Name)
+  e.forEach fun sub => do
+    let kind := match sub with
+      | .app .. => match sub.getAppFn.constName? with
+        | some c => `app ++ c
+        | none => `app
+      | .mdata m _ => match m.entries with
+        | [(key, _)] => `mdata ++ key
+        | _ => `mdata
+      | .bvar .. => `bvar | .fvar .. => `fvar | .mvar .. => `mvar | .sort .. => `sort
+      | .const c .. => `app ++ c | .forallE .. => `forallE | .lam .. => `lam | .letE .. => `letE
+      | .lit .. => `lit | .proj .. => `proj
+    found.modify fun acc =>
+      [kind, kind.getRoot].foldl (fun acc k => if acc.contains k then acc else acc.push k) acc
+  return ← found.get
+
+/-- What prints a statement other than Lean's and Lanes' notation: each unexpander of a constant
+in `consts`, and each delaborator of a key in `kinds` (`termKinds`), that a module outside `Init`,
+`Std`, `Lean` and `Lanes` declares, as the constant or kind it prints with the module that
+declares it. An application's notation may print a term as something it is not, so a reader is
+told where to read it. -/
+def foreignNotation (env : Environment) (consts kinds : List Name) : List (Name × Name) :=
+  let foreign := fun (declName : Name) => match moduleOf env declName with
+    | some m => if [`Init, `Std, `Lean, `Lanes].contains m.getRoot then none else some m
+    | none => none
+  let unexpanders := consts.flatMap fun c =>
+    (PrettyPrinter.Delaborator.appUnexpanderAttribute.getEntries env c).filterMap fun e =>
+      (foreign e.declName).map (c, ·)
+  -- A delaborator of `app.c` prints `c`; one of any other key prints every term of that kind.
+  let delaborators := kinds.flatMap fun key =>
+    let shown := if key.getRoot == `app && key != `app then key.replacePrefix `app .anonymous else key
+    (PrettyPrinter.Delaborator.delabAttribute.getEntries env key).filterMap fun e =>
+      (foreign e.declName).map (shown, ·)
+  let sorted := delaborators.toArray.qsort (fun a b => a.1.toString < b.1.toString) |>.toList
+  (unexpanders ++ sorted).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
 
 /-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type, and any
 definition of the application's own proofs (`Proofs.*`), such as a list a statement compares
@@ -388,8 +434,10 @@ def header (appName : String) : List String :=
    "`lake exe lanesReach --app <dir> --receipt --write`. Do not edit it: `lake exe lanesReach --app <dir>`",
    "fails when it is not what that command writes.",
    "",
-   "It does not show the models of outside services the theorems are about, the IO the application",
-   "gives its routes and workers, or what is only model-checked or tested.",
+   "Of what the application does, only what the statements of section 4 say is proved. Anything",
+   "else is at most model-checked or tested, and this file does not say which. Nor does it show the",
+   "models of outside services the theorems are about, or the IO the application gives its routes",
+   "and workers.",
    ""]
 
 /-- A term in a `lean` block under a list item. -/
@@ -407,7 +455,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   let migrations := facts.rowMigrations analysis gated
   let commands := facts.commands analysis gated
   let docOf := fun (c : Name) => do
-    return match (← findDocString? env c).bind docFirstLine with
+    return match (← findDocString? env c).bind docFirstParagraph with
       | some line => s!": {line}"
       | none => ""
 
@@ -479,12 +527,16 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   out := out.push "## 4. Gated theorems (statements, without proofs)"
   if gated.isEmpty then out := out.push "- `Proofs/Axioms.lean` gates no theorem."
   let mut invariants : Array Name := #[]
+  let mut printed : Array Name := #[]
+  let mut kinds : Array Name := #[]
   for t in gated do
     match env.find? t with
     | none => out := out.push s!"- `{t}`: **in no module that was read**"
     | some info =>
       out := out.push s!"- `{t}`{← docOf t}"
       out := out ++ codeBlock (← ppType env info.type)
+      printed := info.type.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
+      kinds := (← termKinds info.type).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
       for inv in referencedInvariants facts info.type do
         unless invariants.contains inv do invariants := invariants.push inv
   out := out.push ""
@@ -499,8 +551,18 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     let some (.defnInfo d) := env.find? inv | continue
     out := out.push s!"- `{inv}`{← docOf inv}"
     out := out ++ codeBlock (← ppType env d.value)
+    printed := d.value.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
+    kinds := (← termKinds d.value).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
     for named in referencedInvariants facts d.value do
       unless invariants.contains named do invariants := invariants.push named
+  out := out.push ""
+
+  match foreignNotation env printed.toList kinds.toList with
+  | [] => out := out.push "Sections 4 and 5 print with the notation of Lean and Lanes only."
+  | found =>
+    out := out.push "**Sections 4 and 5 print with notation from outside Lean and Lanes**, which can show a"
+    out := out.push "term as something it is not: read where it is declared."
+    for (c, m) in found do out := out.push s!"- `{c}`, by `{m}`"
   out := out.push ""
 
   -- The sections only: a count of lines changes with every edit of the library.

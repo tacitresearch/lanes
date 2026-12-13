@@ -32,6 +32,7 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
     have hadd := Int64.toInt_add_one_of_lt hlt
     exact TableMap.every_upsert hinv ⟨by dsimp; omega, by dsimp; omega⟩
 
+/-- The empty database, which the application starts from, has every count within the limit. -/
 theorem first_keeps : Within config {{Name}}Db.empty := TableMap.every_empty _
 
 /-- **The count never passes the limit.** In every state `Check.Service.model` reaches of any
@@ -51,6 +52,7 @@ theorem within_sql_always (config : Config) :
   App.Spec.invariant_sql {{Name}}Db.stores_empty first_keeps
     (.of_commands rfl rfl (cmd_preserves config))
 
+/-- Below the limit, `increment` commits. -/
 theorem increment_commits_below {m : Moment} {db : {{Name}}Db}
     (hlt : ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value < config.limit) :
     (increment config).commits m db := by
@@ -72,6 +74,7 @@ theorem increment_adds_one {m : Moment} {db : {{Name}}Db}
   db_wp
   cases hg : db.counts.get mainKey <;> simp_all
 
+/-- At the limit, `increment` aborts with `outOfBounds`, the count it read, and the limit. -/
 theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : {{Name}}Db}
     (hge : ¬ ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value < config.limit) :
     (increment config).run m ids i db =

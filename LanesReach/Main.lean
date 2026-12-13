@@ -7,6 +7,7 @@ import LanesCli.Args
 import LanesCli.Lint
 import LanesCli.New
 import LanesReach.Graph
+import LanesReach.Import
 import LanesReach.Names
 import LanesReach.Receipt
 
@@ -188,7 +189,7 @@ def fixtureSite (root : System.FilePath) : Package :=
     name := "site"
     imports := [ns ++ `Site, ns ++ `SiteProofs]
     roots := [ns ++ `start]
-    gated := [`page_serve, `orphan_eq, `keep_n, `step_zero].map (ns ++ ·)
+    gated := [`page_serve, `add_zero_right, `orphan_eq, `keep_n, `step_zero].map (ns ++ ·)
     scope := { production := fun m => m == ns ++ `App || m == ns ++ `Site
                own := (ns.isPrefixOf ·), judged := (· == ns ++ `Site) } }
 
@@ -224,12 +225,12 @@ def typed (lines : Array String) (c : Name) (ranges : DeclarationRanges) : Bool 
   at_.pos.line == at_.endPos.line && !text.isEmpty
     && (((privateToUserName? c).getD c).toString (escape := false)).endsWith text
 
-/-- The facts of the built modules. Nothing of them is run: the extensions a search reads
-without their initializers (classes, declaration ranges, projections, `implemented_by`) are
-read, and the others are left empty. -/
+/-- The facts of the built modules, with their extensions loaded (`importWithExtensions`): the
+receipt prints statements with the notation they hold. Of the modules' code, only their
+initializers run here, and their unexpanders and delaborators when the receipt prints. -/
 def load (package : Package) : IO Facts := do
   initSearchPath (← findSysroot) package.searchPath
-  let env ← importModules (package.imports.toArray.map ({ module := ·, importAll := true })) {}
+  let env ← importWithExtensions (package.imports.toArray.map ({ module := ·, importAll := true }))
   let mut classes : Std.HashSet Name := {}
   for idx in [0:env.header.moduleNames.size] do
     for entry in classExtension.getModuleEntries env idx do classes := classes.insert entry.name
@@ -457,6 +458,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
   let specTy := Expr.forallE `cfg (.const `Nat [])
     (.mdata {} (mkApp3 (.const `Lanes.App.Spec []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
+  let kindsOfTerm ← Receipt.termKinds
+    (.mdata (KVMap.empty.insert `k (.ofBool true)) (mkApp (.const `Nat.succ []) (.lit (.natVal 0))))
   let results := [
     ("an application's theorem about its own definition that `main` does not reach is a "
       ++ "violation; one about a library definition is not judged",
@@ -581,10 +584,21 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             && New.packageName "[[lean_lib]]\n" == none
             && New.packageName "name='a-b'\n" == some "a-b"
             && New.packageName "version = \"1\"\n[[require]]\nname = \"lanes\"\n" == none),
-        ("receipt: a docstring's first line that says something, and none of an empty one",
-          Receipt.docFirstLine "\n  The count stays in bounds.\nMore.\n" == some "The count stays in bounds."
-            && Receipt.docFirstLine "The count stays\nin bounds." == some "The count stays …"
-            && Receipt.docFirstLine " \n" == none),
+        ("receipt: a delaborator from outside Lean and Lanes is listed for a kind of term the "
+          ++ "statements have, and not for one they do not have",
+          let kinds := [`app, `forallE]
+          (Receipt.foreignNotation siteFacts.env [] (`mdata.fixtureUnused :: kinds)).map (·.1)
+              == [`mdata.fixtureUnused]
+            && (Receipt.foreignNotation siteFacts.env [] kinds).isEmpty),
+        ("receipt: the kinds of a term are what Lean's delaborator is keyed on, with their roots",
+          kindsOfTerm == #[`mdata.k, `mdata, `app.Nat.succ, `app, `lit]),
+        ("undocumented-gate: a gated theorem with no docstring, or an empty one, and none with one",
+          (← Receipt.undocumentedGates siteFacts.env site.gated)
+            == [`orphan_eq, `keep_n, `step_zero].map (ns ++ ·)),
+        ("receipt: a docstring's first paragraph on one line, wherever it was wrapped, and none of an empty one",
+          Receipt.docFirstParagraph "\n  The count stays\n  in bounds.\n\nMore.\n" == some "The count stays in bounds."
+            && Receipt.docFirstParagraph "The count stays in bounds." == some "The count stays in bounds."
+            && Receipt.docFirstParagraph " \n" == none),
         ("receipt: a route's line has its method, paths under the mount, name, access (as its "
           ++ "definition wrote it) and, for a method that changes data, its CSRF check",
           Receipt.pathText [] == "/" && Receipt.pathText [] true == "/*"
@@ -616,7 +630,10 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           siteReceipt == siteReceiptAgain
             && siteReceipt.startsWith ("\n".intercalate (Receipt.header "site"))
             && (siteReceipt.splitOn "- `LanesReach.Fixture.page_serve`: What `page` serves.\n").length == 2
-            && (siteReceipt.splitOn "Eq (LanesReach.Fixture.page n)").length == 2
+            && (siteReceipt.splitOn ("LanesReach.Fixture.page n = LanesReach.Fixture.serve n + "
+              ++ "LanesReach.Fixture.client n\n")).length == 2
+            && (siteReceipt.splitOn "**Sections 4 and 5 print with notation from outside Lean and Lanes**").length == 2
+            && (siteReceipt.splitOn "- `Nat.add`, by `LanesReach.Fixture.SiteProofs`\n").length == 2
             && (siteReceipt.splitOn "- The fixture's section\n").length == 2
             && (siteReceipt.splitOn " ms").length == 1
             && (siteReceipt.splitOn " lines").length == 1)]
@@ -682,6 +699,11 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       s!"unkept-migration: `{mig.definition}` names {opNames}, which changes rows outside \
         `App.Spec`, and no gated theorem states `Migration.Keeps` of it; define the migration on \
         its own and prove that it keeps the invariant", "unkept-migration", ""⟩]
+  for t in ← Receipt.undocumentedGates facts.env package.gated do
+    let file := ((moduleOf facts.env t).map fun m => s!"{dir}/{modulePath m}").getD dir
+    findings := findings ++ [⟨file,
+      s!"undocumented-gate: `{t}` is gated and has no docstring: the receipt prints the first \
+        paragraph of its docstring as the claim its statement makes", "undocumented-gate", ""⟩]
   for cmd in facts.unwitnessedCommands analysis package.gated do
     let file := ((moduleOf facts.env cmd.definition).map fun m => s!"{dir}/{modulePath m}").getD dir
     findings := findings ++ [⟨file,

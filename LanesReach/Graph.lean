@@ -29,6 +29,8 @@ are production. The spec, in five lines:
 - `unwitnessed-command`: when an application has gated theorems, every reached judged executable
   write transaction that no other one names (`commands`) is a subject of a gated theorem whose
   statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`).
+- `undocumented-gate` (`Receipt.undocumentedGates`): every gated theorem of an application has a
+  docstring whose first paragraph says something, which its receipt prints as the claim.
 - `returnsHead`: a definition is an `App.Spec`, or a write transaction, by what its type returns,
   seen through at most `unfoldFuel` nested definitions of it (`abbrev`, `def`) and no further.
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing

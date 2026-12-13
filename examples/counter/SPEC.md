@@ -4,8 +4,10 @@ The receipt of this application, written from its built modules by
 `lake exe lanesReach --app <dir> --receipt --write`. Do not edit it: `lake exe lanesReach --app <dir>`
 fails when it is not what that command writes.
 
-It does not show the models of outside services the theorems are about, the IO the application
-gives its routes and workers, or what is only model-checked or tested.
+Of what the application does, only what the statements of section 4 say is proved. Anything
+else is at most model-checked or tested, and this file does not say which. Nor does it show the
+models of outside services the theorems are about, or the IO the application gives its routes
+and workers.
 
 ## 1. Writes: `App.Spec` and its commands
 - `Counter.spec` (`Counter/Domain.lean`): a gated theorem names it
@@ -26,123 +28,107 @@ Commands (the top-level write transactions):
   - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Counter.within_always`: **The count never passes the limit.** In every state `Check.Service.model` reaches of any …
+- `Counter.within_always`: **The count never passes the limit.** In every state `Check.Service.model` reaches of any requests through `Web.router`: under every interleaving of their steps, with crashes and store calls failed or not answered that commit late or never.
   ```lean
   ∀ (config : Counter.Config) (origin : String) (requests : List Lanes.Http.Request)
     (faults : Lanes.Check.Service.Faults),
     (Lanes.Check.Service.model (Counter.service config origin requests faults)).toSpec.Invariant
       fun s ↦ Counter.Within config s.db
   ```
-- `Counter.within_sql_always`: Every raw database the store reaches, running as SQL any transaction the application writes …
+- `Counter.within_sql_always`: Every raw database the store reaches, running as SQL any transaction the application writes with (`spec`), stores a `CounterDb` with every count within the limit.
   ```lean
   ∀ (config : Counter.Config),
     (Lanes.Db.DbM.Semantics.sqlSpec (Counter.spec config).alphabet
           (Lanes.Db.Sql.State.empty Counter.CounterDb.schema)).Invariant
-      fun w ↦
-      Exists fun db ↦ And (Counter.instDbStateCounterDb.Stores w.db db) (Counter.Within config db)
+      fun w ↦ ∃ db, Lanes.Db.DbState.Stores w.db db ∧ Counter.Within config db
   ```
 - `Counter.cmd_preserves`: Every command keeps every count within the limit.
   ```lean
   ∀ (config : Counter.Config),
     Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Counter.cmdHandler config).run) (Counter.Within config)
   ```
-- `Counter.first_keeps`
+- `Counter.first_keeps`: The empty database, which the application starts from, has every count within the limit.
   ```lean
   ∀ {config : Counter.Config}, Counter.Within config Counter.CounterDb.empty
   ```
-- `Counter.increment_commits_below`
+- `Counter.increment_commits_below`: Below the limit, `increment` commits.
   ```lean
   ∀ {config : Counter.Config} {m : Lanes.Moment} {db : Counter.CounterDb},
-    instLTInt64.lt
-        ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
+    ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value <
         config.limit →
       Lanes.Db.DbM.commits (Counter.increment config) m db
   ```
-- `Counter.increment_adds_one`: **An increment that commits adds one.** Below the limit, `increment` commits, answers the …
+- `Counter.increment_adds_one`: **An increment that commits adds one.** Below the limit, `increment` commits, answers the count of `mainKey` plus one, stores that answer under `mainKey`, and leaves every other row as it was.
   ```lean
   ∀ {config : Counter.Config} {m : Lanes.Moment} {db : Counter.CounterDb},
-    instLTInt64.lt
-        ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
+    ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value <
         config.limit →
       Lanes.Db.DbM.wpTotal (Counter.increment config)
         (fun r db' ↦
-          And
-            (Eq r
+          r =
               { name := Counter.mainKey,
                 value :=
-                  instHAdd.hAdd
-                    ((db.counts.get Counter.mainKey).getD
-                        { name := Counter.mainKey, value := 0 }).value
-                    1 })
-            (And (Eq (db'.counts.get Counter.mainKey) (Option.some r))
-              (∀ (k : String), Ne k Counter.mainKey → Eq (db'.counts.get k) (db.counts.get k))))
+                  ((db.counts.get Counter.mainKey).getD
+                        { name := Counter.mainKey, value := 0 }).value +
+                    1 } ∧
+            db'.counts.get Counter.mainKey = some r ∧
+              ∀ (k : String), k ≠ Counter.mainKey → db'.counts.get k = db.counts.get k)
         m db
   ```
-- `Counter.increment_aborts_at_limit`
+- `Counter.increment_aborts_at_limit`: At the limit, `increment` aborts with `outOfBounds`, the count it read, and the limit.
   ```lean
   ∀ {config : Counter.Config} {m : Lanes.Moment} {ids : Nat → Int64} {i : Nat}
     {db : Counter.CounterDb},
-    Not
-        (instLTInt64.lt
-          ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
-          config.limit) →
-      Eq (Lanes.Db.DbM.run (Counter.increment config) m ids i db)
-        (Except.error
+    ¬((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value <
+          config.limit →
+      Lanes.Db.DbM.run (Counter.increment config) m ids i db =
+        Except.error
           (Counter.CounterError.outOfBounds
             ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
-            config.limit))
+            config.limit)
   ```
-- `Counter.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: …
+- `Counter.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
-  ∀ (origin : String), Eq (Lanes.Http.Router.routesDisjoint (Counter.Web.router origin)) Bool.true
+  ∀ (origin : String), Lanes.Http.Router.routesDisjoint (Counter.Web.router origin) = true
   ```
-- `Counter.Web.router_enforces_csrf`: **Every state-changing request needs the same origin**: whatever its path, a request of a …
-  ```lean
-  ∀ (origin : String) (req : Lanes.Http.Request),
-    Eq req.method.isMutating Bool.true →
-      Eq (req.sameOrigin origin) Bool.false →
-        Eq (Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Counter.Web.router origin) req))
-          Bool.true
-  ```
-- `Counter.Web.router_405_on_wrong_method`: **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running …
+- `Counter.Web.router_enforces_csrf`: **Every state-changing request needs the same origin**: whatever its path, a request of a mutating method that fails `sameOrigin origin` is answered without a query or a transaction.
   ```lean
   ∀ (origin : String) (req : Lanes.Http.Request),
-    Eq req.path (List.cons "increment" List.nil) →
-      Ne req.method Lanes.Http.Method.post →
-        Exists fun resp ↦
-          And
-            (Eq (Lanes.Http.Router.decide (Counter.Web.router origin) req)
-              (Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp)))
-            (Eq resp.status 405)
+    req.method.isMutating = true →
+      req.sameOrigin origin = false →
+        Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Counter.Web.router origin) req) = true
   ```
-- `Counter.Web.count_shows`: **`GET /count` shows what is stored**: run in `Loopback` on any database, the live …
+- `Counter.Web.router_405_on_wrong_method`: **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running any query or transaction.
+  ```lean
+  ∀ (origin : String) (req : Lanes.Http.Request),
+    req.path = ["increment"] →
+      req.method ≠ Lanes.Http.Method.post →
+        ∃ resp,
+          Lanes.Http.Router.decide (Counter.Web.router origin) req =
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+            resp.status = 405
+  ```
+- `Counter.Web.count_shows`: **`GET /count` shows what is stored**: run in `Loopback` on any database, the live fragment's handler ends in a response, not a store fault, and its body is the view of the count `readCount` reads from it.
   ```lean
   ∀ (db : Counter.CounterDb),
-    have lb :=
-      Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of List.nil)
-        (fun {β} c ↦
-          Counter.Web.count_shows.match_1
-            (fun c ↦ Lanes.Db.TxnM Counter.CounterDb Counter.CounterError β) c)
-        db;
-    Exists fun c ↦
-      And (Eq (Lanes.Db.DbM.runQuery Counter.readCount lb.moment db) (Except.ok c))
-        (Eq
-          (Except.map (fun x ↦ x.body)
+    have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+    ∃ c,
+      Lanes.Db.DbM.runQuery Counter.readCount lb.moment db = Except.ok c ∧
+        Except.map (fun x ↦ x.body)
             (lb.runProgram
                 (Lanes.Http.HandlerM.run
-                  (Counter.Web.serveCount fun view x ↦ Lanes.Http.Response.html view.render))).snd)
-          (Except.ok (Counter.Web.CounterView c.value).render.toUTF8))
+                  (Counter.Web.serveCount fun view x ↦ Lanes.Http.Response.html view.render))).snd =
+          Except.ok (Counter.Web.CounterView c.value).render.toUTF8
   ```
 
 ## 5. The application's propositions those statements name
 - `Counter.Within`: Every count in `CounterDb` is between zero and the limit.
   ```lean
   fun config db ↦
-    Lanes.Db.TableMap.Every
-      (fun c ↦
-        And (Int.instLEInt.le 0 c.value.toInt) (Int.instLEInt.le c.value.toInt config.limit.toInt))
-      db.counts
+    Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt) db.counts
   ```
+
+Sections 4 and 5 print with the notation of Lean and Lanes only.
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
 - The C
