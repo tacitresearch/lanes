@@ -122,6 +122,9 @@ inductive Refusal where
   | token (why : String)
   | idToken (why : IdToken.Refusal)
   | userApi (why : String)
+  /-- The state was claimed, and the store failed after it, in `onSignedIn`: the ticket is spent,
+  so the sign-in is begun again, not retried. -/
+  | unfinished
   deriving DecidableEq, Repr
 
 /-- Two values compared in a time that does not depend on where they differ. -/
@@ -470,6 +473,7 @@ def Refusal.describe : Refusal → String
   | .token why => s!"no token: {why}"
   | .idToken why => s!"the ID token is refused: {repr why}"
   | .userApi why => s!"the provider's user API: {why}"
+  | .unfinished => "the sign-in was not finished; begin it again"
 
 def refusedResponse (why : Refusal) : Response :=
   .text s!"sign-in refused: {why.describe}\n" 403
