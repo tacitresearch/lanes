@@ -806,15 +806,48 @@ LEAN_EXPORT uint32_t lanes_loop_new(void) {
     return fd < 0 ? LOOP_FAILED : (uint32_t)fd;
 }
 
-/* The CPUs the process may run on. */
+#ifdef __linux__
+/* The CPUs the process was allowed before any thread was pinned. A thread inherits its
+   creator's CPUs, so a thread a pinned core starts would otherwise read, and keep, one. */
+static cpu_set_t loop_unpinned;
+static int loop_unpinned_known;
+static pthread_once_t loop_unpinned_once = PTHREAD_ONCE_INIT;
+
+static void loop_unpinned_save(void) {
+    loop_unpinned_known = sched_getaffinity(0, sizeof loop_unpinned, &loop_unpinned) == 0
+        && CPU_COUNT(&loop_unpinned) > 0;
+}
+#endif
+
+/* The CPUs the process may run on, whichever thread asks. */
 LEAN_EXPORT uint32_t lanes_loop_cpus(void) {
+#ifdef __linux__
+    pthread_once(&loop_unpinned_once, loop_unpinned_save);
+    if (loop_unpinned_known) return (uint32_t)CPU_COUNT(&loop_unpinned);
+#endif
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (uint32_t)n : 1;
+}
+
+/* The CPUs the calling thread may run on. */
+LEAN_EXPORT uint32_t lanes_loop_thread_cpus(void) {
 #ifdef __linux__
     cpu_set_t allowed;
     if (sched_getaffinity(0, sizeof allowed, &allowed) == 0 && CPU_COUNT(&allowed) > 0)
         return (uint32_t)CPU_COUNT(&allowed);
 #endif
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? (uint32_t)n : 1;
+    return lanes_loop_cpus();
+}
+
+/* The calling thread may run on every CPU the process may: a thread a pinned core started is
+   no longer held to that core's CPU. */
+LEAN_EXPORT lean_obj_res lanes_loop_unpin(void) {
+#ifdef __linux__
+    pthread_once(&loop_unpinned_once, loop_unpinned_save);
+    if (loop_unpinned_known)
+        pthread_setaffinity_np(pthread_self(), sizeof loop_unpinned, &loop_unpinned);
+#endif
+    return lean_box(0);
 }
 
 /* The process may have as many files open as its hard limit allows: a connection is one.
@@ -846,16 +879,15 @@ LEAN_EXPORT lean_obj_res lanes_loop_files(void) {
     return lean_box(0);
 }
 
-/* The calling thread runs on the `index`th CPU it is allowed, counted round. */
+/* The calling thread runs on the `index`th CPU the process is allowed, counted round. */
 LEAN_EXPORT uint8_t lanes_loop_pin(uint32_t index) {
 #ifdef __linux__
-    cpu_set_t allowed, one;
-    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return 0;
-    int count = CPU_COUNT(&allowed);
-    if (count == 0) return 0;
-    int want = (int)(index % (uint32_t)count);
+    cpu_set_t one;
+    pthread_once(&loop_unpinned_once, loop_unpinned_save);
+    if (!loop_unpinned_known) return 0;
+    int want = (int)(index % (uint32_t)CPU_COUNT(&loop_unpinned));
     for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
-        if (!CPU_ISSET(cpu, &allowed)) continue;
+        if (!CPU_ISSET(cpu, &loop_unpinned)) continue;
         if (want-- == 0) {
             CPU_ZERO(&one);
             CPU_SET(cpu, &one);

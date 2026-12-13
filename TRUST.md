@@ -106,7 +106,7 @@ Assumed of every C file (`native/`):
 
 ### TLS
 
-`native/tls.c`, 417 lines\
+`native/tls.c`, 419 lines\
 `Lanes/Lib/Net/IO/Tls.lean`, 246 lines
 
 - **Does:** The C binds OpenSSL's TLS and `stat(2)` helpers (`fileMode` and `fileStamp`). A
@@ -133,7 +133,8 @@ Assumed of every C file (`native/`):
     (`stat` / `GetFileAttributesExA`), sharing each `Trusted` handle across threads and evicting
     stale entries when the file changes.
   - Host names, IP addresses, and PEM paths containing embedded NUL bytes are rejected before
-    calling OpenSSL.
+    calling OpenSSL, and so is a name that starts with a dot, which OpenSSL would match
+    against every name under that suffix.
   - The certificate must be for the name called, without partial wildcards, or for the IPv4 or
     IPv6 address called. A name is sent as SNI, never an address.
   - Only `Tls.Session.startChain`, which the PostgreSQL client's `require` uses, leaves the
@@ -183,8 +184,8 @@ Assumed of every C file (`native/`):
   - Decryption gives a message only when OpenSSL's check of the tag passes. A message
     shorter than a tag is refused before OpenSSL sees it.
   - It does no IO and chooses nothing. Encryption returns `Option ByteArray` from C (`none` if
-    OpenSSL cannot seal, with `Aead.encrypt` falling back to the reference for ChaCha20-Poly1305
-    and empty for AES-256-GCM; `Aead.encrypt?` exposes the `Option`).
+    OpenSSL cannot seal). `Aead.encrypt` takes a ChaCha20-Poly1305 key only and falls back to
+    the reference; AES-256-GCM is sealed by `Aead.encrypt?` alone, which gives the `Option`.
 - **Not tested:**
   - A message over 2^30 bytes, which goes to OpenSSL in pieces.
   - That the plaintext of a message whose tag fails is cleared before its memory is given
@@ -269,13 +270,13 @@ Assumed of every C file (`native/`):
 `Lanes/Web/CoresTypes.lean`, 146 lines\
 `Lanes/Web/IO/Cores.lean`, 256 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 177 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 179 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 1002 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 130 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
-`native/loop.c`, 1220 lines
+`native/loop.c`, 1252 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
@@ -372,7 +373,7 @@ Assumed of every C file (`native/`):
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 173 lines\
-`Lanes/Runtime/IO/Runner.lean`, 223 lines\
+`Lanes/Runtime/IO/Runner.lean`, 226 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\

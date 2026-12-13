@@ -190,6 +190,8 @@ def offline : Async (List (String × Bool)) := do
     let nulHost ← LanesTests.Live.throws (Tls.Session.start trust "localhost\x00.evil.com")
     let nulChain ← LanesTests.Live.throws (Tls.Session.startChain trust "localhost\x00.evil.com")
     let nulIp ← LanesTests.Live.throws (Tls.Session.start trust "127.0.0.1\x00.evil.com")
+    let dotHost ← LanesTests.Live.throws (Tls.Session.start trust ".localhost")
+    let dotChain ← LanesTests.Live.throws (Tls.Session.startChain trust ".com")
     let nulTrust ← LanesTests.Live.throws (Tls.Trusted.load (.file ((dir / "ca.pem").toString ++ "\x00.pem")))
     let nulId ← LanesTests.Live.throws (Tls.Identity.load ((dir / "good.pem").toString ++ "\x00") (dir / "good.key"))
     run dir #["genrsa", "-out", "rsa.key", "2048"]
@@ -244,6 +246,8 @@ def offline : Async (List (String × Bool)) := do
         is no answer", truncated matches .error (.broken _)),
       ("tls: embedded NUL bytes in host names, addresses, or PEM paths are rejected",
         nulHost && nulChain && nulIp && nulTrust && nulId),
+      ("tls: a server name that starts with a dot, which OpenSSL matches against every name \
+        under it, is rejected", dotHost && dotChain),
       ("tls: mismatched certificate and private key (same or cross algorithm) fail at load time",
         mismatchSameAlg && mismatchCrossAlg),
       ("tls: fileMode reports POSIX st_mode and rejects missing or NUL-containing paths",
