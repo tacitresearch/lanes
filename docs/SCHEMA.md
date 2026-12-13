@@ -22,7 +22,7 @@ Add `live table ...` for tables whose commits announce changes to `/_lanes/live`
 | `<t>.col.<field>` | `Column <t> T` | Typed column handle for `WHERE`, `ORDER BY`, `SET`, and aggregates |
 | `<t>.<idx>` | `Index` | Secondary index metadata (for each `index` / `unique index` clause) |
 | `<t>.table_name` | `@[simp]` theorem | `(<t>).table.name = "<sql_name>"` |
-| `<t>.keyOf_eq` | `@[simp]` theorem | `(<t>).keyOf r = ...` |
+| `<t>.keyOf_eq` | `@[simp]` theorem (`db_wp` does this rewrite unasked, also through `(<S>.<f>Ref).codec`) | `(<t>).keyOf r = ...` |
 | `<t>.encodeKey_eq` | `@[simp]` theorem | `(<t>).encodeKey k = [...]` |
 | `<t>.col.<field>.index_eq` | `@[simp]` theorem | `(<t>).col.<field>).index = ...` |
 
@@ -42,7 +42,7 @@ Each field `<f>` (shorthand for `<f> : <f>`) or `<f> : <codec>` stores a `TableM
 | `<S>` | `structure` | Typed database snapshot (one `TableMap` field per table, defaulting to `∅`), with `DecidableEq`, `Repr`, `EmptyCollection`, `Inhabited`, and conditional `Hashable` |
 | `<S>.<f>Codec` | `abbrev` | Table codec for `<S>.<f>` |
 | `<S>.<f>Ref` | `TableRef <S> K V` | Lens into `<S>.<f>` used for `DbM` reads and writes (`get`, `insert`, `upsert`, `replace`, `delete`, `scanWhere`, ...) |
-| `<S>.<f>Ref_codec` | `@[simp]` theorem | `(<S>.<f>Ref).codec = <S>.<f>Codec` |
+| `<S>.<f>Ref_codec` | `@[simp]` theorem (`db_wp` unfolds `(<S>.<f>Ref).codec` in a row's key unasked) | `(<S>.<f>Ref).codec = <S>.<f>Codec` |
 | `<S>.<f>Ref_getMap` | `@[simp]` theorem (`db_wp` does this rewrite unasked) | `(<S>.<f>Ref).getMap db = db.<f>` |
 | `<S>.<f>Ref_setMap` | `@[simp]` theorem (`db_wp` does this rewrite unasked) | `(<S>.<f>Ref).setMap db m = { db with <f> := m }` |
 | `<S>.empty` | `<S>` | Empty database snapshot (`∅`) |

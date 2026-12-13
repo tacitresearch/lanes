@@ -37,13 +37,11 @@ private theorem postTxn_commits (at_s : Int64) (n body : String) (m : Moment) {d
                   windows := db.windows.upsert n (windowAfter config at_s n db) }) m db := by
   obtain ⟨me, hme⟩ := Option.isSome_iff_exists.mp hme
   unfold postTxn
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.windowsRef_getMap, RookeryDb.windowsRef_setMap,
-    RookeryDb.postsRef_getMap, RookeryDb.postsRef_setMap, posts_keyOf, windows_keyOf, hme]
+  db_wp [hme]
   refine ⟨(fun hc => nomatch hc), fun _ => ⟨fun hc => absurd hc (Nat.not_le.mpr hunder),
     fun _ id hfree => ?_⟩⟩
-  have hc : db.posts.contains (n, id) = false := by simpa [TableMap.contains_eq_isSome] using hfree
-  simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, not_true_eq_false, false_imp_iff,
-    and_true, true_imp_iff]
+  simp only [TableMap.insert_of_get_none hfree, not_true_eq_false,
+    false_imp_iff, and_true, true_imp_iff]
   exact ⟨id, rfl, hfree, rfl⟩
 
 /-- **A signed-in member's post under the rate limit is stored under their account.** On any
@@ -129,8 +127,7 @@ private theorem closeAll_commits (fresh : Int64 → RookeryDb → Prop) (ss : Li
   | cons s rest ih =>
     change (DbM.bind (Auth.Rows.Sessions.close RookeryDb.sessionsRef s.id) fun _ => rest.forM _).wpTotalFresh
       _ _ m db
-    unfold Auth.Rows.Sessions.close
-    db_wp [RookeryDb.sessionsRef_getMap, RookeryDb.sessionsRef_setMap]
+    db_wp
     exact ih _ h
 
 /-- Opening a session on any database, under an id no stored session holds: the session is stored
@@ -145,13 +142,10 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : String) (m : Moment) 
           (db.sessions.countWhere (fun s => s.user == n) < config.maxSessions → closed = []) ∧
           db' = { db with sessions := closeAll closed (db.sessions.upsert sid
             { id := sid, user := n, started_s := at_s, used_s := at_s }) }) m db := by
-  unfold openSessionTxn Auth.Rows.Sessions.create Auth.Rows.Sessions.ofUser
-  db_wp [RookeryDb.sessionsRef_getMap, RookeryDb.sessionsRef_setMap, sessions_keyOf]
+  unfold openSessionTxn Auth.Rows.Sessions.ofUser
+  db_wp
   intro id hnone
-  have hfree : db.sessions.contains id = false := by simpa [TableMap.contains_eq_isSome] using hnone
-  have hins : ∀ row, db.sessions.insert id row = (true, db.sessions.upsert id row) := fun _ => by
-    simp [TableMap.insert, hfree]
-  simp only [hins, Bool.not_true, Bool.false_eq_true, false_imp_iff, not_false_eq_true, true_imp_iff,
+  simp only [TableMap.insert_of_get_none hnone, Bool.not_true, Bool.false_eq_true, false_imp_iff, not_false_eq_true, true_imp_iff,
     true_and]
   refine closeAll_commits _ _ _ m _ ⟨hnone, _, fun s hs => ?_, fun hroom => ?_, rfl⟩
   · obtain ⟨hk, huser⟩ := TableMap.mem_scanInOrder (List.mem_mergeSort.mp (List.mem_of_mem_take hs))
@@ -162,8 +156,7 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : String) (m : Moment) 
     have hlen : ∀ limit, ((db.sessions.upsert id { id, user := n, started_s := at_s, used_s := at_s }).scanInOrder
         (fun s => s.user == n) (OrderBy.pk (t := RookeryDb.sessionsRef.codec)).before limit).length ≤
         config.maxSessions := fun limit => by
-      unfold TableMap.scanInOrder
-      rw [List.length_take, List.length_mergeSort]
+      rw [TableMap.length_scanInOrder, TableMap.countWhere_eq_length_filter]
       split at hcount <;> omega
     exact (congrArg (List.take · _) (Nat.sub_eq_zero_of_le (hlen _))).trans (List.take_zero)
 
@@ -241,19 +234,13 @@ theorem logIn_commits (at_s : Int64) (n : String) (rehash : Option String) (m : 
     cases hg : db.failures.get mem.name with
     | none => rfl
     | some r => exact hunlocked r hg
-  have hkey : ∀ cur, RookeryDb.failuresRef.codec.keyOf
-      (Auth.Rows.Failures.succeedRow config.failures mem.name cur at_s) = mem.name := fun cur => by
-    change (Auth.Rows.Failures.succeedRow config.failures mem.name cur at_s).user = mem.name
-    unfold Auth.Rows.Failures.succeedRow; split <;> rfl
-  unfold logInTxn memberWithTxn Auth.Rows.Failures.locked Auth.Rows.Failures.succeeded
-    Auth.Rows.Failures.readRow
+  unfold logInTxn memberWithTxn
   cases rehash <;>
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, RookeryDb.failuresRef_getMap,
-    RookeryDb.failuresRef_setMap, members_keyOf, hmem, hnot, hkey, Checked.stored]
+  db_wp [hmem, hnot, Checked.stored]
   all_goals
     simp only [Option.map_some, false_imp_iff, not_false_eq_true, true_imp_iff, true_and, and_true,
       not_true_eq_false]
-    refine ⟨fun _ => ?_, fun _ => ?_⟩ <;>
+    split <;>
     refine DbM.wpTotalFresh_mono (openSessionTxn_commits config at_s _ m) (fun _ _ h => h)
       (fun sid db' ⟨hfree, closed, hclosed, hroom, hdb⟩ => ?_) <;>
     subst hdb <;>

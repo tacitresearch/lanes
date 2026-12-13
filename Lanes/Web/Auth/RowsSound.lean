@@ -112,6 +112,59 @@ theorem wp_unlock {S E : Type} [DbState S] (ref : TableRef S String AttemptsRow)
   unfold unlock
   db_wp
 
+/-! ### `wpTotal` twins: reading, a lock, a failure and a success commit -/
+
+theorem wpTotal_readRow {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S String AttemptsRow)
+    (user : String) (post : AttemptsRow → S → Prop) (m : Moment) (db : S) :
+    (readRow (E := E) (eff := eff) ref user).wpTotal post m db ↔
+      post ((((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})) db := by
+  unfold readRow
+  db_wp
+
+theorem wpTotal_locked {S E : Type} [DbState S] {eff : Effect} (cfg : Config)
+    (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (locked (E := E) (eff := eff) cfg ref user now_s).wpTotal post m db ↔
+      post (isLocked cfg ((((ref.getMap db).get user).map fun r => { r with user }).getD
+        (AttemptsRow.of user {})) now_s) db := by
+  unfold locked
+  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_readRow]
+  rfl
+
+theorem wpTotal_failed {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow)
+    (user : String) (now_s : Int64) (post : Attempts → S → Prop) (m : Moment) (db : S) :
+    (failed (E := E) cfg ref user now_s).wpTotal post m db ↔
+      let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
+      let next := failRow cfg user cur now_s
+      if ref.clashes (ref.getMap db) next then post next.attempts db
+      else post next.attempts (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
+  unfold failed
+  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_readRow]
+  db_wp
+
+theorem wpTotal_succeeded {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow)
+    (user : String) (now_s : Int64) (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (succeeded (E := E) cfg ref user now_s).wpTotal post m db ↔
+      let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
+      let next := succeedRow cfg user cur now_s
+      if cur != next then
+        if ref.clashes (ref.getMap db) next then post () db
+        else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next))
+      else post () db := by
+  unfold succeeded
+  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_readRow]
+  dsimp only
+  split <;> db_wp
+
+theorem wpTotal_unlock {S E : Type} [DbState S] (ref : TableRef S String AttemptsRow) (user : String)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (unlock (E := E) ref user).wpTotal post m db ↔
+      let next := AttemptsRow.of user Auth.Attempts.unlock
+      if ref.clashes (ref.getMap db) next then post () db
+      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
+  unfold unlock
+  db_wp
+
 private theorem run_discard_upsert {S E α : Type} [DbState S] (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
     (k : Unit → TxnM S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
     ((discard (ref.upsert r) : TxnM S E Unit) >>= k).run m ids i db =
@@ -210,6 +263,61 @@ theorem wp_accepts {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int
         DbM.pure_eq, DbM.wp_pure]
       exact hexpired r hget hlv
 
+/-! ### `wpTotal` twins: opening, closing and accepting a session commit -/
+
+theorem wpTotal_create {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
+    (id : Int64) (user : String) (now_s : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (create (E := E) ref id user now_s).wpTotal post m db ↔
+      let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
+      if ref.clashes (ref.getMap db) row then post false db
+      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+  TableRef.wpTotal_insert _ _ _ _ _
+
+theorem wpTotal_close {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (close (E := E) ref id).wpTotal post m db ↔
+      post () (ref.setMap db ((ref.getMap db).deleteReturning id).2) := by
+  unfold close
+  db_wp
+
+/-- **Accepting a session commits**: `wp_accepts` for `wpTotal`, since no step of `accepts`
+aborts. -/
+theorem wpTotal_accepts {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
+    (id now_s : Int64) (post : Option String → S → Prop) (m : Moment) (db : S)
+    (hnone : (ref.getMap db).get id = none → post none db)
+    (hlive : ∀ r, (ref.getMap db).get id = some r →
+      SessionRow.live cfg r (max now_s r.used_s) = true →
+      post (some r.user) db ∧
+      (let r' := { r with used_s := max now_s r.used_s }
+       ref.clashes (ref.getMap db) r' = false →
+       post (some r.user) (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf r') (fun _ => r')).2)))
+    (hexpired : ∀ r, (ref.getMap db).get id = some r →
+      SessionRow.live cfg r (max now_s r.used_s) = false →
+      post none (ref.setMap db ((ref.getMap db).deleteReturning id).2)) :
+    (accepts (E := E) cfg ref id now_s).wpTotal post m db := by
+  unfold accepts
+  rw [DbM.bind_eq, DbM.wpTotal_bind, TableRef.wpTotal_get]
+  cases hget : (ref.getMap db).get id with
+  | none => exact hnone hget
+  | some r =>
+    dsimp only
+    cases hlv : SessionRow.live cfg r (max now_s r.used_s) with
+    | true =>
+      simp only [↓reduceIte]
+      split
+      · rw [DbM.bind_eq, DbM.wpTotal_bind, DbM.wpTotal_discard, TableRef.wpTotal_replace]
+        split
+        · exact (hlive r hget hlv).1
+        · next hcl =>
+          exact (hlive r hget hlv).2 (Bool.eq_false_iff.mpr hcl)
+      · exact (hlive r hget hlv).1
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.wpTotal_bind, wpTotal_close,
+        DbM.pure_eq, DbM.wpTotal_pure]
+      exact hexpired r hget hlv
+
 theorem wp_holder {S E : Type} [DbState S] {eff : Effect} (cfg : Config)
     (ref : TableRef S Int64 SessionRow) (id now_s : Int64)
     (post : Option String → S → Prop) (m : Moment) (db : S) :
@@ -289,9 +397,64 @@ theorem wp_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthSt
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
+/-- A row of failed log-ins is stored under its user. -/
+@[simp, db_wp_simps] theorem Failures.keyOf_tableCodec (cfg : Failures.Config) (r : AttemptsRow) :
+    (Failures.tableCodec cfg).keyOf r = r.user := rfl
+
+/-- The row after a failed log-in is the user's. -/
+@[simp, db_wp_simps] theorem Failures.failRow_user (cfg : Failures.Config) (user : String)
+    (r : AttemptsRow) (now_s : Int64) : (Failures.failRow cfg user r now_s).user = user := rfl
+
+/-- The row after a log-in is the user's. -/
+@[simp, db_wp_simps] theorem Failures.succeedRow_user (cfg : Failures.Config) (user : String)
+    (r : AttemptsRow) (now_s : Int64) : (Failures.succeedRow cfg user r now_s).user = user := by
+  unfold Failures.succeedRow; split <;> rfl
+
+/-- A session row is stored under its id. -/
+@[simp, db_wp_simps] theorem Sessions.keyOf_tableCodec (cfg : Sessions.Config) (r : SessionRow) :
+    (Sessions.tableCodec cfg).keyOf r = r.id := rfl
+
+/-- An OAuth state row is stored under its state. -/
+@[simp, db_wp_simps] theorem OAuthStates.keyOf_tableCodec (cfg : OAuthStates.Config)
+    (r : OAuthStateRow) : (OAuthStates.tableCodec cfg).keyOf r = r.state := rfl
+
+/-! ### No row operation draws an id (`DbM.NoDraw`): under `wpTotalFresh`, `db_wp` reads each
+with its `wpTotal` twin -/
+
+instance {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S String AttemptsRow) (user : String) :
+    DbM.NoDraw (Failures.readRow (E := E) (eff := eff) ref user) :=
+  ⟨fun _ _ _ _ => by unfold Failures.readRow; db_wp⟩
+
+instance {S E : Type} [DbState S] {eff : Effect} (cfg : Failures.Config)
+    (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64) :
+    DbM.NoDraw (Failures.locked (E := E) (eff := eff) cfg ref user now_s) :=
+  ⟨fun _ _ _ _ => by unfold Failures.locked Failures.readRow; db_wp⟩
+
+instance {S E : Type} [DbState S] (cfg : Failures.Config) (ref : TableRef S String AttemptsRow)
+    (user : String) (now_s : Int64) : DbM.NoDraw (Failures.failed (E := E) cfg ref user now_s) :=
+  ⟨fun _ _ _ _ => by unfold Failures.failed Failures.readRow; db_wp⟩
+
+instance {S E : Type} [DbState S] (cfg : Failures.Config) (ref : TableRef S String AttemptsRow)
+    (user : String) (now_s : Int64) : DbM.NoDraw (Failures.succeeded (E := E) cfg ref user now_s) :=
+  ⟨fun _ _ _ _ => by unfold Failures.succeeded Failures.readRow; db_wp⟩
+
+instance {S E : Type} [DbState S] (ref : TableRef S String AttemptsRow) (user : String) :
+    DbM.NoDraw (Failures.unlock (E := E) ref user) :=
+  ⟨fun _ _ _ _ => by unfold Failures.unlock; db_wp⟩
+
+instance {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64) (user : String)
+    (now_s : Int64) : DbM.NoDraw (Sessions.create (E := E) ref id user now_s) :=
+  ⟨fun _ _ _ _ => by unfold Sessions.create; db_wp⟩
+
+instance {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64) :
+    DbM.NoDraw (Sessions.close (E := E) ref id) :=
+  ⟨fun _ _ _ _ => by unfold Sessions.close; db_wp⟩
+
 attribute [db_wp_simps]
   Failures.wp_readRow Failures.wp_locked Failures.wp_failed Failures.wp_succeeded Failures.wp_unlock
   Sessions.wp_create Sessions.wp_close Sessions.wp_holder Sessions.wp_ofUser
+  Failures.wpTotal_readRow Failures.wpTotal_locked Failures.wpTotal_failed Failures.wpTotal_succeeded
+  Failures.wpTotal_unlock Sessions.wpTotal_create Sessions.wpTotal_close
   OAuthStates.wp_claim OAuthStates.wp_pruneBefore
 
 /-- Any `claim` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`

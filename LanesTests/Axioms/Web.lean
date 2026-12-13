@@ -1591,3 +1591,29 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Router.commands_allowed_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.commands_allowed_all
+
+-- Lanes.Web.Auth.RowsSound
+
+/-- info: 'Lanes.Auth.Rows.Failures.wpTotal_readRow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wpTotal_readRow
+
+/-- info: 'Lanes.Auth.Rows.Failures.wpTotal_locked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wpTotal_locked
+
+/-- info: 'Lanes.Auth.Rows.Failures.wpTotal_failed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wpTotal_failed
+
+/-- info: 'Lanes.Auth.Rows.Failures.wpTotal_succeeded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wpTotal_succeeded
+
+/-- info: 'Lanes.Auth.Rows.Failures.wpTotal_unlock' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wpTotal_unlock
+
+/-- info: 'Lanes.Auth.Rows.Sessions.wpTotal_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wpTotal_create
+
+/-- info: 'Lanes.Auth.Rows.Sessions.wpTotal_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wpTotal_close
+
+/-- info: 'Lanes.Auth.Rows.Sessions.wpTotal_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wpTotal_accepts
