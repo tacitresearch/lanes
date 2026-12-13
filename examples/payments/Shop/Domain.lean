@@ -77,8 +77,15 @@ abbrev Webhook := Payments.Webhook IntentId Charge
 inductive ShopError where
   | chargeTaken (order : Int64) -- Separate `charges` table has no SQL FK tying its keys to `orders`.
   | keyPayloadMismatch (key : String)
-  | jobError (msg : String)
+  /-- A job's row leaves no headroom in its queue: the same request is refused again. -/
+  | jobTooLarge
   deriving DecidableEq, Repr, Hashable
+
+/-- Why the charge of `order` was not enqueued. Its job's id is the order's, so an id taken is a
+charge taken. -/
+def chargeError (order : Int64) : Queue.EnqueueError → ShopError
+  | .idTaken => .chargeTaken order
+  | .noHeadroom => .jobTooLarge
 
 inductive Reply where
   | placed
@@ -101,7 +108,7 @@ def addOrder (now_ms order amount : Int64) : TxnM ShopDb ShopError Bool := do
     if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed, stripeChargeId := none } then
       match ← charges.enqueueWithId
           { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms },
-            due_ms := now_ms, created_at_ms := now_ms } ShopError.jobError with
+            due_ms := now_ms, created_at_ms := now_ms } (chargeError order) with
       | .added _ => pure true
       | .already _ => DbM.abort (.chargeTaken order)
     else pure false

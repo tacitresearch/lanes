@@ -377,6 +377,21 @@ theorem drawsFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM ef
       · trivial
       · exact ihk _ _ _
 
+/-- A typed-outcome postcondition that asks nothing of an abort is the partial one. -/
+theorem wp_of_wpResult {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {post : α → Db → Prop} {m : Moment} {db : Db}
+    (h : t.wpResult post (fun _ => True) m db) : t.wp post m db := by
+  induction t generalizing db with
+  | pure _ => exact h
+  | abort _ => trivial
+  | moment k ih => exact ih m h
+  | freshIdK _ k ih => exact fun id => ih id (h id)
+  | read op k ih => exact ih _ h
+  | write _ op k ih => exact ih _ h
+  | bothK l r k ihl ihr ihk =>
+    exact ihl (wpResult_mono h (fun a db₁ h₁ =>
+      ihr (wpResult_mono h₁ (fun b db₂ h₂ => ihk (a, b) h₂) fun _ h => h)) fun _ h => h)
+
 /-- A transaction that commits for every drawn id meets any typed-outcome postcondition. -/
 theorem wpResult_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
     {post : α → Db → Prop} {postErr : E → Prop} {m : Moment} {db : Db}
@@ -2060,7 +2075,9 @@ attribute [db_frame_simps]
 
 open Lean Meta in
 /-- A projection of a `TableRef` that is a structure once unfolded as an implicit argument would
-be, applied: the field's value at those arguments. `lanes_data schema` writes such `TableRef`s. -/
+be (`abbrev`, `@[reducible]`, `@[implicit_reducible]`), applied: the field's value at those
+arguments. `lanes_data schema` writes such `TableRef`s; one behind a plain `def`, or a variable,
+is left as it is. -/
 meta def TableRef.lensStep (e : Expr) : Simp.SimpM Simp.DStep := do
   let .const fn _ := e.getAppFn | return .continue
   let some info := (← getEnv).getProjectionFnInfo? fn | return .continue
@@ -2081,7 +2098,8 @@ dsimproc_decl tableRefGetMap (TableRef.getMap _ _) := TableRef.lensStep
 dsimproc_decl tableRefSetMap (TableRef.setMap _ _ _) := TableRef.lensStep
 
 /-- Unfold a transaction to its weakest precondition (`@[db_wp_simps]`), reading and writing each
-table of a `lanes_data schema` as a field of the database (`tableRefGetMap`, `tableRefSetMap`). -/
+table of a `lanes_data schema`, and of any other reducible `TableRef`, as its lens says: a field of
+the database (`tableRefGetMap`, `tableRefSetMap`). -/
 syntax (name := dbWp) "db_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 
 macro_rules

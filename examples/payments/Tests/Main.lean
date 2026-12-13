@@ -137,6 +137,30 @@ def webTests : List (String × Bool) :=
             == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
           && otherShop.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == none) ]
 
+/-! ## What is not enqueued, and what each cause is answered -/
+
+def enqueueErrorTests : List (String × Bool) :=
+  let ran {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) :=
+    t.run {} (fun _ => 0) 0 db
+  let after {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) : ShopDb :=
+    match ran t db with
+    | .ok (_, db', _) => db'
+    | .error _ => db
+  let aborts {α : Type} (r : Except ShopError α) (e : ShopError) : Bool :=
+    match r with
+    | .error e' => e' == e
+    | .ok _ => false
+  let strayCharge := after
+    (charges.enqueueWithId { id := 5, key := "stray", work := ⟨9, 1, 0⟩, due_ms := 0 } (chargeError 5))
+    ShopDb.empty
+  let status (e : ShopError) := (Web.onOutcome (.aborted e)).status
+  [ ("payments: an order whose charge id another job holds aborts as a charge taken",
+      aborts (ran (addOrder 0 5 100) strayCharge) (.chargeTaken 5)),
+    ("payments: a charge with no headroom is a job too large, and an id taken a charge taken",
+      chargeError 5 .noHeadroom == .jobTooLarge && chargeError 5 .idTaken == .chargeTaken 5),
+    ("payments web: a charge taken is a 409 and a job too large a 422",
+      [.chargeTaken 5, .jobTooLarge].map status == [409, 422]) ]
+
 /-! ## `Loopback` and the server answer alike -/
 
 def parityRequests : List Request :=
@@ -406,6 +430,6 @@ def main (args : List String) : IO UInt32 := do
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ Shop.ExpiryTests.results
     ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Lanes.Testing.Result.tests (webTests
+    ++ Lanes.Testing.Result.tests (webTests ++ enqueueErrorTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)]
       ++ (← parity) ++ (← opsTests) ++ (← live)))

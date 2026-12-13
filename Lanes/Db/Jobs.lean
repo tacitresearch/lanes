@@ -586,9 +586,19 @@ private def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 @[irreducible, no_expose] def fitsHeadroom (j : Job W) : Bool :=
   decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
 
+/-- Why `enqueueWithId` added no job and found none under the key. -/
+inductive EnqueueError where
+  /-- A job under another key holds the id. Final for a requester's id; a drawn id can be drawn
+  again. -/
+  | idTaken
+  /-- The job's row leaves no room below `Table.rowBytes_max` for a failure note. Final. -/
+  | noHeadroom
+  deriving DecidableEq, Repr, Hashable
+
 /-- Enqueue a job with an explicit `id` inside `TxnM`, reserving `noteHeadroom_bytes` below
-`Table.rowBytes_max` and deduplicating on the unique `key`. -/
-def enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
+`Table.rowBytes_max` and deduplicating on the unique `key`. A job that cannot be added aborts with
+`onErr` of the reason. -/
+def enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E) :
     TxnM Db E Enqueued := do
   let job : Job W :=
     { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
@@ -600,14 +610,14 @@ def enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : String → E) :
     else
       match ← q.ref.scanWhere ((JobRow.colKey q.layout).eq spec.key) .pk 1 with
       | r :: _ => pure (.already r.id)
-      | [] => .abort (onErr "the job's id is taken")
+      | [] => .abort (onErr .idTaken)
   else
-    .abort (onErr "the job row leaves no headroom for a failure note")
+    .abort (onErr .noHeadroom)
 
 /-- Enqueue a job allocating a fresh `id` via `DbM.freshId` and stamping `created_at_ms` from
 `DbM.nowMs`. -/
 def enqueue {E : Type} (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
-    (onErr : String → E := by exact id) :
+    (onErr : EnqueueError → E := by exact id) :
     TxnM Db E Enqueued := do
   let id ← DbM.freshId
   let created_at_ms ← DbM.nowMs
