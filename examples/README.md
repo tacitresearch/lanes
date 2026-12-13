@@ -30,7 +30,7 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
 | Row-backed sessions & login windows (`Auth.Rows`), Argon2id passwords, bearer API & rate limits | `rookery` |
 | OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `RouteM.runCall` | `shelf` |
-| WebSocket RFC 6455 protocol library | `LanesTests/WebSocket.lean` |
+| WebSocket route (`Http.Endpoint.ws`: `onConnect`, `onMessage` through the same commands, `watch`; `docs/LIVE.md`) | `chat` |
 | Stateless multi-replica `/_lanes/live` SSE updates (`docs/LIVE.md`) | `counter`, `chat`, `rookery` |
 
 ## Testing a front end
