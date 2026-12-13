@@ -30,10 +30,10 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
   with the endpoint's secret, or signed more than five minutes before it arrived, is answered
   `400`.
-- `shop --worker-only [port]` starts the same pure `App.Spec` (`Shop.spec`: charge outbox worker,
-  recurring schedule worker, and pruners) and `/healthz`, `/readyz`, `/metrics` with
+- `shop --worker-only [port]` starts the same pure `App.Spec` (`Shop.spec`: charge outbox worker
+  and pruner) and `/healthz`, `/readyz`, `/metrics` with
   `Http.Router.empty`, exposing zero public HTTP routes.
-- `shop cli (status <order> | place <key> <order> <amount> | schedule <key> <every_ms>)` opens the
+- `shop cli (status <order> | place <key> <order> <amount>)` opens the
   store through `App.withStore`, exposing only read-only `QueryM` queries and proved `Shop.Cmd`
   commands (`ShopInv` holds by type).
 
@@ -71,12 +71,11 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`, `schedules`),
+- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`),
   Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`), `IdempotencyKeys.once` with
-  `requestHash` payload-mismatch rejection, recurring schedules (`Shop.scheduleJob`), and pure
-  `DbM` transactions.
-- `Shop/Jobs.lean`: the charge and schedule workers' configuration (`Config.lease`,
-  `Config.scheduleLease`, `Shop.chargeWorker`, `Shop.scheduleWorker`), how it reads Stripe's
+  `requestHash` payload-mismatch rejection, and pure `DbM` transactions.
+- `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`,
+  `Shop.chargeWorker`), how it reads Stripe's
   answers (`classify`), `onChargeFinished` and `onChargeAnswered` (saving Stripe's PaymentIntent id
   or idempotency key on the order in one lease-fenced transaction), `Config.send` (whether an
   attempt is sent, under which key, or given up because Stripe may have forgotten the key),
@@ -88,7 +87,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   answering with `Response.ofJson`, and mapping 4-way `Db.Outcome` (including `409` on
   `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`) against the raw
   request body and the time the server stamped on the request.
-- `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` and `schedulePerform` via
+- `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` via
   `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
   (`--worker-only` and normal serving). It decides nothing: `stripePerform` reads the clock and
   performs what `Config.send` says.
@@ -110,7 +109,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   fails the charge (`Shop.Expiry.send_past`). Not proved: the two models as one, with the
   workers, the store's faults and expiring keys together.
   Every order is placed with the charge of its id or not at all, whichever of the shop's
-  transactions commit: commands, the charge and schedule workers, and the pruner's,
+  transactions commit: commands, the charge worker's, and the pruner's,
   which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_preserves`,
   `Shop.pruneTasks_preserve`, `Shop.charged_preserves`, `Shop.charged_store_always`,
   `Shop.charged_sql_always`, `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash ever
@@ -127,11 +126,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   payment made or ended done saves its id on the order (`Shop.onChargeAnswered_saves`,
   `Shop.onChargeFinished_saves`). An order that is stored is answered `refused` under a new
   key (`Shop.placeOrder_refuses`), and a charge done on an order that has a charge id leaves it
-  (`Shop.onChargeFinished_keeps_id`). On any database with no schedule under its key, `scheduleJob`
-  commits for every drawn id no stored schedule has (`DbM.wpTotalFresh`), stores the job pending
-  under that id and changes nothing else (`Shop.scheduleJob_schedules`); a key scheduled already
-  is answered `noted` with the database as it was (`Shop.scheduleJob_dedupes`). That the store
-  draws a free id is assumed, not proved: on a taken one `scheduleJob` aborts and is answered `503`.
+  (`Shop.onChargeFinished_keeps_id`).
   Beside tasks that commit only an order placed or a webhook, no two attempts in flight are of one
   charge under one lease, and a charge recorded done had its call answered (`Proofs/Leases.lean`:
   `Shop.charges_oneLease`, `Shop.charges_doneAnswered`).

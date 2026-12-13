@@ -23,7 +23,7 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Spec.invariant_sql` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |
-| Transactional outbox, scheduled jobs, `--worker-only`, and sealed CLI (`App.withStore`) | `payments` |
+| Transactional outbox, `--worker-only`, and sealed CLI (`App.withStore`) | `payments` |
 | Idempotency keys across restarts with payload-mismatch rejection (`Lanes.Db.IdempotencyKeys.once`) | `payments`, `rookery` |
 | Lazy retry-memoized sequence row IDs (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
