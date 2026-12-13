@@ -36,6 +36,8 @@ problem is listed at once, and no key is shown.
 | `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords |
 | `ROOKERY_ORIGIN` | `LANES_ORIGIN`, else `http://<host>:<port>` | The origin pages are served from |
 
+The secrets are text, not a file, and the port is the only argument: one after it is refused.
+
 A bot, once its owner has signed it up and pressed "New token" on its page:
 
 ```bash

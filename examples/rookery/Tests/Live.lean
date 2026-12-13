@@ -212,6 +212,19 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
               ("live (sqlite): rookery restarts on SQLite", false)]
   let tl2 ← get (b1.at port2) "/timeline"
   stop p2
+  -- The key and the pepper are the ones given: under another key the session is no session, and
+  -- under another pepper the password is wrong.
+  let otherKey := #[("ROOKERY_KEY", some "another rookery key, thirty-two bytes or more"), secrets[1]!]
+  let otherPepper := #[secrets[0]!, ("ROOKERY_PEPPER", some "another rookery pepper, thirty-two bytes or more")]
+  let some (p3, port3, _) ← startSqlite dbPath otherKey
+    | return [("live (sqlite): rookery restarts on SQLite under another key", false)]
+  let tl3 ← get (b1.at port3) "/timeline"
+  let again3 ← logIn (← browser port3) "ada" "ada password"
+  stop p3
+  let some (p4, port4, _) ← startSqlite dbPath otherPepper
+    | return [("live (sqlite): rookery restarts on SQLite under another pepper", false)]
+  let again4 ← logIn (← browser port4) "ada" "ada password"
+  stop p4
   -- 3. What it reads at start: named variables, each problem reported, no silent default
   let unset : Array (String × Option String) := #[("ROOKERY_KEY", none), ("ROOKERY_PEPPER", none)]
   let (noKeyCode, noKeySaid) ← refusal #["0"]
@@ -229,6 +242,9 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
     [("ROOKERY_KEY", "rookery-live-test-key, thirty-two bytes or more"),
      ("ROOKERY_PEPPER", "rookery-live-test-pepper, thirty-two bytes or more")]
   return [
+    ("live (sqlite): under another ROOKERY_KEY the session is refused and the password still logs in",
+      contains tl2 "persisted in sqlite" && !contains tl3 "persisted in sqlite" && again3),
+    ("live (sqlite): under another ROOKERY_PEPPER the password is wrong", !again4),
     ("live (sqlite): without ROOKERY_KEY and ROOKERY_PEPPER it refuses to start, naming both",
       noKeyCode != 0 && contains noKeySaid "ROOKERY_KEY is not set"
         && contains noKeySaid "ROOKERY_PEPPER is not set"),

@@ -38,14 +38,16 @@ def envReader : Environment.Reader EnvConfig := do
     liveKey := ← Environment.key? "LANES_LIVE_KEY"
       (doc := "Shared signing key for multi-instance /_lanes/live: at least 32 bytes of text.") }
 
-/-- Parse an optional CLI port argument (defaulting to `defaultPort`). -/
+/-- The port the arguments left after the store's flag give: none is `defaultPort`, one is the
+port, and an argument after it is refused, so that none is dropped unread. -/
 def parsePort (args : List String) (defaultPort : UInt16 := 8080) : Except String UInt16 :=
   match args with
   | [] => .ok defaultPort
-  | raw :: _ =>
+  | [raw] =>
     match raw.toNat? with
     | some p => if p < 65536 then .ok p.toUInt16 else .error s!"invalid port '{raw}' (must be 0..65535)"
     | none => .error s!"invalid port '{raw}' (must be 0..65535)"
+  | _ :: extra :: _ => .error s!"unexpected argument '{extra}' after the port"
 
 /-- The server a binary listens as: `server` with the environment's `host` and `idle_ms`, and the
 port the arguments give after the store's flag (`Db.Choice.rest`), else `server.port`. -/
@@ -56,7 +58,7 @@ def listening (server : ServerConfig) (env : EnvConfig) (args : List String) : E
 
 /-- The public origin of a binary started with `args` under `env`, whose `App.Config.server` is
 `server`: the environment's (`LANES_ORIGIN`), else `http://` at the host and port it listens on
-(`listening`). This is the origin `App.run` gives `App.Config.router` and `App.Config.options` and
+(`listening`), an IPv6 address in brackets and a wildcard address as `localhost`. This is the origin `App.run` gives `App.Config.router` and `App.Config.options` and
 checks requests against, so a `main` that needs it before `App.run` (for OAuth redirect URLs, or a
 cookie's `Secure`) calls this with the same three values. Port `0` requires the environment's
 origin, because the bound port is unknown before listening. -/
@@ -68,7 +70,10 @@ def publicOrigin (server : ServerConfig) (env : EnvConfig) (args : List String) 
     if listens.port == 0 then
       .error "origin is required when server.port is 0 (set LANES_ORIGIN or pass origin)"
     else
-      let host := if listens.host == "0.0.0.0" || listens.host == "::" then "localhost" else listens.host
+      let host :=
+        if listens.host == "0.0.0.0" || listens.host == "::" then "localhost"
+        else if listens.host.contains ':' then s!"[{listens.host}]"
+        else listens.host
       .ok s!"http://{host}:{listens.port}"
 
 /-- `key`, else one made at this start, with a line on stderr that says what its variable `name`

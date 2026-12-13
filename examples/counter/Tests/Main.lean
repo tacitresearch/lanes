@@ -231,6 +231,7 @@ def inMemory : IO (List (String × Bool)) := do
     ["--memory", "0"]
   let appRunNoStore ← App.run app []
   let appRunBadPort ← App.run app ["--memory", "99999"]
+  let appRunExtra ← App.run app ["--memory", "0", "extra"]
   let sqDir ← IO.FS.createTempDir
   let sqPath := (sqDir / "counter_apprun.db").toString
   let appRunSqOk ← IO.mkRef false
@@ -249,17 +250,19 @@ def inMemory : IO (List (String × Bool)) := do
     for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
   return [
-    ("counter: App.publicOrigin is the environment's, else follows the port argument, and refuses port 0",
+    ("counter: App.publicOrigin is the environment's, else follows the port argument, and refuses port 0 and an argument after the port",
       originOf (baseEnv none) ["--memory", "9000"] == some testOrigin
         && originOf { baseEnv none with origin := none } ["--memory", "9000"] == some "http://127.0.0.1:9000"
         && originOf { baseEnv none with origin := none, host := "0.0.0.0" } [] == some "http://localhost:8080"
         && originOf { baseEnv none with origin := none } ["0"] == none
-        && originOf (baseEnv none) ["99999"] == none),
+        && originOf { baseEnv none with origin := none, host := "::1" } [] == some "http://[::1]:8080"
+        && originOf (baseEnv none) ["99999"] == none
+        && originOf (baseEnv none) ["8080", "extra"] == none),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
-    ("counter: App.run serves --memory and sqlite:, and refuses missing store / bad port",
+    ("counter: App.run serves --memory and sqlite:, and refuses missing store / bad port / an argument after the port",
       memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
-        && appRunNoStore == 1 && appRunBadPort == 2),
+        && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2),
     ("counter: memory Site.serve increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("counter: live region survives HX innerHTML increment swap and pushes to second tab",
