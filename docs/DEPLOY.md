@@ -39,11 +39,12 @@ its directory, as `examples/counter` does, has no Lanes in the build context.
   `lakefile.toml` or `lake-manifest.json` builds both.
 - **Runtime:** `debian:bookworm-slim` with the binary, run as the user `app`, listening on
   `0.0.0.0:8080`, with a `HEALTHCHECK` on `/healthz`.
-- **Store:** the image names none, and the app refuses to start without one (see "Configuration,
-  from the environment" below). Give `DATABASE_URL` (`postgresql://...`, or
-  `sqlite:/var/lib/<name>/<name>.db` with a named volume at `/var/lib/<name>`, a directory the
-  user `app` owns; a bind-mounted directory keeps its host owner, so make it writable by `app`),
-  or append `--memory` to `docker run` for a trial whose data ends with the container.
+- **Store:** the image names none, and an app with a store refuses to start without one (a
+  store-less app picks `Db.Choice.none`; see "Configuration, from the environment" below). Give
+  `DATABASE_URL` (`postgresql://...`, or `sqlite:/var/lib/<name>/<name>.db` with a named volume
+  at `/var/lib/<name>`, a directory the user `app` owns; a bind-mounted directory keeps its host
+  owner, so make it writable by `app`), or append `--memory` to `docker run` for a trial whose
+  data ends with the container.
 - `ca-certificates` provides the root bundle for outbound TLS to PostgreSQL, S3, OIDC, or webhooks
   (`Tls.Trust.system`).
 - **`LEAN_NUM_THREADS`:** Lean defaults to the host machine's physical core count rather than the
