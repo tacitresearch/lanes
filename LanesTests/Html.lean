@@ -421,7 +421,8 @@ def tests : List (String × Bool) :=
           == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"></form>"
         && (Form patchR 3 (csrf := .originOnly) (methodField := "m")).render
           == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"m\" value=\"PATCH\"></form>"
-        && (Form delR 3 (csrf := .originOnly) (htmx := true)).render == "<form hx-delete=\"/items/3\"></form>"
+        && (Form delR 3 (csrf := .originOnly) (htmx := true)).render
+          == "<form method=\"post\" action=\"/items/3\" hx-delete=\"/items/3\" hx-params=\"not _method\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && (Form postR (csrf := .originOnly)).render == "<form method=\"post\" action=\"/items\"></form>"
         && Form.overrideMethod postDelReq == .delete
         && Form.overrideMethod postPutReq == .put

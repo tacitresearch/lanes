@@ -181,10 +181,15 @@ def formTests : List (String × Bool) :=
     ("csrf, Form: a GET form takes no csrf and renders none, also when given a token",
       search.render == "<form method=\"get\" action=\"/find\"><input name=\"q\"></form>"
         && searchGiven.render == "<form method=\"get\" action=\"/find\" hx-get=\"/find\"></form>"),
-    ("csrf, Form: a plain DELETE form posts with _method and the token field; an htmx DELETE is hx-delete alone, with no field htmx would send in the URL",
+    ("csrf, Form: a plain DELETE form posts with _method and the token field; an htmx DELETE is that form \
+      with hx-delete, and hx-params keeps both fields out of the URL htmx sends",
       remove.render == s!"<form method=\"post\" action=\"/items/7\">{hiddenField}\
         <input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
-        && removeHtmx.render == "<form hx-delete=\"/items/7\"></form>"),
+        && removeHtmx.render == s!"<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" \
+          hx-params=\"not csrf,_method\">{hiddenField}<input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+        && (Form Routes.remove 7 (csrf := .originOnly) (htmx := true) (methodField := "m")).render
+          == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not m\">\
+            <input type=\"hidden\" name=\"m\" value=\"DELETE\"></form>"),
     ("csrf, Hx.Head: a token renders the meta tag Hx.script reads, and originOnly renders the script alone",
       (Hx.Head (.token "tok")).render
           == "<meta name=\"csrf-token\" content=\"tok\"><script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
@@ -212,28 +217,34 @@ def pageTests : List (String × Bool) :=
     [cookie, sameOrigin, ("hx-request", "true")] ++ extra
   let (_, script) := lb.send { method := .get, path := ["_lanes", "htmx.js"] }
   let js := (String.fromUTF8? script.body).getD ""
-  [ ("csrf, page: a session's page renders its token in the meta tag and in the plain form's field, \
-      and not in the htmx DELETE form",
+  [ ("csrf, page: a session's page renders its token in the meta tag and in the field of each form",
       page.status == 200 && metaToken == token && field == token
-        && occurrences html "name=\"csrf\"" == 1 && occurrences html token == 2),
+        && occurrences html "name=\"csrf\"" == 2 && occurrences html token == 3),
     ("csrf, page: an htmx POST with the meta tag's token in X-CSRF-Token is accepted, and without it refused",
       status { method := .post, path := ["save"], headers := htmx [("x-csrf-token", metaToken)] } == 200
         && status { method := .post, path := ["save"], headers := htmx [] } == 403),
     ("csrf, page: an htmx DELETE with the meta tag's token in X-CSRF-Token is accepted, and without it refused",
       status { method := .delete, path := ["items", "7"], headers := htmx [("x-csrf-token", metaToken)] } == 200
         && status { method := .delete, path := ["items", "7"], headers := htmx [] } == 403),
-    ("csrf, page: the plain form's submit with its field is accepted",
+    ("csrf, page: the plain form's submit with its field is accepted, and so is the htmx DELETE form's \
+      where the script did not load: a POST with _method and the field",
       status { method := .post, path := ["save"], headers := [urlencoded, cookie, sameOrigin]
-               body := (encodeForm [("csrf", field)]).toUTF8 } == 200),
-    ("csrf, page: Hx.script is htmx followed by the lines that turn evaluation off, swap a 422 in, \
-      and send the meta tag's token in X-CSRF-Token or the header the tag names",
+               body := (encodeForm [("csrf", field)]).toUTF8 } == 200
+        && status { method := .post, path := ["items", "7"], headers := [urlencoded, cookie, sameOrigin]
+                    body := (encodeForm [("csrf", field), ("_method", "DELETE")]).toUTF8 } == 200),
+    ("csrf, page: Hx.script is htmx followed by the lines that turn evaluation and script tags off, \
+      swap a 422 in, and send the token of the meta tag, or else of the form's field, in X-CSRF-Token \
+      or the header the tag names",
       script.status == 200 && script.header? "content-type" == some "text/javascript; charset=utf-8"
         && js.startsWith "var htmx=function()"
         && occurrences js "htmx:configRequest" ≥ 2
         && occurrences js "meta[name=\"csrf-token\"]" == 1
         && occurrences js "htmx.config.allowEval = false;" == 1
         && occurrences js "htmx.config.responseHandling.unshift({ code: '422', swap: true });" == 1
-        && occurrences js "headers[meta.getAttribute('data-header') || 'X-CSRF-Token'] = meta.content" == 1) ]
+        && occurrences js "htmx.config.allowScriptTags = false;" == 1
+        && occurrences js "var field = form && form.elements.namedItem('csrf');" == 1
+        && occurrences js "var token = meta ? meta.content : field && field.value;" == 1
+        && occurrences js "headers[(meta && meta.getAttribute('data-header')) || 'X-CSRF-Token'] = token" == 1) ]
 
 def tests : List (String × Bool) :=
   sessionTests ++ deleteTests ++ otherTests ++ viewTests ++ formTests ++ pageTests

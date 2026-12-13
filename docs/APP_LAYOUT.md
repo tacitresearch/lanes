@@ -157,13 +157,14 @@ rendered in the `X-CSRF-Token` header of every htmx request that is not a `GET` 
 `csrfHeader` to `Hx.Head` when the sub-router's `AuthScheme.csrfHeader` is another). That is how
 an htmx element that is in no form, and an htmx `DELETE` (whose fields htmx sends in the URL),
 pass the check: `hx-headers` and `hx-vals` are refused in templates, because htmx evaluates them.
-The same lines turn that evaluation off and have htmx swap in a `422`, the status of a form
-answered with its errors.
+The same lines turn that evaluation off, keep htmx from running a `<script>` it swaps in, and
+have it swap in a `422`, the status of a form answered with its errors.
 
-A `Form` with `htmx` is still the plain form, with `method` and `action`, so it submits where the
-script did not load. An htmx `DELETE` is the exception: it has `hx-delete` alone and no token
-field, and needs `Hx.Head` on its page under a session. `examples/counter` submits its form by
-htmx; `LanesTests/Csrf.lean` has the cases of the check.
+A `Form` with `htmx` is still the plain form, with `method`, `action` and its hidden fields, so it
+submits where the script did not load. For an htmx `DELETE` it also renders `hx-params`, which
+keeps the token and `_method` fields out of the URL, and the script sends the form's token in the
+header when the page has no `Hx.Head`. `examples/counter` submits its form by htmx;
+`LanesTests/Csrf.lean` has the cases of the check.
 
 ## Import DAG (enforced by `lanes lint`)
 

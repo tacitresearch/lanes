@@ -8,7 +8,10 @@
 3. With no `<meta name="csrf-token">` on the page the request has no `X-CSRF-Token` header; with
    one, as `<Hx.Head csrf={.token t}/>` renders for a session, the header carries its content,
    under the name the tag gives when it gives one.
-4. An answer of `422` is swapped in, and htmx evaluates no attribute (`allowEval` is off).
+4. An answer of `422` is swapped in; htmx evaluates no attribute and runs no `<script>` of what
+   it swaps in (`allowEval` and `allowScriptTags` are off).
+5. An htmx `DELETE` form as `Form` renders it, on a page with no meta tag: the request's URL has
+   neither hidden field, and its token is in the header.
 
 Usage:
     python3 scripts/htmx_browser_test.py [path/to/counter-binary]
@@ -18,6 +21,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from playwright.sync_api import sync_playwright
@@ -32,16 +36,18 @@ def start_counter(binary):
     env = dict(os.environ, LANES_LIVE_KEY="lanes-browser-test-live-key-0123456789")
     proc = subprocess.Popen(
         [binary, "--memory", str(pick_free_port())],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
     )
     deadline = time.monotonic() + 15.0
     line = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"counter exited early ({proc.returncode}): {proc.stderr.read()}")
+            raise RuntimeError(f"counter exited early ({proc.returncode}): {line}{proc.stdout.read()}")
         line = proc.stdout.readline()
         m = re.search(r"http://127\.0\.0\.1:(\d+)", line)
         if m:
+            # The server logs each request: read what it writes, so that a full pipe cannot stop it.
+            threading.Thread(target=lambda: [None for _ in proc.stdout], daemon=True).start()
             return proc, int(m.group(1))
     stop(proc)
     raise RuntimeError(f"counter did not announce its port; last line: {line!r}")
@@ -79,6 +85,8 @@ def main():
                 page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
                 page.on("response", lambda r: statuses.__setitem__(r.url.split(str(port), 1)[1], r.status))
                 page.on("request", lambda r: posts.append(r) if r.method == "POST" and r.url.endswith("/increment") else None)
+                deletes = []
+                page.on("request", lambda r: deletes.append(r) if r.method == "DELETE" else None)
 
                 # 1. The page loads both scripts.
                 page.goto(f"http://127.0.0.1:{port}/")
@@ -113,7 +121,8 @@ def main():
                 # 4. A 422 is swapped in like any other answer, and nothing is evaluated.
                 page.route("**/increment", lambda route: route.fulfill(
                     status=422, content_type="text/html",
-                    body='<p class="count">Count: 2</p><p class="error">At its limit.</p>'))
+                    body='<p class="count">Count: 2</p><p class="error">At its limit.</p>'
+                         '<script>window.__scriptRan = true</script>'))
                 page.click("#counter button")
                 page.wait_for_function("document.querySelector('#counter .error') !== null")
                 check(page.locator("#counter .error").inner_text() == "At its limit.", "the 422's body is shown")
@@ -121,9 +130,31 @@ def main():
                 check(third.get("x-xsrf-token") == "token-of-the-session" and "x-csrf-token" not in third,
                       f"the header the meta tag names: {third}")
                 check(page.evaluate("htmx.config.allowEval === false"), "htmx evaluates nothing")
+                check(page.evaluate("window.__scriptRan === undefined"), "a swapped-in <script> did not run")
+
+                # 5. An htmx DELETE form, with no meta tag on the page.
+                page.unroute("**/increment")
+                page.evaluate("""() => {
+                  document.querySelector('meta[name="csrf-token"]').remove();
+                  document.body.insertAdjacentHTML('beforeend',
+                    '<form id="remove" method="post" action="/increment" hx-delete="/increment"'
+                    + ' hx-params="not csrf,_method" hx-swap="none">'
+                    + '<input type="hidden" name="csrf" value="token-of-the-form">'
+                    + '<input type="hidden" name="_method" value="DELETE">'
+                    + '<button type="submit">Remove</button></form>');
+                  htmx.process(document.getElementById('remove'));
+                }""")
+                with page.expect_response(lambda r: r.request.method == "DELETE"):
+                    page.click("#remove button")
+                check(len(deletes) == 1, f"one DELETE, got {len(deletes)}")
+                check(deletes[0].url == f"http://127.0.0.1:{port}/increment",
+                      f"no field in the DELETE's URL: {deletes[0].url}")
+                removed = deletes[0].all_headers()
+                check(removed.get("x-csrf-token") == "token-of-the-form",
+                      f"the form's token in the header: {removed}")
                 check(page.evaluate("window.__sameDocument === true"), "the page was not loaded again")
-                # The browser logs the 422 itself; nothing else is an error.
-                unexpected = [e for e in errors if "422" not in e]
+                # The browser logs the 422, and the 405 `counter` answers a DELETE; nothing else is an error.
+                unexpected = [e for e in errors if "422" not in e and "405" not in e]
                 check(not unexpected, f"console or page errors: {unexpected}")
             finally:
                 browser.close()

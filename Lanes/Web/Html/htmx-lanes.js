@@ -1,15 +1,20 @@
 
 // Lanes, after htmx (`Hx.script`).
-// htmx evaluates no attribute as script: templates refuse the attributes it would evaluate.
+// htmx evaluates no attribute as script and runs no `<script>` of what it swaps in: templates
+// refuse the attributes it would evaluate.
 htmx.config.allowEval = false;
+htmx.config.allowScriptTags = false;
 // A `422` is a form answered with its errors: its body is swapped in like any other answer.
 htmx.config.responseHandling.unshift({ code: '422', swap: true });
-// Every htmx request that is not a GET carries the page's CSRF token, which `<Hx.Head csrf={…}/>`
-// renders as `<meta name="csrf-token">`, in the header the sub-router reads it from.
-// htmx sends requests to this origin only.
+// Every htmx request that is not a GET carries the CSRF token in the header the sub-router reads
+// it from. The token is the page's, which `<Hx.Head csrf={…}/>` renders as
+// `<meta name="csrf-token">`, or else the `csrf` field of the form the request comes from, also
+// when `hx-params` keeps that field out of a DELETE's URL. htmx sends requests to this origin only.
 document.addEventListener('htmx:configRequest', function (event) {
+  if (event.detail.verb === 'get') return;
   var meta = document.querySelector('meta[name="csrf-token"]');
-  if (meta && event.detail.verb !== 'get') {
-    event.detail.headers[meta.getAttribute('data-header') || 'X-CSRF-Token'] = meta.content;
-  }
+  var form = event.detail.elt.closest('form');
+  var field = form && form.elements.namedItem('csrf');
+  var token = meta ? meta.content : field && field.value;
+  if (token) event.detail.headers[(meta && meta.getAttribute('data-header')) || 'X-CSRF-Token'] = token;
 });
