@@ -769,6 +769,12 @@ def routesDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   router.subRoutersDistinct && router.duplicateNames.isEmpty
     && MountedEndpoint.pairwiseDisjoint router.endpoints
 
+/-- Whether an endpoint of `router` requires a logged-in user (`auth = .required`) exactly when
+`names` lists its name: the check `Router.auth_required_iff` turns into a theorem. -/
+def requiresExactly {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) (names : List String) : Bool :=
+  router.endpoints.all fun ep => (ep.auth == .required) == names.contains ep.name
+
 /-- Normalize a request's path according to `router.trailingSlash`. -/
 def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) (req : Request) : Request :=

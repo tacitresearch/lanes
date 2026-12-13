@@ -1415,12 +1415,24 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.SubRouter.mount_subRouter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.SubRouter.mount_subRouter
 
+/-- info: 'Lanes.Http.Router.auth_required_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.auth_required_iff
+
+/-- info: 'Lanes.Http.SubRouter.csrf_of_mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.csrf_of_mem_mount
+
+/-- info: 'Lanes.Http.SubRouter.mountEndpoint_commandsHold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.mountEndpoint_commandsHold
+
 -- Lanes.Web.Http.Router.LoopbackSound
 /-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr
 
 /-- info: 'Lanes.Http.Loopback.live_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.live_congr
+
+/-- info: 'Lanes.Http.Loopback.read_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential
 
 /-- info: 'Lanes.Http.Router.route_endpoint_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.route_endpoint_mem

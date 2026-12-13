@@ -7,6 +7,22 @@ namespace Rookery
 
 open Lanes Lanes.Db Lanes.Http
 
+/-- Rookery's endpoints, sub-router by sub-router: what holds of each mounted endpoint of the
+browser's and of the API's holds of each endpoint of `Web.router`. -/
+private theorem forall_endpoint (config : Config) (s : Web.Settings)
+    {P : MountedEndpoint RookeryDb RookeryError Cmd → Prop}
+    (hbrowser : ∀ e ∈ (Web.browserSubRouter config s).endpoints,
+      P ((Web.browserSubRouter config s).mountEndpoint e))
+    (hapi : ∀ e ∈ (Web.apiSubRouter config s).endpoints,
+      P ((Web.apiSubRouter config s).mountEndpoint e)) :
+    ∀ ep ∈ (Web.router config s).endpoints, P ep :=
+  Router.forall_mem_of fun sub hsub ep hep => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
+    rcases hsub with rfl | rfl <;>
+      obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
+    · exact hbrowser e he
+    · exact hapi e he
+
 /-- Unauthenticated requests to any protected browser or API route (any route with
 `auth = .required`) return `.done` (zero DB/crypto/ext effects). -/
 theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Request)
@@ -17,44 +33,36 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
     (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
     ((Web.router config s).decide req).isDone = true := by
-  refine Router.forall_protected_routes (Web.router config s) req fun ep hmem r hr hmatch => ?_
-  have hauth := hprot ep hmem r hr hmatch
-  refine ⟨hauth, ?_⟩
-  have hnorm : (Web.router config s).normalizeReq req = req := 
-    Router.normalizeReq_strict _ req
-  have hbrowser' : (Web.browserAuth s).verify (r.arrived_ms / 1000) r = none := by
-    rcases hr with rfl | ⟨_, rfl⟩
-    · simpa [hnorm] using hbrowser
-    · simpa [hnorm, Web.browserAuth, Request.cookie?, Request.cookies, Request.headerValues] using hbrowser
-  have hapi' : (Web.apiAuthScheme s).verify (r.arrived_ms / 1000) r = none := by
-    rcases hr with rfl | ⟨_, rfl⟩
-    · simpa [hnorm] using hapi
-    · simpa [hnorm, Web.apiAuthScheme, Web.bearer?, Request.header?, Request.headerValues] using hapi
-  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
-    Web.browserSubRouter, Web.apiSubRouter] at hmem
-  rcases hmem with ⟨ep', _, rfl⟩ | ⟨ep', _, rfl⟩
-  · unfold SubRouter.mountEndpoint; dsimp only; unfold AuthScheme.verifyOk AuthScheme.extract; rw [hbrowser']; rfl
-  · unfold SubRouter.mountEndpoint; dsimp only; unfold AuthScheme.verifyOk AuthScheme.extract; rw [hapi']; rfl
+  refine Router.forall_protected_routes (Web.router config s) req fun ep hmem r hr hmatch =>
+    ⟨hprot ep hmem r hr hmatch, ?_⟩
+  rw [Router.normalizeReq_strict (Web.router config s) req] at hr
+  have hr' : r = req ∨ r = { req with method := .get } := hr.imp_right And.right
+  revert hmatch
+  refine forall_endpoint config s (P := fun ep => ep.matchesReq r = true → ep.verifyOk r = false)
+    (fun e _ _ => ?_) (fun e _ _ => ?_) ep hmem <;>
+    rw [SubRouter.verifyOk_mountEndpoint] <;>
+    rcases hr' with rfl | rfl <;>
+    first
+    | exact AuthScheme.verifyOk_of_verify_none _ hbrowser
+    | exact AuthScheme.verifyOk_of_verify_none _ hapi
 
 /-- **No route shadowing in Rookery (`Rookery.router_routesDisjoint`)**: no two endpoints across
 Rookery's browser and `/api` sub-routers share a name or match the same HTTP method and URL path. -/
 theorem router_routesDisjoint (config : Config) (s : Web.Settings) :
     (Web.router config s).routesDisjoint = true := rfl
 
-/-- Rookery's router requires a logged-in user on exactly the endpoints named here: logging out,
-a token, the timeline, posting, deleting, following, and their `/api` calls. -/
+/-- The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the
+timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls. -/
+def protectedRoutes : List String :=
+  ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow", "unfollow",
+    "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"]
+
+/-- Rookery's router requires a logged-in user on exactly the endpoints `protectedRoutes` names:
+a check computed from the router (`Router.auth_required_iff`), so adding or reordering a route
+changes no proof. -/
 theorem router_protected (config : Config) (s : Web.Settings) :
-    ∀ ep ∈ (Web.router config s).endpoints, ep.auth = .required ↔
-      ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
-        "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"] := by
-  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint]
-  rintro _ (⟨ep, hep, rfl⟩ | ⟨ep, hep, rfl⟩) <;>
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hep <;>
-    rcases hep with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl <;>
-    simp [Endpoint.static, Endpoint.read, Endpoint.write, Access.authMode, Web.browserActionEndpoint,
-      Web.apiMutationEndpoint]
+    ∀ ep ∈ (Web.router config s).endpoints, ep.auth = .required ↔ ep.name ∈ protectedRoutes :=
+  Router.auth_required_iff _ _ rfl
 
 /-- **A request not logged in, matched only by Rookery's protected endpoints, is answered before
 the database or the password work**: `router_requires_auth` with its premise discharged by
@@ -63,24 +71,13 @@ theorem router_protected_requires_auth (config : Config) (s : Web.Settings) (req
     (hmatch : ∀ ep ∈ (Web.router config s).endpoints, ∀ r,
       (r = (Web.router config s).normalizeReq req ∨
         (req.method = .head ∧ r = { (Web.router config s).normalizeReq req with method := .get })) →
-      ep.matchesReq r = true →
-      ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
-        "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"])
+      ep.matchesReq r = true → ep.name ∈ protectedRoutes)
     (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
     ((Web.router config s).decide req).isDone = true :=
   router_requires_auth config s req
     (fun ep hmem r hr hm => (router_protected config s ep hmem).mpr (hmatch ep hmem r hr hm))
     hbrowser hapi
-
-private theorem browserAuth_authenticate_eq_extract (s : Web.Settings) (req : Http.Request) :
-    (Web.browserAuth s).authenticate req = (Web.browserAuth s).extract req := by
-  have hres : (Web.browserAuth s).resolve = .pure some := rfl
-  unfold AuthScheme.authenticate AuthScheme.resolvePure
-  rw [hres]
-  cases (Web.browserAuth s).extract req with
-  | none => rfl
-  | some a => cases a; rfl
 
 /-- Every mutating browser request (any non-`/api` route) failing `(Web.browserAuth s).checkCsrf` —
 `Request.sameOrigin` on anonymous `/signup` and `/login` (`anonCsrf = none`), and both
@@ -91,46 +88,16 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
     (hnotApi : Http.Endpoint.stripPrefix ["api"] req.path = none)
     (hfail : (Web.browserAuth s).checkCsrf req ((Web.browserAuth s).authenticate req) = false) :
     ((Web.router config s).decide req).isDone = true := by
-  rw [browserAuth_authenticate_eq_extract] at hfail
-  refine Router.forall_mutating_routes (Web.router config s) req hmut fun ep hmem hmatch => ?_
-  have hnorm : (Web.router config s).normalizeReq req = req := 
-    Router.normalizeReq_strict _ req
-  rw [hnorm] at hmatch ⊢
-  have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint] at hmem
-  rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', _, rfl⟩
-  · dsimp only at hmatch ⊢
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hep'
-    rcases hep' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    · exfalso
-      simp [Endpoint.stripPrefix, Endpoint.static, Static.serve, hne] at hmatch
-    all_goals exact .inr ⟨rfl, hfail⟩
-  · exfalso
-    simp [hnotApi] at hmatch
+  rw [AuthScheme.authenticate_eq_extract rfl] at hfail
+  refine Router.forall_mutating_routes (Web.router config s) req hmut
+    (forall_endpoint config s (fun e he hm => ?_) fun e _ hm => ?_) <;>
+    rw [Router.normalizeReq_strict (Web.router config s) req] at hm ⊢
+  · exact .inr (SubRouter.csrf_of_mem_mount _ rfl ((SubRouter.mem_mount _ _).mpr ⟨e, he, rfl⟩)
+      hmut hm hfail)
+  · have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
+    simp [Web.apiSubRouter, hnotApi] at hpre
 
 /-! ## Principal → command write authorization (`Rookery.api_commands_as_caller`) -/
-
-private theorem mounted_run_commandsHold {U Env : Type}
-    (sub : SubRouter RookeryDb RookeryError Cmd U Env)
-    (ep : Endpoint RookeryDb RookeryError Cmd U Env)
-    (Allowed : ∀ {β : Type}, Cmd β → Prop)
-    {r : Http.Request} {eff : RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty)}
-    (hrun : (sub.mountEndpoint ep).run {} r = some eff)
-    (hfn : ∀ rest fn ctx auth',
-      Http.Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
-      (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
-      ep.match? { r with path := rest } = some fn →
-      RouteM.CommandsHold Allowed (fn sub.formatError ctx auth')) :
-    RouteM.CommandsHold Allowed eff := by
-  unfold SubRouter.mountEndpoint at hrun
-  simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
-  obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
-  exact RouteM.CommandsHold.mapResponse _
-    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ => by
-      split
-      · trivial
-      · exact hfn rest fn _ auth' hstrip hdb hm)
 
 private theorem apiMutationEndpoint_commandsHold (name : String)
     (route : Route Unit Unit) (op : Web.Change → Option Action)
@@ -152,6 +119,21 @@ private theorem apiMutationEndpoint_commandsHold (name : String)
     exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd rfl) fun r => by
       cases r <;> exact HandlerM.commandsHold_pure _
 
+/-- Each `/api` handler run as the bot `a` issues commands as `a` alone: a read issues none, and
+each change names the caller (`apiMutationEndpoint_commandsHold`). -/
+private theorem api_handlers_as_caller (config : Config) (s : Web.Settings)
+    (a : AuthenticatedAs Web.BotUser) :
+    ∀ e ∈ (Web.apiSubRouter config s).endpoints, ∀ (r : Http.Request) fn ctx,
+      e.match? r = some fn →
+      RouteM.CommandsHold (fun c => c.name = a.user.name)
+        (fn (Web.apiSubRouter config s).formatError ctx (some a)) := by
+  simp only [Web.apiSubRouter, List.forall_mem_cons, List.not_mem_nil, false_implies,
+    implies_true, and_true]
+  and_intros <;> intro r fn ctx hm
+  all_goals first
+    | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+    | exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ _
+
 /-- **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).**
 For any `/api` request `req` authenticated as `a` under `Web.apiAuthScheme s`, every database write
 command `.txn c` reachable in `((Web.router config s).decide req)` acts strictly as `a.user.name`. -/
@@ -160,288 +142,35 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
     {a : AuthenticatedAs Web.BotUser}
     (hauth : (Web.apiAuthScheme s).authenticate req = some a) :
     RouteM.CommandsHold (fun c => c.name = a.user.name) ((Web.router config s).decide req) := by
-  obtain ⟨rest, hstripReq⟩ := Option.isSome_iff_exists.mp hapi
-  have hpathReq : req.path = "api" :: rest := (stripPrefix_eq_some ["api"] req.path rest).mp hstripReq
-  have hnorm : (Web.router config s).normalizeReq req = req := 
-    Router.normalizeReq_strict _ req
-  have hproxy : (Web.router config s).proxy = {} := rfl
-  refine Router.commands_allowed (Web.router config s) req (fun c => c.name = a.user.name)
-    fun ep hmem eff hrun => ?_
-  have hstep : ∀ r : Http.Request,
-      r.path = "api" :: rest →
-      (Web.apiAuthScheme s).authenticate r = some a →
-      ep.run {} r = some eff →
-      RouteM.CommandsHold (fun c => c.name = a.user.name) eff := by
-    intro r hrpath hrauth hrun'
-    simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount] at hmem
-    rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', hep', rfl⟩
-    · refine mounted_run_commandsHold (Web.browserSubRouter config s) ep' _ hrun'
-        fun rest' fn ctx auth' hst _ hm => ?_
-      have hrst : rest' = "api" :: rest := by
-        simpa [Web.browserSubRouter, Endpoint.stripPrefix, hrpath] using hst.symm
-      subst hrst
-      simp only [Web.browserSubRouter, List.mem_cons, List.not_mem_nil, or_false] at hep'
-      rcases hep' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      · exact Endpoint.static_commandsHold _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · simp [Endpoint.write, Web.Routes.signUp, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.logIn, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.logOut, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.token, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.post, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.delete, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.follow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.unfollow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-    · refine mounted_run_commandsHold (Web.apiSubRouter config s) ep' _ hrun'
-        fun rest' fn ctx auth' _ hdb hm => ?_
-      have hauth' : auth' = some a := (hdb rfl).trans hrauth
-      subst hauth'
-      simp only [Web.apiSubRouter, List.mem_cons, List.not_mem_nil, or_false] at hep'
-      rcases hep' with rfl | rfl | rfl | rfl | rfl | rfl
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a)
-      · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
-      · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
-      · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
-      · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a)
-  rw [hnorm, hproxy] at hrun
-  rcases hrun with hdirect | ⟨_, hget⟩
-  · exact hstep req hpathReq hauth hdirect
-  · have hauthGet : (Web.apiAuthScheme s).authenticate { req with method := .get } = some a := by
-      simpa [AuthScheme.authenticate, AuthScheme.resolvePure, AuthScheme.extract, Web.apiAuthScheme,
-        Web.bearer?, Request.header?, Request.headerValues] using hauth
-    exact hstep { req with method := .get } hpathReq hauthGet hget
+  refine Router.commands_allowed (Web.router config s) req _ fun ep hmem eff hrun => ?_
+  rw [Router.normalizeReq_strict (Web.router config s) req] at hrun
+  obtain ⟨r, hrpath, hrauth, hrun⟩ : ∃ r : Http.Request, r.path = req.path ∧
+      (Web.apiAuthScheme s).authenticate r = some a ∧
+      ep.run (Web.router config s).proxy r = some eff := by
+    rcases hrun with h | ⟨_, h⟩
+    · exact ⟨req, rfl, hauth, h⟩
+    · exact ⟨{ req with method := .get }, rfl, (AuthScheme.authenticate_congr _ rfl).trans hauth, h⟩
+  have hunder := PathPat.accepts_prefixWild (pre := ["api"]) (hrpath ▸ hapi)
+  revert hrun
+  refine forall_endpoint config s (P := fun ep => ep.run _ r = some eff → _)
+    (fun e he hrun => ?_) (fun e he hrun => ?_) ep hmem
+  · -- No browser route lives under `/api`: a fact of the routes' patterns, computed.
+    have hout : ((Web.browserSubRouter config s).mount.endpoints.all
+        (·.pathPattern.disjoint (.prefixWild [.lit "api"]))) = true := rfl
+    have hm : ((Web.browserSubRouter config s).mountEndpoint e).matchesReq r = true := by
+      rw [← MountedEndpoint.run_some_iff _ (Web.router config s).proxy, hrun]; rfl
+    rw [MountedEndpoint.matchesReq_eq_false_of_disjoint (List.all_eq_true.mp hout _
+      ((SubRouter.mem_mount _ _).mpr ⟨e, he, rfl⟩)) hunder] at hm
+    cases hm
+  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb hm => ?_
+    rw [(hdb rfl).trans hrauth]
+    exact api_handlers_as_caller config s a e he _ fn ctx hm
 
 /-! ## Per-route read confidentiality
 
-`read_confidential` is the argument for any non-live `Endpoint.read` of `Web.router`; each route's
-theorem gives it the rows the route's query reads. `GET /` and `GET /timeline/live` ask a live
-query, whose token carries the store's commit count, and have no theorem here. -/
-
-private theorem router_subPreflight_none (config : Config) (s : Web.Settings) (r : Http.Request) :
-    (Web.router config s).subPreflight? r = none := by
-  unfold Router.subPreflight?
-  rw [List.findSome?_eq_none_iff]
-  intro ep hmem
-  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint] at hmem
-  rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> simp
-
-private theorem router_endpoint_rateLimit_none (config : Config) (s : Web.Settings)
-    {ep : MountedEndpoint RookeryDb RookeryError Cmd}
-    (hmem : ep ∈ (Web.router config s).endpoints) : ep.rateLimit = none := by
-  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint] at hmem
-  rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
-
-private theorem send_eq_execProgram (config : Config) (s : Web.Settings)
-    (lb : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
-    (hrouter : lb.router = Web.router config s) :
-    let baseReq : Http.Request :=
-      { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms }
-    (lb.send req).2 = (lb.execProgram ((Web.router config s).decide (Router.prepareRequest baseReq))).2 := by
-  intro baseReq
-  have hsend := Loopback.send_eq_execProgram lb req
-    (hrouter ▸ Router.subRoutersDistinct_of_routesDisjoint (router_routesDisjoint config s))
-    (hrouter ▸ rfl) (fun ep hmem => router_endpoint_rateLimit_none config s (hrouter ▸ hmem))
-  rw [hsend, hrouter]
-
-private theorem read_mapResponse_bind_answer {α : Type}
-    (maxChunks : Nat)
-    (f g : Http.Response → Http.Response) (t : α → Http.Response) :
-    ∀ p : ReadRouteM RookeryDb RookeryError α,
-      (RouteM.mapResponse g
-        (RouteM.mapResponse f
-          ((p.map fun a => RouteResult.response (t a)).mapCmd
-            (fun c => nomatch c : ∀ {β}, Db.NoCmd β → Cmd β)))).bind
-        (RouteResult.answer maxChunks) =
-      (p.map (fun a => g (f (t a)))).mapCmd (fun c => nomatch c)
-  | .done _ => rfl
-  | .query q k => by
-    unfold RouteM.mapResponse
-    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
-    exact congrArg (Db.Workflow.Of.query q) (funext fun o => read_mapResponse_bind_answer maxChunks f g t (k o))
-  | .watch q k => by
-    unfold RouteM.mapResponse
-    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
-    exact congrArg (Db.Workflow.Of.watch q) (funext fun o => read_mapResponse_bind_answer maxChunks f g t (k o))
-  | .txn c _ => nomatch c
-  | .call c _ _ => nomatch c
-  | .offload op k => by
-    unfold RouteM.mapResponse
-    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
-    exact congrArg (Db.Workflow.Of.offload op) (funext fun b => read_mapResponse_bind_answer maxChunks f g t (k b))
-
-/-- What a read handler's program ends in, as the response the endpoint answers: the handler's
-own, or the sub-router formatter's on a fault. -/
-private def answered (fmt : Http.Request → Nat → String → Http.Response) (request : Http.Request) :
-    Except StoreFault Http.Response → Http.Response
-  | .ok r => r
-  | .error fault => fmt request fault.status fault.message
-
-private theorem answer_eq_map_answered (fmt : Http.Request → Nat → String → Http.Response)
-    (request : Http.Request) (m : ReadHandlerM RookeryDb RookeryError Http.Response) :
-    HandlerM.answer (Cmd := Cmd) fmt request m =
-      (HandlerM.run m).map fun x => RouteResult.response (answered fmt request x) := by
-  rw [HandlerM.answer_eq]
-  congr 1; funext x; cases x <;> rfl
-
-/-- The request as `Web.router` is asked to decide it when a `Loopback` at `now_ms` is sent `req`:
-stamped with the time it arrived, its headers lowercased and a multipart body parsed. -/
-def arriving (now_ms : Nat) (req : Http.Request) : Http.Request :=
-  Router.prepareRequest { req with arrived_ms := if req.arrived_ms == 0 then now_ms else req.arrived_ms }
-
-/-- On a request that changes nothing, under a scheme that resolves without the database, the
-guard either answers itself or finalizes the handler run as whoever the request authenticates as. -/
-private theorem guard_read_shape {U Cred Env : Type}
-    (scheme : AuthScheme RookeryDb U RookeryError Cred) (authMode : AuthMode) (policy : RoutePolicy)
-    (authz : U → Bool) (formatErr : Http.Request → Nat → String → Http.Response) (ctx : Ctx Env)
-    (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) →
-      RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty))
-    (hpure : scheme.resolve.isDb = false) (hget : ctx.request.method.isMutating = false) :
-    (∃ resp, Http.guard scheme authMode policy authz formatErr ctx extracted run = .done (.response resp)) ∨
-    (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
-      Http.guard scheme authMode policy authz formatErr ctx extracted run =
-        RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
-  have hcheck : (∃ resp, Http.guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-        .done (.response resp)) ∨
-      (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
-        Http.guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-          RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
-    unfold Http.guard.checkAuth AuthScheme.resolvePure
-    cases hr : scheme.resolve with
-    | db _ => simp [hr, AuthResolver.isDb] at hpure
-    | pure toUser =>
-      simp only [hget, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      split
-      · exact .inl ⟨_, rfl⟩
-      · cases extracted.bind (·.narrow toUser) with
-        | none => exact .inr ⟨none, fun _ h => h, rfl⟩
-        | some u =>
-          dsimp only
-          by_cases hz : authz u.user = true
-          · exact .inr ⟨some u, fun _ h => h, by rw [hz]; rfl⟩
-          · exact .inl ⟨_, by rw [Bool.not_eq_true] at hz; rw [hz]; rfl⟩
-  unfold Http.guard
-  split
-  · split
-    · exact .inl ⟨_, rfl⟩
-    · exact hcheck
-  · exact hcheck
-
-/-- The handler of a read route, once the guard lets it run, answers alike on two `Loopback`s when
-it asks no live query and its queries have the same outcomes on both. -/
-private theorem read_run_congr {U Env α β : Type} {access : Access U}
-    (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
-    (hnow : lb₁.now_ms = lb₂.now_ms) (hrng : lb₁.rngCounter = lb₂.rngCounter)
-    (hcall : lb₁.nextCall = lb₂.nextCall) (hrunCall : lb₁.runCall = lb₂.runCall)
-    (hmint : lb₁.mint = lb₂.mint)
-    (g f : Http.Response → Http.Response) (fmt : Http.Request → Nat → String → Http.Response)
-    (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (a : α) (parsed : Except String β)
-    (h : In U Env α β access → ReadHandlerM RookeryDb RookeryError Http.Response)
-    (hh : ∀ b cap, access.resolve auth = .ok cap →
-      Loopback.NoWatch (HandlerM.run (h { ctx with captures := a, params := b, me := cap })) ∧
-      Loopback.ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
-        (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
-        (HandlerM.run (h { ctx with captures := a, params := b, me := cap }))) :
-    (lb₁.execProgram (RouteM.mapResponse g (RouteM.mapResponse f
-      (match access.resolve auth, parsed with
-        | .ok cap, .ok b =>
-          (HandlerM.answer (Cmd := Cmd) fmt ctx.request
-            (h { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)
-        | .ok _, .error msg => .done (.response (fmt ctx.request 400 msg))
-        | .error (st, msg), _ => .done (.response (fmt ctx.request st msg)))))).2 =
-    (lb₂.execProgram (RouteM.mapResponse g (RouteM.mapResponse f
-      (match access.resolve auth, parsed with
-        | .ok cap, .ok b =>
-          (HandlerM.answer (Cmd := Cmd) fmt ctx.request
-            (h { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)
-        | .ok _, .error msg => .done (.response (fmt ctx.request 400 msg))
-        | .error (st, msg), _ => .done (.response (fmt ctx.request st msg)))))).2 := by
-  cases hres : access.resolve auth with
-  | error e =>
-    simp [Loopback.execProgram, RouteM.mapResponse, Db.Workflow.Of.map, Db.Workflow.Of.bind,
-      RouteResult.mapResponse, RouteResult.answer]
-  | ok cap =>
-    cases parsed with
-    | error msg =>
-      simp [Loopback.execProgram, RouteM.mapResponse, Db.Workflow.Of.map, Db.Workflow.Of.bind,
-        RouteResult.mapResponse, RouteResult.answer]
-    | ok b =>
-      obtain ⟨hnw, hag⟩ := hh b cap hres
-      dsimp only
-      unfold Loopback.execProgram
-      rw [answer_eq_map_answered, read_mapResponse_bind_answer, read_mapResponse_bind_answer]
-      exact Loopback.runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint
-        ((HandlerM.run (h { ctx with captures := a, params := b, me := cap })).map _)
-        (Loopback.NoWatch.map _ hnw) (Loopback.ReadQueriesAgree.map _ hag)
-
-/-- **Read confidentiality of a non-live read route.** Two `Loopback` states serving
-`Web.router config s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall` and `mint` answer a
-`GET` of the route alike, whatever else differs, when for whoever the request authenticates as the
-handler asks no live query and each query it asks has the same outcome on both databases. -/
-private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cred α β : Type}
-    (sub : SubRouter RookeryDb RookeryError Cmd U Env Empty Empty Cred) (name : String)
-    (route : Route α β) (access : Access U)
-    (handle : In U Env α β access → ReadHandlerM RookeryDb RookeryError Http.Response)
-    (policy : Option RoutePolicy)
-    (hmethodOk : route.method = .get ∨ route.method = .head)
-    (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (a : α) (req : Http.Request)
-    (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈
-      (Web.router config s).endpoints)
-    (hpure : sub.auth.resolve.isDb = false)
-    (hget : route.method = .get) (hmethod : req.method = route.method)
-    (hpath : req.path = (sub.under route).path.print a)
-    (hrouter₁ : lb₁.router = Web.router config s) (hrouter₂ : lb₂.router = Web.router config s)
-    (hnow : lb₁.now_ms = lb₂.now_ms) (hrng : lb₁.rngCounter = lb₂.rngCounter)
-    (hcall : lb₁.nextCall = lb₂.nextCall) (hrunCall : lb₁.runCall = lb₂.runCall)
-    (hmint : lb₁.mint = lb₂.mint)
-    (hhandle : ∀ (auth : Option (AuthenticatedAs U)) (b : β) (cap : access.Cap),
-      (∀ u, auth = some u → sub.auth.authenticate (arriving lb₁.now_ms req) = some u) →
-      access.resolve auth = .ok cap →
-      Loopback.NoWatch (HandlerM.run (handle
-        { sub.auth.context {} (arriving lb₁.now_ms req) sub.env with
-          captures := a, params := b, me := cap })) ∧
-      Loopback.ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
-        (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
-        (HandlerM.run (handle
-          { sub.auth.context {} (arriving lb₁.now_ms req) sub.env with
-            captures := a, params := b, me := cap }))) :
-    (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hsend₁ := send_eq_execProgram config s lb₁ req hrouter₁
-  have hsend₂ := send_eq_execProgram config s lb₂ req hrouter₂
-  dsimp only at hsend₁ hsend₂
-  rw [← hnow] at hsend₂
-  rw [hsend₁, hsend₂]
-  change (lb₁.execProgram ((Web.router config s).decide (arriving lb₁.now_ms req))).2 =
-    (lb₂.execProgram ((Web.router config s).decide (arriving lb₁.now_ms req))).2
-  obtain ⟨hpm, hpp, -, -⟩ := Router.prepareRequest_get
-    { req with arrived_ms := if req.arrived_ms == 0 then lb₁.now_ms else req.arrived_ms } (hmethod.trans hget)
-  change (arriving lb₁.now_ms req).method = _ at hpm
-  change (arriving lb₁.now_ms req).path = _ at hpp
-  generalize arriving lb₁.now_ms req = preq at hhandle hpm hpp ⊢
-  have hdecide := (Web.router config s).decide_read_link sub name route access handle policy
-    hmethodOk a preq (router_routesDisjoint config s) hmem (hpm.trans hget.symm) (hpp.trans hpath)
-  rw [hdecide, show (Web.router config s).cors = none from rfl,
-    show (Web.router config s).proxy = {} from rfl]
-  dsimp only
-  have hmut : ((sub.auth.context {} preq sub.env).request.method.isMutating) = false := by
-    rw [show (sub.auth.context {} preq sub.env).request.method = .get from hpm]; rfl
-  obtain ⟨resp, hg⟩ | ⟨auth, hauth, hg⟩ := guard_read_shape sub.auth access.authMode
-    ((policy.or sub.defaultPolicy).getD {}) access.authz sub.formatError
-    (sub.auth.context {} preq sub.env) (sub.auth.extract preq) _ hpure hmut
-  · rw [hg]
-    simp [Loopback.execProgram, RouteM.mapResponse, Db.Workflow.Of.map, Db.Workflow.Of.bind,
-      RouteResult.mapResponse, RouteResult.answer]
-  · rw [hg]
-    exact read_run_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _ _ _ _ _ _ _ _
-      fun b cap => hhandle auth b cap hauth
+Each route's theorem gives `Loopback.read_confidential` the rows the route's query reads. `GET /`
+and `GET /timeline/live` ask a live query, whose token carries the store's commit count, and have
+no theorem here. -/
 
 private theorem postsOf_runQuery_congr (config : Config) (name : String)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
@@ -478,19 +207,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.profile.method := by rfl)
     (hpath : req.path = Web.Routes.profile.path.print slug := by rfl)
-    (hrouter₁ : lb₁.router = Web.router config s := by rfl)
-    (hrouter₂ : lb₂.router = Web.router config s := by rfl)
-    (hnow : lb₁.now_ms = lb₂.now_ms := by rfl)
-    (hrng : lb₁.rngCounter = lb₂.rngCounter := by rfl)
-    (hcall : lb₁.nextCall = lb₂.nextCall := by rfl)
-    (hrunCall : lb₁.runCall = lb₂.runCall := by rfl)
-    (hmint : lb₁.mint = lb₂.mint := by rfl)
-    (hq₁ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₁.runQuery m lb₁.db q =
-        match q.runQuery m lb₁.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
-    (hq₂ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₂.runQuery m lb₂.db q =
-        match q.runQuery m lb₂.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
     (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.members.get name.val = lb₂.db.members.get name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
@@ -499,10 +216,9 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile" Web.Routes.profile .optional Web.profileHandle) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_left _ (List.mem_map_of_mem (by simp [Web.browserSubRouter]))
-  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
-    hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun _ cursor? _ _ _ => ?_
-  dsimp only [Web.profileHandle, AuthScheme.context, Web.browserSubRouter]
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
+  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun _ cursor? _ _ _ => ?_
+  dsimp only [Web.profileHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
@@ -510,8 +226,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
         rcases r with _ | ⟨_, _⟩ <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         rcases r with _ | ⟨_, _⟩ <;> trivial⟩
-    rw [hq₁, hq₂,
-      profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn)]
+    exact alike.runQuery_eq _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
 
 /-! ## Read confidentiality of the timeline, the `/api` reads and a profile's posts -/
 
@@ -557,9 +272,7 @@ private theorem watchTimelineQuery_runQuery_congr (config : Config) (at_s : Int6
       (watchTimelineQuery config at_s n sid cursor?).runQuery m db₂ := by
   unfold watchTimelineQuery
   refine DbM.bind_runQuery_congr ?_ fun holder _ => ?_
-  · unfold Auth.Rows.Sessions.holder
-    exact DbM.bind_runQuery_congr (TableRef.get_congr RookeryDb.sessionsRef sid m hsession) fun r _ => by
-      cases r <;> rfl
+  · exact Auth.Rows.Sessions.holder_runQuery_congr _ RookeryDb.sessionsRef sid _ m hsession
   · split
     · exact DbM.bind_runQuery_congr (timelineQuery_runQuery_congr config n cursor? m h) fun _ _ => rfl
     · rfl
@@ -589,43 +302,27 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
     (hmethod : req.method = Web.Routes.timeline.method := by rfl)
     (hpath : req.path = Web.Routes.timeline.path.print () := by rfl)
-    (hrouter₁ : lb₁.router = Web.router config s := by rfl)
-    (hrouter₂ : lb₂.router = Web.router config s := by rfl)
-    (hnow : lb₁.now_ms = lb₂.now_ms := by rfl)
-    (hrng : lb₁.rngCounter = lb₂.rngCounter := by rfl)
-    (hcall : lb₁.nextCall = lb₂.nextCall := by rfl)
-    (hrunCall : lb₁.runCall = lb₂.runCall := by rfl)
-    (hmint : lb₁.mint = lb₂.mint := by rfl)
-    (hq₁ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₁.runQuery m lb₁.db q =
-        match q.runQuery m lb₁.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
-    (hq₂ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₂.runQuery m lb₂.db q =
-        match q.runQuery m lb₂.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
     (hsee : ∀ me : AuthenticatedAs Web.BrowserUser,
-      (Web.browserAuth s).authenticate (arriving lb₁.now_ms req) = some me →
+      (Web.browserAuth s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
       lb₁.db.sessions.get me.user.session = lb₂.db.sessions.get me.user.session ∧
         SameTimeline me.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
-      (.read "timeline" Web.Routes.timeline .required fun r => do
-        let res ← HandlerM.query
-          (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-        return Web.renderTimelineFragment r.env.settings (Web.viewer r.me) res) ∈
+      (.read "timeline" Web.Routes.timeline .required Web.timelineHandle) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_left _ (List.mem_map_of_mem (by simp [Web.browserSubRouter]))
-  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
-    hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun auth cursor? me hauth hres => ?_
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
+  refine Loopback.read_confidential alike hmem () req hmethod hpath fun auth cursor? me hauth hres => ?_
   cases auth with
   | none => cases hres
   | some me' =>
     cases hres
     obtain ⟨hsession, hsame⟩ := hsee me (hauth me rfl)
-    dsimp only [AuthScheme.context, Web.browserSubRouter]
+    dsimp only [Web.timelineHandle, AuthScheme.context_env, Web.browserSubRouter]
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun _ => trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_)
         fun _ _ => trivial⟩
-    rw [hq₁, hq₂, watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame]
+    exact alike.runQuery_eq _ _ (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
 `timeline_confidential`, for a bot: the two responses are the same if, for whoever the request's
@@ -635,44 +332,28 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
     (hmethod : req.method = Web.Routes.apiTimeline.method := by rfl)
     (hpath : req.path = ((Web.apiSubRouter config s).under Web.Routes.apiTimeline).path.print () := by rfl)
-    (hrouter₁ : lb₁.router = Web.router config s := by rfl)
-    (hrouter₂ : lb₂.router = Web.router config s := by rfl)
-    (hnow : lb₁.now_ms = lb₂.now_ms := by rfl)
-    (hrng : lb₁.rngCounter = lb₂.rngCounter := by rfl)
-    (hcall : lb₁.nextCall = lb₂.nextCall := by rfl)
-    (hrunCall : lb₁.runCall = lb₂.runCall := by rfl)
-    (hmint : lb₁.mint = lb₂.mint := by rfl)
-    (hq₁ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₁.runQuery m lb₁.db q =
-        match q.runQuery m lb₁.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
-    (hq₂ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₂.runQuery m lb₂.db q =
-        match q.runQuery m lb₂.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
     (hsee : ∀ me : AuthenticatedAs Web.BotUser,
-      (Web.apiAuthScheme s).authenticate (arriving lb₁.now_ms req) = some me →
+      (Web.apiAuthScheme s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
       lb₁.db.members.get me.user.name.val = lb₂.db.members.get me.user.name.val ∧
         SameTimeline me.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.apiSubRouter config s).mountEndpoint
-      (.read "api-timeline" Web.Routes.apiTimeline .required fun r => do
-        match ← HandlerM.query
-            (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
-        | .ok posts => return Web.feedJson posts
-        | .error e => return Web.encodeApiError e) ∈ (Web.router config s).endpoints :=
-    List.mem_append_right _ (List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨0, rfl⟩)))
-  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
-    hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun auth cursor? me hauth hres => ?_
+      (.read "api-timeline" Web.Routes.apiTimeline .required Web.apiTimelineHandle) ∈
+      (Web.router config s).endpoints :=
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.apiSubRouter])
+  refine Loopback.read_confidential alike hmem () req hmethod hpath fun auth cursor? me hauth hres => ?_
   cases auth with
   | none => cases hres
   | some me' =>
     cases hres
     obtain ⟨hmember, hsame⟩ := hsee me (hauth me rfl)
-    dsimp only [AuthScheme.context, Web.apiSubRouter]
+    dsimp only [Web.apiTimelineHandle, AuthScheme.context_env, Web.apiSubRouter]
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
         cases r <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         cases r <;> trivial⟩
-    rw [hq₁, hq₂, apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame]
+    exact alike.runQuery_eq _ _ (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
 `profile_confidential`, for the JSON API: if the two databases agree on `slug`'s member row and
@@ -682,37 +363,18 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.apiProfile.method := by rfl)
     (hpath : req.path = ((Web.apiSubRouter config s).under Web.Routes.apiProfile).path.print slug := by rfl)
-    (hrouter₁ : lb₁.router = Web.router config s := by rfl)
-    (hrouter₂ : lb₂.router = Web.router config s := by rfl)
-    (hnow : lb₁.now_ms = lb₂.now_ms := by rfl)
-    (hrng : lb₁.rngCounter = lb₂.rngCounter := by rfl)
-    (hcall : lb₁.nextCall = lb₂.nextCall := by rfl)
-    (hrunCall : lb₁.runCall = lb₂.runCall := by rfl)
-    (hmint : lb₁.mint = lb₂.mint := by rfl)
-    (hq₁ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₁.runQuery m lb₁.db q =
-        match q.runQuery m lb₁.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
-    (hq₂ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₂.runQuery m lb₂.db q =
-        match q.runQuery m lb₂.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
     (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.members.get name.val = lb₂.db.members.get name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.apiSubRouter config s).mountEndpoint
-      (.read "api-profile" Web.Routes.apiProfile .anon fun r => do
-        match Name.ofString? r.captures.text with
-        | none => return Web.jsonError "no such account" 404
-        | some name =>
-          match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-          | .ok (_, posts) => return Web.feedJson posts
-          | .error e => return Web.encodeApiError e) ∈
+      (.read "api-profile" Web.Routes.apiProfile .anon Web.apiProfileHandle) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_right _ (List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨5, rfl⟩)))
-  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
-    hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun _ cursor? _ _ _ => ?_
-  dsimp only [AuthScheme.context, Web.apiSubRouter]
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.apiSubRouter])
+  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun _ cursor? _ _ _ => ?_
+  dsimp only [Web.apiProfileHandle, AuthScheme.context_env, Web.apiSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
@@ -720,10 +382,8 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
         rcases r with _ | ⟨_, _⟩ <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         rcases r with _ | ⟨_, _⟩ <;> trivial⟩
-    rw [hq₁, hq₂,
-      profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn)]
+    exact alike.runQuery_eq _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
 
-open scoped Lanes.Html in
 /-- **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The
 fragment of `slug`'s posts depends on those posts alone: if the two databases agree on them,
 `Loopback.send` produces the exact same `Http.Response`, whatever else differs. -/
@@ -732,35 +392,16 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.profilePosts.method := by rfl)
     (hpath : req.path = Web.Routes.profilePosts.path.print slug := by rfl)
-    (hrouter₁ : lb₁.router = Web.router config s := by rfl)
-    (hrouter₂ : lb₂.router = Web.router config s := by rfl)
-    (hnow : lb₁.now_ms = lb₂.now_ms := by rfl)
-    (hrng : lb₁.rngCounter = lb₂.rngCounter := by rfl)
-    (hcall : lb₁.nextCall = lb₂.nextCall := by rfl)
-    (hrunCall : lb₁.runCall = lb₂.runCall := by rfl)
-    (hmint : lb₁.mint = lb₂.mint := by rfl)
-    (hq₁ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₁.runQuery m lb₁.db q =
-        match q.runQuery m lb₁.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
-    (hq₂ : ∀ {β : Type} (m : Moment) (q : QueryM RookeryDb RookeryError β),
-      lb₂.runQuery m lb₂.db q =
-        match q.runQuery m lb₂.db with | .ok a => .ok a | .error e => .aborted e := by intros; rfl)
+    (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> intros <;> rfl)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
-      (.read "profile-posts" Web.Routes.profilePosts .anon fun r => do
-          match Name.ofString? r.captures.text with
-          | none => return Web.fragment <p>"No such account."</p>
-          | some name =>
-            match ← HandlerM.query (postsOf r.env.config name.val r.params) with
-            | .ok posts => return Web.fragment (Web.Feed posts)
-            | .error _ => return Web.unavailable) ∈
+      (.read "profile-posts" Web.Routes.profilePosts .anon Web.profilePostsHandle) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨14, rfl⟩))
-  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
-    hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun _ cursor? _ _ _ => ?_
-  dsimp only [AuthScheme.context, Web.browserSubRouter]
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
+  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun _ cursor? _ _ _ => ?_
+  dsimp only [Web.profilePostsHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
@@ -768,6 +409,6 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
         cases r <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         cases r <;> trivial⟩
-    rw [hq₁, hq₂, postsOf_runQuery_congr config name.val cursor? _ (hposts name hn)]
+    exact alike.runQuery_eq _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 end Rookery
