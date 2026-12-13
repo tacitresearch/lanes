@@ -213,7 +213,7 @@ def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← LanesTests.ReadRequest.corpusTests) ++ (← LanesTests.Lint.tests)
-      ++ (← LanesTests.New.tests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
+      ++ (← LanesTests.New.tests) ++ (← LanesTests.Dev.walkTests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
       ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks)
       ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests) ++ (← LanesTests.Contention.small)
   let impure := LanesTests.Live.bounded "impure tests" impure

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lean
 import LanesCli.Lint
+import LanesCli.Routes
 import LanesReach.Graph
 
 /-!
@@ -73,6 +74,12 @@ def Access.text : Access → String
   | .role => "login required, role checked"
   | .any => "no login required"
 
+/-- A route's CSRF check, as its policy sets it (`RoutePolicy.csrf`). -/
+inductive Csrf where
+  | checked
+  | off
+  deriving BEq, Repr
+
 /-- One route of a router, read from the router's value. -/
 structure RouteLine where
   /-- The endpoint's name, when it is written as a literal. -/
@@ -81,8 +88,8 @@ structure RouteLine where
   paths : List String
   /-- Who the route serves; `none` when that was not read. -/
   access : Option Access
-  /-- Whether the route's policy checks CSRF; `none` when that was not read. -/
-  csrf : Option Bool := none
+  /-- The route's CSRF check; `none` when that was not read. -/
+  csrf : Option Csrf := none
   deriving BEq, Repr
 
 /-- The line of a route, such as POST `/posts` (`create`): login required, CSRF checked. Its CSRF
@@ -94,8 +101,8 @@ def RouteLine.text (r : RouteLine) : String :=
     | some name => s!" (`{name}`)"
     | none => ""
   let csrf := if ["GET", "HEAD", "OPTIONS"].contains r.method then "" else match r.csrf with
-    | some true => ", CSRF checked"
-    | some false => ", CSRF check off"
+    | some .checked => ", CSRF checked"
+    | some .off => ", CSRF check off"
     | none => ", CSRF not read"
   s!"{r.method} {paths}{name}: {who}{csrf}"
 
@@ -300,8 +307,8 @@ private def routeOf (endpoint : Expr) : MetaM RouteLine := do
     | some policy => do
       match ← field? policy `csrf with
       | some value => pure <| match (← Meta.whnf value).constName? with
-        | some `Bool.true => some true
-        | some `Bool.false => some false
+        | some `Bool.true => some .checked
+        | some `Bool.false => some .off
         | _ => none
       | none => pure none
     | none => pure none
@@ -445,7 +452,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     out := out.push s!"- `{mig.definition}`: {opNames}; {kept}{raw}"
   out := out.push ""
 
-  out := out.push "## 3. Routes"
+  out := out.push Routes.heading
   let routers := returning `Lanes.Http.Router
   let isSub := fun (c : Name) =>
     !(`Lanes.Http.SubRouter).isPrefixOf c && (env.find? c).any (returnsHead env ·.type `Lanes.Http.SubRouter)

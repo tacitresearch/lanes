@@ -102,14 +102,17 @@ def main (args : List String) : IO UInt32 := do
     return (← child.wait)
   | .ok (.routes dir) => Routes.run dir
   | .ok (.dev cfg) =>
-    let exe ← match cfg.exe with
-      | some exe => pure (some exe)
-      | none => do
-        let some text ← Generated.readIfExists "lakefile.toml" | pure none
-        pure (New.packageName text)
-    let some exe := exe | do
+    let lakefile ← Generated.readIfExists "lakefile.toml"
+    let some exe := cfg.exe <|> lakefile.bind New.packageName | do
       IO.eprintln "lanes dev: no `name` in ./lakefile.toml; give the executable with --exe"
       return 1
+    -- A name Lake does not build is said now, not as a build that fails at every save.
+    if let some text := lakefile then
+      let exes := Dev.exeNames text
+      unless exes.contains exe do
+        IO.eprintln s!"lanes dev: ./lakefile.toml declares no executable `{exe}` (it declares \
+          {", ".intercalate (exes.map (s!"`{·}`"))}); give one with --exe"
+        return 1
     Dev.run {} "." exe cfg.appArgs
   | .ok (.check false) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }

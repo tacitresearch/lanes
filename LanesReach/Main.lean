@@ -591,12 +591,12 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             && Receipt.pathText [.lit "api", .lit "posts", .hole "int64"] == "/api/posts/:int64"
             && Receipt.pathText [.lit "files"] true == "/files/*"
             && ({ name := some "home", method := "GET", paths := ["/"], access := some .anon,
-                  csrf := some true } : Receipt.RouteLine).text == "GET `/` (`home`): anonymous"
+                  csrf := some .checked } : Receipt.RouteLine).text == "GET `/` (`home`): anonymous"
             && ({ name := some "hook", method := "POST", paths := ["/a", "/b"],
-                  access := some .required, csrf := some false } : Receipt.RouteLine).text
+                  access := some .required, csrf := some .off } : Receipt.RouteLine).text
                 == "POST `/a`, `/b` (`hook`): login required, CSRF check off"
             && ({ name := some "post", method := "DELETE", paths := ["/p/:int64"],
-                  access := some .optional, csrf := some true } : Receipt.RouteLine).text
+                  access := some .optional, csrf := some .checked } : Receipt.RouteLine).text
                 == "DELETE `/p/:int64` (`post`): login optional, CSRF checked"
             && ({ name := none, method := "?", paths := ["?"], access := none }
                   : Receipt.RouteLine).text == "? `?`: access not read, CSRF not read"),

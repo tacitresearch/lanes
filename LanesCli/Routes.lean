@@ -14,7 +14,7 @@ that section, so there is one reader of a router, and what it prints is what `SP
 
 namespace Lanes.Cli.Routes
 
-/-- The heading of the receipt's section of routes. -/
+/-- The heading of the receipt's section of routes, which `LanesReach/Receipt.lean` writes. -/
 def heading : String := "## 3. Routes"
 
 /-- The lines of the receipt's section of routes, after its heading and up to the next heading:

@@ -25,7 +25,10 @@ it does. The loop (`run`) only looks, sleeps, builds and starts.
   Windows, which cannot replace a file that runs.
 - **An application that exits** by itself is started again after `Config.backoffMs`, doubled at
   each exit up to `Config.backoffMaxMs`; after `Config.exitsMax` exits with no change between, it
-  is left stopped until the next change.
+  is left stopped until the next change. An exit while a change waits to be built is said at once,
+  and the build starts it.
+- **The walk** enters no directory whose name starts with `.` and no link to a directory, and stops
+  past `Config.filesMax` entries or `Config.depthMax` levels, saying which; nothing is served then.
 - **Stopping** sends the application SIGTERM, lets it drain for `Config.stopMs`, then kills it.
   SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0.
 -/
@@ -48,8 +51,10 @@ structure Config where
   exitsMax : Nat := 5
   /-- How long a stopped application may drain before it is killed. -/
   stopMs : Nat := 10000
-  /-- The most files watched; with more, `lanes dev` refuses to start. -/
+  /-- The most files and directories walked; with more, nothing is served. -/
   filesMax : Nat := 20000
+  /-- The deepest directories are nested; deeper, nothing is served. -/
+  depthMax : Nat := 64
   deriving Repr
 
 /-- Whether a file, by its path relative to the application, is watched: none in a directory
@@ -70,6 +75,17 @@ def changes : Snapshot → Snapshot → List String
     else if p < q then p :: changes old ((q, u) :: new)
     else q :: changes ((p, t) :: old) new
 termination_by old new => old.length + new.length
+
+/-- The names of the executables a `lakefile.toml` declares (`[[lean_exe]]`), in order. -/
+def exeNames (lakefile : String) : List String :=
+  let rec go (inExe : Bool) : List String → List String
+    | [] => []
+    | line :: rest =>
+      if line.startsWith "[" then go (line == "[[lean_exe]]") rest
+      else match inExe, New.packageName line with
+        | true, some name => name :: go false rest
+        | _, _ => go inExe rest
+  go false ((lakefile.splitOn "\n").map (·.trimAscii.toString))
 
 /-- What the application is doing. -/
 inductive Phase where
@@ -103,6 +119,16 @@ structure Seen where
   exited : Option UInt32 := none
   deriving DecidableEq, Repr
 
+/-- When an application that exited is started again. -/
+inductive Restart where
+  /-- After this many milliseconds, its backoff. -/
+  | after (ms : Nat)
+  /-- When the change already seen is built. -/
+  | withChange
+  /-- Not before a change: it exited `Config.exitsMax` times with no change between. -/
+  | atChange
+  deriving DecidableEq, Repr
+
 /-- What the loop does next. -/
 inductive Action where
   | nothing
@@ -110,9 +136,8 @@ inductive Action where
   | build
   /-- Start the application again, unchanged. -/
   | start
-  /-- Say that the application exited with this status, and that it starts again after this many
-  milliseconds, or, with `none`, not before a change. -/
-  | exited (code : UInt32) (restartIn : Option Nat)
+  /-- Say that the application exited with this status, and when it starts again. -/
+  | exited (code : UInt32) (restart : Restart)
   deriving DecidableEq, Repr
 
 /-- The wait before the start after the `exits`-th exit: `backoffMs`, doubled at each exit, at most
@@ -120,31 +145,31 @@ inductive Action where
 def backoff (cfg : Config) (exits : Nat) : Nat :=
   min cfg.backoffMaxMs (cfg.backoffMs * 2 ^ min (exits - 1) 32)
 
-/-- One look's step. A change waits to be quiet (`Config.quietMs`, at most `Config.waitMs`) and is
-then built; an exit is started again after its backoff, up to `Config.exitsMax` exits. -/
+/-- One look's step. An exit is said at once, and started again after its backoff, up to
+`Config.exitsMax` exits, or with the change already seen. A change waits to be quiet
+(`Config.quietMs`, at most `Config.waitMs`) and is then built. -/
 def step (cfg : Config) (s : State) (seen : Seen) : State × Action :=
   let pending := match s.pending, seen.changed with
     | some p, true => some { p with last := seen.now }
     | some p, false => some p
     | none, true => some { first := seen.now, last := seen.now }
     | none, false => none
-  match pending with
-  | some p =>
+  match s.phase, seen.exited, pending with
+  | .running, some code, some _ => ({ s with phase := .waiting, pending }, .exited code .withChange)
+  | .running, some code, none =>
+    let exits := s.exits + 1
+    if cfg.exitsMax ≤ exits then
+      ({ phase := .waiting, exits }, .exited code .atChange)
+    else
+      let wait := backoff cfg exits
+      ({ phase := .startAt (seen.now + wait), exits }, .exited code (.after wait))
+  | _, _, some p =>
     if cfg.quietMs ≤ seen.now - p.last || cfg.waitMs ≤ seen.now - p.first then
       ({ phase := .waiting, pending := none, exits := 0 }, .build)
     else ({ s with pending }, .nothing)
-  | none =>
-    match s.phase, seen.exited with
-    | .running, some code =>
-      let exits := s.exits + 1
-      if cfg.exitsMax ≤ exits then
-        ({ phase := .waiting, exits }, .exited code none)
-      else
-        let wait := backoff cfg exits
-        ({ phase := .startAt (seen.now + wait), exits }, .exited code (some wait))
-    | .startAt at_, _ =>
-      if at_ ≤ seen.now then ({ s with phase := .running }, .start) else (s, .nothing)
-    | _, _ => (s, .nothing)
+  | .startAt at_, _, none =>
+    if at_ ≤ seen.now then ({ s with phase := .running }, .start) else (s, .nothing)
+  | _, _, none => (s, .nothing)
 
 /-- After a build: it runs when the build succeeded, else it waits for a change. -/
 def built (ok : Bool) : State :=
@@ -158,29 +183,35 @@ def say (line : String) (error : Bool := false) : IO Unit := do
   out.putStrLn line
   out.flush
 
-/-- Each watched file under `root`, with its modification time: `none` when the walk meets more
-than `Config.filesMax` entries, watched or not. Directories whose names start with `.` are not
-entered, and an entry that vanishes during the walk is left out. -/
-def snapshot (cfg : Config) (root : System.FilePath) : IO (Option Snapshot) := do
+/-- Each watched file under `root`, with its modification time, or why the walk stopped: more
+than `Config.filesMax` entries met, watched or not, or directories nested deeper than
+`Config.depthMax`. Directories whose names start with `.` are not entered, nor is a link to a
+directory, which could loop; an entry that vanishes during the walk is left out. -/
+def snapshot (cfg : Config) (root : System.FilePath) : IO (Except String Snapshot) := do
   let met ← IO.mkRef 0
   let seen ← IO.mkRef (#[] : Array (String × Int))
-  let rec walk (fuel : Nat) (dir : System.FilePath) (rel : String) : IO Bool := do
-    let some entries ← (some <$> dir.readDir) <|> pure none | return true
+  let rec walk (fuel : Nat) (dir : System.FilePath) (rel : String) : ExceptT String IO Unit := do
+    let some entries ← (liftM (some <$> dir.readDir) <|> pure none : IO (Option (Array IO.FS.DirEntry)))
+      | return
     for entry in entries do
       if entry.fileName.startsWith "." then continue
       met.modify (· + 1)
-      if cfg.filesMax < (← met.get) then return false
+      if cfg.filesMax < (← met.get) then
+        throw s!"more than {cfg.filesMax} files and directories under {root}"
       let path := if rel.isEmpty then entry.fileName else s!"{rel}/{entry.fileName}"
-      let some info ← (some <$> entry.path.metadata) <|> pure none | continue
+      let look := fun (read : IO IO.FS.Metadata) => (some <$> read <|> pure none : IO (Option IO.FS.Metadata))
+      let some link ← look entry.path.symlinkMetadata | continue
+      let some info ← look entry.path.metadata | continue
       if info.type == .dir then
+        if link.type == .symlink then continue
         match fuel with
-        | 0 => return false
-        | fuel + 1 => unless ← walk fuel entry.path path do return false
+        | 0 => throw s!"directories nested more than {cfg.depthMax} deep under {root}"
+        | fuel + 1 => walk fuel entry.path path
       else if watched path then
         seen.modify (·.push (path, info.modified.sec * 1000000000 + info.modified.nsec.toNat))
-    return true
-  unless ← walk 64 root "" do return none
-  return some ((← seen.get).qsort (·.1 < ·.1)).toList
+  match ← (walk cfg.depthMax root "").run with
+  | .error why => return .error why
+  | .ok () => return .ok ((← seen.get).qsort (·.1 < ·.1)).toList
 
 /-- SIGINT and SIGTERM, caught: the flag is set at either. Once one has come the waiters are let
 go, so a second ends `lanes dev` at once, as `Lanes.awaitStopSignal` does. -/
@@ -236,9 +267,14 @@ def build (cfg : Config) (flag : IO.Ref Bool) (root : System.FilePath) (exe : St
     until it builds"
   return some false
 
+/-- Where `lake build <exe>` puts the executable, `ext` being the system's extension of one
+(`System.FilePath.exeExtension`: `exe` on Windows, none elsewhere). -/
+def binary (root : System.FilePath) (exe ext : String) : System.FilePath :=
+  root / ".lake" / "build" / "bin" / (if ext.isEmpty then exe else s!"{exe}.{ext}")
+
 def start (root : System.FilePath) (exe : String) (args : List String) : IO Child := do
   let child ← IO.Process.spawn
-    { cmd := (root / ".lake" / "build" / "bin" / exe).toString, args := #["--memory"] ++ args.toArray,
+    { cmd := (binary root exe System.FilePath.exeExtension).toString, args := #["--memory"] ++ args.toArray,
       cwd := root }
   say s!"lanes dev: started {" ".intercalate (exe :: "--memory" :: args)} (pid {child.pid})"
   return child
@@ -246,7 +282,7 @@ def start (root : System.FilePath) (exe : String) (args : List String) : IO Chil
 /-- The loop of `run`, with the running application in `current`: its exit status. -/
 def loop (cfg : Config) (flag : IO.Ref Bool) (current : IO.Ref (Option Child))
     (root : System.FilePath) (exe : String) (args : List String) : IO UInt32 := do
-  let tooMany := s!"lanes dev: more than {cfg.filesMax} files under {root}; nothing is served"
+  let walkStopped := fun (why : String) => s!"lanes dev: {why}; nothing is served"
   let mut files := []
   let mut state : State := { phase := .waiting }
   let mut action := Action.build
@@ -257,22 +293,25 @@ def loop (cfg : Config) (flag : IO.Ref Bool) (current : IO.Ref (Option Child))
       if let some c ← current.get then stop cfg c
       current.set none
       -- The files are looked at before the build, so that a change during it is built after.
-      let some now ← snapshot cfg root | do say (error := true) tooMany; return 1
-      files := now
+      match ← snapshot cfg root with
+      | .ok now => files := now
+      | .error why => say (error := true) (walkStopped why); return 1
       let some ok ← build cfg flag root exe | return 0
       state := built ok
       if ok then current.set (some (← start root exe args))
     | .start => current.set (some (← start root exe args))
-    | .exited code restartIn =>
+    | .exited code restart =>
       current.set none
-      match restartIn with
-      | some ms => say (error := true) s!"lanes dev: the application exited ({code}); starting it in {ms} ms"
-      | none => say (error := true) s!"lanes dev: the application exited ({code}) {cfg.exitsMax} times; \
-          starting it at the next change"
+      say (error := true) <| s!"lanes dev: the application exited ({code}); " ++ match restart with
+        | .after ms => s!"starting it in {ms} ms"
+        | .withChange => "the change is built and started"
+        | .atChange => s!"{cfg.exitsMax} exits with no change, so it starts at the next change"
     | .nothing => pure ()
     IO.sleep cfg.pollMs.toUInt32
     let now ← IO.monoMsNow
-    let some next ← snapshot cfg root | do say (error := true) tooMany; return 1
+    let next ← match ← snapshot cfg root with
+      | .ok next => pure next
+      | .error why => say (error := true) (walkStopped why); return 1
     let changed := changes files next
     if let some path := changed.head? then
       say s!"lanes dev: {path} changed"
