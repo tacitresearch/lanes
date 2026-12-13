@@ -41,12 +41,10 @@ def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
       <script src="/_lanes/live.js" defer="defer"></script>
     </head>
     <body>
-      <main>
-        <h1>"counter"</h1>
-        <div id="counter" live={(Routes.count, live)}>
-          {body}
-        </div>
-      </main>
+      <h1>"counter"</h1>
+      <div id="counter" live={(Routes.count, live)}>
+        {body}
+      </div>
     </body>
   </html>
 

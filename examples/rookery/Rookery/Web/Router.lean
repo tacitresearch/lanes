@@ -77,9 +77,13 @@ def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .unfollowed => prgNotice ctx (Routes.home.link ()) "Not following."
   | .noSuchAccount => prgNotice ctx (Routes.home.link ()) "No such account." true
 
-def renderTimelineFragment (s : Settings) :
+def viewer (me : (Access.required (U := BrowserUser)).Cap) : Viewer :=
+  { csrf := me.csrfToken, name := me.user.name.val }
+
+def renderTimelineFragment (s : Settings) (viewer : Viewer) :
     Except RookeryError (Option (List Post)) → Http.Response
-  | .ok (some posts) => fragment (Feed posts)
+  | .ok (some posts) =>
+    fragment (Feed posts (some viewer))
   | .ok none => notLoggedIn.clearCookie (cookie s "")
   | .error _ => unavailable
 
@@ -260,12 +264,12 @@ def browserSubRouter (config : Config) (s : Settings) :
       .read "timeline" Routes.timeline .required pol fun () cursor? ctx me =>
         RouteM.withQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
-          fun res => return renderTimelineFragment ctx.env.settings res,
+          fun res => return renderTimelineFragment ctx.env.settings (viewer me) res,
       .read "timeline-live" Routes.timelineLive .required pol fun () cursor? ctx me =>
         RouteM.withLiveQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
           (Routes.timelineLive.link ())
-          fun res _ => return renderTimelineFragment ctx.env.settings res,
+          fun res _ => return renderTimelineFragment ctx.env.settings (viewer me) res,
       browserActionEndpoint pol "post" Routes.post bodyForm,
       browserActionEndpoint pol "delete" Routes.delete deleteForm,
       browserActionEndpoint pol "follow" Routes.follow (nameForm .follow),

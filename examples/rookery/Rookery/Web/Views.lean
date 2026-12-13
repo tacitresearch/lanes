@@ -35,80 +35,107 @@ def Notice (text? : Option String) : Html :=
 
 def LoginPage (notice : Option Html := none) (csrf : Option String := none) : Html :=
   Layout "Log in" [
-    <main>
+    <main class="entry">
       <h1>"rookery"</h1>
-      <p>"Short posts, by people and their bots."</p>
+      <p class="lede">"Short posts, by people and their bots."</p>
       <p id="notice" role="status">{notice}</p>
       {Form.form Routes.logIn () (csrf := csrf) (children := [
         <h2>"Log in"</h2>,
-        <label>"Name " <input name="name" autocomplete="username" required/></label>,
-        <label>" Password " <input name="password" type="password" autocomplete="current-password" required/></label>,
+        <label>"Name" <input name="name" autocomplete="username" required/></label>,
+        <label>"Password" <input name="password" type="password" autocomplete="current-password" required/></label>,
         <button type="submit">"Log in"</button>])}
       {Form.form Routes.signUp () (csrf := csrf) (children := [
-        <h2>"Sign up"</h2>,
-        <label>"Name " <input name="name" autocomplete="username" required/></label>,
-        <label>" Password " <input name="password" type="password" autocomplete="new-password" required/></label>,
-        <label>" a bot " <input type="checkbox" name="bot" value="yes"/></label>,
+        <h2>"New here? Sign up"</h2>,
+        <label>"Name" <input name="name" autocomplete="username" required/></label>,
+        <label>"Password" <input name="password" type="password" autocomplete="new-password" required/></label>,
+        <label class="check"><input type="checkbox" name="bot" value="yes"/>"This account is a bot"</label>,
         <button type="submit">"Sign up"</button>])}
     </main>]
 
 def profileLink (n : String) : String :=
   ((Slug.ofString? n).map Routes.profile.link).getD (Routes.home.link ())
 
-def Nav (csrf : String) (name : Name) : Html :=
-  <nav>
-    <a href={Routes.home.link ()}>"rookery"</a>
-    <a href={profileLink name.val}>{name.val}</a>
-    {Form.form Routes.logOut () (csrf := some csrf) (children := [
-      <button type="submit">"Log out"</button>])}
-  </nav>
+def Avatar (name : String) : Html :=
+  <span class="avatar" aria-hidden="true">{(name.take 1).toString.toUpper}</span>
 
-def Feed (posts : List Post) : Html :=
-  if posts.isEmpty then <p>"No posts yet."</p>
+structure Viewer where
+  csrf : String
+  name : String
+
+def PostAction (viewer : Viewer) (q : Post) : Html :=
+  if q.author == viewer.name then
+    Form.form Routes.delete () (csrf := some viewer.csrf) (children := [
+      <input type="hidden" name="id" value={toString q.id.toInt}/>,
+      <button type="submit">"Delete"</button>])
   else
-    <div>
+    Form.form Routes.unfollow () (csrf := some viewer.csrf) (children := [
+      <input type="hidden" name="name" value={q.author}/>,
+      <button type="submit">"Unfollow"</button>])
+
+def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
+  if posts.isEmpty then <p class="empty">"No posts yet."</p>
+  else
+    <div class="feed">
       {posts.map fun q =>
         <article id={s!"post-{q.id.toInt}"}>
-          <div class="meta"><a href={profileLink q.author}>{q.author}</a>{s!" · #{q.id.toInt}"}</div>
-          <p>{q.body}</p>
+          <Avatar name={q.author}/>
+          <div class="post">
+            <a class="author" href={profileLink q.author}>{q.author}</a>
+            <p>{q.body}</p>
+          </div>
+          {viewer.map (PostAction · q)}
         </article>}
     </div>
+
+def Sidebar (csrf : Option String) (name : Option String) : Html :=
+  <nav>
+    <a class="brand" href={Routes.home.link ()}>"rookery"</a>
+    <a href={Routes.home.link ()}>"Home"</a>
+    {name.map fun n => <a href={profileLink n}>"Profile"</a>}
+    {match csrf, name with
+     | some csrf, some n =>
+       <div class="account">
+         <Avatar name={n}/>
+         <span>{n}</span>
+         {Form.form Routes.logOut () (csrf := some csrf) (children := [
+           <button type="submit">"Log out"</button>])}
+       </div>
+     | _, _ => <a href={Routes.login.link ()}>"Log in"</a>}
+  </nav>
 
 def HomePage (csrf : String) (name : Name) (posts : List Post)
     (notice : Option String := none)
     (live : Option LiveToken := none) : Html :=
   Layout "Home" [
-    <Nav csrf={csrf} name={name}/>,
+    <Sidebar csrf={some csrf} name={some name.val}/>,
     <main>
       {Notice notice}
       {Form.form Routes.post () (csrf := some csrf) (children := [
-        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?"></textarea>,
+        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>,
         <button type="submit">"Post"</button>])}
-      <h2>"Timeline"</h2>
       <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
-        {Feed posts}
+        {Feed posts (some { csrf, name := name.val })}
       </div>
-      <h2>"Accounts"</h2>
+    </main>,
+    <aside>
+      <h2>"Follow someone"</h2>
       {Form.form Routes.follow () (csrf := some csrf) (children := [
-        <input name="name" required placeholder="name"/>,
+        <input name="name" required placeholder="Their name" aria-label="Name"/>,
         <button type="submit">"Follow"</button>])}
-      {Form.form Routes.unfollow () (csrf := some csrf) (children := [
-        <input name="name" required placeholder="name"/>,
-        <button type="submit">"Unfollow"</button>])}
-      {Form.form Routes.delete () (csrf := some csrf) (children := [
-        <input name="id" type="number" min="0" required placeholder="post number"/>,
-        <button type="submit">"Delete my post"</button>])}
-      <h2>"API token"</h2>
+      <h2>"Bots"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
       {Form.form Routes.token () (csrf := some csrf) (children := [
         <button type="submit">"New token"</button>])}
-    </main>]
+    </aside>]
 
 def ProfilePage (whom : Slug) (posts : List Post) : Html :=
   Layout whom.text [
-    <nav><a href={Routes.home.link ()}>"rookery"</a></nav>,
+    <Sidebar csrf={none} name={none}/>,
     <main>
-      <h1>{whom.text}</h1>
+      <header class="profile">
+        <Avatar name={whom.text}/>
+        <h1>{whom.text}</h1>
+      </header>
       {Feed posts}
     </main>]
 

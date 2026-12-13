@@ -642,7 +642,7 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
       (.read "timeline" Web.Routes.timeline .required (some (Web.browserPolicy s)) fun () cursor? ctx me =>
         RouteM.withQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
-          fun res => return Web.renderTimelineFragment ctx.env.settings res) ∈
+          fun res => return Web.renderTimelineFragment ctx.env.settings (Web.viewer me) res) ∈
       (Web.router config s).endpoints :=
     List.mem_append_left _ (List.mem_append_right _
       (List.mem_map_of_mem (by simp [Web.browserSubRouter])))

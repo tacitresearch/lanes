@@ -116,7 +116,7 @@ def Layout (title : String) (prefs : SessionPrefs) (body : Html) : Html :=
         <a class="brand" href={Routes.home.link ()}>"Lorem Ipsum"</a>
         <nav><a href={Routes.about.link ()}>"About"</a></nav>
         <form route={Routes.theme}>
-          <button type="submit">{s!"{prefs.theme.toggle.name} theme"}</button>
+          <button type="submit">{s!"{prefs.theme.toggle.name.capitalize} theme"}</button>
         </form>
       </header>
       <main>{body}</main>

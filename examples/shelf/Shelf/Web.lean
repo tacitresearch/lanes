@@ -94,6 +94,9 @@ def script : String :=
 
 /-! ## Pages -/
 
+def stylesheet : Http.Static.Asset :=
+  Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
+
 def csrf (s : Settings) (who : Member) : Html :=
   <input type="hidden" name="csrf" value={Auth.formToken s.keys who}/>
 
@@ -101,7 +104,9 @@ def Layout (children : List Html) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
+      <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>"Shelf"</title>
+      <link rel="stylesheet" href={stylesheet.url}/>
       <script src={Routes.script.link ()}></script>
     </head>
     <body>
@@ -111,15 +116,20 @@ def Layout (children : List Html) : Html :=
   </html>
 
 def SignedOut (s : Settings) : Html :=
-  Layout [<p>{s.providers.map fun p => <a href={s!"/sign-in/{p}"}>{s!"Sign in with {p}"}</a>}</p>]
+  Layout [
+    <h2>"Files your team can reach"</h2>,
+    <p>"Sign in to upload a file and to see what is on the shelf."</p>,
+    <div class="providers">
+      {s.providers.map fun p => <a class="button" href={s!"/sign-in/{p}"}>{s!"Sign in with {p}"}</a>}
+    </div>]
 
 def ShelfPage (s : Settings) (who : Member) (files : List Upload) (at_s : Nat) : Html :=
   Layout [
-    <ul>
+    <ul class="files">
       {files.map fun u =>
         <li>
           <a href={link s u.id at_s}>{s!"File {u.id.toInt}"}</a>
-          {s!", {(u.size.getD 0).toInt} bytes "}
+          <span class="size">{s!"{(u.size.getD 0).toInt} bytes"}</span>
           {if u.owner == who then
             <form method="post" action={Routes.delete.link (u.id.toInt.toNat, ())}>
               {csrf s who}
@@ -198,7 +208,8 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
           | .answer (.oauth _) | .unknown => pure none
         return onOutcome s (← Http.RouteM.runCmd (.act (.seen who.user (Int64.ofNat file) size))),
       .write "delete" Routes.delete .required none fun (file, ()) () ctx who => do
-        return onOutcome s (← Http.RouteM.runCmd (.act (.delete who.user (Int64.ofNat file))))
+        return onOutcome s (← Http.RouteM.runCmd (.act (.delete who.user (Int64.ofNat file)))),
+      .static "assets" [stylesheet]
     ]
   }
   let authSub := (OAuth.subRouter signIn

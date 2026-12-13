@@ -24,6 +24,7 @@ Commands (the top-level write transactions):
   - POST `/files` (`begin`): login required
   - POST `/files/:nat/uploaded` (`uploaded`): login required
   - POST `/files/:nat/delete` (`delete`): login required
+  - GET `/style.css` (`assets`): no login required
   - GET `/sign-in/:any`: no login required
   - GET `/sign-in/:any/callback`: no login required
   - Auth scheme in `Shelf.router`: `Shelf.shelfAuth`

@@ -1,0 +1,107 @@
+:root {
+  --bg: #ffffff;
+  --text: #1f1e1d;
+  --muted: #73726c;
+  --line: #e8e6e1;
+  --fill: #f4f3ef;
+  --danger: #b3392c;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1f1e1d;
+    --text: #eeede8;
+    --muted: #a3a199;
+    --line: #383734;
+    --fill: #2c2b28;
+    --danger: #ee8a7c;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 0.9375rem/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2 { margin: 0; font-size: inherit; font-weight: 600; }
+
+a { color: inherit; text-decoration-color: var(--line); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: currentColor; }
+
+button, .button {
+  display: inline-block;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: 500 0.875rem/1.5 var(--sans);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button:hover, .button:hover { background: var(--fill); }
+
+input:not([type="hidden"], [type="file"], [type="checkbox"]), textarea {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+::placeholder { color: var(--muted); opacity: 1; }
+
+:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+
+h1 { padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); }
+
+#lines, #say { width: 100%; max-width: 46rem; margin: 0 auto; }
+
+#lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#lines li {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 0.45rem 0.85rem;
+  border-radius: 12px;
+  background: var(--fill);
+  overflow-wrap: anywhere;
+}
+
+#lines:empty::before { margin: auto; color: var(--muted); content: "No lines yet."; }
+
+#say {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: calc(100% - 3rem);
+  max-width: 43rem;
+  margin-bottom: 1.5rem;
+  padding: 0.4rem 0.4rem 0.4rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+#say:focus-within { border-color: var(--muted); }
+#say input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; }
+#say button { border-color: transparent; background: var(--text); color: var(--bg); }
+#say button:hover { opacity: 0.85; }
