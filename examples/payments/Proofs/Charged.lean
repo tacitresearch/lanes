@@ -35,6 +35,9 @@ theorem paidMonotonic_trans {a b c : ShopDb}
   obtain ⟨o₂, hget₂, hpaid₂, hamt₂⟩ := hbc id o₁ hget₁ hpaid₁
   exact ⟨o₂, hget₂, hpaid₂, hamt₂.trans hamt₁⟩
 
+theorem idWell_of_allKeyed {db : ShopDb} (hK : AllKeyed db) : Queue.IdWell charges db :=
+  fun id raw h => (hK id raw (by simpa [charges_ref, ShopDb.chargesRef_getMap] using h)).1
+
 private def StepPost (db db' : ShopDb) : Prop :=
   ShopInv db' ∧
     (∀ run work, HasCharge run work db → HasCharge run work db') ∧
@@ -47,40 +50,12 @@ private theorem stepPost_trans {a b c : ShopDb}
     (hab : StepPost a b) (hbc : StepPost b c) : StepPost a c :=
   ⟨hbc.1, fun r w h => hbc.2.1 r w (hab.2.1 r w h), paidMonotonic_trans hab.2.2 hbc.2.2⟩
 
-private theorem replace_orders_wp {db : ShopDb} {o : Order} {m : Moment}
-    {P : Unit → ShopDb → Prop}
-    (hP : ∀ m',
-      (∀ id o', m'.get id = some o' → ∃ o₀, db.orders.get id = some o₀) →
-      P () { db with orders := m' }) :
-    (ShopDb.ordersRef.replace_ (E := ShopError) o).wp P m db := by
-  rw [TableRef.wp_replace_, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
-  have hclash : ShopDb.ordersRef.clashes db.orders o = false :=
-    TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
-  have hkey : ShopDb.ordersRef.codec.keyOf o = o.id := rfl
-  rw [hclash, hkey]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  apply hP
-  intro id o' hget
-  rw [TableMap.get_update_snd] at hget
-  by_cases hkeq : id = o.id
-  · subst hkeq
-    simp only [beq_self_eq_true, ↓reduceIte, Option.map_eq_some_iff] at hget
-    obtain ⟨ox, hcur, _⟩ := hget
-    exact ⟨ox, hcur⟩
-  · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-    exact ⟨o', hget⟩
-
 private theorem replace_orders_stepPost {db : ShopDb} {k : Int64} {o o' : Order} {m : Moment}
     (hInv : ShopInv db) (hget : db.orders.get k = some o) (hid : o'.id = k)
     (hpaid : o.status = .paid → o'.status = .paid ∧ o'.amount = o.amount) :
     (ShopDb.ordersRef.replace_ (E := ShopError) o').wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
-  rw [TableRef.wp_replace_, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
-  have hclash : ShopDb.ordersRef.clashes db.orders o' = false :=
-    TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
-  have hkey : ShopDb.ordersRef.codec.keyOf o' = o'.id := rfl
-  rw [hclash, hkey]
-  simp only [Bool.false_eq_true, ↓reduceIte]
+  db_wp [ShopDb.ordersRef_codec, orders.keyOf_eq]
   refine ⟨⟨hK, ?_, ?_⟩, fun _ _ h => h, ?_⟩
   · intro id ox hg
     rw [TableMap.get_update_snd] at hg
@@ -110,57 +85,6 @@ private theorem replace_orders_stepPost {db : ShopDb} {k : Int64} {o o' : Order}
     · refine ⟨op, ?_, hp, rfl⟩
       rw [TableMap.get_update_snd]
       simp [beq_eq_false_iff_ne.mpr hkeq, hg]
-
-private theorem update_charges_preserves {db : ShopDb} {id : Int64} {r' : JobRow}
-    (hkey : r'.id = id)
-    (hcur : ∃ r, db.charges.get id = some r)
-    (hRow : ∀ j, charges.decodeJobRow r' = some j → Keyed j ∧ j.id = id ∧ j.work.order = id)
-    (hCh : ∀ r₀ j₀, db.charges.get id = some r₀ → charges.decodeJobRow r₀ = some j₀ →
-      ∃ j', charges.decodeJobRow r' = some j' ∧ j'.id = j₀.id ∧ j'.work = j₀.work ∧
-        (j₀.every_ms = 0 → j'.runs = j₀.runs))
-    (hInv : ShopInv db) :
-    StepPost db (ShopDb.chargesRef.setMap db (db.charges.update id (fun _ => r')).2) := by
-  obtain ⟨hK, hC, hO⟩ := hInv
-  refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
-  · intro k r hget
-    simp only [ShopDb.chargesRef_setMap] at hget
-    rw [TableMap.get_update_snd] at hget
-    by_cases hkeq : k = id
-    · subst hkeq
-      obtain ⟨r₀, hr₀⟩ := hcur
-      simp only [beq_self_eq_true, ↓reduceIte, hr₀, Option.map_some, Option.some.injEq] at hget
-      subst hget
-      exact ⟨hkey, hRow⟩
-    · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-      exact hK k r hget
-  · intro k o hget
-    simp only [ShopDb.chargesRef_setMap] at hget
-    obtain ⟨r₀, j₀, hcg, hdec, hid, hord⟩ := hC k o hget
-    by_cases hkeq : k = id
-    · subst hkeq
-      obtain ⟨j', hdec', hid', hwork', -⟩ := hCh r₀ j₀ hcg hdec
-      refine ⟨r', j', ?_, hdec', hid'.trans hid, by rw [hwork', hord]⟩
-      simp only [ShopDb.chargesRef_setMap]; rw [TableMap.get_update_snd]; simp [hcg]
-    · refine ⟨r₀, j₀, ?_, hdec, hid, hord⟩
-      simp only [ShopDb.chargesRef_setMap]; rw [TableMap.get_update_snd]
-      simp [beq_eq_false_iff_ne.mpr hkeq, hcg]
-  · intro k o hget
-    simp only [ShopDb.chargesRef_setMap] at hget
-    exact hO k o hget
-  · intro run work ⟨r₀, j₀, hcg, hdec, hid, hwork, hruns⟩
-    by_cases hkeq : run.job = id
-    · subst hkeq
-      have hev : j₀.every_ms = 0 := ((hK run.job r₀ hcg).2 j₀ hdec).1.2
-      obtain ⟨j', hdec', hid', hwork', hruns'⟩ := hCh r₀ j₀ hcg hdec
-      refine ⟨r', j', ?_, hdec', hid'.trans hid, hwork'.trans hwork, (hruns' hev).trans hruns⟩
-      simp only [ShopDb.chargesRef_setMap]; rw [TableMap.get_update_snd]; simp [hcg]
-    · refine ⟨r₀, j₀, ?_, hdec, hid, hwork, hruns⟩
-      simp only [ShopDb.chargesRef_setMap]; rw [TableMap.get_update_snd]
-      simp [beq_eq_false_iff_ne.mpr hkeq, hcg]
-  · intro k o hget hp
-    refine ⟨o, ?_, hp, rfl⟩
-    simp only [ShopDb.chargesRef_setMap]
-    exact hget
 
 private theorem onChargeFinished_preserves_all (config : Config) (e : Ending Charge)
     (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
@@ -202,136 +126,21 @@ private theorem onChargeAnswered_preserves_all (j : Job Charge) (a : Stripe.Answ
       dsimp only
       exact replace_orders_stepPost hInv hget (hInv.2.2 j.work.order o hget) (fun hp => ⟨hp, rfl⟩)
 
-/-- Whatever ending `onChargeFinished` is told of, it keeps what held after the write. -/
-private theorem told_preserves (config : Config) (out : Option (Job Charge))
-    (r : JobRow) (m : Moment) (db db₁ : ShopDb) (hpost₁ : StepPost db db₁)
-    (hout : ∀ j, out = some j → HasCharge j.run j.work db₁) :
-    charges.ToldWp (onChargeFinished config) r
-      (fun db' => StepPost db db' ∧
-        (∀ j, out = some j → HasCharge j.run j.work db')) m db₁ :=
-  Queue.ToldWp.of_wp charges ⟨hpost₁, hout⟩ fun e =>
-    DbM.wp_mono (onChargeFinished_preserves_all config e m db₁ hpost₁.1)
-      fun _ _ hpost₂ =>
-        ⟨stepPost_trans hpost₁ hpost₂, fun j h => hpost₂.2.1 _ _ (hout j h)⟩
-
-private theorem claim_preserves_all (config : Config) (id now_ms : Int64) (m : Moment) (db : ShopDb)
-    (hInv : ShopInv db) :
-    (charges.claim (E := ShopError) config.jobs (onChargeFinished config) id now_ms).wp
-      (fun out db' => StepPost db db' ∧
-        (∀ j, out = some j → HasCharge j.run j.work db')) m db := by
-  refine charges.wp_claim config.jobs (onChargeFinished config) id now_ms _ m db
-    ⟨stepPost_refl hInv, fun _ h => by cases h⟩ ?_ ?_
-  · intro raw j hget hdec _ noteVal
-    simp only [charges_ref, ShopDb.chargesRef_getMap] at hget ⊢
-    intro _ _
-    obtain ⟨⟨hjk, hjevery⟩, hjid, hjord⟩ := (hInv.1 id raw hget).2 j hdec
-    obtain ⟨hcid, hckey, hcwork, hcev, hcruns⟩ := Queue.claimed_fields config.jobs now_ms j
-    let j' := { config.jobs.claimed now_ms j with note := noteVal }
-    let r' := charges.encodeJobRow j'
-    have hrid : r'.id = id := by simp [r', Queue.encodeJobRow, j', hcid, hjid]
-    have hhas0 : HasCharge j.run j.work db :=
-      ⟨raw, j, by simp [Job.run, hjid, hget], hdec, rfl, rfl, rfl⟩
-    have hrun_eq : j'.run = j.run := by simp [Job.run, j', hcid, hcruns]
-    have hwork_eq : j'.work = j.work := by simp [j', hcwork]
-    have hpost₁ := update_charges_preserves (db := db) (id := id) (r' := r') hrid ⟨raw, hget⟩
-      (fun j₂ hj₂ => by
-        rw [charges.decodeJobRow_encodeJobRow, Option.some.injEq] at hj₂; subst hj₂
-        exact ⟨⟨by simp [j', hckey, hcwork, hjk], by simp [j', hcev, hjevery]⟩,
-          by simp [j', hcid, hjid], by simp [j', hcwork, hjord]⟩)
-      (fun r₀ j₀ hr₀ hj₀ => by
-        rw [hget, Option.some.injEq] at hr₀; subst hr₀
-        rw [hdec, Option.some.injEq] at hj₀; subst hj₀
-        exact ⟨j', charges.decodeJobRow_encodeJobRow j',
-          by simp [j', hcid], by simp [j', hcwork], fun _ => by simp [j', hcruns]⟩)
-      hInv
-    have hrid' : r'.id = id := hrid
-    simp only [r', j'] at hrid'
-    rw [hrid']
-    refine told_preserves config _ _ m db _ hpost₁ ?_
-    intro jOut hjOut
-    split at hjOut
-    · cases hjOut
-      exact Eq.subst (motive := fun w => HasCharge j'.run w _) hwork_eq.symm
-        (Eq.subst (motive := fun rn => HasCharge rn j.work _) hrun_eq.symm (hpost₁.2.1 j.run j.work hhas0))
-    · cases hjOut
-  · intro raw hget hdec hpend noteVal _
-    simp only [charges_ref, ShopDb.chargesRef_getMap] at hget ⊢
-    intro _ _
-    have hraw_id : raw.id = id := (hInv.1 id raw hget).1
-    let dl : JobRow := { raw with status := Jobs.Status.failed.code, lease := raw.lease + 1, note := noteVal }
-    have hdl_none : charges.decodeJobRow dl = none :=
-      charges.decodeJobRow_poison_deadLetter raw Jobs.Status.failed.code (raw.lease + 1) noteVal hpend.1 hdec
-    have hpost₁ := update_charges_preserves (db := db) (id := id) (r' := dl) hraw_id ⟨raw, hget⟩
-      (fun j₂ hj₂ => by rw [hdl_none] at hj₂; cases hj₂)
-      (fun r₀ j₀ hr₀ hj₀ => by
-        rw [hget, Option.some.injEq] at hr₀; subst hr₀
-        rw [hdec] at hj₀; cases hj₀)
-      hInv
-    have hdl_id : dl.id = id := hraw_id
-    rw [hdl_id]
-    exact told_preserves config none _ m db _ hpost₁ (fun _ h => by cases h)
-
-private theorem finishWith_preserves_all (config : Config) (id lease now_ms : Int64) (v : Verdict)
-    (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
-    (charges.finishWith (E := ShopError) config.jobs (onChargeFinished config)
-      id lease now_ms v).wp (fun _ db' => StepPost db db') m db := by
-  have hstep : ∀ (raw : JobRow) (j : Job Charge) (noteVal : String),
-      db.charges.get id = some raw → charges.decodeJobRow raw = some j →
-      let j' := { config.jobs.finished now_ms j v with note := noteVal }
-      let rf := charges.encodeJobRow j'
-      let db₁ := ShopDb.chargesRef.setMap db (db.charges.update rf.id (fun _ => rf)).2
-      StepPost db db₁ := by
-    intro raw j noteVal hget hdec
-    obtain ⟨⟨hjk, hjevery⟩, hjid, hjord⟩ := (hInv.1 id raw hget).2 j hdec
-    obtain ⟨hfid, hfkey, hfwork, hfev, hfruns⟩ := Queue.finished_fields config.jobs now_ms j v
-    let j' := { config.jobs.finished now_ms j v with note := noteVal }
-    let rf := charges.encodeJobRow j'
-    have hrid : rf.id = id := by simp [rf, Queue.encodeJobRow, j', hfid, hjid]
-    have hpost₁ := update_charges_preserves (db := db) (id := id) (r' := rf) hrid ⟨raw, hget⟩
-      (fun j₂ hj₂ => by
-        rw [charges.decodeJobRow_encodeJobRow, Option.some.injEq] at hj₂; subst hj₂
-        exact ⟨⟨by simp [j', hfkey, hfwork, hjk], by simp [j', hfev, hjevery]⟩,
-          by simp [j', hfid, hjid], by simp [j', hfwork, hjord]⟩)
-      (fun r₀ j₀ hr₀ hj₀ => by
-        rw [hget, Option.some.injEq] at hr₀; subst hr₀
-        rw [hdec, Option.some.injEq] at hj₀; subst hj₀
-        exact ⟨j', charges.decodeJobRow_encodeJobRow j',
-          by simp [j', hfid], by simp [j', hfwork], fun hev => by simp [j', hfruns hev]⟩)
-      hInv
-    simpa [j', rf, hrid] using hpost₁
-  refine charges.wp_finishWith config.jobs (onChargeFinished config) id lease now_ms v _ m db
-    (stepPost_refl hInv) ?_
-  · intro raw j hget hdec _ noteVal _ _
-    simp only [charges_ref, ShopDb.chargesRef_getMap] at hget ⊢
-    intro _
-    have hpost₁ := hstep raw j noteVal hget hdec
-    exact Queue.ToldWp.of_wp charges (post := fun db' => StepPost db db') hpost₁ fun e =>
-      DbM.wp_mono (onChargeFinished_preserves_all config e m _ hpost₁.1)
-        fun _ _ hpost₂ => stepPost_trans hpost₁ hpost₂
-
 private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment) (db : ShopDb)
     (hInv : ShopInv db) :
     (addOrder now_ms order amount).wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
   unfold addOrder
-  rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
+  db_wp [ShopDb.ordersRef_codec, orders.keyOf_eq]
   cases hget : db.orders.get order with
-  | some _ => dsimp only; db_wp; exact stepPost_refl ⟨hK, hC, hO⟩
+  | some _ => db_wp; exact stepPost_refl ⟨hK, hC, hO⟩
   | none =>
-    dsimp only
-    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_insert, ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
-    have hnotcon : db.orders.contains order = false := by simp [TableMap.contains, hget]
-    have hclash : ShopDb.ordersRef.clashes db.orders { id := order, amount, status := .placed, stripeChargeId := none } = false :=
-      TableRef.clashes_eq_false_of_no_unique (t := ShopDb.ordersRef) (by decide) _ _
-    have hkey : ShopDb.ordersRef.codec.keyOf { id := order, amount, status := .placed, stripeChargeId := none } = order := rfl
-    rw [hclash, hkey]
-    simp only [Bool.false_eq_true, ↓reduceIte, TableMap.insert, hnotcon]
-    rw [DbM.bind_eq, DbM.wp_bind]
+    db_wp [ShopDb.ordersRef_codec, orders.keyOf_eq, TableMap.insert_of_get_none hget, true_implies,
+      not_true_eq_false, false_implies]
     refine charges.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
-    intro jNew rNew
-    simp only [charges_ref, ShopDb.chargesRef_getMap, ShopDb.chargesRef_setMap]
-    intro _ hcon
-    simp only [TableMap.insert, hcon, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wp_pure]
+    intro jNew rNew _ hcon
+    db_wp [charges_ref]
+    rw [TableMap.insert_of_get_none (by simpa [TableMap.contains] using hcon)]
     have hgetChNone : db.charges.get order = none := by
       cases hg : db.charges.get order with
       | none => rfl
@@ -351,8 +160,7 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
       rw [TableMap.get_upsert] at hg
       by_cases heq : id = order
       · subst heq
-        refine ⟨rNew, jNew, ?_, charges.decodeJobRow_encodeJobRow jNew, rfl, rfl⟩
-        rw [TableMap.get_upsert]; simp [rNew, jNew]
+        exact ⟨rNew, jNew, by simp [rNew], charges.decodeJobRow_encodeJobRow jNew, rfl, rfl⟩
       · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hg
         obtain ⟨r₀, j₀, hcg, hdec, hid, hord⟩ := hC id o hg
         refine ⟨r₀, j₀, ?_, hdec, hid, hord⟩
@@ -430,26 +238,6 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
       rw [DbM.pure_eq, DbM.wp_pure]
       exact hpost
 
-/-- A round's claims keep the shop's invariant, every charge, and paid-order monotonicity. -/
-private theorem claimEach_preserves_all (config : Config) (now_ms : Int64) :
-    ∀ (ids : List Int64) (m : Moment) (db : ShopDb), ShopInv db →
-      (Lease.claimEach (E := ShopError) charges config.jobs (onChargeFinished config) now_ms ids).wp
-        (fun _ db' => StepPost db db') m db
-  | [], m, db, hInv => by
-    unfold Lease.claimEach
-    rw [DbM.pure_eq, DbM.wp_pure]
-    exact stepPost_refl hInv
-  | id :: ids, m, db, hInv => by
-    unfold Lease.claimEach
-    rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (claim_preserves_all config id now_ms m db hInv) ?_
-    intro _ db₁ ⟨hpost₁, _⟩
-    rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (claimEach_preserves_all config now_ms ids m db₁ hpost₁.1) ?_
-    intro _ db₂ hpost₂
-    rw [DbM.pure_eq, DbM.wp_pure]
-    exact stepPost_trans hpost₁ hpost₂
-
 /-- **Every router or CLI command of the shop keeps its invariant, every charge, and paid orders.** -/
 private theorem cmdHandler_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
     (db : ShopDb) (hInv : ShopInv db) :
@@ -458,43 +246,76 @@ private theorem cmdHandler_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
   | place key order amount => exact placeOrder_preserves_all key order amount m db hInv
   | webhook w => exact webhookTxn_preserves_all w m db hInv
 
+/-- A charge row written again in place keeps the shop's invariant, every charge and paid
+orders. -/
+private theorem reworked_stepPost {db : ShopDb} {t' : TableMap Int64 JobRow} (hInv : ShopInv db)
+    (h : charges.Reworked db.charges t') : StepPost db { db with charges := t' } := by
+  obtain ⟨hK, hC, hO⟩ := hInv
+  obtain ⟨id, raw, r', hget, hrid, rfl, hrel⟩ := h
+  have hfwd : ∀ j, charges.decodeJobRow raw = some j →
+      ∃ j', charges.decodeJobRow r' = some j' ∧ j.Same j' := by
+    intro j hj
+    rw [hj] at hrel
+    generalize charges.decodeJobRow r' = d at hrel
+    cases hrel with | some hs => exact ⟨_, rfl, hs⟩
+  have hbwd : ∀ j', charges.decodeJobRow r' = some j' →
+      ∃ j, charges.decodeJobRow raw = some j ∧ j.Same j' := by
+    intro j' hj'
+    rw [hj'] at hrel
+    generalize charges.decodeJobRow raw = d at hrel
+    cases hrel with | some hs => exact ⟨_, rfl, hs⟩
+  have hgetu : ∀ k, (db.charges.update id fun _ => r').2.get k =
+      if k = id then some r' else db.charges.get k := by
+    intro k
+    rw [TableMap.get_update_snd]
+    by_cases hk : k = id <;> simp [hk, hget]
+  refine ⟨⟨fun k r hg => ?_, fun k o hg => ?_, hO⟩,
+    fun run work ⟨r₀, j₀, hg, hdec, hid, hwork, hruns⟩ => ?_, fun k o hg hp => ⟨o, hg, hp, rfl⟩⟩
+  · change (db.charges.update id fun _ => r').2.get k = some r at hg
+    rw [hgetu] at hg
+    split at hg
+    · next hk =>
+      subst hk
+      obtain rfl := Option.some.inj hg
+      refine ⟨hrid, fun j' hj' => ?_⟩
+      obtain ⟨j, hj, hs⟩ := hbwd j' hj'
+      obtain ⟨⟨hkey, hev⟩, hjid, hjord⟩ := (hK k raw hget).2 j hj
+      exact ⟨⟨by rw [hs.2.1, hs.2.2.1, hkey], by rw [hs.2.2.2.1, hev]⟩, hs.1.trans hjid,
+        by rw [hs.2.2.1, hjord]⟩
+    · exact hK k r hg
+  · obtain ⟨r₀, j₀, hcg, hdec, hid, hord⟩ := hC k o hg
+    show ∃ r j, (db.charges.update id fun _ => r').2.get k = some r ∧ _
+    by_cases hk : k = id
+    · subst hk
+      rw [hget, Option.some.injEq] at hcg
+      subst hcg
+      obtain ⟨j', hj', hs⟩ := hfwd j₀ hdec
+      exact ⟨r', j', by rw [hgetu]; simp, hj', hs.1.trans hid, by rw [hs.2.2.1, hord]⟩
+    · exact ⟨r₀, j₀, by rw [hgetu]; simp [hk, hcg], hdec, hid, hord⟩
+  · show ∃ r j, (db.charges.update id fun _ => r').2.get run.job = some r ∧ _
+    by_cases hk : run.job = id
+    · rw [hk, hget, Option.some.injEq] at hg
+      subst hg
+      have hev : j₀.every_ms = 0 := ((hK id _ hget).2 j₀ hdec).1.2
+      obtain ⟨j', hj', hs⟩ := hfwd j₀ hdec
+      refine ⟨r', j', by rw [hgetu, hk]; simp, hj', hs.1.trans hid, hs.2.2.1.trans hwork, ?_⟩
+      rw [hs.2.2.2.2.2.2 (by rw [hev]; decide), hruns]
+    · exact ⟨r₀, j₀, by rw [hgetu]; simp [hk, hg], hdec, hid, hwork, hruns⟩
+
 /-- **Every worker command (`Lease.Cmd Charge Stripe.Answer`) keeps the shop's invariant, every
 charge, and paid orders.** -/
 private theorem workerHandler_preserves_all (config : Config) {R : Type}
     (cmd : Lease.Cmd Charge Stripe.Answer R) (m : Moment)
     (db : ShopDb) (hInv : ShopInv db) :
     ((Lease.cmdHandler charges config.jobs (onChargeFinished config) onChargeAnswered).run cmd).wp
-      (fun _ db' => StepPost db db') m db := by
-  cases cmd with
-  | claim limit =>
-    show (Lease.claimDue charges config.jobs (onChargeFinished config) limit).wp _ m db
-    unfold Lease.claimDue
-    rw [DbM.bind_eq, DbM.wp_bind]
-    simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
-    rw [DbM.bind_eq, DbM.wp_bind]
-    unfold Queue.listDue
-    db_wp
-    exact claimEach_preserves_all config _ _ m db hInv
-  | finish job verdict answer =>
-    show (Lease.finish charges config.jobs (onChargeFinished config) job verdict answer
-      onChargeAnswered).wp _ m db
-    unfold Lease.finish
-    rw [DbM.bind_eq, DbM.wp_bind]
-    simp only [DbM.nowMs, DbM.wp_moment, DbM.wp_pure]
-    rw [DbM.bind_eq, DbM.wp_bind]
-    refine DbM.wp_mono (finishWith_preserves_all config job.id job.lease _ verdict m db hInv)
-      fun counted db₁ hpost₁ => ?_
-    cases counted <;> cases answer
-    · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact hpost₁
-    · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact hpost₁
-    · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact hpost₁
-    · rename_i ans
-      dsimp only
-      rw [DbM.bind_eq, DbM.wp_bind]
-      refine DbM.wp_mono (onChargeAnswered_preserves_all job ans verdict m db₁ hpost₁.1)
-        fun _ _ hpost₂ => ?_
-      rw [DbM.pure_eq, DbM.wp_pure]
-      exact stepPost_trans hpost₁ hpost₂
+      (fun _ db' => StepPost db db') m db :=
+  Lease.wp_cmdHandler_reworked charges config.jobs (onChargeFinished config) onChargeAnswered cmd
+    m db (stepPost_refl hInv) (fun _ h => idWell_of_allKeyed h.1.1)
+    (fun _ _ h hr => stepPost_trans h (reworked_stepPost h.1 hr))
+    (fun e db₁ h => DbM.wp_mono (onChargeFinished_preserves_all config e m db₁ h.1)
+      fun _ _ h' => stepPost_trans h h')
+    (fun job a v db₁ h => DbM.wp_mono (onChargeAnswered_preserves_all job a v m db₁ h.1)
+      fun _ _ h' => stepPost_trans h h')
 
 /-- Every worker command preserves `ShopInv`. -/
 theorem workerHandler_preserves (config : Config) :
@@ -530,9 +351,6 @@ theorem shopInv_empty : ShopInv ShopDb.empty :=
 
 /-! ## The jobs of the charges table are kept -/
 
-theorem idWell_of_allKeyed {db : ShopDb} (hK : AllKeyed db) : Queue.IdWell charges db :=
-  fun id raw h => (hK id raw (by simpa [charges_ref, ShopDb.chargesRef_getMap] using h)).1
-
 /-- Under `AllKeyed` a charge runs once, so the table has it under a run exactly when it has it
 at that run. -/
 theorem has_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge) :
@@ -558,59 +376,35 @@ theorem cmdHandler_safe {R : Type} (cmd : Cmd R) :
 theorem onChargeFinished_charges (config : Config) (e : Ending Charge)
     (m : Moment) (db : ShopDb) :
     (onChargeFinished config e).wp (fun _ db' => db'.charges = db.charges) m db := by
-  cases e with
-  | failed _ | cancelled _ | unreadable _ =>
-    unfold onChargeFinished
-    rw [DbM.pure_eq, DbM.wp_pure]
-  | done j =>
-    unfold onChargeFinished
-    dsimp only
-    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
-    cases hget : db.orders.get j.work.order with
-    | none =>
-      dsimp only
-      rw [DbM.pure_eq, DbM.wp_pure]
-    | some o =>
-      dsimp only
-      split
-      · exact replace_orders_wp fun _ _ => rfl
-      · rw [DbM.pure_eq, DbM.wp_pure]
-
-/-- Recording a charge finished leaves the charges table as it was. -/
-theorem onChargeFinished_keeps (config : Config) (e : Ending Charge) :
-    charges.Keeps (onChargeFinished config e) := by
-  intro m ids i db a db' i' hwell hrun
-  have hsame : db'.charges = db.charges :=
-    DbM.wp_sound _ _ m db (onChargeFinished_charges config e m db) ids i a db' i' hrun
-  simp only [Queue.IdWell, Queue.Has, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
-  exact ⟨hwell, fun _ _ h => h⟩
+  cases e <;> unfold onChargeFinished <;> db_wp
+  split <;> db_wp
 
 theorem onChargeAnswered_charges (j : Job Charge) (a : Stripe.Answer) (v : Verdict)
     (m : Moment) (db : ShopDb) :
     (onChargeAnswered j a v).wp (fun _ db' => db'.charges = db.charges) m db := by
-  cases a with
-  | refused _ _ | rejected _ _ | uncertain _ _ =>
-    unfold onChargeAnswered
-    rw [DbM.pure_eq, DbM.wp_pure]
-  | made intent _ =>
-    unfold onChargeAnswered
-    dsimp only
-    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
-    cases hget : db.orders.get j.work.order with
-    | none =>
-      dsimp only
-      rw [DbM.pure_eq, DbM.wp_pure]
-    | some o =>
-      dsimp only
-      exact replace_orders_wp fun _ _ => rfl
+  cases a <;> unfold onChargeAnswered <;> db_wp
+  split <;> db_wp
+
+/-- A transaction that leaves the charges as they were grows the table, by no job. -/
+theorem grew_of_charges {db db' : ShopDb} (h : db'.charges = db.charges) : charges.Grew db db' :=
+  .of_getMap (.refl db) h
+
+theorem onChargeFinished_grew (config : Config) (e : Ending Charge) (m : Moment) (db : ShopDb) :
+    (onChargeFinished config e).wp (fun _ db' => charges.Grew db db') m db :=
+  DbM.wp_mono (onChargeFinished_charges config e m db) fun _ _ h => grew_of_charges h
+
+theorem onChargeAnswered_grew (j : Job Charge) (a : Stripe.Answer) (v : Verdict) (m : Moment)
+    (db : ShopDb) : (onChargeAnswered j a v).wp (fun _ db' => charges.Grew db db') m db :=
+  DbM.wp_mono (onChargeAnswered_charges j a v m db) fun _ _ h => grew_of_charges h
+
+/-- Recording a charge finished leaves the charges table as it was. -/
+theorem onChargeFinished_keeps (config : Config) (e : Ending Charge) :
+    charges.Keeps (onChargeFinished config e) :=
+  .of_grew charges (onChargeFinished_grew config e)
 
 /-- Recording Stripe's answer on the order leaves the charges table as it was. -/
 theorem onChargeAnswered_keeps (j : Job Charge) (a : Stripe.Answer) (v : Verdict) :
-    charges.Keeps (onChargeAnswered j a v) := by
-  intro m ids i db res db' i' hwell hrun
-  have hsame : db'.charges = db.charges :=
-    DbM.wp_sound _ _ m db (onChargeAnswered_charges j a v m db) ids i res db' i' hrun
-  simp only [Queue.IdWell, Queue.Has, charges_ref, ShopDb.chargesRef_getMap, hsame] at hwell ⊢
-  exact ⟨hwell, fun _ _ h => h⟩
+    charges.Keeps (onChargeAnswered j a v) :=
+  .of_grew charges (onChargeAnswered_grew j a v)
 
 end Shop

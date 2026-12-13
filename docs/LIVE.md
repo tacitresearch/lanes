@@ -85,7 +85,7 @@ lanes_data structure Count where
 
 -- In Web.lean: run a live query inside a read-only `Http.Router` endpoint
 .read "count" Routes.count .anon fun _ =>
-  Http.HandlerM.live readCount (Routes.count.link ()) fun res tok? => return render res tok?
+  Http.HandlerM.liveTotal readCount (Routes.count.link ()) fun c tok? => return render c tok?
 
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
 let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
@@ -98,7 +98,8 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
   `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
-- A route becomes live by calling `HandlerM.live`, which attaches the minted
+- A route becomes live by calling `HandlerM.live` (or `HandlerM.liveTotal`, for a query of
+  `QueryM S Empty` that cannot abort, with no abort to match), which attaches the minted
   `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response, and
   whose store fault the endpoint answers `503`/`504`, and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
 - On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to

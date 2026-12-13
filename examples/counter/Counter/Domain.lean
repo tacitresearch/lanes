@@ -19,18 +19,21 @@ inductive CounterError where
 structure Config where
   limit : Int64 := 1000
 
-/-- Read the counter row, defaulting to `0` when absent. -/
-def readCount : QueryM CounterDb CounterError Count := do
-  match ← CounterDb.countsRef.get "main" with
+/-- The key of the one count the application keeps. -/
+def mainKey : String := "main"
+
+/-- Read the counter row, defaulting to `0` when absent. It cannot abort. -/
+def readCount : QueryM CounterDb Empty Count := do
+  match ← CounterDb.countsRef.get mainKey with
   | some c => return c
-  | none => return { name := "main", value := 0 }
+  | none => return { name := mainKey, value := 0 }
 
 /-- Increment the counter while strictly below `config.limit`; otherwise abort cleanly with
 `CounterError.outOfBounds` (rolling back the transaction). -/
 def increment (config : Config) : TxnM CounterDb CounterError Count := do
-  let c ← readCount
+  let c ← liftQuery (readCount.mapError nofun)
   if c.value < config.limit then
-    let next : Count := { name := "main", value := c.value + 1 }
+    let next : Count := { name := mainKey, value := c.value + 1 }
     CounterDb.countsRef.upsert_ next
     return next
   else
@@ -50,8 +53,9 @@ def spec (config : Config) : App.Spec CounterDb CounterError Cmd where
   handler := cmdHandler config
 
 /-- Every count in `CounterDb` is between zero and the limit. -/
-abbrev Within (config : Config) (db : CounterDb) : Prop :=
+def Within (config : Config) (db : CounterDb) : Prop :=
   db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
+  deriving Decidable
 
 def within (config : Config) : Invariant CounterDb :=
   { name := "every count is within the limit", holds := Within config }

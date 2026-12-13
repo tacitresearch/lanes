@@ -19,18 +19,21 @@ inductive {{Name}}Error where
 structure Config where
   limit : Int64 := 1000
 
-/-- Read the counter row, defaulting to `0` when absent. -/
-def readCount : QueryM {{Name}}Db {{Name}}Error Count := do
-  match ← {{Name}}Db.countsRef.get "main" with
+/-- The key of the one count the application keeps. -/
+def mainKey : String := "main"
+
+/-- Read the counter row, defaulting to `0` when absent. It cannot abort. -/
+def readCount : QueryM {{Name}}Db Empty Count := do
+  match ← {{Name}}Db.countsRef.get mainKey with
   | some c => return c
-  | none => return { name := "main", value := 0 }
+  | none => return { name := mainKey, value := 0 }
 
 /-- Increment the counter while strictly below `config.limit`; otherwise abort cleanly with
 `{{Name}}Error.outOfBounds` (rolling back the transaction). -/
 def increment (config : Config) : TxnM {{Name}}Db {{Name}}Error Count := do
-  let c ← readCount
+  let c ← liftQuery (readCount.mapError nofun)
   if c.value < config.limit then
-    let next : Count := { name := "main", value := c.value + 1 }
+    let next : Count := { name := mainKey, value := c.value + 1 }
     {{Name}}Db.countsRef.upsert_ next
     return next
   else
@@ -50,8 +53,9 @@ def spec (config : Config) : App.Spec {{Name}}Db {{Name}}Error Cmd where
   handler := cmdHandler config
 
 /-- Every count in `{{Name}}Db` is between zero and the limit. -/
-abbrev Within (config : Config) (db : {{Name}}Db) : Prop :=
+def Within (config : Config) (db : {{Name}}Db) : Prop :=
   db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt
+  deriving Decidable
 
 def within (config : Config) : Invariant {{Name}}Db :=
   { name := "every count is within the limit", holds := Within config }

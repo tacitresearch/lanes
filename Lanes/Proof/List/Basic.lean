@@ -210,6 +210,19 @@ theorem eq_of_mem_of_nodup_map {f : α → β} {l : List α} (h : (l.map f).Nodu
     · subst hy; exact absurd hxy (h.1 x hx)
     · exact ih h.2 hx hy
 
+/-- At most one element of a list maps to `b` when no two map to one value. -/
+theorem length_filter_le_one [BEq β] [LawfulBEq β] (f : α → β) (b : β) :
+    ∀ l : List α, (l.map f).Nodup → (l.filter (f · == b)).length ≤ 1
+  | [], _ => by simp
+  | a :: l, h => by
+    obtain ⟨hnot, hl⟩ := List.nodup_cons.mp h
+    by_cases hab : f a = b
+    · have hnil : l.filter (f · == b) = [] :=
+        List.filter_eq_nil_iff.mpr fun x hx hxb =>
+          hnot (List.mem_map.mpr ⟨x, hx, (beq_iff_eq.mp hxb).trans hab.symm⟩)
+      simp [hab, hnil]
+    · simpa [List.filter_cons, hab] using length_filter_le_one f b l hl
+
 theorem getElem?_append_singleton {l : List α} {x y : α} {n : Nat}
     (h : (l ++ [x])[n]? = some y) : l[n]? = some y ∨ (n = l.length ∧ y = x) := by
   rw [List.getElem?_append] at h

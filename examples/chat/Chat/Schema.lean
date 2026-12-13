@@ -23,18 +23,28 @@ def line_max : Nat := 500
 def ValidText (s : String) : Prop :=
   s.utf8ByteSize ≤ line_max ∧ '\n' ∉ s.toList ∧ '\x00' ∉ s.toList
 
+-- `deriving Decidable` refuses this definition: its `∉ s.toList` clauses reach `String.toList`,
+-- which the deriving handler takes for noncomputable.
 instance : DecidablePred ValidText := fun _ => inferInstanceAs (Decidable (_ ∧ _ ∧ _))
 
 abbrev Line := { s : String // ValidText s }
 
-def Line.parse (text : String) : Except (Nat × String) Line :=
+/-- Why a text is not a line. -/
+inductive LineError where
+  | empty
+  | tooLong
+  | twoLines
+  | nul
+  deriving DecidableEq, Repr
+
+def Line.parse (text : String) : Except LineError Line :=
   if hlen : text.utf8ByteSize ≤ line_max then
     if hnl : '\n' ∉ text.toList then
       if hnul : '\x00' ∉ text.toList then
-        if text.isEmpty then .error (400, "a line is not empty\n")
+        if text.isEmpty then .error .empty
         else .ok ⟨text, ⟨hlen, hnl, hnul⟩⟩
-      else .error (400, "a line must not contain NUL bytes\n")
-    else .error (400, "a line must be on one line\n")
-  else .error (413, s!"a line is at most {line_max} bytes\n")
+      else .error .nul
+    else .error .twoLines
+  else .error .tooLong
 
 end Chat

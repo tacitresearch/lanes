@@ -24,7 +24,7 @@ def service (config : Config) (origin : String) (requests : List Http.Request)
 
 abbrev State := Service.State Http.Request {{Name}}Db Unit Nat Unit
 
-def value (s : State) : Int := ((s.db.counts.get "main").map (·.value.toInt)).getD 0
+def value (s : State) : Int := ((s.db.counts.get mainKey).map (·.value.toInt)).getD 0
 
 def properties (config : Config) : List (Check.Property State) :=
   [ (within config).always (·.db),
