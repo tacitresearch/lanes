@@ -5,8 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Router.Loopback
+public import Lanes.Web.Http.RouterSound
 
-/-! A route program in `Loopback`, one step at a time, and per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.withLiveQuery_congr`). -/
+/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), and per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.withLiveQuery_congr`). -/
 
 @[expose] public section
 
@@ -298,6 +299,48 @@ theorem withLiveQuery_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} 
       (k (.error e) none) (hnowatch _ _) (hagree _ _)
   | failed _ => rfl
   | unknown _ => rfl
+
+/-- The endpoint `Router.route` charges a sub-router rate limit to is one of the router's. -/
+theorem _root_.Lanes.Http.Router.route_endpoint_mem {S E : Type} [Db.DbState S]
+    {Cmd : Type → Type v} {C A : Type} (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} (h : (router.route req).endpoint = some ep) :
+    ep ∈ router.endpoints := by
+  unfold Router.route at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · cases hf : router.findEndpoint req with
+        | none => simp [hf] at h
+        | some hit =>
+          obtain ⟨ep', prog⟩ := hit
+          simp only [hf, Option.map_some, Option.some.injEq] at h
+          exact h ▸ (Router.findEndpoint_mem router req hf).1
+
+/-- **A send with no rate limit is the run of the router's handler.** When neither the router nor
+any mounted endpoint sets a `RateLimitPolicy`, `send` stamps the arrival, prepares the request and
+runs `Router.decide` of it: a theorem about a response starts from the handler, without unfolding
+`send`. -/
+theorem send_eq_execProgram {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (req : Request) (hrate : lb.router.rateLimit = none)
+    (hsub : ∀ ep ∈ lb.router.endpoints, ep.rateLimit = none) :
+    lb.send req = lb.execProgram (lb.router.decide (Router.prepareRequest
+      { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms })) := by
+  unfold send Router.decide
+  simp only [hrate, Router.prepareRequest_lowercaseHeaders]
+  change (match lb.checkSubRateLimit (lb.router.route _).endpoint _ with
+    | (subLim?, lb') =>
+      match subLim? with
+      | some resp => (lb', Cors.applyOpt lb'.router.cors _ resp)
+      | none => lb'.execProgram (lb.router.route _).program) = _
+  have hnone : ∀ r, lb.checkSubRateLimit (lb.router.route r).endpoint r = (none, lb) := fun r => by
+    unfold checkSubRateLimit
+    cases hep : (lb.router.route r).endpoint with
+    | none => rfl
+    | some ep => simp only [hsub ep (Router.route_endpoint_mem lb.router r hep)]
+  rw [hnone]
 
 end Loopback
 

@@ -228,30 +228,6 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
 theorem gives it the rows the route's query reads. `GET /` and `GET /timeline/live` ask a live
 query, whose token carries the store's commit count, and have no theorem here. -/
 
-private theorem char_toLower_idem (c : Char) : c.toLower.toLower = c.toLower := by
-  unfold Char.toLower
-  split
-  · rename_i h
-    split
-    · rename_i h2
-      exfalso
-      have h1 : c.val.toNat ≥ 65 ∧ c.val.toNat ≤ 90 := h
-      have hv : (c.val + ('a'.val - 'A'.val)).toNat = c.val.toNat + 32 := by
-        change (c.val.toNat + 32) % 4294967296 = c.val.toNat + 32; omega
-      have h2' : (c.val + ('a'.val - 'A'.val)).toNat ≤ 90 := h2.2
-      omega
-    · rfl
-  · rfl
-
-private theorem prepareRequest_lowercaseHeaders (r : Http.Request) :
-    Router.prepareRequest (Router.lowercaseHeaders r) = Router.prepareRequest r := by
-  have hstr : ∀ s : String, s.toLower.toLower = s.toLower := fun s =>
-    String.ext_iff.mpr (by simp [String.toLower, String.toList_map, Function.comp_def, char_toLower_idem])
-  have hlow : Router.lowercaseHeaders (Router.lowercaseHeaders r) = Router.lowercaseHeaders r := by
-    simp [Router.lowercaseHeaders, Function.comp_def, hstr]
-  unfold Router.prepareRequest
-  rw [hlow]
-
 private theorem router_subPreflight_none (config : Config) (s : Web.Settings) (r : Http.Request) :
     (Web.router config s).subPreflight? r = none := by
   unfold Router.subPreflight?
@@ -285,7 +261,7 @@ private theorem send_eq_execProgram (config : Config) (s : Web.Settings)
   dsimp only [baseReq]
   rw [hrl]
   dsimp only
-  rw [prepareRequest_lowercaseHeaders, hcors, hts, router_subPreflight_none config s]
+  rw [Router.prepareRequest_lowercaseHeaders, hcors, hts, router_subPreflight_none config s]
   dsimp only [Option.bind, Option.map]
   cases hf : (Web.router config s).findEndpoint _ with
   | none => rfl
@@ -464,14 +440,6 @@ private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cr
     exact read_run_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _ _ _ _ _ _ _
       fun b cap => hhandle auth b cap hauth
 
-private theorem tableMap_filter_and {K V : Type} (m : TableMap K V) (p q : V → Bool) :
-    m.filter (fun v => p v && q v) = (m.filter p).filter q := by
-  unfold TableMap.filter
-  induction m.entries with
-  | nil => rfl
-  | cons kv rest ih =>
-    cases hp : p kv.2 <;> cases hq : q kv.2 <;> simp [hp, hq, ih]
-
 private theorem postsOf_runQuery_congr (config : Config) (name : String)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
     (hposts : db₁.posts.filter (·.author == name) = db₂.posts.filter (·.author == name)) :
@@ -483,7 +451,7 @@ private theorem postsOf_runQuery_congr (config : Config) (name : String)
     Except.ok (db₂.posts.scanKeyset (·.author == name) postOrder.before keyset?
       (fun c v => c.eval v) config.timelineMax)
   refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
-  rw [tableMap_filter_and, tableMap_filter_and, hposts]
+  rw [TableMap.filter_and, TableMap.filter_and, hposts]
 
 private theorem profileQuery_runQuery_congr (config : Config) (name : String)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
@@ -579,7 +547,7 @@ private theorem timelineQuery_runQuery_congr (config : Config) (n : String)
       Except.ok (db₂.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
         postOrder.before keyset? (fun c v => c.eval v) config.timelineMax)
     refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
-    rw [tableMap_filter_and, tableMap_filter_and, hposts]
+    rw [TableMap.filter_and, TableMap.filter_and, hposts]
 
 private theorem watchTimelineQuery_runQuery_congr (config : Config) (at_s : Int64) (n : String)
     (sid : Int64) (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}

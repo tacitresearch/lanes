@@ -252,6 +252,21 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.IdempotencyKeys.once_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.once_mismatch
 
+/-- info: 'Lanes.Db.IdempotencyKeys.wpTotal_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotal_check
+
+/-- info: 'Lanes.Db.IdempotencyKeys.wpTotal_record' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotal_record
+
+/-- info: 'Lanes.Db.IdempotencyKeys.wpTotalFresh_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotalFresh_once
+
+/-- info: 'Lanes.Db.IdempotencyKeys.wpTotal_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotal_once
+
+/-- info: 'Lanes.Db.IdempotencyKeys.wpTotal_once_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotal_once_replay
+
 /-- info: 'Lanes.Db.IdempotencyKeys.pruneBefore_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.pruneBefore_preserves_recent
 
@@ -268,6 +283,24 @@ import Lanes.Lib.Encoding.Json.PlainSound
 -- Lanes.Db.TableMap
 /-- info: 'Lanes.Db.TableMap.get_upsert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.get_upsert
+
+/-- info: 'Lanes.Db.TableMap.insert_of_get_none' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.insert_of_get_none
+
+/-- info: 'Lanes.Db.TableMap.insert_of_get_some' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.insert_of_get_some
+
+/-- info: 'Lanes.Db.TableMap.mem_filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.mem_filter
+
+/-- info: 'Lanes.Db.TableMap.filter_and' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.filter_and
+
+/-- info: 'Lanes.Db.TableMap.mem_scanInOrder' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.mem_scanInOrder
+
+/-- info: 'Lanes.Db.TableMap.scanInOrder_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.scanInOrder_ne_nil
 
 /-- info: 'Lanes.Db.TableMap.get_delete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.get_delete
@@ -330,6 +363,12 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.DbM.wpTotalFresh_noDraw' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_noDraw
+
+/-- info: 'Lanes.Db.DbM.wpTotal_both3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotal_both3
+
+/-- info: 'Lanes.Db.DbM.wpTotal_both4' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotal_both4
 
 /-- info: 'Lanes.Db.DbM.wpTotalFresh_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wpTotalFresh_bind
@@ -477,6 +516,18 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.Lease.finish_uncounted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.finish_uncounted
+
+/-- info: 'Lanes.Db.Lease.wp_claimEach' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.wp_claimEach
+
+/-- info: 'Lanes.Db.Lease.wp_claimDue' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.wp_claimDue
+
+/-- info: 'Lanes.Db.Lease.wp_finish' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.wp_finish
+
+/-- info: 'Lanes.Db.Lease.wp_cmdHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.wp_cmdHandler
 
 /-- info: 'Lanes.Db.Lease.claimEach_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.claimEach_leases

@@ -897,6 +897,60 @@ theorem miniDelete_commits_of_contains (m : Moment) (db : MiniDb) (k : Int64)
   db_wp
   simpa [miniRef] using h
 
+/-! ## `wpTotal` of pipelined reads, and of a run under an idempotency key -/
+
+/-- Three reads in one round trip commit with what each read finds (`DbM.wpTotal_both3`). -/
+theorem both3_commits (m : Moment) (db : LedgerDb) :
+    (DbM.both3 (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
+      (LedgerDb.entriesRef.get 1)).wpTotal
+      (fun r db' => db' = db ∧ r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1)) m db := by
+  db_wp [LedgerDb.accountsRef_getMap, LedgerDb.entriesRef_getMap]
+
+/-- Four reads likewise (`DbM.wpTotal_both4`). -/
+theorem both4_commits (m : Moment) (db : LedgerDb) :
+    (DbM.both4 (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
+      (LedgerDb.entriesRef.get 1) (LedgerDb.entriesRef.get 2)).wpTotal
+      (fun r db' => db' = db ∧
+        r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1, db.entries.get 2)) m db := by
+  db_wp [LedgerDb.accountsRef_getMap, LedgerDb.entriesRef_getMap]
+
+abbrev OnceDb := TableMap String IdempotencyKeys.Entry
+
+def onceRef : TableRef OnceDb String IdempotencyKeys.Entry where
+  codec := IdempotencyKeys.Entry.tableCodec "idem_once"
+  getMap := id
+  setMap _ m := m
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
+
+def onceKeys : IdempotencyKeys OnceDb String := { ref := onceRef, payload := Jobs.Payload.text }
+
+/-- The entry a run under `"k"` with hash `"h"` records for the answer `"a"`. -/
+def onceEntry (m : Moment) : IdempotencyKeys.Entry :=
+  { key := "k", requestHash := "h", answer := "a", created_at_ms := Int64.ofNat m.now_ms }
+
+/-- A first run under a free key commits its body's answer and records it
+(`IdempotencyKeys.wpTotal_once`), with no unfolding of `once`, `check` or `record`. -/
+theorem once_first_commits (m : Moment) (db : OnceDb) (hfree : db.get "k" = none) :
+    (onceKeys.once (E := String) "k" "h" (DbM.pure "a") "mismatch").wpTotal
+      (fun a db' => a = "a" ∧ db' = db.upsert "k" (onceEntry m)) m db := by
+  refine onceKeys.wpTotal_once "k" "h" _ _ _ m db hfree ?_
+  rw [DbM.wpTotal_pure]
+  exact ⟨TableRef.clashes_eq_false_of_no_unique (by decide) _ _, hfree, rfl, rfl⟩
+
+/-- A repeat under the recorded key commits the recorded answer and changes nothing, whatever its
+body (`IdempotencyKeys.wpTotal_once_replay`): here a body that would abort. -/
+theorem once_repeat_replays (m m' : Moment) (db : OnceDb) :
+    (onceKeys.once (E := String) "k" "h" (DbM.abort "never run") "mismatch").wpTotal
+      (fun a db' => a = "a" ∧ db' = db.upsert "k" (onceEntry m)) m' (db.upsert "k" (onceEntry m)) := by
+  refine onceKeys.wpTotal_once_replay "k" "h" _ _ _ m' _ (entry := onceEntry m) (a := "a") ?_ rfl rfl
+    ⟨rfl, rfl⟩
+  change (db.upsert "k" (onceEntry m)).get "k" = some (onceEntry m)
+  simp
+
 /-! ## `DbM.wpTotalFresh`: a command that draws an id and aborts when it is taken -/
 
 /-- Opens an account under a drawn id, and aborts when an account holds that id. -/
@@ -950,6 +1004,40 @@ theorem miniOpen_collides (m : Moment) :
   obtain ⟨a, db', i', hok, -⟩ := DbM.wpTotal_sound miniOpen _ m miniOne h (fun _ => 1) 0
   rw [hrun] at hok
   cases hok
+
+/-! ## `TableMap`: an insert at a known key, and what a scan holds -/
+
+example (db : MiniDb) (h : db.get 7 = none) (a : MiniAccount) :
+    db.insert 7 a = (true, db.upsert 7 a) := TableMap.insert_of_get_none h a
+
+example : miniOne.insert 1 { id := 1, balance := 0 } = (false, miniOne) :=
+  TableMap.insert_of_get_some (r := { id := 1, balance := 10 }) (by decide) _
+
+example : miniOne.scanInOrder (fun a => a.balance == 10) (fun a b => a.id ≤ b.id) 1 ≠ [] :=
+  TableMap.scanInOrder_ne_nil (k := 1) (r := { id := 1, balance := 10 }) (by decide) (by decide) _
+    (by decide)
+
+example (a : MiniAccount) (h : a ∈ miniOne.scanInOrder (fun a => a.balance == 10) (fun a b => a.id ≤ b.id) 5) :
+    a.balance = 10 := by simpa using (TableMap.mem_scanInOrder h).2
+
+example (db : MiniDb) (p q : MiniAccount → Bool) :
+    db.filter (fun a => p a && q a) = (db.filter p).filter q := TableMap.filter_and db p q
+
+/-! ## `deriving Decidable` on an invariant built from `TableMap.Every` -/
+
+def MiniNonNeg (db : MiniDb) : Prop := db.Every fun a => 0 ≤ a.balance.toInt
+  deriving Decidable
+
+def LedgerSmall (limit : Int) (db : LedgerDb) : Prop :=
+  (db.accounts.Every fun a => a.balance.toInt ≤ limit) ∧
+    db.entries.EveryEntry fun id e => e.id = id
+  deriving Decidable
+
+example : MiniNonNeg miniOne := by decide
+
+example : ¬ MiniNonNeg (TableMap.ofList [(1, { id := 1, balance := -1 })]) := by decide
+
+example : LedgerSmall 5 { accounts := .empty, entries := .empty } := by decide
 
 def testServiceCheckAndDst : Bool :=
   let init : MiniDb := TableMap.ofList [(1, { id := 1, balance := 10 })]

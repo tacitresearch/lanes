@@ -153,6 +153,27 @@ def starved :=
 
 instance : q.payload.Lawful := inferInstanceAs Payload.text.Lawful
 
+/-- **The worker creates no job**: a fact of each claim and each record, carried over both of the
+worker's transactions by `Lease.wp_cmdHandler`, with no walk over `claimDue` or `finish`. -/
+theorem worker_creates_none (id : Int64) {R : Type} (cmd : Lease.Cmd String Said R) (m : Moment)
+    (db : JDb) (h : db.jobs.get id = none) :
+    ((Lease.cmdHandler (E := String) (A := Said) q jobsCfg (fun _ => pure ())).run cmd).wp
+      (fun _ db' => db'.jobs.get id = none) m db := by
+  have hkept : ∀ (db₁ : JDb) (r : JobRow), db₁.jobs.get id = none →
+      q.ToldWp (E := String) (fun _ => pure ()) r (fun db' => db'.jobs.get id = none) m
+        (q.ref.setMap db₁ ((q.ref.getMap db₁).update r.id (fun _ => r)).2) := fun db₁ r h₁ =>
+    Queue.ToldWp.of_wp q (by
+      change (db₁.jobs.update r.id (fun _ => r)).2.get id = none
+      rw [TableMap.get_update_snd]; split <;> simp_all) fun _ => by
+      rw [DbM.pure_eq, DbM.wp_pure]
+      change (db₁.jobs.update r.id (fun _ => r)).2.get id = none
+      rw [TableMap.get_update_snd]; split <;> simp_all
+  refine Lease.wp_cmdHandler q jobsCfg _ _ cmd m db h (fun cid db₁ h₁ => ?_) (fun jid lease v => ?_)
+    (fun _ _ _ db₁ h₁ => by rw [DbM.pure_eq, DbM.wp_pure]; exact h₁)
+  · exact q.wp_claim jobsCfg _ cid _ _ m db₁ h₁ (fun _ _ _ _ _ _ _ _ => hkept db₁ _ h₁)
+      (fun _ _ _ _ _ _ _ => hkept db₁ _ h₁)
+  · exact q.wp_finishWith jobsCfg _ jid lease _ v _ m db h (fun _ _ _ _ _ _ _ _ => hkept db _ h)
+
 theorem table_idWell : q.IdWell (table [1]) := Queue.IdWell.of_all q (by decide +kernel)
 
 /-- `Lease.oneLease` of this model: its table, application and hook meet the theorem's premises,
