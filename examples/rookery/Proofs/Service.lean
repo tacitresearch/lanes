@@ -121,13 +121,16 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
     cases hh : ctx.env.settings.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp [Http.HandlerM.run_pure, Db.Workflow.Of.map]
+      simp [Db.Workflow.Of.map]
     | some phc =>
       simp only [Option.map_some, Http.HandlerM.run_bind, Http.HandlerM.run_cmd_eq,
         Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.foldGo_txn, Service.NoCalls.txn_iff]
-      refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
-      refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
-      exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
+      refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => ?_⟩
+      · refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
+        exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
+      · rcases o with _ | e | _ | _
+        all_goals (try cases e)
+        all_goals simp [Http.HandlerM.ofOutcome, Web.signedUp, Web.answerAbort, RookeryError.transient, Db.Workflow.Of.map]
 
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
 stored hash, as the endpoint runs it under any error formatter, it commits on a database where
@@ -147,8 +150,11 @@ theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArra
     Http.RouteEnd.toResult_response, Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task,
     Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, Service.Routes.foldGo_txn,
     routes, Service.NoCalls.txn_iff]
-  refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
-  have hread := logIn_against config _ name.val _ m ids i i' hrun
-  exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1
+  refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => ?_⟩
+  · have hread := logIn_against config _ name.val _ m ids i i' hrun
+    exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1
+  · rcases o with ⟨_ | _⟩ | e | _ | _
+    all_goals (try cases e)
+    all_goals simp [Http.HandlerM.ofOutcome, Web.loggedIn, Web.answerAbort, RookeryError.transient, Db.Workflow.Of.map]
 
 end Rookery

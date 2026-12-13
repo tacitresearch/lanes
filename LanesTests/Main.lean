@@ -133,6 +133,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "environment" LanesTests.Environment.live)
     ++ (← safely "signal" LanesTests.Signal.live)
     ++ (← safely "log" LanesTests.Log.live)
+    ++ (← safely "postgres testing" LanesTests.PostgresSettings.testingLive)
     ++ (← safely "postgres" LanesTests.PostgresLive.live)
     ++ (← safely "redis" LanesTests.Redis.Client.live)
     ++ (← safely "postgres tls" LanesTests.PostgresTls.live)

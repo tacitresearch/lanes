@@ -30,145 +30,145 @@ def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) : String :=
   sessionToken settings name session at_s
 
-def request (method : Method) (path : List String) (headers : List (String × String) := [])
-    (body : String := "") (query : List (String × String) := []) (arrived_ms : Nat := 0) :
+/-- `route`'s request with the cookies `cookies` from this site's origin. -/
+def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookies : List (String × String) := [])
+    (headers : List (String × String) := []) (body : String := "") (arrived_ms : Nat := 0) :
     Http.Request :=
-  { method, path, query, headers := ("origin", settings.origin) :: headers,
-    body := body.toUTF8, arrived_ms }
+  let cookie := if cookies.isEmpty then [] else [("cookie", Http.cookieHeader cookies)]
+  { route.request a b (("origin", settings.origin) :: cookie ++ headers) body.toUTF8 with arrived_ms }
 
-def webPost (path : String) (fields : List (String × String)) (cookie : Option String)
+/-- A browser's page of `route`, as the session `cookie` signs it in, if any. -/
+def getPage {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Option String)
+    (more : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
+  request route a b ((cookie.map ((sessionCookie, ·))).toList ++ more) (arrived_ms := arrived_ms)
+
+/-- A browser's form posted to `route`, encoded as a browser encodes it. -/
+def webPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String)
     (extraHeaders : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  let ck := (cookie.map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD []
-  request .post [path]
-    (("content-type", "application/x-www-form-urlencoded") :: ck ++ extraHeaders)
-    ("&".intercalate (fields.map fun (k, v) => s!"{k}={v}"))
-    [] arrived_ms
+  request route () () (cookie.map ((sessionCookie, ·))).toList
+    (("content-type", "application/x-www-form-urlencoded") :: extraHeaders)
+    (Http.encodeForm fields) arrived_ms
 
-def apiReq (method : Method) (path : List String) (token : String) (body : String := "")
-    (query : List (String × String) := []) : Http.Request :=
-  request method ("api" :: path) [("authorization", s!"Bearer {token}")] body query
+/-- A bot's call of `route`, under `/api`, with the token `token` and the JSON body `body`. -/
+def apiReq {α β : Type} (route : Route α β) (a : α) (b : β) (token : String)
+    (body : Option Json := none) : Http.Request :=
+  let r := request route a b
+    (headers := ("authorization", s!"Bearer {token}") ::
+      (body.map fun _ => ("content-type", "application/json")).toList)
+    (body := (body.map (·.compress)).getD "")
+  { r with path := "api" :: r.path }
 
 def contains (bytes : ByteArray) (text : String) : Bool :=
   (((String.fromUTF8? bytes).getD "").splitOn text).length > 1
 
-def setCookieValue (resp : Http.Response) (name : String) : Option String :=
-  let pref := name ++ "="
-  resp.headers.findSome? fun (k, v) =>
-    if k.toLower == "set-cookie" && v.startsWith pref then
-      some (((v.drop pref.length).toString.splitOn ";").headD "")
-    else none
-
-def setCookieRaw (resp : Http.Response) (name : String) : Option String :=
-  let pref := name ++ "="
-  resp.headers.findSome? fun (k, v) =>
-    if k.toLower == "set-cookie" && v.startsWith pref then some v else none
-
-/-- Pre-seeded DB with member `ann` and session 7 opened at 1000s. -/
-def seededDb : RookeryDb :=
-  let db0 : RookeryDb := RookeryDb.empty
-  let stored := ((settings.password.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
-  let db1 := match (signUpTxn Rookery.Check.config "ann" stored false).run {} (fun i => Int64.ofNat i) 0 db0 with
-    | .ok (_, d, _) => d
-    | .error _ => db0
-  let db2 := match (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000).run
-      {} (fun i => Int64.ofNat i) 0 db1 with
-    | .ok (_, d, _) => d
-    | .error _ => db1
-  db2
+/-- The JSON body of a response, decoded. -/
+def jsonOf {α : Type} [FromJson α] (resp : Http.Response) : Option α :=
+  (String.fromUTF8? resp.body).bind fun t =>
+    (Json.parse t).toOption.bind fun j => (fromJson? j).toOption
 
 def stored : String := ((settings.password.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
 def storedOther : String :=
   (({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
 
-def liveAt (at_ms : Nat) : Http.Request :=
-  request .get ["timeline", "live"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] "" [] at_ms
+/-- Pre-seeded DB with member `ann` and session 7 opened at 1000s. -/
+def seededDb : RookeryDb :=
+  seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000)
+    (seed (signUpTxn Rookery.Check.config "ann" stored false))
+
+def liveAt (at_ms : Nat) (cookie : String := cookieOf ann 7) : Http.Request :=
+  getPage Routes.timelineLive () none (some cookie) (arrived_ms := at_ms)
+
+/-- A bot's change numbered `seq`. -/
+def change (seq : Int64) (text : Option Body := none) (id : Option Int64 := none) : Json :=
+  toJson ({ seq, text, id } : Web.Change)
 
 def tests : List (String × Bool) :=
-  let csrf := Auth.formToken settings.keys (sessionOf ann 7)
+  let csrf := Auth.formToken settings.keys (numbered 7 ann)
+  let annCk := some (cookieOf ann 7)
   let lb0 := mkLoopback seededDb (now_ms := 1500 * 1000)
   -- Full SSR home + static CSS + PRG post + Flash consumption/clearing + HTMX fragment
-  let (lb1, homeLoggedIn) := lb0.send
-    (request .get [] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")])
-  let (lb2, css) := lb1.send (request .get ["style.css"])
-  let (lb3, prgPosted) := lb2.send
-    (webPost "post" [("body", "hello"), ("csrf", csrf)] (some (cookieOf ann 7)))
-  let flashVal := (setCookieValue prgPosted settings.flash.cookie).getD ""
+  let (lb1, homeLoggedIn) := lb0.send (getPage Routes.home () none annCk)
+  let (lb2, css) := lb1.send (getPage Routes.style () () none)
+  let (lb3, prgPosted) := lb2.send (webPost Routes.post [("body", "hello"), ("csrf", csrf)] annCk)
+  let flashVal := (Lanes.Testing.setCookie (some prgPosted) settings.flash.cookie).getD ""
   let (lb4, homeWithFlash) := lb3.send
-    (request .get [] [("cookie", s!"{sessionCookie}={cookieOf ann 7}; {settings.flash.cookie}={flashVal}")])
-  let (_, homeNoFlash) := lb4.send
-    (request .get [] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")])
+    (getPage Routes.home () none annCk [(settings.flash.cookie, flashVal)])
+  let (_, homeNoFlash) := lb4.send (getPage Routes.home () none annCk)
   let (_, htmxPosted) := lb4.send
-    (webPost "post" [("body", "htmx post"), ("csrf", csrf)] (some (cookieOf ann 7)) [("hx-request", "true")])
+    (webPost Routes.post [("body", "htmx post"), ("csrf", csrf)] annCk [("hx-request", "true")])
   -- Timeline and live timeline routes: read-only, leave DB untouched
-  let (lbTl, tlResp) := lb4.send
-    (request .get ["timeline"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")])
+  let (lbTl, tlResp) := lb4.send (getPage Routes.timeline () none annCk)
   let (lbLive, liveResp) := lb4.send (liveAt (1500 * 1000))
   -- Expiry & idle checks on live timeline
   let shortSettings : Settings := { settings with session_s := 100 }
   let shortCk := sessionToken shortSettings ann 7 1000
-  let shortLiveAt (at_ms : Nat) : Http.Request :=
-    request .get ["timeline", "live"] [("cookie", s!"{sessionCookie}={shortCk}")] "" [] at_ms
   let lbShort := mkLoopback seededDb (now_ms := 1050 * 1000) (s := shortSettings)
   let expires_s := 1000 + shortSettings.session_s
-  let (_, liveBeforeExp) := lbShort.send (shortLiveAt ((expires_s - 1) * 1000 + 999))
-  let (_, liveAtExp) := lbShort.send (shortLiveAt (expires_s * 1000))
+  let (_, liveBeforeExp) := lbShort.send (liveAt ((expires_s - 1) * 1000 + 999) shortCk)
+  let (_, liveAtExp) := lbShort.send (liveAt (expires_s * 1000) shortCk)
   let ends_s := 1000 + Rookery.Check.config.idle_s
   let (_, liveBeforeIdle) := lb0.send (liveAt ((ends_s - 1) * 1000))
   let (_, liveAtIdle) := lb0.send (liveAt (ends_s * 1000))
   -- End-to-end browser signup + PRG flash + login + token + API idempotency + keyset pagination
   let lbFresh := mkLoopback RookeryDb.empty (now_ms := 2000 * 1000)
   let (lbS1, signUpResp) := lbFresh.send
-    (webPost "signup" [("name", "bob"), ("password", "bob password"), ("bot", "yes")] none)
-  let signUpFlash := (setCookieValue signUpResp settings.flash.cookie).getD ""
+    (webPost Routes.signUp [("name", "bob"), ("password", "bob password"), ("bot", "yes")] none)
+  let signUpFlash := (Lanes.Testing.setCookie (some signUpResp) settings.flash.cookie).getD ""
   let (lbS2, loginWithFlash) := lbS1.send
-    (request .get ["login"] [("cookie", s!"{settings.flash.cookie}={signUpFlash}")])
+    (request Routes.login () () [(settings.flash.cookie, signUpFlash)])
   let (lbS3, logInResp) := lbS2.send
-    (webPost "login" [("name", "bob"), ("password", "bob password")] none)
-  let bobCk := (setCookieValue logInResp sessionCookie).getD ""
+    (webPost Routes.logIn [("name", "bob"), ("password", "bob password")] none)
+  let bobCk := (Lanes.Testing.setCookie (some logInResp) sessionCookie).getD ""
   let bobSid := match lbS3.db.sessions.entries.head? with | some (k, _) => k | none => 0
-  let bobCsrf := Auth.formToken settings.keys (sessionOf bob bobSid)
+  let bobCsrf := Auth.formToken settings.keys (numbered bobSid bob)
   let (lbS4, tokResp) := lbS3.send
-    (webPost "token" [("csrf", bobCsrf)] (some bobCk) [("hx-request", "true")])
+    (webPost Routes.token [("csrf", bobCsrf)] (some bobCk) [("hx-request", "true")])
   let bobTok := apiToken settings bob 1 2000
-  let (lbS5, apiP1) := lbS4.send (apiReq .post ["post"] bobTok "{\"text\": \"first\", \"seq\": 1}")
-  let (lbS6, apiP1Retry) := lbS5.send (apiReq .post ["post"] bobTok "{\"text\": \"first\", \"seq\": 1}")
-  let (lbS7, apiReused) := lbS6.send (apiReq .post ["post"] bobTok "{\"text\": \"diff\", \"seq\": 1}")
+  let (lbS5, apiP1) := lbS4.send (apiReq Routes.apiPost () () bobTok (change 1 (Body.ofString? "first")))
+  let (lbS6, apiP1Retry) := lbS5.send (apiReq Routes.apiPost () () bobTok (change 1 (Body.ofString? "first")))
+  let (lbS7, apiReused) := lbS6.send (apiReq Routes.apiPost () () bobTok (change 1 (Body.ofString? "diff")))
   let (lbS8, apiP2) := (lbS7.atTime (2001 * 1000)).send
-    (apiReq .post ["post"] bobTok "{\"text\": \"second\", \"seq\": 2}")
-  let (lbS9, apiStale) := lbS8.send (apiReq .post ["post"] bobTok "{\"text\": \"old\", \"seq\": 1}")
-  let (_, apiPage1) := lbS9.send (apiReq .get ["timeline"] bobTok)
-  let (_, apiPage2) := lbS9.send (apiReq .get ["timeline"] bobTok "" [("before_s", "2001"), ("before_id", "999999")])
+    (apiReq Routes.apiPost () () bobTok (change 2 (Body.ofString? "second")))
+  let (lbS9, apiStale) := lbS8.send (apiReq Routes.apiPost () () bobTok (change 1 (Body.ofString? "old")))
+  let (_, apiPage1) := lbS9.send (apiReq Routes.apiTimeline () none bobTok)
+  let page1 : Option FeedPage := jsonOf apiPage1
+  let (_, apiPage2) := lbS9.send
+    (apiReq Routes.apiTimeline () (page1.bind (·.next_cursor) |>.map fun c => ⟨c.before_s, c.before_id⟩) bobTok)
+  let page2 : Option FeedPage := jsonOf apiPage2
+  let secondAt := (page1.bind (·.posts.head?)).map fun q => ((⟨q.posted_s, q.id⟩ : TimelineCursor))
+  let (_, apiMiddle) := lbS9.send (apiReq Routes.apiTimeline () secondAt bobTok)
+  let middle : Option FeedPage := jsonOf apiMiddle
   -- Password rehash through Loopback when stored hash has another cost
-  let dbOther :=
-    match (signUpTxn Rookery.Check.config "ann" storedOther false).run {} (fun i => Int64.ofNat i) 0 RookeryDb.empty with
-    | .ok (_, d, _) => d
-    | .error _ => RookeryDb.empty
-  let (lbRehash, rehashLogin) := (mkLoopback dbOther (now_ms := 3000 * 1000)).send
-    (webPost "login" [("name", "ann"), ("password", "longenough")] none)
+  let (lbRehash, rehashLogin) := (mkLoopback (seed (signUpTxn Rookery.Check.config "ann" storedOther false))
+    (now_ms := 3000 * 1000)).send (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none)
   -- Negative security & boundary cases
   let forged := (cookieOf ann 7).replace ".7.ann" ".7.bob"
-  let (lbForged, forgedResp) := lb0.send (webPost "post" [("body", "hello"), ("csrf", csrf)] (some forged))
+  let (lbForged, forgedResp) := lb0.send (webPost Routes.post [("body", "hello"), ("csrf", csrf)] (some forged))
   let (lbBadCsrf, badCsrfResp) := lb0.send
-    (webPost "post" [("body", "hello"), ("csrf", Auth.formToken settings.keys (sessionOf ann 8))] (some (cookieOf ann 7)))
+    (webPost Routes.post [("body", "hello"), ("csrf", Auth.formToken settings.keys (numbered 8 ann))] annCk)
   let (lbCrossLogin, crossLoginResp) := lb0.send
-    { method := .post, path := ["login"]
-      headers := [("origin", "https://evil.example"), ("content-type", "application/x-www-form-urlencoded")]
-      body := "name=ann&password=longenough".toUTF8 }
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none [("origin", "https://evil.example")])
+  let hello := change 4 (Body.ofString? "hello")
   let (_, apiForged) := lb0.send
-    (apiReq .post ["post"] ((apiToken settings ann 2 0).replace ".2.ann" ".2.bob") "{\"text\": \"hello\", \"seq\": 4}")
-  let (_, apiCookie) := lb0.send
-    (apiReq .post ["post"] (cookieOf bob 2) "{\"text\": \"hello\", \"seq\": 4}")
+    (apiReq Routes.apiPost () () ((apiToken settings ann 2 0).replace ".2.ann" ".2.bob") hello)
+  let (_, apiCookie) := lb0.send (apiReq Routes.apiPost () () (cookieOf bob 2) hello)
   let (_, apiNoSeq) := lb0.send
-    (apiReq .post ["post"] (apiToken settings bob 2 0) "{\"text\": \"hello\"}")
+    (apiReq Routes.apiPost () () (apiToken settings bob 2 0) (Json.mkObj [("text", "hello")]))
   let (lbLong, longResp) := lb0.send
-    (webPost "post" [("body", String.ofList (List.replicate 281 'a')), ("csrf", csrf)] (some (cookieOf ann 7)))
-  let (_, loginLoggedIn) := lb1.send
-    (request .get ["login"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")])
-  let (_, methodNotAllowed) := lb0.send (request .delete ["post"])
-  let big := toString (2 ^ 63)
+    (webPost Routes.post [("body", String.ofList (List.replicate 281 'a')), ("csrf", csrf)] annCk)
+  let (_, loginLoggedIn) := lb1.send (getPage Routes.login () () annCk)
+  let (_, methodNotAllowed) := lb0.send { request Routes.post () () with method := .delete }
+  let big : Nat := 2 ^ 63
   let (_, apiBigDel) := lb0.send
-    (apiReq .post ["delete"] (apiToken settings bob 2 0) s!"\{\"id\": {big}, \"seq\": 5}")
-  [ ("migrations: pinned Migration.ofOps compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
+    (apiReq Routes.apiDelete () () (apiToken settings bob 2 0)
+      (Json.mkObj [("id", toJson big), ("seq", toJson (5 : Nat))]))
+  -- A profile shows the one button that changes whether its viewer follows it
+  let lbBob := mkLoopback (seed (signUpTxn Rookery.Check.config "bob" stored false) seededDb)
+  let (lbFollowed, _) := lbBob.send (webPost Routes.follow [("name", "bob"), ("csrf", csrf)] annCk)
+  let bobSlug : Slug := ⟨"bob", by decide⟩
+  let (_, notFollowing) := lbBob.send (getPage Routes.profile bobSlug none annCk)
+  let (_, following) := lbFollowed.send (getPage Routes.profile bobSlug none annCk)
+  [ ("migrations: pinned Migration.ofSchema compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
       migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
         && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
         && (Db.Migration.sqliteFiles migrations).map (·.1) == ["0001_initial"]),
@@ -180,7 +180,8 @@ def tests : List (String × Bool) :=
       prgPosted.status == 303 && prgPosted.header? "location" == some "/" && !flashVal.isEmpty
         && homeWithFlash.status == 200 && contains homeWithFlash.body "Posted #"
         && contains homeWithFlash.body "hello"
-        && (setCookieRaw homeWithFlash settings.flash.cookie).any (fun v => (v.splitOn "Max-Age=0").length > 1)
+        && homeWithFlash.headers.any (fun (k, v) => k == "set-cookie"
+          && v.startsWith (settings.flash.cookie ++ "=") && (v.splitOn "Max-Age=0").length > 1)
         && !contains homeNoFlash.body "class=\"flash\""),
     ("loopback: HTMX POST /post still returns an HTML fragment",
       htmxPosted.status == 200 && contains htmxPosted.body "Posted #"),
@@ -200,8 +201,11 @@ def tests : List (String × Bool) :=
         && apiP1.status == 201 && apiP1Retry.status == 201 && apiP1Retry.body == apiP1.body
         && lbS6.db == lbS5.db
         && apiReused.status == 422 && apiP2.status == 201 && apiStale.status == 409
-        && apiPage1.status == 200 && contains apiPage1.body "\"second\"" && contains apiPage1.body "\"next_cursor\""
-        && apiPage2.status == 200 && contains apiPage2.body "\"first\""),
+        && apiPage1.status == 200 && (page1.map (·.posts.map (·.body))) == some ["second", "first"]
+        && (page1.bind (·.next_cursor)).isSome
+        && apiPage2.status == 200 && (page2.map (·.posts.map (·.body))) == some []
+        && (page2.bind (·.next_cursor)).isNone
+        && apiMiddle.status == 200 && (middle.map (·.posts.map (·.body))) == some ["first"]),
     ("loopback: login through Router rehashes stored Argon2id hash when cost changes",
       rehashLogin.status == 303 && (lbRehash.db.members.get "ann").map (·.hash) == some stored),
     ("loopback: forged cookie redirects 303 without touching DB",
@@ -218,8 +222,18 @@ def tests : List (String × Bool) :=
     ("loopback: wrong HTTP method returns 405 Method Not Allowed",
       methodNotAllowed.status == 405 && (methodNotAllowed.header? "allow").isSome),
     ("loopback: delete refuses post ids >= 2^63 on both web and API",
-      (Form.runFirst deleteForm (webPost "delete" [("id", big), ("csrf", csrf)] (some (cookieOf ann 7)))).toOption.isNone
+      (Form.runFirst deleteForm (webPost Routes.delete [("id", toString big), ("csrf", csrf)] annCk)).toOption.isNone
         && apiBigDel.status == 400),
+    ("loopback: a profile shows Follow to a viewer who does not follow it, and Unfollow once they do",
+      notFollowing.status == 200 && contains notFollowing.body ">Follow<"
+        && !contains notFollowing.body ">Unfollow<"
+        && following.status == 200 && contains following.body ">Unfollow<"
+        && !contains following.body ">Follow<"),
+    ("aborts: only a stale hash and a taken id are transient (answered as a store failure); each other has its own status",
+      [RookeryError.staleHash, .idCollision].all (·.transient)
+        && ([RookeryError.badToken, .staleSeq, .reusedSeq, .nameTaken, .accountsFull, .locked].map
+          fun e => (e.transient, e.status)) == [(false, 401), (false, 409), (false, 422), (false, 409),
+            (false, 503), (false, 429)]),
     ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
       check settings salt salt_size "longenough" (some stored) == .right stored none
         && check settings salt salt_size "wrong one" (some stored) == .wrong (some stored)

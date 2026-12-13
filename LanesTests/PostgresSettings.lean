@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.Settings
+import Lanes.Services.Postgres.Testing
 
 /-!
 Where the PostgreSQL client connects, and how, from its host and its environment
@@ -285,7 +286,32 @@ def namedTests : List (String × Bool) :=
     ("postgres settings: a connection string that cannot be read names nothing: it is refused",
       named home (conninfo := "postgresql://db.example/app?nosuch=1") == none) ]
 
+/-- How a test reads the server `LANES_POSTGRES` names as `host:port` (`Postgres.Testing`). -/
+def testingTests : List (String × Bool) :=
+  [ ("postgres testing: host:port names lanes_trust on lanes_test, without TLS",
+      match Postgres.Testing.ofHostPort? "127.0.0.1:5433" with
+      | some c => c.host == "127.0.0.1" && c.port == 5433 && c.sslmode == .disable
+          && c.conn.user == "lanes_trust" && c.conn.database == "lanes_test"
+      | none => false),
+    ("postgres testing: port 0, a port past 65535, one that is not a number, no host, or no port is not host:port",
+      ["127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:x", ":5432", "127.0.0.1", "a:1:2", "host=x port=1"].all
+        (Postgres.Testing.ofHostPort? · |>.isNone)) ]
+
+/-- A value `LANES_POSTGRES` cannot hold is an error to report, never a throw. -/
+def testingLive : IO (List (String × Bool)) := do
+  let bad ← Postgres.Testing.config "port=notanumber"
+  let neither ← Postgres.Testing.config "nonsense"
+  let hostPort ← Postgres.Testing.config "127.0.0.1:5432"
+  return [("postgres testing: a conninfo or text that does not read is an error, not a throw",
+      bad matches .error _ && neither matches .error _),
+    ("postgres testing: host:port is lanes_trust on lanes_test without a password, as ofHostPort? says",
+      match hostPort with
+      | .ok c => c.host == "127.0.0.1" && c.port == 5432 && c.sslmode == .disable && c.conn.user == "lanes_trust"
+          && c.conn.database == "lanes_test" && c.conn.password.isNone
+      | .error _ => false)]
+
 def tests : List (String × Bool) :=
   defaultTests ++ readTests ++ connInfoTests ++ serviceTests ++ optionTests ++ namedTests
+    ++ testingTests
 
 end LanesTests.PostgresSettings

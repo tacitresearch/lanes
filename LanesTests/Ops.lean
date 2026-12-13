@@ -175,6 +175,19 @@ def tests : List (String × Bool) :=
         && [[], [bearer "s3cre"], [bearer "s3cret!"], [bearer ""], [("authorization", "s3cret")],
             [("authorization", "Basic s3cret")], [("authorization", "Bearer s3cret x")]].all
           (metricsFrom { metricsAccess := .token "s3cret" } elsewhere · == some .hidden)),
+    ("http: Request.bearer? reads the token after a Bearer scheme in any case, and nothing else",
+      ({ method := .get, path := [], headers := [bearer "t0k.en"] } : Request).bearer? == some "t0k.en"
+        && ({ method := .get, path := [], headers := [("authorization", "BEARER t")] } : Request).bearer? == some "t"
+        && [[], [bearer ""], [("authorization", "Bearer  t")], [("authorization", "Bearer t x")],
+            [("authorization", "Basic t")], [("authorization", "t")]].all
+          fun headers => ({ method := .get, path := [], headers } : Request).bearer?.isNone),
+    ("http: Response.jsonError answers its status with an ErrorBody, as formatError answers JSON",
+      let r := Response.jsonError "no such thing" 404
+      r.status == 404 && r.header? "content-type" == some "application/json"
+        && ((String.fromUTF8? r.body).bind fun t => (Json.parse t).toOption.bind
+              fun j => (fromJson? j : Except String ErrorBody).toOption) == some ⟨"no such thing", 404⟩
+        && (formatError { method := .get, path := [], headers := [("accept", "application/json")] } 404 "no such thing").body
+          == r.body),
     ("ops: with anyone, every peer reads the page",
       metricsFrom { metricsAccess := .anyone } elsewhere == some .metrics),
     ("ops: liveness and readiness answer every peer",

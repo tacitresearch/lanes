@@ -166,6 +166,14 @@ def singleHeader? (r : Request) (name : String) : Option String :=
   | [v] => some v
   | _ => none
 
+/-- The token of an `Authorization: Bearer <token>` header (RFC 6750 §2.1): the scheme in any
+case, one space, and a token with no space in it. -/
+def bearer? (r : Request) : Option String :=
+  (r.header? "authorization").bind fun v =>
+    match v.splitOn " " with
+    | [scheme, token] => if scheme.toLower == "bearer" && !token.isEmpty then some token else none
+    | _ => none
+
 def text? (r : Request) : Option String :=
   String.fromUTF8? r.body
 

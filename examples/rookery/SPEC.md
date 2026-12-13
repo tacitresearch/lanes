@@ -313,7 +313,18 @@ Commands (the top-level write transactions):
                           String.instLinearOrderPackage.beq x.author name.val)
                         ((lb₂.db Empty Empty).posts.filter fun x ↦
                           String.instLinearOrderPackage.beq x.author name.val)) →
-                  Eq (lb₁.send req).snd (lb₂.send req).snd
+                  (∀ (me : Lanes.Http.AuthenticatedAs Rookery.Web.BrowserUser) (name : Rookery.Name),
+                      Eq
+                          ((Rookery.Web.browserAuth s).authenticate
+                            (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req))
+                          (Option.some me) →
+                        Eq (Rookery.Name.ofString? slug.text) (Option.some name) →
+                          Eq
+                            ((lb₁.db Empty Empty).follows.get
+                              { fst := me.user.name.val, snd := name.val })
+                            ((lb₂.db Empty Empty).follows.get
+                              { fst := me.user.name.val, snd := name.val })) →
+                    Eq (lb₁.send req).snd (lb₂.send req).snd
   ```
 - `Rookery.router_routesDisjoint`: **No route shadowing in Rookery (`Rookery.router_routesDisjoint`)**: no two endpoints across …
   ```lean

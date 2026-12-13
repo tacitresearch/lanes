@@ -3,6 +3,7 @@ import Lanes.Testing
 import Counter.Migrations
 import Counter.Model
 import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 import Lanes.Services.Sqlite
 
 /-!
@@ -133,26 +134,6 @@ def parseSubHandle (r : Http.Response) : String :=
   | some (.subscribed h _ _ _) => h
   | _ => ""
 
-def postgresConfig (spec : String) : IO (Except String Postgres.Client.Config) := do
-  let conninfo ←
-    if (spec.splitOn "://").length > 1 || (spec.splitOn "=").length > 1 then
-      pure spec
-    else match spec.splitOn ":" with
-      | [host, portText] =>
-        let u := (← IO.getEnv "PGUSER").getD "lanes_trust"
-        let d := (← IO.getEnv "PGDATABASE").getD "lanes_test"
-        pure s!"host={host} port={portText} user={u} dbname={d}"
-      | _ =>
-        match ← IO.getEnv "DATABASE_URL" with
-        | some url =>
-          if !url.isEmpty then pure url
-          else return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
-        | none => return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
-  try
-    return .ok (← Postgres.Client.fromEnv conninfo)
-  catch e =>
-    return .error (toString e)
-
 /-! ## Live `Site.serve` on Memory -/
 
 def liveTables : List String := (CounterDb.schema.filter (·.live)).map (·.name)
@@ -171,7 +152,6 @@ def inMemory : IO (List (String × Bool)) := do
     { live := liveOpts, announcements := some { listen := mem.listen }, metrics := counts.metrics }
   let server : Http.ServerConfig :=
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let badPg ← postgresConfig "port=notanumber"
   let running ← App.start (spec config) (Web.router testOrigin) store server (opts := opts)
   let port := running.port
   IO.sleep 100
@@ -271,8 +251,6 @@ def inMemory : IO (List (String × Bool)) := do
           matches .error "unexpected argument 'extra' after the port")
         && (App.publicOrigin App.serverConfig (baseEnv none) ["--memroy", "8080"]
           matches .error "invalid port '--memroy' (must be 0..65535)")),
-    ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
-      badPg matches .error _),
     ("counter: App.run serves --memory and sqlite:, and refuses missing store / bad port / an argument after the port",
       memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
         && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2
@@ -352,105 +330,101 @@ def onSqlite : IO (List (String × Bool)) := do
 
 /-! ## Live `Site.serve` on PostgreSQL + 2-instance stateless live query test -/
 
-def onPostgres : IO (List (String × Bool)) := do
-  let some addr ← IO.getEnv "LANES_POSTGRES"
-    | return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
-  if addr.isEmpty then return ← Lanes.Testing.skip "counter on PostgreSQL" .postgres
-  let .ok pg ← postgresConfig addr
-    | return [("LANES_POSTGRES is host:port, URI, or conninfo", false)]
-  let resetErrs ← (Postgres.Database.once pg (Postgres.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
-  unless resetErrs.isEmpty do
-    return [(s!"counter: postgres reset failed: {resetErrs}", false)]
-  -- Two instances starting concurrently run schema-generated DDL once and both succeed.
-  let starts ← [0, 1].mapM fun _ => IO.asTask do
-    let db ← Postgres.Database.open
-      { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-    let errs ← (db.prepareSchema CounterDb.schema liveTables).block
-    Lanes.block db.close
-    return errs
-  let prepared ← starts.mapM fun t => (IO.wait t : IO _)
-  let concurrentOk := prepared.all fun | Except.ok [] => true | _ => false
-  -- Instance A and Instance B: separate pools, separate servers, ZERO shared RAM, sharing only PG + live key.
-  let countsA ← Db.Counts.new
-  let dbA ← Postgres.Database.open
-    { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
-      counts := some countsA, live := { poll_ms := 30 } }
-  let dbB ← Postgres.Database.open
-    { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
-      live := { poll_ms := 30 } }
-  let liveOpts : Http.Live.Options :=
-    { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
-  let serverCfg : Http.ServerConfig :=
-    { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
-  let srvA ← App.start (spec config) (Web.router testOrigin)
-      (dbA.store CounterDb CounterError liveTables) serverCfg
-      (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
-  let srvB ← App.start (spec config) (Web.router testOrigin)
-      (dbB.store CounterDb CounterError liveTables) serverCfg
-      (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
-  let (liveOk, inc2, inc3, afterB, metricsText) ←
-    try
-      IO.sleep 300
-      let rCountA ← fetch srvA.port .get ["count"]
-      let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
-      let subRes ← postLiveSub srvA.port (.create [{ id := 0, token := watchTok }])
-      let setCookie := (subRes.header? "set-cookie").getD ""
-      let cookiePair := (setCookie.splitOn ";").headD ""
-      let subHandle := parseSubHandle subRes
-      let cookieScoped := setCookie.contains s!"{Http.Live.subCookieName}="
-        && setCookie.contains "Path=/_lanes/live" && setCookie.contains "HttpOnly"
-      let wrote ← IO.mkRef false
-      let eventsB ← if subHandle.isEmpty then pure [] else
-        Http.Client.events srvB.port
-          { method := .get, path := Http.Live.streamPath
-            query := [("sub", subHandle)]
-            headers := [("cookie", cookiePair)] }
-          (fun es => es.any (·.event == some "changed"))
-          (timeout_ms := 5000) (onEvent := fun e => do
-            if e.event == some "watching" && !(← wrote.get) then
-              wrote.set true
-              discard <| fetch srvA.port .post ["increment"] [("origin", testOrigin)])
-      let afterB ← fetch srvB.port .get ["count"]
-      let inc2 ← fetch srvA.port .post ["increment"] [("origin", testOrigin)]
-      let inc3 ← fetch srvA.port .post ["increment"] [("origin", testOrigin)]
-      let metrics ← fetch srvA.port .get ["metrics"]
-      let liveOk := !watchTok.isEmpty && subRes.status == 200 && cookieScoped
-        && eventsB.any (·.event == some "watching")
-        && eventsB.any (·.event == some "changed")
-      pure (liveOk, inc2, inc3, afterB, text metrics)
-    finally
-      Lanes.block srvA.stop
-      Lanes.block srvB.stop
-      Lanes.block dbA.close
-      Lanes.block dbB.close
-  -- Schema drift is refused at startup.
-  let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
-  let dbDrift ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-  let driftErrs ← (dbDrift.prepareSchema [other]).block
-  Lanes.block dbDrift.close
-  -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
-  let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-  let srvC ← App.start (spec config) (Web.router testOrigin)
-      (dbC.store CounterDb CounterError liveTables) serverCfg
-  let kept ←
-    try fetch srvC.port .get ["count"]
-    finally
-      Lanes.block srvC.stop
-      Lanes.block dbC.close
-  return [
-    ("counter: two instances starting concurrently run schema DDL once and both succeed",
-      concurrentOk),
-    ("counter: 2-instance stateless live query (subscribe on A -> SSE on B -> mutate on A -> B pushes changed)",
-      liveOk && shows (text afterB) "Count: 1"),
-    ("counter: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
-      inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
-    ("counter: /metrics counts PostgreSQL store calls",
-      shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
-        && shows metricsText "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
-    ("counter: PostgreSQL refuses to start on a table differing from CounterDb.schema",
-      !driftErrs.isEmpty),
-    ("counter: restart preserves Count: 2 on PostgreSQL",
-      shows (text kept) "Count: 2") ]
+def onPostgres : IO (List (String × Bool)) :=
+  Postgres.Testing.withServer "counter on PostgreSQL" fun pg => do
+    let resetErrs ← (Postgres.Database.once pg (Postgres.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
+    unless resetErrs.isEmpty do
+      return [(s!"counter: postgres reset failed: {resetErrs}", false)]
+    -- Two instances starting concurrently run schema-generated DDL once and both succeed.
+    let starts ← [0, 1].mapM fun _ => IO.asTask do
+      let db ← Postgres.Database.open
+        { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
+      let errs ← (db.prepareSchema CounterDb.schema liveTables).block
+      Lanes.block db.close
+      return errs
+    let prepared ← starts.mapM fun t => (IO.wait t : IO _)
+    let concurrentOk := prepared.all fun | Except.ok [] => true | _ => false
+    -- Instance A and Instance B: separate pools, separate servers, ZERO shared RAM, sharing only PG + live key.
+    let countsA ← Db.Counts.new
+    let dbA ← Postgres.Database.open
+      { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
+        counts := some countsA, live := { poll_ms := 30 } }
+    let dbB ← Postgres.Database.open
+      { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
+        live := { poll_ms := 30 } }
+    let liveOpts : Http.Live.Options :=
+      { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
+    let serverCfg : Http.ServerConfig :=
+      { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
+    let srvA ← App.start (spec config) (Web.router testOrigin)
+        (dbA.store CounterDb CounterError liveTables) serverCfg
+        (opts := { live := liveOpts, announcements := some { listen := dbA.listen }, metrics := countsA.metrics })
+    let srvB ← App.start (spec config) (Web.router testOrigin)
+        (dbB.store CounterDb CounterError liveTables) serverCfg
+        (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
+    let (liveOk, inc2, inc3, afterB, metricsText) ←
+      try
+        IO.sleep 300
+        let rCountA ← fetch srvA.port .get ["count"]
+        let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
+        let subRes ← postLiveSub srvA.port (.create [{ id := 0, token := watchTok }])
+        let setCookie := (subRes.header? "set-cookie").getD ""
+        let cookiePair := (setCookie.splitOn ";").headD ""
+        let subHandle := parseSubHandle subRes
+        let cookieScoped := setCookie.contains s!"{Http.Live.subCookieName}="
+          && setCookie.contains "Path=/_lanes/live" && setCookie.contains "HttpOnly"
+        let wrote ← IO.mkRef false
+        let eventsB ← if subHandle.isEmpty then pure [] else
+          Http.Client.events srvB.port
+            { method := .get, path := Http.Live.streamPath
+              query := [("sub", subHandle)]
+              headers := [("cookie", cookiePair)] }
+            (fun es => es.any (·.event == some "changed"))
+            (timeout_ms := 5000) (onEvent := fun e => do
+              if e.event == some "watching" && !(← wrote.get) then
+                wrote.set true
+                discard <| fetch srvA.port .post ["increment"] [("origin", testOrigin)])
+        let afterB ← fetch srvB.port .get ["count"]
+        let inc2 ← fetch srvA.port .post ["increment"] [("origin", testOrigin)]
+        let inc3 ← fetch srvA.port .post ["increment"] [("origin", testOrigin)]
+        let metrics ← fetch srvA.port .get ["metrics"]
+        let liveOk := !watchTok.isEmpty && subRes.status == 200 && cookieScoped
+          && eventsB.any (·.event == some "watching")
+          && eventsB.any (·.event == some "changed")
+        pure (liveOk, inc2, inc3, afterB, text metrics)
+      finally
+        Lanes.block srvA.stop
+        Lanes.block srvB.stop
+        Lanes.block dbA.close
+        Lanes.block dbB.close
+    -- Schema drift is refused at startup.
+    let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
+    let dbDrift ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
+    let driftErrs ← (dbDrift.prepareSchema [other]).block
+    Lanes.block dbDrift.close
+    -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
+    let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
+    let srvC ← App.start (spec config) (Web.router testOrigin)
+        (dbC.store CounterDb CounterError liveTables) serverCfg
+    let kept ←
+      try fetch srvC.port .get ["count"]
+      finally
+        Lanes.block srvC.stop
+        Lanes.block dbC.close
+    return [
+      ("counter: two instances starting concurrently run schema DDL once and both succeed",
+        concurrentOk),
+      ("counter: 2-instance stateless live query (subscribe on A -> SSE on B -> mutate on A -> B pushes changed)",
+        liveOk && shows (text afterB) "Count: 1"),
+      ("counter: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
+        inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
+      ("counter: /metrics counts PostgreSQL store calls",
+        shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+          && shows metricsText "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
+      ("counter: PostgreSQL refuses to start on a table differing from CounterDb.schema",
+        !driftErrs.isEmpty),
+      ("counter: restart preserves Count: 2 on PostgreSQL",
+        shows (text kept) "Count: 2") ]
 
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
