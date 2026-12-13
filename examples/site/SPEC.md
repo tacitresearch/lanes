@@ -77,7 +77,7 @@ Commands (the top-level write transactions):
                 (lb.send req).snd.body = (Site.Web.HomePage prefs).document.toUTF8
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - None.
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

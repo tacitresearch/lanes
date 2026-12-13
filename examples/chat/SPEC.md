@@ -106,7 +106,7 @@ Commands (the top-level write transactions):
   ∀ (origin : String), Lanes.Http.Router.routesDisjoint (Chat.Web.router origin) = true
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - `Chat.ValidDb`: Every line stored is valid.
   ```lean
   fun db ↦ Lanes.Db.TableMap.Every (fun l ↦ Chat.ValidText l.body) db.lines
@@ -114,6 +114,13 @@ Commands (the top-level write transactions):
 - `Chat.ValidText`: A valid line text: at most `line_max` bytes, with no line break or NUL byte.
   ```lean
   fun s ↦ s.utf8ByteSize ≤ Chat.line_max ∧ ¬'\n' ∈ s.toList ∧ ¬'\x00' ∈ s.toList
+  ```
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from an empty database of the application's schema, running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+  ```lean
+  fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
+    (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
+          (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
+      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
 - `Chat.ValidV1Sql`: Day-1 SQL rows in `lines`: two columns, valid body text.
   ```lean

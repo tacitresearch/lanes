@@ -736,7 +736,7 @@ Commands (the top-level write transactions):
                 (lb₁.send req).snd = (lb₂.send req).snd
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - `Rookery.Valid`: Full domain invariant: bounds, `posts` and `follows` foreign keys, and keyed `members` and `sessions`.
   ```lean
   fun config db ↦
@@ -760,6 +760,13 @@ Commands (the top-level write transactions):
     ∀ (k : Rookery.RookeryDb.followsCodec.KeyType) (f : Rookery.RookeryDb.followsCodec.RowType),
       db.follows.get k = some f →
         (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true
+  ```
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from an empty database of the application's schema, running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+  ```lean
+  fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
+    (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
+          (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
+      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
 - `Rookery.protectedRoutes`: The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls.
   ```lean

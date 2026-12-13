@@ -144,7 +144,7 @@ Commands (the top-level write transactions):
       m db
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one.
   ```lean
   fun {R} x x_1 ↦
@@ -153,6 +153,13 @@ Commands (the top-level write transactions):
     | .(Shelf.Seen), Shelf.ShelfCmd.seen who file size, m => who = m
     | .(Shelf.Deleted), Shelf.ShelfCmd.delete who file, m => who = m
     | .(Bool), Shelf.ShelfCmd.claimOAuthState state expires_ms, x => False
+  ```
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from an empty database of the application's schema, running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+  ```lean
+  fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
+    (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
+          (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
+      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
 - `Shelf.UploadsKeyed`: Every upload row is stored under its own `(owner, id)` primary key.
   ```lean

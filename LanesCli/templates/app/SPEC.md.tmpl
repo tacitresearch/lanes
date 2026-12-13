@@ -118,11 +118,18 @@ Commands (the top-level write transactions):
           Except.ok ({{Name}}.Web.{{Name}}View c.value).render.toUTF8
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - `{{Name}}.Within`: Every count in `{{Name}}Db` is between zero and the limit.
   ```lean
   fun config db ↦
     Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt) db.counts
+  ```
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from an empty database of the application's schema, running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+  ```lean
+  fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
+    (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
+          (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
+      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.
