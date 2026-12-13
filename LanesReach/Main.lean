@@ -492,8 +492,16 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && siteFacts.unprovedSpecs ofSite site.gated (specHead := `Nat) == #[ns ++ `start]
         && siteFacts.unprovedSpecs ofSite [ns ++ `orphan_eq] (specHead := `Nat)
             == #[ns ++ `page, ns ++ `start]
-        && returnsHead specTy `Lanes.App.Spec
-        && !returnsHead (.const `Nat []) `Lanes.App.Spec),
+        && returnsHead siteFacts.env specTy `Lanes.App.Spec
+        && !returnsHead siteFacts.env (.const `Nat []) `Lanes.App.Spec),
+    ("unproved-spec reads a spec's type through its definitions as the receipt does: one typed by "
+      ++ "an `abbrev` or a `def` that no gated theorem names is flagged, and one a theorem names is not",
+      -- `keep_n` names `keep : Kept`; `keepFive : Kept5` is past `unfoldFuel` and `Sealed` a structure.
+      siteFacts.unprovedSpecs ofSite site.gated (specHead := ns ++ `Entry)
+          == #[ns ++ `keepFour, ns ++ `keepNamed, ns ++ `keepPlain]
+        && siteFacts.unprovedSpecs ofSite [ns ++ `page_serve] (specHead := ns ++ `Entry)
+            == #[ns ++ `keep, ns ++ `keepFour, ns ++ `keepNamed, ns ++ `keepPlain]
+        && (siteFacts.unprovedSpecs ofSite [] (specHead := ns ++ `Entry)).isEmpty),
     ("unkept-migration flags a reached definition naming a row-changing operation unless a gated "
       ++ "theorem naming `keeps` is about it, and nothing with no gate",
       (siteFacts.unkeptMigrations ofSite [] (keeps := ns ++ `page) (ops := [ns ++ `client])).isEmpty
@@ -507,18 +515,18 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && (siteFacts.unkeptMigrations ofSite site.gated (ops := [ns ++ `step])).isEmpty),
     ("unwitnessed-command flags a reached command no gated theorem naming a commit predicate is "
       ++ "about, and nothing with no gate; a write transaction is a command and a read is not",
-      (siteFacts.unwitnessedCommands ofSite [] (isCommand := (returnsHead · `Nat))
+      (siteFacts.unwitnessedCommands ofSite [] (isCommand := (returnsHead siteFacts.env · `Nat))
           (positive := [ns ++ `serve])).isEmpty
         -- `start` names `page`: `page` is a step of it, and only `start` is a command.
-        && (siteFacts.unwitnessedCommands ofSite site.gated (isCommand := (returnsHead · `Nat))
+        && (siteFacts.unwitnessedCommands ofSite site.gated (isCommand := (returnsHead siteFacts.env · `Nat))
               (positive := [ns ++ `serve])).map (·.definition) == #[ns ++ `start]
         -- Of the functions alone, `page` is the command, and `page_serve` names `serve`.
         && (siteFacts.commands ofSite site.gated
-              (isCommand := fun e => e.isForall && returnsHead e `Nat)
+              (isCommand := fun e => e.isForall && returnsHead siteFacts.env e `Nat)
               (positive := [ns ++ `serve])).map (fun c => (c.definition, c.commitsBy))
             == #[(ns ++ `page, #[ns ++ `page_serve])]
         && (siteFacts.unwitnessedCommands ofSite site.gated
-              (isCommand := fun e => e.isForall && returnsHead e `Nat)
+              (isCommand := fun e => e.isForall && returnsHead siteFacts.env e `Nat)
               (positive := [ns ++ `orphan])).map (·.definition) == #[ns ++ `page]
         && returnsWrite siteFacts.env (mkApp4 (.const `Lanes.Db.DbM [])
               (.const `Lanes.Db.Effect.write []) (.const `Nat []) (.const `Nat []) (.const `Nat []))
