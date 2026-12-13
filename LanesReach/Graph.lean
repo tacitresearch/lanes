@@ -29,7 +29,7 @@ are production. The spec, in five lines:
 - `unwitnessed-command`: when an application has gated theorems, every reached judged executable
   write transaction that no other one names (`commands`) is a subject of a gated theorem whose
   statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`). A
-  transaction type is seen through at most `unfoldFuel` nested reducible definitions (`abbrev`).
+  transaction type is seen through at most `unfoldFuel` nested definitions (`abbrev`, `def`).
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -404,26 +404,24 @@ def returnType : Expr → Expr
   | .mdata _ inner => returnType inner
   | e => e
 
-/-- How many reducible definitions, one inside the other, `returnsUnfolded` looks through. -/
+/-- How many definitions, one inside the other, `returnsUnfolded` looks through. -/
 def unfoldFuel : Nat := 4
 
-/-- `e` with the definition at its head unfolded once and applied to the arguments of `e`, when
-that definition is reducible (an `abbrev` or a `@[reducible] def`): the names a person gives a
-type, which Lean itself sees through. Any other definition is the type it names. -/
-def unfoldReducibleHead? (env : Environment) (e : Expr) : Option Expr :=
+/-- `e` with the definition at its head (an `abbrev` or a `def`: a name a person gave a type)
+unfolded once and applied to the arguments of `e`. A structure, an inductive type and an `opaque`
+are the types they name, and have nothing to unfold. -/
+def unfoldHead? (env : Environment) (e : Expr) : Option Expr :=
   match e.getAppFn.consumeMData with
   | .const c levels =>
     match env.find? c with
     | some (.defnInfo d) =>
-      if d.hints.isAbbrev || getReducibilityStatusCore env c == .reducible then
-        some ((d.value.instantiateLevelParams d.levelParams levels).beta e.getAppArgs)
-      else none
+      some ((d.value.instantiateLevelParams d.levelParams levels).beta e.getAppArgs)
     | _ => none
   | _ => none
 
 /-- Whether what a definition of type `e` returns (`returnType`) is accepted, as written or after
-unfolding the reducible definition at its head at most `fuel` times. Past `fuel` unfoldings the
-answer is `false`: a type behind more than `unfoldFuel` nested abbreviations is not recognised. -/
+unfolding the definition at its head at most `fuel` times. Past `fuel` unfoldings the answer is
+`false`: a type behind more than `unfoldFuel` nested definitions is not recognised. -/
 def returnsUnfolded (env : Environment) (accept : Expr → Bool) (e : Expr)
     (fuel : Nat := unfoldFuel) : Bool :=
   let ty := returnType e
@@ -431,7 +429,7 @@ def returnsUnfolded (env : Environment) (accept : Expr → Bool) (e : Expr)
     match fuel with
     | 0 => false
     | fuel + 1 =>
-      match unfoldReducibleHead? env ty with
+      match unfoldHead? env ty with
       | some unfolded => returnsUnfolded env accept unfolded fuel
       | none => false
 
@@ -444,7 +442,7 @@ def isWrite (e : Expr) : Bool :=
   | _ => false
 
 /-- Whether a definition of type `e` returns a write transaction (`isWrite`), named directly or
-by reducible definitions (`returnsUnfolded`): `abbrev AppTxn := TxnM Db String` is one. -/
+by definitions of it (`returnsUnfolded`): `abbrev AppTxn := TxnM Db String` is one. -/
 def returnsWrite (env : Environment) (e : Expr) : Bool :=
   returnsUnfolded env isWrite e
 

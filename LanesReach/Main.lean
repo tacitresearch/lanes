@@ -525,26 +525,27 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && returnsWrite siteFacts.env (.const `Lanes.Db.TxnM [])
         && !returnsWrite siteFacts.env (mkApp4 (.const `Lanes.Db.DbM [])
               (.const `Lanes.Db.Effect.read []) (.const `Nat []) (.const `Nat []) (.const `Nat []))),
-    ("a command's type is seen through reducible definitions (`abbrev`, `@[reducible] def`, one "
-      ++ "applied to a type), `unfoldFuel` of them and not one more, and through no other definition",
+    ("a command's type is seen through its definitions (`abbrev`, `def`, one applied to a type), "
+      ++ "`unfoldFuel` of them and not one more, and not through a structure",
       let isEntry := fun (e : Expr) => e.getAppFn.constName? == some (ns ++ `Entry)
       let returnsEntry := returnsUnfolded siteFacts.env isEntry
       let kept := fun (name : Name) => Expr.const (ns ++ name) []
       -- `keepFive : Kept5` and `keepSealed : Sealed` are reached and are not commands.
       (siteFacts.commands ofSite site.gated (isCommand := returnsEntry)
             (positive := [ns ++ `Entry])).map (fun c => (c.definition, c.commitsBy))
-          == #[(ns ++ `keep, #[ns ++ `keep_n]), (ns ++ `keepFour, #[]), (ns ++ `keepMarked, #[]),
-               (ns ++ `keepNamed, #[])]
+          == #[(ns ++ `keep, #[ns ++ `keep_n]), (ns ++ `keepFour, #[]), (ns ++ `keepNamed, #[]),
+               (ns ++ `keepPlain, #[])]
         && (siteFacts.unwitnessedCommands ofSite site.gated (isCommand := returnsEntry)
               (positive := [ns ++ `Entry])).map (·.definition)
-            == #[ns ++ `keepFour, ns ++ `keepMarked, ns ++ `keepNamed]
+            == #[ns ++ `keepFour, ns ++ `keepNamed, ns ++ `keepPlain]
         && (siteFacts.commands ofSite site.gated (isCommand := isEntry)).isEmpty
         && [`keepFive, `keepSealed].all (ofSite.reached.contains <| ns ++ ·)
         && unfoldFuel == 4
         && returnsEntry (kept `Kept4) && !returnsEntry (kept `Kept5)
         && returnsUnfolded siteFacts.env isEntry (kept `Kept5) (fuel := unfoldFuel + 1)
         && !returnsUnfolded siteFacts.env isEntry (kept `Kept) (fuel := 0)
-        && returnsEntry (.app (kept `Named) (kept `Kept)) && !returnsEntry (kept `Sealed))]
+        && returnsEntry (.app (kept `Named) (kept `Kept)) && returnsEntry (kept `Plain)
+        && !returnsEntry (kept `Sealed))]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0),
         ("receipt parses TRUST.md sections and CLI flags",
           let parsed := Receipt.parseTrustedSections

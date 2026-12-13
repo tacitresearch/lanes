@@ -156,7 +156,7 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
   return (← runMeta env act).getD (toString e)
 
 /-- Whether a definition of type `e` returns an application of `target`, named directly or by
-reducible definitions (`returnsUnfolded`). -/
+definitions of it (`returnsUnfolded`). -/
 private def returnsHeadUnfolded (env : Environment) (e : Expr) (target : Name) : Bool :=
   returnsUnfolded env (·.getAppFn.consumeMData.constName? == some target) e
 
