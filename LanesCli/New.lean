@@ -118,6 +118,7 @@ def files : List (String × String) :=
     ("TRUST.md", include_str "templates/app/TRUST.md.tmpl"),
     ("SPEC.md", include_str "templates/app/SPEC.md.tmpl"),
     ("Dockerfile", include_str "templates/app/Dockerfile.tmpl"),
+    (".dockerignore", include_str "templates/app/dockerignore.tmpl"),
     (".gitignore", include_str "templates/app/gitignore.tmpl"),
     ("lean-toolchain", include_str "../lean-toolchain") ]
 

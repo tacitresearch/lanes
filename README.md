@@ -269,7 +269,7 @@ rev = "v0.1.0"
 
 ```bash
 lake update                                 # downloads prebuilt artifacts on tagged releases
-lake exe lanes new my-app --dir ../my-app   # scaffolds App, Proofs, Tests, migrations, Dockerfile
+lake exe lanes new my-app --dir ../my-app   # scaffolds App, Proofs, Tests, migrations, Dockerfile, .dockerignore
 ```
 
 - **Imports:** `Lanes` (production), `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` (drivers),
