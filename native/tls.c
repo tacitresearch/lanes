@@ -222,11 +222,13 @@ LEAN_EXPORT lean_obj_res lanes_tls_trusted_same(b_lean_obj_arg a, b_lean_obj_arg
 
 /* A session with the server `host`, an IP address when `ip`, whose certificate must chain to
    one of `trusted`, and be for `host` when `check`; offering the ALPN protocols `alpn`, in the
-   form TLS sends them, if there are any. It reads no file. */
+   form TLS sends them, if there are any. It reads no file. A name that starts with a dot is
+   refused: OpenSSL would take it for every name under that suffix. */
 LEAN_EXPORT lean_obj_res lanes_tls_new(b_lean_obj_arg trusted, b_lean_obj_arg host, uint8_t ip,
                                        uint8_t check, b_lean_obj_arg alpn) {
     ERR_clear_error();
-    if (lanes_tls_has_nul(host)) return lanes_tls_error(NULL, "server name");
+    if (lanes_tls_has_nul(host) || lean_string_cstr(host)[0] == '.')
+        return lanes_tls_error(NULL, "server name");
     const char *name = lean_string_cstr(host);
     SSL *ssl = SSL_new(lean_get_external_data(trusted));
     if (!ssl) return lanes_tls_error(NULL, "session");

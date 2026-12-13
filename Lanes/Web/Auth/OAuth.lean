@@ -319,10 +319,12 @@ def keysAnswer : Except Client.Failure Response → Option (List Jose.Jwk)
   | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut | .error .incomplete
   | .error (.broken _) | .error .poolFull | .error .poolClosed | .error .noConnection => none
 
-/-- A provider's keys, and when they were last fetched. -/
+/-- A provider's keys, when a fetch of them was last begun (`fetched_ms`), and when the keys
+held came (`since_ms`): a fetch that fails leaves the keys as old as they were. -/
 structure Keys where
   keys : List Jose.Jwk := []
   fetched_ms : Option Nat := none
+  since_ms : Option Nat := none
 
 inductive Lookup where
   | use (keys : List Jose.Jwk)
@@ -331,19 +333,23 @@ inductive Lookup where
 /-- Whether to check a token with the keys held or to fetch the set first: fetch when none was
 fetched, or when the keys are old or lack the token's `kid`, but never sooner than
 `minRefresh_ms` after the last fetch, so tokens naming unknown keys cannot make a server call the
-provider more often. -/
+provider more often. Keys older than `maxAge_ms` check no token: while a fetch may not yet be
+made again, a token is checked with no keys, and fails. -/
 def Keys.lookup (k : Keys) (settings : Settings) (now_ms : Nat) (kid : Option String) : Lookup :=
   match k.fetched_ms with
   | none => .fetch
   | some t =>
-    if !k.keys.isEmpty && now_ms < t + settings.maxAge_ms && kid.all (fun id => k.keys.any (·.kid == some id)) then
+    let fresh := k.since_ms.any (fun since => now_ms < since + settings.maxAge_ms)
+    if !k.keys.isEmpty && fresh && kid.all (fun id => k.keys.any (·.kid == some id)) then
       .use k.keys
     else if t + settings.minRefresh_ms ≤ now_ms then .fetch
-    else .use k.keys
+    else .use (if fresh then k.keys else [])
 
-/-- After a fetch at `now_ms`: the keys it gave, or those held if it gave none. -/
+/-- After a fetch at `now_ms`: the keys it gave, new as of now, or those held, as old as they
+were, if it gave none. -/
 def Keys.fetched (k : Keys) (now_ms : Nat) (got : Option (List Jose.Jwk)) : Keys :=
-  { keys := got.getD k.keys, fetched_ms := some now_ms }
+  { keys := got.getD k.keys, fetched_ms := some now_ms
+    since_ms := if got.isSome then some now_ms else k.since_ms }
 
 theorem Keys.lookup_fetch {k : Keys} {settings : Settings} {now_ms : Nat} {kid : Option String}
     (h : k.lookup settings now_ms kid = .fetch) :
@@ -364,6 +370,35 @@ theorem Keys.no_fetch_within (k : Keys) (settings : Settings) (t : Nat)
   have := Keys.lookup_fetch hf t rfl
   omega
 
+/-- No token is checked with keys older than `maxAge_ms`, however long the provider's keys
+cannot be fetched: the keys a lookup gives came less than `maxAge_ms` ago, or are none. -/
+theorem Keys.lookup_use_fresh {k : Keys} {settings : Settings} {now_ms : Nat}
+    {kid : Option String} {keys : List Jose.Jwk} (h : k.lookup settings now_ms kid = .use keys) :
+    keys = [] ∨ ∃ since, k.since_ms = some since ∧ now_ms < since + settings.maxAge_ms := by
+  unfold lookup at h
+  split at h
+  · cases h
+  · by_cases hf : (k.since_ms.any fun since => decide (now_ms < since + settings.maxAge_ms)) = true
+    · right
+      cases hs : k.since_ms with
+      | none => simp [hs] at hf
+      | some since => exact ⟨since, rfl, by simpa [hs] using hf⟩
+    · left
+      simp only [hf, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
+      split at h <;> simp_all
+
+/-- A fetch that failed does not make old keys new: once `minRefresh_ms` has passed, keys
+older than `maxAge_ms` are fetched again, not used for another `maxAge_ms`. -/
+theorem Keys.failed_fetch_again (k : Keys) (settings : Settings) (t now_ms : Nat)
+    (kid : Option String) (hold : ∀ since, k.since_ms = some since → since + settings.maxAge_ms ≤ now_ms)
+    (h : t + settings.minRefresh_ms ≤ now_ms) :
+    (k.fetched t none).lookup settings now_ms kid = .fetch := by
+  have hstale : (k.since_ms.any fun since => decide (now_ms < since + settings.maxAge_ms)) = false := by
+    cases hs : k.since_ms with
+    | none => rfl
+    | some since => have := hold since hs; simp; omega
+  simp [fetched, lookup, hstale, h]
+
 def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : String) (now_ms : Nat)
     (kid : Option String) : Lookup × List (String × Keys) :=
   let held := (all.lookup provider).getD {}
@@ -371,11 +406,29 @@ def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : S
   | .use keys => (.use keys, all)
   | .fetch => (.fetch, (provider, held.fetched now_ms none) :: all.filter (·.1 != provider))
 
-def Keys.put (all : List (String × Keys)) (provider : String) (now_ms : Nat)
+/-- The keys a token is checked with now: those held, unless they came `maxAge_ms` ago or
+more. -/
+def Keys.usable (k : Keys) (settings : Settings) (now_ms : Nat) : List Jose.Jwk :=
+  if k.since_ms.any (fun since => now_ms < since + settings.maxAge_ms) then k.keys else []
+
+/-- A fetch answered at `now_ms`: the keys to check with, and what is held now. A fetch that
+gave none leaves those held, which check the token only while they are not too old. -/
+def Keys.put (all : List (String × Keys)) (settings : Settings) (provider : String) (now_ms : Nat)
     (got : Option (List Jose.Jwk)) : List Jose.Jwk × List (String × Keys) :=
   let prev := (all.lookup provider).getD {}
   let k := prev.fetched now_ms got
-  (k.keys, (provider, k) :: all.filter (·.1 != provider))
+  (k.usable settings now_ms, (provider, k) :: all.filter (·.1 != provider))
+
+/-- After a fetch that failed, a token is not checked with keys older than `maxAge_ms`. -/
+theorem Keys.put_failed_old {all : List (String × Keys)} {settings : Settings} {provider : String}
+    {now_ms : Nat}
+    (hold : ∀ since, ((all.lookup provider).getD {}).since_ms = some since →
+      since + settings.maxAge_ms ≤ now_ms) :
+    (Keys.put all settings provider now_ms none).1 = [] := by
+  simp only [put, usable, fetched, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  cases hs : ((all.lookup provider).getD {}).since_ms with
+  | none => simp
+  | some since => have := hold since hs; simp; omega
 
 /-- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`,
 whether or not the fetch has answered. -/

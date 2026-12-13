@@ -38,9 +38,18 @@ inductive Read where
 @[extern "lanes_loop_new"]
 opaque new : BaseIO UInt32
 
-/-- The CPUs the process may run on. -/
+/-- The CPUs the process may run on, whichever thread asks. -/
 @[extern "lanes_loop_cpus"]
 opaque cpus : BaseIO UInt32
+
+/-- The CPUs the calling thread may run on: one on a thread `pin` pinned. -/
+@[extern "lanes_loop_thread_cpus"]
+opaque threadCpus : BaseIO UInt32
+
+/-- Let the calling thread run on every CPU the process may. A thread inherits the CPUs of the
+thread that started it, so one a pinned core starts calls this first. -/
+@[extern "lanes_loop_unpin"]
+opaque unpin : BaseIO Unit
 
 /-- Raise the process's limit of open files to the most it may have. -/
 @[extern "lanes_loop_files"]

@@ -59,8 +59,8 @@ private def Shell.moment (sh : Shell S E Cmd C A) : BaseIO Moment := do
 private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (work : IO γ)
     (told : Except Serving.Lost γ → BaseIO Unit) : BaseIO Unit := do
   let out ← IO.mkRef (none : Option γ)
-  let cancel ← sh.place.offloadCancellable (do out.set (some (← work))) fun t => do
-    sh.away.modify (·.erase id)
+  Lanes.Runtime.offloadKept sh.place.offloadCancellable (fun cancel => sh.away.modify (·.insert id cancel))
+      (sh.away.modify (·.erase id)) (do out.set (some (← work))) fun t => do
     match t with
     | .done () =>
       match ← out.get with
@@ -69,7 +69,6 @@ private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (wor
     | .failed => told (.error .failed)
     | .expired => told (.error .expired)
     | .stopped | .refused => told (.error .refused)
-  sh.away.modify (·.insert id cancel)
 
 /-- Run a generic `RouteM.Of S E Cmd C A α` on this core's driver/offload pool and deliver its
 result (or `none` on offload loss) to `done`. -/
@@ -296,7 +295,16 @@ private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
           sh.offload id (evalPullStepIO sh.opts.call step) fun got => do
             back.set (some got)
             discard <| sh.feed (.worked id)
-          return .away
+          -- Work refused is told before `offload` returns, while this pull is still asked: the
+          -- `worked` fed then wakes nothing, so its outcome is this pull's answer. Left for a
+          -- wake that never comes, the stream would be asked for nothing for ever.
+          match ← back.modifyGet fun b => (b, none) with
+          | some (.ok (some (chunk, next))) =>
+            at_.set (some next)
+            return .part chunk
+          | some (.ok none) => return .ended
+          | some (.error _) => return .lost
+          | none => return .away
 
 end
 

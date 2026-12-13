@@ -56,4 +56,16 @@ theorem sentDue_taken {unsent : Bool} {out sent : Nat} (h : sentDue unsent out s
 theorem sentDue_of {out sent : Nat} (h : out ≤ sent) : sentDue true out sent = true := by
   simp [sentDue, h]
 
+/-- A stream at the front other than the one held takes its place, and the one held is closed:
+no wake of the stream that ended reaches the connection, and none of the next is lost. -/
+theorem frontStream_replaces {id old : Nat} (h : old ≠ id) :
+    frontStream (some id) (some old) = some (id, some old) := by
+  simp [frontStream, h]
+
+/-- The stream held stays, and nothing is closed, while it is the one at the front or the front's
+head is not known. -/
+theorem frontStream_keeps (id : Nat) :
+    frontStream (some id) (some id) = some (id, none) ∧ frontStream none (some id) = some (id, none) := by
+  simp [frontStream]
+
 end Lanes.Http.Streaming

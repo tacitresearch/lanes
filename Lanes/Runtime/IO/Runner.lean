@@ -100,6 +100,7 @@ private def offload (push : Item → BaseIO Bool) (flying : IO.Ref Nat) (offload
   let told (t : Offload.Outcome Unit) : BaseIO Unit := do
     if ← waits.modifyGet fun w => (w, false) then tell t
   discard <| IO.asTask (prio := .dedicated) do
+    Loop.unpin
     let ran := Offload.ran (← work.toBaseIO)
     -- Pushed before it is given back, so the thread does not park while its outcome is on the way.
     discard <| push { run := fun _ => told ran.outcome, refuse := told .stopped }
@@ -154,6 +155,8 @@ now on, and what the hooks call of it. -/
     ended.resolve ()
   let nextId ← IO.mkRef 1
   let run : BaseIO Unit := do
+    -- A call from a pinned HTTP core may start this thread, which would inherit its one CPU.
+    Loop.unpin
     let mut events := ByteArray.empty
     let mut idle := false
     repeat

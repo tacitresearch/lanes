@@ -62,6 +62,15 @@ def ask (heads : Heads) : Conn.Action → Ask
   | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
   | .close => .close
 
+/-- The stream a connection is woken under, and the one to close for it: the stream at the
+front (`front`, the id its head entered the gate under), else the one `held`. When one stream
+ends in the step that brings the next, pipelined behind it, to the front, the connection streams
+on under another id: the one held is closed, and the next is the one woken. -/
+def frontStream (front held : Option Nat) : Option (Nat × Option Nat) :=
+  match front.or held with
+  | some id => some (id, if held == some id then none else held)
+  | none => none
+
 /-- How often a core tells a connection `sent` after a step, while `sentDue` says: after a
 `sent` the connection asks for a part, which writes nothing, or writes a heartbeat, after whose
 `sent` nothing is due at the same moment. `LanesTests/Streaming.lean` checks that no `sent` is still

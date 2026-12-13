@@ -188,8 +188,11 @@ inductive CloseDecision where
 
 def stepClose (line : LineOf S) (why : Closing) : CloseDecision :=
   if line.opened then .closed why
-  else if !line.dialRest.isEmpty then .redial line.dialRest why
-  else .failed why
+  else
+    match why with
+    -- A line the client itself gives up is not dialled again at the next host.
+    | .stopped => .failed .stopped
+    | why => if !line.dialRest.isEmpty then .redial line.dialRest why else .failed why
 
 /-- Advance `line.phase` after one TLS handshake step (already flushed). -/
 def classifyShake (line : LineOf S) (phase : Dial.Phase) (err? : Option String) :

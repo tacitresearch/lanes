@@ -77,93 +77,100 @@ private def flush (cur : List Char) (hasCode : Bool) (done : List String) : List
     let s := (String.ofList cur.reverse).trimAscii.toString
     if s.isEmpty then done else s :: done
 
-private def splitGo (mode : Mode) (hasCode : Bool) (cur : List Char) (done : List String) :
-    List Char → List String
-  | [] => (flush cur hasCode done).reverse
+/-- A comment the file ends inside, as a statement: the engine refuses it, so the file is not
+taken for run with what the comment swallowed left out. -/
+private def unterminated : String := "/* unterminated comment"
+
+private def splitGo (nested : Bool) (mode : Mode) (hasCode : Bool) (cur : List Char)
+    (done : List String) : List Char → List String
+  | [] =>
+    match mode with
+    | .blockComment _ => (unterminated :: flush cur hasCode done).reverse
+    | _ => (flush cur hasCode done).reverse
   | c :: rest =>
     match mode with
     | .code =>
       match c, rest with
       | '-', '-' :: rest' =>
-        splitGo .lineComment hasCode cur done rest'
+        splitGo nested .lineComment hasCode cur done rest'
       | '/', '*' :: rest' =>
-        splitGo (.blockComment 1) hasCode cur done rest'
+        splitGo nested (.blockComment 1) hasCode cur done rest'
       | 'E', '\'' :: rest' | 'e', '\'' :: rest' =>
         let precededByIdent := match cur with
           | prev :: _ => isIdentChar prev
           | [] => false
         let nextMode := if precededByIdent then Mode.singleQuote else .escapeQuote
-        splitGo nextMode true ('\'' :: c :: cur) done rest'
+        splitGo nested nextMode true ('\'' :: c :: cur) done rest'
       | '\'', rest =>
-        splitGo .singleQuote true ('\'' :: cur) done rest
+        splitGo nested .singleQuote true ('\'' :: cur) done rest
       | '"', rest =>
-        splitGo .doubleQuote true ('"' :: cur) done rest
+        splitGo nested .doubleQuote true ('"' :: cur) done rest
       | '$', rest =>
         match _h : dollarTag rest with
         | some (tag, after) =>
           let closeTag := tag ++ ['$']
           let openChars := '$' :: closeTag
-          splitGo (.dollar closeTag) true (openChars.reverse ++ cur) done after
+          splitGo nested (.dollar closeTag) true (openChars.reverse ++ cur) done after
         | none =>
-          splitGo .code true ('$' :: cur) done rest
+          splitGo nested .code true ('$' :: cur) done rest
       | ';', rest =>
         let done := if hasCode then flush (';' :: cur) true done else done
-        splitGo .code false [] done rest
+        splitGo nested .code false [] done rest
       | c, rest =>
         if c.isWhitespace then
-          splitGo .code hasCode (if hasCode then c :: cur else cur) done rest
+          splitGo nested .code hasCode (if hasCode then c :: cur else cur) done rest
         else
-          splitGo .code true (c :: cur) done rest
+          splitGo nested .code true (c :: cur) done rest
     | .lineComment =>
       if c == '\n' then
-        splitGo .code hasCode (if hasCode then '\n' :: cur else cur) done rest
+        splitGo nested .code hasCode (if hasCode then '\n' :: cur else cur) done rest
       else
-        splitGo .lineComment hasCode cur done rest
+        splitGo nested .lineComment hasCode cur done rest
     | .blockComment depth =>
       match c, rest with
       | '/', '*' :: rest' =>
-        splitGo (.blockComment (depth + 1)) hasCode cur done rest'
+        splitGo nested (.blockComment (if nested then depth + 1 else depth)) hasCode cur done rest'
       | '*', '/' :: rest' =>
         let next := if depth ≤ 1 then Mode.code else .blockComment (depth - 1)
-        splitGo next hasCode (if hasCode && depth ≤ 1 then ' ' :: cur else cur) done rest'
+        splitGo nested next hasCode (if hasCode && depth ≤ 1 then ' ' :: cur else cur) done rest'
       | _, rest =>
-        splitGo (.blockComment depth) hasCode cur done rest
+        splitGo nested (.blockComment depth) hasCode cur done rest
     | .singleQuote =>
       match c, rest with
       | '\'', '\'' :: rest' =>
-        splitGo .singleQuote true ('\'' :: '\'' :: cur) done rest'
+        splitGo nested .singleQuote true ('\'' :: '\'' :: cur) done rest'
       | '\'', rest =>
-        splitGo .code true ('\'' :: cur) done rest
+        splitGo nested .code true ('\'' :: cur) done rest
       | c, rest =>
-        splitGo .singleQuote true (c :: cur) done rest
+        splitGo nested .singleQuote true (c :: cur) done rest
     | .escapeQuote =>
       match c, rest with
       | '\\', next :: rest' =>
-        splitGo .escapeQuote true (next :: '\\' :: cur) done rest'
+        splitGo nested .escapeQuote true (next :: '\\' :: cur) done rest'
       | '\'', '\'' :: rest' =>
-        splitGo .escapeQuote true ('\'' :: '\'' :: cur) done rest'
+        splitGo nested .escapeQuote true ('\'' :: '\'' :: cur) done rest'
       | '\'', rest =>
-        splitGo .code true ('\'' :: cur) done rest
+        splitGo nested .code true ('\'' :: cur) done rest
       | c, rest =>
-        splitGo .escapeQuote true (c :: cur) done rest
+        splitGo nested .escapeQuote true (c :: cur) done rest
     | .doubleQuote =>
       match c, rest with
       | '"', '"' :: rest' =>
-        splitGo .doubleQuote true ('"' :: '"' :: cur) done rest'
+        splitGo nested .doubleQuote true ('"' :: '"' :: cur) done rest'
       | '"', rest =>
-        splitGo .code true ('"' :: cur) done rest
+        splitGo nested .code true ('"' :: cur) done rest
       | c, rest =>
-        splitGo .doubleQuote true (c :: cur) done rest
+        splitGo nested .doubleQuote true (c :: cur) done rest
     | .dollar closeTag =>
       if c == '$' then
         match _h : matchPrefix closeTag rest with
         | some after =>
           let full := '$' :: closeTag
-          splitGo .code true (full.reverse ++ cur) done after
+          splitGo nested .code true (full.reverse ++ cur) done after
         | none =>
-          splitGo (.dollar closeTag) true ('$' :: cur) done rest
+          splitGo nested (.dollar closeTag) true ('$' :: cur) done rest
       else
-        splitGo (.dollar closeTag) true (c :: cur) done rest
+        splitGo nested (.dollar closeTag) true (c :: cur) done rest
 termination_by cs => cs.length
 decreasing_by
   all_goals simp_wf
@@ -173,9 +180,11 @@ decreasing_by
     | (have := matchPrefix_length _h; omega)
 
 /-- The statements of a migration file, split on `;` outside SQL string literals, quoted
-identifiers, dollar-quoted blocks, and `--` / `/* */` comments. -/
-@[no_expose] def statements (file : String) : List String :=
-  splitGo .code false [] [] file.toList
+identifiers, dollar-quoted blocks, and `--` / `/* */` comments. A `/* */` comment nests when
+`nested`, as PostgreSQL's does and SQLite's does not. A file that ends inside a comment has a
+last statement the engine refuses. -/
+@[no_expose] def statements (file : String) (nested : Bool := true) : List String :=
+  splitGo nested .code false [] [] file.toList
 
 /-- The migrations, each a name and a text, that `applied` does not name, in the order of their
 names. -/

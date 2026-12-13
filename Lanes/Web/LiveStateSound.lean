@@ -143,16 +143,26 @@ theorem pull_absent_finished (st : StreamTable) (c now : Nat) (now_s? : Option N
 
 theorem pull_revoked_expired (st : StreamTable) (c now : Nat) (now_s? : Option Nat)
     (session : Option String) (headId : Option ReqId) (slot : StreamSlot)
-    (hA : st.active[c]? = some slot) (hRev : slot.revoked = true) :
+    (hA : st.active[c]? = some slot) (hOwn : slot.headId = headId) (hRev : slot.revoked = true) :
     st.pull c now now_s? session headId = (.expired, st.evict c) := by
-  simp [pull, hA, hRev]
+  simp [pull, hA, hOwn, hRev]
+
+/-- A pull that names a connection another stream is attached to, as any client can in
+`Last-Event-ID`, is answered `finished` and changes nothing: it reads no event of that
+connection, does not take it over and does not evict it. -/
+theorem pull_foreign_finished (st : StreamTable) (c now : Nat) (now_s? : Option Nat)
+    (session : Option String) (headId : Option ReqId) (slot : StreamSlot)
+    (hA : st.active[c]? = some slot) (hOther : slot.headId ≠ headId) :
+    st.pull c now now_s? session headId = (.finished, st) := by
+  have hne : (slot.headId != headId) = true := by simpa [bne_iff_ne] using hOther
+  simp [pull, hA, hne]
 
 theorem pull_mismatch_denied (st : StreamTable) (c now : Nat) (now_s? : Option Nat)
     (session : Option String) (headId : Option ReqId) (slot : StreamSlot)
-    (hA : st.active[c]? = some slot) (hNotRev : slot.revoked = false)
+    (hA : st.active[c]? = some slot) (hOwn : slot.headId = headId) (hNotRev : slot.revoked = false)
     (hMis : session ≠ slot.session) :
     st.pull c now now_s? session headId = (.denied, st.evict c) := by
   have hne : (session != slot.session) = true := by simpa [bne_iff_ne] using hMis
-  simp [pull, hA, hNotRev, hne]
+  simp [pull, hA, hOwn, hNotRev, hne]
 
 end Lanes.Http.Live.StreamTable

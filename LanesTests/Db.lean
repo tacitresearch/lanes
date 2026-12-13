@@ -163,6 +163,16 @@ def sqlTests : List (String × Bool) :=
     ("typed store migrations: a file's statements split on ; outside comments and literals",
       Lanes.Db.MigrationText.statements "-- kv\nCREATE TABLE kv (\n  k bigint\n); -- trailing\n\nCREATE INDEX i ON kv (k); SELECT 'a;b', $$c;d$$;\n"
         == ["CREATE TABLE kv (\n  k bigint\n);", "CREATE INDEX i ON kv (k);", "SELECT 'a;b', $$c;d$$;"]),
+    ("typed store migrations: /* */ nests on PostgreSQL and not on SQLite, where a /* inside a \
+      comment swallowed the rest of the file; a file that ends inside a comment has a last \
+      statement the engine refuses",
+      Lanes.Db.MigrationText.statements "/* see scripts/*.sql */ UPDATE t SET a = 1;" (nested := false)
+          == ["UPDATE t SET a = 1;"]
+        && Lanes.Db.MigrationText.statements "/* a /* b */ c */ SELECT 1;" == ["SELECT 1;"]
+        && Lanes.Db.MigrationText.statements "SELECT 1; /* open SELECT 2;"
+          == ["SELECT 1;", "/* unterminated comment"]
+        && Lanes.Db.MigrationText.statements "/* see scripts/*.sql */ UPDATE t SET a = 1;"
+          == ["/* unterminated comment"]),
     ("typed store migrations: empty ;; statements are skipped and E'...' backslash escapes do not split",
       Lanes.Db.MigrationText.statements "; SELECT 1;; -- c\n; SELECT E'it\\'s;still\\\\'; SELECT e'doubled''q;ok';"
         == ["SELECT 1;", "SELECT E'it\\'s;still\\\\';", "SELECT e'doubled''q;ok';"]),

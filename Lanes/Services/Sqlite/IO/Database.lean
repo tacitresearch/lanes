@@ -146,19 +146,21 @@ def openMigrations (path : String) (migrations : List Migration) (before : Schem
   «open» path (Store.migrationFiles migrations before) counts cfg begin
 
 /-- Settle a session after `job` ran on it. A job that threw may leave a transaction open: roll it
-back and mark a file-backed connection non-reusable if rollback does not restore autocommit, so
-`Lanes.Pool.Shell` closes it and dials a fresh replacement automatically. A `:memory:` database
-keeps its one connection. -/
+back, and mark a file-backed connection non-reusable, so `Lanes.Pool.Shell` closes it and dials
+a fresh replacement automatically. A `:memory:` database keeps its one connection. -/
 private def finishSession {α : Type} (db : Database) (ps : PooledSession)
     (result : Except IO.Error α) : BaseIO (Option α) := do
   match result with
   | .ok a => return some a
   | .error _ =>
     discard <| (ps.session.ask .rollback).toBaseIO
-    let ended ← (ps.session.conn.autocommit).toBaseIO
-    match ended, memory db.path with
-    | .ok true, _ | .ok false, true | .error _, true => pure ()
-    | .ok false, false | .error _, false => ps.reusable.set false
+    -- A job that threw may have left more than a transaction behind (`query_only` still on):
+    -- a file's connection is not used again. A `:memory:` database is its one connection, so
+    -- it is kept, and written to again.
+    if memory db.path then
+      discard <| (ps.session.ask
+        (.statement { sql := "PRAGMA query_only = OFF", prepare := false })).toBaseIO
+    else ps.reusable.set false
     return none
 
 /-- Run `job` on a pooled connection on Lean's shared task pool within `checkout_ms`;

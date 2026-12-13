@@ -93,8 +93,10 @@ def close (q : JobQueue) : BaseIO Unit := do
 end JobQueue
 
 /-- An offload thread: takes each job in turn and runs its work unless the server stopped,
-its deadline passed, or it was cancelled (`Offload.runs`). -/
+its deadline passed, or it was cancelled (`Offload.runs`). The core that started it is pinned
+to one CPU, which the thread would inherit, so it unpins itself first. -/
 def worker (phase : IO.Ref Phase) (jobs : JobQueue) : BaseIO Unit := do
+  Loop.unpin
   repeat
     let some job ← jobs.recv | break
     let waits := (← IO.monoMsNow) < job.due_ms && !(← job.cancelled.get)

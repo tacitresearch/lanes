@@ -238,9 +238,10 @@ theorem Flow.turn_call {source : Source} {flow : Flow} {deadline_ms elapsed_ms t
 private def ecsHost : String := "169.254.170.2"
 
 /-- Plain HTTP is taken only for these: loopback (`127.0.0.0/8`, `::1`, `localhost`), ECS's and
-EKS Pod Identity's link-local addresses. -/
+EKS Pod Identity's link-local addresses, the last over IPv4 and IPv6. -/
 private def plainAllowed (host : String) : Bool :=
-  host == ecsHost || host == "169.254.170.23" || (Net.Address.of host).loopback
+  host == ecsHost || host == "169.254.170.23" || host == "fd00:ec2::23"
+    || (Net.Address.of host).loopback
 
 private def decodePair (pair : String) : Option (String × String) :=
   match pair.splitOn "=" with
@@ -293,16 +294,23 @@ inductive Origin where
 def metadataDisabled (vars : Environment.Vars) : Bool :=
   (vars.get "AWS_EC2_METADATA_DISABLED").any (·.toLower == "true")
 
+/-- Whether the environment names a container's endpoint, taken or not. -/
+def containerAsked (vars : Environment.Vars) : Bool :=
+  (vars.get "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").isSome
+    || (vars.get "AWS_CONTAINER_CREDENTIALS_FULL_URI").isSome
+
 /-- The first source, in the order AWS's SDKs look, that the environment's variables give: keys
 (`SigV4.credentialsOf?`), then a container's endpoint (`containerSource?`, with the token file's
-contents), then the instance's metadata service. -/
+contents), then the instance's metadata service. A container's endpoint that is named and not
+taken ends the chain with no credentials, as the SDKs fail there: the process is not signed in
+as the instance's role, another principal, in its place. -/
 def chain (vars : Environment.Vars) (tokenFile : Option String := none) : Origin :=
   match SigV4.credentialsOf? vars with
   | some creds => .keys creds
   | none =>
     match containerSource? vars tokenFile with
     | some source => .role source
-    | none => if metadataDisabled vars then .none else .role .instance
+    | none => if containerAsked vars || metadataDisabled vars then .none else .role .instance
 
 theorem chain_keys {vars : Environment.Vars} {tokenFile : Option String}
     {creds : SigV4.Credentials} (h : SigV4.credentialsOf? vars = some creds) :
@@ -321,10 +329,12 @@ theorem containerSource?_container {vars : Environment.Vars} {tokenFile : Option
   obtain ⟨_, _, rfl⟩ := h
   exact ⟨_, _, rfl⟩
 
-/-- The metadata service is asked only when nothing comes before it and it is not turned off. -/
+/-- The metadata service is asked only when nothing comes before it, no container's endpoint is
+named, and it is not turned off. -/
 theorem chain_instance {vars : Environment.Vars} {tokenFile : Option String}
     (h : chain vars tokenFile = .role .instance) :
-    SigV4.credentialsOf? vars = none ∧ metadataDisabled vars = false := by
+    SigV4.credentialsOf? vars = none ∧ containerAsked vars = false
+      ∧ metadataDisabled vars = false := by
   unfold chain at h
   split at h
   · cases h
@@ -334,8 +344,7 @@ theorem chain_instance {vars : Environment.Vars} {tokenFile : Option String}
       cases h
       obtain ⟨_, _, h⟩ := containerSource?_container hc
       cases h
-    · constructor
-      · exact hk
-      · cases hm : metadataDisabled vars <;> simp_all
+    · refine ⟨hk, ?_⟩
+      cases ha : containerAsked vars <;> cases hm : metadataDisabled vars <;> simp_all
 
 end Lanes.S3.Imds

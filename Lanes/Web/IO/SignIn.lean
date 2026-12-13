@@ -68,7 +68,7 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
       let keys ← match ← Clock.wallMs.toBaseIO with
         | .ok fetchedAt =>
           s.keys.modifyGet fun (all, inflight) =>
-            let (ks, all') := Keys.put all p.name fetchedAt got
+            let (ks, all') := Keys.put all s.config.settings p.name fetchedAt got
             (ks, (all', inflight.filter (·.1 != p.name)))
         | .error _ =>
           s.keys.modify fun (all, inflight) => (all, inflight.filter (·.1 != p.name))

@@ -309,14 +309,14 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     return SubResponse.toHttpResponse 200 (.closed handle) (some (clearSubCookie r.opts.cookieSecure))
 
 private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : Option String) (headId : Option ReqId := none) (registerHandle : Bool := true) :
+    (session : Option String) (headId : Option ReqId) (registerHandle : Bool := true) :
     BaseIO Stream.Part := do
   match ← hydrateStatelessConn r sub now_s session headId registerHandle with
   | .error part => return part
   | .ok c => return event c 1 "watching" (toString sub.watches.length)
 
 private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Nat)
-    (session : Option String) (headId : Option ReqId := none) : BaseIO Stream.Part := do
+    (session : Option String) (headId : Option ReqId) : BaseIO Stream.Part := do
   let outcome ← r.streams.modifyGet (·.attachSub handle session (← IO.monoMsNow) now_s headId)
   match outcome with
   | .missing =>
@@ -336,7 +336,7 @@ private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Na
 /-- A stream's first pull: attaches to a POST-negotiated subscription handle (`?sub=<handle>` with
 stateless cookie fallback across instances) or hydrates directly from the `Path=/_lanes/live`
 stateless cookie. Fails closed with `denied` if neither is present. -/
-@[no_expose] def opened (r : Shell) (head : Request) (headId : Option ReqId := none) :
+@[no_expose] def opened (r : Shell) (head : Request) (headId : Option ReqId) :
     BaseIO Stream.Part := do
   let now_s ← match ← Clock.wallMs.toBaseIO with
     | .ok ms => pure (ms / 1000)
@@ -355,7 +355,7 @@ stateless cookie. Fails closed with `denied` if neither is present. -/
 /-- A stream's later pull: checks DB-backed session revocation (`expired`), watch token expiry,
 and stateless `sessionOf` identity (`denied`), then delivers pending events or nothing yet. -/
 @[no_expose] def pulled (r : Shell) (request : Request) (after : Option String)
-    (headId : Option ReqId := none) : BaseIO Stream.Part := do
+    (headId : Option ReqId) : BaseIO Stream.Part := do
   match after.bind eventId? with
   | some (c, _) =>
     let now_s? : Option Nat ← match ← Clock.wallMs.toBaseIO with

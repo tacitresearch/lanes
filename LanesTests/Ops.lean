@@ -153,6 +153,11 @@ def tests : List (String × Bool) :=
           { method := .post, path := ["metrics"] } == none
         && Ops.route? { readinessPath := some "/readyz" } loopback { method := .get, path := [] }
           == none),
+    ("ops: a request a proxy on the same machine passed on is not the machine's own: the metrics \
+      page is hidden from it, whichever header the proxy named its client in",
+      ["x-forwarded-for", "forwarded", "x-real-ip", "via"].all fun name =>
+        Ops.route? { metricsPath := some "/metrics" } loopback
+          { method := .get, path := ["metrics"], headers := [(name, "203.0.113.9")] } == some .hidden),
     ("ops: loopback addresses are 127.0.0.0/8, ::1 and 127.0.0.0/8 mapped into IPv6",
       ["127.0.0.1", "127.255.3.4", "::1", "::ffff:127.0.0.1"].all (isLoopback · == some true)
         && ["126.255.255.255", "128.0.0.1", "10.0.0.1", "0.0.0.0", "::", "::2", "::ffff:10.0.0.1",

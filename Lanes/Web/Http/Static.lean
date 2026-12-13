@@ -170,7 +170,7 @@ private def selectRepresentation (asset : Asset) (request : Request) : Option St
       | none => (none, asset.body)
 
 /-- Answer a matched `GET` request for `asset` with `304` (`If-None-Match` or `If-Modified-Since`),
-`206`/`416` (`Range`), optional `Content-Encoding` negotiation, or `200` with headers. -/
+`206`/`416` (`Range`, unless an `If-Range` names another version), optional `Content-Encoding` negotiation, or `200` with headers. -/
 @[no_expose] def respond (asset : Asset) (request : Request) : Response :=
   let lmHeader : List (String × String) :=
     match asset.lastModified_s with
@@ -204,7 +204,11 @@ where
       | some enc => [("content-encoding", enc)]
       | none => []
     let common := ("content-type", asset.contentType) :: ("accept-ranges", "bytes") :: encHeader ++ base
-    match request.header? "range" with
+    -- RFC 9110 §13.1.5: a `Range` under an `If-Range` that is not this asset's validator is
+    -- ignored, so a client never joins bytes of two versions.
+    let current := (request.header? "if-range").all fun given =>
+      given == asset.etag || base.lookup "last-modified" == some given
+    match if current then request.header? "range" else none with
     | none =>
       { status := 200, headers := common, body := repBody }
     | some rangeHdr =>
@@ -264,6 +268,7 @@ theorem respond_partial_content (asset : Asset) (request : Request) {rangeHdr : 
     (hinm : request.header? "if-none-match" = none)
     (hims : request.header? "if-modified-since" = none)
     (henc : asset.encodings = [])
+    (hif : request.header? "if-range" = none)
     (hrange : request.header? "range" = some rangeHdr)
     (heval : evalRange rangeHdr asset.body.size = .slice start stop) :
     (respond asset request).status = 206 ∧
@@ -271,8 +276,20 @@ theorem respond_partial_content (asset : Asset) (request : Request) {rangeHdr : 
       (respond asset request).header? "content-range" =
         some s!"bytes {start}-{stop}/{asset.body.size}" := by
   cases hlm : asset.lastModified_s <;>
-    simp [respond, respond.fullOrRange, selectRepresentation, hinm, hims, henc, hrange, heval, hlm,
+    simp [respond, respond.fullOrRange, selectRepresentation, hinm, hims, henc, hif, hrange, heval, hlm,
       Response.header?, headerValue?]
+
+/-- A `Range` under an `If-Range` that names another version than the asset's is ignored: the
+whole body is answered, `200`, so a client never joins bytes of two versions. -/
+theorem respond_stale_range (asset : Asset) (request : Request) {given : String}
+    (hinm : request.header? "if-none-match" = none)
+    (hims : request.header? "if-modified-since" = none)
+    (henc : asset.encodings = [])
+    (hlm : asset.lastModified_s = none)
+    (hif : request.header? "if-range" = some given) (hne : given ≠ asset.etag) :
+    (respond asset request).status = 200 ∧ (respond asset request).body = asset.body := by
+  simp [respond, respond.fullOrRange, selectRepresentation, hinm, hims, henc, hif, hlm, hne,
+    List.lookup]
 
 /-- An unsatisfiable `Range` request receives `416 Range Not Satisfiable` with an empty body and
 `Content-Range: bytes */<size>`. -/
@@ -280,13 +297,14 @@ theorem respond_range_not_satisfiable (asset : Asset) (request : Request) {range
     (hinm : request.header? "if-none-match" = none)
     (hims : request.header? "if-modified-since" = none)
     (henc : asset.encodings = [])
+    (hif : request.header? "if-range" = none)
     (hrange : request.header? "range" = some rangeHdr)
     (heval : evalRange rangeHdr asset.body.size = .unsatisfiable) :
     (respond asset request).status = 416 ∧
       (respond asset request).body = .empty ∧
       (respond asset request).header? "content-range" = some s!"bytes */{asset.body.size}" := by
   cases hlm : asset.lastModified_s <;>
-    simp [respond, respond.fullOrRange, selectRepresentation, hinm, hims, henc, hrange, heval, hlm,
+    simp [respond, respond.fullOrRange, selectRepresentation, hinm, hims, henc, hif, hrange, heval, hlm,
       Response.header?, headerValue?]
 
 end Lanes.Http.Static

@@ -150,18 +150,24 @@ theorem stepClose_opened (line : LineOf S) (why : Closing) (h : line.opened = tr
   simp [stepClose, h]
 
 theorem stepClose_redial (line : LineOf S) (why : Closing) (h : line.opened = false)
-    (hrest : line.dialRest ≠ []) :
+    (hrest : line.dialRest ≠ []) (hwhy : why ≠ .stopped) :
     stepClose line why = .redial line.dialRest why := by
   have hne : line.dialRest.isEmpty = false := by
     cases hd : line.dialRest with
     | nil => exact absurd hd hrest
     | cons _ _ => rfl
-  simp [stepClose, h, hne]
+  cases why <;> simp_all [stepClose]
 
 theorem stepClose_failed (line : LineOf S) (why : Closing) (h : line.opened = false)
     (hrest : line.dialRest = []) :
     stepClose line why = .failed why := by
-  simp [stepClose, h, hrest]
+  cases why <;> simp [stepClose, h, hrest]
+
+/-- A line the client stops before it opened is not dialled again at its next host, whatever
+hosts are left: a connection dropped at a stop opens no other. -/
+theorem stepClose_stopped (line : LineOf S) (h : line.opened = false) :
+    stepClose line .stopped = .failed .stopped := by
+  simp [stepClose, h]
 
 theorem classifyShake_failed (line : LineOf S) (err? : Option String) :
     ∃ msg, classifyShake line .failed err? = ({ line with phase := .failed }, some (.insecure msg)) := by

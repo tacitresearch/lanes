@@ -639,7 +639,32 @@ def psqlTests : IO (List (String × Bool)) := do
   let cancelFilterOk := filtered.size == 2
     && (match filtered[0]? with | some (Core.Todo.pool (.opened 1)) => true | _ => false)
     && (match filtered[1]? with | some (Core.Todo.start j) => j.reqId == 20 | _ => false)
+  let flag (s : Script Reply) : Option Bool :=
+    match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
+    | .send _ _ mayCommit => some mayCommit
+    | _ => none
+  -- The flag of a script's second request, the first answered.
+  let second (s : Script Reply) : Option Bool :=
+    match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
+    | .send _ next _ =>
+      (match next (.rows { columns := [], rows := [], tag := "" }) with
+        | .send _ _ mayCommit => some mayCommit
+        | _ => none)
+    | _ => none
+  let insert : Request := .statement { sql := "INSERT INTO t VALUES (1)" }
+  let inTxFailed := second (Script.exec (.begin .serializable) *> Script.exec insert) == some false
+    && second (Script.exec (.begin .serializable) *> Script.exec .commit) == some true
+    && second (Script.exec .rollback *> Script.exec insert) == some true
+  let stopUnknown := flag (Script.statement { sql := "INSERT INTO t VALUES (1)" }) == some true
+    && flag (Script.exec .commit) == some true
+    && flag (Script.exec (.batch none [{ sql := "DELETE FROM t" }])) == some true
+    && flag (Script.exec (.begin .serializable)) == some false
+    && flag (Script.exec .rollback) == some false
   return results ++ [
+    ("postgres: a script's statement outside a transaction, in flight when the client stops, is unknown like a COMMIT",
+      stopUnknown),
+    ("postgres: a script's statement inside its own transaction, in flight when the client stops, has changed nothing; its COMMIT is unknown",
+      inTxFailed),
     ("postgres: Core.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
       cancelFilterOk),
     ("postgres: this client's recorded sessions replayed send exactly the bytes recorded",

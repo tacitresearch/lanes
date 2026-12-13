@@ -567,14 +567,17 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Wire.stepReply_probe_rejects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Wire.stepReply_probe_rejects
 
-/-- info: 'Lanes.Postgres.Wire.stepClose_opened' depends on axioms: [propext] -/
+/-- info: 'Lanes.Postgres.Wire.stepClose_opened' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_opened
 
-/-- info: 'Lanes.Postgres.Wire.stepClose_redial' depends on axioms: [propext] -/
+/-- info: 'Lanes.Postgres.Wire.stepClose_redial' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_redial
 
-/-- info: 'Lanes.Postgres.Wire.stepClose_failed' depends on axioms: [propext] -/
+/-- info: 'Lanes.Postgres.Wire.stepClose_failed' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_failed
+
+/-- info: 'Lanes.Postgres.Wire.stepClose_stopped' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Postgres.Wire.stepClose_stopped
 
 /-- info: 'Lanes.Postgres.Wire.classifyShake_failed' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Postgres.Wire.classifyShake_failed

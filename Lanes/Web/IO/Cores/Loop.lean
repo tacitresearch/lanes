@@ -242,11 +242,11 @@ private def closeStream (core : Core) (headId : ReqId) : BaseIO Unit := do
 immediately cleans up when a stream ends or disconnects. -/
 private def syncStream (core : Core) (socket : UInt32) (line : Line) : BaseIO Line := do
   if line.conn.isStreaming && !line.closing then
-    let headId? := line.streamId.or (line.heads.lookup line.conn.written)
-    match headId? with
-    | some hid =>
+    match Streaming.frontStream (line.heads.lookup line.conn.written) line.streamId with
+    | some (hid, ended) =>
       let handle : ConnHandle := ⟨socket, line.use⟩
       if line.streamId != some hid then
+        if let some ended := ended then core.closeStream ended
         core.streams.modify (·.insert hid handle)
         core.publish
       return { line with streamId := some hid }
@@ -941,6 +941,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
     let landed ← IO.mkRef #[]
     let ops ← root.part
     let wsConfigs ← IO.mkRef ({} : Std.HashMap ReqId WebSocket.Session.Config)
+    let closedBatch ← IO.mkRef (∅ : Std.HashSet UInt32)
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -950,6 +951,9 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
         else return false
       close := fun socket => do
         put slots socket .free
+        -- As `Core.leave`: an event of this turn still to come for the socket's number is not
+        -- the next socket's that takes the number.
+        closedBatch.modify (·.insert socket)
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
       wakeStream := shared.wakeStream
@@ -963,7 +967,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
     let core : Core := {
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
       active := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}, wsConfigs
-      entered := ← IO.mkRef {}, closedBatch := ← IO.mkRef ∅
+      entered := ← IO.mkRef {}, closedBatch
       conn := config.conn
       gate := { config.gate with pending_max := config.perCorePending_max cores }
       ops, served := ← make place

@@ -148,6 +148,8 @@ inductive NoProxyRule where
 
 private def parseNoProxyRule (rule : String) : Option NoProxyRule :=
   let s := rule.trimAscii.toString.toLower
+  -- `*.example.com`, as Go and Python write it, is `.example.com`: every name under it.
+  let s := if s.startsWith "*." then String.ofList (s.toList.drop 1) else s
   if s.isEmpty then none
   else if s == "*" then some (.wildcard none)
   else if s.startsWith "*:" then

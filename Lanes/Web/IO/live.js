@@ -144,8 +144,24 @@
     if (syncTimer !== null) { clearTimeout(syncTimer); syncTimer = null; syncAt = Infinity; }
   };
 
-  const handleExpired = redirectTo => {
+  // An HX-Redirect the page may follow: a place on this origin. Anything else (another origin,
+  // `javascript:`) is not navigated to, whatever answered with it.
+  const sameOrigin = to => {
+    if (!to) return null;
+    try {
+      const base = window.location && window.location.href;
+      if (!base) return /^\/(?![\/\\])/.test(to) ? to : null;
+      const url = new URL(to, base);
+      const http = url.protocol === 'http:' || url.protocol === 'https:';
+      return http && url.origin === new URL(base).origin ? to : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const handleExpired = redirect => {
     if (expired) return;
+    const redirectTo = sameOrigin(redirect);
     expired = true;
     clearSyncTimer();
     for (const r of routes) cancelRetry(r);
@@ -249,7 +265,8 @@
         return;
       }
       r.retry_ms = 0;
-      const hxRedirect = res.headers.get('hx-redirect');
+      // What a redirect led to is another place's answer: its HX-Redirect is not followed.
+      const hxRedirect = res.redirected ? null : res.headers.get('hx-redirect');
       if (res.status === 401 || res.status === 403 || hxRedirect) {
         handleExpired(hxRedirect || null);
         return;

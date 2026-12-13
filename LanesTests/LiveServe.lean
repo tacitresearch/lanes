@@ -473,6 +473,20 @@ def tests : List (String × Bool) :=
         && opts.token_max == Live.subToken_max && ({} : Live.Options).token_max == Live.token_max
         && sDec == some ssub && sWrongSess == none && sAnonSess == none
         && sCookie.path == "/_lanes/live" && sCookie.httpOnly && sCookie.sameSite == .lax),
+    ("live wire: a pull that names another stream's connection, as Last-Event-ID lets any client, \
+      reads none of its events, does not take it over and does not evict it, whatever its session",
+      let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
+      let (_, st0) := ({} : Live.StreamTable).createSub 4 1 "h-victim" (some "sess") 10 100 ws
+      let (_, st1) := st0.attachSub "h-victim" (some "sess") 12 20 (some 500)
+      let (_, st2) := st1.takeOut (.resync 1)
+      let same (st : Live.StreamTable) :=
+        st.byHead.get? 500 == some 1 && st.handles.get? "h-victim" == some 1 && st.gone.isEmpty
+          && (st.active.get? 1).any fun slot => slot.headId == some 500 && slot.pending.next.isSome
+      let (anon, stAnon) := st2.pull 1 13 (some 20) none (some 501)
+      let (peer, stPeer) := st2.pull 1 13 (some 20) (some "sess") (some 501)
+      let (own, stOwn) := st2.pull 1 13 (some 20) (some "sess") (some 500)
+      same st2 && (anon matches .finished) && same stAnon && (peer matches .finished) && same stPeer
+        && (own matches .emit ..) && (stOwn.active.get? 1).any (·.pending.next.isNone)),
     ("live wire: StreamTable.disconnect keeps POST handles valid across SSE detach, evicts stateless cookie streams immediately, and activeSessions skips anonymous slots",
       let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
       let (created, st0) := ({} : Live.StreamTable).createSub 1 1 "h-post" (some "sess") 10 100 ws
@@ -686,8 +700,8 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     -- Direct Shell.opened / Shell.pulled / Shell.pull Stream.Part check
     let shell ← Live.Shell.start liveOpts signing mem.announcements
     let partMiss ← shell.pull { method := .get, path := ["other"] } 1 0 none
-    let partDenied ← shell.opened { method := .get, path := Live.streamPath }
-    let partDone ← shell.pulled { method := .get, path := Live.streamPath } none
+    let partDenied ← shell.opened { method := .get, path := Live.streamPath } (some 1)
+    let partDone ← shell.pulled { method := .get, path := Live.streamPath } none (some 1)
     shell.stop
     let directPartsOk := partMiss == none
       && (partDenied matches .event { event := some "denied", .. })

@@ -590,6 +590,10 @@ def proxyTests : List (String × Bool) :=
         && Client.Proxy.route (some p) .https "public.example.com" 443 == some p
         && Client.Proxy.route (some p) .https "api.corp.internal" 443 == none
         && Client.Proxy.route (some p) .http "public.example.com" 80 == none),
+    ("http proxy: *.domain in noProxy, as Go and Python write it, is every name under the domain",
+      let star : Client.Proxy := { host := "proxy.corp", port := 8080, noProxy := ["*.corp.example"] }
+      star.bypasses "api.corp.example" && star.bypasses "a.b.corp.example"
+        && !star.bypasses "corp.example" && !star.bypasses "notcorp.example"),
     ("http proxy: connectRequest formats authority-form (including IPv6 brackets and Basic auth) and rejects CRLF/injection",
       Client.Proxy.connectRequest "example.com" 443 none
           == some (bytes "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
@@ -765,7 +769,17 @@ def deadlineTest : Async (List (String × Bool)) := do
   let (answers, elapsed_ms) ← fetchAll { timeout_ms := 200 } (List.replicate calls silentPort) 4000
   let after ← openFilesSettled (before.getD 0 + 2)
   silent.close
+  -- A lookup that does not come back: closing the call's socket does not end it, so the lookup
+  -- has the call's time of its own.
+  let slow (_ : String) : Async (Array Std.Net.IPAddr) := do Async.sleep 5000; return #[]
+  let asked ← IO.monoMsNow
+  let unresolved ← Net.resolveWithin 100 "slow.invalid" 80 slow
+  let lookup_ms := (← IO.monoMsNow) - asked
+  let literal ← Net.resolveWithin 100 "127.0.0.1" 80 slow
   return [
+    (s!"http client: a lookup that does not come back is given up on at the deadline \
+      ({lookup_ms} ms), and an address needs none",
+      unresolved.isNone && 90 ≤ lookup_ms && lookup_ms < 2000 && (literal matches some (some _))),
     (s!"http client: a server that never answers is given up on at the deadline ({elapsed_ms} ms)",
       answers.length == calls && answers.all (·.2 == none) && 190 ≤ elapsed_ms
         && elapsed_ms < 2000),

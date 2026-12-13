@@ -98,8 +98,17 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.OAuth.Keys.lookup_fetch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.lookup_fetch
 
+/-- info: 'Lanes.OAuth.Keys.lookup_use_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Keys.lookup_use_fresh
+
+/-- info: 'Lanes.OAuth.Keys.put_failed_old' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Keys.put_failed_old
+
 /-- info: 'Lanes.OAuth.Keys.no_fetch_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.no_fetch_within
+
+/-- info: 'Lanes.OAuth.Keys.failed_fetch_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Keys.failed_fetch_again
 
 /-- info: 'Lanes.OAuth.Keys.claim_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.claim_once
@@ -387,6 +396,8 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Conn.take_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.take_refused
+/-- info: 'Lanes.Http.Conn.take_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.take_unsent
 
 /-- info: 'Lanes.Http.Conn.expire_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.expire_refused
@@ -417,6 +428,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Conn.pulled_part' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.pulled_part
+
+/-- info: 'Lanes.Http.Conn.pulled_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.pulled_empty
 
 /-- info: 'Lanes.Http.Conn.pulled_ignored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.pulled_ignored
@@ -935,6 +949,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Streaming.sentDue_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.sentDue_of
 
+/-- info: 'Lanes.Http.Streaming.frontStream_replaces' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.frontStream_replaces
+
+/-- info: 'Lanes.Http.Streaming.frontStream_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.frontStream_keeps
+
 /-- info: 'Lanes.Http.Streaming.Heads.mem_enter_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter_of
 
@@ -1168,6 +1188,9 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Static.respond_partial_content' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Static.respond_partial_content
 
+/-- info: 'Lanes.Http.Static.respond_stale_range' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.respond_stale_range
+
 /-- info: 'Lanes.Http.Static.respond_range_not_satisfiable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Static.respond_range_not_satisfiable
 
@@ -1337,6 +1360,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Live.StreamTable.pull_revoked_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_revoked_expired
+
+/-- info: 'Lanes.Http.Live.StreamTable.pull_foreign_finished' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_foreign_finished
 
 /-- info: 'Lanes.Http.Live.StreamTable.pull_mismatch_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.pull_mismatch_denied

@@ -200,7 +200,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
 1. **Auditable TCB & anti-bypass gates:** `#print axioms` gates forbid `sorry` and custom axioms.
    `lake exe lanes lint` isolates pure logic from IO, keeps verification code out of production
    binaries, and locks every `unsafe`, `partial`, `@[extern]`, and C file to its line count in
-   `TRUST.md` (about 14,000 lines as `lake exe lanes stats` prints it). That total is the
+   `TRUST.md` (about 15,000 lines as `lake exe lanes stats` prints it). That total is the
    files `TRUST.md` lists: IO, C, and the pure modules it names as tested and not proved, such
    as SQL text generation. Other pure code is proved or tested, and not every definition has a
    theorem. `lake exe lanesReach --app` checks that proved definitions run from `main`

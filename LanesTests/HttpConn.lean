@@ -138,6 +138,7 @@ def next (stream : ByteArray) (w : World) : List (String × World) :=
         else some ("answered again", tell { w with twice := true } (.answered seq (reply 7)))
       else some ("answered", tell { w with answered := w.answered ++ [seq] } (.answered seq (reply seq)))
     reads ++ answers
+      ++ (if w.conn.unsent then [("the socket takes what was written", tell w .sent)] else [])
       ++ (if w.stranger then [] else
         [("a number nobody asked is answered", tell { w with stranger := true } (.answered 9 (reply 9)))])
       ++ (if w.now < 3 then [("tick", tell { w with now := w.now + 1 } .tick)] else [])
@@ -180,13 +181,13 @@ def continuedInTurn (w : World) : Bool :=
 
 /-- A request whose head asks for `100 Continue` has it once every earlier response is written. -/
 def continuedOnceFirst (w : World) : Bool :=
-  !(awaitsContinue w.conn && w.conn.slots.isEmpty) || w.out.contains (.interim w.conn.written)
+  !(awaitsContinue w.conn && w.conn.slots.isEmpty && !w.conn.unsent) || w.out.contains (.interim w.conn.written)
 
 /-- The client has sent everything, stayed, and every request handed on is answered, in no
-time: so every response is written and the connection closed after the one that asked. -/
+time, and the socket has taken what was written: so every response is written and the connection closed after the one that asked. -/
 def settled (stream : ByteArray) (w : World) : Bool :=
   w.read == stream.size && !w.ended && !w.stopped && w.now == 0
-    && w.submitted.all (w.answered.contains ·.1)
+    && w.submitted.all (w.answered.contains ·.1) && !w.conn.unsent
 
 def properties (stream : ByteArray) : List (Property World) :=
   let (expected, why) := readAll stream 8 0
@@ -216,6 +217,8 @@ def properties (stream : ByteArray) : List (Property World) :=
         && w.out.contains .close,
     .sometimes "a request is read from more than one piece" (·.pieced),
     .sometimes "requests in flight reach the bound" (·.wasFull),
+    .sometimes "a request waits in the buffer behind a response the socket has not taken" fun w =>
+      w.conn.unsent && w.conn.reading && w.conn.slots.isEmpty && w.conn.pos < w.conn.buffer.size,
     .sometimes "an answer is given twice" fun w => w.twice && !w.conn.closed,
     .sometimes "a request is refused or times out" fun w =>
       (writes w).any fun (seq, _) => !(w.submitted.any (·.1 == seq)) ]
@@ -280,8 +283,31 @@ def stopThenStream : Bool :=
     && dlActions.getLast? == some .close && dl.closed && noPull dlActions
     && !dlActions.any (· matches .write ..)
 
+/-- A stream of bytes whose second part is empty: the chunk of no bytes is the one that ends a
+response, so nothing is written for it and the stream is asked again `poll_ms` later. What is
+written in all is the head, the two parts with bytes and one last chunk, at the end. -/
+def emptyPart : Bool :=
+  let cfg : Config := {}
+  let events : List (Nat × Event) := [
+    (0, .received "GET /dl HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8), (0, .answered 0 Response.stream),
+    (0, .sent), (0, .pulled 0 0 (.data "hello".toUTF8)), (0, .sent),
+    (0, .pulled 0 1 (.data .empty)), (0, .sent), (cfg.poll_ms, .tick),
+    (cfg.poll_ms, .pulled 0 2 (.data "second".toUTF8)), (cfg.poll_ms, .sent),
+    (cfg.poll_ms, .pulled 0 3 .finish)]
+  let (_, actions) := ({} : Conn).run cfg events
+  let wrote := actions.foldl (init := ByteArray.empty) fun out a => match a with
+    | .write _ bytes | .part _ bytes => out ++ bytes
+    | _ => out
+  let pulls := actions.filterMap fun | .pull _ index _ _ => some index | _ => none
+  let body := "5\r\nhello\r\n6\r\nsecond\r\n0\r\n\r\n".toUTF8
+  pulls == [0, 1, 2, 3] && wrote.size ≥ body.size
+    && wrote.extract (wrote.size - body.size) wrote.size == body
+    && (((String.fromUTF8? wrote).getD "").splitOn "0\r\n\r\n").length == 2
+
 def tests : List (String × Bool) :=
-  [ ("http conn: a stream that opens after the server stops ends at once, of events with its last "
+  [ ("http conn: an empty part of a stream of bytes writes nothing, not the chunk that ends the "
+      ++ "response, and the parts after it still come", emptyPart),
+    ("http conn: a stream that opens after the server stops ends at once, of events with its last "
       ++ "chunk, of bytes cut short", stopThenStream),
     ("http conn: a stream of events after a head that says Connection: close is read for its end, "
       ++ "what else comes is dropped, and the client leaving ends it", hangUp),
@@ -299,11 +325,43 @@ def tests : List (String × Bool) :=
         ++ "one is",
       let (c, waiting) := steps {} [.received ("GET /a HTTP/1.1\r\nHost: h\r\n\r\n"
         ++ "POST /b HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n").toUTF8]
-      let (c, answered) := steps c [.answered 0 (reply 0)]
+      let (c, answered) := steps c [.answered 0 (reply 0), .sent]
       let (_, body) := steps c [.received "xyz".toUTF8]
       !waiting.any (· matches .interim ..)
         && answered == [.write 0 (encode false false (reply 0)), .interim 1 continueWire]
         && body.any (· matches .submit 1 _) && !body.any (· matches .interim ..)),
+    ("http conn: requests behind a response that is written and not sent are not read: a client "
+        ++ "that takes nothing is owed the responses in flight and no more",
+      let one := "GET /a HTTP/1.1\r\nHost: h\r\n\r\n"
+      let (c, first) := steps {} [.received (one ++ one ++ one ++ one).toUTF8]
+      let asked := first.filterMap fun | .submit seq _ => some seq | _ => none
+      let (c, held) := asked.foldl (init := (c, [])) fun (c, out) seq =>
+        let (c, more) := steps c [.answered seq (reply seq)]
+        (c, out ++ more)
+      let (_, freed) := steps c [.sent]
+      !asked.isEmpty && asked.length < 4
+        && (held.filter (· matches .write ..)).length == asked.length
+        && !held.any (· matches .submit ..)
+        && freed.any (· matches .submit ..)),
+    ("http conn: a request that waits in the buffer for an unsent response is not idle time: the "
+        ++ "connection is not closed on before the request is read, and reads it once sent",
+      let one := "GET /a HTTP/1.1\r\nHost: h\r\n\r\n"
+      let (c, _) := steps {} [.received one.toUTF8, .answered 0 (reply 0), .received one.toUTF8]
+      let waits := c.unsent && c.slots.isEmpty && c.pos < c.buffer.size
+      let (late, at_) := c.run cfg [(cfg.idle_ms + 5, .tick)]
+      let (_, freed) := late.run cfg [(cfg.idle_ms + 5, .sent)]
+      -- With nothing waiting, the same connection is closed at the idle deadline as before.
+      let (idle, _) := steps {} [.received one.toUTF8, .answered 0 (reply 0)]
+      let (gone, _) := idle.run cfg [(cfg.idle_ms + 5, .tick)]
+      waits && c.deadline cfg == none && !late.closed && late.reading && at_.isEmpty
+        && freed.any (· matches .submit 1 _) && gone.closed),
+    ("http conn: the chunk that ends a stream is unsent like any response: no request behind it "
+        ++ "is read until it is sent",
+      let (c, _) := steps {} [.received ("GET /s HTTP/1.1\r\nHost: h\r\n\r\n"
+        ++ "GET /a HTTP/1.1\r\nHost: h\r\n\r\n").toUTF8]
+      let (c, _) := steps c [.answered 0 (.stream 200 []), .sent]
+      let (c, ended) := steps c [.pulled 0 0 .finish]
+      ended.contains (.write 0 lastChunk) && c.unsent),
     ("http conn: a head over its limit is refused with 431 and the connection closed",
       let (c, actions) := steps {}
         [.received ("GET / HTTP/1.1\r\nHost: h\r\nX: " ++ String.ofList (List.replicate 70 'a')).toUTF8]

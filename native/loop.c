@@ -183,6 +183,30 @@ LEAN_EXPORT uint32_t lanes_loop_cpus(void) {
     return si.dwNumberOfProcessors > 0 ? (uint32_t)si.dwNumberOfProcessors : 1;
 }
 
+/* The CPUs the calling thread may run on. Windows gives a thread's mask only as what setting
+   one replaces: the process's is set, and what it replaced put back. */
+LEAN_EXPORT uint32_t lanes_loop_thread_cpus(void) {
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) || proc_mask == 0)
+        return lanes_loop_cpus();
+    DWORD_PTR was = SetThreadAffinityMask(GetCurrentThread(), proc_mask);
+    if (was == 0) return lanes_loop_cpus();
+    SetThreadAffinityMask(GetCurrentThread(), was);
+    uint32_t count = 0;
+    for (int bit = 0; bit < (int)(sizeof(DWORD_PTR) * 8); bit++) {
+        if (was & ((DWORD_PTR)1 << bit)) count++;
+    }
+    return count > 0 ? count : 1;
+}
+
+/* The calling thread may run on every CPU the process may. */
+LEAN_EXPORT lean_obj_res lanes_loop_unpin(void) {
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) && proc_mask != 0)
+        SetThreadAffinityMask(GetCurrentThread(), proc_mask);
+    return lean_box(0);
+}
+
 LEAN_EXPORT lean_obj_res lanes_loop_files(void) {
     return lean_box(0);
 }
@@ -301,8 +325,12 @@ LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
         }
         int err = WSAGetLastError();
         if (err == WSAEINTR || err == WSAECONNRESET) continue;
+        /* Asked again only once none waits. After any other error (no handle or buffer left)
+           the connection still waits, and a listener asked again would be ready at once, for
+           as long as the error lasts: the acceptor tries again at its next tick. */
+        if (err != WSAEWOULDBLOCK) return LOOP_UNACCEPTED;
         win_set_interest(listener, 0, 0, 1, 1, 0, 0);
-        return err == WSAEWOULDBLOCK ? LOOP_FAILED : LOOP_UNACCEPTED;
+        return LOOP_FAILED;
     }
     win_set_interest(listener, 0, 0, 1, 1, 0, 0);
     return LOOP_UNACCEPTED;
@@ -671,6 +699,9 @@ LEAN_EXPORT lean_obj_res lanes_loop_read(uint32_t id, size_t max) {
     if (max > sizeof loop_buffer) max = sizeof loop_buffer;
     int n = recv(s, (char *)loop_buffer, (int)max, 0);
     if (n > 0) {
+        /* A read of fewer bytes than asked is taken for the socket's last until it is reported
+           again (`Channel.drained`), so it is asked for here: no later read would. */
+        if ((size_t)n < max) win_set_interest(id, 0, 0, 1, 1, 0, 0);
         lean_object *bytes = lean_alloc_sarray(1, (size_t)n, (size_t)n);
         memcpy(lean_sarray_cptr(bytes), loop_buffer, (size_t)n);
         lean_object *r = lean_alloc_ctor(0, 1, 0);
@@ -806,15 +837,48 @@ LEAN_EXPORT uint32_t lanes_loop_new(void) {
     return fd < 0 ? LOOP_FAILED : (uint32_t)fd;
 }
 
-/* The CPUs the process may run on. */
+#ifdef __linux__
+/* The CPUs the process was allowed before any thread was pinned. A thread inherits its
+   creator's CPUs, so a thread a pinned core starts would otherwise read, and keep, one. */
+static cpu_set_t loop_unpinned;
+static int loop_unpinned_known;
+static pthread_once_t loop_unpinned_once = PTHREAD_ONCE_INIT;
+
+static void loop_unpinned_save(void) {
+    loop_unpinned_known = sched_getaffinity(0, sizeof loop_unpinned, &loop_unpinned) == 0
+        && CPU_COUNT(&loop_unpinned) > 0;
+}
+#endif
+
+/* The CPUs the process may run on, whichever thread asks. */
 LEAN_EXPORT uint32_t lanes_loop_cpus(void) {
+#ifdef __linux__
+    pthread_once(&loop_unpinned_once, loop_unpinned_save);
+    if (loop_unpinned_known) return (uint32_t)CPU_COUNT(&loop_unpinned);
+#endif
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (uint32_t)n : 1;
+}
+
+/* The CPUs the calling thread may run on. */
+LEAN_EXPORT uint32_t lanes_loop_thread_cpus(void) {
 #ifdef __linux__
     cpu_set_t allowed;
     if (sched_getaffinity(0, sizeof allowed, &allowed) == 0 && CPU_COUNT(&allowed) > 0)
         return (uint32_t)CPU_COUNT(&allowed);
 #endif
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? (uint32_t)n : 1;
+    return lanes_loop_cpus();
+}
+
+/* The calling thread may run on every CPU the process may: a thread a pinned core started is
+   no longer held to that core's CPU. */
+LEAN_EXPORT lean_obj_res lanes_loop_unpin(void) {
+#ifdef __linux__
+    pthread_once(&loop_unpinned_once, loop_unpinned_save);
+    if (loop_unpinned_known)
+        pthread_setaffinity_np(pthread_self(), sizeof loop_unpinned, &loop_unpinned);
+#endif
+    return lean_box(0);
 }
 
 /* The process may have as many files open as its hard limit allows: a connection is one.
@@ -846,16 +910,15 @@ LEAN_EXPORT lean_obj_res lanes_loop_files(void) {
     return lean_box(0);
 }
 
-/* The calling thread runs on the `index`th CPU it is allowed, counted round. */
+/* The calling thread runs on the `index`th CPU the process is allowed, counted round. */
 LEAN_EXPORT uint8_t lanes_loop_pin(uint32_t index) {
 #ifdef __linux__
-    cpu_set_t allowed, one;
-    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return 0;
-    int count = CPU_COUNT(&allowed);
-    if (count == 0) return 0;
-    int want = (int)(index % (uint32_t)count);
+    cpu_set_t one;
+    pthread_once(&loop_unpinned_once, loop_unpinned_save);
+    if (!loop_unpinned_known) return 0;
+    int want = (int)(index % (uint32_t)CPU_COUNT(&loop_unpinned));
     for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
-        if (!CPU_ISSET(cpu, &allowed)) continue;
+        if (!CPU_ISSET(cpu, &loop_unpinned)) continue;
         if (want-- == 0) {
             CPU_ZERO(&one);
             CPU_SET(cpu, &one);

@@ -136,7 +136,9 @@ def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option
   if !(← deadline.arm cfg.timeout_ms base.closeSocket) then
     base.closeSocket; return none
   let attempt : Async (Option Session) := do
-    let some addr ← resolve cfg.server.host cfg.server.port | return none
+    -- The deadline closes the socket, which does not end a lookup.
+    let some (some addr) ← Net.resolveWithin cfg.timeout_ms cfg.server.host cfg.server.port
+      | return none
     socket.connect addr
     let transport ← match cfg.server.tls.trustFor cfg.server.host with
       | some trust => base.upgradeTrust trust cfg.server.host

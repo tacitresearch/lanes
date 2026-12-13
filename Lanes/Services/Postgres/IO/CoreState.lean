@@ -34,9 +34,24 @@ inductive Step where
 
 instance : Inhabited Step := ⟨.done .dropped (pure ())⟩
 
+/-- Whether a script's request may have taken effect once sent: a `COMMIT`, or a statement
+outside a transaction (`inTx` false), which commits by itself. A script cut off with such a
+request in flight is told `unknown`, never `failed`; one cut off inside its transaction, before
+its `COMMIT`, has changed nothing. -/
+def scriptMayCommit (inTx : Bool) : Request → Bool
+  | .commit => true
+  | .statement _ | .batch none _ => !inTx
+  | .begin _ | .beginThen .. | .batch (some _) _ | .rollback => false
+
+/-- Whether a script is inside a transaction once `request` is sent. -/
+def scriptInTx (inTx : Bool) : Request → Bool
+  | .begin _ | .beginThen .. | .batch (some _) _ => true
+  | .commit | .rollback => false
+  | .statement _ | .batch none _ => inTx
+
 /-- A script as the type-erased steps of one attempt: its answer is delivered once `CallFlow`
 says the call is done. -/
-def Step.ofScript {E α : Type} (deliver : Outcome E α → BaseIO Unit) :
+def Step.ofScript {E α : Type} (deliver : Outcome E α → BaseIO Unit) (inTx : Bool) :
     Script (Attempt E α) → Step
   | .done (.committed a) => .done (.committed ()) (deliver (.ok a))
   | .done (.aborted e) => .done (.aborted ()) (deliver (.aborted e))
@@ -45,7 +60,9 @@ def Step.ofScript {E α : Type} (deliver : Outcome E α → BaseIO Unit) :
   | .done .dropped => .done .dropped (pure ())
   | .done (.error code) => .done (.error code) (pure ())
   | .done .unknown => .done .unknown (pure ())
-  | .send req next => .send req (fun reply => Step.ofScript deliver (next reply)) (req == .commit)
+  | .send req next =>
+    .send req (fun reply => Step.ofScript deliver (scriptInTx inTx req) (next reply))
+      (scriptMayCommit inTx req)
 
 /-- What a call is, for its counts and the pruning of `lanes_announced`. -/
 inductive CallKind where

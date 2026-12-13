@@ -268,7 +268,12 @@ def deadline (c : Conn) : Option Nat :=
   if c.closed || !c.reading then none
   else
     match c.stage with
-    | .idle => if c.slots.isEmpty then some (c.since_ms + cfg.idle_ms) else none
+    -- A request that waits in the buffer for what was written to be sent (`take`) is not idle
+    -- time: the client is not closed on before its request is read. A client that takes
+    -- nothing is the loop's to close, at its write deadline.
+    | .idle =>
+      if c.slots.isEmpty && !(c.unsent && c.pos < c.buffer.size) then some (c.since_ms + cfg.idle_ms)
+      else none
     | .head => some (c.since_ms + cfg.head_ms)
     | .body => some (c.since_ms + cfg.body_ms)
     | .full => none
@@ -323,7 +328,9 @@ only once what is remembered of the request does not say that it needs more. -/
 def take (now_ms : Nat) : Nat → Conn → Conn × List Action
   | 0, c => (c, [])
   | fuel + 1, c =>
-    if c.closed || !c.reading then (c, [])
+    -- While what was written is unsent, no request is read: a client that sends requests and
+    -- takes no response is owed no more than the responses in flight.
+    if c.closed || !c.reading || c.unsent then (c, [])
     else if cfg.inflight_max ≤ c.slots.length then (settle now_ms c .full, [])
     else if c.buffer.size - c.pos < c.need then waitBody now_ms c (!c.continued) c.need
     else
@@ -353,7 +360,7 @@ def flushSlots : Nat → List Slot → List Action × Nat × List Slot
 def flush (now_ms : Nat) (c : Conn) : Conn × List Action :=
   let (actions, written, slots) := flushSlots c.written c.slots
   let since_ms := if actions.isEmpty || c.stage != .idle then c.since_ms else now_ms
-  ({ c with written, slots, since_ms }, actions)
+  ({ c with written, slots, since_ms, unsent := c.unsent || !actions.isEmpty }, actions)
 
 def finish (c : Conn) : Conn × List Action :=
   if !c.reading && c.slots.isEmpty then ({ c with closed := true }, [.close]) else (c, [])
@@ -391,11 +398,11 @@ def pulled (now_ms seq index : Nat) (part : Stream.Part) (c : Conn) : Conn :=
         let o := match part with
           | .data bytes =>
             if cfg.part_max < bytes.size then { o with state := .cut }
+            -- A part of no bytes is nothing: its chunk would be the one that ends the response.
+            else if bytes.isEmpty then { o with again := some (now_ms + cfg.poll_ms) }
             else if o.events then
-              if bytes.isEmpty then { o with again := some (now_ms + cfg.poll_ms) }
-              else
-                let e := ({ data := (String.fromUTF8? bytes).getD "" } : Sse.Event).sanitize
-                { o with pending := o.pending ++ Response.chunk e.encode }
+              let e := ({ data := (String.fromUTF8? bytes).getD "" } : Sse.Event).sanitize
+              { o with pending := o.pending ++ Response.chunk e.encode }
             else { o with pending := o.pending ++ Response.chunk bytes }
           | .event raw =>
             let e := raw.sanitize
@@ -423,7 +430,7 @@ def flushStream (now_ms : Nat) (c : Conn) : Conn × List Action :=
       let o := if o.pending.isEmpty then o else { o with pending := .empty, wrote_ms := now_ms }
       match o.state with
       | .ended =>
-        ({ c with slots := rest, written := seq + 1, unsent
+        ({ c with slots := rest, written := seq + 1, unsent := true
                   since_ms := if c.stage == .idle then now_ms else c.since_ms },
           writes ++ [.write seq lastChunk])
       | .cut =>

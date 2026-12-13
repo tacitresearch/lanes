@@ -199,7 +199,7 @@ def flowTests : List (String × Bool) :=
         && (userAnswer (.error .timedOut) matches .error (.userApi _))),
     ("oauth: a failed JWKS fetch on an empty cache still respects minRefresh_ms to avoid retry storms",
       let (_, claimed) := Keys.claim [] settings "id" 1000 none
-      let (_, afterFail) := Keys.put claimed "id" 1000 none
+      let (_, afterFail) := Keys.put claimed settings "id" 1000 none
       !(Keys.claim afterFail settings "id" (1000 + settings.minRefresh_ms - 1) none).1 matches .fetch
         && (Keys.claim afterFail settings "id" (1000 + settings.minRefresh_ms) none).1 matches .fetch),
     ("oauth: a refusal is answered 403 with its reason, and no value",
@@ -339,7 +339,7 @@ def callbackTests : List (String × Bool) :=
 def keysTests : List (String × Bool) :=
   let s : Settings := { minRefresh_ms := 100, maxAge_ms := 1000 }
   let k1 : Jose.Jwk := { kid := some "k1", key := .p256 .empty .empty }
-  let held : Keys := { keys := [k1], fetched_ms := some 0 }
+  let held : Keys := { keys := [k1], fetched_ms := some 0, since_ms := some 0 }
   let isFetch (l : Lookup) := l matches .fetch
   [ ("oauth keys: none fetched is a fetch", isFetch (({} : Keys).lookup s 0 none)),
     ("oauth keys: fresh keys with the kid are used",
@@ -350,35 +350,51 @@ def keysTests : List (String × Bool) :=
     ("oauth keys: a fetch that gave nothing keeps the keys held and starts the wait again",
       let after := held.fetched 500 none
       after.keys.length == 1 && after.fetched_ms == some 500 && !isFetch (after.lookup s 599 (some "k2"))),
+    ("oauth keys: a fetch that gave nothing does not make old keys new: they are fetched again \
+      once minRefresh_ms has passed, not used for another maxAge_ms",
+      let after := held.fetched 1000 none
+      after.since_ms == some 0 && !isFetch (after.lookup s 1099 (some "k1"))
+        && isFetch (after.lookup s 1100 (some "k1"))
+        && (held.fetched 1000 (some [k1])).since_ms == some 1000
+        && !isFetch ((held.fetched 1000 (some [k1])).lookup s 1999 (some "k1"))),
+    ("oauth keys: keys older than maxAge_ms check no token while they cannot be fetched again: \
+      the lookup gives none, however often the fetch fails",
+      let after := held.fetched 1000 none
+      let none? (l : Lookup) := l matches .use []
+      none? (after.lookup s 1050 (some "k1")) && none? (after.lookup s 1099 none)
+        && none? (((after.fetched 1100 none).fetched 1200 none).lookup s 1250 (some "k1"))
+        && !none? ((held.fetched 500 none).lookup s 550 (some "k1"))
+        && (Keys.put [("id", held)] s "id" 1000 none).1.isEmpty
+        && (Keys.put [("id", held)] s "id" 999 none).1.length == 1),
     ("oauth keys: of callbacks at once one fetches, and none again until minRefresh_ms after",
       let (first, all) := Keys.claim [] s "id" 0 (some "k2")
-      let (keys, stored) := Keys.put all "id" 0 (keysAnswer (.ok (.text "{\"keys\":[]}")))
+      let (keys, stored) := Keys.put all s "id" 0 (keysAnswer (.ok (.text "{\"keys\":[]}")))
       isFetch first && !isFetch (Keys.claim all s "id" 99 (some "k2")).1
         && isFetch (Keys.claim all s "id" 100 (some "k2")).1 && keys.isEmpty
         && !isFetch (Keys.claim stored s "id" 99 (some "k2")).1
         && isFetch (Keys.claim stored s "other" 0 none).1 && all.length == 1 && stored.length == 1),
     ("oauth keys: each provider's keys are claimed, fetched and kept under its own name",
       let k2 : Jose.Jwk := { kid := some "k2", key := .p256 .empty .empty }
-      let both : List (String × Keys) := [("a", held), ("b", { keys := [k2], fetched_ms := some 0 })]
+      let both : List (String × Keys) := [("a", held), ("b", { keys := [k2], fetched_ms := some 0, since_ms := some 0 })]
       let kids (all : List (String × Keys)) (provider : String) :=
         ((all.lookup provider).getD {}).keys.map (·.kid)
       let fetchedAt (all : List (String × Keys)) (provider : String) :=
         (all.lookup provider).bind (·.fetched_ms)
       let (claimed, after) := Keys.claim both s "b" 500 (some "k9")
-      let (got, put) := Keys.put after "b" 500 none
+      let (got, put) := Keys.put after s "b" 500 none
       (match (Keys.claim both s "b" 50 (some "k2")).1 with
         | .use keys => keys.map (·.kid) == [some "k2"]
         | .fetch => false)
         && isFetch claimed && after.length == 2 && kids after "a" == [some "k1"]
         && fetchedAt after "a" == some 0 && fetchedAt after "b" == some 500
         && got.map (·.kid) == [some "k2"] && put.length == 2
-        && (Keys.put both "b" 500 none).1.map (·.kid) == [some "k2"]
+        && (Keys.put both s "b" 500 none).1.map (·.kid) == [some "k2"]
         && kids put "a" == [some "k1"] && kids put "b" == [some "k2"]),
     ("oauth keys: a fetch that was not answered keeps a provider's keys",
       let all := [("id", held)]
-      (Keys.put all "id" 500 none).1.length == 1
-        && (Keys.put all "id" 500 (keysAnswer (.ok (.text "no" 500)))).1.length == 1
-        && (Keys.put all "id" 500 (keysAnswer (.ok (.text "{\"keys\":[]}")))).1.isEmpty),
+      (Keys.put all s "id" 500 none).1.length == 1
+        && (Keys.put all s "id" 500 (keysAnswer (.ok (.text "no" 500)))).1.length == 1
+        && (Keys.put all s "id" 500 (keysAnswer (.ok (.text "{\"keys\":[]}")))).1.isEmpty),
     ("oauth keys: an answer that is not a JWK Set gives no keys",
       (keysAnswer (.ok (.text "{}"))).isNone && (keysAnswer (.error .timedOut)).isNone
         && (keysAnswer (.ok (.text "{\"keys\":[]}" 404))).isNone

@@ -33,7 +33,7 @@ def arriving : Router Unit String CoreCmd (List String) Arrival :=
           | .answer (.call commit) => .txn (.call commit) fun o => .done (renderResult o) ] }
 
 /-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
-`throw` throws; `wait` waits for `gate`; any other request calls as `commit` or `abort`.
+`throw` throws; `cpus` answers the CPUs the thread its work runs on may use; `wait` waits for `gate`; any other request calls as `commit` or `abort`.
 `started` counts the calls of `slow` and `wait`. -/
 def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit)
     (path : List String) (_deadline_ms : Nat) : IO (Rpc.Reply Arrival) := do
@@ -48,6 +48,7 @@ def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Un
     return .answer (.call false)
   | ["refuse"] => return .answer (.answer (.text "no\n" 403))
   | ["throw"] => throw (IO.userError "the work failed")
+  | ["cpus"] => return .answer (.answer (.text s!"{← Loop.threadCpus}\n" 200))
   | _ => return .answer (.call (path == ["commit"]))
 
 def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
@@ -88,6 +89,8 @@ def blocking : IO (List (String × Bool)) := do
     let meanwhile ← (get port "abort").toBaseIO
     let refused ← (get port "refuse").toBaseIO
     let thrown ← (get port "throw").toBaseIO
+    let cpus ← (get port "cpus").toBaseIO
+    let allowed ← Loop.cpus
     let third ← IO.asTask (prio := .dedicated) (get port "slow")
     let all ← untilStarted started 3
     let past ← (get port "abort").toBaseIO
@@ -106,7 +109,9 @@ def blocking : IO (List (String × Bool)) := do
         says first 504 "unknown\n" && says second 504 "unknown\n" && says third 504 "unknown\n"
           && says after 504 "unknown\n"),
       ("offload: work that answers the request itself is that answer, and work that throws is 500",
-        says refused 403 "no\n" && says thrown 500 "internal error\n") ]
+        says refused 403 "no\n" && says thrown 500 "internal error\n"),
+      ("offload: work runs on a thread that may use every CPU of the process, not the one its \
+        core is pinned to", says cpus 200 s!"{allowed}\n") ]
 
 /-- A stop with a call in flight: the request is answered `503` at once, and the stop returns
 while the work still runs. -/

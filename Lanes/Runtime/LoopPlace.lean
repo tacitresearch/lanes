@@ -33,4 +33,17 @@ structure LoopPlace where
   /-- Run work off the core's thread, told on it what became of it; the action returned cancels it. -/
   offloadCancellable : IO Unit → (Offload.Outcome Unit → BaseIO Unit) → BaseIO (BaseIO Unit)
 
+/-- Send `work` off through `offload` (a place's `offloadCancellable`), its cancel given to
+`keep` until `drop` forgets it as the work is told. Work refused is told before `offload`
+returns: its cancel is then not kept, as nothing would ever drop it. -/
+def offloadKept (offload : IO Unit → (Offload.Outcome Unit → BaseIO Unit) → BaseIO (BaseIO Unit))
+    (keep : BaseIO Unit → BaseIO Unit) (drop : BaseIO Unit) (work : IO Unit)
+    (told : Offload.Outcome Unit → BaseIO Unit) : BaseIO Unit := do
+  let ended ← IO.mkRef false
+  let cancel ← offload work fun t => do
+    ended.set true
+    drop
+    told t
+  unless ← ended.get do keep cancel
+
 end Lanes.Runtime
