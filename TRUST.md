@@ -194,7 +194,7 @@ Assumed of every C file (`native/`):
 
 ### SQLite's binding
 
-`native/sqlite.c`, 360 lines\
+`native/sqlite.c`, 363 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 101 lines
 
@@ -203,7 +203,8 @@ Assumed of every C file (`native/`):
   `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
 - **Assumed:**
   - The C reads its arguments without taking them over, and frees what it makes. Paths with
-    embedded NUL bytes are rejected in `lanes_sqlite_open`. Each prepared statement retains a
+    embedded NUL bytes are rejected in `lanes_sqlite_open`, and statement text with one in
+    `lanes_sqlite_prepare`, where SQLite would read no further. Each prepared statement retains a
     Lean reference to its owning connection (`lean_inc_ref`/`lean_dec_ref`) so the connection
     cannot drop into `SQLITE_STATE_ZOMBIE` while a statement is live. A prepare and a run hold
     the connection's mutex until their error is copied. A connection is opened with SQLite's full
@@ -273,10 +274,10 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 179 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1002 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1010 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
-`native/loop.c`, 1252 lines
+`native/loop.c`, 1259 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
@@ -377,7 +378,7 @@ Assumed of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 415 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 424 lines\
 `Lanes/Web/IO/App.lean`, 258 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
@@ -537,11 +538,13 @@ Assumed of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 404 lines
+`Lanes/Web/IO/Client.lean`, 410 lines
 
 - **Assumed:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
     a plain TCP EOF, which an attacker can cause.
+  - A name's lookup has the call's `timeout_ms` of its own (`Net.resolveWithin`), as closing the
+    socket does not end it; the system's lookup, once given up on, ends on the resolver's thread.
   - A call given up on leaves no socket, timer, or task behind: each call uses a cancellable
     `Deadline.Slot` that closes only the underlying socket on timeout (never racing `Tls.Session`
     or spawning a dedicated OS thread). This rests on `close` failing the read still pending,
@@ -565,7 +568,7 @@ Assumed of every C file (`native/`):
 ### A deadline, resolver, and connection pool on network work
 
 `Lanes/Lib/Net/IO/Deadline.lean`, 175 lines\
-`Lanes/Lib/Net/IO/Resolve.lean`, 49 lines\
+`Lanes/Lib/Net/IO/Resolve.lean`, 64 lines\
 `Lanes/Lib/Net/IO/Transport.lean`, 159 lines\
 `Lanes/Lib/Net/IO/Pool.lean`, 137 lines
 
@@ -659,7 +662,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/CoreState.lean`, 181 lines\
+`Lanes/Services/Postgres/IO/CoreState.lean`, 188 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 510 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
@@ -737,7 +740,7 @@ the store `main` chooses.
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 390 lines\
+`Lanes/Services/Sqlite/IO/Database.lean`, 392 lines\
 `Lanes/Services/Sqlite/IO/App.lean`, 35 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
@@ -775,7 +778,7 @@ the store `main` chooses.
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 168 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 170 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines
 
@@ -889,7 +892,7 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 208 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 211 lines\
 `Lanes/Web/LiveState.lean`, 512 lines
 
 - **Does:** Pure state structures and step transitions extracted from the PostgreSQL engine loop
@@ -1025,7 +1028,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - The server keeps the requests waiting as an ordered set, which decides what the gate decides on a list of the same ids, and holds no more than `pending_max`. proved: `Lanes.Http.Gate.Pending.admit_holds`, `Lanes.Http.Gate.Pending.receive_holds`, `Lanes.Http.Gate.Pending.expire_holds`, `Lanes.Http.Gate.Pending.Holds.size_le`. rests on: "The server on loops"
 - A core that stops tells its gate (`Gate.stop`), which then waits on no request and disarms every deadline; the set disarms the deadlines the gate disarms on its list, in its own order. Each request that waited is answered `503` and cancelled behind the gate. proved: `Lanes.Http.Gate.Pending.stop_holds`. tested: `LanesTests/CoresLive.lean`, a core stopped with a request behind its gate; `LanesTests/GatePending.lean`. rests on: "The server on loops"
 - An arrival and its answer cost the gate time logarithmic in the requests waiting, also under the server's lock, where Lean updates nothing in place. tested: `LanesTests/GatePending.lean`
-- A connection writes responses in the order requests were read, each once, within `message_max` buffered and `inflight_max` in flight. proved: `Lanes.Http.Conn.run_writes`, `Lanes.Http.Conn.run_buffer`, `Lanes.Http.Conn.run_slots`. rests on: "The server on loops"
+- A connection writes responses in the order requests were read, each once, within `message_max` buffered and `inflight_max` in flight; while a response it wrote is unsent it reads no request, so a client that sends requests and takes nothing is owed no more than the responses in flight. proved: `Lanes.Http.Conn.run_writes`, `Lanes.Http.Conn.run_buffer`, `Lanes.Http.Conn.run_slots`, `Lanes.Http.Conn.take_unsent`. rests on: "The server on loops"
 - A request whose head asks for `100 Continue` is sent it once every earlier response is written, also when its head was read behind a request not yet answered. model-checked: `LanesTests/HttpConn.lean`
 - What a connection remembers of a request that is not whole stays true of its bytes: how far it looked for the end of the head, and where reading a chunked body stopped. At the head it looks no further exactly when the head is not whole, and at a chunked body exactly when the request is not. Where it looks no further, the strict reader needs more of the request, and the connection waits as it does when it reads the request from its start. Every request it hands on is read by the strict reader from the bytes it holds. proved: `Lanes.Http.Conn.run_remembers`, `Lanes.Http.Conn.look_more_iff`, `Lanes.Http.Conn.look_more`, `Lanes.Http.Conn.look_rest`, `Lanes.Http.Conn.step_submit_read`. model-checked: `LanesTests/HttpConn.lean`
 - A connection's steps do not read a request again from its start as its bytes arrive: a head or a chunked body received a byte at a time costs them time linear in its bytes. tested: `LanesTests/HttpPieces.lean`
@@ -1113,7 +1116,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 ## Adapters and models of external services
 
 - The HTTP client reads a response a server writes at its last byte and not before, writes its own framing headers and no caller's, never attaches a body to a `HEAD` response (`Response.readHead_empty_body`), never retries mutating methods on stale pooled sockets (`Client.isSafeToRetry_mutating_false`), and its chunk-joining/deferral fast path (`Client.joinChunks`, `Client.canDefer`) matches sequential concatenation and agrees with `Response.resume` (`canDefer_resume_more`). proved: `Lanes.Http.Response.read_wire`, `Lanes.Http.Request.fields_framing`, `Lanes.Http.Response.readHead_empty_body`, `Lanes.Http.Client.joinChunks_eq`, `Lanes.Http.Client.canDefer_false_of_ended`, `Lanes.Http.Client.canDefer_false_of_over_limit`, `Lanes.Http.Client.canDefer_true_iff`, `Lanes.Http.Client.canDefer_resume_more`, `Lanes.Http.Client.isSafeToRetry_mutating_false`
-- Per-core gate budgeting (`ServerConfig.perCorePending_max`) never exceeds `pending_max` and stays positive whenever `pending_max > 0`, `clampUInt32` never wraps modulo 2^32, `Live.StreamTable` refuses multi-instance Postgres live keys without a signing key (`startKey_postgres_watched_refused`), guards capacity/session checks, answers a pull from a stream that is not the one attached to the connection it names `finished` without changing anything, and erases evicted streams, and `Postgres.ResolverMap` / `Postgres.Wire` preserve positive refcounts and HA failover/probe transitions. proved: `Lanes.Http.ServerConfig.perCorePending_max_zero`, `Lanes.Http.ServerConfig.perCorePending_max_le`, `Lanes.Http.ServerConfig.perCorePending_max_pos`, `Lanes.Http.clampUInt32_le`, `Lanes.Http.Live.StreamTable.startKey_postgres_watched_refused`, `Lanes.Http.Live.StreamTable.evict_erases_active`, `Lanes.Http.Live.StreamTable.evict_marks_gone`, `Lanes.Http.Live.StreamTable.takeOut_revoked_noop`, `Lanes.Http.Live.StreamTable.createSub_bounded`, `Lanes.Http.Live.StreamTable.hydrateStateless_bounded`, `Lanes.Http.Live.StreamTable.closeSub_mismatch_noop`, `Lanes.Http.Live.StreamTable.pull_revoked_expired`, `Lanes.Http.Live.StreamTable.pull_foreign_finished`, `Lanes.Http.Live.StreamTable.pull_mismatch_denied`, `Lanes.Postgres.clampWaitMs_le`, `Lanes.Postgres.ResolverMap.lookupAndInc_positive`, `Lanes.Postgres.ResolverMap.insertOrInc_positive`, `Lanes.Postgres.ResolverMap.decAndCheckLast_positive`, `Lanes.Postgres.ResolverMap.decAndCheckLast_true_erases`, `Lanes.Postgres.Wire.stepOpened_any`, `Lanes.Postgres.Wire.stepOpened_probing`, `Lanes.Postgres.Wire.stepReply_probe_accepts`, `Lanes.Postgres.Wire.stepReply_probe_rejects`, `Lanes.Postgres.Wire.stepClose_opened`, `Lanes.Postgres.Wire.stepClose_redial`, `Lanes.Postgres.Wire.stepClose_failed`, `Lanes.Postgres.Wire.classifyShake_failed`
+- Per-core gate budgeting (`ServerConfig.perCorePending_max`) never exceeds `pending_max` and stays positive whenever `pending_max > 0`, `clampUInt32` never wraps modulo 2^32, `Live.StreamTable` refuses multi-instance Postgres live keys without a signing key (`startKey_postgres_watched_refused`), guards capacity/session checks, answers a pull from a stream that is not the one attached to the connection it names `finished` without changing anything, and erases evicted streams, and `Postgres.ResolverMap` / `Postgres.Wire` preserve positive refcounts and HA failover/probe transitions. proved: `Lanes.Http.ServerConfig.perCorePending_max_zero`, `Lanes.Http.ServerConfig.perCorePending_max_le`, `Lanes.Http.ServerConfig.perCorePending_max_pos`, `Lanes.Http.clampUInt32_le`, `Lanes.Http.Live.StreamTable.startKey_postgres_watched_refused`, `Lanes.Http.Live.StreamTable.evict_erases_active`, `Lanes.Http.Live.StreamTable.evict_marks_gone`, `Lanes.Http.Live.StreamTable.takeOut_revoked_noop`, `Lanes.Http.Live.StreamTable.createSub_bounded`, `Lanes.Http.Live.StreamTable.hydrateStateless_bounded`, `Lanes.Http.Live.StreamTable.closeSub_mismatch_noop`, `Lanes.Http.Live.StreamTable.pull_revoked_expired`, `Lanes.Http.Live.StreamTable.pull_foreign_finished`, `Lanes.Http.Live.StreamTable.pull_mismatch_denied`, `Lanes.Postgres.clampWaitMs_le`, `Lanes.Postgres.ResolverMap.lookupAndInc_positive`, `Lanes.Postgres.ResolverMap.insertOrInc_positive`, `Lanes.Postgres.ResolverMap.decAndCheckLast_positive`, `Lanes.Postgres.ResolverMap.decAndCheckLast_true_erases`, `Lanes.Postgres.Wire.stepOpened_any`, `Lanes.Postgres.Wire.stepOpened_probing`, `Lanes.Postgres.Wire.stepReply_probe_accepts`, `Lanes.Postgres.Wire.stepReply_probe_rejects`, `Lanes.Postgres.Wire.stepClose_opened`, `Lanes.Postgres.Wire.stepClose_redial`, `Lanes.Postgres.Wire.stepClose_failed`, `Lanes.Postgres.Wire.stepClose_stopped`, `Lanes.Postgres.Wire.classifyShake_failed`
 - What the HTTP client remembers of a response that is not whole stays true of its bytes as more arrive: how far it looked for the end of a head or a trailer, where a body with a length ends, and where the next chunk starts. With it the client is answered what reading the bytes from their start answers. Within `maxResponseBytes` it reads them from their start exactly when that needs no more. proved: `Lanes.Http.Response.Seen.holds_start`, `Lanes.Http.Response.resume_holds`, `Lanes.Http.Response.resume_read`, `Lanes.Http.Response.look_more_iff`. rests on: "The HTTP client adapter's handler"
 - In whatever pieces a response arrives, at each piece the HTTP client is answered what reading all the bytes so far from their start answers. proved: `Lanes.Http.Response.Reader.receive_read`. tested: `LanesTests/HttpClient.lean`. rests on: "The HTTP client adapter's handler"
 - A pooled HTTP/1.1 keep-alive request (`Request.wireKeepAlive`) writes only its own framing headers, and `Response.keepAlive` permits connection reuse only when the peer has not closed, no `Connection: close` token was sent, no unread trailing bytes remain, and body framing is not EOF-delimited; `Client.Pool` reuses keep-alive connections across calls, supports IPv4 and IPv6 literals, bounds origins and idle lifetime, and retries a closed reused socket only for safe methods (`GET`, `OPTIONS`, `HEAD`). proved: `Lanes.Http.Request.fieldsKeepAlive_framing`, `Lanes.Http.Response.keepAlive_not_ended`, `Lanes.Http.Response.keepAlive_exact_end`, `Lanes.Http.Response.keepAlive_no_close`, `Lanes.Http.Response.keepAlive_not_toEnd`. tested: `LanesTests/HttpClient.lean`. rests on: "The HTTP client adapter's handler", "A deadline, resolver, and connection pool on network work"
@@ -1206,7 +1209,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - With a watcher that wakes when its sleep ends, no request is in flight past its deadline, the connection is closed only at the deadline of the request in flight, and there is one watcher exactly while the watch says so. model-checked: `LanesTests/Deadline.lean`
 - With a password, the client trusts the server only once it proved by SCRAM that it knows the password, unless `requireScram` is off. proved: `Lanes.Postgres.Conn.onMessage_requireScram`, `Lanes.Postgres.Conn.onMessage_saslFinal`
 - With TLS, the client sends only `SSLRequest` before the handshake is done, and with `channelBinding := .require` SCRAM binds the hash of the certificate the handshake gave. proved: `Lanes.Postgres.Conn.tls_first`, `Lanes.Postgres.Conn.choose_require`. rests on: "The PostgreSQL client's IO", "TLS"
-- Unless asked otherwise, the client uses no TLS to this machine and full verification to any other host. proved: `Lanes.Postgres.SslMode.defaultFor_disable`, `Lanes.Postgres.SslMode.defaultFor_remote`
+- Unless asked otherwise, the client uses no TLS to this machine and full verification to any other host; `sslmode=verify-ca` with no authority's file is refused, as the system's authorities would let any public certificate answer. proved: `Lanes.Postgres.SslMode.defaultFor_disable`, `Lanes.Postgres.SslMode.defaultFor_remote`
 - The client reads connection strings, URIs and service files as libpq 18 does, but for bytes that are not UTF-8. differentially tested: `LanesTests/Oracle/Libpq.lean`, `LanesTests/PostgresSettings.lean`
 - The pool never has more than `max` connections open or being opened, nor more than `waiting_max` clients waiting. proved: `Lanes.Pool.run_size`, `Lanes.Pool.run_waiting`. rests on: "The PostgreSQL client's IO", "A deadline, resolver, and connection pool on network work"
 - A `Postgres.Database`'s runner holds `runner_max` of its pool's `max` connections and each of `cores` HTTP loops a slice of the rest, the slices differing by at most one (by `Postgres.coreSlice`'s definition, not proved), and together they hold `max`; a runner given none, or a server whose loops would get none, refuses to start and says why. A pool raised by `Postgres.fitMax`, as `Postgres.App.store` opens it, always splits, with a runner of at least one. proved: `Lanes.Postgres.slices_sum`, `Lanes.Postgres.coreSlice_pos`, `Lanes.Postgres.sliceProblem_fitMax`. tested: `LanesTests/Postgres.lean` (the slices of 10 with a runner of 1 on 4 cores), `LanesTests/PostgresCores.lean` (a runner of 0, and a server of more loops than connections, refused). rests on: "The typed store's driver"

@@ -75,7 +75,8 @@ without one, then each migration not yet run and its record. Or why the start is
         ++ fill.map (fun (name, hash) =>
           (name, s!"UPDATE {migrationsTable} SET sha256 = ?2 WHERE name = ?1", #[.text name, .text hash]))
         ++ pending.flatMap fun (name, text) =>
-          (MigrationText.statements text).map (fun sql => (s!"{name}: {sql}", sql, #[]))
+          (MigrationText.statements text (nested := false)).map
+              (fun sql => (s!"{name}: {sql}", sql, #[]))
             ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES (?1, ?2)",
               #[.text name, .text (Sha256.hexOf text)])])
 

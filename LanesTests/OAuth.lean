@@ -339,7 +339,7 @@ def callbackTests : List (String × Bool) :=
 def keysTests : List (String × Bool) :=
   let s : Settings := { minRefresh_ms := 100, maxAge_ms := 1000 }
   let k1 : Jose.Jwk := { kid := some "k1", key := .p256 .empty .empty }
-  let held : Keys := { keys := [k1], fetched_ms := some 0 }
+  let held : Keys := { keys := [k1], fetched_ms := some 0, since_ms := some 0 }
   let isFetch (l : Lookup) := l matches .fetch
   [ ("oauth keys: none fetched is a fetch", isFetch (({} : Keys).lookup s 0 none)),
     ("oauth keys: fresh keys with the kid are used",
@@ -350,6 +350,13 @@ def keysTests : List (String × Bool) :=
     ("oauth keys: a fetch that gave nothing keeps the keys held and starts the wait again",
       let after := held.fetched 500 none
       after.keys.length == 1 && after.fetched_ms == some 500 && !isFetch (after.lookup s 599 (some "k2"))),
+    ("oauth keys: a fetch that gave nothing does not make old keys new: they are fetched again \
+      once minRefresh_ms has passed, not used for another maxAge_ms",
+      let after := held.fetched 1000 none
+      after.since_ms == some 0 && !isFetch (after.lookup s 1099 (some "k1"))
+        && isFetch (after.lookup s 1100 (some "k1"))
+        && (held.fetched 1000 (some [k1])).since_ms == some 1000
+        && !isFetch ((held.fetched 1000 (some [k1])).lookup s 1999 (some "k1"))),
     ("oauth keys: of callbacks at once one fetches, and none again until minRefresh_ms after",
       let (first, all) := Keys.claim [] s "id" 0 (some "k2")
       let (keys, stored) := Keys.put all "id" 0 (keysAnswer (.ok (.text "{\"keys\":[]}")))

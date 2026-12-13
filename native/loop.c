@@ -301,8 +301,12 @@ LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
         }
         int err = WSAGetLastError();
         if (err == WSAEINTR || err == WSAECONNRESET) continue;
+        /* Asked again only once none waits. After any other error (no handle or buffer left)
+           the connection still waits, and a listener asked again would be ready at once, for
+           as long as the error lasts: the acceptor tries again at its next tick. */
+        if (err != WSAEWOULDBLOCK) return LOOP_UNACCEPTED;
         win_set_interest(listener, 0, 0, 1, 1, 0, 0);
-        return err == WSAEWOULDBLOCK ? LOOP_FAILED : LOOP_UNACCEPTED;
+        return LOOP_FAILED;
     }
     win_set_interest(listener, 0, 0, 1, 1, 0, 0);
     return LOOP_UNACCEPTED;
@@ -671,6 +675,9 @@ LEAN_EXPORT lean_obj_res lanes_loop_read(uint32_t id, size_t max) {
     if (max > sizeof loop_buffer) max = sizeof loop_buffer;
     int n = recv(s, (char *)loop_buffer, (int)max, 0);
     if (n > 0) {
+        /* A read of fewer bytes than asked is taken for the socket's last until it is reported
+           again (`Channel.drained`), so it is asked for here: no later read would. */
+        if ((size_t)n < max) win_set_interest(id, 0, 0, 1, 1, 0, 0);
         lean_object *bytes = lean_alloc_sarray(1, (size_t)n, (size_t)n);
         memcpy(lean_sarray_cptr(bytes), loop_buffer, (size_t)n);
         lean_object *r = lean_alloc_ctor(0, 1, 0);

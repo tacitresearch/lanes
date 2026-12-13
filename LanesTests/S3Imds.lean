@@ -129,6 +129,15 @@ def unitTests : List (String × Bool) :=
         && (containerSource? (env [("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://example.com/creds")])).isNone
         && (containerSource? (env [("AWS_CONTAINER_CREDENTIALS_FULL_URI", "https://example.com/creds")])).isSome
         && (containerSource? (env [])).isNone),
+    ("imds: EKS Pod Identity's IPv6 address is taken over HTTP, and a container's endpoint that \
+      is named and not taken ends the chain: the instance's role is not used in its place",
+      (endpoint? "http://[fd00:ec2::23]/v1/credentials").isSome
+        && (chain (env [("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://[fd00:ec2::23]/v1/credentials")])
+              matches .role (.container ..))
+        && (chain (env [("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://creds.internal/x")])
+              matches .none)
+        && (chain (env [("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "no-slash")]) matches .none)
+        && (chain (env []) matches .role .instance)),
     ("imds: the token file's contents win over the variable",
       match containerSource? (env [("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://169.254.170.23/v1/credentials"),
           ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "old")]) (some "from-file\n") with

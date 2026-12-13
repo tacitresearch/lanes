@@ -192,8 +192,8 @@ private def sqliteStmts (schema : Schema) : MigrationOp → List String
   | .dropIndex table name _ =>
     let idxName := Ddl.quote (Ddl.indexSqlName table name)
     [s!"DROP INDEX {idxName}"]
-  | .transformRows _ _ _ sqSql => MigrationText.statements sqSql
-  | .rawSql _ sqSql _ => MigrationText.statements sqSql
+  | .transformRows _ _ _ sqSql => MigrationText.statements sqSql (nested := false)
+  | .rawSql _ sqSql _ => MigrationText.statements sqSql (nested := false)
   | .createSequence _ _ => []
 
 private def compileGo (emit : Schema → MigrationOp → List String) (schema : Schema)

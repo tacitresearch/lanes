@@ -234,7 +234,20 @@ def bounds : IO (List (String × Bool)) := do
     match ← (db.onConnection fun s => s.ask (.statement { sql })).block with
     | some (.rows rows) => pure (some rows)
     | _ => pure none
+  -- A job that throws with `query_only` left on: its connection is not the next job's.
+  let poisoned (db : Sqlite.Database) : IO (Bool × Bool) := do
+    let thrown ← (db.onConnection (α := Unit) fun s => do
+      discard <| s.ask (.statement { sql := "PRAGMA query_only = ON", prepare := false })
+      throw (IO.userError "the job failed")).block
+    let after ← (db.onConnection fun s =>
+      s.ask (.statement { sql := "PRAGMA query_only", prepare := false })).block
+    return (thrown.isNone, after matches some (.rows #[#[.int 0]]))
+  let poisonedFile ← poisoned db
+  let poisonedMemory ← poisoned (← Sqlite.Database.open ":memory:")
   return [
+    ("sqlite store: a connection whose job threw with query_only left on is not written through \
+      after: a file's is replaced, a database in memory's is set back",
+      poisonedFile == (true, true) && poisonedMemory == (true, true)),
     ("sqlite store: with waiting_max attempts waiting, the next is answered at once, unavailable",
       first matches .ok none),
     ("sqlite store: the attempt at waiting_max runs once the connection is free, as does the one that held it",

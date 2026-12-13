@@ -62,12 +62,14 @@ def codes : IO (List (String × Bool)) := do
   let typed ← c.exec "INSERT INTO t (k) VALUES (?1)" #[.text "one"]
   let two ← c.exec "SELECT 1; SELECT 2"
   let extra ← c.exec "SELECT ?1" #[.int 1, .int 2]
+  let nul ← c.exec "SELECT 7\x00; DROP TABLE t" #[]
   return [("sqlite: a statement that does not parse is SQLITE_ERROR", codeOf unparsed == some 1),
     ("sqlite: a table not there is SQLITE_ERROR", codeOf missing == some 1),
     ("sqlite: a key taken is SQLITE_CONSTRAINT_PRIMARYKEY", codeOf twice == some 1555),
     ("sqlite: text into an integer of a STRICT table is SQLITE_CONSTRAINT_DATATYPE",
       codeOf typed == some 3091),
     ("sqlite: text after the first statement is refused", codeOf two == some 21),
+    ("sqlite: text after a NUL, which SQLite would not read, is refused", codeOf nul == some 21),
     ("sqlite: more parameters than the statement takes are refused", codeOf extra == some 25)]
 
 /-- Rows of `n` blobs of `size` bytes each. -/

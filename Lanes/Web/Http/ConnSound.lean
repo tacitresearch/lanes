@@ -139,7 +139,7 @@ theorem take_of
   | 0, c => hstay c
   | fuel + 1, c => by
     simp only [take]
-    by_cases hc : (c.closed || !c.reading) = true
+    by_cases hc : (c.closed || !c.reading || c.unsent) = true
     · simp only [hc, ↓reduceIte]
       exact hstay c
     · simp only [hc, Bool.false_eq_true, ↓reduceIte]
@@ -1181,7 +1181,7 @@ theorem take_remembers :
   | 0, _, h => h
   | fuel + 1, c, h => by
     simp only [take]
-    by_cases hc : (c.closed || !c.reading) = true
+    by_cases hc : (c.closed || !c.reading || c.unsent) = true
     · simp only [hc, ↓reduceIte]
       exact h
     · simp only [hc, Bool.false_eq_true, ↓reduceIte]
@@ -1485,7 +1485,7 @@ theorem step_refused (now : Nat) {c : Conn} (h : c.reading = false) (e : Event) 
 /-- A refusal is noted with its status as the refusal is made: by the reader, for the request at
 the front of the bytes, or at a deadline, `408`. -/
 theorem take_refused {c : Conn} {why : Refusal} (hc : c.closed = false) (hr : c.reading = true)
-    (hl : c.slots.length < cfg.inflight_max) (hn : c.need ≤ c.buffer.size - c.pos)
+    (hu : c.unsent = false) (hl : c.slots.length < cfg.inflight_max) (hn : c.need ≤ c.buffer.size - c.pos)
     (hm : Remembers cfg c) (h : Request.read cfg.limits c.buffer c.pos = .refuse why) (fuel : Nat) :
     (take cfg now (fuel + 1) c).1.refused = some why.status := by
   have hmore : (look cfg c).2 = false := by
@@ -1498,7 +1498,13 @@ theorem take_refused {c : Conn} {why : Refusal} (hc : c.closed = false) (hr : c.
   have h' : Request.read cfg.limits (look cfg c).1.buffer (look cfg c).1.pos = .refuse why := by
     rw [e]
     exact h
-  simp [take, hc, hr, Nat.not_le.mpr hl, Nat.not_lt.mpr hn, hmore, h']
+  simp [take, hc, hr, hu, Nat.not_le.mpr hl, Nat.not_lt.mpr hn, hmore, h']
+
+/-- While what was written is unsent, no request is read: a client that sends requests and
+takes no response is owed no more than the responses in flight. -/
+theorem take_unsent {c : Conn} (hu : c.unsent = true) (fuel : Nat) :
+    take cfg now fuel c = (c, []) := by
+  cases fuel <;> simp [take, hu]
 
 theorem expire_refused {c : Conn} {t : Nat} (h : deadline cfg c = some t) (ht : t ≤ now)
     (hs : c.stage ≠ .idle) (hl : c.slots.length < cfg.inflight_max) :

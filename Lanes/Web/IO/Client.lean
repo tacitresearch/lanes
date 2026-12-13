@@ -63,25 +63,29 @@ private def attempt (wrap : String → Failure) (x : Async α) : ExceptT Failure
     | .ok a => return .ok a
     | .error e => return .error (wrap (toString e))
 
-private def connect (socket : TCP.Socket.Client) (host : String) (port : UInt16) :
-    ExceptT Failure Async Unit := do
-  let some address ← attempt (fun _ => .noAddress host) (Net.resolve host port)
-    | throw (.noAddress host)
-  attempt .connect (socket.connect address)
+private def connect (socket : TCP.Socket.Client) (host : String) (port : UInt16)
+    (timeout_ms : Nat) : ExceptT Failure Async Unit := do
+  -- The call's deadline closes the socket, which does not end a lookup: the lookup has the
+  -- call's time of its own.
+  match ← attempt (fun _ => .noAddress host) (Net.resolveWithin timeout_ms host port) with
+  | none => throw .timedOut
+  | some none => throw (.noAddress host)
+  | some (some address) => attempt .connect (socket.connect address)
 
 /-- Connect `socket` to the origin, through the proxy's tunnel when `tunnel` gives one, and
 `upgrade` it to TLS (with the bytes already read past the tunnel's head) for `https`. -/
 private def dial (socket : TCP.Socket.Client) (base : Net.Transport) (host : String)
     (port : UInt16) (scheme : Scheme) (tunnel : Option (Proxy × ByteArray)) (limit : Nat)
-    (upgrade : ByteArray → Async Net.Transport) : ExceptT Failure Async Net.Transport := do
+    (timeout_ms : Nat) (upgrade : ByteArray → Async Net.Transport) :
+    ExceptT Failure Async Net.Transport := do
   match tunnel with
   | some (proxy, connectBytes) =>
-    connect socket proxy.host proxy.port
+    connect socket proxy.host proxy.port timeout_ms
     match ← attempt .proxyFailed (establishTunnel socket connectBytes limit) with
     | .ok leftover => attempt .tls (upgrade leftover)
     | .error why => throw why
   | none =>
-    connect socket host port
+    connect socket host port timeout_ms
     match scheme with
     | .http => pure base
     | .https => attempt .tls (upgrade .empty)
@@ -146,7 +150,7 @@ def exchange (call : Call) (config : Config) : Async (Except Failure Response) :
     return .error .timedOut
   let res ← ExceptT.run do
     let transport ← dial socket baseTransport call.host call.port call.scheme tunnel
-      (min config.maxResponseBytes Proxy.connectMaxHeadBytes)
+      (min config.maxResponseBytes Proxy.connectMaxHeadBytes) config.timeout_ms
       (baseTransport.upgradeTrust config.trust call.host ·)
     transportRef.set transport
     attempt .broken (transport.send request)
@@ -222,7 +226,7 @@ private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledCon
     base.closeSocket
     return none
   let opened ← ExceptT.run <| dial socket base key.host key.port key.scheme tunnel
-    (min cfg.maxResponseBytes Proxy.connectMaxHeadBytes)
+    (min cfg.maxResponseBytes Proxy.connectMaxHeadBytes) cfg.timeout_ms
     fun leftover => do base.upgradeTrusted (← loadTrusted pool) key.host leftover
   let late ← deadline.finish
   match opened, late || (← timedOut.get) with
@@ -340,7 +344,9 @@ private def runOnce (pool : Pool) (runner : Lanes.Pool.Shell PooledConn)
   if left == 0 then return .err .timedOut
   match ← runner.withSession left fun conn => do
       let now ← IO.monoMsNow
-      if (← conn.uses.get) > 0 && now - (← conn.lastUsed_ms.get) > pool.config.idle_ms then
+      -- Counted from its opening for a connection never used: one opened for a waiter that was
+      -- served meanwhile waits idle like any other.
+      if now - (← conn.lastUsed_ms.get) > pool.config.idle_ms then
         conn.reusable.set false
         return ExchangeOutcome.expiredIdle
       let leftNow ← remaining

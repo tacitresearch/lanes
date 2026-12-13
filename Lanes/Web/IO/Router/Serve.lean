@@ -300,7 +300,16 @@ private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
           sh.offload id (evalPullStepIO sh.opts.call step) fun got => do
             back.set (some got)
             discard <| sh.feed (.worked id)
-          return .away
+          -- Work refused is told before `offload` returns, while this pull is still asked: the
+          -- `worked` fed then wakes nothing, so its outcome is this pull's answer. Left for a
+          -- wake that never comes, the stream would be asked for nothing for ever.
+          match ← back.modifyGet fun b => (b, none) with
+          | some (.ok (some (chunk, next))) =>
+            at_.set (some next)
+            return .part chunk
+          | some (.ok none) => return .ended
+          | some (.error _) => return .lost
+          | none => return .away
 
 end
 

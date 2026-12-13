@@ -129,6 +129,12 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
     let fetching ← IO.asTask (Client.fetch server.port { method := .get, path := ["queried"] })
     let counted ← (Lanes.Testing.waitFor 30000 do
       return (← server.offloading) == 1 && (← server.inFlight) ≥ 1).block
+    -- The one place off the core is held: a second stream's step is refused at once, and the
+    -- stream is cut short then, not left asked for nothing for ever.
+    let refused ← (Async.within 10000
+      (raw server.port "GET /queried HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).block
+    let cut := refused.any fun got =>
+      got.extract (got.size - 5) got.size != "0\r\n\r\n".toUTF8
     release.resolve ()
     let got ← IO.ofExcept (← IO.wait fetching)
     let drained ← (Lanes.Testing.waitFor 30000 do return (← server.inFlight) == 0).block
@@ -139,7 +145,9 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
         got.status == 200 && text got == "7\nend"
           && got.headers.contains ("transfer-encoding", "chunked")),
       ("cores stream: the work of a pull of a stream opened after a store call is counted against "
-        ++ "offload_max, and the open stream in flight until it ends", counted && drained)]
+        ++ "offload_max, and the open stream in flight until it ends", counted && drained),
+      ("cores stream: a stream whose step off the core is refused, the places all taken, is cut "
+        ++ "short at once", cut)]
 
 /-- A stream whose part worked off the core fails is cut short, not finished. -/
 def pullFails : IO (List (String × Bool)) := do

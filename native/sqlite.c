@@ -122,9 +122,12 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_ar
     sqlite3 *db = lean_get_external_data(conn);
     sqlite3_stmt *stmt = NULL;
     const char *text = lean_string_cstr(sql);
+    size_t size = lean_string_size(sql) - 1;
+    /* SQLite reads a statement up to a NUL: what follows one would be dropped unseen. */
+    if (memchr(text, '\0', size) != NULL)
+        return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_MISUSE, "NUL in statement"));
     /* Held until the error is copied: another thread's call would replace it. */
     sqlite3_mutex_enter(sqlite3_db_mutex(db));
-    size_t size = lean_string_size(sql) - 1;
     const char *tail = NULL;
     int rc = sqlite3_prepare_v3(db, text, size > INT32_MAX ? -1 : (int)size, SQLITE_PREPARE_PERSISTENT,
                                 &stmt, &tail);

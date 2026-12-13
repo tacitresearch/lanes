@@ -471,6 +471,17 @@ async function runAll() {
     assert.deepStrictEqual(env.navs, [{ kind: 'assign', url: '/login' }]);
   }
 
+  // 10b. An HX-Redirect off this origin, or on the answer a redirect led to, is not navigated to.
+  for (const [target, redirected] of [['javascript:alert(1)', false], ['https://evil.example/x', false],
+      ['//evil.example/x', false], ['/\\evil.example/x', false], ['/login', true]]) {
+    const env = makeEnv(async () =>
+      Object.assign(mkRes('', { status: 200, headers: { 'hx-redirect': target } }), { redirected }));
+    env.lanesLive.watch('/sec', () => {});
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.ok(!env.navs.some(n => n.kind === 'assign'), `must not navigate to ${target}`);
+  }
+
   // 11. syncSoon(0) preempts a longer pending backoff timer.
   {
     const env = makeEnv(async () =>

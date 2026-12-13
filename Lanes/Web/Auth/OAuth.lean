@@ -319,10 +319,12 @@ def keysAnswer : Except Client.Failure Response → Option (List Jose.Jwk)
   | .error (.proxyFailed _) | .error (.tls _) | .error .timedOut | .error .incomplete
   | .error (.broken _) | .error .poolFull | .error .poolClosed | .error .noConnection => none
 
-/-- A provider's keys, and when they were last fetched. -/
+/-- A provider's keys, when a fetch of them was last begun (`fetched_ms`), and when the keys
+held came (`since_ms`): a fetch that fails leaves the keys as old as they were. -/
 structure Keys where
   keys : List Jose.Jwk := []
   fetched_ms : Option Nat := none
+  since_ms : Option Nat := none
 
 inductive Lookup where
   | use (keys : List Jose.Jwk)
@@ -336,14 +338,17 @@ def Keys.lookup (k : Keys) (settings : Settings) (now_ms : Nat) (kid : Option St
   match k.fetched_ms with
   | none => .fetch
   | some t =>
-    if !k.keys.isEmpty && now_ms < t + settings.maxAge_ms && kid.all (fun id => k.keys.any (·.kid == some id)) then
+    if !k.keys.isEmpty && k.since_ms.any (fun since => now_ms < since + settings.maxAge_ms)
+        && kid.all (fun id => k.keys.any (·.kid == some id)) then
       .use k.keys
     else if t + settings.minRefresh_ms ≤ now_ms then .fetch
     else .use k.keys
 
-/-- After a fetch at `now_ms`: the keys it gave, or those held if it gave none. -/
+/-- After a fetch at `now_ms`: the keys it gave, new as of now, or those held, as old as they
+were, if it gave none. -/
 def Keys.fetched (k : Keys) (now_ms : Nat) (got : Option (List Jose.Jwk)) : Keys :=
-  { keys := got.getD k.keys, fetched_ms := some now_ms }
+  { keys := got.getD k.keys, fetched_ms := some now_ms
+    since_ms := if got.isSome then some now_ms else k.since_ms }
 
 theorem Keys.lookup_fetch {k : Keys} {settings : Settings} {now_ms : Nat} {kid : Option String}
     (h : k.lookup settings now_ms kid = .fetch) :
@@ -363,6 +368,18 @@ theorem Keys.no_fetch_within (k : Keys) (settings : Settings) (t : Nat)
     (k.fetched t got).lookup settings now_ms kid ≠ .fetch := fun hf => by
   have := Keys.lookup_fetch hf t rfl
   omega
+
+/-- A fetch that failed does not make old keys new: once `minRefresh_ms` has passed, keys
+older than `maxAge_ms` are fetched again, not used for another `maxAge_ms`. -/
+theorem Keys.failed_fetch_again (k : Keys) (settings : Settings) (t now_ms : Nat)
+    (kid : Option String) (hold : ∀ since, k.since_ms = some since → since + settings.maxAge_ms ≤ now_ms)
+    (h : t + settings.minRefresh_ms ≤ now_ms) :
+    (k.fetched t none).lookup settings now_ms kid = .fetch := by
+  have hstale : (k.since_ms.any fun since => decide (now_ms < since + settings.maxAge_ms)) = false := by
+    cases hs : k.since_ms with
+    | none => rfl
+    | some since => have := hold since hs; simp; omega
+  simp [fetched, lookup, hstale, h]
 
 def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : String) (now_ms : Nat)
     (kid : Option String) : Lookup × List (String × Keys) :=

@@ -323,7 +323,9 @@ only once what is remembered of the request does not say that it needs more. -/
 def take (now_ms : Nat) : Nat → Conn → Conn × List Action
   | 0, c => (c, [])
   | fuel + 1, c =>
-    if c.closed || !c.reading then (c, [])
+    -- While what was written is unsent, no request is read: a client that sends requests and
+    -- takes no response is owed no more than the responses in flight.
+    if c.closed || !c.reading || c.unsent then (c, [])
     else if cfg.inflight_max ≤ c.slots.length then (settle now_ms c .full, [])
     else if c.buffer.size - c.pos < c.need then waitBody now_ms c (!c.continued) c.need
     else
@@ -353,7 +355,7 @@ def flushSlots : Nat → List Slot → List Action × Nat × List Slot
 def flush (now_ms : Nat) (c : Conn) : Conn × List Action :=
   let (actions, written, slots) := flushSlots c.written c.slots
   let since_ms := if actions.isEmpty || c.stage != .idle then c.since_ms else now_ms
-  ({ c with written, slots, since_ms }, actions)
+  ({ c with written, slots, since_ms, unsent := c.unsent || !actions.isEmpty }, actions)
 
 def finish (c : Conn) : Conn × List Action :=
   if !c.reading && c.slots.isEmpty then ({ c with closed := true }, [.close]) else (c, [])

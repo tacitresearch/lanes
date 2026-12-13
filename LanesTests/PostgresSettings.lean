@@ -87,11 +87,20 @@ def readTests : List (String × Bool) :=
     ("postgres settings: libpq's variables come before the deploy's, and an empty one is unset",
       (read (("PGHOST", "other.example") :: ("PGUSER", "") :: ("PGPASSWORD", "pw") :: deploy) secret).map
         (fun s => (s.host, s.user, s.password)) == some ("other.example", "lanes", some ⟨"pw"⟩)),
+    ("postgres settings: verify-ca, which checks no name, is refused with no authority's file: \
+      the system's authorities would let any public certificate answer; require still connects",
+      failed (read [("USER", "me"), ("PGHOST", "db.example.com"), ("PGSSLMODE", "verify-ca")])
+        && failed (read [("USER", "me")] [] "postgresql://db.example.com/?sslmode=verify-ca")
+        && ((read [("USER", "me"), ("PGHOST", "db.example.com"), ("PGSSLMODE", "require")]).map
+              (·.sslmode) == some .verifyCa)
+        && ((read [("USER", "me"), ("PGHOST", "db.example.com"), ("PGSSLMODE", "verify-full")]).map
+              (·.sslmode) == some .verifyFull)),
     ("postgres settings: PGSSLMODE overrides the default; verify-ca and require check the chain",
+      let ca := [("/etc/lanes/db-ca.pem", "")]
       ((read [("USER", "me"), ("PGSSLMODE", "verify-full")]).map (·.sslmode) == some .verifyFull)
         && ((read [("USER", "me"), ("PGHOST", "db.example"), ("PGSSLMODE", "disable")]).map (·.sslmode) == some .disable)
-        && ((read [("USER", "me"), ("PGSSLMODE", "verify-ca")]).map (·.sslmode) == some .verifyCa)
-        && ((read [("USER", "me"), ("PGSSLMODE", "require")]).map (·.sslmode) == some .verifyCa)
+        && ((read [("USER", "me"), ("PGSSLMODE", "verify-ca")] ca).map (·.sslmode) == some .verifyCa)
+        && ((read [("USER", "me"), ("PGSSLMODE", "require")] ca).map (·.sslmode) == some .verifyCa)
         && ((read [("USER", "me"), ("PGCHANNELBINDING", "require")]).map (·.channelBinding) == some .require)),
     ("postgres settings: what the client cannot do is refused: prefer, allow, a socket, a bad port, no user",
       failed (read [("USER", "me"), ("PGSSLMODE", "prefer")])
@@ -248,7 +257,8 @@ def optionTests : List (String × Bool) :=
         && failed (read [("USER", "me"), ("PGPASSFILE", "/p")] [("/p", "")] "" [("/p", 0o040700)])
         && PassFile.ownerOnly 0o100600 && PassFile.ownerOnly 0o100400 && !PassFile.ownerOnly 0o100660),
     ("postgres options: a URI gives the settings, its query the options",
-      match read me [] "postgresql://app:secret@db.example:6543/shop?application_name=web&sslmode=verify-ca" with
+      match read me [("/etc/lanes/db-ca.pem", "")]
+          "postgresql://app:secret@db.example:6543/shop?application_name=web&sslmode=verify-ca" with
       | some s => s.host == "db.example" && s.port == 6543 && s.user == "app" && s.database == "shop"
           && s.password == some ⟨"secret"⟩ && s.sslmode == .verifyCa && s.applicationName == some "web"
       | none => false) ]
