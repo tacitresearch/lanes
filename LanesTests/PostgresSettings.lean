@@ -88,11 +88,13 @@ def readTests : List (String × Bool) :=
       (read (("PGHOST", "other.example") :: ("PGUSER", "") :: ("PGPASSWORD", "pw") :: deploy) secret).map
         (fun s => (s.host, s.user, s.password)) == some ("other.example", "lanes", some ⟨"pw"⟩)),
     ("postgres settings: verify-ca, which checks no name, is refused with no authority's file: \
-      the system's authorities would let any public certificate answer; require still connects",
+      the system's authorities would let any public certificate answer; require then checks the name too",
       failed (read [("USER", "me"), ("PGHOST", "db.example.com"), ("PGSSLMODE", "verify-ca")])
         && failed (read [("USER", "me")] [] "postgresql://db.example.com/?sslmode=verify-ca")
         && ((read [("USER", "me"), ("PGHOST", "db.example.com"), ("PGSSLMODE", "require")]).map
-              (·.sslmode) == some .verifyCa)
+              (·.sslmode) == some .verifyFull)
+        && ((read [("USER", "me")] [] "postgresql://db.example.com/?ssl=true").map
+              (·.sslmode) == some .verifyFull)
         && ((read [("USER", "me"), ("PGHOST", "db.example.com"), ("PGSSLMODE", "verify-full")]).map
               (·.sslmode) == some .verifyFull)),
     ("postgres settings: PGSSLMODE overrides the default; verify-ca and require check the chain",

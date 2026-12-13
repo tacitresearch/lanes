@@ -343,6 +343,25 @@ def tests : List (String × Bool) :=
         && (held.filter (· matches .write ..)).length == asked.length
         && !held.any (· matches .submit ..)
         && freed.any (· matches .submit ..)),
+    ("http conn: a request that waits in the buffer for an unsent response is not idle time: the "
+        ++ "connection is not closed on before the request is read, and reads it once sent",
+      let one := "GET /a HTTP/1.1\r\nHost: h\r\n\r\n"
+      let (c, _) := steps {} [.received one.toUTF8, .answered 0 (reply 0), .received one.toUTF8]
+      let waits := c.unsent && c.slots.isEmpty && c.pos < c.buffer.size
+      let (late, at_) := c.run cfg [(cfg.idle_ms + 5, .tick)]
+      let (_, freed) := late.run cfg [(cfg.idle_ms + 5, .sent)]
+      -- With nothing waiting, the same connection is closed at the idle deadline as before.
+      let (idle, _) := steps {} [.received one.toUTF8, .answered 0 (reply 0)]
+      let (gone, _) := idle.run cfg [(cfg.idle_ms + 5, .tick)]
+      waits && c.deadline cfg == none && !late.closed && late.reading && at_.isEmpty
+        && freed.any (· matches .submit 1 _) && gone.closed),
+    ("http conn: the chunk that ends a stream is unsent like any response: no request behind it "
+        ++ "is read until it is sent",
+      let (c, _) := steps {} [.received ("GET /s HTTP/1.1\r\nHost: h\r\n\r\n"
+        ++ "GET /a HTTP/1.1\r\nHost: h\r\n\r\n").toUTF8]
+      let (c, _) := steps c [.answered 0 (.stream 200 []), .sent]
+      let (c, ended) := steps c [.pulled 0 0 .finish]
+      ended.contains (.write 0 lastChunk) && c.unsent),
     ("http conn: a head over its limit is refused with 431 and the connection closed",
       let (c, actions) := steps {}
         [.received ("GET / HTTP/1.1\r\nHost: h\r\nX: " ++ String.ofList (List.replicate 70 'a')).toUTF8]

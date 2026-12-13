@@ -366,7 +366,7 @@ def enqueue {eff : Effect} {S E α : Type} [DbState S] (core : Core) (liveTables
 /-- Run `s` on one connection checked out for it, attempted again as `CallFlow` decides. -/
 def script {E α : Type} (core : Core) (reqId : ReqId) (kind : Option String)
     (s : Script (Attempt E α)) (onDone : Outcome E α → BaseIO Unit) : BaseIO Unit :=
-  core.start reqId (match kind with | some k => .counted k | none => .uncounted) (Step.ofScript onDone s) fun outcome => onDone (unanswered outcome)
+  core.start reqId (match kind with | some k => .counted k | none => .uncounted) (Step.ofScript onDone false s) fun outcome => onDone (unanswered outcome)
 
 def query {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)

@@ -268,7 +268,12 @@ def deadline (c : Conn) : Option Nat :=
   if c.closed || !c.reading then none
   else
     match c.stage with
-    | .idle => if c.slots.isEmpty then some (c.since_ms + cfg.idle_ms) else none
+    -- A request that waits in the buffer for what was written to be sent (`take`) is not idle
+    -- time: the client is not closed on before its request is read. A client that takes
+    -- nothing is the loop's to close, at its write deadline.
+    | .idle =>
+      if c.slots.isEmpty && !(c.unsent && c.pos < c.buffer.size) then some (c.since_ms + cfg.idle_ms)
+      else none
     | .head => some (c.since_ms + cfg.head_ms)
     | .body => some (c.since_ms + cfg.body_ms)
     | .full => none
@@ -425,7 +430,7 @@ def flushStream (now_ms : Nat) (c : Conn) : Conn × List Action :=
       let o := if o.pending.isEmpty then o else { o with pending := .empty, wrote_ms := now_ms }
       match o.state with
       | .ended =>
-        ({ c with slots := rest, written := seq + 1, unsent
+        ({ c with slots := rest, written := seq + 1, unsent := true
                   since_ms := if c.stage == .idle then now_ms else c.since_ms },
           writes ++ [.write seq lastChunk])
       | .cut =>

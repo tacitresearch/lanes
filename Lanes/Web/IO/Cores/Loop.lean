@@ -242,15 +242,11 @@ private def closeStream (core : Core) (headId : ReqId) : BaseIO Unit := do
 immediately cleans up when a stream ends or disconnects. -/
 private def syncStream (core : Core) (socket : UInt32) (line : Line) : BaseIO Line := do
   if line.conn.isStreaming && !line.closing then
-    -- The stream at the front. When one stream ends in the step that brings the next one
-    -- pipelined behind it to the front, the connection streams on under another id: the first
-    -- is closed here, and the next is the one woken.
-    let headId? := (line.heads.lookup line.conn.written).or line.streamId
-    match headId? with
-    | some hid =>
+    match Streaming.frontStream (line.heads.lookup line.conn.written) line.streamId with
+    | some (hid, ended) =>
       let handle : ConnHandle := ⟨socket, line.use⟩
       if line.streamId != some hid then
-        if let some ended := line.streamId then core.closeStream ended
+        if let some ended := ended then core.closeStream ended
         core.streams.modify (·.insert hid handle)
         core.publish
       return { line with streamId := some hid }

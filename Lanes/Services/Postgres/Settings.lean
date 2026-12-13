@@ -425,7 +425,8 @@ def rootCertOf (env : Env m) (g : Given) : m (Option String) := do
 /-- TLS as `sslmode` says, else full verification when `sslrootcert` is `system`, as libpq 16
 asks, else `SslMode.defaultForAll` the hosts. With the system's authorities any weaker mode is
 refused, as libpq refuses it: anyone with a certificate from any public authority could answer.
-`Settings.read` refuses `verify-ca` when no authority's file is found, as libpq does. -/
+When no authority's file is found, `Settings.read` refuses `verify-ca`, as libpq does, and
+checks `require` as `verify-full`. -/
 @[no_expose] def sslmodeOf (stated rootCert : Option String) (hosts : List String) : Except String SslMode := do
   let mode ← match stated with
     | some s => SslMode.ofLibpq s
@@ -474,11 +475,13 @@ def read (env : Env m) (conninfo : String := "") : ExceptT String m Settings := 
   let rootCert ← ExceptT.lift (rootCertOf env g)
   -- `verify-ca` asks that the server be authenticated, by its chain and not its name. Against
   -- the system's authorities, which is what no file means, anyone with a certificate from any
-  -- public authority could answer: refused, as libpq refuses it. (`require` asks for no more
-  -- than encryption, and still has the chain checked.)
+  -- public authority could answer: refused, as libpq refuses it. `require`, which libpq
+  -- connects with unchecked, is checked in full then, name and all: a chain alone to a public
+  -- authority would say nothing of who answers.
   if rootCert.isNone && stated == some "verify-ca" then
     throw "sslmode verify-ca needs a certificate authority's file (sslrootcert): with the \
       system's authorities use verify-full"
+  let sslmode := if rootCert.isNone && sslmode == .verifyCa then .verifyFull else sslmode
   let passwords ← passwordsOf env g hosts database user
   let targets := (hosts.zip passwords).map fun ((host, port), password) =>
     ({ host, port, password } : Target)

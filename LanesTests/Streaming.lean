@@ -202,6 +202,11 @@ def checks : IO (List (String × Bool)) := do
     ("streaming: on a core's loop a download and a stream of events after it on one connection are "
       ++ "asked for each part only once the socket took what was written, every pull under "
       ++ "its head's id", down.ok),
-    ("streaming: a stream of events likewise", evs.ok) ]
+    ("streaming: a stream of events likewise", evs.ok),
+    ("streaming: a stream that comes to the front behind one that ended is the one woken, and "
+      ++ "the one that ended is closed; the stream held stays while it is at the front",
+      frontStream (some 8) (some 7) == some (8, some 7) && frontStream (some 7) (some 7) == some (7, none)
+        && frontStream none (some 7) == some (7, none) && frontStream (some 8) none == some (8, none)
+        && frontStream none none == none) ]
 
 end LanesTests.Streaming

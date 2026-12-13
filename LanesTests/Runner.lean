@@ -80,6 +80,34 @@ def queueBound : IO (List (String × Bool)) := do
     ("runner: the held call and the one within queue_max end told",
       (ends.filter (· matches .ok true)).length == 2)]
 
-def live : IO (List (String × Bool)) := return (← atBound) ++ (← stoppedMidWork) ++ (← queueBound)
+/-- `offloadKept` at `offload_max := 1`: the cancel of work that runs is kept until it is told,
+and that of work refused, told before the offload returns, is never kept. -/
+def keptCancels : IO (List (String × Bool)) := do
+  let (runner, place) ← Runner.start { offload_max := 1 } pure fun _ => {}
+  let gate ← IO.Promise.new (α := Unit)
+  let first ← IO.Promise.new (α := Bool)
+  let kept ← IO.mkRef ([] : List String)
+  let keep (name : String) : BaseIO Unit → BaseIO Unit := fun _ => kept.modify (name :: ·)
+  let drop (name : String) : BaseIO Unit := kept.modify (·.erase name)
+  let counts ← (runner.submit (none : Option (List String × Bool × List String)) fun _ k => do
+    offloadKept place.offloadCancellable (keep "held") (drop "held")
+      (discard <| IO.wait gate.result?) fun
+        | .done () => first.resolve true
+        | _ => first.resolve false
+    let running ← kept.get
+    let refused ← IO.mkRef false
+    offloadKept place.offloadCancellable (keep "refused") (drop "refused") (pure ()) fun t =>
+      refused.set (t matches .refused)
+    k (some (running, ← refused.get, ← kept.get))).block
+  gate.resolve ()
+  let firstDone ← within first 5000
+  let after ← kept.get
+  runner.stop
+  return [("runner: the cancel of work off the place is kept while it runs, and that of work refused is not kept",
+      counts == some (["held"], true, ["held"])),
+    ("runner: a cancel kept is dropped once its work is told", firstDone && after.isEmpty)]
+
+def live : IO (List (String × Bool)) :=
+  return (← atBound) ++ (← stoppedMidWork) ++ (← queueBound) ++ (← keptCancels)
 
 end LanesTests.Runner

@@ -700,8 +700,8 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     -- Direct Shell.opened / Shell.pulled / Shell.pull Stream.Part check
     let shell ← Live.Shell.start liveOpts signing mem.announcements
     let partMiss ← shell.pull { method := .get, path := ["other"] } 1 0 none
-    let partDenied ← shell.opened { method := .get, path := Live.streamPath }
-    let partDone ← shell.pulled { method := .get, path := Live.streamPath } none
+    let partDenied ← shell.opened { method := .get, path := Live.streamPath } (some 1)
+    let partDone ← shell.pulled { method := .get, path := Live.streamPath } none (some 1)
     shell.stop
     let directPartsOk := partMiss == none
       && (partDenied matches .event { event := some "denied", .. })

@@ -98,6 +98,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.OAuth.Keys.lookup_fetch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.lookup_fetch
 
+/-- info: 'Lanes.OAuth.Keys.lookup_use_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Keys.lookup_use_fresh
+
+/-- info: 'Lanes.OAuth.Keys.put_failed_old' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Keys.put_failed_old
+
 /-- info: 'Lanes.OAuth.Keys.no_fetch_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.no_fetch_within
 
@@ -942,6 +948,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Streaming.sentDue_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.sentDue_of
+
+/-- info: 'Lanes.Http.Streaming.frontStream_replaces' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.frontStream_replaces
+
+/-- info: 'Lanes.Http.Streaming.frontStream_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.frontStream_keeps
 
 /-- info: 'Lanes.Http.Streaming.Heads.mem_enter_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter_of

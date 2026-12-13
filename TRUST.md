@@ -274,7 +274,7 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 179 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1010 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1006 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1259 lines
@@ -373,12 +373,12 @@ Assumed of every C file (`native/`):
 ### Serving with a store
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
-`Lanes/Db/IO/Backend.lean`, 177 lines\
+`Lanes/Db/IO/Backend.lean`, 172 lines\
 `Lanes/Runtime/IO/Runner.lean`, 226 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 424 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 419 lines\
 `Lanes/Web/IO/App.lean`, 258 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
@@ -662,7 +662,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/CoreState.lean`, 188 lines\
+`Lanes/Services/Postgres/IO/CoreState.lean`, 198 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 510 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
@@ -1028,7 +1028,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - The server keeps the requests waiting as an ordered set, which decides what the gate decides on a list of the same ids, and holds no more than `pending_max`. proved: `Lanes.Http.Gate.Pending.admit_holds`, `Lanes.Http.Gate.Pending.receive_holds`, `Lanes.Http.Gate.Pending.expire_holds`, `Lanes.Http.Gate.Pending.Holds.size_le`. rests on: "The server on loops"
 - A core that stops tells its gate (`Gate.stop`), which then waits on no request and disarms every deadline; the set disarms the deadlines the gate disarms on its list, in its own order. Each request that waited is answered `503` and cancelled behind the gate. proved: `Lanes.Http.Gate.Pending.stop_holds`. tested: `LanesTests/CoresLive.lean`, a core stopped with a request behind its gate; `LanesTests/GatePending.lean`. rests on: "The server on loops"
 - An arrival and its answer cost the gate time logarithmic in the requests waiting, also under the server's lock, where Lean updates nothing in place. tested: `LanesTests/GatePending.lean`
-- A connection writes responses in the order requests were read, each once, within `message_max` buffered and `inflight_max` in flight; while a response it wrote is unsent it reads no request, so a client that sends requests and takes nothing is owed no more than the responses in flight. proved: `Lanes.Http.Conn.run_writes`, `Lanes.Http.Conn.run_buffer`, `Lanes.Http.Conn.run_slots`, `Lanes.Http.Conn.take_unsent`. rests on: "The server on loops"
+- A connection writes responses in the order requests were read, each once, within `message_max` buffered and `inflight_max` in flight; while a response it wrote is unsent it reads no request, so a client that sends requests and takes nothing is owed no more than the responses in flight. proved: `Lanes.Http.Conn.run_writes`, `Lanes.Http.Conn.run_buffer`, `Lanes.Http.Conn.run_slots`, `Lanes.Http.Conn.take_unsent`. A stream that comes to the front behind one that ended is the one a core wakes, and the one that ended is closed (`Lanes.Http.Streaming.frontStream_replaces`, `Lanes.Http.Streaming.frontStream_keeps`). rests on: "The server on loops"
 - A request whose head asks for `100 Continue` is sent it once every earlier response is written, also when its head was read behind a request not yet answered. model-checked: `LanesTests/HttpConn.lean`
 - What a connection remembers of a request that is not whole stays true of its bytes: how far it looked for the end of the head, and where reading a chunked body stopped. At the head it looks no further exactly when the head is not whole, and at a chunked body exactly when the request is not. Where it looks no further, the strict reader needs more of the request, and the connection waits as it does when it reads the request from its start. Every request it hands on is read by the strict reader from the bytes it holds. proved: `Lanes.Http.Conn.run_remembers`, `Lanes.Http.Conn.look_more_iff`, `Lanes.Http.Conn.look_more`, `Lanes.Http.Conn.look_rest`, `Lanes.Http.Conn.step_submit_read`. model-checked: `LanesTests/HttpConn.lean`
 - A connection's steps do not read a request again from its start as its bytes arrive: a head or a chunked body received a byte at a time costs them time linear in its bytes. tested: `LanesTests/HttpPieces.lean`
@@ -1099,7 +1099,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - A sign-in by an ID token is accepted only with the ticket of its browser's cookie, for the callback's state and provider, validated before claiming its state and exchanging the code (`Callback.validate`) and still unexpired when finished (`Callback.finish`), and with a token that one of the keys `known` is given signed and whose claims pass for the client, the issuers `known` is given and the ticket's nonce. The theorem is about the callback's stages (`Lanes/Web/Auth/Callback.lean`) given one ticket; that `OAuth.subRouter` and `SignIn.exchange` claim the state in the store before code exchange and pass each stage the ticket and the answers of the one before is trusted. proved: `Lanes.OAuth.Callback.validate_ok_iff`, `Lanes.OAuth.Callback.accepted_of_validate`, `Lanes.OAuth.Callback.known_ok_iff`. rests on: "The sign-in's IO"
 - A provider's error is told exactly when the callback names the ticket of its browser's cookie, for its provider and not expired. proved: `Lanes.OAuth.Callback.validate_denied`
 - The callback's stages accept no state more often than it was issued, and only from its browser, with two browsers, two callbacks of one state at the provider at once, a provider that does not answer or answers after the ticket expired, and a restart. model-checked: `LanesTests/OAuth.lean`
-- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`, whether or not the fetch has answered. proved: `Lanes.OAuth.Keys.claim_once`
+- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`, whether or not the fetch has answered; a fetch that fails does not make the keys held new, and keys older than `maxAge_ms` check no token, however long the provider's keys cannot be fetched. proved: `Lanes.OAuth.Keys.claim_once`, `Lanes.OAuth.Keys.failed_fetch_again`, `Lanes.OAuth.Keys.lookup_use_fresh`, `Lanes.OAuth.Keys.put_failed_old`
 - A sign-in whose provider has a URL that cannot be called (or an `http://` URL when `secure = true`) does not start. tested: `LanesTests/OAuth.lean`
 - An ID token is accepted only when a key of the provider's set checks its RS256 or ES256 signature and every claim passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`. rests on: "The signature check", and that the provider's set holds only its keys ("Identity providers"). differentially tested: `LanesTests/Oracle/Jose.lean`
 - The template macro produces the element the template shows. rests on: "The template macro". tested: `LanesTests/Html.lean`
@@ -1209,7 +1209,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - With a watcher that wakes when its sleep ends, no request is in flight past its deadline, the connection is closed only at the deadline of the request in flight, and there is one watcher exactly while the watch says so. model-checked: `LanesTests/Deadline.lean`
 - With a password, the client trusts the server only once it proved by SCRAM that it knows the password, unless `requireScram` is off. proved: `Lanes.Postgres.Conn.onMessage_requireScram`, `Lanes.Postgres.Conn.onMessage_saslFinal`
 - With TLS, the client sends only `SSLRequest` before the handshake is done, and with `channelBinding := .require` SCRAM binds the hash of the certificate the handshake gave. proved: `Lanes.Postgres.Conn.tls_first`, `Lanes.Postgres.Conn.choose_require`. rests on: "The PostgreSQL client's IO", "TLS"
-- Unless asked otherwise, the client uses no TLS to this machine and full verification to any other host; `sslmode=verify-ca` with no authority's file is refused, as the system's authorities would let any public certificate answer. proved: `Lanes.Postgres.SslMode.defaultFor_disable`, `Lanes.Postgres.SslMode.defaultFor_remote`
+- Unless asked otherwise, the client uses no TLS to this machine and full verification to any other host; with no authority's file `sslmode=verify-ca` is refused and `sslmode=require` checks the server's name too, as a chain alone to the system's authorities would let any public certificate answer. proved: `Lanes.Postgres.SslMode.defaultFor_disable`, `Lanes.Postgres.SslMode.defaultFor_remote`
 - The client reads connection strings, URIs and service files as libpq 18 does, but for bytes that are not UTF-8. differentially tested: `LanesTests/Oracle/Libpq.lean`, `LanesTests/PostgresSettings.lean`
 - The pool never has more than `max` connections open or being opened, nor more than `waiting_max` clients waiting. proved: `Lanes.Pool.run_size`, `Lanes.Pool.run_waiting`. rests on: "The PostgreSQL client's IO", "A deadline, resolver, and connection pool on network work"
 - A `Postgres.Database`'s runner holds `runner_max` of its pool's `max` connections and each of `cores` HTTP loops a slice of the rest, the slices differing by at most one (by `Postgres.coreSlice`'s definition, not proved), and together they hold `max`; a runner given none, or a server whose loops would get none, refuses to start and says why. A pool raised by `Postgres.fitMax`, as `Postgres.App.store` opens it, always splits, with a runner of at least one. proved: `Lanes.Postgres.slices_sum`, `Lanes.Postgres.coreSlice_pos`, `Lanes.Postgres.sliceProblem_fitMax`. tested: `LanesTests/Postgres.lean` (the slices of 10 with a runner of 1 on 4 cores), `LanesTests/PostgresCores.lean` (a runner of 0, and a server of more loops than connections, refused). rests on: "The typed store's driver"
