@@ -595,8 +595,8 @@ Commands (the top-level write transactions):
 - `Shop.placedCharge`: The charge `placeOrder` enqueues for an order placed at `now_ms`.
   ```lean
   fun now_ms order amount ↦
-    { id := order, key := Shop.chargeKey order,
-      work := { order := order, amount := amount, placed_ms := now_ms }, due_ms := now_ms,
+    { id := order.val, key := Shop.chargeKey order.val,
+      work := { order := order.val, amount := amount, placed_ms := now_ms }, due_ms := now_ms,
       status := Lanes.Db.Jobs.Status.pending, attempts := 0, lease := 0, created_at_ms := now_ms }
   ```
 - `Shop.placedEntry`: The entry `placeOrder` records under an idempotency key used at `now_ms`.
