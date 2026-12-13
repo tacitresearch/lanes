@@ -35,7 +35,7 @@ globs = ["Tests.+"]
 name = "check"
 root = "Tests.Main"
 
-# The web application: `rookery [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.
+# The web application: `rookery [--memory] [port]`, its settings read from variables (`Serve.setup`).
 [[lean_exe]]
 name = "rookery"
 root = "Main"

@@ -17,14 +17,8 @@ def liveEmbedded : IO (List (String × Bool)) := do
   IO.FS.createDirAll dir
   Rookery.Live.runEmbedded dir
 
-def livePostgres : IO (List (String × Bool)) := do
-  let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return ← Lanes.Testing.skip "rookery on PostgreSQL" .postgres
-  let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
-  let pg : Postgres.Client.Config :=
-    { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
-      conn := { user := "lanes_trust", database := "lanes_test" } }
-  Rookery.Live.run pg
+def livePostgres : IO (List (String × Bool)) :=
+  Postgres.Testing.withServer "rookery on PostgreSQL" Rookery.Live.run
 
 def findConfig : Config :=
   { config with maxPerWindow := 1, maxFailures := 1 }
@@ -81,10 +75,11 @@ def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
     (Find.Db.tableMaps sessRows 1).flatMap fun sessions =>
     (Find.Db.tableMaps keyRows 1).map fun apiKeys =>
       { members, posts, follows, windows, apiKeys, failures, sessions }
+  -- Each kind `CmdKind Cmd` names: the account's own commands, then each action from the browser
+  -- and from the API, its names derived from `Action`'s constructors.
+  let actions := Sample.kinds Action
   let allKinds : List String :=
-    [ "signUp", "logIn", "logOut", "newToken",
-      "web.post", "web.delete", "web.follow", "web.unfollow",
-      "api.post", "api.delete", "api.follow", "api.unfollow" ]
+    ["signUp", "logIn", "logOut", "newToken"] ++ actions.map ("web." ++ ·) ++ actions.map ("api." ++ ·)
   { handler := fun _ i => asks[i].2.2
     invariants := invariants cfg ++
       [{ name := "every remembered API key is its member's last", holds := fun db => lastKey db = true }]

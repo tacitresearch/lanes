@@ -20,12 +20,10 @@ open Lanes Lanes.Db Lanes.Check Rookery Rookery.Web Rookery.Check.RouterTests
 def config : Config := { Rookery.Check.config with maxSessions := 2 }
 
 def start : RookeryDb :=
-  match (signUpTxn config "ann" storedOther false).run {} (fun i => Int64.ofNat i) 0 RookeryDb.empty with
-  | .ok (_, db, _) => db
-  | .error _ => RookeryDb.empty
+  seed (signUpTxn config "ann" storedOther false)
 
 def logIn : Http.Request :=
-  webPost "login" [("name", "ann"), ("password", "longenough")] none (arrived_ms := 3000 * 1000)
+  webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none (arrived_ms := 3000 * 1000)
 
 abbrev St := Service.State Nat RookeryDb Unit Nat Unit
 
@@ -81,12 +79,12 @@ def faulty :=
 
 def now_ms : Nat := 1500 * 1000
 
-def asAnn (path : String) (fields : List (String × String)) : Http.Request :=
-  webPost path (fields ++ [("csrf", Auth.formToken settings.keys (sessionOf ann 7))])
+def asAnn (route : Http.Route Unit) (fields : List (String × String)) : Http.Request :=
+  webPost route (fields ++ [("csrf", Auth.formToken settings.keys (numbered 7 ann))])
     (some (cookieOf ann 7)) (arrived_ms := now_ms)
 
-def anonymous (path : String) (fields : List (String × String)) : Http.Request :=
-  webPost path fields none (arrived_ms := now_ms)
+def anonymous (route : Http.Route Unit) (fields : List (String × String)) : Http.Request :=
+  webPost route fields none (arrived_ms := now_ms)
 
 def valid : List (Check.Property St) := (invariants config).map (·.always (·.db))
 
@@ -95,7 +93,8 @@ def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns :=
 def posts :=
   Check.search
     (Service.model (app seededDb now_ms
-      [asAnn "post" [("body", "one")], asAnn "post" [("body", "two")], asAnn "post" [("body", "three")]]
+      [asAnn Routes.post [("body", "one")], asAnn Routes.post [("body", "two")],
+        asAnn Routes.post [("body", "three")]]
       faults))
     (valid ++ [
       .sometimes "the window is full, and a third post was refused" fun s =>
@@ -106,8 +105,8 @@ def posts :=
 def follow :=
   Check.search
     (Service.model (app seededDb now_ms
-      [anonymous "signup" [("name", "bob"), ("password", "bob password")],
-        asAnn "follow" [("name", "bob")]]
+      [anonymous Routes.signUp [("name", "bob"), ("password", "bob password")],
+        asAnn Routes.follow [("name", "bob")]]
       faults))
     (valid ++ [
       .sometimes "ann follows bob, signed up beside her" fun s =>
@@ -119,8 +118,8 @@ def follow :=
 def failed :=
   Check.search
     (Service.model (app seededDb now_ms
-      [anonymous "login" [("name", "ann"), ("password", "not the one")],
-        anonymous "login" [("name", "ann"), ("password", "nor this one")]]
+      [anonymous Routes.logIn [("name", "ann"), ("password", "not the one")],
+        anonymous Routes.logIn [("name", "ann"), ("password", "nor this one")]]
       faults))
     (valid ++ [
       .sometimes "ann's failed log-ins are at the bound, and she is locked out" fun s =>
@@ -130,11 +129,8 @@ def failed :=
 /-- The sessions `ann` holds after three log-ins at seconds 1, 2 and 3, under ids 1, 2 and 3, with
 `maxSessions := 2`. -/
 def afterThree : TableMap Int64 Auth.Rows.SessionRow :=
-  let open_ (state : RookeryDb × Nat) (at_s : Int64) : RookeryDb × Nat :=
-    match (openSessionTxn config at_s "ann").run {} (fun i => Int64.ofNat (i + 1)) state.2 state.1 with
-    | .ok (_, db, i) => (db, i)
-    | .error _ => state
-  (([1, 2, 3] : List Int64).foldl open_ (start, 0)).1.sessions
+  ([1, 2, 3].foldl (fun db (k : Nat) =>
+    seed (openSessionTxn config (Int64.ofNat k) "ann") db (firstId := k)) start).sessions
 
 def tests : List (String × Bool) :=
   [ ("rookery: a log-in past maxSessions closes the oldest session and keeps the newer ones",

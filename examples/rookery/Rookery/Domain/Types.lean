@@ -49,11 +49,11 @@ structure TimelineCursor where
   deriving DecidableEq, Repr, Hashable
 
 lanes_data inductive Action where
-  | post (body : { s : String // Body.valid s })
+  | post (body : Body)
   | delete (post : Int64)
-  | follow (whom : { s : String // Name.valid s })
-  | unfollow (whom : { s : String // Name.valid s })
-  deriving DecidableEq, Repr, Hashable, TagName
+  | follow (whom : Name)
+  | unfollow (whom : Name)
+  deriving DecidableEq, Repr, Hashable, TagName, Sample
 
 def Action.text : Action → String
   | .post body => "post " ++ body.val

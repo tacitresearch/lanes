@@ -141,15 +141,15 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
       </Form>
     </aside>]
 
-def FollowButtons (viewer : Viewer) (whom : String) : Html :=
-  <Form route={Routes.follow} csrf={.token viewer.csrf}>
+/-- Follow `whom`, or unfollow them if `viewer` follows them already. -/
+def FollowButton (viewer : Viewer) (whom : String) (following : Bool) : Html :=
+  <Form route={if following then Routes.unfollow else Routes.follow} csrf={.token viewer.csrf}>
     <input type="hidden" name="name" value={whom}/>
-    <button type="submit">"Follow"</button>
-    <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
+    <button type="submit">{if following then "Unfollow" else "Follow"}</button>
   </Form>
 
 def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := none)
-    (older : Option String := none) : Html :=
+    (following : Bool := false) (older : Option String := none) : Html :=
   let own := viewer.filter (·.name == whom.text)
   Layout whom.text [
     <Sidebar viewer={viewer}/>,
@@ -157,7 +157,7 @@ def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := non
       <header class="profile">
         <Avatar name={whom.text}/>
         <h1>{whom.text}</h1>
-        {if own.isSome then none else viewer.map (FollowButtons · whom.text)}
+        {if own.isSome then none else viewer.map (FollowButton · whom.text following)}
       </header>
       {Feed posts own}
       {older.map fun href => <a class="older" href={href}>"Older posts"</a>}

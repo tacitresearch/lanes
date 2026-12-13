@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.IO.Database
+import Lanes.Services.Postgres.Testing
 import LanesTests.Live
 import LanesTests.Oracle.Service.Wire
 
@@ -33,11 +34,10 @@ def run (db : Database) {eff : Db.Effect} {S E α : Type} [Db.DbState S] (kind :
   | .read, q => (db.store S E).query kind moment q
   | .write, t => (db.store S E).txn kind moment t
 
+/-- The server `LANES_POSTGRES=host:port` names, read as `Postgres.Testing.ofHostPort?` reads it. -/
 def server : IO (Option (String × UInt16)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES" | return none
-  match spec.splitOn ":" with
-  | [host, port] => return port.toNat?.map fun p => (host, p.toUInt16)
-  | _ => return none
+  return (Postgres.Testing.ofHostPort? spec).map fun c => (c.host, c.port)
 
 /-- `legacy` lets the server skip SCRAM and ask for MD5, as `lanes_md5` and `lanes_clear` need. -/
 def config (host : String) (port : UInt16) (user : String) (password : Option String)
