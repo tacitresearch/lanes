@@ -182,14 +182,20 @@ def onOutcome (s : Settings) : Except String Answer → Http.Response
   | .ok a => encode s a
   | .error _ => page (Message "Not now" "Nothing was changed. Try again.") 503
 
+/-- A store fault as a page, on both sub-routers; any other error of the router (`400`, `413`) is
+`Http.formatError`'s, which answers what the client accepts. -/
+def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response :=
+  match status with
+  | 503 => page (Message "Not now" msg) status
+  | 504 => page (Message "Not known" msg) status
+  | _ => Http.formatError req status msg
+
 def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
     Http.Router ShelfDb String ShelfCmd ShelfCall ShelfReply :=
   let sub : Http.SubRouter ShelfDb String ShelfCmd Member Unit ShelfCall ShelfReply := {
     name := "shelf"
     auth := shelfAuth s
-    formatError := fun _ status msg =>
-      page (Message (match status with | 503 => "Not now" | 504 => "Not known" | _ => "Not done") msg)
-        status
+    formatError := faultPage
     endpoints := [
       .read "home" Routes.home .optional fun r => do
         match r.me with
@@ -212,6 +218,7 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
   }
   let authSub := (OAuth.subRouter signIn
     (claimState := ShelfCmd.claimOAuthState)
+    (formatError := faultPage)
     (onSignedIn := fun _ who ctx => do
       let tok := Auth.sign s.keys { name := "session" } (ctx.arrived_s + s.session_s) (memberOf who)
       return homeResp.setCookie (cookie s tok))).mapCall (A' := ShelfReply)

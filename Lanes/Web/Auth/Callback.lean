@@ -248,6 +248,12 @@ validates the callback ticket purely (`Callback.validate`), claims `ticket.state
 `onSignedIn` (or refusal rendering to `onRefused`). Compose into a wider call algebra with
 `SubRouter.mapCall`.
 
+The binding cookie is cleared on every answer of the callback: an abort of `claimState`
+(`onAbort`), every refusal, and every answer of the sub-router's `formatError` (a store fault of
+`claimState`, `503`/`504`; a malformed request), which is `formatError` with the cookie cleared. A
+store fault of `onSignedIn` comes after the state is claimed, so a retry would be refused as used:
+it is answered as the refusal `.unfinished`, which tells the user to begin again.
+
 Its `name`, the sub-router's identity in a router and the stem of its two endpoints' names
 (`<name>.begin`, `<name>.callback`), defaults to `prefixSegs` joined by `/`, which no segment
 holds (`Http.Segment.Clean`), so sign-ins at different prefixes have different names; with no
@@ -263,13 +269,15 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (onSignedIn : String → Identity → Http.Ctx Unit →
       Http.HandlerM S E Cmd Http.Response)
     (onRefused : String → Refusal → Http.Ctx Unit → Http.Response :=
-      fun _ why _ => refusedResponse why) :
+      fun _ why _ => refusedResponse why)
+    (formatError : Http.Request → Nat → String → Http.Response := Http.formatError) :
     Http.SubRouter S E Cmd Unit Unit Call CallReply :=
   let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
   { name
     prefixSegs
     prefixClean
+    formatError := fun req status msg => clear (formatError req status msg)
     endpoints := [
       Http.Endpoint.read s!"{name}.begin" (Http.Route.get .slug) .anon (policy := policy)
         fun r =>
@@ -291,20 +299,20 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
             | .error why => return clear (onRefused p.name why r)
             | .ok x =>
               match ← Http.HandlerM.cmd (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms)) with
-              | .error e => return onAbort e
+              | .error e => return clear (onAbort e)
               | .ok false => return clear (onRefused p.name .used r)
               | .ok true =>
                 match ← Http.HandlerM.call ⟨p.name, x⟩ cfg.http.timeout_ms with
                 | .unknown => return clear (Http.Response.text "sign-in outcome unknown\n" 504)
                 | .answer (.error why) => return clear (onRefused p.name why r)
                 | .answer (.ok id) =>
-                  -- The binding cookie is cleared on every answer, a store fault of `onSignedIn`'s
-                  -- included: its state is claimed, so the ticket is spent whatever happens next.
+                  -- The state is claimed: a store fault here is no `503` to retry but a sign-in
+                  -- to begin again.
                   let signedIn : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response) :=
                     (Http.HandlerM.run (onSignedIn p.name id r)).mapCall Empty.elim (fun _ => .unknown)
                   match ← (monadLift signedIn : Http.HandlerM.Of S E Cmd Call CallReply _) with
                   | .ok resp => return clear resp
-                  | .error fault => return clear (fault.response Http.formatError r.request)
+                  | .error _ => return clear (onRefused p.name .unfinished r)
     ] }
 
 end Lanes.OAuth
