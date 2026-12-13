@@ -193,7 +193,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
   - *`App.Spec` closed write alphabet:* One local lemma per command, worker, and pruner lifts in one
     line to SQL and `Check.Service.ofApp`.
   - *Router & service combinators:* `Http.Router.forall_routes` proves policy properties across
-    mounted sub-routers; `Http.Loopback.runProgram_read_congr` proves read confidentiality;
+    mounted sub-routers; `Http.Loopback.read_confidential` proves a route's read confidentiality;
     `Lanes.Outside` models external APIs and object stores.
 
 ---

@@ -329,6 +329,15 @@ theorem wp_holder {S E : Type} [DbState S] {eff : Effect} (cfg : Config)
   db_wp
   cases (ref.getMap db).get id <;> rfl
 
+/-- Whether a session is held reads its row alone: two databases with the same row for `id` answer
+`holder` alike. -/
+theorem holder_runQuery_congr {S E : Type} [DbState S] (cfg : Config)
+    (ref : TableRef S Int64 SessionRow) (id now_s : Int64) (m : Moment) {db₁ db₂ : S}
+    (h : (ref.getMap db₁).get id = (ref.getMap db₂).get id) :
+    (holder (eff := .read) (E := E) cfg ref id now_s).runQuery m db₁ =
+      (holder (eff := .read) (E := E) cfg ref id now_s).runQuery m db₂ :=
+  DbM.bind_runQuery_congr (TableRef.get_congr ref id m h) fun r _ => by cases r <;> rfl
+
 theorem wp_ofUser {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S Int64 SessionRow)
     (user : String) (limit : Nat)
     (hget : ∀ s, (ref.codec.toRow s).getD 1 .null = .text s.user := by intro s; rfl)

@@ -2260,4 +2260,52 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         && !shadowedRouter.routesDisjoint
         && !dupNameRouter.routesDisjoint) ] ++ oauthTests
 
+/-! ## `Loopback.read_confidential` on stores that fail, and `Router.requiresExactly` -/
+
+def faultRoute : Route Unit Unit := .get (.seg "q")
+
+def faultHandle (_ : In Unit Unit Unit Unit (.anon (U := Unit))) :
+    ReadHandlerM NotesDb String Response := do
+  match ← HandlerM.query listQuery with
+  | .ok notes => return Response.text (toString notes.length)
+  | .error e => return Response.text e 409
+
+def faultSub : SubRouter NotesDb String (TxnM NotesDb String) Unit Unit :=
+  { name := "fault"
+    endpoints := [
+      Endpoint.read "q" faultRoute .anon faultHandle,
+      Endpoint.write "w" (.post (.seg "w")) .required fun _ => return Response.text "" ] }
+
+def faultRouter : Router NotesDb String (TxnM NotesDb String) := Router.of [faultSub.mount]
+
+/-- A store that fails every query and every command. -/
+def failingLb (db : NotesDb) : Loopback NotesDb String (TxnM NotesDb String) :=
+  { router := faultRouter, db
+    runQuery := fun _ _ _ => .failed .unavailable
+    runCmd := fun _ _ _ _ => .failed .unavailable }
+
+/-- `Loopback.read_confidential` asks nothing of how a store answers: two stores that fail every
+query, whatever their databases, answer `GET /q` alike. -/
+example (db₁ db₂ : NotesDb) (req : Request) (hm : req.method = .get) (hp : req.path = ["q"]) :
+    ((failingLb db₁).send req).2 = ((failingLb db₂).send req).2 :=
+  have hmem : faultSub.mountEndpoint (.read "q" faultRoute .anon faultHandle) ∈
+      faultRouter.endpoints :=
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [faultSub])
+  Loopback.read_confidential (router := faultRouter) (lb₁ := failingLb db₁) (lb₂ := failingLb db₂)
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hmem () req hm (hp.trans rfl)
+    fun _ _ _ _ _ =>
+      ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
+          cases r <;> trivial,
+        Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ rfl)
+          fun r _ => by cases r <;> trivial⟩
+
+/-- The protected routes of `faultRouter`, by name. -/
+example : faultRouter.requiresExactly ["w"] = true := rfl
+/-- A name no endpoint has is refused. -/
+example : faultRouter.requiresExactly ["w", "gone"] = false := rfl
+/-- A route listed that does not require a login is refused. -/
+example : faultRouter.requiresExactly ["w", "q"] = false := rfl
+/-- A route that requires a login and is not listed is refused. -/
+example : faultRouter.requiresExactly [] = false := rfl
+
 end LanesTests.Router
