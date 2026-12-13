@@ -29,8 +29,8 @@ end Routes
 
 /-- Typed JSON body for `POST /orders`. -/
 lanes_data structure PlaceOrderBody where
-  order : Int64
-  amount : Int64
+  order : OrderId
+  amount : Amount
   deriving DecidableEq, Repr, ToJson, FromJson
 
 /-- Typed JSON body for order status and acknowledgement responses. -/
@@ -46,32 +46,55 @@ lanes_data structure ErrorBody where
 def jsonError (msg : String) (status : Nat) : Response :=
   Response.ofJson (ErrorBody.mk msg) status
 
-def answer : Reply → Response
-  | .placed => Response.ofJson (StatusBody.mk "placed")
-  | .refused => jsonError "this order was placed under another key" 409
-  | .status (some s) => Response.ofJson (StatusBody.mk (TagName.tagName s))
-  | .status none => jsonError "no such order" 404
-  | .noted => Response.ofJson (StatusBody.mk "noted")
+/-- What the shop says of an outcome, over HTTP and on the CLI alike: the one table of its
+messages. -/
+inductive Said where
+  /-- Done, or read: `200` and `{"status": text}`; the CLI exits `0`. -/
+  | ok (text : String)
+  /-- Not done: `status` and `{"error": text}`; the CLI exits `1`. -/
+  | refused (status : Nat) (text : String)
+  deriving DecidableEq, Repr
 
-/-- Answer a store call's reply or its typed domain abort (`.keyPayloadMismatch` / `.chargeTaken`
--> `409`; `.jobTooLarge` -> `422`: each the same on every retry). A store fault never reaches it:
+namespace Said
+
+def placed : Placed → Said
+  | .placed => .ok "placed"
+  | .refused => .refused 409 "this order was placed under another key"
+
+def status : Option Status → Said
+  | some s => .ok (TagName.tagName s)
+  | none => .refused 404 "no such order"
+
+def noted : Unit → Said := fun () => .ok "noted"
+
+/-- A typed domain abort: `.keyPayloadMismatch` and `.chargeTaken` are `409`, `.jobTooLarge` is
+`422`, each the same on every retry. An order's charge is three numbers, so no request is
+answered `.jobTooLarge` today: the arm is there for the type. -/
+def error : ShopError → Said
+  | .keyPayloadMismatch _ => .refused 409 "idempotency key already used with different order or amount"
+  | .chargeTaken _ => .refused 409 "this order's charge is already taken"
+  | .jobTooLarge => .refused 422 "the job is too large to queue"
+
+/-- A store call's answer, said by `say`, or its domain abort. A store fault never reaches it:
 the endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with
-the sub-router's `formatError`, as JSON. An order's charge is three numbers, so no request is
-answered `.jobTooLarge` today: the arm is there for the type, in step with `Serve.runCli`'s. -/
-def onOutcome : Except ShopError Reply → Response
-  | .ok reply => answer reply
-  | .error (.keyPayloadMismatch _) =>
-    jsonError "idempotency key already used with different order or amount" 409
-  | .error (.chargeTaken _) => jsonError "this order's charge is already taken" 409
-  | .error .jobTooLarge => jsonError "the job is too large to queue" 422
+the sub-router's `formatError`, and the CLI says so itself. -/
+def outcome {α : Type} (say : α → Said) : Except ShopError α → Said
+  | .ok a => say a
+  | .error e => error e
 
-private def missingPlaceMsg : String := "an Idempotency-Key, an order and an amount"
+def response : Said → Response
+  | .ok text => Response.ofJson (StatusBody.mk text)
+  | .refused status text => jsonError text status
 
-def placeParams (r : Request) : Except Response (String × Int64 × Int64) := do
-  let key ← (r.header? "idempotency-key").elim (.error (jsonError missingPlaceMsg 400)) .ok
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (jsonError missingPlaceMsg 400)) .ok
-  if 0 ≤ body.order && 0 < body.amount then return (key, body.order, body.amount)
-  else .error (jsonError "a non-negative order and an amount above zero" 400)
+end Said
+
+private def placeMsg : String :=
+  "an Idempotency-Key, and a JSON body of an order not negative and an amount above zero"
+
+def placeParams (r : Request) : Except Response (String × OrderId × Amount) := do
+  let key ← (r.header? "idempotency-key").elim (.error (jsonError placeMsg 400)) .ok
+  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (jsonError placeMsg 400)) .ok
+  return (key, body.order, body.amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
   let signature := (ctx.request.header? "stripe-signature").getD ""
@@ -99,14 +122,16 @@ def subRouter (config : Config) (s : Settings) :
       match placeParams r.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
-        return onOutcome (← Http.HandlerM.cmd (Cmd.place key order amount)),
+        return (Said.outcome Said.placed (← Http.HandlerM.cmd (Cmd.place key order amount))).response,
     .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r => do
-      return onOutcome (← Http.HandlerM.query (statusQuery r.captures)),
+      match OrderId.of? r.captures with
+      | none => return (Said.status none).response
+      | some order => return (Said.outcome Said.status (← Http.HandlerM.query (statusQuery order))).response,
     .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
       match webhookEvent config s r with
       | .error resp => return resp
       | .ok w =>
-        return onOutcome (← Http.HandlerM.cmd (Cmd.webhook w))
+        return (Said.outcome Said.noted (← Http.HandlerM.cmd (Cmd.webhook w))).response
   ]
 
 def router (config : Config) (s : Settings) : Router :=

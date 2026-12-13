@@ -3,18 +3,13 @@ import Lanes.Check
 import Lanes.Testing
 import Shop.Model.Service
 import Tests.Fakes.Stripe
+import Tests.Setup
 
 /-! The shop in `Check.Service.model`: requests through its router, two charge workers and the payment service, with crashes and calls not answered. -/
 
 namespace Shop.ServiceTests
 
-open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check Shop Shop.Testing.Stripe
-
-def config : Shop.Config :=
-  { jobs := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
-    attempt_ms := 50 }
-
-def settings : Web.Settings := { webhookSecret := ⟨"whsec_test"⟩ }
+open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check Shop Shop.Tests Shop.Testing.Stripe
 
 /-- What a customer or Stripe asks of the shop over HTTP. -/
 inductive Ask where
@@ -23,12 +18,9 @@ inductive Ask where
   deriving DecidableEq, Hashable, Repr
 
 def Ask.request : Ask → Http.Request
-  | .place key order amount =>
-    { method := .post, path := ["orders"]
-      headers := [("idempotency-key", key), ("content-type", "application/json")]
-      body := (ToJson.toJson (Web.PlaceOrderBody.mk order amount)).compress.toUTF8 }
+  | .place key order amount => placeRequest (some key) order amount
   | .hook w =>
-    { webhook settings.webhookSecret 1000 ["stripe", "webhook"]
+    { webhook settings.webhookSecret 1000 (Web.Routes.stripeWebhook.path.print ())
         ((eventBody 0 ⟨w.id, w.state, config.create w.params⟩).getD .empty) with
       arrived_ms := 1000 * 1000 }
 

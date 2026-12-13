@@ -12,7 +12,7 @@ proofs import the tests' setups and say so here. -/
 
 namespace Shop.ServiceTests
 
-open Lanes Lanes.Check Shop
+open Lanes Lanes.Check Shop Shop.Tests
 
 /-- The theorem `Shop.charged_at_most_once` is of these runs: the requests are tasks of the
 router's. -/
@@ -20,7 +20,6 @@ example (f : Faults) :
     (Service.model (app f)).toSpec.Invariant fun s =>
       ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 :=
   charged_at_most_once config front (fun ask => route_noCalls config settings _ ask.request)
-    _ _ _ _ _ _ _ _
 
 end Shop.ServiceTests
 

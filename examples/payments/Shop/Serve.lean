@@ -25,37 +25,40 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
       return Client.Failure.toReply answer
     | .giveUp answer => return .answer answer
 
-/-- The bound IO worker of `Shop.spec`: `chargeWorker` exchanges PaymentIntents with Stripe. -/
-def workers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
-    (poll_ms : Nat := 1000) : List (App.BoundWorker ShopDb ShopError) :=
-  [{ worker := Shop.chargeWorker config poll_ms, call := stripePerform config stripe http }]
+/-- The workers of `Shop.spec`, each with how it calls out: `chargeWorker` exchanges PaymentIntents
+with Stripe. `App.Config` and `App.start` check by `rfl` that these are `spec`'s workers. -/
+def workers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {}) :
+    List (App.BoundWorker ShopDb ShopError) :=
+  [{ worker := Shop.chargeWorker config, call := stripePerform config stripe http }]
 
 def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settings)
     (stores : List (App.LinkedStore ShopDb ShopError) := [])
-    (env : Option App.EnvConfig := none)
-    (poll_ms : Nat := 1000) :
+    (env : Option App.EnvConfig := none) :
     App.Config ShopDb ShopError Cmd :=
-  { name := "shop"
+  { name := appName.val
     schema := ShopDb.schema
     migrations
-    spec := Shop.spec config poll_ms
-    workers := workers config stripe (poll_ms := poll_ms)
+    spec := Shop.spec config
+    workers := workers config stripe
     router := fun _ => Web.router config settings
     stores
     env }
 
-private def printOutcome (out : String → IO Unit) : Db.Outcome ShopError Reply → IO UInt32
-  | .ok .placed => out "placed" *> pure 0
-  | .ok .refused => out "this order was placed under another key" *> pure 1
-  | .ok (.status (some s)) => out (TagName.tagName s) *> pure 0
-  | .ok (.status none) => out "no such order" *> pure 1
-  | .ok .noted => out "noted" *> pure 0
-  | .aborted (.keyPayloadMismatch _) =>
-    out "idempotency key already used with different order or amount" *> pure 1
-  | .aborted (.chargeTaken _) => out "this order's charge is already taken" *> pure 1
-  | .aborted .jobTooLarge => out "the job is too large to queue" *> pure 1
+/-- Prints what the shop says of a store call's outcome (`Web.Said`, the table the HTTP routes
+answer by), and exits `0` when it is done or read. -/
+private def printOutcome {α : Type} (out : String → IO Unit) (say : α → Web.Said) :
+    Db.Outcome ShopError α → IO UInt32
+  | .ok a => said (say a)
+  | .aborted e => said (Web.Said.error e)
   | .failed _ => out "temporary store failure" *> pure 1
   | .unknown _ => out "outcome unknown" *> pure 1
+where
+  said : Web.Said → IO UInt32
+    | .ok text => out text *> pure 0
+    | .refused _ text => out text *> pure 1
+
+/-- The number an argument writes, if it is an `Int64` written plainly. -/
+private def int64? (s : String) : Option Int64 := Http.Path.parseInt64? s
 
 /-- Sealed admin CLI executed over `App.withStore` (`client.query` and `client.command`), preserving
 `ShopInv` (`AllKeyed ∧ Charged`) by type. -/
@@ -64,16 +67,16 @@ def runCli (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
   App.withStore cfg args fun client =>
     match client.args with
     | ["status", rawOrder] =>
-      match rawOrder.toInt?.map Int64.ofInt with
-      | some order => client.query (statusQuery order) >>= printOutcome out
-      | none => out "usage: shop cli status <order>" *> pure 2
+      match (int64? rawOrder).bind OrderId.of? with
+      | some order => client.query (statusQuery order) >>= printOutcome out Web.Said.status
+      | none => out "usage: shop cli status <order>, the order not negative" *> pure 2
     | ["place", key, rawOrder, rawAmount] =>
-      match rawOrder.toInt?.map Int64.ofInt, rawAmount.toInt?.map Int64.ofInt with
+      match (int64? rawOrder).bind OrderId.of?, (int64? rawAmount).bind Amount.of? with
       | some order, some amount =>
-        if 0 ≤ order && 0 < amount then
-          client.command (.place key order amount) >>= printOutcome out
-        else out "order must be non-negative and amount positive" *> pure 2
-      | _, _ => out "usage: shop cli place <key> <order> <amount>" *> pure 2
+        client.command (.place key order amount) >>= printOutcome out Web.Said.placed
+      | _, _ =>
+        out "usage: shop cli place <key> <order> <amount>, the order not negative and the amount above zero"
+          *> pure 2
     | _ => out "usage: shop cli (status <order> | place <key> <order> <amount>)" *> pure 2
 
 /-- Entry point shared by `Main` and live operational tests:
