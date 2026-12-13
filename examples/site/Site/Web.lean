@@ -1,6 +1,6 @@
 import Lanes
 
-/-! Store-less web site (`S = Unit`, `Cmd = Db.NoCmd`): AEAD-encrypted cookie preferences (`Auth.box` / `Auth.unbox?`), `Endpoint.static` stylesheet, and static site export. -/
+/-! Store-less web site (`S = Unit`, `Cmd = Db.NoCmd`): AEAD-encrypted cookie preferences (`Auth.box` / `Auth.unbox?`), an embedded stylesheet (`Endpoint.static`), and static site export of a small blog. -/
 
 namespace Site.Web
 
@@ -59,50 +59,129 @@ def writePrefsCookie (keys : Auth.Keys) (origin : String) (now_s : Nat)
   }
 
 def stylesheet : Http.Static.Asset :=
-  Http.Static.Asset.ofText ["style.css"]
-    "body[data-theme=\"dark\"]{background:#111;color:#eee}body[data-theme=\"light\"]{background:#fafafa;color:#111}\n"
+  Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
+
+structure Post where
+  slug : Http.Slug
+  title : String
+  date : String
+  summary : String
+  paragraphs : List String
+
+def posts : List Post :=
+  [ { slug := ⟨"lorem-ipsum", by decide⟩
+      title := "Lorem ipsum dolor sit amet"
+      date := "12 March 2026"
+      summary := "Consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
+      paragraphs :=
+        [ "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.",
+          "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.",
+          "Curabitur pretium tincidunt lacus. Nulla gravida orci a odio. Nullam varius, turpis et commodo pharetra, est eros bibendum elit, nec luctus magna felis sollicitudin mauris." ] },
+    { slug := ⟨"sed-ut-perspiciatis", by decide⟩
+      title := "Sed ut perspiciatis unde omnis"
+      date := "27 February 2026"
+      summary := "Iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam."
+      paragraphs :=
+        [ "Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi architecto beatae vitae dicta sunt explicabo.",
+          "Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt.",
+          "Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius modi tempora incidunt ut labore et dolore magnam aliquam quaerat voluptatem." ] },
+    { slug := ⟨"at-vero-eos", by decide⟩
+      title := "At vero eos et accusamus"
+      date := "9 January 2026"
+      summary := "Et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti."
+      paragraphs :=
+        [ "At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident.",
+          "Similique sunt in culpa qui officia deserunt mollitia animi, id est laborum et dolorum fuga. Et harum quidem rerum facilis est et expedita distinctio.",
+          "Nam libero tempore, cum soluta nobis est eligendi optio cumque nihil impedit quo minus id quod maxime placeat facere possimus, omnis voluptas assumenda est, omnis dolor repellendus." ] } ]
 
 namespace Routes
 
 def home : Http.Route Unit Unit := .get .root
-def guide : Http.Route Unit Unit := .get (.seg "guide")
+def about : Http.Route Unit Unit := .get (.seg "about")
+def post : Http.Route Http.Slug Unit := .get ("posts" /> .slug)
 def theme : Http.Route Unit Unit := .post (.seg "theme")
 
 end Routes
 
-def Layout (title : String) (prefs : SessionPrefs) (body : Html) : Html :=
+inductive Host where
+  | server
+  | files
+  deriving DecidableEq
+
+def Layout (title : String) (prefs : SessionPrefs) (body : Html) (host : Host := .server) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
+      <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>{title}</title>
       <link rel="stylesheet" href={stylesheet.url}/>
     </head>
     <body data-theme={prefs.theme.name}>
-      <nav>
-        <a href={Routes.home.link ()}>"Home"</a>
-        " · "
-        <a href={Routes.guide.link ()}>"Guide"</a>
-      </nav>
+      <header class="site-header">
+        <a class="brand" href={Routes.home.link ()}>"Lorem Ipsum"</a>
+        <nav><a href={Routes.about.link ()}>"About"</a></nav>
+        {match host with
+         | .server =>
+           <form route={Routes.theme}>
+             <button type="submit">{s!"{prefs.theme.toggle.name.capitalize} theme"}</button>
+           </form>
+         | .files => Html.empty}
+      </header>
       <main>{body}</main>
-      <form route={Routes.theme}>
-        <button type="submit">{s!"Switch to {prefs.theme.toggle.name}"}</button>
-      </form>
+      <footer class="site-footer">
+        {match host with
+         | .server => "Served by Lanes with no database."
+         | .files => "Written to disk by Lanes."}
+      </footer>
     </body>
   </html>
 
-def HomePage (prefs : SessionPrefs) : Html :=
-  Layout "Site — Home" prefs
+def HomePage (prefs : SessionPrefs) (host : Host := .server) : Html :=
+  Layout (host := host) "Lorem Ipsum" prefs
     <>
-      <h1>"Store-less Lanes site"</h1>
-      <p>{s!"Active theme: {prefs.theme.name}"}</p>
+      <h1>"Lorem Ipsum"</h1>
+      <p class="lede">"Notes on dolor, sit and amet."</p>
+      <ul class="posts">
+        {posts.map fun p =>
+          <li>
+            <span class="meta">{p.date}</span>
+            <h2><a href={Routes.post.link p.slug}>{p.title}</a></h2>
+            <p>{p.summary}</p>
+          </li>}
+      </ul>
     </>
 
-def GuidePage (prefs : SessionPrefs) : Html :=
-  Layout "Site — Guide" prefs
+def PostPage (prefs : SessionPrefs) (p : Post) (host : Host := .server) : Html :=
+  Layout (host := host) s!"{p.title} · Lorem Ipsum" prefs
+    <article>
+      <h1>{p.title}</h1>
+      <span class="meta">{p.date}</span>
+      {p.paragraphs.map fun text => <p>{text}</p>}
+      <a class="back" href={Routes.home.link ()}>"← All posts"</a>
+    </article>
+
+def NotFoundPage (prefs : SessionPrefs) : Html :=
+  Layout "Not found · Lorem Ipsum" prefs
     <>
-      <h1>"Guide"</h1>
-      <p>"Served with Db.Choice.none, AEAD session cookies, and static export."</p>
+      <h1>"Not found"</h1>
+      <p class="lede">"No post lives at this address."</p>
+      <a class="back" href={Routes.home.link ()}>"← All posts"</a>
     </>
+
+def AboutPage (prefs : SessionPrefs) (host : Host := .server) : Html :=
+  Layout (host := host) "About · Lorem Ipsum" prefs
+    <article>
+      <h1>"About"</h1>
+      <p>"A blog with no database: its posts are values in the program, its pages are served by a Lanes router, and the same pages are written to disk by the static export."</p>
+      <p>"The theme you choose is kept in an encrypted cookie."</p>
+    </article>
+
+def returnPath (origin : String) (req : Http.Request) : String :=
+  match (req.header? "referer").bind (·.dropPrefix? origin) with
+  | some rest =>
+    let path := rest.toString
+    if path.startsWith "/" && !path.startsWith "//" then path else Routes.home.link ()
+  | none => Routes.home.link ()
 
 abbrev Router := Http.Router Unit String Db.NoCmd
 
@@ -113,13 +192,19 @@ def subRouter (keys : Auth.Keys) (origin : String) :
     .read "home" Routes.home .anon none fun () () ctx () =>
       let prefs := readPrefs keys ctx.arrived_s ctx.request
       return .html (HomePage prefs).document,
-    .read "guide" Routes.guide .anon none fun () () ctx () =>
+    .read "about" Routes.about .anon none fun () () ctx () =>
       let prefs := readPrefs keys ctx.arrived_s ctx.request
-      return .html (GuidePage prefs).document,
+      return .html (AboutPage prefs).document,
+    .read "post" Routes.post .anon none fun slug () ctx () =>
+      let prefs := readPrefs keys ctx.arrived_s ctx.request
+      match posts.find? (·.slug == slug) with
+      | some p => return .html (PostPage prefs p).document
+      | none => return .html (NotFoundPage prefs).document 404,
     .write "theme" Routes.theme .anon none fun () () ctx () =>
       let cur := readPrefs keys ctx.arrived_s ctx.request
       let next : SessionPrefs := { theme := cur.theme.toggle }
-      return writePrefsCookie keys origin ctx.arrived_s next (.html (HomePage next).document),
+      return writePrefsCookie keys origin ctx.arrived_s next
+        (.redirect (returnPath origin ctx.request)),
     .static "assets" [stylesheet]
   ]
 
@@ -127,8 +212,9 @@ def router (keys : Auth.Keys) (origin : String) : Router :=
   Http.Router.of (subRouter keys origin).mount
 
 def exportFiles : List (List String × ByteArray) :=
-  [ (["index.html"], (HomePage {}).document.toUTF8),
-    (["guide", "index.html"], (GuidePage {}).document.toUTF8),
+  [ (["index.html"], (HomePage {} .files).document.toUTF8),
+    (["about", "index.html"], (AboutPage {} .files).document.toUTF8),
     (stylesheet.path, stylesheet.body) ]
+    ++ posts.map fun p => (["posts", p.slug.text, "index.html"], (PostPage {} p .files).document.toUTF8)
 
 end Site.Web

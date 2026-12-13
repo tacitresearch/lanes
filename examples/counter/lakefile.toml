@@ -14,6 +14,7 @@ path = "../.."
 [[lean_lib]]
 name = "Counter"
 globs = ["Counter.+"]
+needs = ["@/assets"]
 
 [[lean_lib]]
 name = "Proofs"
@@ -22,6 +23,11 @@ globs = ["Proofs.+"]
 [[lean_lib]]
 name = "Tests"
 globs = ["Tests.+"]
+
+[[input_dir]]
+name = "assets"
+path = "assets"
+text = true
 
 # The application.
 [[lean_exe]]

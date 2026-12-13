@@ -141,7 +141,7 @@ def stop (p : Process) : IO Unit := do
   discard p.wait
 
 def ids (page : String) : List Nat :=
-  ((page.splitOn " · #").drop 1).filterMap fun rest => (rest.takeWhile Char.isDigit).toNat?
+  ((page.splitOn "id=\"post-").drop 1).filterMap fun rest => (rest.takeWhile Char.isDigit).toNat?
 
 def numberAfter (mark text : String) : Nat :=
   (((text.splitOn mark)[1]?.map fun rest => rest.takeWhile Char.isDigit).bind (·.toNat?)).getD 0

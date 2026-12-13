@@ -134,10 +134,11 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
   simp only [Web.router, Router.ofEndpoints, Router.of, SubRouter.mount,
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  rcases hmem with rfl | rfl | rfl
+  rcases hmem with rfl | rfl | rfl | rfl
   · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
   · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
+  · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
 
 open Lanes.Http in
 /-- **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running
@@ -154,6 +155,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
   have hm1 : Web.Routes.home.method = .get := rfl
   have hm2 : Web.Routes.count.method = .get := rfl
   have hm3 : Web.Routes.increment.method = .post := rfl
+  have hcss : Web.stylesheet.path = ["style.css"] := rfl
   have hnone : (Web.router origin).findEndpoint req = none := by
     cases method
     all_goals first
@@ -162,6 +164,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
           Web.router, Http.Router.ofEndpoints, Http.Router.of, SubRouter.mount,
           Endpoint.readAnon, Endpoint.writeAnon, Endpoint.read, Endpoint.write,
+          Endpoint.static, Static.serve, hcss,
           Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed

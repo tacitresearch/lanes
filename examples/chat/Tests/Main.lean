@@ -32,6 +32,7 @@ def front : List (String × Bool) :=
   let lb0 := Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty
   let (lb1, home0) := lb0.send { method := .get, path := [] }
   let (lb2, lines0) := lb1.send { method := .get, path := ["lines"] }
+  let (_, css) := lb1.send { method := .get, path := ["style.css"] }
   let (lb3, rawOk) := lb2.send {
     method := .post, path := ["say"]
     headers := [("origin", testOrigin)], body := "hi".toUTF8 }
@@ -88,6 +89,8 @@ def front : List (String × Bool) :=
         && shows (text home0) "/_lanes/live.js"
         && home0.header? "x-content-type-options" == some "nosniff"
         && lines0.status == 200),
+    ("chat: GET /style.css serves the stylesheet the page links",
+      css.status == 200 && shows (text home0) "href=\"/style.css\"" && shows (text css) "#lines"),
     ("chat: POST /say accepts raw text (204) and HTML form posts (303 redirect) with immediate read-your-writes",
       rawOk.status == 204 && rawOk.headers.isEmpty && shows (text afterRaw) "<li id=\"line-1\">hi</li>"
         && formOk.status == 303 && formOk.header? "location" == some "/"

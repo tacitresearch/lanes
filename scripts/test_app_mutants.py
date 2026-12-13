@@ -165,7 +165,8 @@ class Listed(unittest.TestCase):
             path = root / rel
             count = path.read_text().count(old) if path.is_file() else 0
             if count != 1:
-                problems.append(f"expected 1 match in {rel}, found {count}: {name}")
+                problems.append(f"expected 1 match in {rel}, found {count}: {name} "
+                                f"(update its entry in scripts/app_mutants.py)")
         self.assertEqual(problems, [])
 
     def test_every_listed_name_is_a_mutant_with_a_reason(self):

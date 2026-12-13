@@ -77,9 +77,13 @@ def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .unfollowed => prgNotice ctx (Routes.home.link ()) "Not following."
   | .noSuchAccount => prgNotice ctx (Routes.home.link ()) "No such account." true
 
-def renderTimelineFragment (s : Settings) :
+def viewer (me : (Access.required (U := BrowserUser)).Cap) : Viewer :=
+  { csrf := me.csrfToken, name := me.user.name.val }
+
+def renderTimelineFragment (s : Settings) (viewer : Viewer) :
     Except RookeryError (Option (List Post)) → Http.Response
-  | .ok (some posts) => fragment (Feed posts)
+  | .ok (some posts) =>
+    fragment (Feed posts (some viewer))
   | .ok none => notLoggedIn.clearCookie (cookie s "")
   | .error _ => unavailable
 
@@ -204,13 +208,21 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
         | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
         | .error _ => return unavailable) _hmethod
 
+def olderLink (config : Config) (whom : Slug) (posts : List Post) : Option String :=
+  if posts.length < config.timelineMax then none
+  else posts.getLast?.map fun q =>
+    Routes.profile.linkWithParams whom (some { posted_s := q.posted_s, id := q.id })
+
 def profileHandle (whom : Slug) (cursor? : Option TimelineCursor) (ctx : Ctx AppEnv)
-    (_ : (Access.anon (U := BrowserUser)).Cap) : ReadRouteM RookeryDb RookeryError Http.Response := do
+    (auth : (Access.optional (U := BrowserUser)).Cap) :
+    ReadRouteM RookeryDb RookeryError Http.Response := do
+  let who : Option Viewer := auth.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
   match Name.ofString? whom.text with
-  | none => return page (ProfilePage whom []) 404
+  | none => return page (ProfilePage whom [] who) 404
   | some name =>
     RouteM.withQuery (profileQuery ctx.env.config name.val cursor?) fun
-      | .ok (_, posts) => return page (ProfilePage whom posts)
+      | .ok (_, posts) =>
+        return page (ProfilePage whom posts who (olderLink ctx.env.config whom posts))
       | .error _ => return unavailable
 
 def browserSubRouter (config : Config) (s : Settings) :
@@ -260,17 +272,17 @@ def browserSubRouter (config : Config) (s : Settings) :
       .read "timeline" Routes.timeline .required pol fun () cursor? ctx me =>
         RouteM.withQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
-          fun res => return renderTimelineFragment ctx.env.settings res,
+          fun res => return renderTimelineFragment ctx.env.settings (viewer me) res,
       .read "timeline-live" Routes.timelineLive .required pol fun () cursor? ctx me =>
         RouteM.withLiveQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
           (Routes.timelineLive.link ())
-          fun res _ => return renderTimelineFragment ctx.env.settings res,
+          fun res _ => return renderTimelineFragment ctx.env.settings (viewer me) res,
       browserActionEndpoint pol "post" Routes.post bodyForm,
       browserActionEndpoint pol "delete" Routes.delete deleteForm,
       browserActionEndpoint pol "follow" Routes.follow (nameForm .follow),
       browserActionEndpoint pol "unfollow" Routes.unfollow (nameForm .unfollow),
-      .read "profile" Routes.profile .anon pol profileHandle,
+      .read "profile" Routes.profile .optional pol profileHandle,
       .read "profile-posts" Routes.profilePosts .anon pol fun whom cursor? ctx () => do
         match Name.ofString? whom.text with
         | none => return fragment <p>"No such account."</p>

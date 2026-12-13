@@ -17,6 +17,9 @@ def ws : Route Unit Unit := .get (.seg "ws")
 
 end Routes
 
+def stylesheet : Http.Static.Asset :=
+  Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
+
 def LinesView (ns : List ChatLine) : Html :=
   Html.fragment (ns.map fun n => <li id={s!"line-{n.id.toInt}"}>{n.body}</li>)
 
@@ -24,7 +27,9 @@ def Page (ns : List ChatLine) (live : Option LiveToken := none) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
+      <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>"Chat"</title>
+      <link rel="stylesheet" href={stylesheet.url}/>
     </head>
     <body>
       <h1>"Chat"</h1>
@@ -32,7 +37,7 @@ def Page (ns : List ChatLine) (live : Option LiveToken := none) : Html :=
         {LinesView ns}
       </ul>
       <form id="say" route={Routes.say}>
-        <input id="line" name="line" autocomplete="off" autofocus/>
+        <input id="line" name="line" autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
         <button type="submit">"Say"</button>
       </form>
       <script src="/_lanes/live.js"></script>
@@ -88,6 +93,7 @@ def subRouter (origin : String) :
       | .ok line =>
         Http.RouteM.withCmd (Cmd.say line) fun res =>
           return onSayResult ctx.request res,
+    .static "assets" [stylesheet],
     .ws "ws" Routes.ws .anon none {}
       (onConnect := fun () () _ () => do
         match ← Http.RouteM.runQuery recentLines with

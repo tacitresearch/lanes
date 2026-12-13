@@ -9,9 +9,15 @@ restoreAllArtifacts = true
 name = "lanes"
 path = "../.."
 
+[[input_dir]]
+name = "assets"
+path = "assets"
+text = true
+
 [[lean_lib]]
 name = "Shelf"
 globs = ["Shelf.+"]
+needs = ["@/assets"]
 
 [[lean_lib]]
 name = "Proofs"
