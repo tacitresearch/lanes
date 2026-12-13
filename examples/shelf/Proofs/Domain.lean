@@ -130,7 +130,7 @@ theorem delete_removes (who : Member) (file : Int64) {m : Moment}
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
   unfold delete
-  db_wp [ShelfDb.uploadsRef_setMap]
+  db_wp
   simp_all [TableMap.contains]
 
 /-- **An upload that is not the member's is refused.** A `delete` of an id the member has no
@@ -140,7 +140,7 @@ theorem delete_refused (who : Member) (file : Int64) {m : Moment}
     (delete who file).wpTotal (fun a db' =>
       a = .refused ∧ ∀ k, db'.uploads.get k = db.uploads.get k) m db := by
   unfold delete
-  db_wp [ShelfDb.uploadsRef_setMap]
+  db_wp
   simp_all [TableMap.contains]
 
 /-- **The shelf lists only uploads the store holds.** Every upload on the shelf a member sees
