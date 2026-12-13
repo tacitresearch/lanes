@@ -188,7 +188,7 @@ def fixtureSite (root : System.FilePath) : Package :=
     name := "site"
     imports := [ns ++ `Site, ns ++ `SiteProofs]
     roots := [ns ++ `start]
-    gated := [`page_serve, `orphan_eq, `step_zero].map (ns ++ ·)
+    gated := [`page_serve, `orphan_eq, `keep_n, `step_zero].map (ns ++ ·)
     scope := { production := fun m => m == ns ++ `App || m == ns ++ `Site
                own := (ns.isPrefixOf ·), judged := (· == ns ++ `Site) } }
 
@@ -520,11 +520,32 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && (siteFacts.unwitnessedCommands ofSite site.gated
               (isCommand := fun e => e.isForall && returnsHead e `Nat)
               (positive := [ns ++ `orphan])).map (·.definition) == #[ns ++ `page]
-        && returnsWrite (mkApp4 (.const `Lanes.Db.DbM []) (.const `Lanes.Db.Effect.write [])
-              (.const `Nat []) (.const `Nat []) (.const `Nat []))
-        && returnsWrite (.const `Lanes.Db.TxnM [])
-        && !returnsWrite (mkApp4 (.const `Lanes.Db.DbM []) (.const `Lanes.Db.Effect.read [])
-              (.const `Nat []) (.const `Nat []) (.const `Nat [])))]
+        && returnsWrite siteFacts.env (mkApp4 (.const `Lanes.Db.DbM [])
+              (.const `Lanes.Db.Effect.write []) (.const `Nat []) (.const `Nat []) (.const `Nat []))
+        && returnsWrite siteFacts.env (.const `Lanes.Db.TxnM [])
+        && !returnsWrite siteFacts.env (mkApp4 (.const `Lanes.Db.DbM [])
+              (.const `Lanes.Db.Effect.read []) (.const `Nat []) (.const `Nat []) (.const `Nat []))),
+    ("a command's type is seen through its definitions (`abbrev`, `def`, one applied to a type), "
+      ++ "`unfoldFuel` of them and not one more, and not through a structure",
+      let isEntry := fun (e : Expr) => e.getAppFn.constName? == some (ns ++ `Entry)
+      let returnsEntry := returnsUnfolded siteFacts.env isEntry
+      let kept := fun (name : Name) => Expr.const (ns ++ name) []
+      -- `keepFive : Kept5` and `keepSealed : Sealed` are reached and are not commands.
+      (siteFacts.commands ofSite site.gated (isCommand := returnsEntry)
+            (positive := [ns ++ `Entry])).map (fun c => (c.definition, c.commitsBy))
+          == #[(ns ++ `keep, #[ns ++ `keep_n]), (ns ++ `keepFour, #[]), (ns ++ `keepNamed, #[]),
+               (ns ++ `keepPlain, #[])]
+        && (siteFacts.unwitnessedCommands ofSite site.gated (isCommand := returnsEntry)
+              (positive := [ns ++ `Entry])).map (·.definition)
+            == #[ns ++ `keepFour, ns ++ `keepNamed, ns ++ `keepPlain]
+        && (siteFacts.commands ofSite site.gated (isCommand := isEntry)).isEmpty
+        && [`keepFive, `keepSealed].all (ofSite.reached.contains <| ns ++ ·)
+        && unfoldFuel == 4
+        && returnsEntry (kept `Kept4) && !returnsEntry (kept `Kept5)
+        && returnsUnfolded siteFacts.env isEntry (kept `Kept5) (fuel := unfoldFuel + 1)
+        && !returnsUnfolded siteFacts.env isEntry (kept `Kept) (fuel := 0)
+        && returnsEntry (.app (kept `Named) (kept `Kept)) && returnsEntry (kept `Plain)
+        && !returnsEntry (kept `Sealed))]
     ++ [("the report exits 0 with what it lists", (← report package [site] {}) == 0),
         ("receipt parses TRUST.md sections and CLI flags",
           let parsed := Receipt.parseTrustedSections

@@ -146,7 +146,7 @@ MUTANTS = [
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
      "      Pure.pure true"),
 
-    # examples/payments: the commands `place`, `webhook` and `schedule`, what the charge worker
+    # examples/payments: the commands `place` and `webhook`, what the charge worker
     # records, and whether an attempt is sent (`Shop.Config.send`).
     ("payments place: the order is stored as paid", "examples/payments/Shop/Domain.lean",
      "{ id := order, amount, status := .placed, stripeChargeId := none }",
@@ -201,18 +201,6 @@ MUTANTS = [
     ("payments webhook: a webhook noted is answered as an order refused",
      "examples/payments/Shop/Domain.lean",
      "    | none => pure ()\n    pure .noted", "    | none => pure ()\n    pure .refused"),
-    ("payments schedule: a job that never repeats is taken", "examples/payments/Shop/Domain.lean",
-     "  if every_ms ≤ 0 then DbM.abort", "  if every_ms < 0 then DbM.abort"),
-    ("payments schedule: the job is stored as one that runs once",
-     "examples/payments/Shop/Domain.lean",
-     "{ id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }",
-     "{ id, key, work, due_ms := now_ms, every_ms := 0, created_at_ms := now_ms }"),
-    ("payments schedule: the job is stored with other work", "examples/payments/Shop/Domain.lean",
-     "{ id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }",
-     "{ id, key, work := \"\", due_ms := now_ms, every_ms, created_at_ms := now_ms }"),
-    ("payments schedule: the answer is that of an order placed",
-     "examples/payments/Shop/Domain.lean",
-     "      ShopError.jobError\n    return .noted", "      ShopError.jobError\n    return .placed"),
     ("payments charge done: Stripe's id on the order is written over by the key",
      "examples/payments/Shop/Jobs.lean",
      "      if o.stripeChargeId.isNone then", "      if o.stripeChargeId.isNone || true then"),

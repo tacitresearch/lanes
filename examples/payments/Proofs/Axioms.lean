@@ -39,9 +39,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.paid_monotonic_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.paid_monotonic_sql
 
-/-- info: 'Shop.scheduleWorker_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.scheduleWorker_preserves
-
 /-- info: 'Shop.cmdHandler_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.cmdHandler_safe
 
@@ -117,9 +114,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.placeOrder_places' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.placeOrder_places
 
-/-- info: 'Shop.scheduleJob_schedules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.scheduleJob_schedules
-
 /-- info: 'Shop.Expiry.charged_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Expiry.charged_at_most_once
 
@@ -131,9 +125,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.Expiry.send_past' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Expiry.send_past
-
-/-- info: 'Shop.scheduleJob_dedupes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.scheduleJob_dedupes
 
 /-- info: 'Shop.webhookTxn_declines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.webhookTxn_declines
