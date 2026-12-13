@@ -22,14 +22,15 @@ are production. The spec, in five lines:
 - `proved-runs`: every judged subject of a gated theorem is reached. An application's run judges
   the application's own definitions: its theorems may name any library definition.
 - `unproved-spec`: when an application has gated theorems, every reached judged executable
-  `App.Spec` definition is a subject of at least one gated theorem (`unprovedSpecs`). Its type,
-  like a command's, is seen through at most `unfoldFuel` nested definitions (`abbrev`, `def`).
+  `App.Spec` definition is a subject of at least one gated theorem (`unprovedSpecs`).
 - `unkept-migration`: when an application has gated theorems, every reached judged executable
   definition that names a migration operation that changes or drops rows (`rowChangingMigrations`)
   is a subject of a gated theorem whose statement names `Migration.Keeps` (`unkeptMigrations`).
 - `unwitnessed-command`: when an application has gated theorems, every reached judged executable
   write transaction that no other one names (`commands`) is a subject of a gated theorem whose
   statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`).
+- `returnsHead`: a definition is an `App.Spec`, or a write transaction, by what its type returns,
+  seen through at most `unfoldFuel` nested definitions of it (`abbrev`, `def`) and no further.
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
