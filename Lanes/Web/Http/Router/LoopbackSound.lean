@@ -7,7 +7,7 @@ module
 public import Lanes.Web.Http.Router.Loopback
 public import Lanes.Web.Http.RouterSound
 
-/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), and per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.withLiveQuery_congr`). -/
+/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), and per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.live_congr`). -/
 
 @[expose] public section
 
@@ -277,51 +277,6 @@ theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Ty
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.answer (Cmd := Cmd) formatError request m) :=
   ReadQueriesAgree.map _ h
 
-@[simp] theorem NoWatch.respond {S E C A : Type} [Db.DbState S]
-    (m : ExceptT Response (ReadRouteM.Of S E C A) Response) (h : NoWatch m.run) :
-    NoWatch (RouteM.respond m) :=
-  NoWatch.map _ h
-
-@[simp] theorem ReadQueriesAgree.respond {S E C A : Type} [Db.DbState S]
-    {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
-    {rng : Nat} (m : ExceptT Response (ReadRouteM.Of S E C A) Response)
-    (h : ReadQueriesAgree now_ms q₁ q₂ rng m.run) :
-    ReadQueriesAgree now_ms q₁ q₂ rng (RouteM.respond m) :=
-  ReadQueriesAgree.map _ h
-
-@[simp] theorem NoWatch.tryQuery {S E C A β : Type} [Db.DbState S]
-    (q : Db.QueryM S E β) (request : Option Request := none) :
-    NoWatch (RouteM.tryQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
-  fun o => by cases o <;> trivial
-
-@[simp] theorem ReadQueriesAgree.tryQuery {S E C A β : Type} [Db.DbState S]
-    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
-    {rng : Nat} (q : Db.QueryM S E β) (request : Option Request := none)
-    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q) :
-    ReadQueriesAgree now_ms q₁ q₂ rng
-      (RouteM.tryQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
-  ⟨hq, by dsimp only; cases q₁ { now_ms, seed := UInt64.ofNat rng } q <;> trivial⟩
-
-@[simp] theorem NoWatch.tryTotalQuery {S C A β : Type} [Db.DbState S]
-    (q : Db.QueryM S Empty β) (request : Option Request := none) :
-    NoWatch (RouteM.tryTotalQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
-  fun o => by
-    cases o with
-    | ok _ | failed _ | unknown _ => trivial
-    | aborted e => exact Empty.elim e
-
-@[simp] theorem ReadQueriesAgree.tryTotalQuery {S C A β : Type} [Db.DbState S]
-    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S Empty γ → Db.Outcome Empty γ}
-    {rng : Nat} (q : Db.QueryM S Empty β) (request : Option Request := none)
-    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q) :
-    ReadQueriesAgree now_ms q₁ q₂ rng
-      (RouteM.tryTotalQuery (Cmd := Db.NoCmd) (C := C) (A := A) q request).run :=
-  ⟨hq, by
-    dsimp only
-    cases q₁ { now_ms, seed := UInt64.ofNat rng } q with
-    | ok _ | failed _ | unknown _ => trivial
-    | aborted e => exact Empty.elim e⟩
-
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
 (`now_ms`), random draw counter (`rngCounter`), outside call counter/handler (`nextCall`, `runCall`),
@@ -381,10 +336,11 @@ theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v
       dsimp only [evalOffload]
       exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hnowatch _) hagree
 
-/-- **Live-query response congruence (`Loopback.withLiveQuery_congr`).**
+/-- **Live-query response congruence (`Loopback.live_congr`).**
 When a live route's watched query `q` evaluates identically on `lb₁` and `lb₂` and `lb₁.commits =
-lb₂.commits`, `RouteM.withLiveQuery` produces the exact same `Http.Response`. -/
-theorem withLiveQuery_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
+lb₂.commits`, the program an endpoint runs for a `HandlerM.live` handler produces the exact same
+answer, a store fault's included. -/
+theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
     (lb₁ lb₂ : Loopback S E Cmd C A)
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
@@ -393,32 +349,37 @@ theorem withLiveQuery_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} 
     (hmint : lb₁.mint = lb₂.mint)
     (hcommits : lb₁.commits = lb₂.commits)
     (q : Db.QueryM S E β) (topic : String)
-    (k : Except E β → Option LiveToken → ReadRouteM.Of S E C A Response)
+    (k : Except E β → Option LiveToken → ReadHandlerM.Of S E C A Response)
     (hq : lb₁.runQuery lb₁.moment lb₁.db q = lb₂.runQuery lb₂.moment lb₂.db q)
-    (hnowatch : ∀ r tok, NoWatch (k r tok))
+    (hnowatch : ∀ r tok, NoWatch (HandlerM.run (k r tok)))
     (hagree : ∀ r tok, ReadQueriesAgree lb₁.now_ms
       (fun m q' => lb₁.runQuery m lb₁.db q')
-      (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (k r tok))
-    (request : Option Request := none) :
-    (lb₁.runProgram ((RouteM.withLiveQuery q topic k request).mapCmd fun c => nomatch c)).2 =
-      (lb₂.runProgram ((RouteM.withLiveQuery q topic k request).mapCmd fun c => nomatch c)).2 := by
-  unfold RouteM.withLiveQuery
-  dsimp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer]
+      (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (HandlerM.run (k r tok)))
+    (formatError : Request → Nat → String → Response) (request : Request) :
+    (lb₁.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request
+      (HandlerM.live q topic k)).mapCmd fun c => nomatch c)).2 =
+      (lb₂.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request
+        (HandlerM.live q topic k)).mapCmd fun c => nomatch c)).2 := by
+  have hp : ∀ p : ReadHandlerM.Of S E C A Response, NoWatch (HandlerM.run p) →
+      ReadQueriesAgree lb₁.now_ms (fun m q' => lb₁.runQuery m lb₁.db q')
+        (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (HandlerM.run p) →
+      (lb₁.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request p).mapCmd
+        fun c => nomatch c)).2 =
+      (lb₂.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request p).mapCmd
+        fun c => nomatch c)).2 := fun p hw ha =>
+    runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _
+      (NoWatch.handlerAnswer _ _ hw) (ReadQueriesAgree.handlerAnswer _ _ ha)
+  simp only [HandlerM.answer_eq, HandlerM.run_live]
+  dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_watch, answer]
   rw [← hq, ← hcommits]
   cases lb₁.runQuery lb₁.moment lb₁.db q with
   | ok a =>
-    dsimp only [Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
+    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
     rw [← hmint]
     let tok := lb₁.mint topic (Db.Version.ofCount lb₁.commits) []
-    change (lb₁.runProgram (((k (.ok a) (some tok)).map tok.applyHeaders).mapCmd fun c => nomatch c)).2 =
-      (lb₂.runProgram (((k (.ok a) (some tok)).map tok.applyHeaders).mapCmd fun c => nomatch c)).2
-    exact runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint
-      ((k (.ok a) (some tok)).map tok.applyHeaders)
-      (NoWatch.map _ (hnowatch _ _))
-      (ReadQueriesAgree.map _ (hagree _ _))
-  | aborted e =>
-    exact runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint
-      (k (.error e) none) (hnowatch _ _) (hagree _ _)
+    exact hp (HandlerM.mk ((HandlerM.run (k (.ok a) (some tok))).map (Except.map tok.applyHeaders)))
+      (NoWatch.map _ (hnowatch _ _)) (ReadQueriesAgree.map _ (hagree _ _))
+  | aborted e => exact hp (k (.error e) none) (hnowatch _ _) (hagree _ _)
   | failed _ => rfl
   | unknown _ => rfl
 

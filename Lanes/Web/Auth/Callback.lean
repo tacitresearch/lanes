@@ -241,7 +241,7 @@ def clearCookie (cfg : SignIn.Config) (r : Http.Response) : Http.Response :=
 end SignIn
 
 /-- Mountable `Http.SubRouter` serving `GET /<pathPrefix>/<provider>` and
-`GET /<pathPrefix>/<provider>/callback`: draws random ticket bytes via `RouteM.randomBytes`,
+`GET /<pathPrefix>/<provider>/callback`: draws random ticket bytes via `HandlerM.randomBytes`,
 validates the callback ticket purely (`Callback.validate`), claims `ticket.state` in `App.Spec` via
 `claimState` (`TxnM`) *before* exchanging the authorization code via modelled `OAuth.Call`
 (`Handler.call`), clears the binding cookie, and delegates session creation / redirect to
@@ -261,7 +261,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
     (onSignedIn : String → Identity → Http.Ctx Unit →
-      Http.RouteM S E Cmd Http.Response)
+      Http.HandlerM S E Cmd Http.Response)
     (onRefused : String → Refusal → Http.Ctx Unit → Http.Response :=
       fun _ why _ => refusedResponse why) :
     Http.SubRouter S E Cmd Unit Unit Call CallReply :=
@@ -271,36 +271,36 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     prefixSegs
     prefixClean
     endpoints := [
-      Http.Endpoint.read s!"{name}.begin" (Http.Route.get .slug) .anon policy
-        fun slug () ctx () =>
-          match cfg.providers.find? (·.1.name == slug.text) with
-          | none => .done (Http.Response.text "not found\n" 404)
+      Http.Endpoint.read s!"{name}.begin" (Http.Route.get .slug) .anon (policy := policy)
+        fun r =>
+          match cfg.providers.find? (·.1.name == r.captures.text) with
+          | none => return Http.Response.text "not found\n" 404
           | some (p, c) => do
-            let seed ← Http.RouteM.randomBytes 32
-            let (url, ticket) := OAuth.begin cfg.settings cfg.key p c ctx.request.arrived_ms seed.val
+            let seed ← Http.HandlerM.randomBytes 32
+            let (url, ticket) := OAuth.begin cfg.settings cfg.key p c r.request.arrived_ms seed.val
             return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
       Http.Endpoint.writeGet s!"{name}.callback"
-        (Http.Route.get (Http.Path.post .slug "callback")) .anon policy
-        fun slug () ctx () =>
-          match cfg.providers.find? (·.1.name == slug.text) with
-          | none => .done (Http.Response.text "not found\n" 404)
+        (Http.Route.get (Http.Path.post .slug "callback")) .anon (policy := policy)
+        fun r => do
+          match cfg.providers.find? (·.1.name == r.captures.text) with
+          | none => return Http.Response.text "not found\n" 404
           | some (p, c) =>
-            let cookie := ctx.request.cookie? (hostCookie cfg.cookie cfg.secure)
-            let now_ms := ctx.request.arrived_ms
-            match Callback.validate cfg.key p.name c now_ms cookie ctx.request.query with
-            | .error why => .done (clear (onRefused p.name why ctx))
+            let cookie := r.request.cookie? (hostCookie cfg.cookie cfg.secure)
+            let now_ms := r.request.arrived_ms
+            match Callback.validate cfg.key p.name c now_ms cookie r.request.query with
+            | .error why => return clear (onRefused p.name why r)
             | .ok x =>
-              Http.RouteM.withCmd
-                (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms)) fun
-                | .error e => .done (onAbort e)
-                | .ok false => .done (clear (onRefused p.name .used ctx))
-                | .ok true => do
-                  match ← Http.RouteM.runCall ⟨p.name, x⟩ cfg.http.timeout_ms with
-                  | .unknown => return clear (Http.Response.text "sign-in outcome unknown\n" 504)
-                  | .answer (.error why) => return clear (onRefused p.name why ctx)
-                  | .answer (.ok id) =>
-                    let resp ← (onSignedIn p.name id ctx).mapCall Empty.elim (fun _ => .unknown)
-                    return clear resp
+              match ← Http.HandlerM.cmd (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms)) with
+              | .error e => return onAbort e
+              | .ok false => return clear (onRefused p.name .used r)
+              | .ok true =>
+                match ← Http.HandlerM.call ⟨p.name, x⟩ cfg.http.timeout_ms with
+                | .unknown => return clear (Http.Response.text "sign-in outcome unknown\n" 504)
+                | .answer (.error why) => return clear (onRefused p.name why r)
+                | .answer (.ok id) =>
+                  let resp ← Http.HandlerM.mk
+                    ((Http.HandlerM.run (onSignedIn p.name id r)).mapCall Empty.elim (fun _ => .unknown))
+                  return clear resp
     ] }
 
 end Lanes.OAuth

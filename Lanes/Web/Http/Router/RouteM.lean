@@ -34,13 +34,13 @@ open Lanes.Db
 
 universe v w r
 
-/-! ## `Db.Outcome` HTTP response helpers -/
+/-! ## Store faults -/
 
 /-- What the store did not do on one call: the call `failed` and changed nothing, or its outcome
 is `unknown`. It is said of that call alone: a command the handler ran before it stays committed.
 A handler in `HandlerM` does not answer these: the endpoint does, with its sub-router's error
 formatter (`StoreFault.response`), as the guard answers a fault of a database-backed
-authentication. -/
+authentication. `status` and `message` are the one source of the `503` and `504` texts. -/
 inductive StoreFault where
   | failed
   | unknown
@@ -52,9 +52,12 @@ def status : StoreFault → Nat
   | .failed => 503
   | .unknown => 504
 
+/-- What a client is told. A `503` is said of the step that failed: it changed nothing, though a
+step of the same request before it may have committed, so a client retries a request of several
+writes only when they are safe to repeat. A `504` may have taken effect. -/
 def message : StoreFault → String
-  | .failed => "temporary error, please try again"
-  | .unknown => "request outcome unknown"
+  | .failed => "temporary error: the step that failed changed nothing; try again"
+  | .unknown => "outcome unknown: the request may have taken effect; check before retrying"
 
 /-- The answer to a fault, as the sub-router's `formatError` writes it. -/
 def response (fault : StoreFault) (formatError : Request → Nat → String → Response)
@@ -62,35 +65,6 @@ def response (fault : StoreFault) (formatError : Request → Nat → String → 
   formatError request fault.status fault.message
 
 end StoreFault
-
-/-- Map a 4-way `Db.Outcome E α` to an HTTP `Response`:
-- `.ok a` → `onOk a`
-- `.aborted e` → `onAborted e` (typically `4xx` domain error; transaction rolled back)
-- `.failed _` → `503` (retryable infrastructure failure; did not commit)
-- `.unknown _` → `504` (outcome unknown; may have committed) -/
-def _root_.Lanes.Db.Outcome.toResponse {E α : Type} (res : Db.Outcome E α)
-    (onOk : α → Response) (onAborted : E → Response)
-    (onFailed : Option (Db.Failure → Response) := none)
-    (onUnknown : Option (String → Response) := none)
-    (request : Option Request := none) :
-    Response :=
-  match res with
-  | .ok a => onOk a
-  | .aborted e => onAborted e
-  | .failed why =>
-    match onFailed with
-    | some f => f why
-    | none =>
-      match request with
-      | some r => StoreFault.failed.response Http.formatError r
-      | none => Response.text "temporary error, please try again\n" 503
-  | .unknown why =>
-    match onUnknown with
-    | some f => f why
-    | none =>
-      match request with
-      | some r => StoreFault.unknown.response Http.formatError r
-      | none => Response.text "request outcome unknown\n" 504
 
 /-! ## Live tokens and pull streams -/
 
@@ -456,125 +430,15 @@ def streamPullResponse (status : Nat) (headers : List (String × String)) (sourc
     RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
   .done (.streamPull status headers source)
 
-/-- Default `503` / `504` response for infrastructure failures. -/
-def defaultFailedResponse : Response := Response.text "temporary error, please try again\n" 503
-def defaultUnknownResponse : Response := Response.text "request outcome unknown\n" 504
-
-/-- `Accept`-negotiated `503` response when `request` is supplied, or `defaultFailedResponse`. -/
-def failedResponse (request : Option Request := none) : Response :=
-  match request with
-  | some r => StoreFault.failed.response Http.formatError r
-  | none => defaultFailedResponse
-
-/-- `Accept`-negotiated `504` response when `request` is supplied, or `defaultUnknownResponse`. -/
-def unknownResponse (request : Option Request := none) : Response :=
-  match request with
-  | some r => StoreFault.unknown.response Http.formatError r
-  | none => defaultUnknownResponse
-
-/-- Run a query, answering `503` on `.failed` and `504` on `.unknown` automatically, passing
-only `Except E β` (`.ok` or `.aborted`) to `k`. -/
-def withQuery {β : Type} (q : QueryM S E β) (k : Except E β → RouteM.Of S E Cmd C A Response)
-    (request : Option Request := none) :
-    RouteM.Of S E Cmd C A Response :=
-  .query q fun
-    | .ok a => k (.ok a)
-    | .aborted e => k (.error e)
-    | .failed _ => .done (failedResponse request)
-    | .unknown _ => .done (unknownResponse request)
-
-/-- Run a live query, answering `503` on `.failed` and `504` on `.unknown` automatically; the
-response carries the minted token's headers (`LiveToken.applyHeaders`). -/
-def withLiveQuery {β : Type} (q : QueryM S E β) (topic : String)
-    (k : Except E β → Option LiveToken → RouteM.Of S E Cmd C A Response)
-    (request : Option Request := none) :
-    RouteM.Of S E Cmd C A Response :=
-  .watch q fun
-    | .ok (a, v, spans) =>
-      .offload (.liveToken topic v spans) fun tok => (k (.ok a) (some tok)).map tok.applyHeaders
-    | .aborted e => k (.error e) none
-    | .failed _ => .done (failedResponse request)
-    | .unknown _ => .done (unknownResponse request)
-
-/-- Run a command, answering `503` on `.failed` and `504` on `.unknown` automatically,
-passing only `Except E R` (`.ok` or `.aborted`) to `k`. -/
-def withCmd {R : Type} (c : Cmd R) (k : Except E R → RouteM.Of S E Cmd C A Response)
-    (request : Option Request := none) :
-    RouteM.Of S E Cmd C A Response :=
-  .txn c fun
-    | .ok a => k (.ok a)
-    | .aborted e => k (.error e)
-    | .failed _ => .done (failedResponse request)
-    | .unknown _ => .done (unknownResponse request)
-
-/-- Run an abort-free query (`E = Empty`), answering `503`/`504` automatically and passing `β`
-directly to `k`. -/
-def withTotalQuery {β : Type} (q : QueryM S Empty β)
-    (k : β → RouteM.Of S Empty Cmd C A Response)
-    (request : Option Request := none) :
-    RouteM.Of S Empty Cmd C A Response :=
-  .query q fun
-    | .ok a => k a
-    | .aborted e => Empty.elim e
-    | .failed _ => .done (failedResponse request)
-    | .unknown _ => .done (unknownResponse request)
-
-/-- Run a monadic `ExceptT Response` handler block, returning either the short-circuited error
-`Response` or the final `Response`. Lets handlers stay in flat `do` notation while auto-mapping
-infrastructure failures via `tryQuery`, `tryCmd`, and `tryLiveQuery`. -/
-def respond (m : ExceptT Response (RouteM.Of S E Cmd C A) Response) :
-    RouteM.Of S E Cmd C A Response :=
-  m.run.map fun
-    | .ok r => r
-    | .error r => r
-
-/-- Run a query inside `RouteM.respond`, short-circuiting with `503`/`504` on `.failed`/`.unknown`
-and returning `Except E β` on `.ok`/`.aborted`. -/
-def tryQuery {β : Type} (q : QueryM S E β) (request : Option Request := none) :
-    ExceptT Response (RouteM.Of S E Cmd C A) (Except E β) := do
-  match ← (runQuery q : RouteM.Of S E Cmd C A (Db.Outcome E β)) with
-  | .ok a => return .ok a
-  | .aborted e => return .error e
-  | .failed _ => throw (failedResponse request)
-  | .unknown _ => throw (unknownResponse request)
-
-/-- Run a live query inside `RouteM.respond`, short-circuiting with `503`/`504` on
-`.failed`/`.unknown` and returning `(Except E β, Option LiveToken)` on `.ok`/`.aborted`. -/
-def tryLiveQuery {β : Type} (q : QueryM S E β) (topic : String) (request : Option Request := none) :
-    ExceptT Response (RouteM.Of S E Cmd C A) (Except E β × Option LiveToken) := do
-  match ← (runLiveQuery q topic : RouteM.Of S E Cmd C A (Db.Outcome E β × Option LiveToken)) with
-  | (.ok a, tok?) => return (.ok a, tok?)
-  | (.aborted e, _) => return (.error e, none)
-  | (.failed _, _) => throw (failedResponse request)
-  | (.unknown _, _) => throw (unknownResponse request)
-
-/-- Run a command inside `RouteM.respond`, short-circuiting with `503`/`504` on `.failed`/`.unknown`
-and returning `Except E R` on `.ok`/`.aborted`. -/
-def tryCmd {R : Type} (c : Cmd R) (request : Option Request := none) :
-    ExceptT Response (RouteM.Of S E Cmd C A) (Except E R) := do
-  match ← (runCmd c : RouteM.Of S E Cmd C A (Db.Outcome E R)) with
-  | .ok a => return .ok a
-  | .aborted e => return .error e
-  | .failed _ => throw (failedResponse request)
-  | .unknown _ => throw (unknownResponse request)
-
-/-- Run an abort-free query (`E = Empty`) inside `RouteM.respond`, short-circuiting with `503`/`504`
-and returning `β` directly. -/
-def tryTotalQuery {β : Type} (q : QueryM S Empty β) (request : Option Request := none) :
-    ExceptT Response (RouteM.Of S Empty Cmd C A) β := do
-  match ← (runQuery q : RouteM.Of S Empty Cmd C A (Db.Outcome Empty β)) with
-  | .ok a => return a
-  | .aborted e => Empty.elim e
-  | .failed _ => throw (failedResponse request)
-  | .unknown _ => throw (unknownResponse request)
-
 end RouteM
 
 /-! ## Handlers whose store faults the endpoint answers -/
 
 /-- A handler's program: a `RouteM.Of` that may end in a `StoreFault`, which the endpoint answers.
 Its helpers hand back values, so a handler is `let rows ← HandlerM.total q; return page rows`,
-and `RouteM` steps (`randomBytes`, `compute`, `runCall`) lift into it. It is `ExceptT StoreFault`
+and `HandlerM.randomBytes`, `compute` and `call` are the `RouteM` steps of those names in a
+handler. Any other `RouteM` step lifts into it with no fault (`monadLift`): `RouteM.runQuery`,
+`runCmd` or `runLiveQuery` where a route answers a store fault itself. `return` in its `do` block ends the handler early with a response. It is `ExceptT StoreFault`
 over `RouteM.Of`, written out because a handler may end in a `RouteResult`, which is of a higher
 universe than `StoreFault`. -/
 def HandlerM.Of (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
@@ -700,9 +564,6 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
 @[simp] theorem run_monadLift {α : Type w} (p : RouteM.Of S E Cmd C A α) :
     run (monadLift p : HandlerM.Of S E Cmd C A α) = p.map .ok := rfl
 
-@[simp] theorem run_fail {α : Type w} (fault : StoreFault) :
-    run (fail fault : HandlerM.Of S E Cmd C A α) = .done (.error fault) := rfl
-
 @[simp] theorem run_randomBytes (n : Nat) :
     run (randomBytes n : HandlerM.Of S E Cmd C A _) = .offload (.randomBytes n) fun b => .done (.ok b) :=
   rfl
@@ -713,6 +574,9 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
 @[simp] theorem run_call (request : C) (deadline_ms : Nat) :
     run (call request deadline_ms : HandlerM.Of S E Cmd C A _) =
       .call request deadline_ms fun r => .done (.ok r) := rfl
+
+@[simp] theorem run_fail {α : Type w} (fault : StoreFault) :
+    run (fail fault : HandlerM.Of S E Cmd C A α) = .done (.error fault) := rfl
 
 @[simp] theorem run_query {β : Type} (q : QueryM S E β) :
     run (query q : HandlerM.Of S E Cmd C A _) = .query q fun o => .done (ofOutcome o) := rfl

@@ -473,8 +473,8 @@ where
       match authMode with
       | .required => .done (.response (scheme.onUnauthenticated ctx.request))
       | .any => finalize (run none)
-    | .failed _ => .done (.response (formatErr ctx.request 503 "temporary error, please try again"))
-    | .unknown _ => .done (.response (formatErr ctx.request 504 "request outcome unknown"))
+    | .failed _ => .done (.response (StoreFault.failed.response formatErr ctx.request))
+    | .unknown _ => .done (.response (StoreFault.unknown.response formatErr ctx.request))
   checkAuth : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
     if authMode == .required && !scheme.verifyExtracted extracted then
       .done (.response (scheme.onUnauthenticated ctx.request))
@@ -623,9 +623,9 @@ theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
       ∀ e, guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.aborted e) =
         .done (.response (scheme.onUnauthenticated ctx.request))) ∧
     (∀ why, guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.failed why) =
-      .done (.response (formatErr ctx.request 503 "temporary error, please try again"))) ∧
+      .done (.response (StoreFault.failed.response formatErr ctx.request))) ∧
     (∀ why, guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.unknown why) =
-      .done (.response (formatErr ctx.request 504 "request outcome unknown"))) := by
+      .done (.response (StoreFault.unknown.response formatErr ctx.request))) := by
   have hc : guard.checkAuth scheme authMode policy authz formatErr ctx (some a) run =
       .query (q a.user a.source) (guard.afterDbCheck scheme authMode policy authz formatErr ctx run a) := by
     unfold guard.checkAuth
