@@ -3,8 +3,10 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesCli.Args
+import LanesCli.Dev
 import LanesCli.Lint
 import LanesCli.New
+import LanesCli.Routes
 import LanesCli.Schema
 
 /-! The `lanes` command. -/
@@ -17,6 +19,15 @@ def usage : String :=
 Usage:
   lanes new <name> [--dir <path>] [--lanes-path <path>] [--rev <rev>]
       Create a new application.
+  lanes dev [--exe <name>] [-- <args>...]
+      Build the application, serve it on `--memory` (with <args> after it), and build and serve
+      it again when a file changes, until Ctrl-C. A failed build is printed, and nothing is
+      served until the next change builds. <name> is the executable, the package's name if not
+      given.
+  lanes routes [--app <dir>]
+      Print each route of the built application: method, paths with their captures, name,
+      access (anonymous, login optional, login required) and, for a method that changes data,
+      its CSRF check. It is the Routes section of the receipt.
   lanes lint [--fix] [--json] [<path>]
       Check a project against the rules of Lanes (AGENTS.md), and the files derived from others.
       --fix rewrites the derived files: the line counts of TRUST.md.
@@ -89,6 +100,20 @@ def main (args : List String) : IO UInt32 := do
   | .ok (.receipt dir) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["exe", "lanesReach", "--receipt", "--app", dir] }
     return (← child.wait)
+  | .ok (.routes dir) => Routes.run dir
+  | .ok (.dev cfg) =>
+    let lakefile ← Generated.readIfExists "lakefile.toml"
+    let some exe := cfg.exe <|> lakefile.bind New.packageName | do
+      IO.eprintln "lanes dev: no `name` in ./lakefile.toml; give the executable with --exe"
+      return 1
+    -- A name Lake does not build is said now, not as a build that fails at every save.
+    if let some text := lakefile then
+      let exes := Dev.exeNames text
+      unless exes.contains exe do
+        IO.eprintln s!"lanes dev: ./lakefile.toml declares no executable `{exe}` (it declares \
+          {", ".intercalate (exes.map (s!"`{·}`"))}); give one with --exe"
+        return 1
+    Dev.run {} "." exe cfg.appArgs
   | .ok (.check false) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }
     return (← child.wait)

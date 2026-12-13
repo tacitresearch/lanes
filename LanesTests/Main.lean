@@ -44,6 +44,7 @@ import LanesTests.Environment
 import LanesTests.Signal
 import LanesTests.Auth
 import LanesTests.Lint
+import LanesTests.Dev
 import LanesTests.New
 import LanesTests.CoresLive
 import LanesTests.CoresStream
@@ -199,6 +200,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
       ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests
       ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
+      ++ LanesTests.Dev.tests
   unit
     ++ LanesTests.OAuth.reportModelChecks oauthTasks.1.get oauthTasks.2.get
     ++ LanesTests.LiveWatch.report "" (liveWatchTasks.map fun (name, t) => (name, t.get))
@@ -211,7 +213,7 @@ def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← LanesTests.ReadRequest.corpusTests) ++ (← LanesTests.Lint.tests)
-      ++ (← LanesTests.New.tests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
+      ++ (← LanesTests.New.tests) ++ (← LanesTests.Dev.walkTests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
       ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks)
       ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests) ++ (← LanesTests.Contention.small)
   let impure := LanesTests.Live.bounded "impure tests" impure

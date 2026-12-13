@@ -5,6 +5,8 @@ lake build --wfail
 lake test
 LANES_REQUIRE=postgres LANES_POSTGRES=127.0.0.1:5432 lake test
 lake exe check find
+lake exe lanes dev
+lake exe lanes routes
 lake exe counter --memory 8080
 DATABASE_URL=sqlite:app.db lake exe counter 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080
@@ -14,6 +16,11 @@ lake exe lanesReach --app . --receipt --write
 
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
 finishing.
+
+`lanes dev` builds the application, serves it on `--memory`, and builds and serves it again when a
+file changes (arguments after `--` go to the application, such as a port). A build that fails
+is printed, and nothing is served until a change builds. `lanes routes` prints the routes of the
+built application, as `SPEC.md` holds them.
 
 Each file has one place: tables in `Counter/Schema.lean`, migrations in
 `Counter/Migrations.lean`, queries, transactions and commands in `Counter/Domain.lean`, routes

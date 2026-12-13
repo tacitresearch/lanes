@@ -21,13 +21,13 @@ Commands (the top-level write transactions):
 
 ## 3. Routes
 - `Shelf.router` (`Shelf/Web.lean`)
-  - GET `/` (`home`): no login required
-  - POST `/files` (`begin`): login required
-  - POST `/files/:int64/uploaded` (`uploaded`): login required
-  - POST `/files/:int64/delete` (`delete`): login required
+  - GET `/` (`home`): login optional
+  - POST `/files` (`begin`): login required, CSRF checked
+  - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked
+  - POST `/files/:int64/delete` (`delete`): login required, CSRF checked
   - GET `/style.css`, `/upload.js` (`assets`): no login required
-  - GET `/sign-in/:any`: no login required
-  - GET `/sign-in/:any/callback`: no login required
+  - GET `/sign-in/:any`: anonymous
+  - GET `/sign-in/:any/callback`: anonymous
   - Auth scheme in `Shelf.router`: `Shelf.shelfAuth`
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)
 

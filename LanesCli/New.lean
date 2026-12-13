@@ -82,6 +82,22 @@ def ofCheckout : IO (Option (Source × List String)) := do
   let dirty := (← runGit dir ["status", "--porcelain", "--untracked-files=no"]).isSome
   return some (pinned tag? commit released, warnings commit onRemote dirty)
 
+/-- The package's name as a `lakefile.toml` gives it: its top-level key `name`, before the first
+table (`[[require]]` has a `name` too), quoted with `"` or `'`. It is also the name of the
+application's executable that `lanes new` writes. -/
+def packageName (lakefile : String) : Option String :=
+  let top := (lakefile.splitOn "\n").map (·.trimAscii.toString) |>.takeWhile (!·.startsWith "[")
+  top.findSome? fun line =>
+    match line.splitOn "=" with
+    | [key, value] =>
+      let value := value.trimAscii.toString
+      let quoted := value.length ≥ 2 && (value.startsWith "\"" && value.endsWith "\""
+        || value.startsWith "'" && value.endsWith "'")
+      if key.trimAscii.toString == "name" && quoted then
+        some ((value.drop 1).dropEnd 1).toString
+      else none
+    | _ => none
+
 /-- `my-app` becomes `MyApp`: the Lean module name of an application. -/
 def moduleName (name : String) : String :=
   String.join ((name.split fun c => c == '-' || c == '_').toList.map fun part =>
@@ -148,7 +164,7 @@ def run (name : String) (dir : System.FilePath) (source : Source) : IO UInt32 :=
   IO.println s!"Created {dir}. Next:"
   IO.println s!"  cd {dir}"
   IO.println "  lake test"
-  IO.println s!"  lake exe {name} --memory"
+  IO.println "  lake exe lanes dev"
   return 0
 
 end Lanes.Cli.New
