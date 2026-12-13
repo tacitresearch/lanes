@@ -527,7 +527,7 @@ Commands (the top-level write transactions):
           db.charges.get id = some r ∧
             Shop.charges.decodeJobRow r = some j ∧ j.id = id ∧ j.work.order = id
   ```
-- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from an empty database of the application's schema, running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
   fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
     (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet

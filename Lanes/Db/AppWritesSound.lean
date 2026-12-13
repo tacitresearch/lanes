@@ -62,17 +62,26 @@ theorem Writes.invariant {writes : Writes S E Cmd} {initDb : S} {I : S → Prop}
 /-- **SQL store-level invariant of the whole application.** If the raw database `initRaw` stores
 `initDb`, `I initDb`, every component of `writes` preserves `I`, and `I` survives `DbState.clearUnlogged`,
 then every raw database the store reaches running any of `writes`'s transactions as SQL across
-commits and database crashes stores a state satisfying `I`. -/
+commits and database crashes stores a state satisfying `I`. It is for any start state, such as
+the database after a migration (`Writes.invariant_sql_after_migration`): an application's
+headline, from the empty database, is stated as `writes.Always I` and proved by `Writes.always`. -/
 theorem Writes.invariant_sql {writes : Writes S E Cmd} {initDb : S} {initRaw : Sql.State} {I : S → Prop}
     (hrep : DbState.Stores initRaw initDb) (hinit : I initDb) (h : writes.Preserves I)
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
     (Semantics.sqlSpec writes.alphabet initRaw).Invariant (fun w => ∃ s : S, DbState.Stores w.db s ∧ I s) :=
   Semantics.invariant_sql hrep hinit (Writes.preserves h) hcrash
 
-/-- **`I` holds always**: every raw database the store reaches from an empty database of the
-application's schema, running any of `writes`'s transactions as SQL across commits, aborts,
-commits not answered and database crashes, stores a state satisfying `I`. An application's
-headline invariant is stated as `writes.Always I` and proved by `Writes.always`. -/
+/-- **`I` holds always**: every raw database the store reaches from the empty database of the
+schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions
+as SQL across commits, aborts, commits not answered and database crashes, stores a state
+satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by
+`Writes.always`.
+
+What a deployment starts from can differ. `App.Config.schema` defaults to `DbState.schema S`, and
+`App.run` checks the live database against it after `App.Config.migrations`, failing to start on a
+mismatch; nothing checks an `App.Config.schema` set to another schema against `DbState.schema S`.
+Rows a migration keeps or changes are not this start state either: `Migration.Keeps` and
+`Writes.invariant_sql_after_migration` carry an invariant across them. -/
 def Writes.Always (writes : Writes S E Cmd) (I : S → Prop) : Prop :=
   (Semantics.sqlSpec writes.alphabet (Sql.State.empty (DbState.schema S))).Invariant
     fun w => ∃ s : S, DbState.Stores w.db s ∧ I s

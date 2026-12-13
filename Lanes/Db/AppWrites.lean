@@ -16,8 +16,8 @@ namespace Lanes.App
 open Lanes.Db
 
 /-- Pure specification of a lease worker on one jobs table: its transactions are `handler`'s, and
-its attempts run `program`. The IO adapter performing outside calls is bound separately at
-`App.start` / `App.Config.workerCall`. -/
+its attempts run `workflow`. The IO that performs its outside calls is bound separately, as an
+`App.BoundWorker`'s `call` (`App.Config.workers`, `App.start`). -/
 structure Worker (S E : Type) [DbState S] where
   W : Type
   A : Type
