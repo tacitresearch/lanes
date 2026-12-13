@@ -7,13 +7,14 @@ import Lanes.Web.Http.WebSocketSession
 import Lanes.Testing
 
 /-!
-WebSockets: frames, a connection's reading, the session alone, and (`live`) one `Http.Endpoint.ws`
-route served over TCP: the `101`, its first frames and a text frame each way.
+WebSockets: frames, a connection's reading, the session alone, and `Http.Endpoint.ws` routes in
+`Http.Loopback` and (`live`) served over TCP: an echo behind a login, and `feedRouter`, whose
+messages commit through a command and whose `watch` sends each socket what the others committed.
 -/
 
 namespace LanesTests.WebSocket
 
-open Lanes Lanes.Http Lanes.WebSocket
+open Lanes Lanes.Db Lanes.Http Lanes.WebSocket
 
 def crlfTests : List (String × Bool) :=
   let wsHead : Http.Request :=
@@ -230,8 +231,155 @@ def endpointWsTests : List (String × Bool) :=
     ("websocket endpoint: accepts authenticated same-origin upgrade, sends initial frames, replies, and closes",
       exchanged) ]
 
+/-! ### An `Endpoint.ws` over a table: `onMessage` commits a command, `watch` sends what others committed -/
+
+lanes_data structure FeedRow where
+  id : Int64
+  body : String
+  deriving DecidableEq, Repr
+  table lanes_ws_feed key id
+
+lanes_data schema FeedDb where
+  feed : lanes_ws_feed
+
+def feedAfter (cursor : Int64) : QueryM FeedDb String (List FeedRow) :=
+  FeedDb.feedRef.scanKeyset .true_ lanes_ws_feed.col.id.asc
+    (some (KeysetCursor.of1 lanes_ws_feed.col.id cursor .asc)) 50
+
+def postRow (body : String) : TxnM FeedDb String FeedRow := do
+  let latest ← FeedDb.feedRef.scanWhere .true_ lanes_ws_feed.col.id.desc 1
+  let row : FeedRow := { id := (latest.head?.map (·.id + 1)).getD 1, body }
+  if ← FeedDb.feedRef.insert row then return row else DbM.abort "the id is taken"
+
+lanes_data inductive FeedCmd : Type → Type where
+  | post (body : String) : FeedCmd FeedRow
+  deriving CmdKind
+
+def feedHandler : CmdHandler FeedDb String FeedCmd where
+  run
+    | .post body => postRow body
+
+/-- The rows after `cursor` as messages, and the cursor after them. -/
+def feedMessages (cursor : Int64) (rows : List FeedRow) : Int64 × List WebSocket.Message :=
+  ((rows.getLast?.map (·.id)).getD cursor, rows.map fun r => .text s!"{r.id}:{r.body}")
+
+/-- `GET /feed`: the cursor is the id of the last row sent. A text message is posted as a row
+through `FeedCmd.post`; `watch` sends the rows committed since the cursor, whoever committed them.
+`docs/LIVE.md` shows this endpoint. -/
+def feedRouter : Http.Router FeedDb String FeedCmd :=
+  let sub : Http.SubRouter FeedDb String FeedCmd := {
+    auth := { origin := some "http://ws.test" }
+    endpoints := [
+      .ws "feed" (.get (.seg "feed")) .anon none {}
+        (onConnect := fun () () _ () => do
+          match ← Http.RouteM.runQuery (feedAfter 0) with
+          | .ok rows =>
+            let (cursor, messages) := feedMessages 0 rows
+            return .accept cursor messages
+          | .aborted _ | .failed _ | .unknown _ =>
+            return .reject (.text "Nothing was read. Try again.\n" 503))
+        (onMessage := fun () () _ () cursor msg => do
+          match msg with
+          | .text body =>
+            match ← Http.RouteM.runCmd (FeedCmd.post body) with
+            | .ok _ =>
+              -- The rows since the cursor, not only the row posted: another socket may have
+              -- committed one this socket was not yet sent. If the read fails, `watch` sends them.
+              match ← Http.RouteM.runQuery (feedAfter cursor) with
+              | .ok rows =>
+                let (cursor', messages) := feedMessages cursor rows
+                return .reply cursor' messages
+              | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+            | .aborted _ | .failed _ => return .reply cursor [.text "not posted"]
+            -- It may have committed: say nothing, and `watch` sends the row if it did.
+            | .unknown _ => return .reply cursor []
+          | .binary _ => return .close 1003 "text frames only")
+        (watch := some fun () () _ () cursor => do
+          return feedMessages cursor (← feedAfter cursor))
+    ] }
+  Http.Router.of sub.mount
+
+def feedWsTests : List (String × Bool) :=
+  let wsReq : Http.Request :=
+    { method := .get, path := ["feed"]
+      headers := [("upgrade", "websocket"), ("connection", "Upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13"),
+        ("origin", "http://ws.test")] }
+  let lb := Http.Loopback.ofSchema feedRouter feedHandler.run FeedDb.empty
+  let (lb, a?) := lb.connectWs wsReq
+  let (lb, b?) := lb.connectWs wsReq
+  let cross := match (lb.connectWs { wsReq with
+      headers := wsReq.headers.dropLast ++ [("origin", "http://evil.test")] }).2 with
+    | .error r => r.status == 403
+    | .ok _ => false
+  let texts (ms : List WebSocket.Message) : List String :=
+    ms.filterMap fun | .text s => some s | .binary _ => none
+  let (committed, pushed, own, late, between, closed) := match a?, b? with
+    | .ok (a, initA), .ok (b, initB) =>
+      let (lb, a, replyA) := a.send lb (.text "one")
+      let (b, pushedB) := b.pollWatch lb
+      -- `a`'s cursor is past its own row, and `b`'s past the row it was sent: neither is sent it again.
+      let (a, againA) := a.pollWatch lb
+      let (b, againB) := b.pollWatch lb
+      let (lb, b, replyB) := b.send lb (.text "two")
+      let (a, pushedA) := a.pollWatch lb
+      -- A socket opened after both commits is sent both by `onConnect`.
+      let (lb, c?) := lb.connectWs wsReq
+      let initC := match c? with | .ok (_, init) => texts init | .error _ => []
+      -- `b` has not been sent row 3 when it posts row 4: its answer is both, in order.
+      let (lb, a, _) := a.send lb (.text "three")
+      let (lb, _, bothB) := b.send lb (.text "four")
+      let (_, a, _) := a.send lb (.binary "x".toUTF8)
+      (initA.isEmpty && initB.isEmpty && texts replyA == ["1:one"] && texts replyB == ["2:two"]
+          && lb.commits == 4,
+        texts pushedB == ["1:one"] && texts pushedA == ["2:two"],
+        againA.isEmpty && againB.isEmpty,
+        initC == ["1:one", "2:two"],
+        texts bothB == ["3:three", "4:four"],
+        a.closed && a.closeCode == some 1003)
+    | _, _ => (false, false, false, false, false, false)
+  [ ("websocket endpoint on a table: a message commits through the command and is answered", committed),
+    ("websocket endpoint on a table: watch sends another socket the row committed, from its cursor", pushed),
+    ("websocket endpoint on a table: watch sends no row twice", own),
+    ("websocket endpoint on a table: onConnect sends a new socket the rows already committed", late),
+    ("websocket endpoint on a table: a message's answer has the row another socket committed before it",
+      between),
+    ("websocket endpoint on a table: a binary message closes 1003, and another origin is refused 403",
+      closed && cross) ]
+
 open Std Std.Async in
-def live : Async (List (String × Bool)) := do
+/-- The head of an HTTP answer in `b` and the bytes after it. -/
+def splitHead (b : ByteArray) : Option (String × ByteArray) := Id.run do
+  for i in [0:b.size] do
+    if i + 3 < b.size && b[i]! == 13 && b[i+1]! == 10 && b[i+2]! == 13 && b[i+3]! == 10 then
+      let head := (String.fromUTF8? (b.extract 0 (i + 4))).getD ""
+      return some (head, b.extract (i + 4) b.size)
+  return none
+
+open Std Std.Async in
+/-- Read `sock` (after `buf`) until the upgrade's answer and text frames that are `enough`, or
+20 reads or a second of silence: all bytes read, the answer's head and the texts of the frames. -/
+def recvTexts (sock : TCP.Socket.Client) (enough : List String → Bool)
+    (buf : ByteArray := ByteArray.empty) : Async (ByteArray × String × List String) := do
+  let parsed (buf : ByteArray) : String × List String :=
+    match splitHead buf with
+    | none => ("", [])
+    | some (head, rest) =>
+      (head, (framesOf rest).filterMap fun f =>
+        if f.opcode == .text then String.fromUTF8? f.payload else none)
+  let mut buf := buf
+  for _ in [0:20] do
+    let (head, texts) := parsed buf
+    if !head.isEmpty && enough texts then break
+    let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 1000; return none)
+    match chunk? with
+    | some b => buf := buf ++ b
+    | none => break
+  let (head, texts) := parsed buf
+  return (buf, head, texts)
+
+open Std Std.Async in
+def echoLive : Async (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let store := mem.store Unit String
   let server ← Http.serve (Http.Site.serve (wsEchoRouter (some "http://ws.test")) store (fun c => nomatch c))
@@ -242,37 +390,61 @@ def live : Async (List (String × Bool)) := do
     let reqWire := WebSocket.upgradeWire "127.0.0.1" ["ws"] "dGhlIHNhbXBsZSBub25jZQ=="
       [("Origin", "http://ws.test"), ("X-User", "alice")]
     sock.send (reqWire ++ masked .text "ping-ws".toUTF8)
-    let splitHead (b : ByteArray) : Option (String × ByteArray) := Id.run do
-      for i in [0:b.size] do
-        if i + 3 < b.size && b[i]! == 13 && b[i+1]! == 10 && b[i+2]! == 13 && b[i+3]! == 10 then
-          let head := (String.fromUTF8? (b.extract 0 (i + 4))).getD ""
-          return some (head, b.extract (i + 4) b.size)
-      return none
-    let mut buf := ByteArray.empty
-    for _ in [0:20] do
-      let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 1000; return none)
-      match chunk? with
-      | some b =>
-        buf := buf ++ b
-        if let some (_, rest) := splitHead buf then
-          let texts := (framesOf rest).filterMap fun f =>
-            if f.opcode == .text then String.fromUTF8? f.payload else none
-          if texts.length ≥ 2 then break
-      | none => break
-    let ok := match splitHead buf with
-      | none => false
-      | some (headStr, rest) =>
-        let texts := (framesOf rest).filterMap fun f =>
-          if f.opcode == .text then String.fromUTF8? f.payload else none
-        headStr.startsWith "HTTP/1.1 101"
-          && (headStr.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2
-          && texts == ["hello:alice", "alice:ping-ws"]
-    pure ok
+    let (_, head, texts) ← recvTexts sock (·.length ≥ 2)
+    try sock.shutdown catch _ => pure ()
+    pure (head.startsWith "HTTP/1.1 101"
+      && (head.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2
+      && texts == ["hello:alice", "alice:ping-ws"])
   finally
     server.stop
     mem.close
   return [("websocket live: 101 upgrade, initial frames, and bidirectional text frame over Cores/Loop", ok)]
 
-def tests : List (String × Bool) := frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests
+open Std Std.Async in
+/-- `feedRouter` served on the store in memory, with two sockets: the row one posts is answered to
+it, sent to the other by `watch`, and sent to a third that connects after by `onConnect`. -/
+def feedLive : Async (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema FeedDb.schema
+    | mem.close; return [("websocket live on a table: the schema is declared", false)]
+  let server ← Http.serve (Http.Site.serve feedRouter (mem.store FeedDb String) feedHandler.run)
+    { port := 0, cores := 1, tick_ms := 20 }
+  let reqWire := WebSocket.upgradeWire "127.0.0.1" ["feed"] "dGhlIHNhbXBsZSBub25jZQ=="
+    [("Origin", "http://ws.test")]
+  let opened ← IO.mkRef ([] : List TCP.Socket.Client)
+  let connect : Async TCP.Socket.Client := do
+    let sock ← TCP.Socket.Client.mk
+    sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+    opened.modify (sock :: ·)
+    return sock
+  let (answered, pushed, late) ← try
+    let b ← connect
+    b.send reqWire
+    let (bufB, headB, _) ← recvTexts b (fun _ => true)
+    let a ← connect
+    a.send (reqWire ++ masked .text "from-a".toUTF8)
+    let (_, headA, textsA) ← recvTexts a (·.length ≥ 1)
+    let (_, _, textsB) ← recvTexts b (·.length ≥ 1) bufB
+    let c ← connect
+    c.send reqWire
+    let (_, headC, textsC) ← recvTexts c (·.length ≥ 1)
+    pure (headA.startsWith "HTTP/1.1 101" && textsA == ["1:from-a"],
+      headB.startsWith "HTTP/1.1 101" && textsB == ["1:from-a"],
+      headC.startsWith "HTTP/1.1 101" && textsC == ["1:from-a"])
+  finally
+    for sock in ← opened.get do
+      try sock.shutdown catch _ => pure ()
+    server.stop
+    mem.close
+  return [
+    ("websocket live on a table: a text frame commits through the command and is answered", answered),
+    ("websocket live on a table: watch sends the row to a socket that did not post it", pushed),
+    ("websocket live on a table: a socket that connects after is sent the row by onConnect", late)]
+
+def live : Std.Async.Async (List (String × Bool)) :=
+  return (← echoLive) ++ (← feedLive)
+
+def tests : List (String × Bool) :=
+  frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ feedWsTests
 
 end LanesTests.WebSocket

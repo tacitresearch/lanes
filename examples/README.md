@@ -18,7 +18,8 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 | Feature | Where to see it |
 | --- | --- |
 | Store-less site, AEAD cookie session state (`Auth.box`), static assets, `--export` static HTML (`App.Spec.unit`, `Db.Choice.none`) | `site` |
-| `lanes_data schema`, `live table`, JSON (`ToJson, FromJson`), `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
+| `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
+| JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
 | Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `chat`, `payments`, `rookery` |
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Spec.invariant_sql` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
@@ -30,7 +31,7 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
 | Row-backed sessions & login windows (`Auth.Rows`), Argon2id passwords, bearer API & rate limits | `rookery` |
 | OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `RouteM.runCall` | `shelf` |
-| WebSocket route (`Http.Endpoint.ws`: `onConnect`, `onMessage` through the same commands, `watch`; `docs/LIVE.md`) | `chat` |
+| WebSocket route (`Http.Endpoint.ws`: `onConnect`, `onMessage` through the same commands, `watch`; `docs/LIVE.md`) | no example: `feedRouter` in `LanesTests/WebSocket.lean` |
 | Stateless multi-replica `/_lanes/live` SSE updates (`docs/LIVE.md`) | `counter`, `chat`, `rookery` |
 
 ## Testing a front end
