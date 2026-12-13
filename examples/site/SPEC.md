@@ -18,6 +18,12 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+- `Site.Web.exportRouter` (`Site/Web.lean`)
+  - GET `/` (`home`): no login required
+  - GET `/about` (`about`): no login required
+  - GET `/posts/:any` (`post`): no login required
+  - GET `/style.css` (`assets`): no login required
+  - Auth scheme in `Site.Web.exportRouter`: none (no request is logged in)
 - `Site.Web.router` (`Site/Web.lean`)
   - GET `/` (`home`): no login required
   - GET `/about` (`about`): no login required
@@ -36,6 +42,10 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String),
     Eq (Lanes.Http.Router.routesDisjoint (Site.Web.router keys origin)) Bool.true
+  ```
+- `Site.Web.exportRouter_routesDisjoint`: The static host's router passes the same check, so `--export` does not fail for two of its …
+  ```lean
+  Eq (Lanes.Http.Router.routesDisjoint Site.Web.exportRouter) Bool.true
   ```
 - `Site.Web.router_enforces_csrf`: Every state-changing request failing `sameOrigin origin` is answered immediately without …
   ```lean

@@ -96,10 +96,10 @@ def posts : List Post :=
 
 namespace Routes
 
-def home : Http.Route Unit Unit := .get .root
-def about : Http.Route Unit Unit := .get (.seg "about")
-def post : Http.Route Http.Slug Unit := .get ("posts" /> .slug)
-def theme : Http.Route Unit Unit := .post (.seg "theme")
+def home : Http.Route Unit := .get .root
+def about : Http.Route Unit := .get (.seg "about")
+def post : Http.Route Http.Slug := .get ("posts" /> .slug)
+def theme : Http.Route Unit := .post (.seg "theme")
 
 end Routes
 
@@ -160,8 +160,8 @@ def PostPage (prefs : SessionPrefs) (p : Post) (host : Host := .server) : Html :
       <a class="back" href={Routes.home.link ()}>"← All posts"</a>
     </article>
 
-def NotFoundPage (prefs : SessionPrefs) : Html :=
-  Layout "Not found · Lorem Ipsum" prefs
+def NotFoundPage (prefs : SessionPrefs) (host : Host := .server) : Html :=
+  Layout (host := host) "Not found · Lorem Ipsum" prefs
     <>
       <h1>"Not found"</h1>
       <p class="lede">"No post lives at this address."</p>
@@ -185,22 +185,24 @@ def returnPath (origin : String) (req : Http.Request) : String :=
 
 abbrev Router := Http.Router Unit String Db.NoCmd
 
+/-- The blog's pages as `host` shows them, with the preferences `prefsOf` reads from a request. -/
+def pages (host : Host) (prefsOf : Nat → Http.Request → SessionPrefs) :
+    List (Http.Endpoint Unit String Db.NoCmd) := [
+  .read "home" Routes.home .anon fun r =>
+    return .html (HomePage (prefsOf r.arrived_s r.request) host).document,
+  .read "about" Routes.about .anon fun r =>
+    return .html (AboutPage (prefsOf r.arrived_s r.request) host).document,
+  .read "post" Routes.post .anon fun r =>
+    let prefs := prefsOf r.arrived_s r.request
+    match posts.find? (·.slug == r.captures) with
+    | some p => return .html (PostPage prefs p host).document
+    | none => return .html (NotFoundPage prefs host).document 404 ]
+
 def subRouter (keys : Auth.Keys) (origin : String) :
     Http.SubRouter Unit String Db.NoCmd where
   name := "site"
   auth := { origin := some origin }
-  endpoints := [
-    .read "home" Routes.home .anon fun r =>
-      let prefs := readPrefs keys r.arrived_s r.request
-      return .html (HomePage prefs).document,
-    .read "about" Routes.about .anon fun r =>
-      let prefs := readPrefs keys r.arrived_s r.request
-      return .html (AboutPage prefs).document,
-    .read "post" Routes.post .anon fun r =>
-      let prefs := readPrefs keys r.arrived_s r.request
-      match posts.find? (·.slug == r.captures) with
-      | some p => return .html (PostPage prefs p).document
-      | none => return .html (NotFoundPage prefs).document 404,
+  endpoints := pages .server (readPrefs keys) ++ [
     .write "theme" Routes.theme .anon fun r =>
       let cur := readPrefs keys r.arrived_s r.request
       let next : SessionPrefs := { theme := cur.theme.toggle }
@@ -212,10 +214,30 @@ def subRouter (keys : Auth.Keys) (origin : String) :
 def router (keys : Auth.Keys) (origin : String) : Router :=
   Http.Router.of [(subRouter keys origin).mount]
 
-def exportFiles : List (List String × ByteArray) :=
-  [ (["index.html"], (HomePage {} .files).document.toUTF8),
-    (["about", "index.html"], (AboutPage {} .files).document.toUTF8),
-    (stylesheet.path, stylesheet.body) ]
-    ++ posts.map fun p => (["posts", p.slug.text, "index.html"], (PostPage {} p .files).document.toUTF8)
+/-- The site as a static host serves it, which `--export` writes out: the same pages and
+stylesheet, the default preferences, and no theme form, since nothing there takes a `POST`. -/
+def exportRouter : Router :=
+  Http.Router.of [({ name := "export"
+                     endpoints := pages .files (fun _ _ => {}) ++ [.static "assets" [stylesheet]] } :
+                    Http.SubRouter Unit String Db.NoCmd).mount]
+
+/-- The request path of each page the export writes, printed by its route. -/
+def exportPaths : List (List String) :=
+  [Routes.home.path.print (), Routes.about.path.print ()]
+    ++ posts.map (Routes.post.path.print ·.slug)
+
+/-- The file of the page at `path`: `index.html` in its directory, which static hosts serve for
+the directory. -/
+def exportFile (path : List String) : List String := path ++ ["index.html"]
+
+/-- Each file of the export with the body `exportRouter` serves at its path (`Loopback.ofUnit`),
+or the first path it does not answer `200`. -/
+def exportFiles : Except String (List (List String × ByteArray)) :=
+  let lb := Http.Loopback.ofUnit exportRouter
+  let pages := exportPaths.map fun path => (exportFile path, path)
+  (pages ++ [(stylesheet.path, stylesheet.path)]).mapM fun (file, path) =>
+    let resp := (lb.send { method := .get, path }).2
+    if resp.status == 200 then .ok (file, resp.body)
+    else .error s!"GET /{"/".intercalate path} answered {resp.status}"
 
 end Site.Web

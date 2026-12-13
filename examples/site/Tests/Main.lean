@@ -15,6 +15,14 @@ def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def shows (page needle : String) : Bool := (page.splitOn needle).length > 1
 
+/-- A page the server serves as a static host shows it: without the theme form, which posts to
+the server, and with the export's footer. Everything else is the same byte for byte. -/
+def asExported (page : String) : String :=
+  let page := match page.splitOn "<form" with
+    | [before, rest] => before ++ "</form>".intercalate ((rest.splitOn "</form>").drop 1)
+    | _ => page
+  page.replace "Served by Lanes with no database." "Written to disk by Lanes."
+
 def cookiePair (r : Http.Response) : String :=
   (((r.header? "set-cookie").getD "").splitOn ";").headD ""
 
@@ -68,7 +76,7 @@ def liveAndExportTests : IO (List (String × Bool)) := do
       database := none, liveKey := none }
   let liveOkRef ← IO.mkRef false
   let baseCfg := Serve.appConfig testKeys (some env)
-  let liveExit ← Serve.run testKeys []
+  let liveExit ← App.run
     { baseCfg with
       server := { baseCfg.server with port := 0, cores := 1, poll_ms := 20 }
       waitForStop := some fun srv => do
@@ -84,33 +92,46 @@ def liveAndExportTests : IO (List (String × Bool)) := do
           && postTheme.status == 303 && home1.status == 200
           && shows (text home1) "data-theme=\"dark\""
           && css.status == 200 && ready.status == 200)
-        Lanes.block srv.stop }
+        Lanes.block srv.stop } []
   let liveOk ← liveOkRef.get
-  -- Static export `--export <dir>` writes HTML pages and stylesheet asset.
+  -- Static export: each file on disk is what `exportRouter` serves at the page's path, and each
+  -- page is the server's, as `asExported` takes it to a static host.
   let tmpDir ← IO.FS.createTempDir
   let outDir := tmpDir / "dist"
-  let (exportExit, exportedOk) ← try
-    let code ← Serve.run testKeys ["--export", outDir.toString]
-    let idxExists ← (outDir / "index.html").pathExists
-    let aboutExists ← (outDir / "about" / "index.html").pathExists
-    let postPath := outDir / "posts" / "lorem-ipsum" / "index.html"
-    let postExists ← postPath.pathExists
-    let cssExists ← (outDir / "style.css").pathExists
-    let idxHtml ← if idxExists then IO.FS.readFile (outDir / "index.html") else pure ""
-    let aboutHtml ← if aboutExists then IO.FS.readFile (outDir / "about" / "index.html") else pure ""
-    let postHtml ← if postExists then IO.FS.readFile postPath else pure ""
-    let cssBody ← if cssExists then IO.FS.readFile (outDir / "style.css") else pure ""
-    pure (code,
-      shows idxHtml "Sed ut perspiciatis" && !shows idxHtml "action=\"/theme\"" && shows aboutHtml "About"
-        && shows postHtml "Duis aute irure"
-        && shows cssBody "data-theme=\"dark\"")
+  let lb := Http.Loopback.ofUnit Web.exportRouter
+  let server := Http.Loopback.ofUnit (Web.router testKeys testOrigin)
+  let pages : List (List String) := [[], ["about"]] ++ Web.posts.map (["posts", ·.slug.text])
+  let (exportExit, parity, exportedOk) ← try
+    let code ← Serve.exportToDir outDir
+    let mut parity := true
+    let mut written : List String := []
+    for (file, path, page) in pages.map (fun p => (p ++ ["index.html"], p, true))
+        ++ [(["style.css"], ["style.css"], false)] do
+      let onDisk := file.foldl (· / ·) outDir
+      let bytes ← if ← onDisk.pathExists then IO.FS.readBinFile onDisk else pure ByteArray.empty
+      let resp := (lb.send { method := .get, path }).2
+      let served := (server.send { method := .get, path }).2
+      let body := (String.fromUTF8? bytes).getD ""
+      parity := parity && resp.status == 200 && !bytes.isEmpty && bytes == resp.body
+        && served.status == 200
+        && (if page then body == asExported (text served) && body != text served
+            else bytes == served.body)
+      written := written ++ [body]
+    let shown := fun (i : Nat) (needle : String) => shows (written.getD i "") needle
+    let files ← (← outDir.walkDir).filterM fun p => return !(← p.isDir)
+    pure (code, parity,
+      files.size == pages.length + 1
+        && shown 0 "Sed ut perspiciatis" && !shown 0 "action=\"/theme\"" && shown 1 "About"
+        && shown 2 "Duis aute irure" && shown pages.length "data-theme=\"dark\"")
   finally
     IO.FS.removeDirAll tmpDir
   return [
     ("site live: App.run starts on Db.Choice.none with [] args (no --memory, no DATABASE_URL)",
       liveExit == 0 && liveOk),
-    ("site export: --export writes the index, each post, and the stylesheet to disk",
-      exportExit == 0 && exportedOk) ]
+    ("site export: --export writes the index, each post, and the stylesheet to disk, with no theme form",
+      exportExit == 0 && exportedOk),
+    ("site export: each exported file's bytes are what exportRouter serves at its path, and each page is the server's without its theme form",
+      exportExit == 0 && parity) ]
 
 def main (args : List String) : IO UInt32 := do
   Testing.report args
