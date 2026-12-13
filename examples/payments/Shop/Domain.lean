@@ -53,34 +53,34 @@ def chargeError (order : Int64) : Queue.EnqueueError → ShopError
   | .idTaken => .chargeTaken order
   | .noHeadroom => .jobTooLarge
 
-inductive Reply where
+/-- What placing an order answers. -/
+inductive Placed where
   | placed
   /-- The order was placed already, under another key. -/
   | refused
-  | status (s : Option Status)
-  | noted
   deriving DecidableEq, Repr, Hashable
 
 /-- Deterministic payload fingerprint for `Idempotency-Key` mismatch detection. -/
-def placeHash (order amount : Int64) : String :=
-  s!"{order.toInt}:{amount.toInt}"
+def placeHash (order : OrderId) (amount : Amount) : String :=
+  s!"{order.val.toInt}:{amount.val.toInt}"
 
 /-- Add the order and its charge, the job of the order's id due when it is placed, unless the
 order is there. A charge that cannot be added aborts the transaction. -/
-def addOrder (now_ms order amount : Int64) : TxnM ShopDb ShopError Bool := do
-  match ← ShopDb.ordersRef.get order with
+def addOrder (now_ms : Int64) (order : OrderId) (amount : Amount) : TxnM ShopDb ShopError Bool := do
+  match ← ShopDb.ordersRef.get order.val with
   | some _ => pure false
   | none =>
-    if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed, stripeChargeId := none } then
+    if ← ShopDb.ordersRef.insert { id := order.val, amount, status := .placed, stripeChargeId := none } then
       match ← charges.enqueueWithId
-          { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms },
-            due_ms := now_ms, created_at_ms := now_ms } (chargeError order) with
+          { id := order.val, key := chargeKey order.val
+            work := { order := order.val, amount, placed_ms := now_ms }
+            due_ms := now_ms, created_at_ms := now_ms } (chargeError order.val) with
       | .added _ => pure true
-      | .already _ => DbM.abort (.chargeTaken order)
+      | .already _ => DbM.abort (.chargeTaken order.val)
     else pure false
 
 /-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
-def placeOrder (key : String) (order amount : Int64) : TxnM ShopDb ShopError Reply := do
+def placeOrder (key : String) (order : OrderId) (amount : Amount) : TxnM ShopDb ShopError Placed := do
   let added ← placed.once key (placeHash order amount)
     (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
     (.keyPayloadMismatch key)
@@ -89,7 +89,7 @@ def placeOrder (key : String) (order amount : Int64) : TxnM ShopDb ShopError Rep
 /-- What a webhook about a payment of `amount` says of its order: nothing unless the order is
 of that amount; paid once the payment succeeded, which nothing undoes; declined if not paid
 yet. -/
-def settle (o : Order) (amount : Int64) (status : Payments.Status)
+def settle (o : Order) (amount : Amount) (status : Payments.Status)
     (intentId : Option String := none) : Option Order :=
   if o.amount = amount then
     let cid := intentId.orElse fun _ => o.stripeChargeId
@@ -100,19 +100,19 @@ def settle (o : Order) (amount : Int64) (status : Payments.Status)
     | _ => none
   else none
 
-def webhookTxn (w : Webhook) : TxnM ShopDb ShopError Reply := do
+def webhookTxn (w : Webhook) : TxnM ShopDb ShopError Unit := do
   match ← ShopDb.ordersRef.get w.params.order with
   | some o =>
     match settle o w.params.amount w.state (some w.id) with
     | some o' => ShopDb.ordersRef.replace_ o'
     | none => pure ()
-    pure .noted
-  | none => pure .noted
+  | none => pure ()
 
-def statusQuery (order : Int64) : QueryM ShopDb ShopError Reply := do
-  return .status ((← ShopDb.ordersRef.get order).map (·.status))
+/-- The status of an order, if it is placed. -/
+def statusQuery (order : OrderId) : QueryM ShopDb ShopError (Option Status) := do
+  return (← ShopDb.ordersRef.get order.val).map (·.status)
 
-def orderQuery (order : Int64) : QueryM ShopDb ShopError (Option Order) :=
-  ShopDb.ordersRef.get order
+def orderQuery (order : OrderId) : QueryM ShopDb ShopError (Option Order) :=
+  ShopDb.ordersRef.get order.val
 
 end Shop

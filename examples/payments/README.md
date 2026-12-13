@@ -22,9 +22,10 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
 
 - `POST /orders`, a JSON body `{"order": <int>, "amount": <int>}` (`Content-Type: application/json`)
   with an `Idempotency-Key`, places an order and returns JSON (`{"status": "placed"|"paid"|"declined"}`).
-  The same key again places nothing new. Another key for an order already placed is answered
-  `409`.
-- `GET /orders/<order>` answers JSON (`{"order": <int>, "amount": <int>, "status": "placed"|"paid"|"declined"}`).
+  The order is an `OrderId` (not negative) and the amount an `Amount` (above zero), read once from
+  the body; any other body is answered `400`. The same key again places nothing new. Another key
+  for an order already placed is answered `409`.
+- `GET /orders/<order>` answers JSON (`{"status": "placed"|"paid"|"declined"}`), and `404` for no such order.
 - `POST /stripe/webhook` is the endpoint to register at Stripe, for the events
   `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`,
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
@@ -35,20 +36,23 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
   `Http.Router.of []`, exposing zero public HTTP routes.
 - `shop cli (status <order> | place <key> <order> <amount>)` opens the
   store through `App.withStore`, exposing only read-only `QueryM` queries and proved `Shop.Cmd`
-  commands (`ShopInv` holds by type).
+  commands (`ShopInv` holds by type). It says what the routes answer (`Web.Said`, one table for
+  both), and exits `0` when done; `1` when refused, when the store failed, or when the outcome
+  is unknown (it says which); and `2` on arguments it does not take.
 
 ## The environment
 
 `shop` reads these once, at the start, and refuses to start with a list of every one that is
-not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`,
-`PGPASSWORD`, `PGDATABASE`).
+not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`, `PGPORT`,
+`PGUSER`, `PGPASSWORD`, `PGDATABASE`); `DATABASE_URL=sqlite:PATH` keeps the shop in SQLite, and
+`--memory` in memory, lost when it stops.
 
 | Variable | Default | What |
 | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | required | the account's secret key |
 | `STRIPE_WEBHOOK_SECRET` | required | the endpoint's secret |
 | `STRIPE_URL` | `https://api.stripe.com` | Stripe's origin |
-| `STRIPE_NAME` | `shop` | the shop's name at the account |
+| `STRIPE_NAME` | `shop` (`Shop.appName`) | the shop's name at the account |
 | `SHOP_CURRENCY` | `usd` | every order's currency |
 | `SHOP_PAYMENT_METHOD` | `pm_card_visa` | what every order is charged to |
 | `SHOP_CUSTOMER` | unset | the customer the method is saved to |
@@ -71,11 +75,13 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop/Schema.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`);
+- `Shop/Schema.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`), and
+  `OrderId` and `Amount`, which a command takes so that a negative id or an amount of nothing
+  cannot reach it, nor an id and an amount swapped;
   `Shop/Migrations.lean`: its Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`).
 - `Shop/Domain.lean`: `IdempotencyKeys.once` with `requestHash` payload-mismatch rejection, and
-  pure `DbM` transactions.
-- `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`,
+  pure `DbM` transactions, each answering its own type (`Placed`, `Unit`, `Option Status`).
+- `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`, `Config.poll_ms`,
   `Shop.chargeWorker`), how it reads Stripe's
   answers (`classify`), `onChargeFinished` and `onChargeAnswered` (saving Stripe's PaymentIntent id
   or idempotency key on the order in one lease-fenced transaction), `Config.send` (whether an
@@ -85,15 +91,17 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
-  answering with `Response.ofJson`, and mapping 4-way `Db.Outcome` (including `409` on
-  `Idempotency-Key` payload mismatch and on a charge taken). A job too large to queue would
-  be a `422`; an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw
+  and saying each outcome by one table (`Web.Said`), which the CLI prints too: `409` on
+  `Idempotency-Key` payload mismatch and on a charge taken, and `422` for a job too large to
+  queue, which an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw
   request body and the time the server stamped on the request.
-- `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` via
-  `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
+- `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` via `App.BoundWorker` to the
+  worker of pure `Shop.spec`, which `App.Config` checks by `rfl`), `Serve.runCli`
+  (`App.withStore`), and `Serve.run`
   (`--worker-only` and normal serving). It decides nothing: `stripePerform` reads the clock and
   performs what `Config.send` says.
-- `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`.
+- `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`, linking
+  PostgreSQL and SQLite.
 - `Shop/Model/{Stripe,Expiry,Service}.lean`: the payment service's lifecycle, the worker beside a
   Stripe whose keys expire, and the shop as `Check.Service.model` runs it; the proofs and the
   tests import them, `Main` does not.
@@ -154,10 +162,14 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   key, `409` on payload mismatch, refused under another key; webhooks forged, late, repeated, of
   another amount, about no order, and about another shop's payment for an order of the same number.
 - Tested on the transactions (`Tests/Main.lean`): a charge whose id another job holds aborts
-  the order as `ShopError.chargeTaken`, which `Web.onOutcome` answers `409`, and a job too large
+  the order as `ShopError.chargeTaken`, which `Web.Said.error` answers `409`, and a job too large
   (`ShopError.jobTooLarge`) `422`.
 - Tested as served, on PostgreSQL and the fake Stripe: an order is charged once, under one key,
   `onChargeFinished` persists `stripe_charge_id` on `orders` before any webhook arrives, retries on
   `429` and lost answer reuse the same key, the answer to a charge pays nothing and the webhook does,
-  after a restart nothing is charged again, and a charge past its key's time is not sent.
+  after a restart nothing is charged again (every charge recorded done, and a round of the
+  restarted worker committed), and a charge past its key's time is not sent (its job failed).
+- Tested as operated, on SQLite and the fake Stripe: `shop cli` places an order and reads it, and
+  `shop --worker-only` serves `/readyz`, `/healthz` and `/metrics`, no public route, and charges
+  the order.
 - Not tested: Stripe itself. A run in Stripe's test mode needs a test key.
