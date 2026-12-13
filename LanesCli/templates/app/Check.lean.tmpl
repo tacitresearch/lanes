@@ -85,7 +85,8 @@ def loopback : List (String × Bool) :=
     method := .post, path := ["increment"]
     headers := [("origin", origin)] }
   let (lb9, frag) := lb8.send { method := .get, path := ["count"] }
-  let (_, missing) := lb9.send { method := .get, path := ["missing"] }
+  let (lb10, htmx) := lb9.send { method := .get, path := ["_lanes", "htmx.js"] }
+  let (_, missing) := lb10.send { method := .get, path := ["missing"] }
   [ ("{{name}}: GET / renders Count: 0, live region, and default security headers",
       home.status == 200 && shows (text home) "Count: 0"
         && shows (text home) "data-lanes-live=\"/count\""
@@ -96,6 +97,11 @@ def loopback : List (String × Bool) :=
       crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
     ("{{name}}: DELETE /increment returns 405 with Allow header",
       wrongMethod.status == 405 && (wrongMethod.header? "allow").isSome),
+    ("{{name}}: the page's form posts to /increment, by htmx where it loads, and the page loads the htmx it serves",
+      shows (text home) ("<form method=\"post\" action=\"/increment\" hx-post=\"/increment\" "
+          ++ "hx-target=\"#counter\" hx-swap=\"innerHTML\">")
+        && shows (text home) "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
+        && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
     ("{{name}}: POST /increment renders htmx fragment and full page on form posts",
       r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
         && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),

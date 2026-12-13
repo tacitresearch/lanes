@@ -7,13 +7,15 @@ module
 public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Http.Route
+public import Lanes.Web.Http.Static
 
 /-!
 Typed HTML forms and pure field validation (Ecto-changeset style, matching `Environment.Reader`).
 `Form.run` parses a request's form fields, collects every field-level error without stopping at the
 first, and preserves submitted values in `Form.Data` so a view can re-render the form with inline
-errors. `Form.form` builds a `<form>` for a typed `Http.Route` and injects the CSRF hidden input
-automatically when given a token.
+errors. The component `Form` is the `<form>` for a typed `Http.Route`: a route that is not `GET`
+must say how its submit passes the CSRF check (`Form.Csrf`). `Hx.Head` and `Hx.script` give a page
+htmx, with the session's token sent in a header.
 -/
 
 @[expose] public section
@@ -308,10 +310,6 @@ def runFirst {α : Type} (p : Parser α) (request : Request)
 
 /-! ## HTML form helpers -/
 
-/-- Hidden CSRF token `<input>` matching `Auth.checkForm`. -/
-def csrfField (token : String) (name : String := "csrf") : Html :=
-  .element "input" [⟨"type", some "hidden"⟩, ⟨"name", some name⟩, ⟨"value", some token⟩] []
-
 /-- Uppercase HTTP method name for a `_method` override field (`PUT`, `PATCH`, `DELETE`), or
 `none` for methods HTML `<form>` supports natively. -/
 def methodOverride? : Method → Option String
@@ -319,10 +317,6 @@ def methodOverride? : Method → Option String
   | .patch => some "PATCH"
   | .delete => some "DELETE"
   | _ => none
-
-/-- Hidden HTTP method override `<input>` for plain HTML `PUT`/`PATCH`/`DELETE` forms. -/
-def methodField (method : String) (name : String := "_method") : Html :=
-  .element "input" [⟨"type", some "hidden"⟩, ⟨"name", some name⟩, ⟨"value", some method⟩] []
 
 /-- Resolve a plain HTML form's `_method` override (`PUT`, `PATCH`, `DELETE`) on a `POST` request
 carrying a form body (`req.isFormBody`). Non-`POST` requests, non-form bodies, and unknown values
@@ -342,37 +336,30 @@ def fieldError (d : Data) (field : String) : Html :=
   | some msg => .element "span" [⟨"class", some "error"⟩, ⟨"role", some "alert"⟩] [.text msg]
   | none => .empty
 
-/-- Build a `<form>` targeting a typed `route` (`Route α β`), automatically
-setting `method`/`action` (or `Hx.request` when `htmx := true`), prepending `csrfField` on non-`GET`
-routes when `csrf` is provided (never on `GET`, which would leak tokens into URLs/logs/history), and
-adding a hidden `_method` input for `PUT`/`PATCH`/`DELETE` routes when `htmx := false`. -/
-def form {α β : Type} (route : Route α β) (a : α) (csrf : Option String := none)
-    (htmx : Bool := false) (attrs : List Html.Attr := []) (children : List Html := [])
-    (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
-  let m := route.method
-  let methodStr := match m with | .get => "get" | _ => "post"
-  let targetAttrs :=
-    if htmx then Hx.request route a
-    else [⟨"method", some methodStr⟩, ⟨"action", some (route.link a)⟩]
-  let csrfNodes :=
-    if m == .get then []
-    else (csrf.map fun t => Lanes.Form.csrfField t csrfField).toList
-  let methodNodes :=
-    if htmx then []
-    else ((methodOverride? m).map fun mv => Lanes.Form.methodField mv methodField).toList
-  .element "form" (targetAttrs ++ attrs) (csrfNodes ++ methodNodes ++ children)
+/-- How a form's submit, or a page's htmx requests, pass the CSRF check of the sub-router that
+serves them (`Http.defaultCheckCsrf`). -/
+inductive Csrf where
+  /-- The token of the session the page is rendered for (`AuthenticatedAs.csrfToken`,
+  `Auth.formToken`): what a sub-router with cookie sessions checks, beside the `Origin`. -/
+  | token (value : String)
+  /-- No token. The submit passes on its `Origin` alone, which is all a sub-router checks of a
+  request with no session; with a cookie session it is refused `403`. -/
+  | originOnly
+  deriving DecidableEq, Repr
 
-/-- Allows `<form route={Routes.increment}>` in HTML templates, expanding to `method` and `action`. -/
-instance {β : Type} : ToAttr (Route Unit β) where
-  toAttr _ route :=
-    let methodStr := match route.method with | .get => "get" | _ => "post"
-    [⟨"method", some methodStr⟩, ⟨"action", some (route.link ())⟩]
+/-- The CSRF argument of a form for `route`. It is `Csrf`; naming the route lets `Form` fill the
+argument in for a `GET` route and for no other. -/
+abbrev Csrf.For {α β : Type} (_route : Route α β) : Type := Csrf
 
-/-- Allows `<form route={(Routes.delete, id)}>` in HTML templates for parameterized routes. -/
-instance {α β : Type} : ToAttr (Route α β × α) where
-  toAttr _ pair :=
-    let methodStr := match pair.1.method with | .get => "get" | _ => "post"
-    [⟨"method", some methodStr⟩, ⟨"action", some (pair.1.link pair.2)⟩]
+/-- The argument of a form for a `GET` route, which renders no token: a `GET` form's fields go
+into the URL. -/
+def Csrf.ofGet {α β : Type} (route : Route α β) (_h : route.method = .get) : Csrf.For route :=
+  .originOnly
+
+/-- The token to send, when there is one. -/
+def Csrf.token? : Csrf → Option String
+  | .token value => some value
+  | .originOnly => none
 
 /-- `runData` succeeds with `a` only when no validation errors were recorded. -/
 theorem runData_ok_valid {α : Type} {p : Parser α} {data : Data} {a : α}
@@ -416,3 +403,72 @@ theorem overrideMethod_nonForm {req : Request} {field : String} (h : req.isFormB
   simp [overrideMethod, h]
 
 end Lanes.Form
+
+namespace Lanes
+
+open Lanes.Http
+
+/-- The `<form>` for a typed `route`: `<Form route={Routes.say} csrf={.token t}>…</Form>` in a
+template. It is the one way to write a form that targets a route.
+
+- `path` gives the route's path parameters, and is left out when it has none.
+- `csrf` is required unless the route is `GET`: leaving it out does not compile. `.token t`
+  renders the hidden field `Http.defaultCheckCsrf` reads; `.originOnly` renders none.
+- `id` is the form's `id`; other attributes are spliced, as on a tag: `{Hx.target "#out"}`.
+- It is a plain form: `method` and `action`, with a hidden `_method` field for `PUT`, `PATCH`
+  and `DELETE` (`Form.overrideMethod`).
+- With `htmx` it also has `Hx.request route path`, which htmx (`Hx.script`) submits it by; where
+  the script did not load it is still the plain form. The exception is an htmx `DELETE`, whose
+  fields htmx sends in the URL: it has `hx-delete` alone and no token field. Its token is the
+  page's, sent in a header, for which the page renders `<Hx.Head csrf={…}/>`. -/
+def Form {α β : Type} (route : Route α β) (path : α := by exact ())
+    (csrf : Form.Csrf.For route := by
+      first
+        | exact Lanes.Form.Csrf.ofGet _ (by decide)
+        | fail "this form needs `csrf={.token t}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is")
+    (htmx : Bool := false) (id : Option String := none) (attrs : List Html.Attr := [])
+    (children : List Html := [])
+    (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
+  let method := route.method
+  let hidden (name value : String) : Html :=
+    .element "input" [⟨"type", some "hidden"⟩, ⟨"name", some name⟩, ⟨"value", some value⟩] []
+  -- htmx sends the fields of a `DELETE` in the URL, where a token would reach logs and history.
+  let hxOnly := htmx && method == .delete
+  let plainAttrs : List Html.Attr :=
+    if hxOnly then []
+    else [⟨"method", some (if method == .get then "get" else "post")⟩, ⟨"action", some (route.link path)⟩]
+  let hxAttrs := if htmx then Hx.request route path else []
+  let csrfNodes :=
+    if method == .get || hxOnly then [] else (csrf.token?.map (hidden csrfField)).toList
+  let methodNodes :=
+    if hxOnly then [] else ((Form.methodOverride? method).map (hidden methodField)).toList
+  .element "form" ((id.map fun v => (⟨"id", some v⟩ : Html.Attr)).toList ++ plainAttrs ++ hxAttrs ++ attrs)
+    (csrfNodes ++ methodNodes ++ children)
+
+namespace Hx
+
+/-- htmx 2.0.11 (`htmx.min.js`, vendored, Zero-Clause BSD) followed by the lines of
+`htmx-lanes.js`: htmx evaluates no attribute as script, swaps in a `422` (a form answered with its
+errors), and sends the page's CSRF token with each request that is not a `GET`. An application
+that uses `Hx.request` or `<Form … htmx>` serves it from a `.static` endpoint. -/
+def script : Static.Asset :=
+  Static.Asset.ofText ["_lanes", "htmx.js"] ((include_str "htmx.min.js") ++ (include_str "htmx-lanes.js"))
+    "text/javascript; charset=utf-8"
+
+/-- Where `Hx.script` is served, for a proof about a router that serves it. -/
+@[simp] theorem script_path : script.path = ["_lanes", "htmx.js"] := rfl
+
+/-- What a page that uses htmx has in its `<head>`: the session's CSRF token for `Hx.script` to
+send, when there is one, and `Hx.script` itself. `csrf` is the value the page's forms take, and
+`csrfHeader` the sub-router's `AuthScheme.csrfHeader` when that is not the default. -/
+def Head (csrf : Form.Csrf) (csrfHeader : String := "x-csrf-token") : Html :=
+  let header : List Html.Attr :=
+    if csrfHeader.toLower == "x-csrf-token" then [] else [⟨"data-header", some csrfHeader⟩]
+  .fragment ((csrf.token?.map fun value =>
+      Html.element "meta" ([⟨"name", some "csrf-token"⟩, ⟨"content", some value⟩] ++ header) []).toList
+    ++ [.element "script" [⟨"src", some script.url⟩, ⟨"defer", some "defer"⟩] []])
+
+end Hx
+
+end Lanes
+

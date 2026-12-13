@@ -417,12 +417,12 @@ def tests : List (String × Bool) :=
           body := "_method=DELETE".toUTF8 }
       let postNoCtReq : Http.Request :=
         { method := .post, path := ["items", "1"], headers := [], body := "_method=DELETE".toUTF8 }
-      (Form.form putR 3).render
+      (Form putR 3 (csrf := .originOnly)).render
           == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"></form>"
-        && (Form.form patchR 3 (methodField := "m")).render
+        && (Form patchR 3 (csrf := .originOnly) (methodField := "m")).render
           == "<form method=\"post\" action=\"/items/3\"><input type=\"hidden\" name=\"m\" value=\"PATCH\"></form>"
-        && (Form.form delR 3 (htmx := true)).render == "<form hx-delete=\"/items/3\"></form>"
-        && (Form.form postR ()).render == "<form method=\"post\" action=\"/items\"></form>"
+        && (Form delR 3 (csrf := .originOnly) (htmx := true)).render == "<form hx-delete=\"/items/3\"></form>"
+        && (Form postR (csrf := .originOnly)).render == "<form method=\"post\" action=\"/items\"></form>"
         && Form.overrideMethod postDelReq == .delete
         && Form.overrideMethod postPutReq == .put
         && Form.overrideMethod postPatchReq == .patch
@@ -439,14 +439,14 @@ def tests : List (String × Bool) :=
         && (Html.element "div" [⟨"HX-TRIGGER", some "revealed[1]"⟩] []).render == "<div></div>"
         && (<div {Hx.trigger [.click, .every 5]}/> : Html).render
           == "<div hx-trigger=\"click, every 5s\"></div>"),
-    ("form: Form.form never injects CSRF hidden input on GET routes (plain or htmx)",
+    ("form: Form never renders the CSRF hidden input on GET routes (plain or htmx)",
       let getR : Http.Route Unit := .get (.seg "search")
       let postR : Http.Route Unit := .post (.seg "search")
-      let getPlain := Form.form getR () (csrf := some "secret-tok") (htmx := false)
-      let getHtmx := Form.form getR () (csrf := some "secret-tok") (htmx := true)
-      let postPlain := Form.form postR () (csrf := some "secret-tok") (htmx := false)
+      let getPlain := Form getR (csrf := .token "secret-tok")
+      let getHtmx := Form getR (csrf := .token "secret-tok") (htmx := true)
+      let postPlain := Form postR (csrf := .token "secret-tok")
       getPlain.render == "<form method=\"get\" action=\"/search\"></form>"
-        && getHtmx.render == "<form hx-get=\"/search\"></form>"
+        && getHtmx.render == "<form method=\"get\" action=\"/search\" hx-get=\"/search\"></form>"
         && !getPlain.render.contains "secret-tok"
         && !getHtmx.render.contains "secret-tok"
         && postPlain.render == "<form method=\"post\" action=\"/search\"><input type=\"hidden\" name=\"csrf\" value=\"secret-tok\"></form>"),

@@ -109,7 +109,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Auth/Token.lean` | | Tokens only Lanes writes and reads; proved to accept exactly what it signs, before it expires (`Auth.verify_eq_some`) |
 | `Lanes/Web/Html/Basic.lean` | | Proved against a model of the HTML tokenizer (`Html.lex_render`); not yet compared with html5lib or a browser |
 | `Lanes/Web/Html/Entities.lean` | `oracles/go/html` | The table: every name is asked of Go's `html.UnescapeString` (`LanesTests/Oracle/Html.lean`, replayed in `lake test`). Known: Go leaves out `&nLt;` and `&nGt;` |
-| `Lanes/Web/Html/Form.lean` | | Pure form validation and `<form>` helper over `Http.Basic`'s parsed fields, not a format of its own; proved (`Form.runData_ok_valid`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Html/Form.lean` | | Pure form validation and the `Form` component over `Http.Basic`'s parsed fields, not a format of its own; proved (`Form.runData_ok_valid`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Html/Htmx.lean` | | Attributes from routes, not a format of its own |
 | `Lanes/Web/Html/Sanitize.lean` | | Its output is proved to hold only what the policy allows (`Html.sanitize_safe`), whatever its reader makes of the input; the reader is tested on attacks written by hand and on generated inputs, whose output it must read back as written (`LanesTests/Oracle/Html.lean`). A comparison with html5lib's tokenizer is owed |
 | `Lanes/Web/Html/Syntax.lean` | | The template syntax, elaborated to `Html.Basic`'s values |

@@ -1,6 +1,6 @@
 import Rookery.Web.Auth
 
-/-! # HTML views and stylesheet for rookery (`Form.form`, `Hx.liveRegion`, `Flash` notices) -/
+/-! # HTML views and stylesheet for rookery (`Form`, `Hx.liveRegion`, `Flash` notices) -/
 
 namespace Rookery.Web
 
@@ -34,22 +34,26 @@ def Notice (text? : Option String) : Html :=
   | some msg => <p id="notice" role="status">{msg}</p>
 
 def LoginPage (notice : Option Html := none) (csrf : Option String := none) : Html :=
+  -- Someone logged in who opens this page has a session, and their forms its token.
+  let how : Form.Csrf := (csrf.map .token).getD .originOnly
   Layout "Log in" [
     <main class="entry">
       <h1>"rookery"</h1>
       <p class="lede">"Short posts, by people and their bots."</p>
       <p id="notice" role="status">{notice}</p>
-      {Form.form Routes.logIn () (csrf := csrf) (children := [
-        <h2>"Log in"</h2>,
-        <label>"Name" <input name="name" autocomplete="username" required/></label>,
-        <label>"Password" <input name="password" type="password" autocomplete="current-password" required/></label>,
-        <button type="submit">"Log in"</button>])}
-      {Form.form Routes.signUp () (csrf := csrf) (children := [
-        <h2>"New here? Sign up"</h2>,
-        <label>"Name" <input name="name" autocomplete="username" required/></label>,
-        <label>"Password" <input name="password" type="password" autocomplete="new-password" required/></label>,
-        <label class="check"><input type="checkbox" name="bot" value="yes"/>"This account is a bot"</label>,
-        <button type="submit">"Sign up"</button>])}
+      <Form route={Routes.logIn} csrf={how}>
+        <h2>"Log in"</h2>
+        <label>"Name" <input name="name" autocomplete="username" required/></label>
+        <label>"Password" <input name="password" type="password" autocomplete="current-password" required/></label>
+        <button type="submit">"Log in"</button>
+      </Form>
+      <Form route={Routes.signUp} csrf={how}>
+        <h2>"New here? Sign up"</h2>
+        <label>"Name" <input name="name" autocomplete="username" required/></label>
+        <label>"Password" <input name="password" type="password" autocomplete="new-password" required/></label>
+        <label class="check"><input type="checkbox" name="bot" value="yes"/>"This account is a bot"</label>
+        <button type="submit">"Sign up"</button>
+      </Form>
     </main>]
 
 def profileLink (n : String) : String :=
@@ -64,13 +68,15 @@ structure Viewer where
 
 def PostAction (viewer : Viewer) (q : Post) : Html :=
   if q.author == viewer.name then
-    Form.form Routes.delete () (csrf := some viewer.csrf) (children := [
-      <input type="hidden" name="id" value={toString q.id.toInt}/>,
-      <button type="submit">"Delete"</button>])
+    <Form route={Routes.delete} csrf={.token viewer.csrf}>
+      <input type="hidden" name="id" value={toString q.id.toInt}/>
+      <button type="submit">"Delete"</button>
+    </Form>
   else
-    Form.form Routes.unfollow () (csrf := some viewer.csrf) (children := [
-      <input type="hidden" name="name" value={q.author}/>,
-      <button type="submit">"Unfollow"</button>])
+    <Form route={Routes.unfollow} csrf={.token viewer.csrf}>
+      <input type="hidden" name="name" value={q.author}/>
+      <button type="submit">"Unfollow"</button>
+    </Form>
 
 def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
   if posts.isEmpty then <p class="empty">"No posts yet."</p>
@@ -98,8 +104,9 @@ def Sidebar (viewer : Option Viewer) : Html :=
          <div class="account">
            <Avatar name={v.name}/>
            <span>{v.name}</span>
-           {Form.form Routes.logOut () (csrf := some v.csrf) (children := [
-             <button type="submit">"Log out"</button>])}
+           <Form route={Routes.logOut} csrf={.token v.csrf}>
+             <button type="submit">"Log out"</button>
+           </Form>
          </div>
        </>
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
@@ -112,30 +119,34 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
     <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
       {Notice notice}
-      {Form.form Routes.post () (csrf := some csrf) (children := [
-        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>,
-        <button type="submit">"Post"</button>])}
+      <Form route={Routes.post} csrf={.token csrf}>
+        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
+        <button type="submit">"Post"</button>
+      </Form>
       <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
         {Feed posts (some { csrf, name := name.val })}
       </div>
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>
-      {Form.form Routes.follow () (csrf := some csrf) (children := [
-        <input name="name" required placeholder="Their name" aria-label="Name"/>,
-        <button type="submit">"Follow"</button>,
-        <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>])}
+      <Form route={Routes.follow} csrf={.token csrf}>
+        <input name="name" required placeholder="Their name" aria-label="Name"/>
+        <button type="submit">"Follow"</button>
+        <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
+      </Form>
       <h2>"Bots"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      {Form.form Routes.token () (csrf := some csrf) (children := [
-        <button type="submit">"New token"</button>])}
+      <Form route={Routes.token} csrf={.token csrf}>
+        <button type="submit">"New token"</button>
+      </Form>
     </aside>]
 
 def FollowButtons (viewer : Viewer) (whom : String) : Html :=
-  Form.form Routes.follow () (csrf := some viewer.csrf) (children := [
-    <input type="hidden" name="name" value={whom}/>,
-    <button type="submit">"Follow"</button>,
-    <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>])
+  <Form route={Routes.follow} csrf={.token viewer.csrf}>
+    <input type="hidden" name="name" value={whom}/>
+    <button type="submit">"Follow"</button>
+    <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
+  </Form>
 
 def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := none)
     (older : Option String := none) : Html :=
