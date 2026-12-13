@@ -84,6 +84,10 @@ Commands (the top-level write transactions):
           (Counter.CounterError.outOfBounds
             ((db.counts.get "main").getD { name := "main", value := 0 }).value config.limit))
   ```
+- `Counter.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: …
+  ```lean
+  ∀ (origin : String), Eq (Lanes.Http.Router.routesDisjoint (Counter.Web.router origin)) Bool.true
+  ```
 - `Counter.Web.router_enforces_csrf`: **Every state-changing request needs the same origin**: whatever its path, a request of a …
   ```lean
   ∀ (origin : String) (req : Lanes.Http.Request),

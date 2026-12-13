@@ -115,4 +115,9 @@ theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
   · rw [List.getElem?_append_right (by omega), hlen]
     rfl
 
+/-- No two routes answer one request or share a name, and the sub-router's name is its own: what a
+server checks before it starts, proved, so a route or a sub-router copied under a name already
+there does not build. -/
+theorem router_routesDisjoint (origin : String) : (Web.router origin).routesDisjoint = true := rfl
+
 end Chat

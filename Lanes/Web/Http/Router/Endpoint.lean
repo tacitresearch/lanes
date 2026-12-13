@@ -618,9 +618,10 @@ trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accep
 `404`, and automatic `405 Method Not Allowed` (`Allow`). -/
 structure Router (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
-  /-- The names of its sub-routers, in the order listed. -/
-  subRouters : List String := []
-  endpoints : List (MountedEndpoint S E Cmd C A) := []
+  /-- Its sub-routers as `Router.of` was given them, in the order listed. Its endpoints and its
+  sub-routers' names are read from these (`endpoints`, `subRouters`), so neither can be given
+  apart from the other. -/
+  subs : List (Mounted S E Cmd C A) := []
   proxy : TrustedProxyConfig := {}
   trailingSlash : TrailingSlashPolicy := .strict
   cors : Option Cors.Config := none
@@ -633,6 +634,16 @@ structure Router (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   onMethodNotAllowed : List Method → Request → Response := defaultMethodNotAllowed
 
 namespace Router
+
+/-- The endpoints of its sub-routers, in the order `findEndpoint` tries them. -/
+def endpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) : List (MountedEndpoint S E Cmd C A) :=
+  router.subs.flatMap (·.endpoints)
+
+/-- The names of its sub-routers, in the order listed. -/
+def subRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) : List String :=
+  router.subs.map (·.name)
 
 /-- Lowercase incoming HTTP header names once at gate admission (before rate-limiting and
 `/_lanes/live`). -/
@@ -652,8 +663,8 @@ def prepareRequest (req : Request) : Request :=
 tried in the order listed: the one way to build a router. An application of one group of routes
 gives one sub-router, and a binary that serves no route gives none. Two sub-routers of one name
 would count their rate limits in one bucket, so a server refuses to start on them
-(`subRoutersDistinct`), and `routesDisjoint` is false of them. `Http.Loopback` runs any router:
-a test of a router asserts `routesDisjoint` of it. -/
+(`subRoutersDistinct`), `Http.Loopback` answers `500` on them, and `routesDisjoint` is false of
+them. -/
 def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (subs : List (Mounted S E Cmd C A))
     (proxy : TrustedProxyConfig := {})
@@ -661,8 +672,7 @@ def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (cors : Option Cors.Config := none)
     (rateLimit : Option RateLimitPolicy := none)
     (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
-  { subRouters := subs.map (·.name), endpoints := subs.flatMap (·.endpoints)
-    proxy, trailingSlash, cors, rateLimit, liveCheckSession }
+  { subs, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
 /-- Whether no two of `names` are one. -/
 def distinctNames : List String → Bool
@@ -675,12 +685,15 @@ def repeatedSubRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : T
     (router : Router S E Cmd C A) : List String :=
   (router.subRouters.filter fun name => 1 < router.subRouters.count name).eraseDups
 
-/-- Whether no two sub-routers of `router` have one name: each sub-router's rate limit then has a
-bucket of its own, whatever the prefixes and the order listed. Checked at server startup, which
-fails closed. -/
+/-- Whether each sub-router of `router` has a name of its own, and every endpoint is under the
+name of the sub-router that holds it: each sub-router's rate limit then has a bucket of its own,
+whatever the prefixes and the order listed (`subRouter_ne_of_subRoutersDistinct`). It is read from
+the sub-routers the router holds, so no router passes it with two sub-routers in one bucket.
+Checked at server startup, which fails closed, and by `Http.Loopback` at each request. -/
 def subRoutersDistinct {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) : Bool :=
   distinctNames router.subRouters
+    && router.subs.all fun sub => sub.endpoints.all (·.subRouter == sub.name)
 
 /-- Duplicate endpoint names in `router`, if any. Checked at server startup so ambiguous metric
 or route names fail closed. -/

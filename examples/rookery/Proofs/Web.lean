@@ -20,8 +20,8 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
   refine Router.forall_protected_routes (Web.router config s) req fun ep hmem r hr hmatch => ?_
   have hauth := hprot ep hmem r hr hmatch
   refine ⟨hauth, ?_⟩
-  have hnorm : (Web.router config s).normalizeReq req = req := by
-    simp [Web.router, Router.normalizeReq, Router.of, TrailingSlashPolicy.normalize]
+  have hnorm : (Web.router config s).normalizeReq req = req := 
+    Router.normalizeReq_strict _ req
   have hbrowser' : (Web.browserAuth s).verify (r.arrived_ms / 1000) r = none := by
     rcases hr with rfl | ⟨_, rfl⟩
     · simpa [hnorm] using hbrowser
@@ -30,8 +30,8 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
     rcases hr with rfl | ⟨_, rfl⟩
     · simpa [hnorm] using hapi
     · simpa [hnorm, Web.apiAuthScheme, Web.bearer?, Request.header?, Request.headerValues] using hapi
-  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, List.mem_map] at hmem
+  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
+    Web.browserSubRouter, Web.apiSubRouter] at hmem
   rcases hmem with ⟨ep', _, rfl⟩ | ⟨ep', _, rfl⟩
   · unfold SubRouter.mountEndpoint; dsimp only; unfold AuthScheme.verifyOk AuthScheme.extract; rw [hbrowser']; rfl
   · unfold SubRouter.mountEndpoint; dsimp only; unfold AuthScheme.verifyOk AuthScheme.extract; rw [hapi']; rfl
@@ -47,8 +47,8 @@ theorem router_protected (config : Config) (s : Web.Settings) :
     ∀ ep ∈ (Web.router config s).endpoints, ep.auth = .required ↔
       ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
         "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"] := by
-  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map]
+  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
+    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint]
   rintro _ (⟨ep, hep, rfl⟩ | ⟨ep, hep, rfl⟩) <;>
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hep <;>
     rcases hep with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
@@ -93,12 +93,12 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
     ((Web.router config s).decide req).isDone = true := by
   rw [browserAuth_authenticate_eq_extract] at hfail
   refine Router.forall_mutating_routes (Web.router config s) req hmut fun ep hmem hmatch => ?_
-  have hnorm : (Web.router config s).normalizeReq req = req := by
-    simp [Web.router, Router.normalizeReq, Router.of, TrailingSlashPolicy.normalize]
+  have hnorm : (Web.router config s).normalizeReq req = req := 
+    Router.normalizeReq_strict _ req
   rw [hnorm] at hmatch ⊢
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map] at hmem
+  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
+    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint] at hmem
   rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', _, rfl⟩
   · dsimp only at hmatch ⊢
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hep'
@@ -165,8 +165,8 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
     RouteM.CommandsHold (fun c => c.name = a.user.name) ((Web.router config s).decide req) := by
   obtain ⟨rest, hstripReq⟩ := Option.isSome_iff_exists.mp hapi
   have hpathReq : req.path = "api" :: rest := (stripPrefix_eq_some ["api"] req.path rest).mp hstripReq
-  have hnorm : (Web.router config s).normalizeReq req = req := by
-    simp [Web.router, Router.normalizeReq, Router.of, TrailingSlashPolicy.normalize]
+  have hnorm : (Web.router config s).normalizeReq req = req := 
+    Router.normalizeReq_strict _ req
   have hproxy : (Web.router config s).proxy = {} := rfl
   refine Router.commands_allowed (Web.router config s) req (fun c => c.name = a.user.name)
     fun ep hmem eff hrun => ?_
@@ -176,8 +176,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
       ep.run {} r = some eff →
       RouteM.CommandsHold (fun c => c.name = a.user.name) eff := by
     intro r hrpath hrauth hrun'
-    simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
-      SubRouter.mount, List.mem_map] at hmem
+    simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount] at hmem
     rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', hep', rfl⟩
     · refine mounted_run_commandsHold (Web.browserSubRouter config s) ep' _ hrun'
         fun rest' fn ctx auth' hst _ hm => ?_
@@ -232,15 +231,15 @@ private theorem router_subPreflight_none (config : Config) (s : Web.Settings) (r
   unfold Router.subPreflight?
   rw [List.findSome?_eq_none_iff]
   intro ep hmem
-  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map] at hmem
+  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
+    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint] at hmem
   rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> simp
 
 private theorem router_endpoint_rateLimit_none (config : Config) (s : Web.Settings)
     {ep : MountedEndpoint RookeryDb RookeryError Cmd}
     (hmem : ep ∈ (Web.router config s).endpoints) : ep.rateLimit = none := by
-  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
-    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map] at hmem
+  simp only [Web.router, Router.mem_of_cons, Router.mem_of_nil, or_false, SubRouter.mem_mount,
+    Web.browserSubRouter, Web.apiSubRouter, SubRouter.mountEndpoint] at hmem
   rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
 
 private theorem send_eq_execProgram (config : Config) (s : Web.Settings)
@@ -249,26 +248,11 @@ private theorem send_eq_execProgram (config : Config) (s : Web.Settings)
     let baseReq : Http.Request :=
       { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms }
     (lb.send req).2 = (lb.execProgram ((Web.router config s).decide (Router.prepareRequest baseReq))).2 := by
-  cases lb
-  dsimp only at hrouter
-  subst hrouter
   intro baseReq
-  have hrl : (Web.router config s).rateLimit = none := rfl
-  have hcors : (Web.router config s).cors = none := rfl
-  have hts : ∀ r, ((Web.router config s).trailingSlash).redirectTarget? r = none := fun _ => rfl
-  unfold Loopback.send Router.decide Router.route Loopback.checkSubRateLimit
-  dsimp only [baseReq]
-  rw [hrl]
-  dsimp only
-  rw [Router.prepareRequest_lowercaseHeaders, hcors, hts, router_subPreflight_none config s]
-  dsimp only [Option.bind, Option.map]
-  cases hf : (Web.router config s).findEndpoint _ with
-  | none => rfl
-  | some pair =>
-    rcases pair with ⟨ep, eff⟩
-    have hmem := (Router.findEndpoint_mem (Web.router config s) _ hf).1
-    dsimp only [Option.map]
-    rw [router_endpoint_rateLimit_none config s hmem]
+  have hsend := Loopback.send_eq_execProgram lb req
+    (hrouter ▸ Router.subRoutersDistinct_of_routesDisjoint (router_routesDisjoint config s))
+    (hrouter ▸ rfl) (fun ep hmem => router_endpoint_rateLimit_none config s (hrouter ▸ hmem))
+  rw [hsend, hrouter]
 
 private theorem read_mapResponse_bind_answer
     (maxChunks : Nat)

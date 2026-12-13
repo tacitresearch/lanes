@@ -348,4 +348,10 @@ theorem placeOrder_refuses (key : String) (order amount : Int64) {m : Moment} {d
   simp [hkp, hnk, refusedEntry, placedEntry]
   exact fun _ h h' => absurd h' h
 
+/-- No two routes answer one request or share a name, and the sub-router's name is its own: what a
+server checks before it starts, proved, so a route or a sub-router copied under a name already
+there does not build. -/
+theorem router_routesDisjoint (config : Config) (s : Web.Settings) :
+    (Web.router config s).routesDisjoint = true := rfl
+
 end Shop

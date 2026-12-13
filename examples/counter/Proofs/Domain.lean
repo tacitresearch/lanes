@@ -122,19 +122,24 @@ theorem Web.count_shows (db : CounterDb) :
   cases readCount.runQuery _ db <;> simp [Loopback.evalOffload, Response.html, Response.ofText]
 
 open Lanes.Http in
+/-- **No two routes answer one request or share a name, and the sub-router's name is its own**:
+what a server checks before it starts, proved, so a route or a sub-router copied under a name
+already there does not build. -/
+theorem Web.router_routesDisjoint (origin : String) : (Web.router origin).routesDisjoint = true := rfl
+
+open Lanes.Http in
 /-- **Every state-changing request needs the same origin**: whatever its path, a request of a
 mutating method that fails `sameOrigin origin` is answered without a query or a transaction. -/
 theorem Web.router_enforces_csrf (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
     ((Web.router origin).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
-  have hnorm : (Web.router origin).normalizeReq req = req := by
-    simp [Web.router, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
-  rw [hnorm] at hmatch ⊢
-  simp only [Web.router, Router.of, Web.subRouter, SubRouter.mount, List.flatMap_cons, List.flatMap_nil,
-    List.append_nil, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rw [Router.normalizeReq_strict (Web.router origin) req] at hmatch ⊢
+  simp only [Web.router, Router.mem_of, exists_eq_left, SubRouter.mem_mount, Web.subRouter,
+    List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  rcases hmem with rfl | rfl | rfl | rfl
+  obtain ⟨e, he, rfl⟩ := hmem
+  rcases he with rfl | rfl | rfl | rfl
   · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
   · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
@@ -162,17 +167,17 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
       | exact absurd rfl hne
       | simp [req, Http.Router.findEndpoint,
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
-          Web.router, Http.Router.of, Web.subRouter, SubRouter.mount,
+          Web.router, Web.subRouter, SubRouter.mount,
           Endpoint.readAnon, Endpoint.writeAnon, Endpoint.read, Endpoint.write,
           Endpoint.static, Static.serve, hcss,
           Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
-    (by simp [Web.router, Http.Router.of])
-    (by simp [Web.router, Http.Router.of, TrailingSlashPolicy.redirectTarget?])
-    (by simp [Http.Router.subPreflight?, Web.router, Http.Router.of, Web.subRouter, SubRouter.mount])
+    (by simp [Web.router])
+    (by simp [Web.router, TrailingSlashPolicy.redirectTarget?])
+    (by simp [Http.Router.subPreflight?, Web.router, Web.subRouter, SubRouter.mount])
   refine ⟨_, hdec, ?_⟩
-  simp only [Cors.applyOpt, Web.router, Http.Router.of]
+  simp only [Cors.applyOpt, Web.router, Http.Router.of_cors, Http.Router.of_onMethodNotAllowed]
   unfold defaultMethodNotAllowed Http.formatError
   split <;> rfl
 

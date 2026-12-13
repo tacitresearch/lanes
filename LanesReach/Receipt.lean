@@ -254,12 +254,21 @@ private def routesOf (c : Name) (sub : Bool) : MetaM (Option (List RouteLine)) :
   let info ← getConstInfo c
   Meta.forallTelescope info.type fun args _ => do
     let router := mkAppN (← mkConstWithLevelParams c) args
-    let endpoints ← if sub then
-        field? (← Meta.mkAppM `Lanes.Http.SubRouter.mount #[router]) `endpoints
-      else field? router `endpoints
-    let some endpoints := endpoints | return none
-    let some elems ← listOf 4096 endpoints | return none
-    return some (← elems.mapM routeOf)
+    if sub then
+      let some endpoints ← field? (← Meta.mkAppM `Lanes.Http.SubRouter.mount #[router]) `endpoints
+        | return none
+      let some elems ← listOf 4096 endpoints | return none
+      return some (← elems.mapM routeOf)
+    else
+      -- A router holds its sub-routers mounted: its routes are theirs, in the order listed.
+      let some subs ← field? router `subs | return none
+      let some subs ← listOf 4096 subs | return none
+      let mut routes := []
+      for mounted in subs do
+        let some endpoints ← field? mounted `endpoints | return none
+        let some elems ← listOf 4096 endpoints | return none
+        routes := routes ++ (← elems.mapM routeOf)
+      return some routes
 
 /-- The auth scheme a router's definition gives where it builds a sub-router, by the head of the
 term: a definition's name, or the default scheme, which logs no request in. -/

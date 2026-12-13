@@ -246,12 +246,18 @@ validates the callback ticket purely (`Callback.validate`), claims `ticket.state
 `claimState` (`TxnM`) *before* exchanging the authorization code via modelled `OAuth.Call`
 (`Handler.call`), clears the binding cookie, and delegates session creation / redirect to
 `onSignedIn` (or refusal rendering to `onRefused`). Compose into a wider call algebra with
-`SubRouter.mapCall`. -/
+`SubRouter.mapCall`.
+
+Its `name`, the sub-router's identity in a router and the stem of its two endpoints' names
+(`<name>.begin`, `<name>.callback`), defaults to `prefixSegs` joined by `/`, which no segment
+holds (`Http.Segment.Clean`), so sign-ins at different prefixes have different names; with no
+prefix it is `cfg.pathPrefix`. Give `name` where two would still coincide: a server does not start
+on two sub-routers of one name. -/
 def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (cfg : SignIn.Config)
     (prefixSegs : List String := ["sign-in"])
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
-    (name : String := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs)
+    (name : String := if prefixSegs.isEmpty then cfg.pathPrefix else "/".intercalate prefixSegs)
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
     (onSignedIn : String → Identity → Http.Ctx Unit →
@@ -259,14 +265,13 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (onRefused : String → Refusal → Http.Ctx Unit → Http.Response :=
       fun _ why _ => refusedResponse why) :
     Http.SubRouter S E Cmd Unit Unit Call CallReply :=
-  let baseName := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs
   let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
   { name
     prefixSegs
     prefixClean
     endpoints := [
-      Http.Endpoint.read s!"{baseName}.begin" (Http.Route.get .slug) .anon policy
+      Http.Endpoint.read s!"{name}.begin" (Http.Route.get .slug) .anon policy
         fun slug () ctx () =>
           match cfg.providers.find? (·.1.name == slug.text) with
           | none => .done (Http.Response.text "not found\n" 404)
@@ -274,7 +279,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
             let seed ← Http.RouteM.randomBytes 32
             let (url, ticket) := OAuth.begin cfg.settings cfg.key p c ctx.request.arrived_ms seed.val
             return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
-      Http.Endpoint.writeGet s!"{baseName}.callback"
+      Http.Endpoint.writeGet s!"{name}.callback"
         (Http.Route.get (Http.Path.post .slug "callback")) .anon policy
         fun slug () ctx () =>
           match cfg.providers.find? (·.1.name == slug.text) with

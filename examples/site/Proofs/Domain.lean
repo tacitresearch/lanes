@@ -17,19 +17,24 @@ theorem prefs_roundtrip (keys : Auth.Keys) (now_s : Nat) (prefs : SessionPrefs) 
   rw [unboxPrefs?, boxPrefs, Auth.unbox?_box keys prefsPurpose hlt prefs.encode prefsScope]
   exact hdec
 
+/-- No two routes of the site answer one request or share a name, and its sub-router's name is
+its own: what a server checks before it starts, proved, so a route or a sub-router copied under a
+name already there does not build. -/
+theorem router_routesDisjoint (keys : Auth.Keys) (origin : String) :
+    (router keys origin).routesDisjoint = true := rfl
+
 /-- Every state-changing request failing `sameOrigin origin` is answered immediately without
 invoking any handler. -/
 theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
     ((router keys origin).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
-  have hnorm : (router keys origin).normalizeReq req = req := by
-    simp [router, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
-  rw [hnorm] at hmatch ⊢
-  simp only [router, Router.of, subRouter, SubRouter.mount, List.flatMap_cons, List.flatMap_nil,
-    List.append_nil, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rw [Router.normalizeReq_strict (router keys origin) req] at hmatch ⊢
+  simp only [router, Router.mem_of, exists_eq_left, SubRouter.mem_mount, subRouter,
+    List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  rcases hmem with rfl | rfl | rfl | rfl | rfl
+  obtain ⟨e, he, rfl⟩ := hmem
+  rcases he with rfl | rfl | rfl | rfl | rfl
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.home, Route.get, hne] at hmatch
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.about, Route.get, hne] at hmatch
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.post, Route.get, hne] at hmatch
@@ -85,7 +90,9 @@ theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs
     simp [ha, base]
   have hget := Router.prepareRequest_get base hm
   unfold Loopback.send
-  dsimp only
+  rw [show lb.router.subRoutersDistinct = true from
+    Router.subRoutersDistinct_of_routesDisjoint (router_routesDisjoint keys origin)]
+  dsimp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [hbase]
   have hrate : (Loopback.ofUnit (C := Empty) (A := Empty) (router keys origin)).router.rateLimit = none := rfl
   simp only [hrate, Router.prepareRequest_lowercaseHeaders]

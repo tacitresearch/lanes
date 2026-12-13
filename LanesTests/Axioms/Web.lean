@@ -1310,11 +1310,20 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.of_endpoints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.of_endpoints
 
+/-- info: 'Lanes.Http.Router.mem_of_cons' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.mem_of_cons
+
+/-- info: 'Lanes.Http.Router.mem_of_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.mem_of_nil
+
+/-- info: 'Lanes.Http.Router.of_subRouters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.of_subRouters
+
 /-- info: 'Lanes.Http.Router.pairwise_of_subRoutersDistinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.pairwise_of_subRoutersDistinct
 
-/-- info: 'Lanes.Http.Router.of_subRouter_ne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Router.of_subRouter_ne
+/-- info: 'Lanes.Http.Router.subRouter_ne_of_subRoutersDistinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.subRouter_ne_of_subRoutersDistinct
 
 /-- info: 'Lanes.Http.Router.subRoutersDistinct_of_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.subRoutersDistinct_of_routesDisjoint
@@ -1334,6 +1343,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Loopback.send_eq_execProgram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.send_eq_execProgram
+
+/-- info: 'Lanes.Http.Loopback.send_of_not_subRoutersDistinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.send_of_not_subRoutersDistinct
 
 -- Lanes.Web.Http.LiveWireSound
 /-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/

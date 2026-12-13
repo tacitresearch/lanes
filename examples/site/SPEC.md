@@ -32,6 +32,11 @@ Commands (the top-level write transactions):
   ∀ (keys : Lanes.Auth.Keys) (now_s : Nat) (prefs : Site.Web.SessionPrefs),
     Eq (Site.Web.unboxPrefs? keys now_s (Site.Web.boxPrefs keys now_s prefs)) (Option.some prefs)
   ```
+- `Site.Web.router_routesDisjoint`: No two routes of the site answer one request or share a name, and its sub-router's name is …
+  ```lean
+  ∀ (keys : Lanes.Auth.Keys) (origin : String),
+    Eq (Lanes.Http.Router.routesDisjoint (Site.Web.router keys origin)) Bool.true
+  ```
 - `Site.Web.router_enforces_csrf`: Every state-changing request failing `sameOrigin origin` is answered immediately without …
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String) (req : Lanes.Http.Request),

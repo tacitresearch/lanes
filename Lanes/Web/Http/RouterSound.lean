@@ -111,7 +111,7 @@ theorem _root_.Lanes.Http.SubRouter.mem_mount {U Env Cred : Type}
 
 /-- **The endpoints of `Router.of subs`** are those of the sub-routers listed. For a fact about
 every endpoint, `forall_mem_of` takes it of each sub-router's. -/
-theorem mem_of (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
+@[simp] theorem mem_of (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
     (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
     (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool))
     (ep : MountedEndpoint S E Cmd C A) :
@@ -972,22 +972,71 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
     | error err => rcases err with ⟨_, _⟩; rfl
   exact router.decide_link sub _ route a req hdisj hmem hmethod hpath hnotOpt hmatch
 
-/-- The endpoints of `Router.of subs` are those of `subs`, and its sub-routers' names theirs, in
-the order listed. -/
-@[simp] theorem of_endpoints (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
-    (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
-    (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool)) :
+/-! ### `Router.of`: what it gives, for `simp` -/
+
+section Of
+
+variable (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
+  (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
+  (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool))
+
+/-- The endpoints of `Router.of subs` are those of `subs`, in the order listed. -/
+@[simp] theorem of_endpoints :
     (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints
-        = subs.flatMap (·.endpoints)
-      ∧ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).subRouters
-        = subs.map (·.name) := ⟨rfl, rfl⟩
+      = subs.flatMap (·.endpoints) := rfl
+
+/-- The sub-routers' names of `Router.of subs` are those of `subs`, in the order listed. -/
+@[simp] theorem of_subRouters :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).subRouters
+      = subs.map (·.name) := rfl
+
+@[simp] theorem of_proxy :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).proxy = proxy := rfl
+
+@[simp] theorem of_trailingSlash :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).trailingSlash
+      = trailingSlash := rfl
+
+@[simp] theorem of_cors :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).cors = cors := rfl
+
+@[simp] theorem of_rateLimit :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).rateLimit = rateLimit := rfl
+
+@[simp] theorem of_liveCheckSession :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).liveCheckSession
+      = liveCheckSession := rfl
+
+/-- The endpoints of a router of no sub-router: none. -/
+theorem mem_of_nil (ep : MountedEndpoint S E Cmd C A) :
+    ep ∈ (Router.of [] proxy trailingSlash cors rateLimit liveCheckSession).endpoints ↔ False := by
+  simp
+
+/-- The endpoints of `Router.of (sub :: subs)`: the first sub-router's, then the rest's. With
+`mem_of_nil` and `SubRouter.mem_mount`, `simp` turns membership in a router's endpoints into one
+case for each sub-router, without unfolding `Router.of`. -/
+theorem mem_of_cons (sub : Mounted S E Cmd C A) (ep : MountedEndpoint S E Cmd C A) :
+    ep ∈ (Router.of (sub :: subs) proxy trailingSlash cors rateLimit liveCheckSession).endpoints ↔
+      ep ∈ sub.endpoints ∨
+        ep ∈ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints := by
+  simp
+
+@[simp] theorem of_notFound :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).notFound
+      = fun req => Http.formatError req 404 "not found" := rfl
+
+@[simp] theorem of_onMethodNotAllowed :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).onMethodNotAllowed
+      = defaultMethodNotAllowed := rfl
+
+end Of
 
 /-- What a server checks of a router before it starts, and `routesDisjoint` holds of: any two
-sub-routers listed have different names, so neither's rate limit counts in the other's bucket,
-whatever their prefixes and their order. -/
+sub-routers listed have different names, whatever their prefixes and their order. -/
 theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A}
     (h : router.subRoutersDistinct = true) : router.subRouters.Pairwise (· ≠ ·) := by
-  unfold subRoutersDistinct at h
+  simp only [subRoutersDistinct, Bool.and_eq_true] at h
+  replace h := h.1
   generalize router.subRouters = names at h
   induction names with
   | nil => exact .nil
@@ -995,24 +1044,22 @@ theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A}
     simp only [distinctNames, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at h
     exact .cons (fun b hb e => h.1 b hb e.symm) (ih h.2)
 
-/-- **Sub-routers of different names have different buckets**: in `Router.of subs` whose names
-are distinct, where each of `subs` holds its endpoints under its own name, as every
-`SubRouter.mount` does (`SubRouter.mount_subRouter`), no endpoint of one has the bucket key of an
-endpoint of another. -/
-theorem of_subRouter_ne {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
-    {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
-    {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
-    (hown : ∀ sub ∈ subs, ∀ ep ∈ sub.endpoints, ep.subRouter = sub.name)
-    (hdistinct :
-      (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).subRoutersDistinct = true) :
-    subs.Pairwise fun a b => ∀ ea ∈ a.endpoints, ∀ eb ∈ b.endpoints, ea.subRouter ≠ eb.subRouter := by
-  have hnames : (subs.map (·.name)).Pairwise (· ≠ ·) := pairwise_of_subRoutersDistinct hdistinct
+/-- **Each sub-router has a bucket of its own**: in a router that passes the check a server makes
+before it starts, no endpoint of one sub-router has the bucket key of an endpoint of another. The
+check reads the sub-routers the router holds, so this is of every router that passes it. -/
+theorem subRouter_ne_of_subRoutersDistinct {router : Router S E Cmd C A}
+    (h : router.subRoutersDistinct = true) :
+    router.subs.Pairwise fun a b =>
+      ∀ ea ∈ a.endpoints, ∀ eb ∈ b.endpoints, ea.subRouter ≠ eb.subRouter := by
+  have hnames : (router.subs.map (·.name)).Pairwise (· ≠ ·) := pairwise_of_subRoutersDistinct h
   rw [List.pairwise_map] at hnames
-  have hmem : subs.Pairwise fun a b => a ∈ subs ∧ b ∈ subs ∧ a.name ≠ b.name :=
+  simp only [subRoutersDistinct, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
+  have hown := h.2
+  have hmem : router.subs.Pairwise fun a b => a ∈ router.subs ∧ b ∈ router.subs ∧ a.name ≠ b.name :=
     List.pairwise_iff_forall_sublist.mpr fun {a b} hab =>
       ⟨hab.subset (by simp), hab.subset (by simp), List.pairwise_iff_forall_sublist.mp hnames hab⟩
-  exact hmem.imp fun {a b} ⟨ha, hb, hne⟩ ea hea eb heb h =>
-    hne ((hown a ha ea hea).symm.trans (h.trans (hown b hb eb heb)))
+  exact hmem.imp fun {a b} ⟨ha, hb, hne⟩ ea hea eb heb heq =>
+    hne ((hown a ha ea hea).symm.trans (heq.trans (hown b hb eb heb)))
 
 theorem subRoutersDistinct_of_routesDisjoint {router : Router S E Cmd C A}
     (h : router.routesDisjoint = true) : router.subRoutersDistinct = true := by

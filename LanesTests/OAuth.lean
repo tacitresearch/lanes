@@ -491,7 +491,7 @@ def edgeTests : List (String × Bool) :=
         && matched { method := .get, path := ["sign-in"] } == none),
     ("oauth edge: two sign-ins at two prefixes are two sub-routers of two names, and a router takes both",
       let two := twoSignIns { providers := [(oidc, client)], key }
-      two.subRouters == ["sign-in", "admin.sign-in"] && two.subRoutersDistinct && two.routesDisjoint
+      two.subRouters == ["sign-in", "admin/sign-in"] && two.subRoutersDistinct && two.routesDisjoint
         && rtr.subRouters == ["root", "sign-in"] && rtr.routesDisjoint),
     ("oauth edge: the redirect sets a __Host- cookie, HttpOnly, Lax, Secure, and over plain HTTP no prefix",
       let response := beginResponse "lanes-sign-in" true {} "https://x" "v"

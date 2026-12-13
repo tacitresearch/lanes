@@ -293,7 +293,7 @@ theorem appRouter_send (req : Request) :
     (startNotesLb appRouter).send req = (startNotesLb appRouter).execProgram
       (appRouter.decide (Router.prepareRequest
         { req with arrived_ms := if req.arrived_ms == 0 then 200_000 else req.arrived_ms })) :=
-  Loopback.send_eq_execProgram _ req rfl appRouter_noRateLimit
+  Loopback.send_eq_execProgram _ req rfl rfl appRouter_noRateLimit
 
 def lbGet (lb : NotesLoopback) (r : Route α Unit) (a : α)
     (headers : List (String × String) := []) : NotesLoopback × Response :=
@@ -463,9 +463,10 @@ theorem ownedRouter_commands_allowed (req : Request) :
     fun x => by cases x; rfl
   intro ep hmem eff hrun
   rw [hnorm] at hrun
-  simp only [ownedRouter, Router.of, ownedSub, SubRouter.mount, List.flatMap_cons, List.flatMap_nil,
-    List.append_nil, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
-  rcases hmem with rfl | rfl | rfl
+  simp only [ownedRouter, Router.mem_of, exists_eq_left, SubRouter.mem_mount, ownedSub,
+    List.mem_cons, List.not_mem_nil, or_false] at hmem
+  obtain ⟨e, he, rfl⟩ := hmem
+  rcases he with rfl | rfl | rfl
   · rcases hrun with hd | ⟨_, hd⟩
     · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip req] at hd
@@ -853,8 +854,8 @@ def subRouterNameTests : List (String × Bool) :=
     bucketsOf listed == [("one", "a"), ("two", "b")] && bucketsOf swapped == [("two", "b"), ("one", "a")]
       && statuses listed == [200, 200] && statuses swapped == [200, 200]
       && listed.subRoutersDistinct && swapped.subRoutersDistinct
-      -- Two of one name would share a bucket, which is why a server does not start on them.
-      && statuses twice == [200, 429] && twice.subRouters == ["a", "a"]
+      -- Two of one name would share a bucket: no server starts on them, and Loopback serves nothing.
+      && statuses twice == [500, 500] && twice.subRouters == ["a", "a"]
       && !twice.subRoutersDistinct && !twice.routesDisjoint
       && twice.repeatedSubRouters == ["a"] && listed.repeatedSubRouters == []
       && (Router.of [(sub "a" one).mount, (sub "b" two).mount, (sub "b" one).mount, (sub "a" two).mount,
@@ -1692,7 +1693,7 @@ where
           origins := .allowList ["https://live.example"] (credentials := true)
           allowMethods := [.get, .post]
           allowHeaders := ["content-type"] }
-        let r : Router Unit String (TxnM Unit String) := { Router.of [] with cors := some corsCfg }
+        let r : Router Unit String (TxnM Unit String) := Router.of [] (cors := some corsCfg)
         let cfg : Serving.Config Unit String (TxnM Unit String) := {
           router := r, cores := 1, live := true, liveOffCore := false
           script := fun _ => none, watches := true }

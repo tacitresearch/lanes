@@ -558,6 +558,11 @@ Commands (the top-level write transactions):
                     (∀ (k : String), Ne k key → Eq (db'.placed.get k) (db.placed.get k))))))
           m db
   ```
+- `Shop.router_routesDisjoint`: No two routes answer one request or share a name, and the sub-router's name is its own: what a …
+  ```lean
+  ∀ (config : Shop.Config) (s : Shop.Web.Settings),
+    Eq (Lanes.Http.Router.routesDisjoint (Shop.Web.router config s)) Bool.true
+  ```
 
 ## 5. The application's propositions those statements name
 - `Shop.IsRequest`: The transaction is a router command of the shop's (`Cmd`: an order placed or a webhook).
