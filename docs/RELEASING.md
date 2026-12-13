@@ -37,8 +37,9 @@ A module is stable or experimental.
 - Stable: changes follow the deprecation rule above.
 - Experimental: may change or go in any minor release, without deprecation.
 
-A module is experimental when its `/-! -/` header has the line `Stability: experimental`; a
-module without that line is stable. `lanes lint` does not check this yet.
+Until 1.0.0 every module is experimental. From 1.0.0 on, a module is stable when its `/-! -/`
+header has the line `Stability: stable`, and experimental without it. `lanes lint` does not check
+this yet.
 
 ## Checklist
 

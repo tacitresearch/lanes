@@ -21,7 +21,8 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
 - **Before calling a task done:** Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`,
   `lake exe lanes lint`, `lake exe lanesReach --names`, and the tests of `scripts/`. When core APIs
   change, also build and test every package in `examples/*` (plus
-  `lake exe lanesReach --app examples/<name>`) **and** build `bench/` (`lake build --wfail` in
+  `lake exe lanesReach --app examples/<name>`; a plain `lake test` there skips the PostgreSQL
+  tests, so run `LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`) **and** build `bench/` (`lake build --wfail` in
   `bench/`). Run `lake exe lanes lint --fix` to update
   `TRUST.md` line counts — never edit them or `.lake/build` by hand.
 - **Templates, oracles, & HTTP tests:** After editing the `lanes new` project templates, run
@@ -67,7 +68,8 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
   old code rather than layering workarounds). Delete replaced APIs and move their theorems in the
   same PR — never leave two parallel ways to write the same thing, and **every new database,
   router, or model combinator must ship with its weakest-precondition simp lemmas and soundness
-  theorems**.
+  theorems**. A library feature no example uses is not thereby dead: judge it by its reach
+  downstream, not by example coverage.
 
 ## Silent Lean Traps & Proof Discipline
 
