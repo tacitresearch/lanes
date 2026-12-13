@@ -1271,6 +1271,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.mem_mount
 
+/-- info: 'Lanes.Http.Router.forall_mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.forall_mem_mount
+
 /-- info: 'Lanes.Http.Router.decide_of_findEndpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_of_findEndpoint
 

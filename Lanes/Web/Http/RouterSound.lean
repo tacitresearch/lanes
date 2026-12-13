@@ -110,15 +110,26 @@ theorem _root_.Lanes.Http.SubRouter.mem_mount {U Env Cred : Type}
     ep ∈ sub.mount mountKey ↔ ∃ e ∈ sub.endpoints, sub.mountEndpoint mountKey e = ep :=
   List.mem_map
 
-/-- **The endpoints after `Router.mount`** are the router's and the sub-router's: a fact about
-every endpoint of a router built by `mount` needs no unfolding of `mount` and no position in the
-list. -/
+/-- **The endpoints after `Router.mount`** are the router's and the sub-router's, under the mount
+key `mount` gives them. For a fact about every endpoint, `forall_mem_mount` hides the key. -/
 theorem mem_mount {U Env Cred : Type} (router : Router S E Cmd C A)
     (sub : SubRouter S E Cmd U Env C A Cred) (ep : MountedEndpoint S E Cmd C A) :
     ep ∈ (router.mount sub).endpoints ↔
       ep ∈ router.endpoints ∨ ∃ e ∈ sub.endpoints, sub.mountEndpoint
         s!"{router.endpoints.length}:{"/" ++ "/".intercalate sub.prefixSegs}" e = ep := by
   simp only [mount, List.mem_append, SubRouter.mem_mount]
+
+/-- **A fact of every endpoint after `Router.mount`**, from the router's endpoints and from the
+sub-router's under any mount key: the key `mount` chose does not appear. -/
+theorem forall_mem_mount {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) {P : MountedEndpoint S E Cmd C A → Prop}
+    (hrouter : ∀ ep ∈ router.endpoints, P ep)
+    (hsub : ∀ key, ∀ e ∈ sub.endpoints, P (sub.mountEndpoint key e)) :
+    ∀ ep ∈ (router.mount sub).endpoints, P ep := by
+  intro ep hmem
+  rcases (mem_mount router sub ep).mp hmem with h | ⟨e, he, rfl⟩
+  · exact hrouter ep h
+  · exact hsub _ e he
 
 /-- `Router.mount` adds endpoints and changes no setting of the router. -/
 @[simp] theorem mount_trailingSlash {U Env Cred : Type} (router : Router S E Cmd C A)

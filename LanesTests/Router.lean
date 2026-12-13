@@ -267,10 +267,15 @@ def startNotesLb (router : Router NotesDb String (TxnM NotesDb String) RouterCal
 
 /-! ## A router built by `mount`, and a send as the run of its handler -/
 
-/-- A fact about every endpoint of `appRouter`, from `Router.mem_mount`: no unfolding of
-`Router.mount` or `SubRouter.mountEndpoint`, and no position in the list. -/
-theorem appRouter_noRateLimit {ep : MountedEndpoint NotesDb String (TxnM NotesDb String) RouterCall RouterReply}
-    (h : ep ∈ appRouter.endpoints) : ep.rateLimit = none := by
+/-- A fact about every endpoint of `appRouter`, from `Router.forall_mem_mount`: no unfolding of
+`Router.mount` or `SubRouter.mountEndpoint`, no mount key and no position in the list. -/
+theorem appRouter_noRateLimit :
+    ∀ ep ∈ appRouter.endpoints, ep.rateLimit = none :=
+  Router.forall_mem_mount _ _ (fun _ h => nomatch h) fun _ _ _ => rfl
+
+/-- The same endpoints, one by one (`Router.mem_mount`). -/
+theorem appRouter_mem {ep : MountedEndpoint NotesDb String (TxnM NotesDb String) RouterCall RouterReply}
+    (h : ep ∈ appRouter.endpoints) : ep.prefixSegs = (appSub authScheme).prefixSegs := by
   simp only [appRouter, Router.mem_mount, Router.empty, List.not_mem_nil, false_or] at h
   obtain ⟨_, -, rfl⟩ := h
   rfl
@@ -284,7 +289,7 @@ theorem appRouter_send (req : Request) :
     (startNotesLb appRouter).send req = (startNotesLb appRouter).execProgram
       (appRouter.decide (Router.prepareRequest
         { req with arrived_ms := if req.arrived_ms == 0 then 200_000 else req.arrived_ms })) :=
-  Loopback.send_eq_execProgram _ req rfl fun _ h => appRouter_noRateLimit h
+  Loopback.send_eq_execProgram _ req rfl appRouter_noRateLimit
 
 def lbGet (lb : NotesLoopback) (r : Route α Unit) (a : α)
     (headers : List (String × String) := []) : NotesLoopback × Response :=
