@@ -581,3 +581,16 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Wire.classifyShake_failed' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Postgres.Wire.classifyShake_failed
+
+-- Lanes.Services.Postgres.IO.CoreState
+/-- info: 'Lanes.Postgres.Core.afterCancel_no_retry' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Core.afterCancel_no_retry
+
+/-- info: 'Lanes.Postgres.Core.afterCancel_done' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Postgres.Core.afterCancel_done
+
+/-- info: 'Lanes.Postgres.Core.afterCancel_not' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Postgres.Core.afterCancel_not
+
+/-- info: 'Lanes.Postgres.Core.LineOf.poolable_cancelled' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Core.LineOf.poolable_cancelled

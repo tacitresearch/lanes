@@ -28,6 +28,8 @@ structure RetryState where
   attempt : Nat := 0
   started_ms : Nat := 0
   ids : List Int64 := []
+  /-- The caller gave the call up: an attempt of it that ends is not followed by another. -/
+  cancelled : Bool := false
   deriving DecidableEq, Repr
 
 /-- Outcome of deciding what to do after an attempt ends. -/

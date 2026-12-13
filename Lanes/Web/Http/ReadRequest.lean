@@ -156,6 +156,9 @@ structure Incoming where
   headOnly : Bool
   /-- The connection ends after the response. -/
   close : Bool
+  /-- An HTTP/1.0 request: its client reads no chunked body (RFC 9112, 6.1), and it is the
+  connection's last (`close`). -/
+  old : Bool := false
   deriving DecidableEq, Repr
 
 /-- The elements of a list-valued field (RFC 9110, 5.6.1), in lowercase. -/
@@ -384,6 +387,7 @@ def Head.incoming (head : Head) (body : ByteArray) : Incoming where
                headers := head.fields, body }
   headOnly := head.headOnly
   close := head.close
+  old := head.version == .http10
 
 /-- The request that starts at `pos`, read by the profile. -/
 def read (limits : Limits) (bytes : ByteArray) (pos : Nat) : Parsed Incoming :=

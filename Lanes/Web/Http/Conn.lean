@@ -83,6 +83,9 @@ structure Outflow where
   head : Request
   events : Bool
   close : Bool
+  /-- To an HTTP/1.0 client, which reads no chunked body: the parts are written as they are, and
+  the connection's close ends the body. -/
+  plain : Bool := false
   /-- What has come and is not written: the head at first, then the chunks of parts. -/
   pending : ByteArray
   /-- The number of the next pull, or of the one with the system. -/
@@ -163,6 +166,9 @@ structure Conn where
   /-- `100 Continue` was written for the request whose body is awaited, or its head does not ask
   for it. -/
   continued : Bool := false
+  /-- The number of the request an HTTP/1.0 client sent, the last the connection reads: a stream
+  that answers it is written plain (`Outflow.plain`). -/
+  old : Option Nat := none
   /-- A part was written that has not been sent: no stream asks for more until it has. -/
   unsent : Bool := false
   /-- The server stops or the client has left (`quiet`): a stream that opens later ends at once
@@ -243,6 +249,20 @@ def streamHead (close : Bool) (r : Response) (date : Option String := none) : By
 def lastChunk : ByteArray := "0\r\n\r\n".toUTF8
 
 def heartbeatChunk : ByteArray := Response.chunk Sse.heartbeat
+
+/-- The head of a response streamed to an HTTP/1.0 client: no transfer coding, and the
+connection closes after it, which is what ends its body. -/
+def plainHead (r : Response) (date : Option String := none) : ByteArray :=
+  (streamed true r date).headWire []
+
+/-- A part as a stream writes it: a chunk, or to an HTTP/1.0 client the bytes themselves. -/
+def Outflow.frame (o : Outflow) (bytes : ByteArray) : ByteArray :=
+  if o.plain then bytes else Response.chunk bytes
+
+/-- What ends a stream on the wire: the last chunk, or to an HTTP/1.0 client nothing, the
+connection's close ending the body. -/
+def Outflow.last (o : Outflow) : ByteArray :=
+  if o.plain then .empty else lastChunk
 
 variable (cfg : Config)
 
@@ -345,6 +365,7 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
       | .done incoming stop =>
         let (c', actions) := take now_ms fuel
           { c with pos := stop, need := 0, seen := .head {}
+                   old := if incoming.old then some (next c) else c.old
                    slots := c.slots ++ [.asked { incoming.request with body := .empty }
                      incoming.headOnly incoming.close]
                    reading := !incoming.close, continued := false, stage := .idle, since_ms := now_ms }
@@ -377,11 +398,13 @@ def Slot.stop : Slot → Slot
 /-- The slot of a request, `head` with its body left out, that the system answered with `r`: a
 streamed response if `r` opens one, else `r` as any other; after `quiet`, a stream ends as it
 opens, as `quiet` ends those open. -/
-def opening (head : Request) (headOnly close : Bool) (r : Response) (c : Conn) : Slot :=
+def opening (head : Request) (headOnly close : Bool) (r : Response) (c : Conn)
+    (plain : Bool := false) : Slot :=
   let slot := match Stream.mode? r with
     | some mode =>
       if !headOnly && streamable close r then
-        .stream { head, events := mode == .events, close, pending := streamHead close r c.date
+        .stream { head, events := mode == .events, close, plain
+                  pending := if plain then plainHead r c.date else streamHead close r c.date
                   after := head.header? "last-event-id" }
       else .ready (encode headOnly close r c.date)
     | none => .ready (encode headOnly close r c.date)
@@ -402,13 +425,13 @@ def pulled (now_ms seq index : Nat) (part : Stream.Part) (c : Conn) : Conn :=
             else if bytes.isEmpty then { o with again := some (now_ms + cfg.poll_ms) }
             else if o.events then
               let e := ({ data := (String.fromUTF8? bytes).getD "" } : Sse.Event).sanitize
-              { o with pending := o.pending ++ Response.chunk e.encode }
-            else { o with pending := o.pending ++ Response.chunk bytes }
+              { o with pending := o.pending ++ o.frame e.encode }
+            else { o with pending := o.pending ++ o.frame bytes }
           | .event raw =>
             let e := raw.sanitize
             if !o.events || cfg.part_max < e.data.utf8ByteSize then { o with state := .cut }
             else if e.id.isSome && e.id == o.after then { o with again := some (now_ms + cfg.poll_ms) }
-            else { o with pending := o.pending ++ Response.chunk e.encode, after := e.id.or o.after }
+            else { o with pending := o.pending ++ o.frame e.encode, after := e.id.or o.after }
           | .nothing => { o with again := some (now_ms + cfg.poll_ms) }
           | .finish => { o with state := .ended }
           | .cut => { o with state := .cut }
@@ -430,9 +453,10 @@ def flushStream (now_ms : Nat) (c : Conn) : Conn × List Action :=
       let o := if o.pending.isEmpty then o else { o with pending := .empty, wrote_ms := now_ms }
       match o.state with
       | .ended =>
-        ({ c with slots := rest, written := seq + 1, unsent := true
+        -- A plain stream writes nothing at its end, so nothing more is unsent.
+        ({ c with slots := rest, written := seq + 1, unsent := unsent || !o.plain
                   since_ms := if c.stage == .idle then now_ms else c.since_ms },
-          writes ++ [.write seq lastChunk])
+          writes ++ [.write seq o.last])
       | .cut =>
         ({ c with slots := .stream o :: rest, closed := true, reading := false, unsent },
           writes ++ [.close])
@@ -443,7 +467,7 @@ def flushStream (now_ms : Nat) (c : Conn) : Conn × List Action :=
             [.pull seq o.index o.head o.after])
         else if o.events && o.wrote_ms + cfg.heartbeat_ms ≤ now_ms then
           ({ c with slots := .stream { o with wrote_ms := now_ms } :: rest, unsent := true },
-            [.part seq heartbeatChunk])
+            [.part seq (o.frame Sse.heartbeat)])
         else ({ c with slots := .stream o :: rest }, [])
     | _ => (c, [])
 
@@ -486,7 +510,8 @@ def answer (seq : Nat) (r : Response) (c : Conn) : Conn :=
   if c.written ≤ seq then
     match c.slots[seq - c.written]? with
     | some (.asked head headOnly close) =>
-      { c with slots := c.slots.set (seq - c.written) (opening head headOnly close r c) }
+      { c with slots := c.slots.set (seq - c.written)
+                 (opening head headOnly close r c (c.old == some seq)) }
     | some (.ready _) | some (.stream _) | none => c
   else c
 
