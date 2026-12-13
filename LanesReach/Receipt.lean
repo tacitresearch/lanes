@@ -155,15 +155,18 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
       return (← Meta.ppExpr e).pretty (width := 100)
   return (← runMeta env act).getD (toString e)
 
-/-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type (excluding
-`Lanes.*` framework definitions so the human sees their own application invariants). -/
+/-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type, and any
+definition of the application's own proofs (`Proofs.*`), such as a list a statement compares
+with, whose body the receipt would otherwise not show (excluding `Lanes.*` framework definitions
+so the human sees their own application invariants). -/
 private def referencedInvariants (facts : Facts) (thmType : Expr) : List Name :=
   let consts := thmType.foldConsts (#[] : Array Name) fun c acc =>
     if acc.contains c then acc else acc.push c
   consts.toList.filter fun c =>
     match moduleOf facts.env c with
     | some m =>
-      m.getRoot != `Lanes && m.getRoot != `LanesTests && facts.proposition c &&
+      m.getRoot != `Lanes && m.getRoot != `LanesTests &&
+        (facts.proposition c || (m.getRoot == `Proofs && !c.isInternalDetail)) &&
         match facts.env.find? c with
         | some (.defnInfo _) => true
         | _ => false

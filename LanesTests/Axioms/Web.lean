@@ -136,6 +136,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Rows.Failures.auto_unlock_after_window' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Failures.auto_unlock_after_window
 
+/-- info: 'Lanes.Auth.Rows.Sessions.holder_runQuery_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.holder_runQuery_congr
+
 -- Lanes.Web.Auth.Token
 /-- info: 'Lanes.Auth.verify_sign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.verify_sign
@@ -1424,12 +1427,57 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.SubRouter.mount_subRouter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.SubRouter.mount_subRouter
 
+/-- info: 'Lanes.Http.Router.auth_required_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.auth_required_iff
+
+/-- info: 'Lanes.Http.SubRouter.csrf_of_mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.csrf_of_mem_mount
+
+/-- info: 'Lanes.Http.SubRouter.mountEndpoint_commandsHold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.mountEndpoint_commandsHold
+
+/-- info: 'Lanes.Http.Router.subPreflight?_none_of_ne_options' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.subPreflight?_none_of_ne_options
+
+/-- info: 'Lanes.Http.PathPat.accepts_prefixWild' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.PathPat.accepts_prefixWild
+
+/-- info: 'Lanes.Http.MountedEndpoint.method_of_matchesReq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.MountedEndpoint.method_of_matchesReq
+
+/-- info: 'Lanes.Http.MountedEndpoint.matchesReq_eq_false_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.MountedEndpoint.matchesReq_eq_false_of_disjoint
+
+/-- info: 'Lanes.Http.SubRouter.mountEndpoint_mem_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.mountEndpoint_mem_of
+
+/-- info: 'Lanes.Http.SubRouter.stripPrefix_of_matchesReq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.stripPrefix_of_matchesReq
+
+/-- info: 'Lanes.Http.AuthScheme.verifyOk_of_verify_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.verifyOk_of_verify_none
+
+/-- info: 'Lanes.Http.AuthScheme.verifyOk_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.verifyOk_congr
+
+/-- info: 'Lanes.Http.AuthScheme.authenticate_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.authenticate_congr
+
+/-- info: 'Lanes.Http.AuthScheme.authenticate_eq_extract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.authenticate_eq_extract
+
 -- Lanes.Web.Http.Router.LoopbackSound
 /-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr
 
 /-- info: 'Lanes.Http.Loopback.live_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.live_congr
+
+/-- info: 'Lanes.Http.Loopback.read_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential
+
+/-- info: 'Lanes.Http.Loopback.AnswersPure.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.AnswersPure.runQuery_eq
 
 /-- info: 'Lanes.Http.Router.route_endpoint_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.route_endpoint_mem

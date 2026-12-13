@@ -167,11 +167,24 @@ Commands (the top-level write transactions):
   ```
 
 ## 5. The application's propositions those statements name
+- `Shelf.requestOwner`: The member a request is made as (specification helper).
+  ```lean
+  fun x ↦
+    Shelf.requestOwner.match_1 (fun x ↦ Shelf.Member) x (fun who at_s ↦ who) (fun who at_s ↦ who)
+      (fun who file size ↦ who) fun who file ↦ who
+  ```
 - `Shelf.UploadsKeyed`: Every upload row is stored under its own `(owner, id)` primary key.
   ```lean
   fun db ↦
     ∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
       Eq (db.uploads.get k) (Option.some u) → Eq { fst := u.owner, snd := u.id } k
+  ```
+- `Shelf.shelfOf`: The uploads `onShelf` reads from a database (specification helper).
+  ```lean
+  fun config db ↦
+    (Shelf.ShelfDb.uploadsRef.scanWhereOp Lanes.Db.WhereClause.true_ Lanes.Db.OrderBy.pk
+          config.maxFiles).eval
+      db
   ```
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
