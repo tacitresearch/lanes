@@ -466,7 +466,8 @@ def oauthRouter (cfg : SignIn.Config)
         (fun _ => return Http.Response.text "who?" 401) (policy := openPolicy)
     ]
   }
-  let authSub := OAuth.subRouter cfg (prefixSegs := ["sign-in"])
+  -- At its default prefix: `edgeTests` checks the routes' defaults reach it.
+  let authSub := OAuth.subRouter cfg
     (claimState := OAuthCmd.claimState) (onSignedIn := onSignedIn)
   Http.Router.of [rootSub.mount, authSub.mount]
 
@@ -491,7 +492,8 @@ def edgeTests : List (String × Bool) :=
         && matched { r with method := .post } == none
         && matched { method := .get, path := ["login", "id"] } == none
         && matched { method := .get, path := ["sign-in"] } == none),
-    ("oauth edge: beginRoute and callbackRoute link to the endpoints a sign-in at their prefix serves",
+    ("oauth edge: beginRoute and callbackRoute link to the endpoints a sign-in at their prefix serves, \
+      by default the default subRouter's",
       let p : Http.Slug := ⟨"id", by decide⟩
       let get (route : Http.Route Http.Slug) : Request := { method := .get, path := route.path.print p }
       let two := twoSignIns { providers := [(oidc, client)], key }

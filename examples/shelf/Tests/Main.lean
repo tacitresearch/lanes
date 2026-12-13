@@ -219,7 +219,24 @@ def bootTests : List (String × Bool) :=
     ("shelf: a session key shorter than 32 bytes is refused without being shown",
       match bootOf [] [("SHELF_SESSION_KEY", "dev-session")] with
       | .error why => why == "SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"
-      | .ok _ => false) ]
+      | .ok _ => false),
+    ("shelf: a client id without its secret, or a secret without its id, is refused",
+      let half (v : String × String) := match bootOf [] [v] with
+        | .error why => (why.splitOn "GITHUB_CLIENT_SECRET: ").length == 2
+        | .ok _ => false
+      half ("GITHUB_CLIENT_ID", "id") && half ("GITHUB_CLIENT_SECRET", "secret")),
+    ("shelf: a provider whose name is no path segment is refused, and one with both variables is read",
+      let read (name : String) :=
+        Environment.read (client? { Oidc.Google.provider with name } "P")
+          [("P_CLIENT_ID", "id"), ("P_CLIENT_SECRET", "secret")]
+      (match read "a/b" with
+        | .error ps => ps.any (·.render.startsWith "P_CLIENT_ID: ")
+        | .ok _ => false)
+        && (match read "google" with
+          | .ok (some c) => c.name.text == "google" && c.id == "id"
+          | _ => false)),
+    ("shelf: an upload whose drawn id is taken is answered 503, to try again",
+      (refused .idTaken).status == 503) ]
 
 end Shelf.Tests
 

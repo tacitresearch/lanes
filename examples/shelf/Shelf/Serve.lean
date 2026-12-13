@@ -11,8 +11,13 @@ namespace Shelf
 
 open Lanes Lanes.Http
 
-/-- An OAuth client's id and secret. -/
-abbrev ClientKeys := String × Secret
+/-- A provider the environment configures: its name as a path segment, and its client's id and
+secret. -/
+structure Configured where
+  provider : OAuth.Provider
+  name : Http.Slug
+  id : String
+  secret : Secret
 
 /-- What `shelf` reads from its environment at start. -/
 structure Setup where
@@ -21,17 +26,23 @@ structure Setup where
   oauthKey : Hmac.Key
   bucket : S3.Bucket
   creds : SigV4.Credentials
-  google : Option ClientKeys
-  github : Option ClientKeys
+  providers : List Configured
 
 open Environment in
-/-- The client of `provider` (`GOOGLE`, `GITHUB`), when both its variables are set. -/
-def client? (provider : String) : Environment.Reader (Option ClientKeys) := do
-  let id ← opt s!"{provider}_CLIENT_ID" (doc := s!"Optional {provider} OAuth client ID.")
-  let secret ← secret? s!"{provider}_CLIENT_SECRET" (doc := s!"Optional {provider} OAuth client secret.")
-  return match id, secret with
-    | some id, some secret => some (id, secret)
-    | _, _ => none
+/-- The provider `p` when `<var>_CLIENT_ID` and `<var>_CLIENT_SECRET` are set, `none` when neither
+is. One without the other is a problem, and so is a provider whose name is no path segment, which
+no sign-in route could serve. -/
+def client? (p : OAuth.Provider) (var : String) : Environment.Reader (Option Configured) := do
+  let id ← opt s!"{var}_CLIENT_ID" (doc := s!"Optional {p.name} OAuth client ID.")
+  let secret ← secret? s!"{var}_CLIENT_SECRET" (doc := s!"Optional {p.name} OAuth client secret.")
+  check (id.isSome == secret.isSome) s!"{var}_CLIENT_SECRET"
+    s!"set with {var}_CLIENT_ID, or neither"
+  match id, secret, Http.Slug.ofString? p.name with
+  | some id, some secret, some name => return some { provider := p, name, id, secret }
+  | some _, some _, none =>
+    check false s!"{var}_CLIENT_ID" s!"the provider's name {p.name} is no path segment"
+    return none
+  | _, _, _ => return none
 
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
@@ -49,15 +60,13 @@ def setup : Environment.Reader Setup := do
     creds := {
       accessKeyId := (← get "AWS_ACCESS_KEY_ID" "dev" (doc := "S3 access key ID."))
       secretAccessKey := (← secret "AWS_SECRET_ACCESS_KEY" (doc := "S3 secret access key.")) }
-    google := (← client? "GOOGLE")
-    github := (← client? "GITHUB") }
+    providers := [← client? Oidc.Google.provider "GOOGLE", ← client? Oidc.GitHub.provider "GITHUB"].filterMap id }
 
 /-- The providers the environment configures, each redirecting to its callback at `origin`. -/
 def configuredProviders (origin : String) (s : Setup) : List (OAuth.Provider × OAuth.Client) :=
-  [(Oidc.Google.provider, s.google), (Oidc.GitHub.provider, s.github)].filterMap fun
-    | (p, some (id, secret)) => (Http.Slug.ofString? p.name).map fun name =>
-      (p, { id, secret, redirect := origin ++ (OAuth.callbackRoute).link name })
-    | (_, none) => none
+  s.providers.map fun c =>
+    (c.provider, { id := c.id, secret := c.secret
+                   redirect := origin ++ (OAuth.callbackRoute Routes.signInAt).link c.name })
 
 /-- What `main` starts from: the sign-in and the settings of one public origin. -/
 structure Boot where
@@ -78,7 +87,7 @@ def Setup.boot (s : Setup) (server : Http.ServerConfig) (args : List String) : E
               origin
               bucket := s.bucket
               creds := s.creds
-              providers := providers.filterMap (Http.Slug.ofString? ·.1.name) }
+              providers := s.providers.map (·.name) }
           signIn := { providers, key := s.oauthKey, secure := origin.startsWith "https:" } }
 
 /-- Whether the store holds `file`, and its size: `unknown` when the store gave no answer, or one

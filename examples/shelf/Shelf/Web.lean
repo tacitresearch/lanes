@@ -41,8 +41,10 @@ def home : Route Unit := .get .root
 def begin : Route Unit := .post (.seg "files")
 def uploaded : Route Int64 := .post ("files" /> .int64 </ "uploaded")
 def delete : Route Int64 := .post ("files" /> .int64 </ "delete")
-/-- A provider's sign-in, served by `OAuth.subRouter` at its default mount. -/
-def signIn : Route Slug := OAuth.beginRoute
+/-- Where the sign-in is mounted: its sub-router, its links and its callbacks take this prefix. -/
+def signInAt : List String := OAuth.defaultPrefix
+/-- A provider's sign-in, served by `OAuth.subRouter` at `signInAt`. -/
+def signIn : Route Slug := OAuth.beginRoute signInAt
 
 end Routes
 
@@ -167,7 +169,8 @@ def page (html : Html) (status : Nat := 200) : Http.Response :=
 
 /-- A command's abort as a page: the command changed nothing. A store fault is `faultPage`'s. -/
 def refused : ShelfError → Http.Response
-  | .idTaken => page (Message "Not done" "The shelf refused this, and changed nothing.") 500
+  -- Another id is drawn on the next try.
+  | .idTaken => page (Message "Not now" "No file was begun; try again.") 503
 
 /-- A store fault as a page, on both sub-routers; any other error of the router (`400`, `413`) is
 `Http.formatError`'s, which answers what the client accepts. -/
@@ -209,7 +212,7 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
       .static "assets" [stylesheet, uploadScript]
     ]
   }
-  let authSub := (OAuth.subRouter signIn
+  let authSub := (OAuth.subRouter signIn Routes.signInAt
     (claimState := ShelfCmd.claimOAuthState)
     (formatError := faultPage)
     (onSignedIn := fun _ who ctx => do

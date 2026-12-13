@@ -240,16 +240,19 @@ def clearCookie (cfg : SignIn.Config) (r : Http.Response) : Http.Response :=
 
 end SignIn
 
+/-- Where `subRouter`, `beginRoute` and `callbackRoute` put the sign-in unless told otherwise. -/
+def defaultPrefix : List String := ["sign-in"]
+
 /-- The route `subRouter` mounted at `prefixSegs` begins a sign-in at: a link to it, with a
 provider's name, signs in with that provider. -/
-def beginRoute (prefixSegs : List String := ["sign-in"])
+def beginRoute (prefixSegs : List String := defaultPrefix)
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert) :
     Http.Route Http.Slug :=
   (Http.Route.get .slug).under prefixSegs prefixClean
 
 /-- The route of a provider's callback under `subRouter` mounted at `prefixSegs`: the redirect
 URI to register with the provider is the public origin followed by its link. -/
-def callbackRoute (prefixSegs : List String := ["sign-in"])
+def callbackRoute (prefixSegs : List String := defaultPrefix)
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert) :
     Http.Route Http.Slug :=
   (Http.Route.get (.slug </ "callback")).under prefixSegs prefixClean
@@ -280,7 +283,7 @@ prefix it is `cfg.pathPrefix`. Give `name` where two would still coincide: a ser
 on two sub-routers of one name. -/
 def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (cfg : SignIn.Config)
-    (prefixSegs : List String := ["sign-in"])
+    (prefixSegs : List String := defaultPrefix)
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
     (name : String := if prefixSegs.isEmpty then cfg.pathPrefix else "/".intercalate prefixSegs)
     (claimState : String → Int64 → Cmd Bool)

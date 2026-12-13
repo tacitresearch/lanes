@@ -41,8 +41,8 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 | `AWS_ACCESS_KEY_ID` | `dev` | S3 access key ID |
 | `AWS_SECRET_ACCESS_KEY` | required | S3 secret access key |
 | `LANES_ORIGIN` | `http://<host>:<port>` as served | Public origin: OAuth redirect URLs, same-origin checks, and `Secure` cookies when `https:` (`Setup.boot`, `App.publicOrigin`) |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in when both are set |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in when both are set |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start |
 
 ## What is proved and checked
 

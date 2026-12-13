@@ -209,6 +209,8 @@ instance : DecidableEq Slug := fun a b =>
   if h : a.text = b.text then isTrue (by cases a; cases b; simp_all)
   else isFalse (fun heq => h (heq ▸ rfl))
 
+instance : Inhabited Slug := ⟨⟨"_", by decide⟩⟩
+
 instance : Repr Slug where
   reprPrec s p := reprPrec s.text p
 
