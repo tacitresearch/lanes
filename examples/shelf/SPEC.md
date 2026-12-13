@@ -12,7 +12,7 @@ gives its routes and workers, or what is only model-checked or tested.
 - Nothing writes to the store outside an `App.Spec`.
 
 Commands (the top-level write transactions):
-- No reached definition of the application is a write transaction.
+- `Shelf.exec`: commits by `Shelf.begin_full`, `Shelf.seen_lists`, `Shelf.seen_unknown`, `Shelf.delete_removes`, `Shelf.delete_refused`, `Shelf.list_seen`
 
 ## 2. Migrations that change rows (run at start, outside `App.Spec`)
 - No reached definition changes or drops rows in a migration.

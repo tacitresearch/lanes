@@ -15,7 +15,6 @@ Commands (the top-level write transactions):
 - `Shop.onChargeAnswered`: commits by `Shop.onChargeAnswered_saves`
 - `Shop.onChargeFinished`: commits by `Shop.onChargeFinished_saves`, `Shop.onChargeFinished_keeps_id`
 - `Shop.placeOrder`: commits by `Shop.placeOrder_places`, `Shop.placeOrder_refuses`
-- `Shop.scheduleJob`: commits by `Shop.scheduleJob_schedules`, `Shop.scheduleJob_dedupes`
 - `Shop.webhookTxn`: commits by `Shop.webhookTxn_pays`, `Shop.webhookTxn_declines`
 
 ## 2. Migrations that change rows (run at start, outside `App.Spec`)
@@ -77,7 +76,7 @@ Commands (the top-level write transactions):
   ∀ (config : Shop.Config) (t : Lanes.Db.PruneTask Shop.ShopDb Shop.ShopError),
     List.instMembership.mem (Shop.pruneTasks config) t → t.Preserves Shop.ShopInv
   ```
-- `Shop.spec_preserves`: Each component of `Shop.spec` keeps `ShopInv`: the router's commands, both workers, and …
+- `Shop.spec_preserves`: Each component of `Shop.spec` keeps `ShopInv`: the router's commands, the charge worker, and …
   ```lean
   ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000),
     (Shop.spec config poll_ms).Preserves Shop.ShopInv
@@ -119,15 +118,6 @@ Commands (the top-level write transactions):
                         (Exists fun o' ↦
                           And (Eq (db'.orders.get id) (Option.some o'))
                             (And (Eq o'.status Shop.Status.paid) (Eq o'.amount o.amount))))
-  ```
-- `Shop.scheduleWorker_preserves`: Every recurring schedule worker command preserves `ShopInv`.
-  ```lean
-  ∀ (config : Shop.Config),
-    Lanes.Db.DbM.CmdPreserves
-      (fun {R} ↦
-        (Lanes.Db.Lease.cmdHandler Shop.schedules config.jobs fun x ↦
-            Lanes.Db.DbM.instMonad.pure Unit.unit).run)
-      Shop.ShopInv
   ```
 - `Shop.cmdHandler_safe`: A router command of the shop is `Lease.Safe`: it keeps `ShopInv` and every job of the charges …
   ```lean
@@ -260,7 +250,7 @@ Commands (the top-level write transactions):
                           charges :=
                             (db.charges.update id fun x ↦
                                 Shop.charges.encodeJobRow (config.jobs.finished now_ms j v)).snd,
-                          placed := db.placed, schedules := db.schedules })
+                          placed := db.placed })
                       (Except.error e) →
                     Eq
                       (Lanes.Db.DbM.run
@@ -392,8 +382,7 @@ Commands (the top-level write transactions):
                   { id := o.id, amount := o.amount, status := o.status,
                     stripeChargeId := Option.some intent }))
               (And (∀ (k : Int64), Ne k j.work.order → Eq (db'.orders.get k) (db.orders.get k))
-                (And (Eq db'.charges db.charges)
-                  (And (Eq db'.placed db.placed) (Eq db'.schedules db.schedules)))))
+                (And (Eq db'.charges db.charges) (Eq db'.placed db.placed))))
           m db
   ```
 - `Shop.onChargeFinished_saves`: **A charge done is saved on its order.** When a charge ends done, its order is stored under …
@@ -411,8 +400,7 @@ Commands (the top-level write transactions):
                     { id := o.id, amount := o.amount, status := o.status,
                       stripeChargeId := Option.some (Shop.Stripe.jobKey config.name j.run) }))
                 (And (∀ (k : Int64), Ne k j.work.order → Eq (db'.orders.get k) (db.orders.get k))
-                  (And (Eq db'.charges db.charges)
-                    (And (Eq db'.placed db.placed) (Eq db'.schedules db.schedules)))))
+                  (And (Eq db'.charges db.charges) (Eq db'.placed db.placed))))
             m db
   ```
 - `Shop.webhookTxn_pays`: **A payment succeeded pays its order.** When a webhook says the payment of an order's amount …
@@ -433,8 +421,7 @@ Commands (the top-level write transactions):
                             stripeChargeId := Option.some w.id }))
                       (And
                         (∀ (k : Int64), Ne k w.params.order → Eq (db'.orders.get k) (db.orders.get k))
-                        (And (Eq db'.charges db.charges)
-                          (And (Eq db'.placed db.placed) (Eq db'.schedules db.schedules))))))
+                        (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
                 m db
   ```
 - `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an …
@@ -466,37 +453,9 @@ Commands (the top-level write transactions):
                               (Eq (db'.placed.get key)
                                 (Option.some
                                   (Shop.placedEntry key order amount (Int64.ofNat m.now_ms))))
-                              (And
-                                (∀ (k : String), Ne k key → Eq (db'.placed.get k) (db.placed.get k))
-                                (Eq db'.schedules db.schedules))))))))
+                              (∀ (k : String),
+                                Ne k key → Eq (db'.placed.get k) (db.placed.get k))))))))
                 m db
-  ```
-- `Shop.scheduleJob_schedules`: **A schedule is stored under a free id.** With a positive period, no schedule stored under …
-  ```lean
-  ∀ (key work : String) (every_ms : Int64) {m : Lanes.Moment} {db : Shop.ShopDb},
-    instLTInt64.lt 0 every_ms →
-      Shop.Unscheduled db key →
-        (∀ (id : Int64),
-            Eq
-              (Shop.schedules.fitsHeadroom
-                (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))
-              Bool.true) →
-          Lanes.Db.DbM.wpTotalFresh (fun id db ↦ Eq (db.schedules.get id) Option.none)
-            (Shop.scheduleJob key work every_ms)
-            (fun r db' ↦
-              And (Eq r Shop.Reply.noted)
-                (And
-                  (Exists fun id ↦
-                    And (Eq (db.schedules.get id) Option.none)
-                      (And
-                        (Eq (db'.schedules.get id)
-                          (Option.some
-                            (Shop.schedules.encodeJobRow
-                              (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))))
-                        (∀ (k : Int64), Ne k id → Eq (db'.schedules.get k) (db.schedules.get k))))
-                  (And (Eq db'.orders db.orders)
-                    (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
-            m db
   ```
 - `Shop.Expiry.charged_at_most_once`: **An order is charged at most once beside a Stripe whose keys expire.** While `key_ms` and …
   ```lean
@@ -539,22 +498,6 @@ Commands (the top-level write transactions):
       And (Eq (config.send call now_ms) (Shop.Send.giveUp Shop.expired))
         (Eq (Shop.classify Shop.expired) (Lanes.Db.Jobs.Verdict.fatal "400 idempotency_key_expired"))
   ```
-- `Shop.scheduleJob_dedupes`: **A key scheduled already is not scheduled again.** With a positive period, a schedule …
-  ```lean
-  ∀ (key work : String) (every_ms : Int64) {m : Lanes.Moment} {db : Shop.ShopDb} {id₀ : Int64}
-    {r₀ : Lanes.Db.Jobs.JobRow},
-    instLTInt64.lt 0 every_ms →
-      Eq (db.schedules.get id₀) (Option.some r₀) →
-        Eq r₀.id id₀ →
-          Eq r₀.key key →
-            (∀ (id : Int64),
-                Eq
-                  (Shop.schedules.fitsHeadroom
-                    (Shop.scheduledJob id key work every_ms (Int64.ofNat m.now_ms)))
-                  Bool.true) →
-              Lanes.Db.DbM.wpTotal (Shop.scheduleJob key work every_ms)
-                (fun r db' ↦ And (Eq r Shop.Reply.noted) (Eq db' db)) m db
-  ```
 - `Shop.webhookTxn_declines`: **A payment declined declines its order.** When a webhook says the payment of an order's …
   ```lean
   ∀ (w : Shop.Webhook) {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
@@ -573,8 +516,7 @@ Commands (the top-level write transactions):
                             stripeChargeId := Option.some w.id }))
                       (And
                         (∀ (k : Int64), Ne k w.params.order → Eq (db'.orders.get k) (db.orders.get k))
-                        (And (Eq db'.charges db.charges)
-                          (And (Eq db'.placed db.placed) (Eq db'.schedules db.schedules))))))
+                        (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
                 m db
   ```
 - `Shop.Expiry.kept_of_sent`: A key Stripe has for the order of a charge sent within its key's time is one it still …
@@ -613,8 +555,7 @@ Commands (the top-level write transactions):
                   (And
                     (Eq (db'.placed.get key)
                       (Option.some (Shop.refusedEntry key order amount (Int64.ofNat m.now_ms))))
-                    (And (∀ (k : String), Ne k key → Eq (db'.placed.get k) (db.placed.get k))
-                      (Eq db'.schedules db.schedules))))))
+                    (∀ (k : String), Ne k key → Eq (db'.placed.get k) (db.placed.get k))))))
           m db
   ```
 
@@ -647,12 +588,6 @@ Commands (the top-level write transactions):
           Exists fun o' ↦
             And (Eq (db'.orders.get id) (Option.some o'))
               (And (Eq o'.status Shop.Status.paid) (Eq o'.amount o.amount))
-  ```
-- `Shop.Unscheduled`: No stored schedule is under `key`.
-  ```lean
-  fun db key ↦
-    ∀ (id : Shop.ShopDb.schedulesCodec.KeyType) (r : Shop.ShopDb.schedulesCodec.RowType),
-      Eq (db.schedules.get id) (Option.some r) → Ne r.key key
   ```
 - `Shop.AllKeyed`: Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under …
   ```lean

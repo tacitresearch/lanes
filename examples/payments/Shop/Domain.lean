@@ -57,9 +57,8 @@ lanes_data schema ShopDb where
   orders
   charges : (Jobs.JobRow.tableCodec "charges")
   placed : (IdempotencyKeys.Entry.tableCodec "placed")
-  schedules : (Jobs.JobRow.tableCodec "schedules")
 
-/-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, `placed`, and `schedules` tables. -/
+/-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, and `placed` tables. -/
 def migrations : List Db.Migration :=
   [Db.Migration.ofSchema "0001_initial" ShopDb.schema [.createSequence]]
 
@@ -73,11 +72,6 @@ def placed : IdempotencyKeys ShopDb Bool := { ref := ShopDb.placedRef, payload :
 
 @[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
 
-/-- Recurring scheduled jobs (`every_ms > 0`). -/
-def schedules : Queue ShopDb String := { ref := ShopDb.schedulesRef, payload := Payload.text }
-
-@[simp] theorem schedules_ref : schedules.ref = ShopDb.schedulesRef := rfl
-
 abbrev Webhook := Payments.Webhook IntentId Charge
 
 inductive ShopError where
@@ -85,21 +79,12 @@ inductive ShopError where
   | keyPayloadMismatch (key : String)
   /-- A job's row leaves no headroom in its queue: the same request is refused again. -/
   | jobTooLarge
-  /-- The id drawn for a schedule is taken: another attempt draws another id. -/
-  | idCollision
-  /-- A schedule's period is not above zero. -/
-  | periodNotPositive
   deriving DecidableEq, Repr, Hashable
 
 /-- Why the charge of `order` was not enqueued. Its job's id is the order's, so an id taken is a
 charge taken. -/
 def chargeError (order : Int64) : Queue.EnqueueError → ShopError
   | .idTaken => .chargeTaken order
-  | .noHeadroom => .jobTooLarge
-
-/-- Why a schedule was not enqueued. Its job's id is drawn, so an id taken is a collision. -/
-def scheduleError : Queue.EnqueueError → ShopError
-  | .idTaken => .idCollision
   | .noHeadroom => .jobTooLarge
 
 inductive Reply where
@@ -163,20 +148,6 @@ def statusQuery (order : Int64) : QueryM ShopDb ShopError Reply := do
 
 def orderQuery (order : Int64) : QueryM ShopDb ShopError (Option Order) :=
   ShopDb.ordersRef.get order
-
-/-- Enqueue a recurring scheduled job (`every_ms > 0`) under `key` (deduplicated on `key`). -/
-def scheduleJob (key work : String) (every_ms : Int64) : TxnM ShopDb ShopError Reply := do
-  if every_ms ≤ 0 then DbM.abort .periodNotPositive
-  else
-    let id ← DbM.freshId
-    let now_ms ← DbM.nowMs
-    let _ ← schedules.enqueueWithId
-      { id, key, work, due_ms := now_ms, every_ms, created_at_ms := now_ms }
-      scheduleError
-    return .noted
-
-def scheduleQuery (key : String) : QueryM ShopDb ShopError (Option (Job String)) :=
-  schedules.find key
 
 /-- The job is under its order's key, and runs once. -/
 def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0

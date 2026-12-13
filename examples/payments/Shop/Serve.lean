@@ -24,33 +24,21 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
       return Client.Failure.toReply answer
     | .giveUp answer => return .answer answer
 
-/-- Execute one attempt of a recurring scheduled task (`schedules`). -/
-def schedulePerform (onRun : Db.Lease.Call String → Async Unit := fun _ => pure ()) :
-    Db.Lease.Call String → Nat → Async (Rpc.Reply Unit) :=
-  fun call _ => do
-    onRun call
-    return .answer ()
-
-/-- Bound IO workers for `Shop.spec`: `chargeWorker` exchanges PaymentIntents with Stripe, and
-`scheduleWorker` runs the recurring schedule callback. -/
+/-- The bound IO worker of `Shop.spec`: `chargeWorker` exchanges PaymentIntents with Stripe. -/
 def workers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {})
-    (poll_ms : Nat := 1000)
-    (onSchedule : Db.Lease.Call String → Async Unit := fun _ => pure ()) :
-    List (App.BoundWorker ShopDb ShopError) :=
-  [ { worker := Shop.chargeWorker config poll_ms, call := stripePerform config stripe http },
-    { worker := Shop.scheduleWorker config poll_ms, call := schedulePerform onSchedule } ]
+    (poll_ms : Nat := 1000) : List (App.BoundWorker ShopDb ShopError) :=
+  [{ worker := Shop.chargeWorker config poll_ms, call := stripePerform config stripe http }]
 
 def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settings)
     (stores : List (App.LinkedStore ShopDb ShopError) := [])
     (env : Option App.EnvConfig := none)
-    (poll_ms : Nat := 1000)
-    (onSchedule : Db.Lease.Call String → Async Unit := fun _ => pure ()) :
+    (poll_ms : Nat := 1000) :
     App.Config ShopDb ShopError Cmd :=
   { name := "shop"
     schema := ShopDb.schema
     migrations
     spec := Shop.spec config poll_ms
-    workers := workers config stripe (poll_ms := poll_ms) (onSchedule := onSchedule)
+    workers := workers config stripe (poll_ms := poll_ms)
     router := fun _ => Web.router config settings
     stores
     env }
@@ -65,8 +53,6 @@ private def printOutcome (out : String → IO Unit) : Db.Outcome ShopError Reply
     out "idempotency key already used with different order or amount" *> pure 1
   | .aborted (.chargeTaken _) => out "this order's charge is already taken" *> pure 1
   | .aborted .jobTooLarge => out "the job is too large to queue" *> pure 1
-  | .aborted .periodNotPositive => out "every_ms must be positive" *> pure 1
-  | .aborted .idCollision => out "the id drawn for the job is taken; try again" *> pure 1
   | .failed _ => out "temporary store failure" *> pure 1
   | .unknown _ => out "outcome unknown" *> pure 1
 
@@ -87,16 +73,7 @@ def runCli (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
           client.command (.place key order amount) >>= printOutcome out
         else out "order must be non-negative and amount positive" *> pure 2
       | _, _ => out "usage: shop cli place <key> <order> <amount>" *> pure 2
-    | ["schedule", key, rawEveryMs] =>
-      match rawEveryMs.toInt?.map Int64.ofInt with
-      | some every_ms =>
-        if 0 < every_ms then
-          client.command (.schedule key key every_ms) >>= printOutcome out
-        else out "every_ms must be positive" *> pure 2
-      | none => out "usage: shop cli schedule <key> <every_ms>" *> pure 2
-    | _ =>
-      out "usage: shop cli (status <order> | place <key> <order> <amount> | schedule <key> <every_ms>)" *>
-        pure 2
+    | _ => out "usage: shop cli (status <order> | place <key> <order> <amount>)" *> pure 2
 
 /-- Entry point shared by `Main` and live operational tests:
 - `shop cli ...` runs one-shot commands/queries via `App.withStore`;

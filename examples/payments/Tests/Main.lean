@@ -140,8 +140,8 @@ def webTests : List (String × Bool) :=
 /-! ## What is not enqueued, and what each cause is answered -/
 
 def enqueueErrorTests : List (String × Bool) :=
-  let ran {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) (id : Int64 := 7) :=
-    t.run {} (fun _ => id) 0 db
+  let ran {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) :=
+    t.run {} (fun _ => 0) 0 db
   let after {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) : ShopDb :=
     match ran t db with
     | .ok (_, db', _) => db'
@@ -153,20 +153,13 @@ def enqueueErrorTests : List (String × Bool) :=
   let strayCharge := after
     (charges.enqueueWithId { id := 5, key := "stray", work := ⟨9, 1, 0⟩, due_ms := 0 } (chargeError 5))
     ShopDb.empty
-  let scheduled := after (scheduleJob "a" "a" 10) ShopDb.empty
-  let huge := String.ofList (List.replicate Sql.Table.rowBytes_max 'a')
   let status (e : ShopError) := (Web.onOutcome (.aborted e)).status
   [ ("payments: an order whose charge id another job holds aborts as a charge taken",
       aborts (ran (addOrder 0 5 100) strayCharge) (.chargeTaken 5)),
-    ("payments: a schedule drawn the id of another aborts as a collision, and is stored under a free one",
-      aborts (ran (scheduleJob "b" "b" 10) scheduled) .idCollision
-        && (ran (scheduleJob "b" "b" 10) scheduled 8 matches .ok (.noted, _, _))
-        && (ran (scheduleJob "a" "b" 10) scheduled matches .ok (.noted, _, _))),
-    ("payments: a schedule too large for its row, and one that never repeats, abort as such",
-      aborts (ran (scheduleJob "big" huge 10) ShopDb.empty) .jobTooLarge
-        && aborts (ran (scheduleJob "b" "b" 0) ShopDb.empty) .periodNotPositive),
-    ("payments web: a charge taken is a 409, a job too large and a period not positive a 422, a collision a 503",
-      [.chargeTaken 5, .jobTooLarge, .periodNotPositive, .idCollision].map status == [409, 422, 422, 503]) ]
+    ("payments: a charge with no headroom is a job too large, and an id taken a charge taken",
+      chargeError 5 .noHeadroom == .jobTooLarge && chargeError 5 .idTaken == .chargeTaken 5),
+    ("payments web: a charge taken is a 409 and a job too large a 422",
+      [.chargeTaken 5, .jobTooLarge].map status == [409, 422]) ]
 
 /-! ## `Loopback` and the server answer alike -/
 
@@ -368,7 +361,7 @@ def live : IO (List (String × Bool)) := do
     let stripe ← Fake.start (hold_ms := 400)
     return compared :: (← try flow pg stripe finally stripe.stop)
 
-/-! ## Operational modes: `App.withStore` CLI, `--worker-only`, and recurring `every_ms` schedules -/
+/-! ## Operational modes: `App.withStore` CLI and `--worker-only` -/
 
 def opsTests : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (migrations := migrations)
@@ -387,10 +380,8 @@ def opsTests : IO (List (String × Bool)) := do
         database := some (Secret.mk "shared-memory"), liveKey := none }
     let stripe ← Lanes.block (Fake.start (hold_ms := 400))
     try
-      let scheduleTicks ← IO.mkRef (0 : Nat)
       let cfg := Serve.appConfig config stripe.account settings
         (stores := [sharedBackend]) (env := some env) (poll_ms := 20)
-        (onSchedule := fun _ => do scheduleTicks.modify (· + 1))
       let runOut (args : List String) : IO (UInt32 × List String) := do
         let lines ← IO.mkRef ([] : List String)
         let code ← Serve.run cfg args (fun s => lines.modify (· ++ [s]))
@@ -398,9 +389,8 @@ def opsTests : IO (List (String × Bool)) := do
       let (cPlace, outPlace) ← runOut ["cli", "place", "k_cli", "10", "1200"]
       let (cStatus, outStatus) ← runOut ["cli", "status", "10"]
       let (cMissing, outMissing) ← runOut ["cli", "status", "999"]
-      let (cSched, outSched) ← runOut ["cli", "schedule", "reconcile", "25"]
       let (cBad, _) ← runOut ["cli", "unknown"]
-      let workerCheckRef ← IO.mkRef (false, false, false, false)
+      let workerCheckRef ← IO.mkRef (false, false, false)
       let workerExit ← Serve.run
         { cfg with
           server := { App.serverConfig with port := 0, cores := 1, poll_ms := 20 }
@@ -414,29 +404,21 @@ def opsTests : IO (List (String × Bool)) := do
               match ← store.query "q" (← Moment.read) (orderQuery 10) with
               | .ok (some o) => return o.stripeChargeId.isSome
               | _ => return false
-            let schedOk ← Lanes.block <| Lanes.Testing.waitFor 5000 (every_ms := 20) do
-              match ← store.query "q" (← Moment.read) (scheduleQuery "reconcile") with
-              | .ok (some j) => return j.status == .pending && j.every_ms == 25 && j.runs ≥ 2
-              | _ => return false
             let opsOk := ready.status == 200 && health.status == 200 && metrics.status == 200
             let pub404 := pubOrder.status == 404
-            workerCheckRef.set (opsOk, pub404, chargedOk, schedOk)
+            workerCheckRef.set (opsOk, pub404, chargedOk)
             Lanes.block srv.stop }
         ["--worker-only", "0"]
-      let (opsOk, pub404, chargedOk, schedOk) ← workerCheckRef.get
-      let ticks ← scheduleTicks.get
+      let (opsOk, pub404, chargedOk) ← workerCheckRef.get
       let intents ← Lanes.block stripe.intents
       return [
-        ("payments cli: App.withStore runs place, status, schedule, and refuses bad args",
+        ("payments cli: App.withStore runs place and status, and refuses bad args",
           cPlace == 0 && outPlace == ["placed"]
             && cStatus == 0 && outStatus == ["placed"]
             && cMissing == 1 && outMissing == ["no such order"]
-            && cSched == 0 && outSched == ["noted"]
             && cBad == 2),
         ("payments worker-only: serves ops endpoints, answers 404 on public routes, and drains outbox",
-          workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1),
-        ("payments schedules: recurring every_ms job runs repeatedly and stays pending",
-          schedOk && ticks ≥ 2) ]
+          workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1) ]
     finally Lanes.block stripe.stop
   finally mem.close
 

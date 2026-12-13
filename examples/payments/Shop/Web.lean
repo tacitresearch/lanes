@@ -54,18 +54,16 @@ def answer : Reply → Response
   | .noted => Response.ofJson (StatusBody.mk "noted")
 
 /-- Map all 4 `Db.Outcome` cases: `.ok`, typed domain aborts (`.keyPayloadMismatch` / `.chargeTaken`
--> `409`; `.jobTooLarge` / `.periodNotPositive` -> `422`, the same on every retry), what another
-attempt may get past (`.idCollision` and `.failed`, `503`), and `.unknown` (`504`). The table is of
-every `ShopError`, in step with `Serve.runCli`'s: a schedule's errors (`.periodNotPositive`,
-`.idCollision`) come of no route here, and an order's charge is too small to be `.jobTooLarge`. -/
+-> `409`; `.jobTooLarge` -> `422`: each the same on every retry), retryable `.failed` (`503`), and
+`.unknown` (`504`). An order's charge is three numbers, so no request is answered `.jobTooLarge`
+today: the arm is there for the type, in step with `Serve.runCli`'s. -/
 def onOutcome : Db.Outcome ShopError Reply → Response
   | .ok reply => answer reply
   | .aborted (.keyPayloadMismatch _) =>
     jsonError "idempotency key already used with different order or amount" 409
   | .aborted (.chargeTaken _) => jsonError "this order's charge is already taken" 409
   | .aborted .jobTooLarge => jsonError "the job is too large to queue" 422
-  | .aborted .periodNotPositive => jsonError "every_ms must be positive" 422
-  | .aborted .idCollision | .failed _ => jsonError "Nothing was changed. Try again." 503
+  | .failed _ => jsonError "Nothing was changed. Try again." 503
   | .unknown _ =>
     jsonError "It may or may not have been done. Send it again under the same key." 504
 
