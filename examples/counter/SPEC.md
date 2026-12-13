@@ -19,9 +19,9 @@ Commands (the top-level write transactions):
 
 ## 3. Routes
 - `Counter.Web.router` (`Counter/Web.lean`)
-  - GET `/` (`home`): no login required
-  - GET `/count` (`count`): no login required
-  - POST `/increment` (`increment`): no login required
+  - GET `/` (`home`): anonymous
+  - GET `/count` (`count`): anonymous
+  - POST `/increment` (`increment`): anonymous, CSRF checked
   - GET `/style.css`, `/_lanes/htmx.js` (`assets`): no login required
   - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
 

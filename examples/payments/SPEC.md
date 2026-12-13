@@ -22,9 +22,9 @@ Commands (the top-level write transactions):
 
 ## 3. Routes
 - `Shop.Web.router` (`Shop/Web.lean`)
-  - POST `/orders` (`placeOrder`): no login required, CSRF check off
-  - GET `/orders/:int64` (`orderStatus`): no login required
-  - POST `/stripe/webhook` (`stripeWebhook`): no login required, CSRF check off
+  - POST `/orders` (`placeOrder`): anonymous, CSRF check off
+  - GET `/orders/:int64` (`orderStatus`): anonymous
+  - POST `/stripe/webhook` (`stripeWebhook`): anonymous, CSRF check off
   - Auth scheme in `Shop.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)

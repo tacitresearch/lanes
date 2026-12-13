@@ -258,19 +258,27 @@ against a model of the store and its faults, not against the IO runtime or a rea
 
 ## Quick start
 
-Requires [elan](https://github.com/leanprover/elan) and a C compiler (`build-essential` or
-`xcode-select --install`). Add Lanes to `lakefile.toml` (matching `lean-toolchain`):
+Requires [elan](https://github.com/leanprover/elan), git and a C compiler (`build-essential` or
+`xcode-select --install`). Make the application from a checkout of Lanes: what `lanes new` writes
+requires Lanes by git, at that checkout's release tag, else its commit (`docs/RELEASING.md`).
+
+```bash
+git clone https://github.com/tacitresearch/lanes && cd lanes
+lake exe lanes new my-app --dir ../my-app    # App, Proofs, Tests, migrations, Dockerfile, .dockerignore
+cd ../my-app
+lake test                                    # fetches Lanes at that rev, builds, runs the checks
+lake exe lanes dev                           # serves on --memory, rebuilt and restarted at each save
+lake exe lanes routes                        # each route: method, path, name, access, CSRF check
+```
+
+An existing Lake project requires Lanes in its `lakefile.toml` instead (`lake update` then downloads
+the prebuilt artifacts of a tagged release):
 
 ```toml
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
 rev = "v0.1.0"
-```
-
-```bash
-lake update                                 # downloads prebuilt artifacts on tagged releases
-lake exe lanes new my-app --dir ../my-app   # scaffolds App, Proofs, Tests, migrations, Dockerfile, .dockerignore
 ```
 
 - **Imports:** `Lanes` (production), `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` (drivers),

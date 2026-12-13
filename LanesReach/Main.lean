@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lean
 import LanesCli.Args
 import LanesCli.Lint
+import LanesCli.New
 import LanesReach.Graph
 import LanesReach.Names
 import LanesReach.Receipt
@@ -130,13 +131,6 @@ def library (root : System.FilePath) : IO Package := do
     gated := ← gatesOf root gateFiles
     scope := { production := libraryProduction, own := libraryOwn, judged := libraryProduction } }
 
-/-- The package's name as a `lakefile.toml` gives it: its first `name = "…"` line. -/
-def packageName (lakefile : String) : Option String :=
-  (lakefile.splitOn "\n").findSome? fun line =>
-    match (line.trimAscii.toString.splitOn "\"") with
-    | [key, name, ""] => if key.trimAscii.toString == "name =" then some name else none
-    | _ => none
-
 /-- Whether a file of an application is production: not a proof, not a test, and not in its `Model`
 slot, which only its proofs and tests import (`docs/APP_LAYOUT.md`), like the library's models. -/
 def appProduction (file : String) : Bool :=
@@ -152,7 +146,7 @@ def application (root : System.FilePath) (dir : String) : IO Package := do
   let production := (sources.filter appProduction).map moduleName
   let gateFiles := sources.filter (·.endsWith "Axioms.lean")
   -- Its name is its package's, whatever path it was given by: `--app .` names no directory.
-  let name := ((← Generated.readIfExists (appRoot / "lakefile.toml")).bind packageName).getD
+  let name := ((← Generated.readIfExists (appRoot / "lakefile.toml")).bind New.packageName).getD
     ((System.FilePath.mk dir).fileName.getD dir)
   return {
     name
@@ -570,9 +564,9 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           let parsed := Receipt.parseTrustedSections
             "## Web\n### Foo\n`Lanes/A.lean`, 10 lines\\\n`native/a.c`, 20 lines\n### Bar\n`Lanes/B.lean`, 5 lines\n"
           parsed == [("Foo", [("Lanes/A.lean", 10), ("native/a.c", 20)]), ("Bar", [("Lanes/B.lean", 5)])] &&
-            (Lanes.Cli.parseReceipt []).toOption == some "." &&
-            (Lanes.Cli.parseReceipt ["--app", "examples/counter"]).toOption == some "examples/counter" &&
-            (Lanes.Cli.parseReceipt ["--app"]).toOption.isNone),
+            (Lanes.Cli.parseAppDir "receipt" []).toOption == some "." &&
+            (Lanes.Cli.parseAppDir "receipt" ["--app", "examples/counter"]).toOption == some "examples/counter" &&
+            (Lanes.Cli.parseAppDir "receipt" ["--app"]).toOption.isNone),
         ("receipt: `--write` and `--check` need `--receipt`, and are not given together",
           let parsed := fun (flags : List String) =>
             (parseArgs (["--app", "x"] ++ flags) {}).toOption.map fun a => (a.receipt, a.write, a.check)
@@ -583,24 +577,29 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             && parsed ["--receipt", "--write", "--check"] == none
             && (parseArgs ["--receipt"] {}).toOption.isNone),
         ("receipt: an application is named by its lakefile, not by the path it was given by",
-          packageName "# An app\nname = \"counter\"\n\n[[lean_lib]]\nname = \"Counter\"\n" == some "counter"
-            && packageName "[[lean_lib]]\n" == none),
+          New.packageName "# An app\nname = \"counter\"\n\n[[lean_lib]]\nname = \"Counter\"\n" == some "counter"
+            && New.packageName "[[lean_lib]]\n" == none
+            && New.packageName "name='a-b'\n" == some "a-b"
+            && New.packageName "version = \"1\"\n[[require]]\nname = \"lanes\"\n" == none),
         ("receipt: a docstring's first line that says something, and none of an empty one",
           Receipt.docFirstLine "\n  The count stays in bounds.\nMore.\n" == some "The count stays in bounds."
             && Receipt.docFirstLine "The count stays\nin bounds." == some "The count stays …"
             && Receipt.docFirstLine " \n" == none),
-        ("receipt: a route's line has its method, paths under the mount, name, access and a CSRF "
-          ++ "check that is off",
+        ("receipt: a route's line has its method, paths under the mount, name, access (as its "
+          ++ "definition wrote it) and, for a method that changes data, its CSRF check",
           Receipt.pathText [] == "/" && Receipt.pathText [] true == "/*"
             && Receipt.pathText [.lit "api", .lit "posts", .hole "int64"] == "/api/posts/:int64"
             && Receipt.pathText [.lit "files"] true == "/files/*"
-            && ({ name := some "home", method := "GET", paths := ["/"], login := some false }
-                  : Receipt.RouteLine).text == "GET `/` (`home`): no login required"
-            && ({ name := some "hook", method := "POST", paths := ["/a", "/b"], login := some true,
-                  csrfOff := true } : Receipt.RouteLine).text
+            && ({ name := some "home", method := "GET", paths := ["/"], access := some .anon,
+                  csrf := some .checked } : Receipt.RouteLine).text == "GET `/` (`home`): anonymous"
+            && ({ name := some "hook", method := "POST", paths := ["/a", "/b"],
+                  access := some .required, csrf := some .off } : Receipt.RouteLine).text
                 == "POST `/a`, `/b` (`hook`): login required, CSRF check off"
-            && ({ name := none, method := "?", paths := ["?"], login := none }
-                  : Receipt.RouteLine).text == "? `?`: access not read"),
+            && ({ name := some "post", method := "DELETE", paths := ["/p/:int64"],
+                  access := some .optional, csrf := some .checked } : Receipt.RouteLine).text
+                == "DELETE `/p/:int64` (`post`): login optional, CSRF checked"
+            && ({ name := none, method := "?", paths := ["?"], access := none }
+                  : Receipt.RouteLine).text == "? `?`: access not read, CSRF not read"),
         ("receipt: `SPEC.md` is stale at its first line that differs, past either end too, and "
           ++ "when there is none",
           Receipt.firstDifference "a\nb\n" "a\nb\n" == none

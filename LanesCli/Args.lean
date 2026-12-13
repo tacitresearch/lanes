@@ -45,6 +45,13 @@ inductive SchemaCommand where
   | check (dirPath : String)
   deriving DecidableEq, Repr
 
+/-- `lanes dev [--exe <name>] [-- <args>...]`: the executable to serve, when not the package's
+name, and what to pass it after `--memory`. -/
+structure DevArgs where
+  exe : Option String := none
+  appArgs : List String := []
+  deriving DecidableEq, Repr
+
 inductive Command where
   | help
   | new (args : NewArgs)
@@ -52,6 +59,8 @@ inductive Command where
   | check (json : Bool)
   | stats
   | receipt (dir : String)
+  | routes (dir : String)
+  | dev (args : DevArgs)
   | schema (cmd : SchemaCommand)
   deriving DecidableEq, Repr
 
@@ -160,18 +169,34 @@ def parseSchema : List String → Except String SchemaCommand
     if arg.startsWith "-" then throw s!"lanes schema: unknown flag '{arg}'"
     else throw s!"lanes schema: unknown subcommand '{arg}'"
 
-def parseReceipt : List String → Except String String
+/-- `[--app] <dir>`, `.` when none, for `lanes receipt` and `lanes routes` (`command`). -/
+def parseAppDir (command : String) : List String → Except String String
   | [] => .ok "."
-  | ["--app"] => throw "lanes receipt: --app requires a directory path"
+  | ["--app"] => throw s!"lanes {command}: --app requires a directory path"
   | ["--app", dir] =>
-    if dir.startsWith "-" then throw s!"lanes receipt: --app requires a path, got flag '{dir}'"
+    if dir.startsWith "-" then throw s!"lanes {command}: --app requires a path, got flag '{dir}'"
     else .ok dir
   | [dir] =>
-    if dir.startsWith "-" then throw s!"lanes receipt: unknown flag '{dir}'"
+    if dir.startsWith "-" then throw s!"lanes {command}: unknown flag '{dir}'"
     else .ok dir
   | arg :: _ =>
-    if arg.startsWith "-" then throw s!"lanes receipt: unknown flag '{arg}'"
-    else throw s!"lanes receipt: unexpected argument '{arg}'"
+    if arg.startsWith "-" then throw s!"lanes {command}: unknown flag '{arg}'"
+    else throw s!"lanes {command}: unexpected argument '{arg}'"
+
+private def parseDevFlags : List String → DevArgs → Except String DevArgs
+  | [], a => .ok a
+  | "--" :: rest, a => .ok { a with appArgs := rest }
+  | ["--exe"], _ => throw "lanes dev: --exe requires the name of an executable"
+  | "--exe" :: v :: rest, a => do
+    if v.startsWith "-" then throw s!"lanes dev: --exe requires a name, got flag '{v}'"
+    if a.exe.isSome then throw "lanes dev: duplicate flag '--exe'"
+    parseDevFlags rest { a with exe := some v }
+  | arg :: _, _ =>
+    if arg.startsWith "-" then throw s!"lanes dev: unknown flag '{arg}'"
+    else throw s!"lanes dev: unexpected argument '{arg}' (the application's go after `--`)"
+
+def parseDev (args : List String) : Except String DevArgs :=
+  parseDevFlags args {}
 
 def parseArgs : List String → Except String Command
   | [] | ["--help"] | ["-h"] | ["help"] => .ok .help
@@ -179,7 +204,9 @@ def parseArgs : List String → Except String Command
   | "lint" :: rest => .lint <$> parseLint rest
   | "check" :: rest => .check <$> parseCheck rest
   | "stats" :: rest => do parseStats rest; return .stats
-  | "receipt" :: rest => .receipt <$> parseReceipt rest
+  | "receipt" :: rest => .receipt <$> parseAppDir "receipt" rest
+  | "routes" :: rest => .routes <$> parseAppDir "routes" rest
+  | "dev" :: rest => .dev <$> parseDev rest
   | "schema" :: rest => .schema <$> parseSchema rest
   | arg :: _ =>
     if arg.startsWith "-" then throw s!"lanes: unknown flag '{arg}'"

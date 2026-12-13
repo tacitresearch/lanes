@@ -19,16 +19,16 @@ Commands (the top-level write transactions):
 
 ## 3. Routes
 - `Site.Web.exportRouter` (`Site/Web.lean`)
-  - GET `/` (`home`): no login required
-  - GET `/about` (`about`): no login required
-  - GET `/posts/:any` (`post`): no login required
+  - GET `/` (`home`): anonymous
+  - GET `/about` (`about`): anonymous
+  - GET `/posts/:any` (`post`): anonymous
   - GET `/style.css` (`assets`): no login required
   - Auth scheme in `Site.Web.exportRouter`: none (no request is logged in)
 - `Site.Web.router` (`Site/Web.lean`)
-  - GET `/` (`home`): no login required
-  - GET `/about` (`about`): no login required
-  - GET `/posts/:any` (`post`): no login required
-  - POST `/theme` (`theme`): no login required
+  - GET `/` (`home`): anonymous
+  - GET `/about` (`about`): anonymous
+  - GET `/posts/:any` (`post`): anonymous
+  - POST `/theme` (`theme`): anonymous, CSRF checked
   - GET `/style.css` (`assets`): no login required
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
 
