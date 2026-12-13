@@ -61,7 +61,7 @@ def onceQueue : Queue OnceJobsDb String := { ref := onceJobsRef, payload }
 
 def enq (jobId : Int64) (key work : String) (due_ms : Int64) (every_ms : Int64 := 0)
     (created_at_ms : Int64 := 0) : TxnM JDb String Queue.Enqueued :=
-  queue.enqueueWithId { id := jobId, key, work, due_ms, every_ms, created_at_ms } (fun s => s)
+  queue.enqueueWithId { id := jobId, key, work, due_ms, every_ms, created_at_ms } reprStr
 
 def transactionTests : List (String × Bool) :=
   let cfg : Jobs.Config := { batch_max := 2, attempts_max := 2, lease_ms := 100 }
@@ -122,8 +122,8 @@ def transactionTests : List (String × Bool) :=
       stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
   let keys : IdempotencyKeys OnceJobsDb Nat := { ref := keysRef, payload := natPayload }
   let once := ((do
-    let first ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 0, key := "charge-1", work := "charge", due_ms := 0 } id; pure 7) "mismatch"
-    let again ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 1, key := "charge-1b", work := "charge", due_ms := 0 } id; pure 8) "mismatch"
+    let first ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 0, key := "charge-1", work := "charge", due_ms := 0 } reprStr; pure 7) "mismatch"
+    let again ← keys.once "charge-1" "h1" (do discard <| onceQueue.enqueueWithId { id := 1, key := "charge-1b", work := "charge", due_ms := 0 } reprStr; pure 8) "mismatch"
     let stored ← keysRef.get "charge-1"
     pure (first, again, stored) : TxnM OnceJobsDb String _).run { now_ms := 1234 } (fun i => Int64.ofNat i) 0 {})
   [ ("acts once: a second run under a key answers the first's, runs nothing, and keeps created_at_ms",
@@ -391,8 +391,8 @@ def onPostgres : IO (List (String × Bool)) := do
   let db ← Database.open { pool := ← Pool.new cfg, source := some src }
   let mut enqueued : List (Db.Outcome String Queue.Enqueued) := []
   for key in ["a", "b", "flaky", "a"] do
-    enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueue key key 0)).block]
-  discard <| ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueue "sweep" "sweep" 0 (every_ms := 100))).block
+    enqueued := enqueued ++ [← ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueue key key 0 (onErr := reprStr))).block]
+  discard <| ((db.store _ _).txn "txn" (← Moment.read) (liveQueue.enqueue "sweep" "sweep" 0 (every_ms := 100) (onErr := reprStr))).block
   let performed ← IO.mkRef ([] : List (Run × String))
   let deadlines ← IO.mkRef ([] : List Nat)
   let perform (call : Lease.Call String) (deadline_ms : Nat) : Async (Rpc.Reply Bool) := do
@@ -441,7 +441,7 @@ def stopLeavesAttempts : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker stop: declares schema on memory store", false)]
-  let enq ← ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueue "left" "left" 0)).block
+  let enq ← ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueue "left" "left" 0 (onErr := reprStr))).block
   let started ← IO.Promise.new
   let release ← IO.mkRef false
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
@@ -481,7 +481,7 @@ def finishConflictRetried : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok () ← mem.declareSchema [liveQueue.table]
     | return [("jobs worker conflict: declares schema on memory store", false)]
-  discard <| ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueue "kept" "kept" 0)).block
+  discard <| ((mem.store _ String).txn "txn" (← Moment.read) (liveQueue.enqueue "kept" "kept" 0 (onErr := reprStr))).block
   let attempts ← IO.mkRef 0
   let perform (_ : Lease.Call String) (_ : Nat) : Async (Rpc.Reply Bool) := do
     attempts.modify (· + 1)
@@ -547,7 +547,7 @@ def onEndAtomicSaga : IO (List (String × Bool)) := do
     | return [("jobs worker onEnd: declares schema", false)]
   let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
-    discard <| sagaQueue.enqueue orderId work 0
+    discard <| sagaQueue.enqueue orderId work 0 (onErr := reprStr)
   discard <| ((mem.store _ _).txn "txn" (← Moment.read) (enqueueOrder "ord-ok" "charge-ok")).block
   discard <| ((mem.store _ _).txn "txn" (← Moment.read) (enqueueOrder "ord-abort" "charge-abort")).block
   let onEnd : Ending String → TxnM SagaDb String Unit
@@ -589,7 +589,7 @@ def onAnswerFencedSaga : IO (List (String × Bool)) := do
   let store := onMemory mem
   let enqueueOrder (orderId work : String) : TxnM SagaDb String Unit := do
     discard <| sagaOrdersRef.upsert { id := orderId, state := "charging" }
-    discard <| sagaQueue.enqueue orderId work 0
+    discard <| sagaQueue.enqueue orderId work 0 (onErr := reprStr)
   discard <| (store.txn "txn" { now_ms := 100 } (enqueueOrder "ord-1" "charge-1")).block
   let answerCfg : Lease.Config String :=
     { jobs := { lease_ms := 100 }, attempt_ms := 40, classify := fun _ => .ok }

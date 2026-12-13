@@ -54,13 +54,16 @@ def answer : Reply → Response
   | .noted => Response.ofJson (StatusBody.mk "noted")
 
 /-- Map all 4 `Db.Outcome` cases: `.ok`, typed domain aborts (`.keyPayloadMismatch` / `.chargeTaken`
--> `409`, `.jobError` -> `503`), retryable `.failed` (`503`), and `.unknown` (`504`). -/
+-> `409`; `.jobTooLarge` -> `422`: each the same on every retry), retryable `.failed` (`503`), and
+`.unknown` (`504`). An order's charge is three numbers, so no request is answered `.jobTooLarge`
+today: the arm is there for the type, in step with `Serve.runCli`'s. -/
 def onOutcome : Db.Outcome ShopError Reply → Response
   | .ok reply => answer reply
   | .aborted (.keyPayloadMismatch _) =>
     jsonError "idempotency key already used with different order or amount" 409
   | .aborted (.chargeTaken _) => jsonError "this order's charge is already taken" 409
-  | .aborted (.jobError _) | .failed _ => jsonError "Nothing was changed. Try again." 503
+  | .aborted .jobTooLarge => jsonError "the job is too large to queue" 422
+  | .failed _ => jsonError "Nothing was changed. Try again." 503
   | .unknown _ =>
     jsonError "It may or may not have been done. Send it again under the same key." 504
 

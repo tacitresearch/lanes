@@ -85,7 +85,8 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
   answering with `Response.ofJson`, and mapping 4-way `Db.Outcome` (including `409` on
-  `Idempotency-Key` payload mismatch). A webhook is verified (`Stripe.verified`) against the raw
+  `Idempotency-Key` payload mismatch and on a charge taken). A job too large to queue would
+  be a `422`; an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw
   request body and the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` via
   `App.BoundWorker` to pure `Shop.spec`), `Serve.runCli` (`App.withStore`), and `Serve.run`
@@ -147,6 +148,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, `409` on payload mismatch, refused under another key; webhooks forged, late, repeated, of
   another amount, about no order, and about another shop's payment for an order of the same number.
+- Tested on the transactions (`Tests/Main.lean`): a charge whose id another job holds aborts
+  the order as `ShopError.chargeTaken`, which `Web.onOutcome` answers `409`, and a job too large
+  (`ShopError.jobTooLarge`) `422`.
 - Tested as served, on PostgreSQL and the fake Stripe: an order is charged once, under one key,
   `onChargeFinished` persists `stripe_charge_id` on `orders` before any webhook arrives, retries on
   `429` and lost answer reuse the same key, the answer to a charge pays nothing and the webhook does,

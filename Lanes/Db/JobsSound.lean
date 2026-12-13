@@ -1477,8 +1477,81 @@ theorem pruneTerminalBefore_preserves_pending {E : Type}
   rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hget]
   simp [WhereClause.and, Column.ne, Column.lt, JobRow.colStatus, JobRow.colDueMs, Column.of, hpend]
 
-/-- Composable weakest precondition for `Queue.enqueueWithId`. -/
-theorem wp_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : String → E)
+/-- Typed-outcome weakest precondition for `Queue.enqueueWithId`: a job added, the job that holds
+the key answered, or an abort with `onErr` of the reason: `.noHeadroom` for a row that does not
+fit, `.idTaken` for one that the table does not take while no job holds its key. -/
+theorem wpResult_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E)
+    (postOk : Enqueued → S → Prop) (postErr : E → Prop) (m : Moment) (db : S)
+    (hadded :
+      let job : Job W :=
+        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+          status := .pending, attempts := 0, lease := 0,
+          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+      let row := q.encodeJobRow job
+      q.ref.clashes (q.ref.getMap db) row = false →
+      (q.ref.getMap db).contains spec.id = false →
+      postOk (.added spec.id) (q.ref.setMap db ((q.ref.getMap db).insert spec.id row).2))
+    (halready : ∀ r,
+      r ∈ (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
+        (OrderBy.pk (t := q.ref.codec)).before 1 →
+      postOk (.already r.id) db)
+    (hidTaken :
+      let job : Job W :=
+        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+          status := .pending, attempts := 0, lease := 0,
+          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+      q.fitsHeadroom job = true →
+      (q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true ∨
+        (q.ref.getMap db).contains spec.id = true) →
+      (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
+        (OrderBy.pk (t := q.ref.codec)).before 1 = [] →
+      postErr (onErr .idTaken))
+    (hnoHeadroom :
+      q.fitsHeadroom
+        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+          status := .pending, attempts := 0, lease := 0,
+          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms } = false →
+      postErr (onErr .noHeadroom)) :
+    (q.enqueueWithId spec onErr).wpResult postOk postErr m db := by
+  unfold enqueueWithId
+  let job : Job W :=
+    { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+      status := .pending, attempts := 0, lease := 0,
+      every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+  let row := q.encodeJobRow job
+  cases hfit : q.fitsHeadroom job with
+  | false => simpa [job, hfit, DbM.wpResult_abort] using hnoHeadroom hfit
+  | true =>
+    simp only [job, hfit, ↓reduceIte, DbM.bind_eq, DbM.wpResult_bind, TableRef.wpResult_insert,
+      q.layout.keyOf_eq, encodeJobRow]
+    cases hcl : q.ref.clashes (q.ref.getMap db) row with
+    | true =>
+      have hcl' : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true := hcl
+      simp only [encodeJobRow, job] at hcl'
+      simp only [hcl', ↓reduceIte, Bool.false_eq_true, DbM.wpResult_bind,
+        TableRef.wpResult_scanWhere]
+      cases hsc : (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
+          (OrderBy.pk (t := q.ref.codec)).before 1 with
+      | nil => exact hidTaken hfit (.inl hcl) hsc
+      | cons r rs => exact halready r (by rw [hsc]; exact List.mem_cons_self)
+    | false =>
+      have hcl' : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = false := hcl
+      simp only [encodeJobRow, job] at hcl'
+      simp only [hcl', Bool.false_eq_true, ↓reduceIte, TableMap.insert]
+      by_cases hc : (q.ref.getMap db).contains spec.id = true
+      · simp only [hc, ↓reduceIte, Bool.false_eq_true, TableRef.set_get, DbM.wpResult_bind,
+          TableRef.wpResult_scanWhere]
+        cases hsc : (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
+            (OrderBy.pk (t := q.ref.codec)).before 1 with
+        | nil => exact hidTaken hfit (.inr hc) hsc
+        | cons r rs => exact halready r (by rw [hsc]; exact List.mem_cons_self)
+      · have hcf : (q.ref.getMap db).contains spec.id = false := Bool.eq_false_iff.mpr hc
+        simp only [hcf, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wpResult_pure]
+        simpa [row, job, encodeJobRow, TableMap.insert, hcf] using hadded hcl hcf
+
+/-- Composable weakest precondition for `Queue.enqueueWithId`: `wpResult_enqueueWithId` with
+nothing asked of an abort. -/
+theorem wp_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E)
     (post : Enqueued → S → Prop) (m : Moment) (db : S)
     (hadded :
       let job : Job W :=
@@ -1493,44 +1566,53 @@ theorem wp_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : String → E
       r ∈ (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
         (OrderBy.pk (t := q.ref.codec)).before 1 →
       post (.already r.id) db) :
-    (q.enqueueWithId spec onErr).wp post m db := by
-  unfold enqueueWithId
-  let job : Job W :=
-    { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-      status := .pending, attempts := 0, lease := 0,
-      every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
-  let row := q.encodeJobRow job
-  cases hfit : q.fitsHeadroom job with
-  | false => simp [job, hfit, DbM.wp_abort]
-  | true =>
-    simp only [job, hfit, ↓reduceIte, DbM.bind_eq, DbM.wp_bind, TableRef.wp_insert,
-      q.layout.keyOf_eq, encodeJobRow]
-    cases hcl : q.ref.clashes (q.ref.getMap db) row with
-    | true =>
-      have hcl' : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true := hcl
-      simp only [encodeJobRow, job] at hcl'
-      simp only [hcl', ↓reduceIte, Bool.false_eq_true, DbM.wp_bind, TableRef.wp_scanWhere]
-      cases hsc : (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
-          (OrderBy.pk (t := q.ref.codec)).before 1 with
-      | nil => trivial
-      | cons r rs => exact halready r (by rw [hsc]; exact List.mem_cons_self)
-    | false =>
-      have hcl' : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = false := hcl
-      simp only [encodeJobRow, job] at hcl'
-      simp only [hcl', Bool.false_eq_true, ↓reduceIte, TableMap.insert]
-      by_cases hc : (q.ref.getMap db).contains spec.id = true
-      · simp only [hc, ↓reduceIte, Bool.false_eq_true, TableRef.set_get, DbM.wp_bind,
-          TableRef.wp_scanWhere]
-        cases hsc : (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
-            (OrderBy.pk (t := q.ref.codec)).before 1 with
-        | nil => trivial
-        | cons r rs => exact halready r (by rw [hsc]; exact List.mem_cons_self)
-      · have hcf : (q.ref.getMap db).contains spec.id = false := Bool.eq_false_iff.mpr hc
-        simp only [hcf, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wp_pure]
-        simpa [row, job, encodeJobRow, TableMap.insert, hcf] using hadded hcl hcf
+    (q.enqueueWithId spec onErr).wp post m db :=
+  DbM.wp_of_wpResult (q.wpResult_enqueueWithId spec onErr post _ m db hadded halready
+    (fun _ _ _ => trivial) (fun _ => trivial))
 
-/-- Composable weakest precondition for `Queue.enqueue`. -/
-theorem wp_enqueue (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
+/-- Typed-outcome weakest precondition for `Queue.enqueue`: `wpResult_enqueueWithId` for every
+id drawn, at the moment's time. -/
+theorem wpResult_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64)
+    (every_ms : Int64 := 0) (onErr : EnqueueError → E)
+    (postOk : Enqueued → S → Prop) (postErr : E → Prop) (m : Moment) (db : S)
+    (hadded : ∀ id : Int64,
+      let job : Job W :=
+        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
+          every_ms, created_at_ms := Int64.ofNat m.now_ms }
+      let row := q.encodeJobRow job
+      q.ref.clashes (q.ref.getMap db) row = false →
+      (q.ref.getMap db).contains id = false →
+      postOk (.added id) (q.ref.setMap db ((q.ref.getMap db).insert id row).2))
+    (halready : ∀ r,
+      r ∈ (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq key).eval
+        (OrderBy.pk (t := q.ref.codec)).before 1 →
+      postOk (.already r.id) db)
+    (hidTaken : ∀ id : Int64,
+      let job : Job W :=
+        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
+          every_ms, created_at_ms := Int64.ofNat m.now_ms }
+      q.fitsHeadroom job = true →
+      (q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true ∨
+        (q.ref.getMap db).contains id = true) →
+      (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq key).eval
+        (OrderBy.pk (t := q.ref.codec)).before 1 = [] →
+      postErr (onErr .idTaken))
+    (hnoHeadroom : ∀ id : Int64,
+      q.fitsHeadroom
+        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
+          every_ms, created_at_ms := Int64.ofNat m.now_ms } = false →
+      postErr (onErr .noHeadroom)) :
+    (q.enqueue key work due_ms every_ms onErr).wpResult postOk postErr m db := by
+  unfold enqueue
+  simp only [DbM.bind_eq, DbM.wpResult_bind, DbM.wpResult_freshId, DbM.wpResult_nowMs]
+  intro id
+  exact q.wpResult_enqueueWithId _ _ postOk postErr m db (hadded id) halready (hidTaken id)
+    (hnoHeadroom id)
+
+/-- Composable weakest precondition for `Queue.enqueue`: `wpResult_enqueue` with nothing asked of
+an abort. -/
+theorem wp_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0)
+    (onErr : EnqueueError → E)
     (post : Enqueued → S → Prop) (m : Moment) (db : S)
     (hadded : ∀ id : Int64,
       let job : Job W :=
@@ -1544,11 +1626,9 @@ theorem wp_enqueue (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 
       r ∈ (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq key).eval
         (OrderBy.pk (t := q.ref.codec)).before 1 →
       post (.already r.id) db) :
-    (q.enqueue key work due_ms every_ms).wp post m db := by
-  unfold enqueue
-  db_wp
-  intro id
-  exact q.wp_enqueueWithId _ _ post m db (hadded id) halready
+    (q.enqueue key work due_ms every_ms onErr).wp post m db :=
+  DbM.wp_of_wpResult (q.wpResult_enqueue key work due_ms every_ms onErr post _ m db hadded
+    halready (fun _ _ _ _ => trivial) (fun _ _ => trivial))
 
 /-- `post` after `onEnd` ran, told of the ending of the job the row `r` holds if it ended. -/
 def ToldWp {E : Type} (onEnd : Ending W → TxnM S E Unit) (r : JobRow) (post : S → Prop)
