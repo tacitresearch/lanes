@@ -143,6 +143,25 @@ theorem wp_cmdHandler {A R : Type} (onAnswer : Job W → A → Verdict → TxnM 
     exact wp_finish q cfg onEnd job verdict answer onAnswer m db (hrecord _ _ _)
       fun a db₁ _ h₁ => hanswer job a verdict db₁ h₁
 
+/-- **A worker writes only its own table's rows, each in place, and what its hooks write.** Both
+worker transactions keep `P` of a table whose ids `P` keeps well when a row written again in
+place (`Queue.Reworked`), `onEnd` and `onAnswer` each keep it: the rest of the database is left
+as it was. -/
+theorem wp_cmdHandler_reworked [q.payload.Lawful] {A R : Type}
+    (onAnswer : Job W → A → Verdict → TxnM S E Unit) (cmd : Cmd W A R) {P : S → Prop} (m : Moment)
+    (db : S) (h : P db) (hwell : ∀ db₁, P db₁ → q.IdWell db₁)
+    (hrework : ∀ db₁ t', P db₁ → q.Reworked (q.ref.getMap db₁) t' → P (q.ref.setMap db₁ t'))
+    (hend : ∀ e db₁, P db₁ → (onEnd e).wp (fun _ db' => P db') m db₁)
+    (hanswer : ∀ job a verdict db₁, P db₁ →
+      (onAnswer job a verdict).wp (fun _ db' => P db') m db₁) :
+    ((cmdHandler q cfg onEnd onAnswer).run cmd).wp (fun _ db' => P db') m db :=
+  wp_cmdHandler q cfg onEnd onAnswer cmd m db h
+    (fun id db₁ h₁ => q.wp_claim_reworked cfg onEnd id _ m db₁ h₁ (hwell db₁ h₁)
+      (hrework db₁ · h₁) hend)
+    (fun id lease verdict => q.wp_finishWith_reworked cfg onEnd id lease _ verdict m db h
+      (hwell db h) (hrework db · h) hend)
+    hanswer
+
 end StepRules
 
 /-! ## What a claim and a finish keep -/

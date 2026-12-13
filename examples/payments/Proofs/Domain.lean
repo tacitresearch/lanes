@@ -183,9 +183,9 @@ theorem onChargeAnswered_saves (j : Job Charge) (intent : String) (st : Payments
       (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
       db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   unfold onChargeAnswered
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hget]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   simp_all [TableMap.get_update_snd]
 
 /-- **A charge done is saved on its order.** When a charge ends done, its order is stored under
@@ -200,9 +200,9 @@ theorem onChargeFinished_saves (config : Config) (j : Job Charge) {m : Moment} {
       (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
       db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   unfold onChargeFinished
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hget]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   simp_all [TableMap.get_update_snd]
 
 /-- **A charge done leaves Stripe's id on its order.** When a charge ends done and its order
@@ -213,9 +213,9 @@ theorem onChargeFinished_keeps_id (config : Config) (j : Job Charge) {m : Moment
     (hsome : o.stripeChargeId = some id) :
     (onChargeFinished config (.done j)).wpTotal (fun _ db' => db' = db) m db := by
   unfold onChargeFinished
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hget]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   simp [hsome]
 
 /-- **A payment succeeded pays its order.** When a webhook says the payment of an order's amount
@@ -236,11 +236,11 @@ theorem webhookTxn_pays (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
       some { o with status := .paid, stripeChargeId := some w.id } := by
     simp [settle, hamount, hstate, hunpaid]
   unfold webhookTxn
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hget]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hsettle]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   simp_all [TableMap.get_update_snd]
 
 /-- **A payment declined declines its order.** When a webhook says the payment of an order's
@@ -261,11 +261,11 @@ theorem webhookTxn_declines (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
       some { o with status := .declined, stripeChargeId := some w.id } := by
     simp [settle, hamount, hstate, hplaced]
   unfold webhookTxn
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hget]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   rw [hsettle]
-  db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
+  db_wp
   simp_all [TableMap.get_update_snd]
 
 /-- The charge `placeOrder` enqueues for an order placed at `now_ms`. -/
@@ -284,7 +284,12 @@ def placedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.E
 /-- **An order placed is stored with its charge and its key.** Under a key not used yet, for an
 order not placed yet whose charge the outbox can take (no row at its id or under its key, and
 the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge
-and the key's entry, leaving every other row of the three tables as it was. -/
+and the key's entry, leaving every other row of the three tables as it was.
+
+The outbox's two conditions are those of `Queue.wpTotal_enqueueWithId`, and no invariant gives
+them: `enqueueWithId` checks the encoded row's bytes against a fixed bound below the table's row
+limit (`fitsHeadroom`, irreducible, so a proof takes it as given), and `ShopInv` keys every
+readable charge row by its order but says nothing of the key of a row that does not decode. -/
 theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
     (hkey : db.placed.get key = none) (horder : db.orders.get order = none)
     (hcharge : db.charges.get order = none)
@@ -300,28 +305,18 @@ theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db
       (∀ k, k ≠ order → db'.charges.get k = db.charges.get k) ∧
       db'.placed.get key = some (placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
       (∀ k, k ≠ key → db'.placed.get k = db.placed.get k)) m db := by
-  unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record addOrder
-    Queue.enqueueWithId
-  db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
-    ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap, ShopDb.chargesRef_getMap,
-    ShopDb.chargesRef_setMap]
-  rw [hkey]
-  db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
-    ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap, ShopDb.chargesRef_getMap,
-    ShopDb.chargesRef_setMap]
+  unfold placeOrder
+  db_wp
+  refine placed.wpTotal_once _ _ _ _ _ m db hkey ?_
+  unfold addOrder
+  db_wp
   rw [horder]
-  have hno : db.orders.contains order = false := by simp [TableMap.contains, horder]
-  have hnc : db.charges.contains order = false := by simp [TableMap.contains, hcharge]
-  have hnk : db.placed.contains key = false := by simp [TableMap.contains, hkey]
-  unfold placedCharge at hfit hclash
-  db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
-    ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap, ShopDb.chargesRef_getMap,
-    ShopDb.chargesRef_setMap, TableMap.insert, hfit]
-  have hkc : ∀ j : Job Charge, ShopDb.chargesCodec.keyOf (charges.encodeJobRow j) = j.id :=
-    fun _ => rfl
-  have hkp : ∀ e : IdempotencyKeys.Entry, ShopDb.placedCodec.keyOf e = e.key := fun _ => rfl
-  simp [hkc, hkp, hno, hnc, hnk, hclash, placedCharge, placedEntry]
-  exact ⟨fun _ h h' => absurd h' h, fun _ h h' => absurd h' h, fun _ h h' => absurd h' h⟩
+  db_wp
+  simp only [ShopDb.ordersRef_codec, orders.keyOf_eq, TableMap.insert_of_get_none horder,
+    true_implies, not_true_eq_false, false_implies, and_true]
+  refine charges.wpTotal_enqueueWithId _ _ _ m _ hfit hclash hcharge ?_
+  db_wp [placed_ref]
+  simp +contextual [hkey, placedCharge, placedEntry]
 
 /-- The entry `placeOrder` records under a key whose order was placed already. -/
 def refusedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.Entry :=
@@ -336,18 +331,14 @@ theorem placeOrder_refuses (key : String) (order amount : Int64) {m : Moment} {d
       r = .refused ∧ db'.orders = db.orders ∧ db'.charges = db.charges ∧
       db'.placed.get key = some (refusedEntry key order amount (Int64.ofNat m.now_ms)) ∧
       (∀ k, k ≠ key → db'.placed.get k = db.placed.get k)) m db := by
-  unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record addOrder
-  db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, ShopDb.ordersRef_getMap,
-    ShopDb.ordersRef_setMap]
-  rw [hkey]
-  db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, ShopDb.ordersRef_getMap,
-    ShopDb.ordersRef_setMap]
+  unfold placeOrder
+  db_wp
+  refine placed.wpTotal_once _ _ _ _ _ m db hkey ?_
+  unfold addOrder
+  db_wp
   rw [horder]
-  have hnk : db.placed.contains key = false := by simp [TableMap.contains, hkey]
-  have hkp : ∀ e : IdempotencyKeys.Entry, ShopDb.placedCodec.keyOf e = e.key := fun _ => rfl
-  db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, TableMap.insert]
-  simp [hkp, hnk, refusedEntry, placedEntry]
-  exact fun _ h h' => absurd h' h
+  db_wp [placed_ref]
+  simp +contextual [hkey, refusedEntry, placedEntry]
 
 /-- No two routes answer one request or share a name, and the sub-router's name is its own: what a
 server checks before it starts, proved, so a route or a sub-router copied under a name already

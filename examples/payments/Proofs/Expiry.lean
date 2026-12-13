@@ -189,19 +189,6 @@ theorem inv_step {config : Config} {skew : Nat} {s s' : World} {l : Step}
     · obtain rfl := Option.some.inj hstep; exact inv_forget key h
     · cases hstep
 
-/-- At most one element of a list maps to `b` when no two map to one value. -/
-theorem length_filter_le_one {α β : Type} [BEq β] [LawfulBEq β] (f : α → β) (b : β) :
-    ∀ l : List α, (l.map f).Nodup → (l.filter (f · == b)).length ≤ 1
-  | [], _ => by simp
-  | a :: l, h => by
-    obtain ⟨hnot, hl⟩ := List.nodup_cons.mp h
-    by_cases hab : f a = b
-    · have hnil : l.filter (f · == b) = [] :=
-        List.filter_eq_nil_iff.mpr fun x hx hxb =>
-          hnot (List.mem_map.mpr ⟨x, hx, (beq_iff_eq.mp hxb).trans hab.symm⟩)
-      simp [hab, hnil]
-    · simpa [List.filter_cons, hab] using length_filter_le_one f b l hl
-
 /-- **An order is charged at most once beside a Stripe whose keys expire.** While `key_ms` and
 twice the skew of the clocks are within the lifetime of Stripe's keys, in every state the
 worker's attempts reach beside Stripe, whichever steps are offered: Stripe has made at most one
