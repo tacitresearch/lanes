@@ -44,7 +44,7 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     intro hok
     generalize nextLineId (db.lines.scanInOrder WhereClause.true_.eval
       lines.col.id.desc.before 1) = nextId at hok ⊢
-    simp only [ChatDb.linesCodec, TableMap.insert] at hok ⊢
+    simp only [TableMap.insert] at hok ⊢
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
 
@@ -63,8 +63,7 @@ theorem say_commits (line : Line) {m : Moment} {db : ChatDb}
       db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1 := rfl
   unfold sayLine
   db_wp
-  simp only [hscan, ChatDb.linesRef_codec,
-    ChatDb.linesCodec, TableMap.insert] at hfree ⊢
+  simp only [hscan, TableMap.insert] at hfree ⊢
   simp +contextual [hfree, TableMap.get_upsert]
 
 /-- **A line parsed is the text given, and not empty.** `Line.parse` answers a line only for a

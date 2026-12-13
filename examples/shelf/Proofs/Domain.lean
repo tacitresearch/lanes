@@ -40,7 +40,7 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
         unfold exec
         db_wp
         have hne : k ≠ (who, file) := fun heq => other (by simp [heq, requestOwner])
-        simp [ShelfDb.uploadsCodec, TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
+        simp [TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
     | delete who file =>
       unfold exec
       db_wp
@@ -170,7 +170,7 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
   rw [Auth.Rows.OAuthStates.claim, TableRef.wpTotal_insert,
     TableRef.clashes_eq_false_of_no_unique (by rfl)]
   by_cases hc : db.oauthStates.contains state = true <;>
-    simp [hc, ShelfDb.oauthStatesRef_getMap, ShelfDb.oauthStatesRef_setMap, TableMap.insert]
+    simp [hc, TableMap.insert]
 
 /-- Every upload row is stored under its own `(owner, id)` primary key. -/
 def UploadsKeyed (db : ShelfDb) : Prop :=
@@ -188,7 +188,7 @@ private theorem exec_preserves_keyed (config : Config) (r : Request) :
     unfold exec onShelf
     db_wp
     refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
-    simp only [ShelfDb.uploadsCodec, TableMap.get_insert_snd] at hget
+    simp only [TableMap.get_insert_snd] at hget
     by_cases hkeq : k = (who, id)
     · subst hkeq
       simp only [beq_self_eq_true, ↓reduceIte] at hget
@@ -208,8 +208,8 @@ private theorem exec_preserves_keyed (config : Config) (r : Request) :
             (ShelfDb.uploadsRef.codec.keyOf { owner := who, id := file, size := some (Int64.ofNat n) })
             (fun _ => { owner := who, id := file, size := some (Int64.ofNat n) })).2) := by
         intro k u hget
-        simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_codec,
-          ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.get_update_snd] at hget
+        simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
+          uploads.keyOf_eq, TableMap.get_update_snd] at hget
         by_cases hkeq : k = (who, file)
         · subst hkeq
           simp only [beq_self_eq_true, ↓reduceIte] at hget
@@ -223,7 +223,7 @@ private theorem exec_preserves_keyed (config : Config) (r : Request) :
     have hdel : UploadsKeyed (ShelfDb.uploadsRef.setMap db
         ((ShelfDb.uploadsRef.getMap db).deleteReturning (who, file)).2) := by
       intro k u hget
-      simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap] at hget
+      simp only [ShelfDb.uploadsRef_getMap] at hget
       exact hinv k u (TableMap.get_deleteReturning_mem hget)
     exact ⟨fun _ => hdel, fun _ => hdel⟩
 

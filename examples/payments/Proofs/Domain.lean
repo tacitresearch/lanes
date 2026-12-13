@@ -313,7 +313,7 @@ theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db
   db_wp
   rw [horder]
   db_wp
-  simp only [ShopDb.ordersRef_codec, orders.keyOf_eq, TableMap.insert_of_get_none horder,
+  simp only [TableMap.insert_of_get_none horder,
     true_implies, not_true_eq_false, false_implies, and_true]
   refine charges.wpTotal_enqueueWithId _ _ _ m _ hfit hclash hcharge ?_
   db_wp [placed_ref]

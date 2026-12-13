@@ -153,6 +153,33 @@ example (db : LedgerDb) (m : TableMap Int64 Account) :
     LedgerDb.accountsRef.getMap (LedgerDb.accountsRef.setMap db m) = m := by
   simp only [tableRefGetMap, tableRefSetMap]
 
+/-- `db_wp` reads a row's key through its table's codec and the codec's `keyOf_eq`. -/
+example (a : Account) : LedgerDb.accountsRef.codec.keyOf a = a.id := by
+  simp only [tableCodecKeyOf]
+
+/-- A codec that is a variable is left as it is. -/
+example (c : TableCodec Int64 Account) (a : Account) (P : Int64 → Prop) (h : P (c.keyOf a)) :
+    P (c.keyOf a) := by
+  fail_if_success simp only [tableCodecKeyOf]
+  exact h
+
+/-- A codec behind a plain definition, with no `keyOf_eq` of its own, is not unfolded. -/
+def hiddenAccounts : TableCodec Int64 Account := accounts
+
+example (a : Account) (P : Int64 → Prop) (h : P (hiddenAccounts.keyOf a)) : P (hiddenAccounts.keyOf a) := by
+  fail_if_success simp only [tableCodecKeyOf]
+  exact h
+
+/-- A `keyOf_eq` that is not about the codec's `keyOf` is not read: here it states another
+column, which a rewrite would put where the key is. -/
+def oddAccounts : TableCodec Int64 Account := accounts
+
+theorem oddAccounts.keyOf_eq (a : Account) : a.balance = a.balance := rfl
+
+example (a : Account) (P : Int64 → Prop) (h : P (oddAccounts.keyOf a)) : P (oddAccounts.keyOf a) := by
+  fail_if_success simp only [tableCodecKeyOf]
+  exact h
+
 /-- A `TableRef` that is a variable is left as it is. -/
 example (t : TableRef LedgerDb Int64 Account) (db : LedgerDb) (h : t.getMap db = db.accounts) :
     t.getMap db = db.accounts := by
