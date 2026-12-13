@@ -592,6 +592,26 @@ Commands (the top-level write transactions):
             And (Eq (db'.orders.get id) (Option.some o'))
               (And (Eq o'.status Shop.Status.paid) (Eq o'.amount o.amount))
   ```
+- `Shop.placedCharge`: The charge `placeOrder` enqueues for an order placed at `now_ms`.
+  ```lean
+  fun now_ms order amount ↦
+    { id := order, key := Shop.chargeKey order,
+      work := { order := order, amount := amount, placed_ms := now_ms }, due_ms := now_ms,
+      status := Lanes.Db.Jobs.Status.pending, attempts := 0, lease := 0, created_at_ms := now_ms }
+  ```
+- `Shop.placedEntry`: The entry `placeOrder` records under an idempotency key used at `now_ms`.
+  ```lean
+  fun key order amount now_ms ↦
+    { key := key, requestHash := Shop.placeHash order amount,
+      answer := Shop.placed.payload.encode Bool.true, created_at_ms := now_ms }
+  ```
+- `Shop.refusedEntry`: The entry `placeOrder` records under a key whose order was placed already.
+  ```lean
+  fun key order amount now_ms ↦
+    have __src := Shop.placedEntry key order amount now_ms;
+    { key := __src.key, requestHash := __src.requestHash,
+      answer := Shop.placed.payload.encode Bool.false, created_at_ms := __src.created_at_ms }
+  ```
 - `Shop.AllKeyed`: Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under …
   ```lean
   fun db ↦
