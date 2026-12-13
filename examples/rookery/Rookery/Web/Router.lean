@@ -10,7 +10,8 @@ open scoped Lanes.Html
 abbrev Router :=
   Http.Router RookeryDb RookeryError Cmd
 
-/-- Application config and deployment settings carried by the router and read from `ctx.env`. -/
+/-- The application's config and its deployment settings: the router puts them in `env`, and each
+handler reads them from there (`r.env`). -/
 structure AppEnv where
   config : Config
   settings : Settings
@@ -21,7 +22,7 @@ def credentialsForm (minPassword : Nat) : Form.Parser (Name × String) := do
   let name ← Form.parseOption "name" Name.ofString?
     "A name is one to twenty lowercase letters, digits and underscores."
   let password ← Form.present "password"
-    "A name is one to twenty lowercase letters, digits and underscores."
+    s!"A password has at least {minPassword} characters."
   if password.length < minPassword then
     Form.failOn "password" s!"A password has at least {minPassword} characters."
   else
@@ -44,17 +45,14 @@ lanes_data structure Change where
   name : Option Name := none
   deriving ToJson, FromJson
 
-def jsonBody? {α : Type} [FromJson α] (r : Http.Request) : Option α := do
-  (fromJson? (← (Json.parse (← String.fromUTF8? r.body)).toOption)).toOption
-
 def parseApiChange (r : Http.Request) (op : Change → Option Action) :
     Except Http.Response (Int64 × Action) :=
-  match jsonBody? r >>= fun (c : Change) =>
+  match r.json? >>= fun (c : Change) =>
       if 0 ≤ c.seq then (op c).map (c.seq, ·) else none with
   | some pair => .ok pair
-  | none => .error (jsonError "the body is not what this call takes" 400)
+  | none => .error (Http.Response.jsonError "the body is not what this call takes" 400)
 
-/-! ## PRG + Flash and JSON rendering (handling all 4 `Db.Outcome` cases) -/
+/-! ## Answers: PRG with a flash notice for the browser, JSON for the API -/
 
 def prgNotice (ctx : Ctx AppEnv) (target : String) (msg : String)
     (isError : Bool := false) : Http.Response :=
@@ -63,9 +61,6 @@ def prgNotice (ctx : Ctx AppEnv) (target : String) (msg : String)
     fragment (if isError then Error msg else <span>{msg}</span>)
   else
     Flash.set s.keys s.flash ctx.arrived_s msg (Http.Response.redirect target)
-
-def unavailable : Http.Response :=
-  Http.Response.text "rookery is not available; try again.\n" 503
 
 def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .posted id => prgNotice ctx (Routes.home.link ()) s!"Posted #{id.toInt}."
@@ -80,50 +75,58 @@ def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
 def viewer (me : (Access.required (U := BrowserUser)).Cap) : Viewer :=
   { csrf := me.csrfToken, name := me.user.name.val }
 
-def renderTimelineFragment (s : Settings) (viewer : Viewer) :
-    Except RookeryError (Option (List Post)) → Http.Response
-  | .ok (some posts) =>
-    fragment (Feed posts (some viewer))
-  | .ok none => notLoggedIn.clearCookie (cookie s "")
-  | .error _ => unavailable
+def renderTimelineFragment (s : Settings) (viewer : Viewer) : Option (List Post) → Http.Response
+  | some posts => fragment (Feed posts (some viewer))
+  | none => sessionGone s
 
-def postJson (q : Post) : Json :=
-  Json.mkObj [
-    ("id", toJson q.id.toInt),
-    ("author", toJson q.author),
-    ("body", toJson q.body),
-    ("posted_s", toJson q.posted_s.toInt)]
+/-- Where the next page of a feed starts: the time and number of the last post shown. -/
+lanes_data structure NextCursor where
+  before_s : Int64
+  before_id : Int64
+  deriving ToJson, FromJson
+
+/-- A page of posts as the API answers it, and where the next page starts. -/
+lanes_data structure FeedPage where
+  posts : List Post
+  next_cursor : Option NextCursor := none
+  deriving ToJson, FromJson
+
+/-- A page of `posts`, with where the next starts when the page is full (as `olderLink` links it). -/
+def feedJson (config : Config) (posts : List Post) : Http.Response :=
+  let next := if posts.length < config.timelineMax then none
+    else posts.getLast?.map fun q => ⟨q.posted_s, q.id⟩
+  Http.Response.ofJson { posts, next_cursor := next : FeedPage }
 
 def jsonOk (fields : List (String × Json)) (status : Nat := 200) : Http.Response :=
   Http.Response.json (Json.mkObj fields).compress status
 
-def feedJson (posts : List Post) : Http.Response :=
-  let nextFields := match posts.getLast? with
-    | some last =>
-      [("next_cursor", Json.mkObj [
-        ("before_s", toJson last.posted_s.toInt),
-        ("before_id", toJson last.id.toInt)])]
-    | none => []
-  jsonOk (("posts", .arr (posts.map postJson).toArray) :: nextFields)
-
 def encodeActJson : ActReply → Http.Response
-  | .posted id => jsonOk [("id", toJson id.toInt)] 201
+  | .posted id => jsonOk [("id", toJson id)] 201
   | .deleted => jsonOk [("deleted", toJson true)]
   | .followed => jsonOk [("following", toJson true)]
-  | .followLimit => jsonError s!"follow limit ({maxFollowed}) reached" 422
+  | .followLimit => Http.Response.jsonError s!"follow limit ({maxFollowed}) reached" 422
   | .unfollowed => jsonOk [("following", toJson false)]
-  | .rateLimited => jsonError "too many posts in this window; wait and try again" 429
-  | .noSuchAccount => jsonError "no such account" 404
-  | .notYours => jsonError "the account has no post with that id" 404
+  | .rateLimited => Http.Response.jsonError "too many posts in this window; wait and try again" 429
+  | .noSuchAccount => Http.Response.jsonError "no such account" 404
+  | .notYours => Http.Response.jsonError "the account has no post with that id" 404
 
-def encodeApiError : RookeryError → Http.Response
-  | .badToken => jsonError "a token is missing or does not verify" 401
-  | .staleSeq => jsonError "a request with a later seq was already acted on" 409
-  | .reusedSeq => jsonError "this seq was already used for another request" 422
-  | .nameTaken => jsonError "that name is taken" 409
-  | .accountsFull => jsonError "no more accounts can be made" 503
-  | .locked => jsonError "account is locked" 429
-  | .staleHash | .idCollision => jsonError "temporary conflict; try again" 503
+def encodeApiError (e : RookeryError) : Http.Response :=
+  Http.Response.jsonError e.message e.status
+
+/-- An abort a browser handler does not answer itself. A transient one is answered as the
+sub-router answers a store that failed (`503`, its `formatError`): it changed nothing, and a retry
+may pass. Any other is answered with its own status and text, since a retry would meet it again. -/
+def answerAbort {Cmd' : Type → Type} {C A : Type} (e : RookeryError) :
+    HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response :=
+  if e.transient then HandlerM.fail .failed
+  else return Http.Response.text (e.message ++ "\n") e.status
+
+/-- Go on with the value of a store call, or answer its abort (`answerAbort`). -/
+def orAnswer {Cmd' : Type → Type} {C A α : Type}
+    (k : α → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response) :
+    Except RookeryError α → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response
+  | .ok a => k a
+  | .error e => answerAbort e
 
 /-! ## Route policies -/
 
@@ -133,15 +136,15 @@ def browserPolicy (s : Settings) : RoutePolicy :=
 /-! ## Sign-up and log-in -/
 
 def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
-    Except RookeryError Unit → Http.Response
+    Except RookeryError Unit → HandlerM RookeryDb RookeryError Cmd Http.Response
   | .ok () =>
     let s := ctx.env.settings
-    Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in."
+    return Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in."
       (Http.Response.redirect (Routes.login.link ()))
-  | .error .nameTaken => page (LoginPage (some (Error "That name is taken.")) csrf) 409
+  | .error .nameTaken => return page (LoginPage (some (Error "That name is taken.")) csrf) 409
   | .error .accountsFull =>
-    page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
-  | .error _ => unavailable
+    return page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
+  | .error e => answerAbort e
 
 def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
@@ -152,21 +155,20 @@ def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
     let hash? ← HandlerM.compute fun () =>
       (ctx.env.settings.password.hash salt.val salt.property password).map Auth.Phc.encode
     match hash? with
-    | none => return unavailable
+    | none => HandlerM.fail .failed
     | some hash =>
-      return signedUp ctx csrf
-        (← HandlerM.cmd ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩)
+      signedUp ctx csrf (← HandlerM.cmd ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩)
 
 def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
-    Except RookeryError LogInResult → Http.Response
+    Except RookeryError LogInResult → HandlerM RookeryDb RookeryError Cmd Http.Response
   | .ok (.loggedIn sid t) =>
     let s := ctx.env.settings
-    (Http.Response.redirect (Routes.home.link ())).setCookie
+    return (Http.Response.redirect (Routes.home.link ())).setCookie
       (cookie s (sessionToken s name sid t.toInt.toNat))
-  | .ok .refused => page (LoginPage (some (Error "Wrong name or password.")) csrf) 401
+  | .ok .refused => return page (LoginPage (some (Error "Wrong name or password.")) csrf) 401
   | .error .locked =>
-    page (LoginPage (some (Error "Too many failed log-ins. Try again later.")) csrf) 429
-  | .error _ => unavailable
+    return page (LoginPage (some (Error "Too many failed log-ins. Try again later.")) csrf) 429
+  | .error e => answerAbort e
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (password : String)
@@ -174,65 +176,96 @@ def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (passwo
   let salt ← HandlerM.randomBytes 16
   let checked ← HandlerM.compute fun () =>
     check ctx.env.settings salt.val salt.property password stored
-  return loggedIn ctx name csrf (← HandlerM.cmd ⟨name, .logIn ctx.now_s checked⟩)
+  loggedIn ctx name csrf (← HandlerM.cmd ⟨name, .logIn ctx.now_s checked⟩)
 
 def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => return page (LoginPage (some (Error msg)) csrf) 400
   | .ok (name, password) => do
-    match ← HandlerM.query (storedHashQuery name.val) with
-    | .ok stored => logInAgainst ctx csrf name password stored
-    | .error _ => return unavailable
+    orAnswer (logInAgainst ctx csrf name password) (← HandlerM.query (storedHashQuery name.val))
 
-/-! ## Browser and API sub-routers -/
+/-! ## The browser's handlers -/
 
-def browserActionEndpoint (name : String)
-    (route : Route Unit Unit) (form : Form.Parser Action)
-    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
-    Endpoint RookeryDb RookeryError Cmd BrowserUser AppEnv :=
-  .write name route .required (fun r => do
-    match Form.runFirst form r.request with
-    | .error msg => return prgNotice r (Routes.home.link ()) msg true
-    | .ok op =>
-      match ← HandlerM.cmd ⟨r.me.user.name, .web r.now_s r.me.user.session op⟩ with
-      | .ok (some reply) => return encodeActPrg r reply
-      | .ok none => return notLoggedIn.clearCookie (cookie r.env.settings "")
-      | .error _ => return unavailable) (_hmethod := _hmethod)
+abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser AppEnv α β access
+
+def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
+    ReadHandlerM RookeryDb RookeryError Http.Response :=
+  match r.me with
+  | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
+  | some me =>
+    HandlerM.live
+      (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
+      (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer fun
+      | some posts => return page (HomePage me.csrfToken me.user.name posts r.flash tok?)
+      | none =>
+        return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
+          (cookie r.env.settings "")
+
+def logOut (r : BrowserIn Unit Unit .required) :
+    HandlerM RookeryDb RookeryError Cmd Http.Response := do
+  let s := r.env.settings
+  (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAnswer fun
+    | true =>
+      return Flash.set s.keys s.flash r.arrived_s "Logged out."
+        ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
+    | false => return sessionGone s
+
+def newToken (r : BrowserIn Unit Unit .required) :
+    HandlerM RookeryDb RookeryError Cmd Http.Response := do
+  let s := r.env.settings
+  (← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩) |> orAnswer fun
+    | some gen =>
+      return prgNotice r (Routes.home.link ())
+        s!"Authorization: Bearer {apiToken s r.me.user.name gen r.arrived_s}"
+    | none => return sessionGone s
+
+/-- A browser's action on its own account, from the form `form` reads. -/
+def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
+    HandlerM RookeryDb RookeryError Cmd Http.Response := do
+  match Form.runFirst form r.request with
+  | .error msg => return prgNotice r (Routes.home.link ()) msg true
+  | .ok op =>
+    (← HandlerM.cmd ⟨r.me.user.name, .web r.now_s r.me.user.session op⟩) |> orAnswer fun
+      | some reply => return encodeActPrg r reply
+      | none => return sessionGone r.env.settings
 
 def olderLink (config : Config) (whom : Slug) (posts : List Post) : Option String :=
   if posts.length < config.timelineMax then none
   else posts.getLast?.map fun q =>
     Routes.profile.linkWithParams whom (some { posted_s := q.posted_s, id := q.id })
 
-def profileHandle
-    (r : In BrowserUser AppEnv Slug (Option TimelineCursor) (.optional (U := BrowserUser))) :
+def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   let who : Option Viewer := r.me.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
   match Name.ofString? r.captures.text with
   | none => return page (ProfilePage r.captures [] who) 404
   | some name =>
-    match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-    | .ok (_, posts) =>
-      return page (ProfilePage r.captures posts who (olderLink r.env.config r.captures posts))
-    | .error _ => return unavailable
+    (← HandlerM.query (DbM.both (profileQuery r.env.config name.val r.params)
+        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun ((_, posts), row) =>
+      let change : FollowChange := if row.isSome then .unfollow else .follow
+      return page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts))
 
-def timelineHandle
-    (r : In BrowserUser AppEnv Unit (Option TimelineCursor) (.required (U := BrowserUser))) :
+def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
-  let res ← HandlerM.query
-    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-  return renderTimelineFragment r.env.settings (viewer r.me) res
+  (← HandlerM.query
+    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
+    orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
 
-def profilePostsHandle
-    (r : In BrowserUser AppEnv Slug (Option TimelineCursor) (.anon (U := BrowserUser))) :
+def timelineLive (r : BrowserIn Unit (Option TimelineCursor) .required) :
+    ReadHandlerM RookeryDb RookeryError Http.Response :=
+  HandlerM.live
+    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
+    (Routes.timelineLive.link ())
+    fun res _ => res |> orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
+
+def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match Name.ofString? r.captures.text with
   | none => return fragment <p>"No such account."</p>
   | some name =>
-    match ← HandlerM.query (postsOf r.env.config name.val r.params) with
-    | .ok posts => return fragment (Feed posts)
-    | .error _ => return unavailable
+    (← HandlerM.query (postsOf r.env.config name.val r.params)) |> orAnswer fun posts =>
+      return fragment (Feed posts)
 
 def browserSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
@@ -243,82 +276,51 @@ def browserSubRouter (config : Config) (s : Settings) :
     env := { config, settings := s }
     endpoints := [
       Endpoint.static "assets" assets,
-      .read "home" Routes.home .optional fun r =>
-        match r.me with
-        | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
-        | some me =>
-          HandlerM.live
-            (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
-            (Routes.timelineLive.link ()) fun res tok? =>
-            match res with
-            | .ok (some posts) =>
-              return page (HomePage me.csrfToken me.user.name posts r.flash tok?)
-            | .ok none =>
-              return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
-                (cookie r.env.settings "")
-            | .error _ => return unavailable,
+      .read "home" Routes.home .optional home,
       .read "login-page" Routes.login .optional fun r =>
         return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (r.me.map (·.csrfToken))),
       .write "signup" Routes.signUp .optional fun r => signUp r (r.me.map (·.csrfToken)),
       .write "login" Routes.logIn .optional fun r => logIn r (r.me.map (·.csrfToken)),
-      .write "logout" Routes.logOut .required fun r => do
-        let s := r.env.settings
-        match ← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩ with
-        | .ok true =>
-          return Flash.set s.keys s.flash r.arrived_s "Logged out."
-            ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
-        | .ok false => return notLoggedIn.clearCookie (cookie s "")
-        | .error _ => return unavailable,
-      .write "token" Routes.token .required fun r => do
-        let s := r.env.settings
-        match ← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩ with
-        | .ok (some gen) =>
-          let tok := apiToken s r.me.user.name gen r.arrived_s
-          return prgNotice r (Routes.home.link ()) s!"Authorization: Bearer {tok}"
-        | .ok none => return notLoggedIn.clearCookie (cookie s "")
-        | .error _ => return unavailable,
+      .write "logout" Routes.logOut .required logOut,
+      .write "token" Routes.token .required newToken,
       .read "timeline" Routes.timeline .required timelineHandle,
-      .read "timeline-live" Routes.timelineLive .required fun r =>
-        HandlerM.live
-          (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-          (Routes.timelineLive.link ())
-          fun res _ => return renderTimelineFragment r.env.settings (viewer r.me) res,
-      browserActionEndpoint "post" Routes.post bodyForm,
-      browserActionEndpoint "delete" Routes.delete deleteForm,
-      browserActionEndpoint "follow" Routes.follow (nameForm .follow),
-      browserActionEndpoint "unfollow" Routes.unfollow (nameForm .unfollow),
+      .read "timeline-live" Routes.timelineLive .required timelineLive,
+      .write "post" Routes.post .required (act bodyForm),
+      .write "delete" Routes.delete .required (act deleteForm),
+      .write "follow" Routes.follow .required (act (nameForm .follow)),
+      .write "unfollow" Routes.unfollow .required (act (nameForm .unfollow)),
       .read "profile" Routes.profile .optional profileHandle,
       .read "profile-posts" Routes.profilePosts .anon profilePostsHandle
     ] }
 
-def apiMutationEndpoint (name : String)
-    (route : Route Unit Unit) (op : Change → Option Action)
-    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
-    Endpoint RookeryDb RookeryError Cmd BotUser AppEnv :=
-  .write name route .required (fun r => do
-    match parseApiChange r.request op with
-    | .error resp => return resp
-    | .ok (seq, act) =>
-      match ← HandlerM.cmd ⟨r.me.user.name, .api r.now_s r.me.user.generation seq act⟩ with
-      | .ok reply => return encodeActJson reply
-      | .error e => return encodeApiError e) (_hmethod := _hmethod)
+/-! ## The API's handlers -/
 
-def apiTimelineHandle
-    (r : In BotUser AppEnv Unit (Option TimelineCursor) (.required (U := BotUser))) :
+abbrev BotIn (α β : Type) (access : Access BotUser) := In BotUser AppEnv α β access
+
+/-- A bot's change to its own account, from the JSON body `op` reads. -/
+def apiChange (op : Change → Option Action) (r : BotIn Unit Unit .required) :
+    HandlerM RookeryDb RookeryError Cmd Http.Response := do
+  match parseApiChange r.request op with
+  | .error resp => return resp
+  | .ok (seq, act) =>
+    match ← HandlerM.cmd ⟨r.me.user.name, .api r.now_s r.me.user.generation seq act⟩ with
+    | .ok reply => return encodeActJson reply
+    | .error e => return encodeApiError e
+
+def apiTimelineHandle (r : BotIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match ← HandlerM.query
       (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
-  | .ok posts => return feedJson posts
+  | .ok posts => return feedJson r.env.config posts
   | .error e => return encodeApiError e
 
-def apiProfileHandle
-    (r : In BotUser AppEnv Slug (Option TimelineCursor) (.anon (U := BotUser))) :
+def apiProfileHandle (r : BotIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match Name.ofString? r.captures.text with
-  | none => return jsonError "no such account" 404
+  | none => return Http.Response.jsonError "no such account" 404
   | some name =>
     match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-    | .ok (_, posts) => return feedJson posts
+    | .ok (_, posts) => return feedJson r.env.config posts
     | .error e => return encodeApiError e
 
 def apiSubRouter (config : Config) (s : Settings) :
@@ -327,15 +329,15 @@ def apiSubRouter (config : Config) (s : Settings) :
   prefixSegs := ["api"]
   auth := apiAuthScheme s
   defaultPolicy := some (RoutePolicy.api (body_max := some s.maxBody_bytes))
-  formatError := fun _ st msg => jsonError msg st
+  formatError := fun _ st msg => Http.Response.jsonError msg st
   env := { config, settings := s }
   endpoints := [
     .read "api-timeline" Routes.apiTimeline .required apiTimelineHandle,
-    apiMutationEndpoint "api-post" Routes.apiPost (fun c => c.text.map .post),
-    apiMutationEndpoint "api-delete" Routes.apiDelete (fun c =>
+    .write "api-post" Routes.apiPost .required (apiChange fun c => c.text.map .post),
+    .write "api-delete" Routes.apiDelete .required (apiChange fun c =>
       c.id.bind fun id => if 0 ≤ id then some (.delete id) else none),
-    apiMutationEndpoint "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
-    apiMutationEndpoint "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
+    .write "api-follow" Routes.apiFollow .required (apiChange fun c => c.name.map .follow),
+    .write "api-unfollow" Routes.apiUnfollow .required (apiChange fun c => c.name.map .unfollow),
     .read "api-profile" Routes.apiProfile .anon apiProfileHandle
   ]
 

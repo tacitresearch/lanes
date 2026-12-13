@@ -111,13 +111,6 @@ inductive Endpoint where
 def fromLoopback (peer : Option Ip.Addr) : Bool :=
   peer.any Ip.Addr.isLoopback
 
-/-- The token of an `Authorization: Bearer` header. -/
-def bearer? (r : Request) : Option String :=
-  (r.header? "authorization").bind fun v =>
-    match v.splitOn " " with
-    | [scheme, token] => if scheme.toLower == "bearer" && !token.isEmpty then some token else none
-    | _ => none
-
 /-- Whether a proxy says it passed `r` on: it carries a header a proxy adds for the client it
 speaks for. A reverse proxy on the same machine reaches the server from a loopback address
 whoever its client is, so such a request is not the machine's own. -/
@@ -128,13 +121,13 @@ def relayed (r : Request) : Bool :=
 def allows : MetricsAccess → Option Ip.Addr → Request → Bool
   | .loopback, peer, r => fromLoopback peer && !relayed r
   | .token secret, _, r =>
-    (bearer? r).any fun given => Bytes.same given.toUTF8 secret.toUTF8
+    r.bearer?.any fun given => Bytes.same given.toUTF8 secret.toUTF8
   | .anyone, _, _ => true
 
 theorem allows_eq_true {a : MetricsAccess} {peer : Option Ip.Addr} {r : Request} :
     allows a peer r = true ↔
       (a = .loopback ∧ fromLoopback peer = true ∧ relayed r = false) ∨ a = .anyone ∨
-      ∃ secret, a = .token secret ∧ bearer? r = some secret := by
+      ∃ secret, a = .token secret ∧ r.bearer? = some secret := by
   cases a with
   | loopback => simp [allows]
   | anyone => simp [allows]
@@ -186,7 +179,7 @@ theorem route?_metrics {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
     (h : route? c peer r = some .metrics) :
     (c.metricsAccess = .loopback ∧ fromLoopback peer = true ∧ relayed r = false) ∨
       c.metricsAccess = .anyone ∨
-      ∃ secret, c.metricsAccess = .token secret ∧ bearer? r = some secret := by
+      ∃ secret, c.metricsAccess = .token secret ∧ r.bearer? = some secret := by
   refine allows_eq_true.mp ?_
   dsimp only [route?] at h
   split at h

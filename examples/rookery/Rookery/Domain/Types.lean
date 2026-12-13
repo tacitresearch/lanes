@@ -43,17 +43,40 @@ inductive RookeryError where
   | idCollision -- Sequence-drawn `lanes_ids` are not proved disjoint from pre-existing rows.
   deriving DecidableEq, Repr, Hashable
 
+/-- Whether a retry may pass where this abort failed: the stored hash changed under the check,
+or a drawn id was taken. The others a retry meets again. -/
+def RookeryError.transient : RookeryError → Bool
+  | .staleHash | .idCollision => true
+  | _ => false
+
+/-- What an abort is answered with: its status, and what it says. -/
+def RookeryError.status : RookeryError → Nat
+  | .badToken => 401
+  | .staleSeq | .nameTaken => 409
+  | .reusedSeq => 422
+  | .locked => 429
+  | .accountsFull | .staleHash | .idCollision => 503
+
+def RookeryError.message : RookeryError → String
+  | .badToken => "a token is missing or does not verify"
+  | .staleSeq => "a request with a later seq was already acted on"
+  | .reusedSeq => "this seq was already used for another request"
+  | .nameTaken => "that name is taken"
+  | .accountsFull => "no more accounts can be made"
+  | .locked => "account is locked"
+  | .staleHash | .idCollision => "temporary conflict; try again"
+
 structure TimelineCursor where
   posted_s : Int64
   id : Int64
   deriving DecidableEq, Repr, Hashable
 
 lanes_data inductive Action where
-  | post (body : { s : String // Body.valid s })
+  | post (body : Body)
   | delete (post : Int64)
-  | follow (whom : { s : String // Name.valid s })
-  | unfollow (whom : { s : String // Name.valid s })
-  deriving DecidableEq, Repr, Hashable, TagName
+  | follow (whom : Name)
+  | unfollow (whom : Name)
+  deriving DecidableEq, Repr, Hashable, TagName, Sample
 
 def Action.text : Action → String
   | .post body => "post " ++ body.val

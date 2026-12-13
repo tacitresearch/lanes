@@ -38,20 +38,12 @@ lanes_data structure StatusBody where
   status : String
   deriving DecidableEq, Repr, ToJson, FromJson
 
-/-- Typed JSON error body. -/
-lanes_data structure ErrorBody where
-  error : String
-  deriving DecidableEq, Repr, ToJson, FromJson
-
-def jsonError (msg : String) (status : Nat) : Response :=
-  Response.ofJson (ErrorBody.mk msg) status
-
 /-- What the shop says of an outcome, over HTTP and on the CLI alike: the one table of its
 messages. -/
 inductive Said where
   /-- Done, or read: `200` and `{"status": text}`; the CLI exits `0`. -/
   | ok (text : String)
-  /-- Not done: `status` and `{"error": text}`; the CLI exits `1`. -/
+  /-- Not done: `status` and an `ErrorBody` (`Response.jsonError`); the CLI exits `1`. -/
   | refused (status : Nat) (text : String)
   deriving DecidableEq, Repr
 
@@ -84,7 +76,7 @@ def outcome {α : Type} (say : α → Said) : Except ShopError α → Said
 
 def response : Said → Response
   | .ok text => Response.ofJson (StatusBody.mk text)
-  | .refused status text => jsonError text status
+  | .refused status text => Response.jsonError text status
 
 end Said
 
@@ -92,8 +84,8 @@ private def placeMsg : String :=
   "an Idempotency-Key, and a JSON body of an order not negative and an amount above zero"
 
 def placeParams (r : Request) : Except Response (String × OrderId × Amount) := do
-  let key ← (r.header? "idempotency-key").elim (.error (jsonError placeMsg 400)) .ok
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (jsonError placeMsg 400)) .ok
+  let key ← (r.header? "idempotency-key").elim (.error (Response.jsonError placeMsg 400)) .ok
+  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (Response.jsonError placeMsg 400)) .ok
   return (key, body.order, body.amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
@@ -102,7 +94,7 @@ def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except
     match (Stripe.event? ctx.request.body).bind config.hook? with
     | some w => .ok w
     | none => .error (Response.ofJson (StatusBody.mk "ignored"))
-  else .error (jsonError "the signature does not verify" 400)
+  else .error (Response.jsonError "the signature does not verify" 400)
 
 abbrev Router :=
   Http.Router ShopDb ShopError Cmd
@@ -115,8 +107,8 @@ def subRouter (config : Config) (s : Settings) :
   -- its client checks a `504`; no other route dedupes by the key.
   formatError := fun req status msg =>
     if status == 504 && (Routes.placeOrder.match? req).isSome then
-      jsonError s!"{msg} (send it again under the same Idempotency-Key)" status
-    else jsonError msg status
+      Response.jsonError s!"{msg} (send it again under the same Idempotency-Key)" status
+    else Response.jsonError msg status
   endpoints := [
     .write "placeOrder" Routes.placeOrder .anon (policy := RoutePolicy.api) fun r => do
       match placeParams r.request with

@@ -30,13 +30,14 @@ instance : CmdKind Cmd where
 
 def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
   run c :=
+    let n := c.name.val
     match c.op with
-    | .signUp hash bot => signUpTxn config c.name.val hash bot
-    | .logIn at_s checked => logInTxn config at_s c.name.val checked
-    | .logOut at_s session => logOutTxn config at_s c.name.val session
-    | .newToken at_s session => newTokenTxn config at_s c.name.val session
-    | .web at_s session action => webActTxn config at_s c.name.val session action
-    | .api at_s token seq action => apiTxn config at_s c.name.val token seq action
+    | .signUp hash bot => signUpTxn config n hash bot
+    | .logIn at_s checked => logInTxn config at_s n checked
+    | .logOut at_s session => logOutTxn config at_s n session
+    | .newToken at_s session => newTokenTxn config at_s n session
+    | .web at_s session action => webActTxn config at_s n session action
+    | .api at_s token seq action => apiTxn config at_s n token seq action
 
 /-- Everything rookery writes with: its commands, and no worker or prune task. -/
 def spec : App.Spec RookeryDb RookeryError Cmd where

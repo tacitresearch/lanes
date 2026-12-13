@@ -141,15 +141,26 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
       </Form>
     </aside>]
 
-def FollowButtons (viewer : Viewer) (whom : String) : Html :=
-  <Form route={Routes.follow} csrf={.token viewer.csrf}>
-    <input type="hidden" name="name" value={whom}/>
-    <button type="submit">"Follow"</button>
-    <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
-  </Form>
+/-- What the button on a profile does for its viewer. -/
+inductive FollowChange where
+  | follow
+  | unfollow
+
+/-- The button that follows `whom`, or unfollows them. -/
+def FollowButton (viewer : Viewer) (whom : String) : FollowChange → Html
+  | .follow =>
+    <Form route={Routes.follow} csrf={.token viewer.csrf}>
+      <input type="hidden" name="name" value={whom}/>
+      <button type="submit">"Follow"</button>
+    </Form>
+  | .unfollow =>
+    <Form route={Routes.unfollow} csrf={.token viewer.csrf}>
+      <input type="hidden" name="name" value={whom}/>
+      <button type="submit">"Unfollow"</button>
+    </Form>
 
 def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := none)
-    (older : Option String := none) : Html :=
+    (change : FollowChange := .follow) (older : Option String := none) : Html :=
   let own := viewer.filter (·.name == whom.text)
   Layout whom.text [
     <Sidebar viewer={viewer}/>,
@@ -157,7 +168,7 @@ def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := non
       <header class="profile">
         <Avatar name={whom.text}/>
         <h1>{whom.text}</h1>
-        {if own.isSome then none else viewer.map (FollowButtons · whom.text)}
+        {if own.isSome then none else viewer.map (FollowButton · whom.text change)}
       </header>
       {Feed posts own}
       {older.map fun href => <a class="older" href={href}>"Older posts"</a>}

@@ -357,25 +357,18 @@ def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
     | .failed _ | .unknown _ => ["connects"]
     | .aborted e => nomatch e
 
-def live : IO (List (String × Bool)) := do
-  let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return ← Lanes.Testing.skip "payments on postgres" .postgres
-  let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
-  let some port := portText.toNat?.filter (· < 65536)
-    | return [("LANES_POSTGRES port is valid", false)]
-  let pg : Postgres.Client.Config :=
-    { host, port := port.toUInt16, sslmode := .disable,
-      conn := { user := "lanes_trust", database := "lanes_test" } }
-  let errors ← (Postgres.Database.once pg
-    (Postgres.reset ShopDb.schema (migrations.map (·.name)) [{}])).block
-  unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
-  let differs ← firstCompared pg
-  for d in differs.take 3 do IO.println s!"  {d}"
-  let compared := ("payments: on PostgreSQL, pinned migration DDL makes what `migrations` gives",
-    differs.isEmpty)
-  Lanes.block do
-    let stripe ← Fake.start (hold_ms := 400)
-    return compared :: (← try flow pg stripe finally stripe.stop)
+def live : IO (List (String × Bool)) :=
+  Postgres.Testing.withServer "payments on postgres" fun pg => do
+    let errors ← (Postgres.Database.once pg
+      (Postgres.reset ShopDb.schema (migrations.map (·.name)) [{}])).block
+    unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
+    let differs ← firstCompared pg
+    for d in differs.take 3 do IO.println s!"  {d}"
+    let compared := ("payments: on PostgreSQL, pinned migration DDL makes what `migrations` gives",
+      differs.isEmpty)
+    Lanes.block do
+      let stripe ← Fake.start (hold_ms := 400)
+      return compared :: (← try flow pg stripe finally stripe.stop)
 
 /-! ## Operational modes: `App.withStore` CLI and `--worker-only` -/
 

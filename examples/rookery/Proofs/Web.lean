@@ -99,20 +99,11 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
 
 /-! ## Principal → command write authorization (`Rookery.api_commands_as_caller`) -/
 
-private theorem apiMutationEndpoint_commandsHold (name : String)
-    (route : Route Unit Unit) (op : Web.Change → Option Action)
-    (hmethod : route.method ≠ .get ∧ route.method ≠ .head)
-    {a : AuthenticatedAs Web.BotUser} {r' : Http.Request}
-    {fn : (Http.Request → Nat → String → Http.Response) → Ctx Web.AppEnv →
-      Option (AuthenticatedAs Web.BotUser) →
-      RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty)}
-    (hm : (Web.apiMutationEndpoint name route op hmethod).match? r' = some fn)
-    (fmt : Http.Request → Nat → String → Http.Response) (ctx : Ctx Web.AppEnv) :
-    RouteM.CommandsHold (fun c => c.name = a.user.name) (fn fmt ctx (some a)) := by
-  refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm fmt ctx (some a) fun _ _ cap hres => ?_
-  cases hres
-  dsimp only
-  cases Web.parseApiChange ctx.request op with
+private theorem apiChange_commandsHold (op : Web.Change → Option Action)
+    (r : Web.BotIn Unit Unit .required) :
+    RouteM.CommandsHold (fun c => c.name = r.me.user.name) (HandlerM.run (Web.apiChange op r)) := by
+  unfold Web.apiChange
+  cases Web.parseApiChange r.request op with
   | error _ => exact HandlerM.commandsHold_pure _
   | ok pair =>
     rcases pair with ⟨seq, act⟩
@@ -120,7 +111,7 @@ private theorem apiMutationEndpoint_commandsHold (name : String)
       cases r <;> exact HandlerM.commandsHold_pure _
 
 /-- Each `/api` handler run as the bot `a` issues commands as `a` alone: a read issues none, and
-each change names the caller (`apiMutationEndpoint_commandsHold`). -/
+each change names the caller (`apiChange_commandsHold`). -/
 private theorem api_handlers_as_caller (config : Config) (s : Web.Settings)
     (a : AuthenticatedAs Web.BotUser) :
     ∀ e ∈ (Web.apiSubRouter config s).endpoints, ∀ (r : Http.Request) fn ctx,
@@ -132,7 +123,8 @@ private theorem api_handlers_as_caller (config : Config) (s : Web.Settings)
   and_intros <;> intro r fn ctx hm
   all_goals first
     | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
-    | exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ _
+    | exact Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a) fun _ _ _ hres => by
+        cases hres; exact apiChange_commandsHold _ { toCtx := ctx, captures := _, params := _, me := a }
 
 /-- **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).**
 For any `/api` request `req` authenticated as `a` under `Web.apiAuthScheme s`, every database write
@@ -196,12 +188,24 @@ private theorem profileQuery_runQuery_congr (config : Config) (name : String)
     TableRef.get_congr RookeryDb.membersRef name m hmem,
     postsOf_runQuery_congr config name cursor? m hposts]
 
+private theorem followsQuery_runQuery_congr (viewer : Option String) (n : String) (m : Moment)
+    {db₁ db₂ : RookeryDb} (h : ∀ v, viewer = some v → db₁.follows.get (v, n) = db₂.follows.get (v, n)) :
+    (followsQuery viewer n).runQuery m db₁ = (followsQuery viewer n).runQuery m db₂ := by
+  cases viewer with
+  | none => rfl
+  | some v =>
+    unfold followsQuery
+    exact DbM.bind_runQuery_congr (TableRef.get_congr RookeryDb.followsRef (v, n) m (h v rfl))
+      fun _ _ => rfl
+
 /-- **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`,
 `nextCall`, `runCall`, and `mint` — even when `commits`, `nextId`, `sessions`, `failures`,
-`apiKeys`, `follows`, `windows`, and every other account's `members` and `posts` differ arbitrarily —
-if `lb₁.db` and `lb₂.db` agree on `slug`'s member row and `slug`'s posts, `Loopback.send` produces
-the exact same `Http.Response`. -/
+`apiKeys`, `windows`, every other account's `members` and `posts`, and every follow row but the
+viewer's of `slug` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on `slug`'s member row,
+`slug`'s posts, and, for whoever the request's session cookie authenticates as
+(`Loopback.arriving`), whether they follow `slug`, `Loopback.send` produces the exact same
+`Http.Response`. -/
 theorem profile_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
     (slug : Slug) (req : Http.Request)
@@ -212,22 +216,32 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.members.get name.val = lb₂.db.members.get name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
-      lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
+      lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val))
+    (hfollow : ∀ (me : AuthenticatedAs Web.BrowserUser) (name : Name),
+      (Web.browserAuth s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
+      Name.ofString? slug.text = some name →
+      lb₁.db.follows.get (me.user.name.val, name.val) = lb₂.db.follows.get (me.user.name.val, name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile" Web.Routes.profile .optional Web.profileHandle) ∈
       (Web.router config s).endpoints :=
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
-  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun _ cursor? _ _ _ => ?_
+  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun auth cursor? _ hauth hres => ?_
+  cases hres
   dsimp only [Web.profileHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        rcases r with _ | ⟨_, _⟩ <;> trivial,
+        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        rcases r with _ | ⟨_, _⟩ <;> trivial⟩
-    exact pure₁.runQuery_eq pure₂ _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
+        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
+    refine pure₁.runQuery_eq pure₂ _ _ ?_
+    rw [DbM.both_runQuery, DbM.both_runQuery,
+      profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn),
+      followsQuery_runQuery_congr _ _ _ fun v hv => ?_]
+    obtain ⟨me, hme, rfl⟩ := Option.map_eq_some_iff.mp hv
+    exact hfollow me name (hauth me hme) hn
 
 /-! ## Read confidentiality of the timeline, the `/api` reads and a profile's posts -/
 
@@ -321,9 +335,10 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     cases hres
     obtain ⟨hsession, hsame⟩ := hsee me (hauth me rfl)
     dsimp only [Web.timelineHandle, AuthScheme.context_env, Web.browserSubRouter]
-    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun _ => trivial,
+    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_)
-        fun _ _ => trivial⟩
+        fun r _ => by cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     exact pure₁.runQuery_eq pure₂ _ _ (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
@@ -353,9 +368,9 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     obtain ⟨hmember, hsame⟩ := hsee me (hauth me rfl)
     dsimp only [Web.apiTimelineHandle, AuthScheme.context_env, Web.apiSubRouter]
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        cases r <;> trivial,
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        cases r <;> trivial⟩
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     exact pure₁.runQuery_eq pure₂ _ _ (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
@@ -411,9 +426,9 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        cases r <;> trivial,
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        cases r <;> trivial⟩
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     exact pure₁.runQuery_eq pure₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 end Rookery

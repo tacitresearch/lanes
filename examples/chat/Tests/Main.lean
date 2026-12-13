@@ -1,6 +1,7 @@
 import Chat.Migrations
 import Chat.Web
 import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 import Lanes.Services.Sqlite
 import Lanes.Testing
 import Tests.Service
@@ -206,41 +207,36 @@ def onSqlite : IO (List (String × Bool)) := do
     cleanup
     throw e
 
-def onPostgres : IO (List (String × Bool)) := do
-  let some pgSpec ← IO.getEnv "LANES_POSTGRES"
-    | return ← Lanes.Testing.skip "chat on PostgreSQL" .postgres
-  let [host, portText] := pgSpec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
-  let client : Postgres.Client.Config :=
-    { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
-      conn := { user := "lanes_trust", database := "lanes_test" } }
-  let pgMigrations := Db.Migration.postgresFiles migrations
-  let errors ← (Postgres.Database.once client (Postgres.reset ChatDb.schema (pgMigrations.map (·.1)))).block
-  unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
-  let startInstance : IO (Option (UInt16 × Std.Async.Async Unit)) := do
-    let db ← Postgres.Database.open
-      { pool := ← Postgres.Pool.new client, migrations := pgMigrations
-        live := { poll_ms := 30 } }
-    let ps ← (db.prepareSchema ChatDb.schema ServiceTests.liveTables).block
-    unless ps.isEmpty do
-      Lanes.block db.close
-      return none
-    let server ← serve (db.store ChatDb ChatError ServiceTests.liveTables) [key]
-      { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
-    return some (server.port, do server.stop; db.close)
-  let instA ← startInstance
-  let instB ← startInstance
-  let (result, stops) ← match instA, instB with
-    | some (a, stopA), some (b, stopB) =>
-      IO.sleep 300
-      let r ← tellsAcross a b "hi-from-instance-a"
-      let immediate ← say a "second-line"
-      let seenOnB := shows (text (← get b ["lines"])) "second-line"
-      pure (r.1 && r.2 && immediate.status == 303 && seenOnB, [stopA, stopB])
-    | a?, b? =>
-      pure (false, (a?.map (·.2)).toList ++ (b?.map (·.2)).toList)
-  for s in stops do Lanes.block s
-  return [("chat: on two instances of one PostgreSQL, a line said on one is immediately visible and "
-    ++ "pushed to the other's live route", result)]
+def onPostgres : IO (List (String × Bool)) :=
+  Postgres.Testing.withServer "chat on PostgreSQL" fun client => do
+    let pgMigrations := Db.Migration.postgresFiles migrations
+    let errors ← (Postgres.Database.once client (Postgres.reset ChatDb.schema (pgMigrations.map (·.1)))).block
+    unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
+    let startInstance : IO (Option (UInt16 × Std.Async.Async Unit)) := do
+      let db ← Postgres.Database.open
+        { pool := ← Postgres.Pool.new client, migrations := pgMigrations
+          live := { poll_ms := 30 } }
+      let ps ← (db.prepareSchema ChatDb.schema ServiceTests.liveTables).block
+      unless ps.isEmpty do
+        Lanes.block db.close
+        return none
+      let server ← serve (db.store ChatDb ChatError ServiceTests.liveTables) [key]
+        { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
+      return some (server.port, do server.stop; db.close)
+    let instA ← startInstance
+    let instB ← startInstance
+    let (result, stops) ← match instA, instB with
+      | some (a, stopA), some (b, stopB) =>
+        IO.sleep 300
+        let r ← tellsAcross a b "hi-from-instance-a"
+        let immediate ← say a "second-line"
+        let seenOnB := shows (text (← get b ["lines"])) "second-line"
+        pure (r.1 && r.2 && immediate.status == 303 && seenOnB, [stopA, stopB])
+      | a?, b? =>
+        pure (false, (a?.map (·.2)).toList ++ (b?.map (·.2)).toList)
+    for s in stops do Lanes.block s
+    return [("chat: on two instances of one PostgreSQL, a line said on one is immediately visible and "
+      ++ "pushed to the other's live route", result)]
 
 def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args

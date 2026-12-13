@@ -7,8 +7,8 @@ module
 public import Lanes.Web.Http.Cookie
 
 /-!
-A cookie read back as a browser reads it. `readSetCookie` is what RFC 6265 (5.2) has a browser
-store from a `Set-Cookie` header; `readSetCookie_header` proves that it stores a valid cookie's
+A cookie read back as a browser reads it. `readSetCookie` (`Lanes/Web/Http/Cookie.lean`) is what
+RFC 6265 (5.2) has a browser store from a `Set-Cookie` header; `readSetCookie_header` proves that it stores a valid cookie's
 name and value and exactly the attributes the cookie names, so no value can add one, and
 `setCookie_read` that every header `Response.setCookie` adds is read so. `cookieHeader` is the
 `Cookie` header a browser sends back (5.4), and `parseCookies_cookieHeader` proves that
@@ -18,25 +18,6 @@ name and value and exactly the attributes the cookie names, so no value can add 
 @[expose] public section
 
 namespace Lanes.Http
-
-/-- What a browser stores from a `Set-Cookie` header: the name and value, split at the first `=`
-of the text before the first `;`, and the attributes, the pieces between the later `;`, each
-trimmed. `none` if the text has no `=` or the name is empty. -/
-def readSetCookie (header : String) : Option (String × String × List String) :=
-  match header.toList.splitOn ';' with
-  | pair :: attrs =>
-    match pair.dropWhile (· != '=') with
-    | '=' :: value =>
-      let name := trimBlank (pair.takeWhile (· != '='))
-      if name.isEmpty then none
-      else some (String.ofList name, String.ofList (trimBlank value),
-        attrs.map fun attr => String.ofList (trimBlank attr))
-    | _ => none
-  | [] => none
-
-/-- The `Cookie` header a browser sends for the cookies it holds. -/
-def cookieHeader (pairs : List (String × String)) : String :=
-  "; ".intercalate (pairs.map fun pair => pair.1 ++ "=" ++ pair.2)
 
 /-- A character that ends no piece of a cookie header and is not trimmed from one. -/
 private def bare (c : Char) : Bool :=

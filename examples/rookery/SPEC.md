@@ -265,7 +265,7 @@ Commands (the top-level write transactions):
           Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ c.name = a.user.name)
             (Lanes.Http.Router.decide (Rookery.Web.router config s) req)
   ```
-- `Rookery.profile_confidential`: **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).** Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint` — even when `commits`, `nextId`, `sessions`, `failures`, `apiKeys`, `follows`, `windows`, and every other account's `members` and `posts` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on `slug`'s member row and `slug`'s posts, `Loopback.send` produces the exact same `Http.Response`.
+- `Rookery.profile_confidential`: **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).** Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint` — even when `commits`, `nextId`, `sessions`, `failures`, `apiKeys`, `windows`, every other account's `members` and `posts`, and every follow row but the viewer's of `slug` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on `slug`'s member row, `slug`'s posts, and, for whoever the request's session cookie authenticates as (`Loopback.arriving`), whether they follow `slug`, `Loopback.send` produces the exact same `Http.Response`.
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -285,7 +285,14 @@ Commands (the top-level write transactions):
                     Rookery.Name.ofString? slug.text = some name →
                       ((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == name.val) =
                         (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
-                  (lb₁.send req).snd = (lb₂.send req).snd
+                  (∀ (me : Lanes.Http.AuthenticatedAs Rookery.Web.BrowserUser) (name : Rookery.Name),
+                      (Rookery.Web.browserAuth s).authenticate
+                            (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
+                          some me →
+                        Rookery.Name.ofString? slug.text = some name →
+                          (lb₁.db Empty Empty).follows.get (me.user.name.val, name.val) =
+                            (lb₂.db Empty Empty).follows.get (me.user.name.val, name.val)) →
+                    (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.router_routesDisjoint`: **No route shadowing in Rookery (`Rookery.router_routesDisjoint`)**: no two endpoints across Rookery's browser and `/api` sub-routers share a name or match the same HTTP method and URL path.
   ```lean

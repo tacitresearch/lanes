@@ -77,16 +77,34 @@ Returns `false` when no `Accept` header is sent (preserving plain-text/HTML defa
   let hq := acceptHtmlQuality req
   jq > 0 && (hq == 0 || jq > hq)
 
+/-- The body of an error answered as JSON: `{"error":…,"status":…}`. A JSON API answers its own
+refusals with it (`Response.jsonError`), and `formatError` the framework's. -/
+structure ErrorBody where
+  error : String
+  status : Nat
+  deriving DecidableEq, Repr
+
+instance : ToJson ErrorBody where
+  toJson b := .obj #[("error", .str b.error), ("status", .num b.status)]
+
+instance : FromJson ErrorBody where
+  fromJson? j := return { error := ← j.getObjValAs? String "error", status := ← j.getObjValAs? Nat "status" }
+
+/-- `message` as an `ErrorBody` answered with `status`. -/
+def Response.jsonError (message : String) (status : Nat) : Response :=
+  Response.ofJson { error := message, status : ErrorBody } status
+
+@[simp] theorem Response.jsonError_status (message : String) (status : Nat) :
+    (Response.jsonError message status).status = status := rfl
+
 /-- Format a framework error response (`400`, `401`, `403`, `404`, `405`, `413`, `429`), returning
-JSON `{"error":...,"status":...}` when the client negotiates `Accept: application/json` and plain
-UTF-8 text otherwise. -/
+an `ErrorBody` when the client negotiates `Accept: application/json` and plain UTF-8 text
+otherwise. -/
 def formatError (req : Request) (status : Nat) (message : String)
     (extraHeaders : List (String × String) := []) : Response :=
   if prefersJson req then
-    let payload := Json.compress (.obj #[("error", .str message), ("status", .num status)])
-    { status
-      headers := ("content-type", "application/json") :: extraHeaders
-      body := payload.toUTF8 }
+    let r := Response.jsonError message status
+    { r with headers := r.headers ++ extraHeaders }
   else
     { status
       headers := ("content-type", "text/plain; charset=utf-8") :: extraHeaders
@@ -127,7 +145,8 @@ theorem formatError_json_accept (req : Request) (status : Nat) (message : String
     (h : prefersJson req = true) :
     (formatError req status message extra).status = status ∧
       (formatError req status message extra).header? "content-type" = some "application/json" := by
-  simp [formatError, h, Response.header?, headerValue?]
+  simp [formatError, h, Response.header?, headerValue?, Response.jsonError, Response.ofJson,
+    Response.json, Response.ofText]
 
 /-- When `Accept` does not prefer JSON, `formatError` returns plain UTF-8 text. -/
 theorem formatError_text_default (req : Request) (status : Nat) (message : String)
