@@ -13,14 +13,16 @@ lake exe lanesCheck                        # model checks, random runs, scale ch
 lake exe lanes lint                        # static checks + generated counts (--fix updates TRUST.md & README.md)
 lake exe lanesReach --names                # verify backticked dotted names in docs (~1 s)
 lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, unwitnessed-command, and stale-receipt gate on a built example (--receipt --write updates its SPEC.md)
-python3 scripts/app_mutants.py [example]   # mutate an example's commands: its proofs must stop building (~5 min, ~3 with --jobs 4; run after changing an example's commands or theorems)
+python3 scripts/app_mutants.py [example]   # mutate an example's commands: its proofs must stop building (~5 min, ~3 with --jobs 4; run after changing an example's app code or theorems)
+python3 -m unittest discover -s scripts -p 'test_*.py'  # tests of scripts/ (~4 s): each mutant is an exact source line of an example, so an edited line needs its entry in scripts/app_mutants.py updated
 scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proof goals (--reopen after import edits, --stop)
 ```
 
 - **Before calling a task done:** Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`,
-  `lake exe lanes lint`, and `lake exe lanesReach --names`. When core APIs change, also build and
-  test every package in `examples/*` (plus `lake exe lanesReach --app examples/<name>`) **and**
-  build `bench/` (`lake build --wfail` in `bench/`). Run `lake exe lanes lint --fix` to update
+  `lake exe lanes lint`, `lake exe lanesReach --names`, and the tests of `scripts/`. When core APIs
+  change, also build and test every package in `examples/*` (plus
+  `lake exe lanesReach --app examples/<name>`) **and** build `bench/` (`lake build --wfail` in
+  `bench/`). Run `lake exe lanes lint --fix` to update
   `TRUST.md` line counts — never edit them or `.lake/build` by hand.
 - **Templates, oracles, & HTTP tests:** After editing the `lanes new` project templates, run
   `lake build lanes`, regenerate `examples/counter` (`lake exe lanes new counter --dir examples/counter --lanes-path ../..`,
