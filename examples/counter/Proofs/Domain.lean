@@ -15,7 +15,7 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   cases cmd
   unfold cmdHandler increment readCount
   db_wp
-  cases hg : db.counts.get "main" with
+  cases hg : db.counts.get mainKey with
   | none =>
     db_wp
     intro hlt
@@ -26,7 +26,7 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   | some row =>
     db_wp
     intro hlt
-    have hcur := hinv ("main", row) ((TableMap.get_some_iff_mem db.counts "main" row).mp hg)
+    have hcur := hinv (mainKey, row) ((TableMap.get_some_iff_mem db.counts mainKey row).mp hg)
     dsimp at hcur
     have hlt' : row.value.toInt < config.limit.toInt := by simpa [Int64.lt_iff_toInt_lt] using hlt
     have hadd := Int64.toInt_add_one_of_lt hlt
@@ -52,53 +52,57 @@ theorem within_sql_always (config : Config) :
     (.of_commands rfl rfl (cmd_preserves config))
 
 theorem increment_commits_below {m : Moment} {db : CounterDb}
-    (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
+    (hlt : ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value < config.limit) :
     (increment config).commits m db := by
   unfold increment readCount
   db_wp
-  cases hg : db.counts.get "main" <;> simpa [hg] using hlt
+  cases hg : db.counts.get mainKey <;> simpa [hg] using hlt
 
 /-- **An increment that commits adds one.** Below the limit, `increment` commits, answers the
-count of `"main"` plus one, stores that answer under `"main"`, and leaves every other row as it
+count of `mainKey` plus one, stores that answer under `mainKey`, and leaves every other row as it
 was. -/
 theorem increment_adds_one {m : Moment} {db : CounterDb}
-    (hlt : ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
+    (hlt : ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value < config.limit) :
     (increment config).wpTotal (fun r db' =>
-      r = { name := "main",
-            value := ((db.counts.get "main").getD { name := "main", value := 0 }).value + 1 } ∧
-      db'.counts.get "main" = some r ∧
-      ∀ k, k ≠ "main" → db'.counts.get k = db.counts.get k) m db := by
+      r = { name := mainKey,
+            value := ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value + 1 } ∧
+      db'.counts.get mainKey = some r ∧
+      ∀ k, k ≠ mainKey → db'.counts.get k = db.counts.get k) m db := by
   unfold increment readCount
   db_wp
-  cases hg : db.counts.get "main" <;> simp_all
+  cases hg : db.counts.get mainKey <;> simp_all
 
 theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {db : CounterDb}
-    (hge : ¬ ((db.counts.get "main").getD { name := "main", value := 0 }).value < config.limit) :
+    (hge : ¬ ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value < config.limit) :
     (increment config).run m ids i db =
       .error (.outOfBounds
-        ((db.counts.get "main").getD { name := "main", value := 0 }).value
+        ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value
         config.limit) := by
   unfold increment readCount
-  simp only [Bind.bind, DbM.bind, Pure.pure, liftM, MonadLiftT.monadLift, MonadLift.monadLift,
-    TableRef.get, TableRef.getOp, CounterDb.countsRef_getMap]
-  cases hg : db.counts.get "main" <;> simp [hg] at hge <;>
-    simp [DbM.run_bind, DbM.liftQuery, DbM.run, hg, Int64.not_lt.mpr hge]
+  simp only [Bind.bind, DbM.bind, Pure.pure, TableRef.get, TableRef.getOp,
+    CounterDb.countsRef_getMap]
+  cases hg : db.counts.get mainKey <;> simp [hg] at hge <;>
+    simp [DbM.run_bind, DbM.liftQuery, DbM.run, DbM.mapError, hg, Int64.not_lt.mpr hge]
 
 open Lanes.Http in
 /-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
-fragment's handler ends in a response, not a store fault, and its body is the view of what
+fragment's handler ends in a response, not a store fault, and its body is the view of the count
 `readCount` reads from it. -/
 theorem Web.count_shows (db : CounterDb) :
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router CounterDb CounterError Db.NoCmd)
       (fun c => nomatch c) db
-    (lb.runProgram (HandlerM.run (Web.serveCount fun view status _ => .html view.render status))).2.map
-        (·.body) =
-      .ok (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
+    ∃ c, readCount.runQuery lb.moment db = .ok c ∧
+      (lb.runProgram (HandlerM.run (Web.serveCount fun view _ => .html view.render))).2.map
+          (·.body) =
+        .ok (Web.CounterView c.value).render.toUTF8 := by
   intro lb
-  simp only [lb, Web.serveCount, HandlerM.run_live, Loopback.runProgram_watch,
-    Loopback.answer, Loopback.ofSchema]
-  cases readCount.runQuery _ db <;>
-    simp [Loopback.evalOffload, Response.html, Response.ofText, Except.map]
+  cases hc : readCount.runQuery lb.moment db with
+  | error e => exact nomatch e
+  | ok c =>
+    refine ⟨c, rfl, ?_⟩
+    simp only [lb, Web.serveCount, HandlerM.run_liveTotal, Loopback.runProgram_watch,
+      Loopback.answer, Loopback.ofSchema, DbM.runQuery_mapError] at hc ⊢
+    simp [hc, Except.mapError, Loopback.evalOffload, Response.html, Response.ofText, Except.map]
 
 open Lanes.Http in
 /-- **No two routes answer one request or share a name, and the sub-router's name is its own**:

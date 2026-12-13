@@ -13,13 +13,13 @@ inductive ChatError where
   | idTaken (id : Int64) -- Guards against Int64 wrap-around at Int64.max.
   deriving DecidableEq, Repr
 
-def liveTables : List String := [lines.table.name]
-
-def recentLines : QueryM ChatDb ChatError (List ChatLine) := do
+/-- The latest `shown_max` lines, oldest first. It cannot abort. -/
+def recentLines : QueryM ChatDb Empty (List ChatLine) := do
   let rows ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc shown_max
   return rows.reverse
 
-def linesAfter (cursor : Int64) (limit : Nat := shown_max) : QueryM ChatDb ChatError (List ChatLine) :=
+/-- Up to `limit` lines after the line `cursor`, oldest first. It cannot abort. -/
+def linesAfter (cursor : Int64) (limit : Nat := shown_max) : QueryM ChatDb Empty (List ChatLine) :=
   ChatDb.linesRef.scanKeyset .true_ lines.col.id.asc
     (some (KeysetCursor.of1 lines.col.id cursor .asc)) (min limit shown_max)
 

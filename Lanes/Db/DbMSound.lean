@@ -1244,6 +1244,34 @@ theorem query_run_i_eq {Db E α : Type} [DbState Db] (q : QueryM Db E α) (m : M
 @[simp] theorem runQuery_nowMs {Db E : Type} [DbState Db] (m : Moment) (db : Db) :
     (nowMs : QueryM Db E Int64).runQuery m db = .ok (Int64.ofNat m.now_ms) := rfl
 
+/-- Mapping the abort maps the run's error and changes no step. -/
+theorem run_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E')
+    (t : DbM eff Db E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : Db) :
+    (t.mapError f).run m ids i db = (t.run m ids i db).mapError f := by
+  induction t generalizing i db with
+  | pure _ => rfl
+  | abort _ => rfl
+  | moment k ih => exact ih m i db
+  | freshIdK _ k ih => exact ih (ids i) (i + 1) db
+  | read op k ih => exact ih (op.eval db) i db
+  | write _ op k ih => exact ih (op.eval db).1 i (op.eval db).2
+  | bothK l r k ihl ihr ihk =>
+    simp only [mapError, run, ihl]
+    cases l.run m ids i db with
+    | error _ => rfl
+    | ok res₁ =>
+      rcases res₁ with ⟨a, db₁, i₁⟩
+      simp only [Except.mapError, ihr]
+      cases r.run m ids i₁ db₁ with
+      | error _ => rfl
+      | ok res₂ => exact ihk _ _ _
+
+/-- A query whose abort is mapped answers the same rows, or the mapped abort. -/
+@[simp] theorem runQuery_mapError {Db E E' α : Type} [DbState Db] (f : E → E') (q : QueryM Db E α)
+    (m : Moment) (db : Db) : (q.mapError f).runQuery m db = (q.runQuery m db).mapError f := by
+  simp only [runQuery, run_mapError]
+  cases q.run m (fun _ => 0) 0 db <;> rfl
+
 theorem runQuery_bind {Db E α β : Type} [DbState Db] (q : QueryM Db E α)
     (k : α → QueryM Db E β) (m : Moment) (db : Db) :
     (q >>= k).runQuery m db =

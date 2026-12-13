@@ -198,7 +198,7 @@ def Keeps {E α : Type} (t : TxnM S E α) : Prop :=
   ∀ m ids i db a db' i', q.IdWell db → t.run m ids i db = .ok (a, db', i') →
     q.IdWell db' ∧ ∀ run w, q.Has db run w → q.Has db' run w
 
-private theorem decodeJobRow_id {raw : JobRow} {j : Job W} (h : q.decodeJobRow raw = some j) :
+theorem decodeJobRow_id {raw : JobRow} {j : Job W} (h : q.decodeJobRow raw = some j) :
     j.id = raw.id := by
   unfold decodeJobRow at h
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
@@ -1483,10 +1483,7 @@ fit, `.idTaken` for one that the table does not take while no job holds its key.
 theorem wpResult_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E)
     (postOk : Enqueued → S → Prop) (postErr : E → Prop) (m : Moment) (db : S)
     (hadded :
-      let job : Job W :=
-        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-          status := .pending, attempts := 0, lease := 0,
-          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+      let job := spec.job
       let row := q.encodeJobRow job
       q.ref.clashes (q.ref.getMap db) row = false →
       (q.ref.getMap db).contains spec.id = false →
@@ -1496,10 +1493,7 @@ theorem wpResult_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : Enqueu
         (OrderBy.pk (t := q.ref.codec)).before 1 →
       postOk (.already r.id) db)
     (hidTaken :
-      let job : Job W :=
-        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-          status := .pending, attempts := 0, lease := 0,
-          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+      let job := spec.job
       q.fitsHeadroom job = true →
       (q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true ∨
         (q.ref.getMap db).contains spec.id = true) →
@@ -1507,27 +1501,22 @@ theorem wpResult_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : Enqueu
         (OrderBy.pk (t := q.ref.codec)).before 1 = [] →
       postErr (onErr .idTaken))
     (hnoHeadroom :
-      q.fitsHeadroom
-        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-          status := .pending, attempts := 0, lease := 0,
-          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms } = false →
+      q.fitsHeadroom spec.job = false →
       postErr (onErr .noHeadroom)) :
     (q.enqueueWithId spec onErr).wpResult postOk postErr m db := by
   unfold enqueueWithId
-  let job : Job W :=
-    { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-      status := .pending, attempts := 0, lease := 0,
-      every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+  let job := spec.job
   let row := q.encodeJobRow job
   cases hfit : q.fitsHeadroom job with
   | false => simpa [job, hfit, DbM.wpResult_abort] using hnoHeadroom hfit
   | true =>
     simp only [job, hfit, ↓reduceIte, DbM.bind_eq, DbM.wpResult_bind, TableRef.wpResult_insert,
       q.layout.keyOf_eq, encodeJobRow]
+    dsimp only [EnqueueSpec.job]
     cases hcl : q.ref.clashes (q.ref.getMap db) row with
     | true =>
       have hcl' : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true := hcl
-      simp only [encodeJobRow, job] at hcl'
+      simp only [encodeJobRow, job, EnqueueSpec.job] at hcl'
       simp only [hcl', ↓reduceIte, Bool.false_eq_true, DbM.wpResult_bind,
         TableRef.wpResult_scanWhere]
       cases hsc : (q.ref.getMap db).scanInOrder ((JobRow.colKey q.layout).eq spec.key).eval
@@ -1536,7 +1525,7 @@ theorem wpResult_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : Enqueu
       | cons r rs => exact halready r (by rw [hsc]; exact List.mem_cons_self)
     | false =>
       have hcl' : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = false := hcl
-      simp only [encodeJobRow, job] at hcl'
+      simp only [encodeJobRow, job, EnqueueSpec.job] at hcl'
       simp only [hcl', Bool.false_eq_true, ↓reduceIte, TableMap.insert]
       by_cases hc : (q.ref.getMap db).contains spec.id = true
       · simp only [hc, ↓reduceIte, Bool.false_eq_true, TableRef.set_get, DbM.wpResult_bind,
@@ -1547,17 +1536,14 @@ theorem wpResult_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : Enqueu
         | cons r rs => exact halready r (by rw [hsc]; exact List.mem_cons_self)
       · have hcf : (q.ref.getMap db).contains spec.id = false := Bool.eq_false_iff.mpr hc
         simp only [hcf, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wpResult_pure]
-        simpa [row, job, encodeJobRow, TableMap.insert, hcf] using hadded hcl hcf
+        simpa [row, job, encodeJobRow, EnqueueSpec.job, TableMap.insert, hcf] using hadded hcl hcf
 
 /-- Composable weakest precondition for `Queue.enqueueWithId`: `wpResult_enqueueWithId` with
 nothing asked of an abort. -/
 theorem wp_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E)
     (post : Enqueued → S → Prop) (m : Moment) (db : S)
     (hadded :
-      let job : Job W :=
-        { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-          status := .pending, attempts := 0, lease := 0,
-          every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+      let job := spec.job
       let row := q.encodeJobRow job
       q.ref.clashes (q.ref.getMap db) row = false →
       (q.ref.getMap db).contains spec.id = false →
@@ -1576,9 +1562,7 @@ theorem wpResult_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64)
     (every_ms : Int64 := 0) (onErr : EnqueueError → E)
     (postOk : Enqueued → S → Prop) (postErr : E → Prop) (m : Moment) (db : S)
     (hadded : ∀ id : Int64,
-      let job : Job W :=
-        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
-          every_ms, created_at_ms := Int64.ofNat m.now_ms }
+      let job := ({ id, key, work, due_ms, every_ms, created_at_ms := Int64.ofNat m.now_ms } : EnqueueSpec W).job
       let row := q.encodeJobRow job
       q.ref.clashes (q.ref.getMap db) row = false →
       (q.ref.getMap db).contains id = false →
@@ -1588,9 +1572,7 @@ theorem wpResult_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64)
         (OrderBy.pk (t := q.ref.codec)).before 1 →
       postOk (.already r.id) db)
     (hidTaken : ∀ id : Int64,
-      let job : Job W :=
-        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
-          every_ms, created_at_ms := Int64.ofNat m.now_ms }
+      let job := ({ id, key, work, due_ms, every_ms, created_at_ms := Int64.ofNat m.now_ms } : EnqueueSpec W).job
       q.fitsHeadroom job = true →
       (q.ref.clashes (q.ref.getMap db) (q.encodeJobRow job) = true ∨
         (q.ref.getMap db).contains id = true) →
@@ -1599,8 +1581,7 @@ theorem wpResult_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64)
       postErr (onErr .idTaken))
     (hnoHeadroom : ∀ id : Int64,
       q.fitsHeadroom
-        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
-          every_ms, created_at_ms := Int64.ofNat m.now_ms } = false →
+        ({ id, key, work, due_ms, every_ms, created_at_ms := Int64.ofNat m.now_ms } : EnqueueSpec W).job = false →
       postErr (onErr .noHeadroom)) :
     (q.enqueue key work due_ms every_ms onErr).wpResult postOk postErr m db := by
   unfold enqueue
@@ -1615,9 +1596,7 @@ theorem wp_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64) (every_
     (onErr : EnqueueError → E)
     (post : Enqueued → S → Prop) (m : Moment) (db : S)
     (hadded : ∀ id : Int64,
-      let job : Job W :=
-        { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0,
-          every_ms, created_at_ms := Int64.ofNat m.now_ms }
+      let job := ({ id, key, work, due_ms, every_ms, created_at_ms := Int64.ofNat m.now_ms } : EnqueueSpec W).job
       let row := q.encodeJobRow job
       q.ref.clashes (q.ref.getMap db) row = false →
       (q.ref.getMap db).contains id = false →
@@ -1629,6 +1608,184 @@ theorem wp_enqueue {E : Type} (key : String) (work : W) (due_ms : Int64) (every_
     (q.enqueue key work due_ms every_ms onErr).wp post m db :=
   DbM.wp_of_wpResult (q.wpResult_enqueue key work due_ms every_ms onErr post _ m db hadded
     halready (fun _ _ _ _ => trivial) (fun _ _ => trivial))
+
+/-- **An enqueue at a free id commits the job added.** When the job's row fits below the table's
+headroom (`fitsHeadroom`), clashes with no row and its id is free, `enqueueWithId` commits `post`
+of `.added` with the row stored at its id. -/
+theorem wpTotal_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E)
+    (post : Enqueued → S → Prop) (m : Moment) (db : S)
+    (hfit : q.fitsHeadroom spec.job = true)
+    (hclash : q.ref.clashes (q.ref.getMap db) (q.encodeJobRow spec.job) = false)
+    (hfree : (q.ref.getMap db).get spec.id = none)
+    (hpost : post (.added spec.id)
+      (q.ref.setMap db ((q.ref.getMap db).upsert spec.id (q.encodeJobRow spec.job)))) :
+    (q.enqueueWithId spec onErr).wpTotal post m db := by
+  unfold enqueueWithId
+  simp only [hfit, ↓reduceIte, DbM.bind_eq, DbM.wpTotal_bind, TableRef.wpTotal_insert, hclash,
+    Bool.false_eq_true, q.layout.keyOf_eq]
+  rw [TableMap.insert_of_get_none (by exact hfree)]
+  exact hpost
+
+/-! ## Enqueueing keeps the leases -/
+
+/-- The table of `db'` is that of `db` with pending jobs added under lease 0: each row of `db`
+stays as it was, and each row `db'` adds is such a job at its own id, under a key no row of
+another id has. `enqueueWithId` grows the table so (`wp_enqueueWithId_grew`), and a transaction
+that only grows it keeps its ids, its keys apart and every lease (`LeaseKeeps.of_grew`) within
+its bound (`BoundKeeps.of_grew`), every job (`Keeps.of_grew`), and records no job done
+(`KeepsDone.of_grew`). -/
+def Grew (db db' : S) : Prop :=
+  (∀ id raw, (q.ref.getMap db).get id = some raw → (q.ref.getMap db').get id = some raw) ∧
+    ∀ id raw, (q.ref.getMap db').get id = some raw → (q.ref.getMap db).get id = none →
+      (∃ j : Job W, raw = q.encodeJobRow j ∧ j.id = id ∧ j.status = .pending ∧ j.lease = 0) ∧
+        ∀ k u, (q.ref.getMap db').get k = some u → u.id ≠ raw.id → u.key ≠ raw.key
+
+namespace Grew
+
+variable {q}
+
+theorem refl (db : S) : q.Grew db db :=
+  ⟨fun _ _ h => h, fun _ _ h h' => by rw [h'] at h; cases h⟩
+
+/-- A row of the grown table is a row of the table, or a job added. -/
+theorem row {db db' : S} (h : q.Grew db db') {id : Int64} {raw : JobRow}
+    (hget : (q.ref.getMap db').get id = some raw) :
+    (q.ref.getMap db).get id = some raw ∨ ((q.ref.getMap db).get id = none ∧
+      (∃ j : Job W, raw = q.encodeJobRow j ∧ j.id = id ∧ j.status = .pending ∧ j.lease = 0) ∧
+        ∀ k u, (q.ref.getMap db').get k = some u → u.id ≠ raw.id → u.key ≠ raw.key) := by
+  cases hold : (q.ref.getMap db).get id with
+  | none => exact .inr ⟨rfl, h.2 id raw hget hold⟩
+  | some r =>
+    have := h.1 id r hold
+    rw [hget, Option.some.injEq] at this
+    exact .inl (congrArg some this.symm)
+
+theorem trans {a b c : S} (hab : q.Grew a b) (hbc : q.Grew b c) : q.Grew a c := by
+  refine ⟨fun id raw h => hbc.1 _ _ (hab.1 _ _ h), fun id raw hc ha => ?_⟩
+  rcases hbc.row hc with hb | ⟨-, hnew⟩
+  · obtain ⟨hjob, hkey⟩ := hab.2 id raw hb ha
+    refine ⟨hjob, fun k u hu hne => ?_⟩
+    rcases hbc.row hu with hub | ⟨-, -, hukey⟩
+    · exact hkey k u hub hne
+    · exact fun heq => hukey id raw hc (Ne.symm hne) heq.symm
+  · exact hnew
+
+/-- A table grown and then left as it was is grown. -/
+theorem of_getMap {db db₁ db' : S} (h : q.Grew db db₁) (hmap : q.ref.getMap db' = q.ref.getMap db₁) :
+    q.Grew db db' := by
+  unfold Grew
+  rw [hmap]
+  exact h
+
+theorem idWell {db db' : S} (h : q.Grew db db') (hwell : q.IdWell db) : q.IdWell db' := by
+  intro id raw hget
+  rcases h.row hget with hold | ⟨-, ⟨j, rfl, hj, -, -⟩, -⟩
+  · exact hwell id raw hold
+  · exact hj
+
+theorem keyNoClash (hk : q.KeyIndexed) {db db' : S} (h : q.Grew db db') (hnc : q.KeyNoClash db) :
+    q.KeyNoClash db' := by
+  intro id raw r' hget hid hkey
+  rw [hk, Bool.eq_false_iff]
+  intro hany
+  obtain ⟨⟨k, u⟩, hmem, hp⟩ := List.any_eq_true.mp hany
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hp
+  have hu := (TableMap.get_some_iff_mem _ _ _).mpr hmem
+  rcases h.row hget with hold | ⟨-, -, hfresh⟩
+  · rcases h.row hu with huold | ⟨-, -, hufresh⟩
+    · have hno := hnc id raw r' hold hid hkey
+      rw [hk] at hno
+      have hyes : (q.ref.getMap db).entries.any (fun kv => kv.2.id != r'.id && kv.2.key == r'.key) :=
+        List.any_eq_true.mpr ⟨(k, u), (TableMap.get_some_iff_mem _ _ _).mp huold, by simp [hp]⟩
+      rw [hno] at hyes
+      cases hyes
+    · exact hufresh id raw hget (fun e => hp.1 (by rw [hid, e])) (by rw [← hkey, hp.2])
+  · exact hfresh k u hu (by rw [← hid]; exact hp.1) (by rw [← hkey]; exact hp.2)
+
+theorem leaseNonNeg {db db' : S} (h : q.Grew db db') (hnn : q.LeaseNonNeg db) :
+    q.LeaseNonNeg db' := by
+  intro id raw hget
+  rcases h.row hget with hold | ⟨-, ⟨j, rfl, -, -, hl⟩, -⟩
+  · exact hnn id raw hold
+  · show 0 ≤ j.lease.toInt
+    rw [hl]; decide
+
+theorem leaseMono {db db' : S} (h : q.Grew db db') : q.LeaseMono db db' :=
+  fun _ raw hget => ⟨raw, h.1 _ _ hget, Int.le_refl _⟩
+
+end Grew
+
+/-- **Enqueueing grows the table**: `enqueueWithId` adds a pending job under lease 0 at an id the
+table had no row of, under a key no row of another id has, or leaves the table as it was. -/
+theorem wp_enqueueWithId_grew (hk : q.KeyIndexed) {E : Type} (spec : EnqueueSpec W)
+    (onErr : EnqueueError → E) (post : Enqueued → S → Prop) (m : Moment) (db : S)
+    (h : ∀ e db', q.Grew db db' → post e db') :
+    (q.enqueueWithId spec onErr).wp post m db := by
+  refine q.wp_enqueueWithId spec onErr post m db (fun hcl hcon => h _ _ ?_)
+    fun _ _ => h _ _ (Grew.refl db)
+  have hfree : (q.ref.getMap db).get spec.id = none := by
+    simpa [TableMap.contains] using hcon
+  rw [TableMap.insert_of_get_none hfree]
+  refine ⟨fun id raw hget => ?_, fun id raw hget hnone => ?_⟩
+  · have hne : id ≠ spec.id := fun e => by rw [e, hfree] at hget; cases hget
+    rw [TableRef.get_set, TableMap.get_upsert]
+    simp [hne, hget]
+  · rw [TableRef.get_set, TableMap.get_upsert] at hget
+    by_cases hid : id = spec.id
+    · subst hid
+      simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget
+      subst hget
+      refine ⟨⟨_, rfl, rfl, rfl, rfl⟩, fun k u hu hne hkey => ?_⟩
+      rw [TableRef.get_set, TableMap.get_upsert] at hu
+      by_cases hks : k = spec.id
+      · subst hks
+        simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hu
+        exact hne (by rw [hu])
+      · simp only [beq_eq_false_iff_ne.mpr hks, Bool.false_eq_true, ↓reduceIte] at hu
+        rw [hk, List.any_eq_false] at hcl
+        exact hcl (k, u) ((TableMap.get_some_iff_mem _ _ _).mp hu) (by simp [hne, hkey])
+    · simp only [beq_eq_false_iff_ne.mpr hid, Bool.false_eq_true, ↓reduceIte] at hget
+      rw [hget] at hnone
+      cases hnone
+
+/-- **A transaction that only grows the table keeps its ids, its keys apart and every lease.** -/
+theorem LeaseKeeps.of_grew (hk : q.KeyIndexed) {E α : Type} {t : TxnM S E α}
+    (h : ∀ m db, t.wp (fun _ db' => q.Grew db db') m db) : q.LeaseKeeps t :=
+  fun m ids i db a db' i' hwell hnc hnn hrun =>
+    have hg := DbM.wp_sound _ _ m db (h m db) ids i a db' i' hrun
+    ⟨hg.idWell hwell, hg.keyNoClash hk hnc, hg.leaseNonNeg hnn, hg.leaseMono⟩
+
+/-- **A transaction that only grows the table keeps every job of it.** -/
+theorem Keeps.of_grew {E α : Type} {t : TxnM S E α}
+    (h : ∀ m db, t.wp (fun _ db' => q.Grew db db') m db) : q.Keeps t :=
+  fun m ids i db a db' i' hwell hrun =>
+    have hg := DbM.wp_sound _ _ m db (h m db) ids i a db' i' hrun
+    ⟨hg.idWell hwell, fun _ _ ⟨raw, j, hget, hrest⟩ => ⟨raw, j, hg.1 _ _ hget, hrest⟩⟩
+
+/-- **A transaction that only grows the table keeps every lease within its bound**: the jobs it
+adds are under lease 0. -/
+theorem BoundKeeps.of_grew {E α : Type} {t : TxnM S E α}
+    (h : ∀ m db, t.wp (fun _ db' => q.Grew db db') m db) : q.BoundKeeps t := by
+  intro m ids i db a db' i' B hlb hrun id raw hget
+  rcases (DbM.wp_sound _ _ m db (h m db) ids i a db' i' hrun).row hget with
+    hold | ⟨-, ⟨j, rfl, -, -, hl⟩, -⟩
+  · exact hlb id raw hold
+  · show 0 ≤ j.lease.toInt ∧ j.lease.toInt ≤ B
+    rw [hl]
+    exact ⟨by decide, by simp⟩
+
+/-- **A transaction that only grows the table records no job done**: the jobs it adds are
+pending. -/
+theorem KeepsDone.of_grew [q.payload.Lawful] {E α : Type} {t : TxnM S E α}
+    (h : ∀ m db, t.wp (fun _ db' => q.Grew db db') m db) : q.KeepsDone t := by
+  intro m ids i db a db' i' hrun j' ⟨id, raw, hget, hdec, hdone⟩
+  rcases (DbM.wp_sound _ _ m db (h m db) ids i a db' i' hrun).row hget with
+    hold | ⟨-, ⟨j, rfl, -, hp, -⟩, -⟩
+  · exact ⟨j', ⟨id, raw, hold, hdec, hdone⟩, rfl⟩
+  · rw [q.decodeJobRow_encodeJobRow, Option.some.injEq] at hdec
+    subst hdec
+    rw [hp] at hdone
+    cases hdone
 
 /-- `post` after `onEnd` ran, told of the ending of the job the row `r` holds if it ended. -/
 def ToldWp {E : Type} (onEnd : Ending W → TxnM S E Unit) (r : JobRow) (post : S → Prop)
@@ -1763,6 +1920,55 @@ theorem wp_finishWith {E : Type} (cfg : Config)
         refine q.wp_write onEnd _ _ m db hfalse fun note hcl hok => ?_
         exact hfinish raw j hget hdec hmatch note hcl hok
       · exact hfalse
+
+/-! ## A claim and a finish rewrite one row in place -/
+
+/-- `t'` is `t` with its row at one id written again under that id: holding a job the old row's
+job became (`Job.Same`), or none where the old row held none. What a claim or a finish writes
+before its hook runs (`wp_claim_reworked`, `wp_finishWith_reworked`); no other table changes. -/
+def Reworked (t t' : TableMap Int64 JobRow) : Prop :=
+  ∃ id raw r', t.get id = some raw ∧ r'.id = id ∧ t' = (t.update id (fun _ => r')).2 ∧
+    Option.Rel Job.Same (q.decodeJobRow raw) (q.decodeJobRow r')
+
+/-- **A claim keeps what a row written again in place and `onEnd` keep**, on a table whose ids are
+well kept. -/
+theorem wp_claim_reworked [q.payload.Lawful] {E : Type} (cfg : Config)
+    (onEnd : Ending W → TxnM S E Unit) (id now_ms : Int64) {P : S → Prop} (m : Moment) (db : S)
+    (h : P db) (hwell : q.IdWell db)
+    (hrework : ∀ t', q.Reworked (q.ref.getMap db) t' → P (q.ref.setMap db t'))
+    (hend : ∀ e db₁, P db₁ → (onEnd e).wp (fun _ db' => P db') m db₁) :
+    (q.claim cfg onEnd id now_ms).wp (fun _ db' => P db') m db := by
+  refine q.wp_claim cfg onEnd id now_ms _ m db h (fun raw j hget hdec _ note _ _ => ?_)
+    fun raw hget hdec hpend note _ _ => ?_
+  · have hid : (q.encodeJobRow { cfg.claimed now_ms j with note }).id = id := by
+      rw [← hwell id raw hget, ← q.decodeJobRow_id hdec]
+      exact (claimed_same cfg now_ms j).1
+    rw [hid]
+    have hP := hrework _ ⟨id, raw, _, hget, hid, rfl,
+      by rw [hdec, q.decodeJobRow_encodeJobRow]; exact .some (same_note (claimed_same cfg now_ms j) note)⟩
+    exact ToldWp.of_wp q hP fun e => hend e _ hP
+  · obtain rfl : raw.id = id := hwell id raw hget
+    have hP := hrework _ ⟨raw.id, raw,
+      { raw with status := Status.failed.code, lease := raw.lease + 1, note }, hget, rfl, rfl,
+      by rw [hdec, q.decodeJobRow_poison_deadLetter raw _ _ note hpend.1 hdec]; exact .none⟩
+    exact ToldWp.of_wp q hP fun e => hend e _ hP
+
+/-- **A finish keeps what a row written again in place and `onEnd` keep**, on a table whose ids
+are well kept. -/
+theorem wp_finishWith_reworked [q.payload.Lawful] {E : Type} (cfg : Config)
+    (onEnd : Ending W → TxnM S E Unit) (id lease now_ms : Int64) (v : Verdict) {P : S → Prop}
+    (m : Moment) (db : S) (h : P db) (hwell : q.IdWell db)
+    (hrework : ∀ t', q.Reworked (q.ref.getMap db) t' → P (q.ref.setMap db t'))
+    (hend : ∀ e db₁, P db₁ → (onEnd e).wp (fun _ db' => P db') m db₁) :
+    (q.finishWith cfg onEnd id lease now_ms v).wp (fun _ db' => P db') m db := by
+  refine q.wp_finishWith cfg onEnd id lease now_ms v _ m db h fun raw j hget hdec _ note _ _ => ?_
+  have hid : (q.encodeJobRow { cfg.finished now_ms j v with note }).id = id := by
+    rw [← hwell id raw hget, ← q.decodeJobRow_id hdec]
+    exact (finished_same cfg now_ms j v).1
+  rw [hid]
+  have hP := hrework _ ⟨id, raw, _, hget, hid, rfl,
+    by rw [hdec, q.decodeJobRow_encodeJobRow]; exact .some (same_note (finished_same cfg now_ms j v) note)⟩
+  exact ToldWp.of_wp q hP fun e => hend e _ hP
 
 /-- Composable weakest precondition for `Queue.cancel`. -/
 theorem wp_cancel {E : Type} (onEnd : Ending W → TxnM S E Unit) (key : String)

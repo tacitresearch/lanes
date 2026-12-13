@@ -1343,6 +1343,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.HandlerM.answer_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.answer_live
 
+/-- info: 'Lanes.Http.HandlerM.answer_liveTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_liveTotal
+
 /-- info: 'Lanes.Http.HandlerM.instLawfulMonadOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.instLawfulMonadOf
 
@@ -1354,6 +1357,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.HandlerM.commandsHold_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.commandsHold_live
+
+/-- info: 'Lanes.Http.HandlerM.commandsHold_liveTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.commandsHold_liveTotal
 
 /-- info: 'Lanes.Http.HandlerM.commandsHold_answer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.commandsHold_answer
