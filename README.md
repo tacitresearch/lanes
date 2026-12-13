@@ -80,14 +80,14 @@ A property of a deployed application rests on three things, and is as strong as 
 
 Storage, HTTP interface, external services, and process mode are orthogonal (`docs/APP_LAYOUT.md`).
 Every package in `examples/` is standalone (`lake build --wfail && lake test`, or
-`../../scripts/with-postgres lake test`):
+`LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`):
 
 | Shape | What you build & verify | Example |
 | :--- | :--- | :--- |
 | **Store-less, session-cookie, or static site** | Zero database (`App.Spec.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
 | **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db` search, `Check.Service` model check, kernel invariant proof | `examples/counter` |
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, keyset pagination, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
-| **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, scheduled jobs, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
+| **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
 | **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
 | **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `RouteM.runCall` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
 | **Cloud & infra integrations** | Opt-in `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` with proved S3 presigned/multipart, OAuth state, and wire codecs | `Lanes/Services/README.md` |
@@ -207,7 +207,8 @@ against a model of the store and its faults, not against the IO runtime or a rea
    and that the application's code names no store, driver or server API outside `App.Spec`.
    Migrations run at start outside that write set: it requires a gated `Migration.Keeps`
    theorem about each one that changes or drops rows, and does not judge which invariant the
-   theorem names. Each top-level write transaction needs a gated theorem stating that it commits
+   theorem names. Each top-level write transaction (a definition returning `TxnM` or `DbM .write`,
+   by that name or an `abbrev` or `def` of it) needs a gated theorem stating that it commits
    (`DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits`); under which condition, and with what result, is not judged.
    What those checks read is committed as the application's `SPEC.md`: theorem statements without
    proofs, commands, row-changing migrations, and each route with its method, path and whether a

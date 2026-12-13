@@ -29,6 +29,8 @@ are production. The spec, in five lines:
 - `unwitnessed-command`: when an application has gated theorems, every reached judged executable
   write transaction that no other one names (`commands`) is a subject of a gated theorem whose
   statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`).
+- `returnsHead`: a definition is an `App.Spec`, or a write transaction, by what its type returns,
+  seen through at most `unfoldFuel` nested definitions of it (`abbrev`, `def`) and no further.
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -324,16 +326,50 @@ def Facts.writeBypasses (f : Facts) (gated : List Name)
     if x.caller.toString != y.caller.toString then x.caller.toString < y.caller.toString
     else x.target.toString < y.target.toString
 
-/-- Whether `e`, past outer `∀` binders and metadata, is an application of `head`. -/
-def returnsHead (e : Expr) (head : Name) : Bool :=
-  match e with
-  | .forallE _ _ body _ => returnsHead body head
-  | .mdata _ inner => returnsHead inner head
-  | _ => e.consumeMData.getAppFn.consumeMData.constName? == some head
+/-- `e` past its outer `∀` and `let` binders and metadata: what a definition of type `e` returns. -/
+def returnType : Expr → Expr
+  | .forallE _ _ body _ => returnType body
+  | .letE _ _ _ body _ => returnType body
+  | .mdata _ inner => returnType inner
+  | e => e
 
-/-- Every reached executable definition of the application whose return type has head `specHead`
-(`Lanes.App.Spec`) and that no theorem in `gated` names in its statement (`subjects`). Empty when
-`gated` is empty. -/
+/-- How many definitions, one inside the other, `returnsUnfolded` looks through. -/
+def unfoldFuel : Nat := 4
+
+/-- `e` with the definition at its head (an `abbrev` or a `def`: a name a person gave a type)
+unfolded once and applied to the arguments of `e`. A structure, an inductive type and an `opaque`
+are the types they name, and have nothing to unfold. -/
+def unfoldHead? (env : Environment) (e : Expr) : Option Expr :=
+  match e.getAppFn.consumeMData with
+  | .const c levels =>
+    match env.find? c with
+    | some (.defnInfo d) =>
+      some ((d.value.instantiateLevelParams d.levelParams levels).beta e.getAppArgs)
+    | _ => none
+  | _ => none
+
+/-- Whether what a definition of type `e` returns (`returnType`) is accepted, as written or after
+unfolding the definition at its head at most `fuel` times. Past `fuel` unfoldings the answer is
+`false`: a type behind more than `unfoldFuel` nested definitions is not recognised. -/
+def returnsUnfolded (env : Environment) (accept : Expr → Bool) (e : Expr)
+    (fuel : Nat := unfoldFuel) : Bool :=
+  let ty := returnType e
+  accept ty ||
+    match fuel with
+    | 0 => false
+    | fuel + 1 =>
+      match unfoldHead? env ty with
+      | some unfolded => returnsUnfolded env accept unfolded fuel
+      | none => false
+
+/-- Whether a definition of type `e` returns an application of `head`, named directly or by
+definitions of it (`returnsUnfolded`): the one way the checks and the receipt read a return type. -/
+def returnsHead (env : Environment) (e : Expr) (head : Name) : Bool :=
+  returnsUnfolded env (·.getAppFn.consumeMData.constName? == some head) e
+
+/-- Every reached executable definition of the application that returns a `specHead`
+(`Lanes.App.Spec`), by that name or a definition of it (`returnsHead`), and that no theorem in
+`gated` names in its statement (`subjects`). Empty when `gated` is empty. -/
 def Facts.unprovedSpecs (f : Facts) (a : Analysis) (gated : List Name)
     (specHead : Name := `Lanes.App.Spec) : Array Name := Id.run do
   if gated.isEmpty then return #[]
@@ -344,7 +380,7 @@ def Facts.unprovedSpecs (f : Facts) (a : Analysis) (gated : List Name)
   for (c, _) in a.reached do
     if f.judged c && f.executable c && !proved.contains c then
       if let some info := f.env.find? c then
-        if returnsHead info.type specHead then
+        if returnsHead f.env info.type specHead then
           found := found.push c
   return found.qsort (·.toString < ·.toString)
 
@@ -396,19 +432,18 @@ def Facts.unkeptMigrations (f : Facts) (a : Analysis) (gated : List Name)
     Array RowMigration :=
   if gated.isEmpty then #[] else (f.rowMigrations a gated keeps ops).filter (·.keptBy.isEmpty)
 
-/-- Whether `e`, past outer `∀` binders and metadata, is a write transaction: `TxnM …`, or
-`DbM .write …`. -/
-def returnsWrite (e : Expr) : Bool :=
-  match e with
-  | .forallE _ _ body _ => returnsWrite body
-  | .mdata _ inner => returnsWrite inner
-  | _ =>
-    let e := e.consumeMData
-    match e.getAppFn.consumeMData.constName? with
-    | some `Lanes.Db.TxnM => true
-    | some `Lanes.Db.DbM =>
-      (e.getAppArgs[0]?.bind (·.consumeMData.constName?)) == some `Lanes.Db.Effect.write
-    | _ => false
+/-- Whether `e` is an application of a write transaction: `TxnM …`, or `DbM .write …`. -/
+def isWrite (e : Expr) : Bool :=
+  match e.getAppFn.consumeMData.constName? with
+  | some `Lanes.Db.TxnM => true
+  | some `Lanes.Db.DbM =>
+    (e.getAppArgs[0]?.bind (·.consumeMData.constName?)) == some `Lanes.Db.Effect.write
+  | _ => false
+
+/-- Whether a definition of type `e` returns a write transaction (`isWrite`), named directly or
+by definitions of it (`returnsUnfolded`): `abbrev AppTxn := TxnM Db String` is one. -/
+def returnsWrite (env : Environment) (e : Expr) : Bool :=
+  returnsUnfolded env isWrite e
 
 /-- The predicates that say a transaction commits: a theorem naming one says what the transaction
 does, where `DbM.wp` alone says only what holds if it commits. -/
@@ -428,7 +463,7 @@ the whole), with the theorems of `gated` whose statement is about it and names o
 A command that aborts on every input keeps every invariant: only such a theorem says it does its
 work. -/
 def Facts.commands (f : Facts) (a : Analysis) (gated : List Name)
-    (isCommand : Expr → Bool := returnsWrite) (positive : List Name := commitPredicates) :
+    (isCommand : Expr → Bool := returnsWrite f.env) (positive : List Name := commitPredicates) :
     Array Command := Id.run do
   let witnesses := gated.filter fun t => positive.any (f.mentionsPrefix · t)
   let replaced := csimpReplacements f.env
@@ -449,7 +484,7 @@ def Facts.commands (f : Facts) (a : Analysis) (gated : List Name)
 
 /-- The commands no gated theorem says commit. Empty when `gated` is empty. -/
 def Facts.unwitnessedCommands (f : Facts) (a : Analysis) (gated : List Name)
-    (isCommand : Expr → Bool := returnsWrite) (positive : List Name := commitPredicates) :
+    (isCommand : Expr → Bool := returnsWrite f.env) (positive : List Name := commitPredicates) :
     Array Command :=
   if gated.isEmpty then #[]
   else (f.commands a gated isCommand positive).filter (·.commitsBy.isEmpty)

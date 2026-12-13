@@ -64,7 +64,7 @@ examples"; verified guarantees and limits in `TRUST.md`). Keep only the slots yo
   `Schema`, `Domain`, `Web`, `migrations/`, and `assets/`.
 - **JSON API & outbox microservice** (`examples/payments`): keep `Schema`, `Domain`, `Jobs`,
   `Services`, `Web`, and `migrations/`; omit HTML views and `assets/`.
-- **Worker-only or scheduled service** (`examples/payments` `--worker-only`): call `App.run` with
+- **Worker-only service** (`examples/payments` `--worker-only`): call `App.run` with
   `router := fun _ => Http.Router.empty` (default), keeping schema checks, workers, pruners, and
   `/healthz` + `/readyz` + `/metrics`.
 - **CLI / batch / admin tool** (`examples/payments` `cli`): open a sealed `App.StoreHandle` via

@@ -155,26 +155,6 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
       return (← Meta.ppExpr e).pretty (width := 100)
   return (← runMeta env act).getD (toString e)
 
-/-- Check whether `e` returns an application of `target`, unfolding reducible `abbrev` heads up to 4 steps. -/
-private def returnsHeadUnfolded (env : Environment) (e : Expr) (target : Name) : Bool :=
-  let rec stripForall : Expr → Expr
-    | .forallE _ _ body _ => stripForall body
-    | .letE _ _ _ body _ => stripForall body
-    | other => other
-  let rec go (fuel : Nat) (ty : Expr) : Bool :=
-    let ty := stripForall ty
-    match ty.getAppFn with
-    | .const c _ =>
-      if c == target then true
-      else match fuel with
-        | 0 => false
-        | fuel' + 1 =>
-          match env.find? c with
-          | some (.defnInfo d) => go fuel' d.value
-          | _ => false
-    | _ => false
-  go 4 e
-
 /-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type (excluding
 `Lanes.*` framework definitions so the human sees their own application invariants). -/
 private def referencedInvariants (facts : Facts) (thmType : Expr) : List Name :=
@@ -360,7 +340,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   let returning := fun (head : Name) =>
     (analysis.reached.fold (init := #[]) fun acc c _ =>
       if (moduleOf env c).any facts.scope.judged
-          && (env.find? c).any (returnsHeadUnfolded env ·.type head) then acc.push c else acc)
+          && (env.find? c).any (returnsHead env ·.type head) then acc.push c else acc)
       |>.qsort (·.toString < ·.toString)
   let fileOf := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
 
@@ -400,7 +380,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   out := out.push "## 3. Routes"
   let routers := returning `Lanes.Http.Router
   let isSub := fun (c : Name) =>
-    !(`Lanes.Http.SubRouter).isPrefixOf c && (env.find? c).any (returnsHeadUnfolded env ·.type `Lanes.Http.SubRouter)
+    !(`Lanes.Http.SubRouter).isPrefixOf c && (env.find? c).any (returnsHead env ·.type `Lanes.Http.SubRouter)
   let named := routers.toList.map fun c => (c, subRoutersOf facts isSub c)
   let mounted := named.flatMap (·.2)
   -- A sub-router no listed router names is listed like one.

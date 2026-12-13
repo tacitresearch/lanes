@@ -220,15 +220,18 @@ def line (r : Result) (passes : Bool := false) : Option String :=
   | .skipped => some s!"SKIPPED ({r.kind.label}) {r.name}"
   | .failed => some s!"FAIL ({r.kind.label}) {r.name}"
 
-/-- What the runner prints as text: each result's detail and a line naming it, then the counts.
-A result that passed gets its line only if `passes`, for a long list. The first `shown`
-results were printed already. -/
+/-- What the runner prints as text: each result's detail and a line naming it, then the counts,
+and after them a line saying that tests did not run when any was skipped, so that a run of
+passes and skips does not read as a full run. A result that passed gets its line only if
+`passes`, for a long list. The first `shown` results were printed already. -/
 def render (results : List Result) (shown : Nat := 0) (passes : Bool := true) : String :=
   let each := (results.drop shown).flatMap fun r =>
     (if r.detail.isEmpty then [] else [r.detail]) ++ (line r passes).toList
   let counts := s!"{count results .passed} passed, {count results .bounded} bounded, \
     {count results .skipped} skipped, {count results .failed} failed"
-  "\n".intercalate (each ++ [counts])
+  let unrun := if count results .skipped = 0 then [] else
+    [s!"{count results .skipped} did not run: LANES_REQUIRE naming what they need, or all, makes that a failure"]
+  "\n".intercalate (each ++ [counts] ++ unrun)
 
 def wantsJson (args : List String) : Bool :=
   args.contains "--json"
