@@ -537,6 +537,12 @@ structure EnqueueSpec (W : Type) where
   every_ms : Int64 := 0
   created_at_ms : Int64 := 0
 
+/-- The job `Queue.enqueueWithId` adds for `spec`: pending, under lease 0, never attempted. -/
+def EnqueueSpec.job {W : Type} (spec : EnqueueSpec W) : Job W :=
+  { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+    status := .pending, attempts := 0, lease := 0,
+    every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+
 namespace Queue
 
 variable {Db W : Type} [DbState Db] (q : Queue Db W)
@@ -586,6 +592,14 @@ private def maxEnqueuedRowBytes : Nat := Table.rowBytes_max - noteHeadroom_bytes
 @[irreducible, no_expose] def fitsHeadroom (j : Job W) : Bool :=
   decide (q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ maxEnqueuedRowBytes)
 
+/-- **A job fits when its row's bytes leave 800 below `Table.rowBytes_max`**: what
+`fitsHeadroom` decides, for a proof that bounds the bytes of a row it enqueues. -/
+theorem fitsHeadroom_iff (j : Job W) :
+    q.fitsHeadroom j = true ↔
+      q.table.rowBytes (JobRow.toRow (q.encodeJobRow j)) ≤ Table.rowBytes_max - 800 := by
+  unfold fitsHeadroom maxEnqueuedRowBytes noteHeadroom_bytes
+  simp
+
 /-- Why `enqueueWithId` added no job and found none under the key. -/
 inductive EnqueueError where
   /-- A job under another key holds the id. Final for a requester's id; a drawn id can be drawn
@@ -600,10 +614,7 @@ inductive EnqueueError where
 `onErr` of the reason. -/
 def enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : EnqueueError → E) :
     TxnM Db E Enqueued := do
-  let job : Job W :=
-    { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
-      status := .pending, attempts := 0, lease := 0,
-      every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
+  let job := spec.job
   if q.fitsHeadroom job then
     if ← q.ref.insert (q.encodeJobRow job) then
       pure (.added spec.id)

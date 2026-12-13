@@ -538,6 +538,63 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Lease.wp_cmdHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.wp_cmdHandler
 
+/-- info: 'Lanes.Db.Jobs.Queue.wp_claim_reworked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wp_claim_reworked
+
+/-- info: 'Lanes.Db.Jobs.Queue.wp_finishWith_reworked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wp_finishWith_reworked
+
+/-- info: 'Lanes.Db.Lease.wp_cmdHandler_reworked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Lease.wp_cmdHandler_reworked
+
+/-- info: 'Lanes.Db.Jobs.Queue.wpTotal_enqueueWithId' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wpTotal_enqueueWithId
+
+/-- info: 'Lanes.Db.Jobs.Queue.wp_enqueueWithId_grew' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wp_enqueueWithId_grew
+
+/-- info: 'Lanes.Db.Jobs.Queue.LeaseKeeps.of_grew' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.LeaseKeeps.of_grew
+
+/-- info: 'Lanes.Db.Jobs.Queue.BoundKeeps.of_grew' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.BoundKeeps.of_grew
+
+/-- info: 'Lanes.Db.Jobs.Queue.Keeps.of_grew' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Keeps.of_grew
+
+/-- info: 'Lanes.Db.Jobs.Queue.KeepsDone.of_grew' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.KeepsDone.of_grew
+
+/-- info: 'Lanes.Db.Jobs.Queue.fitsHeadroom_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.fitsHeadroom_iff
+
+/-- info: 'Lanes.Db.Jobs.Queue.decodeJobRow_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.decodeJobRow_id
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.refl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.refl
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.trans
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.row' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.row
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.of_getMap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.of_getMap
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.idWell' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.idWell
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.keyNoClash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.keyNoClash
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.leaseNonNeg' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.leaseNonNeg
+
+/-- info: 'Lanes.Db.Jobs.Queue.Grew.leaseMono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.Grew.leaseMono
+
 /-- info: 'Lanes.Db.Lease.claimEach_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Lease.claimEach_leases
 
