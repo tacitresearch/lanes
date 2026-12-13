@@ -407,19 +407,7 @@ def lintFixture : IO (List (String × Bool)) := do
       appProduction "Shop/Domain.lean" && appProduction "Main.lean"
         && !appProduction "Shop/Model.lean" && !appProduction "Shop/Model/Stripe.lean"
         && !appProduction "Proofs/Domain.lean" && !appProduction "Tests/Main.lean")]
-  let gateSource := "namespace A\n/-- Said. -/\ntheorem said : True := trivial\n"
-    ++ "theorem bare : True := trivial\nopen B in\n/-- Above its attribute. -/\n@[simp]\n"
-    ++ "private theorem marked : True := trivial\n/-- Over two lines. -/\n@[simp,\n  grind]\n"
-    ++ "theorem split : True := trivial\n/-- -/\ntheorem empty : True := trivial\n"
-    ++ "/-- Not a theorem. -/\ndef value := 1\nend A\n"
-  let undocumented := Lint.undocumentedGates
-    ["A.said", "A.bare", "A.marked", "A.split", "A.empty", "A.value", "A.gone"] [("A.lean", gateSource)]
-  let docResults := [
-    ("lint gate-docstring: a gated theorem with no docstring, or an empty one, is a finding; one "
-      ++ "above its attributes, one of them over two lines, is not, nor a name no source declares "
-      ++ "as a theorem",
-      undocumented == [("A.bare", "A.lean", 4), ("A.empty", "A.lean", 14)])]
-  return twinResults ++ lockdownResults ++ docResults ++ modelResults
+  return twinResults ++ lockdownResults ++ modelResults
 
 def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
   for name in args.why do
@@ -470,6 +458,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
   let specTy := Expr.forallE `cfg (.const `Nat [])
     (.mdata {} (mkApp3 (.const `Lanes.App.Spec []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
+  let kindsOfTerm ← Receipt.termKinds
+    (.mdata (KVMap.empty.insert `k (.ofBool true)) (mkApp (.const `Nat.succ []) (.lit (.natVal 0))))
   let results := [
     ("an application's theorem about its own definition that `main` does not reach is a "
       ++ "violation; one about a library definition is not judged",
@@ -594,6 +584,17 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             && New.packageName "[[lean_lib]]\n" == none
             && New.packageName "name='a-b'\n" == some "a-b"
             && New.packageName "version = \"1\"\n[[require]]\nname = \"lanes\"\n" == none),
+        ("receipt: a delaborator from outside Lean and Lanes is listed for a kind of term the "
+          ++ "statements have, and not for one they do not have",
+          let kinds := [`app, `forallE]
+          (Receipt.foreignNotation siteFacts.env [] (`mdata.fixtureUnused :: kinds)).map (·.1)
+              == [`mdata.fixtureUnused]
+            && (Receipt.foreignNotation siteFacts.env [] kinds).isEmpty),
+        ("receipt: the kinds of a term are what Lean's delaborator is keyed on, with their roots",
+          kindsOfTerm == #[`mdata.k, `mdata, `app.Nat.succ, `app, `lit]),
+        ("undocumented-gate: a gated theorem with no docstring, or an empty one, and none with one",
+          (← Receipt.undocumentedGates siteFacts.env site.gated)
+            == [`orphan_eq, `keep_n, `step_zero].map (ns ++ ·)),
         ("receipt: a docstring's first paragraph on one line, wherever it was wrapped, and none of an empty one",
           Receipt.docFirstParagraph "\n  The count stays\n  in bounds.\n\nMore.\n" == some "The count stays in bounds."
             && Receipt.docFirstParagraph "The count stays in bounds." == some "The count stays in bounds."
@@ -698,6 +699,11 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       s!"unkept-migration: `{mig.definition}` names {opNames}, which changes rows outside \
         `App.Spec`, and no gated theorem states `Migration.Keeps` of it; define the migration on \
         its own and prove that it keeps the invariant", "unkept-migration", ""⟩]
+  for t in ← Receipt.undocumentedGates facts.env package.gated do
+    let file := ((moduleOf facts.env t).map fun m => s!"{dir}/{modulePath m}").getD dir
+    findings := findings ++ [⟨file,
+      s!"undocumented-gate: `{t}` is gated and has no docstring: the receipt prints the first \
+        paragraph of its docstring as the claim its statement makes", "undocumented-gate", ""⟩]
   for cmd in facts.unwitnessedCommands analysis package.gated do
     let file := ((moduleOf facts.env cmd.definition).map fun m => s!"{dir}/{modulePath m}").getD dir
     findings := findings ++ [⟨file,

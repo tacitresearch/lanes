@@ -40,6 +40,13 @@ def docFirstParagraph (doc : String) : Option String :=
   | [] => none
   | lines => some (" ".intercalate lines)
 
+/-- The gated theorems in `env` whose docstring has no first paragraph, or that have none: a
+receipt prints that paragraph as the claim each statement makes (`undocumented-gate`). -/
+def undocumentedGates (env : Environment) (gated : List Name) : IO (List Name) :=
+  gated.filterM fun t => do
+    if !env.contains t then return false
+    return ((← findDocString? env t).bind docFirstParagraph).isNone
+
 /-- One segment of a route's path. -/
 inductive Seg where
   | lit (text : String)
@@ -185,12 +192,32 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
       return (← Meta.ppExpr e).pretty (width := 100)
   return (← runMeta env act).getD (toString e)
 
-/-- What prints a statement other than Lean's and Lanes' notation: each unexpander and delaborator
-of a constant in `consts`, and each delaborator of a kind of term (`forallE`, `mdata.k`), that a
-module outside `Init`, `Std`, `Lean` and `Lanes` declares, as the constant or kind it prints with
-the module that declares it. An application's notation may print a term as something it is not,
-so a reader is told where to read it. -/
-def foreignNotation (env : Environment) (consts : List Name) : List (Name × Name) :=
+/-- The keys a delaborator of a subterm of `e` may have: its kind as Lean's delaborator names it
+(`app.c` for `c` or an application of it, `mdata.k` for one key of metadata, `forallE`), and the root of
+that kind, which Lean falls back to. -/
+def termKinds (e : Expr) : IO (Array Name) := do
+  let found ← IO.mkRef (#[] : Array Name)
+  e.forEach fun sub => do
+    let kind := match sub with
+      | .app .. => match sub.getAppFn.constName? with
+        | some c => `app ++ c
+        | none => `app
+      | .mdata m _ => match m.entries with
+        | [(key, _)] => `mdata ++ key
+        | _ => `mdata
+      | .bvar .. => `bvar | .fvar .. => `fvar | .mvar .. => `mvar | .sort .. => `sort
+      | .const c .. => `app ++ c | .forallE .. => `forallE | .lam .. => `lam | .letE .. => `letE
+      | .lit .. => `lit | .proj .. => `proj
+    found.modify fun acc =>
+      [kind, kind.getRoot].foldl (fun acc k => if acc.contains k then acc else acc.push k) acc
+  return ← found.get
+
+/-- What prints a statement other than Lean's and Lanes' notation: each unexpander of a constant
+in `consts`, and each delaborator of a key in `kinds` (`termKinds`), that a module outside `Init`,
+`Std`, `Lean` and `Lanes` declares, as the constant or kind it prints with the module that
+declares it. An application's notation may print a term as something it is not, so a reader is
+told where to read it. -/
+def foreignNotation (env : Environment) (consts kinds : List Name) : List (Name × Name) :=
   let foreign := fun (declName : Name) => match moduleOf env declName with
     | some m => if [`Init, `Std, `Lean, `Lanes].contains m.getRoot then none else some m
     | none => none
@@ -198,11 +225,10 @@ def foreignNotation (env : Environment) (consts : List Name) : List (Name × Nam
     (PrettyPrinter.Delaborator.appUnexpanderAttribute.getEntries env c).filterMap fun e =>
       (foreign e.declName).map (c, ·)
   -- A delaborator of `app.c` prints `c`; one of any other key prints every term of that kind.
-  let delaborators := (PrettyPrinter.Delaborator.delabAttribute.ext.getState env).table.fold
-    (init := []) fun acc key entries =>
-      let shown := if key.getRoot == `app && key != `app then key.replacePrefix `app .anonymous else key
-      if key.getRoot == `app && key != `app && !consts.contains shown then acc
-      else acc ++ entries.filterMap fun e => (foreign e.declName).map (shown, ·)
+  let delaborators := kinds.flatMap fun key =>
+    let shown := if key.getRoot == `app && key != `app then key.replacePrefix `app .anonymous else key
+    (PrettyPrinter.Delaborator.delabAttribute.getEntries env key).filterMap fun e =>
+      (foreign e.declName).map (shown, ·)
   let sorted := delaborators.toArray.qsort (fun a b => a.1.toString < b.1.toString) |>.toList
   (unexpanders ++ sorted).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
 
@@ -502,6 +528,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   if gated.isEmpty then out := out.push "- `Proofs/Axioms.lean` gates no theorem."
   let mut invariants : Array Name := #[]
   let mut printed : Array Name := #[]
+  let mut kinds : Array Name := #[]
   for t in gated do
     match env.find? t with
     | none => out := out.push s!"- `{t}`: **in no module that was read**"
@@ -509,6 +536,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       out := out.push s!"- `{t}`{← docOf t}"
       out := out ++ codeBlock (← ppType env info.type)
       printed := info.type.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
+      kinds := (← termKinds info.type).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
       for inv in referencedInvariants facts info.type do
         unless invariants.contains inv do invariants := invariants.push inv
   out := out.push ""
@@ -524,11 +552,12 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     out := out.push s!"- `{inv}`{← docOf inv}"
     out := out ++ codeBlock (← ppType env d.value)
     printed := d.value.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
+    kinds := (← termKinds d.value).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
     for named in referencedInvariants facts d.value do
       unless invariants.contains named do invariants := invariants.push named
   out := out.push ""
 
-  match foreignNotation env printed.toList with
+  match foreignNotation env printed.toList kinds.toList with
   | [] => out := out.push "Sections 4 and 5 print with the notation of Lean and Lanes only."
   | found =>
     out := out.push "**Sections 4 and 5 print with notation from outside Lean and Lanes**, which can show a"

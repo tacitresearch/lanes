@@ -40,10 +40,9 @@ def declared (word : String) : Option String :=
   if name.isEmpty || !(name.front.isAlpha || name.front == '_' || name.front.toNat > 127) then none
   else some name
 
-/-- The declarations of `code`, a file's text without comments, made with one of `keywords`:
-each full name, by the namespaces open at its line, with its line from 1. Instances and, by
-default, theorems are none. -/
-def declarations (code : String) (keywords : List String := declares) : List (String × Nat) := Id.run do
+/-- The declarations of `code`, a file's text without comments: each full name, by the
+namespaces open at its line, with its line from 1. Instances and theorems are none. -/
+def declarations (code : String) : List (String × Nat) := Id.run do
   let mut open_ : List (Option String) := []
   let mut found := #[]
   for (line, k) in (code.splitOn "\n").zipIdx do
@@ -58,7 +57,7 @@ def declarations (code : String) (keywords : List String := declares) : List (St
     | "section" :: _ | ["mutual"] => open_ := none :: open_
     | "end" :: _ => open_ := open_.drop 1
     | keyword :: word :: _ =>
-      if keywords.contains keyword then
+      if declares.contains keyword then
         if let some name := declared word then
           let full := if name.startsWith "_root_." then (name.drop 7).toString
             else ".".intercalate (open_.reverse.filterMap id ++ [name])
