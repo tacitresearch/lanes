@@ -18,8 +18,9 @@ lake exe site --export dist   # writes static HTML pages and CSS asset into dist
   stylesheet, typed `Http.Router Unit String Db.NoCmd`, and `Site.Web.exportFiles`.
 - `Site/Serve.lean` — `Site.Serve.appConfig` (`App.Spec.unit`), `Site.Serve.exportToDir`, and
   `Site.Serve.run`.
-- `Main.lean` — loads optional `SITE_COOKIE_KEY` (or draws 32 random bytes) and runs
-  `Site.Serve.run`.
+- `Main.lean` — reads the optional `SITE_COOKIE_KEY` (`Environment.key?`: at least 32 bytes of
+  text) and runs `Site.Serve.run`. Unset, it signs with a key made at this start and says so on
+  stderr: preference cookies end at restart and differ between replicas.
 - `Proofs/Domain.lean` & `Proofs/Axioms.lean` — `Site.Web.prefs_roundtrip`,
   `Site.Web.router_enforces_csrf`, and `Site.Web.home_renders`.
 - `Tests/Main.lean` — pure `Http.Loopback.ofUnit` tests, live `App.run` on `Db.Choice.none` with

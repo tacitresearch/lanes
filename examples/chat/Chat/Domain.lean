@@ -10,7 +10,7 @@ lanes_data structure ChatLine where
   id : Int64
   body : String
   channel : String := "general"
-  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+  deriving DecidableEq, Repr, Hashable
   live table lines key id
 
 lanes_data schema ChatDb where

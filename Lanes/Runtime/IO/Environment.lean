@@ -20,7 +20,7 @@ variable {α : Type}
 
 /-- The configuration `r` reads from the process's environment, or every problem it found. -/
 private def load? (r : Reader α) : IO (Except (List Problem) α) := do
-  return (← r.runIn fun name => return present (← IO.getEnv name)).toExcept
+  return (← r.runIn fun name => return present (← IO.getEnv name)).outcome
 
 /-- The variables of `names` the process's environment sets, read once, for a pure reader of
 `Vars` such as `SigV4.credentialsOf?`. -/

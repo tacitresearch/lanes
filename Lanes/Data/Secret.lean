@@ -10,6 +10,11 @@ public import Lanes.Lib.Crypto.Native
 A value never to be printed or logged: a password, a key, a token. `Repr` and `ToString` show
 only that it is one, so a configuration or a message that holds one may derive `Repr` and be
 logged. `reveal` is the one way to the text. Equality compares bytes in constant time (`Bytes.same`).
+
+`Hmac.Key` is a signing key of the server's: at least `Hmac.Key.bytes_min` bytes, by its type, so
+that no key a deployment configures is short enough to be guessed. `Key.of?` checks bytes read at
+run time, `Key.of` takes the proof (`by decide` for a literal), and `Key.fresh`
+(`Lanes/Lib/Crypto/Random.lean`) draws one.
 -/
 
 @[expose] public section
@@ -36,5 +41,53 @@ instance : Repr Secret := ⟨fun _ _ => "<secret>"⟩
 instance : ToString Secret := ⟨fun _ => "<secret>"⟩
 
 theorem Secret.toString_eq (s : Secret) : toString s = "<secret>" := rfl
+
+namespace Hmac
+
+/-- The fewest bytes of a key: the size of an HMAC-SHA-256 tag, below which a key is weaker than
+the tag it makes (RFC 2104, section 3). -/
+def Key.bytes_min : Nat := 32
+
+/-- A key of the server's, of at least `Key.bytes_min` bytes, which has no `Repr` so that it is
+not printed. Its length says nothing of how it was drawn: a key is as hard to guess as its source
+is random. -/
+structure Key where
+  bytes : ByteArray
+  long : Key.bytes_min ≤ bytes.size
+
+/-- The key of `bytes`, if they are enough. -/
+def Key.of? (bytes : ByteArray) : Option Key :=
+  if long : Key.bytes_min ≤ bytes.size then some ⟨bytes, long⟩ else none
+
+/-- The key of `bytes`, which are enough: `by decide` proves it of a literal. -/
+def Key.of (bytes : ByteArray) (long : Key.bytes_min ≤ bytes.size := by decide) : Key := ⟨bytes, long⟩
+
+theorem Key.of?_eq_some_iff {bytes : ByteArray} {key : Key} :
+    Key.of? bytes = some key ↔ key.bytes = bytes := by
+  unfold Key.of?
+  split
+  · constructor
+    · intro h; cases h; rfl
+    · intro h; cases key; cases h; rfl
+  · constructor
+    · intro h; cases h
+    · intro h; cases key; cases h; contradiction
+
+/-- Bytes too few are no key. -/
+theorem Key.of?_eq_none_iff {bytes : ByteArray} : Key.of? bytes = none ↔ bytes.size < Key.bytes_min := by
+  unfold Key.of?
+  split <;> simp <;> omega
+
+def Key.mac (key : Key) (msg : ByteArray) : ByteArray := hmac key.bytes msg
+
+theorem size_mac (key : Key) (msg : ByteArray) : (key.mac msg).size = 32 := size_hmac _ _
+
+end Hmac
+
+/-- Secret bytes that are no signing key, of the length one must have: a password pepper. -/
+abbrev Secret.Bytes := { bytes : ByteArray // Hmac.Key.bytes_min ≤ bytes.size }
+
+/-- The signing key of secret bytes. -/
+def Hmac.Key.ofBytes (bytes : Secret.Bytes) : Hmac.Key := .of bytes.val bytes.property
 
 end Lanes

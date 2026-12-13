@@ -173,7 +173,7 @@ private def flatStackSafetyTest : Bool := Id.run do
     | _ => false
   -- Huge-digit token timestamp must be rejected without allocating a bignum
   let hugeDigits := String.ofList (List.replicate n '9')
-  let keys : Auth.Keys := { current := { id := 1, key := ⟨⟨#[1, 2, 3]⟩⟩ } }
+  let keys : Auth.Keys := { current := { id := 1, key := .of ⟨Array.replicate 32 7⟩ } }
   let tokReject := (Auth.verify keys { name := "p" } 0 s!"1.{hugeDigits}.AA.AA").isNone
     && (Auth.formId s!"{hugeDigits}.AA").isNone
   mt.isSome

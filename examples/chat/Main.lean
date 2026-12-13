@@ -16,8 +16,8 @@ open Lanes Chat
 
 private def chatEnvReader : Environment.Reader App.EnvConfig := do
   let base ← App.envReader
-  let chatKey ← Environment.secret? "CHAT_LIVE_KEY"
-    (doc := "Shared HMAC key for multi-instance /_lanes/live (alias for LANES_LIVE_KEY).")
+  let chatKey ← Environment.key? "CHAT_LIVE_KEY"
+    (doc := "Shared signing key for multi-instance /_lanes/live (alias for LANES_LIVE_KEY): at least 32 bytes of text.")
   return { base with liveKey := base.liveKey.orElse fun _ => chatKey }
 
 def main (args : List String) : IO UInt32 := do

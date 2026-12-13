@@ -11,9 +11,9 @@ namespace LanesTests.Auth
 
 open Lanes Lanes.Auth Lanes.Http
 
-def key : Hmac.Key := .of "a key for tests".toUTF8
+def key : Hmac.Key := .of "a key for tests, thirty-two bytes or more of it".toUTF8
 
-def other : Hmac.Key := .of "another key".toUTF8
+def other : Hmac.Key := .of "another key, thirty-two bytes or more of it".toUTF8
 
 def withCookie (header : String) : Request :=
   { method := .get, path := [], headers := [("cookie", header)] }

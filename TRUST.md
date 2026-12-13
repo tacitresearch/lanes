@@ -379,7 +379,7 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 419 lines\
-`Lanes/Web/IO/App.lean`, 258 lines
+`Lanes/Web/IO/App.lean`, 304 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -596,12 +596,13 @@ Assumed of every C file (`native/`):
 ### Wall clock and randomness
 
 `Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
-`Lanes/Lib/Crypto/Random.lean`, 41 lines
+`Lanes/Lib/Crypto/Random.lean`, 51 lines
 
 - **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
   when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
   non-security log timestamps. `Random` wraps `IO.getRandomBytes` into `randomBytes`, `randomNat`,
-  and `randomUInt64`.
+  and `randomUInt64`; `Hmac.Key.fresh` is 32 of its bytes as a signing key, and fails closed on
+  any other count.
 - **Assumed:** `Std.Time.Timestamp.now` reads the OS wall clock and `IO.getRandomBytes` reads the
   OS CSPRNG.
 - **Tested:** `LanesTests/Clock.lean`.
@@ -1046,7 +1047,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - A message the system sends on a WebSocket that may still send, with room for its frames within `outbox_max`, is written whole and in order after everything sent before it, by that step or left waiting for a later one; a message with no room ends the socket `1008`. proved: `Lanes.WebSocket.Session.step_push`, `Lanes.WebSocket.Session.fragments_carries`, `Lanes.WebSocket.Session.step_push_full`. tested: `LanesTests/WebSocket.lean`
 - A WebSocket delivers the system at most one message in a step, and none while one is with it but on the answer to that one. proved: `Lanes.WebSocket.Session.step_delivers`, `Lanes.WebSocket.Session.step_withSystem`
 - The bytes a WebSocket holds waiting to be written are bounded: at most `outbox_max` while live and at most `outbox_max + 127` (one close frame beyond `outbox_max`) in any state, and every post-handshake write action is within `outbox_max + 127`. proved: `Lanes.WebSocket.Session.start_outboxBounded`, `Lanes.WebSocket.Session.step_outboxBounded`, `Lanes.WebSocket.Session.step_write_bounded`
-- Stateless, actor-free WebSocket endpoints (`Http.Endpoint.ws`) dispatch through `Router.decide` and `Serving.enter` (sharing top-level and sub-router rate limits, `Access` authentication, and `Router.commands_allowed_all` command authorization across HTTP routes and WebSocket `onMessage` handlers), enforce fail-closed RFC 6455 handshake validation and browser `Origin` CSWSH protection (rejecting cookie upgrades and `Origin`-bearing upgrades when `scheme.origin = none`, and rejecting mismatched origins), run read-only `onConnect` before upgrading to `101`, route incoming frame mutations through `App.Spec` commands (stepped in `Check.Service.Routes`), and push updates across replicas via read-only `watch` queries. proved: `Lanes.Http.checkWsOrigin_none_origin_cookie_false`, `Lanes.Http.checkWsOrigin_none_origin_header_false`, `Lanes.Http.checkWsOrigin_cross_origin_false`, `Lanes.Http.checkWsOrigin_same_origin_true`, `Lanes.Http.Endpoint.ws_resultCommandsHold`, `Lanes.Http.Router.commands_allowed_all`. tested: `LanesTests/WebSocket.lean`, `examples/chat/Tests/Main.lean`
+- Stateless, actor-free WebSocket endpoints (`Http.Endpoint.ws`) dispatch through `Router.decide` and `Serving.enter` (sharing top-level and sub-router rate limits, `Access` authentication, and `Router.commands_allowed_all` command authorization across HTTP routes and WebSocket `onMessage` handlers), enforce fail-closed RFC 6455 handshake validation and browser `Origin` CSWSH protection (rejecting cookie upgrades and `Origin`-bearing upgrades when `scheme.origin = none`, and rejecting mismatched origins), run read-only `onConnect` before upgrading to `101`, route incoming frame mutations through `App.Spec` commands (stepped in `Check.Service.Routes`), and push updates across replicas via read-only `watch` queries. proved: `Lanes.Http.checkWsOrigin_none_origin_cookie_false`, `Lanes.Http.checkWsOrigin_none_origin_header_false`, `Lanes.Http.checkWsOrigin_cross_origin_false`, `Lanes.Http.checkWsOrigin_same_origin_true`, `Lanes.Http.Endpoint.ws_resultCommandsHold`, `Lanes.Http.Router.commands_allowed_all`. tested: `LanesTests/WebSocket.lean`
 - A client cannot send a pull of a stream: it is a typed value a connection hands the server (`Conn.Action.pull`), never a request, and every request a connection hands on has only headers whose names are tokens. proved: `Lanes.Http.Conn.run_handed`, `Lanes.Http.Conn.flushStream_going`. rests on: "The server on loops". tested: `LanesTests/ReadRequest.lean`
 - HTTP requests a second at 1, 16 and 64 connections, beside Go `net/http`. measured: `bench/README.md`
 - Readiness answers `200` exactly when the server is not stopping or draining. proved: `Lanes.Http.Ops.answer_ready`
@@ -1142,7 +1143,10 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 
 ## The platform: the environment and signals
 
-- A reader lists every problem it finds and reads only the variables it asks for. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
+- A reader lists every problem it finds and reads only the variables it asks for. It goes on past a problem with a stand-in value that no run gives out: a run holds a value or its problems, never both. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.problems_eq_nil_iff`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
+- A signing key (`Hmac.Key`) is at least 32 bytes, by its type: `Hmac.Key.of?` gives none of fewer, `Hmac.Key.of` takes the proof, and `Hmac.Key.fresh` draws 32 from the system or fails. `Environment.key` and `Environment.key?` read one as the UTF-8 bytes of a variable's text, as `Environment.secretBytes` and `Environment.secretBytes?` read secret bytes that are no key (a password pepper); a value too short is a problem that says only that it is short, and a key unset or too short is no key at all, so `App.run` refuses a short `LANES_LIVE_KEY`. proved: `Lanes.Hmac.Key.of?_eq_none_iff`, `Lanes.Hmac.Key.of?_eq_some_iff`, `Lanes.Environment.key?_problems`, `Lanes.Environment.key_problems`, `Lanes.Environment.secretBytes?_problems`, `Lanes.Environment.secretBytes_problems`. tested: `LanesTests/Environment.lean`, `LanesTests/MemoryStore.lean`
+- limit: A key's length is checked and its randomness is not: 32 bytes of text an operator typed are a key. A key read from a variable is the text's bytes, so 32 random bytes are given in an encoding that is text (base64, hex) and none is decoded.
+- limit: A key made at start (`Hmac.Key.fresh`: `App.run`'s live key off PostgreSQL, `App.keyOrFresh`) is lost when the process ends and is no other replica's: what it signed is then refused. `App.keyOrFresh` says so on stderr.
 - A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. rests on: `Running.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
 - `Environment.load` reads the process's environment as the model reads `Vars`. rests on: "Reading the environment". tested: `LanesTests/Environment.lean`
 - limit: Lean cannot list the environment, so a reader names its variables. One built from another's value (`{NAME}_CLIENT_ID`) is listed by `describe` only under the values it was given.
