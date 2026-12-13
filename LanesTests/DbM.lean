@@ -108,8 +108,7 @@ theorem depositTxn_preserves (acctId amount : Int64) :
       by_cases hkeq : k = acct.id
       · subst hkeq
         rw [TableMap.get_upsert] at hget'
-        simp only [LedgerDb.accountsRef_codec, LedgerDb.accountsCodec, accounts.keyOf_eq,
-          beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget'
+        simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget'
         subst hget'
         have hge := hinv acctId acct hget
         have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := rfl
@@ -117,8 +116,7 @@ theorem depositTxn_preserves (acctId amount : Int64) :
         rw [Int64.toInt_add, Int.bmod_eq_of_le (by omega) (by omega)]
         omega
       · rw [TableMap.get_upsert] at hget'
-        simp only [LedgerDb.accountsRef_codec, LedgerDb.accountsCodec, accounts.keyOf_eq,
-          beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget'
+        simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget'
         exact hinv k a hget'
 
 theorem ledgerHandler_preserves : CmdPreserves ledgerHandler.run NonNegBalances
@@ -142,13 +140,14 @@ theorem depositTxn_commits (acctId amount : Int64) (db : LedgerDb) (m : Moment) 
 
 /-! ## `db_wp` reads a schema's tables as fields of the database -/
 
-/-- A read then a write through a generated `TableRef` leave a goal about `db.accounts`. -/
+/-- A read then a write through a generated `TableRef` leave a goal about `db.accounts`, the row's
+key read through the generated `keyOf_eq`. -/
 example (db : LedgerDb) (m : Moment) (a : Account) :
     (do let _ ← LedgerDb.accountsRef.get a.id; LedgerDb.accountsRef.upsert a :
       TxnM LedgerDb String Bool).wp (fun _ db' => db'.accounts.get a.id = some a) m db := by
   db_wp
-  guard_target = (db.accounts.upsert (LedgerDb.accountsRef.codec.keyOf a) a).get a.id = some a
-  simp [LedgerDb.accountsCodec, accounts.keyOf_eq]
+  guard_target = (db.accounts.upsert a.id a).get a.id = some a
+  simp
 
 example (db : LedgerDb) (m : TableMap Int64 Account) :
     LedgerDb.accountsRef.getMap (LedgerDb.accountsRef.setMap db m) = m := by

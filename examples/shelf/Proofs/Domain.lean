@@ -30,8 +30,7 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
       db_wp
       intro hlt id
       have hne : k ≠ (who, id) := fun heq => other (by simp [heq, requestOwner])
-      simp [ShelfDb.uploadsRef_codec, ShelfDb.uploadsCodec, uploads.keyOf_eq,
-        TableMap.get_insert_snd, beq_eq_false_iff_ne.mpr hne]
+      simp [TableMap.get_insert_snd, beq_eq_false_iff_ne.mpr hne]
     | seen who file size =>
       cases size with
       | none =>
@@ -41,8 +40,7 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
         unfold exec
         db_wp
         have hne : k ≠ (who, file) := fun heq => other (by simp [heq, requestOwner])
-        simp [ShelfDb.uploadsRef_codec, ShelfDb.uploadsCodec, uploads.keyOf_eq,
-          TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
+        simp [ShelfDb.uploadsCodec, TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
     | delete who file =>
       unfold exec
       db_wp
@@ -174,9 +172,8 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
     _ m db
   rw [Auth.Rows.OAuthStates.claim, TableRef.wpTotal_insert,
     TableRef.clashes_eq_false_of_no_unique (by rfl)]
-  have hk : ShelfDb.oauthStatesCodec.keyOf { state, expires_ms } = state := rfl
   by_cases hc : db.oauthStates.contains state = true <;>
-    simp [hc, hk, ShelfDb.oauthStatesRef_getMap, ShelfDb.oauthStatesRef_setMap, TableMap.insert]
+    simp [hc, ShelfDb.oauthStatesRef_getMap, ShelfDb.oauthStatesRef_setMap, TableMap.insert]
 
 /-- Every upload row is stored under its own `(owner, id)` primary key. -/
 def UploadsKeyed (db : ShelfDb) : Prop :=
@@ -194,8 +191,7 @@ private theorem exec_preserves_keyed (config : Config) (r : Request) :
     unfold exec onShelf
     db_wp
     refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
-    simp only [ShelfDb.uploadsRef_codec,
-      ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.get_insert_snd] at hget
+    simp only [ShelfDb.uploadsCodec, TableMap.get_insert_snd] at hget
     by_cases hkeq : k = (who, id)
     · subst hkeq
       simp only [beq_self_eq_true, ↓reduceIte] at hget

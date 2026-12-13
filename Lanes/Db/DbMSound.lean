@@ -2109,6 +2109,28 @@ dsimproc_decl tableRefGetMap (TableRef.getMap _ _) := TableRef.lensStep
 /-- `db_wp` writes a table through its lens: `(S.fRef).setMap db m` is `{ db with f := m }`. -/
 dsimproc_decl tableRefSetMap (TableRef.setMap _ _ _) := TableRef.lensStep
 
+open Lean Meta in
+/-- The key of a row under a table's codec, as the codec's own `keyOf_eq` (which `lanes_data`
+writes for every table) states it: `(S.fRef).codec.keyOf r` is the row's key columns. A codec
+with no `keyOf_eq` is unfolded as far as an implicit argument is, for a lemma about it to match. -/
+meta def TableCodec.keyOfStep (e : Expr) : Simp.SimpM Simp.DStep := do
+  let args := e.getAppArgs
+  unless args.size == 4 do return .continue
+  let c ← withTransparency .implicit (whnf args[2]!)
+  let unfolded : Simp.DStep :=
+    if c == args[2]! then .continue else .visit (mkAppN e.getAppFn (args.set! 2 c))
+  let .const name lvls := c.getAppFn | return unfolded
+  unless c.getAppArgs.isEmpty do return unfolded
+  let thm := name ++ `keyOf_eq
+  unless (← getEnv).contains thm do return unfolded
+  let ty ← whnfR (← inferType (mkApp (mkConst thm lvls) args[3]!))
+  let some (_, _, rhs) := ty.eq? | return unfolded
+  return .visit rhs
+
+/-- `db_wp` reads the key of a row of a `lanes_data` table as its key columns
+(`TableCodec.keyOfStep`), with no lemma named. -/
+dsimproc_decl tableCodecKeyOf (TableCodec.keyOf _ _) := TableCodec.keyOfStep
+
 /-- Unfold a transaction to its weakest precondition (`@[db_wp_simps]`), reading and writing each
 table of a `lanes_data schema`, and of any other reducible `TableRef`, as its lens says: a field of
 the database (`tableRefGetMap`, `tableRefSetMap`). -/
@@ -2116,7 +2138,7 @@ syntax (name := dbWp) "db_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tacti
 
 macro_rules
   | `(tactic| db_wp [$defs,*]) => `(tactic|
-      (simp only [$defs,*, db_wp_simps, tableRefGetMap, tableRefSetMap,
+      (simp only [$defs,*, db_wp_simps, tableRefGetMap, tableRefSetMap, tableCodecKeyOf,
         liftM, MonadLiftT.monadLift, MonadLift.monadLift,
         implies_true, and_true, true_and, ite_self];
        try simp (discharger := decide) only [TableRef.clashes_eq_false_of_no_unique,

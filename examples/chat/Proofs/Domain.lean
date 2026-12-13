@@ -20,8 +20,7 @@ theorem preserves {R : Type} (cmd : Cmd R) : DbM.Preserves (cmdHandler.run cmd) 
     intro k l hget
     generalize nextLineId (db.lines.scanInOrder WhereClause.true_.eval
       lines.col.id.desc.before 1) = nextId at hget
-    simp only [ChatDb.linesRef_codec,
-      ChatDb.linesCodec, lines.keyOf_eq, TableMap.get_insert_snd] at hget
+    simp only [TableMap.get_insert_snd] at hget
     cases hcon : db.lines.contains nextId
     · simp only [hcon, Bool.false_eq_true, ↓reduceIte] at hget
       cases hkeq : (k == nextId)
@@ -45,7 +44,7 @@ theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
     intro hok
     generalize nextLineId (db.lines.scanInOrder WhereClause.true_.eval
       lines.col.id.desc.before 1) = nextId at hok ⊢
-    simp only [ChatDb.linesRef_codec, ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hok ⊢
+    simp only [ChatDb.linesCodec, TableMap.insert] at hok ⊢
     by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
   exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
 
@@ -65,7 +64,7 @@ theorem say_commits (line : Line) {m : Moment} {db : ChatDb}
   unfold sayLine
   db_wp
   simp only [hscan, ChatDb.linesRef_codec,
-    ChatDb.linesCodec, lines.keyOf_eq, TableMap.insert] at hfree ⊢
+    ChatDb.linesCodec, TableMap.insert] at hfree ⊢
   simp +contextual [hfree, TableMap.get_upsert]
 
 /-- **A line parsed is the text given, and not empty.** `Line.parse` answers a line only for a

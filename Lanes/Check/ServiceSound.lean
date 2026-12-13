@@ -489,6 +489,54 @@ open Lanes.Http
 
 universe v w
 
+/-! ### A route program folded to a task, step by step
+
+What `Routes.foldGo` makes of each step of a program, for `simp`: a proof about one route's task
+reads it from these, without unfolding `Db.Workflow.Of.fold`. -/
+
+section FoldGo
+
+variable {Cmd : Type → Type v} {OQ OA C A : Type} {α : Type w} (rt : Routes S E Cmd OQ OA C A)
+  (finish : α → List ByteArray → Workflow S E OQ OA R) (ds : List ByteArray)
+
+@[simp] theorem Routes.foldGo_done (a : α) : rt.foldGo finish (.done a) ds = finish a ds := rfl
+
+@[simp] theorem Routes.foldGo_query {β : Type} (q : Db.QueryM S E β)
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A α) :
+    rt.foldGo finish (.query q k) ds = .query q fun o => rt.foldGo finish (k o) ds := rfl
+
+@[simp] theorem Routes.foldGo_txn {β : Type} (c : Cmd β)
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A α) :
+    rt.foldGo finish (.txn c k) ds = .txn (rt.cmd c) fun o => rt.foldGo finish (k o) ds := rfl
+
+@[simp] theorem Routes.foldGo_watch {β : Type} (q : Db.QueryM S E β)
+    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteM.Of S E Cmd C A α) :
+    rt.foldGo finish (.watch q k) ds = .watch q fun o => rt.foldGo finish (k o) ds := rfl
+
+@[simp] theorem Routes.foldGo_randomBytes (n : Nat)
+    (k : { b : ByteArray // b.size = n } → RouteM.Of S E Cmd C A α) :
+    rt.foldGo finish (.offload (.randomBytes n) k) ds =
+      rt.foldGo finish (k (Routes.drawNext n ds).1) (Routes.drawNext n ds).2 := rfl
+
+@[simp] theorem Routes.foldGo_compute {β : Type} (f : Unit → β) (k : β → RouteM.Of S E Cmd C A α) :
+    rt.foldGo finish (.offload (.compute f) k) ds = rt.foldGo finish (k (f ())) ds := rfl
+
+@[simp] theorem Routes.finishResult_response (observe : Response → R) (resp : Response) :
+    rt.finishResult observe (.response resp) = .done (observe resp) := rfl
+
+end FoldGo
+
+@[simp] theorem NoCalls.done_iff {Txn : ∀ {β : Type}, TxnM S E β → Prop} (r : R) :
+    NoCalls (Q := Q) (A := A) Txn (.done r) ↔ True := .rfl
+
+@[simp] theorem NoCalls.txn_iff {Txn : ∀ {β : Type}, TxnM S E β → Prop} {β : Type}
+    (t : TxnM S E β) (k : Db.Outcome E β → Workflow S E Q A R) :
+    NoCalls Txn (.txn t k) ↔ Txn t ∧ ∀ o, NoCalls Txn (k o) := .rfl
+
+@[simp] theorem NoCalls.query_iff {Txn : ∀ {β : Type}, TxnM S E β → Prop} {β : Type}
+    (q : Db.QueryM S E β) (k : Db.Outcome E β → Workflow S E Q A R) :
+    NoCalls Txn (.query q k) ↔ ∀ o, NoCalls Txn (k o) := .rfl
+
 /-- Every transaction `p` can reach preserves `I`, universally quantifying over every query, watch,
 and transaction outcome, every `.call` reply, every minted live token, AND every `n`-byte
 `randomBytes` draw `∀ (b : { b : ByteArray // b.size = n })`. -/

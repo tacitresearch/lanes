@@ -293,6 +293,12 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.TableMap.insert_of_get_none' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.insert_of_get_none
 
+/-- info: 'Lanes.Db.TableMap.length_scanInOrder' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.length_scanInOrder
+
+/-- info: 'Lanes.Db.TableMap.countWhere_le_size' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.countWhere_le_size
+
 /-- info: 'Lanes.Db.TableMap.insert_of_get_some' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.insert_of_get_some
 

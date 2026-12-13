@@ -25,10 +25,9 @@ theorem signUp_commits (n hash : String) (bot : Bool) (m : Moment) {db : Rookery
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       { db' with members := db.members } = db) m db := by
   unfold signUpTxn
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, members_keyOf]
-  simp only [TableMap.size] at hroom
-  simp +contextual [hfree, TableMap.contains, TableMap.countWhere]
-  exact Nat.lt_of_le_of_lt (List.length_filter_le _ _) hroom
+  db_wp
+  simp +contextual [TableMap.insert_of_get_none hfree]
+  exact ⟨hfree, fun _ => Nat.lt_of_le_of_lt (TableMap.countWhere_le_size _ _) hroom⟩
 
 /-- An open session of `n`'s is accepted, and at most its time of last use is written. -/
 private theorem sessionTxn_open (at_s : Int64) (n : String) (sid : Int64) (m : Moment) {db : RookeryDb}
@@ -37,9 +36,13 @@ private theorem sessionTxn_open (at_s : Int64) (n : String) (sid : Int64) (m : M
     (sessionTxn config at_s n sid).wpTotal (fun ok db₁ => ok = true ∧ (db₁ = db ∨ db₁ =
       { db with sessions := (db.sessions.update sid fun _ => { r with used_s := max at_s r.used_s }).2 }))
       m db := by
-  unfold sessionTxn Auth.Rows.Sessions.accepts Auth.Rows.Sessions.close
-  db_wp [RookeryDb.sessionsRef_getMap, RookeryDb.sessionsRef_setMap, sessions_keyOf, hget, huser]
-  subst hid huser; simp [hlive]
+  unfold sessionTxn
+  db_wp [hget, huser]
+  refine ⟨fun _ => Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
+    (fun r' hr' _ => ?_) (fun r' hr' hl => ?_), nofun⟩ <;>
+    simp only [RookeryDb.sessionsRef_getMap, hget, Option.some.injEq] at hr' <;> subst hr'
+  · subst hid huser; simp
+  · simp [hlive] at hl
 
 /-- Session `sid` is `n`'s and open at `at_s`: stored under its own id, neither idle nor too old. -/
 def SessionOpen (at_s : Int64) (n : String) (sid : Int64) (db : RookeryDb) : Prop :=
@@ -59,8 +62,7 @@ theorem logOut_commits (at_s : Int64) (n : String) (sid : Int64) (m : Moment) {d
   rw [DbM.bind_eq, DbM.wpTotal_bind]
   refine DbM.wpTotal_mono (sessionTxn_open config at_s n sid m hget hid huser hlive) fun ok db₁ ⟨hok, hdb⟩ => ?_
   subst hok
-  unfold Auth.Rows.Sessions.close
-  db_wp [RookeryDb.sessionsRef_getMap, RookeryDb.sessionsRef_setMap]
+  db_wp
   rcases hdb with rfl | rfl <;> simp +contextual
 
 /-- **A new API token for a member with an open session commits:** the token returned is the
@@ -81,7 +83,7 @@ theorem newToken_commits (at_s : Int64) (n : String) (sid : Int64) (m : Moment) 
   refine DbM.wpTotal_mono (sessionTxn_open config at_s n sid m hget hid huser hlive) fun ok db₁ ⟨hok, hdb⟩ => ?_
   subst hok
   have hmem₁ : db₁.members.get n = some mem := by rcases hdb with rfl | rfl <;> exact hmem
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, members_keyOf, hmem₁, hname]
+  db_wp [hmem₁, hname]
   rcases hdb with rfl | rfl <;> simp +contextual [hmem]
 
 /-- A member under the follow limit who follows another member not yet followed stores that edge. -/
@@ -93,12 +95,10 @@ private theorem followTxn_new (n whom : String) (m : Moment) {db : RookeryDb} (h
       { db with follows := db.follows.upsert (n, whom) { follower := n, followee := whom } }) m db := by
   obtain ⟨me, hme⟩ := Option.isSome_iff_exists.mp hme
   obtain ⟨target, hwhom⟩ := Option.isSome_iff_exists.mp hwhom
-  unfold followTxn DbM.both4
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.followsRef_getMap, RookeryDb.followsRef_setMap, follows_keyOf,
-    hne, hme, hwhom, hnew]
-  simp only [TableMap.countWhere] at hfew
+  unfold followTxn
+  db_wp [hne, hme, hwhom, hnew]
   simp only [not_false_eq_true, true_imp_iff, false_imp_iff, true_and]
-  simp [hnew, TableMap.insert, TableMap.contains, TableMap.scanInOrder, TableMap.filter]
+  simp [TableMap.insert_of_get_none hnew, TableMap.length_scanInOrder]
   exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) hfew
 
 /-- With an open session of `n`'s, `webActTxn` commits what `actTxn` commits under the same
@@ -164,8 +164,8 @@ theorem webAct_delete_commits (at_s : Int64) (n : String) (sid postId : Int64) (
       { db' with posts := db.posts, sessions := db.sessions } = db) m db := by
   refine webActTxn_open config at_s n sid _ m hopen _ fun s hs => ?_
   unfold actTxn deleteTxn
-  db_wp [RookeryDb.postsRef_getMap, RookeryDb.postsRef_setMap]
-  simp +contextual [hs, hpost, TableMap.contains]
+  db_wp
+  simp +contextual [hs, hpost, TableMap.contains_eq_isSome]
 
 /-- **A signed-in member's unfollow removes the edge:** it commits `.unfollowed`, and only the edge
 `(n, whom)` and the session's time of last use change. -/
@@ -179,7 +179,7 @@ theorem webAct_unfollow_commits (at_s : Int64) (n : String) (sid : Int64) (whom 
       { db' with follows := db.follows, sessions := db.sessions } = db) m db := by
   refine webActTxn_open config at_s n sid _ m hopen _ fun s hs => ?_
   unfold actTxn unfollowTxn
-  db_wp [RookeryDb.followsRef_getMap, RookeryDb.followsRef_setMap]
+  db_wp
   simp +contextual [hs]
 
 /-- With `n`'s token and a `seq` above the last one, not yet recorded, `apiTxn` commits what
@@ -201,12 +201,13 @@ theorem apiTxn_fresh_under (fresh : Int64 → RookeryDb → Prop) (at_s : Int64)
   have hfilter : Option.filter (fun m : Member => decide (m.token ≠ 0 ∧ mem.token = m.token)) (some mem) =
       some mem := by simp [Option.filter, htoken]
   have hnot : ¬seq < mem.lastSeq := Int64.lt_asymm hseq
-  unfold apiTxn bearerQuery apiChangeTxn IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record
-  db_wp [RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, RookeryDb.apiKeysRef_getMap,
-    RookeryDb.apiKeysRef_setMap, members_keyOf, apiKeysCodec_ref, hmem, hkey, hfilter, hnot, hseq]
-  refine ⟨id, fun _ => DbM.wpTotalFresh_mono hact (fun _ _ h => h) fun a db₁ ⟨hkeys, hpost⟩ => ?_⟩
-  have hkeyOf : ∀ e : IdempotencyKeys.Entry, RookeryDb.apiKeysCodec.keyOf e = e.key := fun _ => rfl
-  simp [hkeyOf, hkeys, TableMap.insert, TableMap.contains, hkey, hpost]
+  unfold apiTxn bearerQuery
+  db_wp [hmem, hfilter, hnot]
+  unfold apiChangeTxn
+  refine ⟨id, fun _ => apiKeysCodec.wpTotalFresh_once _ _ _ _ _ _ _ _ (by simpa using hkey) ?_⟩
+  db_wp [hseq, apiKeysCodec_ref]
+  refine DbM.wpTotalFresh_mono hact (fun _ _ h => h) fun a db₁ ⟨hkeys, hpost⟩ => ?_
+  simpa [hkeys, hkey] using hpost
 
 /-- `apiTxn_fresh_under` for an action that commits for every drawn id. -/
 private theorem apiTxn_fresh (at_s : Int64) (n : String) (seq : Int64) (op : Action) (m : Moment)
@@ -267,8 +268,8 @@ theorem api_delete_commits (at_s : Int64) (n : String) (seq postId : Int64) (m :
       { db' with members := db.members, posts := db.posts, apiKeys := db.apiKeys } = db) m db := by
   refine apiTxn_fresh config at_s n seq _ m hmem hname htoken hseq hkey _ ?_
   unfold actTxn deleteTxn
-  db_wp [RookeryDb.postsRef_getMap, RookeryDb.postsRef_setMap]
-  simp +contextual [hmem, hpost, TableMap.contains]
+  db_wp
+  simp +contextual [hmem, hpost, TableMap.contains_eq_isSome]
 
 /-- **A bot's unfollow removes the edge and is recorded:** with its token and a new `seq` it
 commits `.unfollowed`, with `lastSeq` at `seq` and the reply recorded under `keyOf n seq`. -/
@@ -288,7 +289,7 @@ theorem api_unfollow_commits (at_s : Int64) (n : String) (seq : Int64) (whom : N
       { db' with members := db.members, follows := db.follows, apiKeys := db.apiKeys } = db) m db := by
   refine apiTxn_fresh config at_s n seq _ m hmem hname htoken hseq hkey _ ?_
   unfold actTxn unfollowTxn
-  db_wp [RookeryDb.followsRef_getMap, RookeryDb.followsRef_setMap]
+  db_wp
   simp +contextual [hmem]
 
 end Rookery

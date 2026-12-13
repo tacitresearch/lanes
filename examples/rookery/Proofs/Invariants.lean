@@ -69,12 +69,4 @@ theorem wp_stepOk_bind {config} {n : String} {α β : Type}
   rw [DbM.bind_eq, DbM.wp_bind]
   exact DbM.wp_mono ht fun a db₁ h₁ => DbM.wp_mono (hf a db₁ h₁) fun _ _ h₂ => stepOk_trans h₁ h₂
 
-/-! ## The keys of the tables -/
-
-theorem members_keyOf (v : Member) : RookeryDb.membersRef.codec.keyOf v = v.name := rfl
-theorem posts_keyOf (p : Post) : RookeryDb.postsRef.codec.keyOf p = (p.author, p.id) := rfl
-theorem follows_keyOf (f : Follow) : RookeryDb.followsRef.codec.keyOf f = (f.follower, f.followee) := rfl
-theorem windows_keyOf (w : Window) : RookeryDb.windowsRef.codec.keyOf w = w.name := rfl
-theorem sessions_keyOf (s : Auth.Rows.SessionRow) : RookeryDb.sessionsRef.codec.keyOf s = s.id := rfl
-
 end Rookery
