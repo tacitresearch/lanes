@@ -104,6 +104,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let a ← Browser.new server.port origin
   let b ← Browser.new server.port origin
   let signedOut ← a.get []
+  let css ← a.get ["style.css"]
   let unauthedPost ← a.post ["files"] []
   let _ ← Testing.OAuth.signIn a provider "id" alice
   let _ ← Testing.OAuth.signIn b provider "id" bob
@@ -132,6 +133,8 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   return [
     ("shelf: signed out, the shelf offers the sign-in and rejects unauthenticated POST with 303",
       shows signedOut "Sign in with id" && status unauthedPost == 303),
+    ("shelf: GET /style.css serves the stylesheet the pages link",
+      status css == 200 && shows signedOut "href=\"/style.css\"" && shows css ".files"),
     ("shelf: a member signed in sees the shelf, and router rejects forged CSRF with 403",
       shows shelf "Upload a file" && status badCsrf == 403),
     ("shelf: the store takes the file the form posts", status posted == 204),

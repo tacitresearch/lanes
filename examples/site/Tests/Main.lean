@@ -32,7 +32,11 @@ def loopbackTests : List (String × Bool) :=
   let (lb5, crossPost) := lb4.send
     { method := .post, path := ["theme"], headers := [("origin", "https://evil.example")] }
   let (lb6, toggled) := lb5.send
-    { method := .post, path := ["theme"], headers := [("origin", testOrigin)] }
+    { method := .post, path := ["theme"]
+      headers := [("origin", testOrigin), ("referer", testOrigin ++ "/posts/lorem-ipsum")] }
+  let (_, toggledElsewhere) := lb5.send
+    { method := .post, path := ["theme"]
+      headers := [("origin", testOrigin), ("referer", testOrigin ++ ".evil.example/x")] }
   let savedCookie := cookiePair toggled
   let (lb7, homeDark) := lb6.send
     { method := .get, path := [], headers := [("cookie", savedCookie)] }
@@ -51,8 +55,9 @@ def loopbackTests : List (String × Bool) :=
         && css304.status == 304 && css304.body.isEmpty),
     ("site loopback: cross-origin POST /theme is refused with 403",
       crossPost.status == 403),
-    ("site loopback: same-origin POST /theme sets AEAD v2 cookie and GET / reflects dark theme",
-      toggled.status == 200 && savedCookie.startsWith "site_prefs=v2."
+    ("site loopback: same-origin POST /theme sets AEAD v2 cookie, returns to the page it came from, and GET / reflects dark theme",
+      toggled.status == 303 && toggled.header? "location" == some "/posts/lorem-ipsum"
+        && toggledElsewhere.header? "location" == some "/" && savedCookie.startsWith "site_prefs=v2."
         && homeDark.status == 200 && shows (text homeDark) "data-theme=\"dark\""),
     ("site loopback: tampered cookie falls back cleanly to default light theme",
       homeTampered.status == 200 && shows (text homeTampered) "data-theme=\"light\"") ]
@@ -77,7 +82,7 @@ def liveAndExportTests : IO (List (String × Bool)) := do
         let css ← Http.Client.fetch srv.port { method := .get, path := ["style.css"] }
         let ready ← Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
         liveOkRef.set (home0.status == 200 && shows (text home0) "data-theme=\"light\""
-          && postTheme.status == 200 && home1.status == 200
+          && postTheme.status == 303 && home1.status == 200
           && shows (text home1) "data-theme=\"dark\""
           && css.status == 200 && ready.status == 200)
         Lanes.block srv.stop }
@@ -97,7 +102,7 @@ def liveAndExportTests : IO (List (String × Bool)) := do
     let postHtml ← if postExists then IO.FS.readFile postPath else pure ""
     let cssBody ← if cssExists then IO.FS.readFile (outDir / "style.css") else pure ""
     pure (code,
-      shows idxHtml "Sed ut perspiciatis" && shows aboutHtml "About"
+      shows idxHtml "Sed ut perspiciatis" && !shows idxHtml "action=\"/theme\"" && shows aboutHtml "About"
         && shows postHtml "Duis aute irure"
         && shows cssBody "data-theme=\"dark\"")
   finally

@@ -208,13 +208,21 @@ def browserActionEndpoint (policy : RoutePolicy) (name : String)
         | .ok none => return notLoggedIn.clearCookie (cookie ctx.env.settings "")
         | .error _ => return unavailable) _hmethod
 
+def olderLink (config : Config) (whom : Slug) (posts : List Post) : Option String :=
+  if posts.length < config.timelineMax then none
+  else posts.getLast?.map fun q =>
+    Routes.profile.linkWithParams whom (some { posted_s := q.posted_s, id := q.id })
+
 def profileHandle (whom : Slug) (cursor? : Option TimelineCursor) (ctx : Ctx AppEnv)
-    (_ : (Access.anon (U := BrowserUser)).Cap) : ReadRouteM RookeryDb RookeryError Http.Response := do
+    (auth : (Access.optional (U := BrowserUser)).Cap) :
+    ReadRouteM RookeryDb RookeryError Http.Response := do
+  let who : Option Viewer := auth.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
   match Name.ofString? whom.text with
-  | none => return page (ProfilePage whom []) 404
+  | none => return page (ProfilePage whom [] who) 404
   | some name =>
     RouteM.withQuery (profileQuery ctx.env.config name.val cursor?) fun
-      | .ok (_, posts) => return page (ProfilePage whom posts)
+      | .ok (_, posts) =>
+        return page (ProfilePage whom posts who (olderLink ctx.env.config whom posts))
       | .error _ => return unavailable
 
 def browserSubRouter (config : Config) (s : Settings) :
@@ -274,7 +282,7 @@ def browserSubRouter (config : Config) (s : Settings) :
       browserActionEndpoint pol "delete" Routes.delete deleteForm,
       browserActionEndpoint pol "follow" Routes.follow (nameForm .follow),
       browserActionEndpoint pol "unfollow" Routes.unfollow (nameForm .unfollow),
-      .read "profile" Routes.profile .anon pol profileHandle,
+      .read "profile" Routes.profile .optional pol profileHandle,
       .read "profile-posts" Routes.profilePosts .anon pol fun whom cursor? ctx () => do
         match Name.ofString? whom.text with
         | none => return fragment <p>"No such account."</p>

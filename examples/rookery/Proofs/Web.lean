@@ -526,7 +526,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint "0:/"
-      (.read "profile" Web.Routes.profile .anon (some (Web.browserPolicy s)) Web.profileHandle) ∈
+      (.read "profile" Web.Routes.profile .optional (some (Web.browserPolicy s)) Web.profileHandle) ∈
       (Web.router config s).endpoints :=
     List.mem_append_left _ (List.mem_append_right _
       (List.mem_map_of_mem (by simp [Web.browserSubRouter])))

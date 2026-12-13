@@ -143,12 +143,22 @@ article + article { border-top: 1px solid var(--line); }
 .post p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .author { font-weight: 600; text-decoration: none; }
 .author:hover { text-decoration: underline; }
-article form { align-self: flex-start; visibility: hidden; }
-article:hover form, article:focus-within form { visibility: visible; }
+article form { align-self: flex-start; }
+
+@media (hover: hover) {
+  article form { opacity: 0; }
+  article:hover form, article:focus-within form { opacity: 1; }
+}
+
 article button:hover { color: var(--danger); }
 
 .profile { display: flex; align-items: center; gap: 0.75rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
 h1 { font-size: 1.5rem; letter-spacing: -0.01em; }
+.profile form { margin-left: auto; }
+.older { display: block; padding: 1rem 0; border-top: 1px solid var(--line); color: var(--muted); text-align: center; text-decoration: none; }
+.older:hover { color: var(--text); }
+aside form { flex-wrap: wrap; }
+aside form input:not([type="hidden"]) { flex-basis: 100%; }
 
 #notice:empty { display: none; }
 #notice { margin: 0 0 1rem; padding: 0.5rem 0.75rem; border-radius: 10px; background: var(--fill); overflow-wrap: anywhere; }

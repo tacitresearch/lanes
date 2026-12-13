@@ -87,27 +87,29 @@ def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
         </article>}
     </div>
 
-def Sidebar (csrf : Option String) (name : Option String) : Html :=
+def Sidebar (viewer : Option Viewer) : Html :=
   <nav>
     <a class="brand" href={Routes.home.link ()}>"rookery"</a>
     <a href={Routes.home.link ()}>"Home"</a>
-    {name.map fun n => <a href={profileLink n}>"Profile"</a>}
-    {match csrf, name with
-     | some csrf, some n =>
-       <div class="account">
-         <Avatar name={n}/>
-         <span>{n}</span>
-         {Form.form Routes.logOut () (csrf := some csrf) (children := [
-           <button type="submit">"Log out"</button>])}
-       </div>
-     | _, _ => <a href={Routes.login.link ()}>"Log in"</a>}
+    {match viewer with
+     | some v =>
+       <>
+         <a href={profileLink v.name}>"Profile"</a>
+         <div class="account">
+           <Avatar name={v.name}/>
+           <span>{v.name}</span>
+           {Form.form Routes.logOut () (csrf := some v.csrf) (children := [
+             <button type="submit">"Log out"</button>])}
+         </div>
+       </>
+     | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
 
 def HomePage (csrf : String) (name : Name) (posts : List Post)
     (notice : Option String := none)
     (live : Option LiveToken := none) : Html :=
   Layout "Home" [
-    <Sidebar csrf={some csrf} name={some name.val}/>,
+    <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
       {Notice notice}
       {Form.form Routes.post () (csrf := some csrf) (children := [
@@ -118,25 +120,36 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
       </div>
     </main>,
     <aside>
-      <h2>"Follow someone"</h2>
+      <h2>"Follow or unfollow"</h2>
       {Form.form Routes.follow () (csrf := some csrf) (children := [
         <input name="name" required placeholder="Their name" aria-label="Name"/>,
-        <button type="submit">"Follow"</button>])}
+        <button type="submit">"Follow"</button>,
+        <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>])}
       <h2>"Bots"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
       {Form.form Routes.token () (csrf := some csrf) (children := [
         <button type="submit">"New token"</button>])}
     </aside>]
 
-def ProfilePage (whom : Slug) (posts : List Post) : Html :=
+def FollowButtons (viewer : Viewer) (whom : String) : Html :=
+  Form.form Routes.follow () (csrf := some viewer.csrf) (children := [
+    <input type="hidden" name="name" value={whom}/>,
+    <button type="submit">"Follow"</button>,
+    <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>])
+
+def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := none)
+    (older : Option String := none) : Html :=
+  let own := viewer.filter (·.name == whom.text)
   Layout whom.text [
-    <Sidebar csrf={none} name={none}/>,
+    <Sidebar viewer={viewer}/>,
     <main>
       <header class="profile">
         <Avatar name={whom.text}/>
         <h1>{whom.text}</h1>
+        {if own.isSome then none else viewer.map (FollowButtons · whom.text)}
       </header>
-      {Feed posts}
+      {Feed posts own}
+      {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
     </main>]
 
 def page (html : Html) (status : Nat := 200) : Http.Response :=

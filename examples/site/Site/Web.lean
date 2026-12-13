@@ -103,7 +103,12 @@ def theme : Http.Route Unit Unit := .post (.seg "theme")
 
 end Routes
 
-def Layout (title : String) (prefs : SessionPrefs) (body : Html) : Html :=
+inductive Host where
+  | server
+  | files
+  deriving DecidableEq
+
+def Layout (title : String) (prefs : SessionPrefs) (body : Html) (host : Host := .server) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
@@ -115,17 +120,24 @@ def Layout (title : String) (prefs : SessionPrefs) (body : Html) : Html :=
       <header class="site-header">
         <a class="brand" href={Routes.home.link ()}>"Lorem Ipsum"</a>
         <nav><a href={Routes.about.link ()}>"About"</a></nav>
-        <form route={Routes.theme}>
-          <button type="submit">{s!"{prefs.theme.toggle.name.capitalize} theme"}</button>
-        </form>
+        {match host with
+         | .server =>
+           <form route={Routes.theme}>
+             <button type="submit">{s!"{prefs.theme.toggle.name.capitalize} theme"}</button>
+           </form>
+         | .files => Html.empty}
       </header>
       <main>{body}</main>
-      <footer class="site-footer">"Served by Lanes with no database."</footer>
+      <footer class="site-footer">
+        {match host with
+         | .server => "Served by Lanes with no database."
+         | .files => "Written to disk by Lanes."}
+      </footer>
     </body>
   </html>
 
-def HomePage (prefs : SessionPrefs) : Html :=
-  Layout "Lorem Ipsum" prefs
+def HomePage (prefs : SessionPrefs) (host : Host := .server) : Html :=
+  Layout (host := host) "Lorem Ipsum" prefs
     <>
       <h1>"Lorem Ipsum"</h1>
       <p class="lede">"Notes on dolor, sit and amet."</p>
@@ -139,8 +151,8 @@ def HomePage (prefs : SessionPrefs) : Html :=
       </ul>
     </>
 
-def PostPage (prefs : SessionPrefs) (p : Post) : Html :=
-  Layout s!"{p.title} · Lorem Ipsum" prefs
+def PostPage (prefs : SessionPrefs) (p : Post) (host : Host := .server) : Html :=
+  Layout (host := host) s!"{p.title} · Lorem Ipsum" prefs
     <article>
       <h1>{p.title}</h1>
       <span class="meta">{p.date}</span>
@@ -156,13 +168,20 @@ def NotFoundPage (prefs : SessionPrefs) : Html :=
       <a class="back" href={Routes.home.link ()}>"← All posts"</a>
     </>
 
-def AboutPage (prefs : SessionPrefs) : Html :=
-  Layout "About · Lorem Ipsum" prefs
+def AboutPage (prefs : SessionPrefs) (host : Host := .server) : Html :=
+  Layout (host := host) "About · Lorem Ipsum" prefs
     <article>
       <h1>"About"</h1>
       <p>"A blog with no database: its posts are values in the program, its pages are served by a Lanes router, and the same pages are written to disk by the static export."</p>
       <p>"The theme you choose is kept in an encrypted cookie."</p>
     </article>
+
+def returnPath (origin : String) (req : Http.Request) : String :=
+  match (req.header? "referer").bind (·.dropPrefix? origin) with
+  | some rest =>
+    let path := rest.toString
+    if path.startsWith "/" && !path.startsWith "//" then path else Routes.home.link ()
+  | none => Routes.home.link ()
 
 abbrev Router := Http.Router Unit String Db.NoCmd
 
@@ -184,7 +203,8 @@ def subRouter (keys : Auth.Keys) (origin : String) :
     .write "theme" Routes.theme .anon none fun () () ctx () =>
       let cur := readPrefs keys ctx.arrived_s ctx.request
       let next : SessionPrefs := { theme := cur.theme.toggle }
-      return writePrefsCookie keys origin ctx.arrived_s next (.html (HomePage next).document),
+      return writePrefsCookie keys origin ctx.arrived_s next
+        (.redirect (returnPath origin ctx.request)),
     .static "assets" [stylesheet]
   ]
 
@@ -192,9 +212,9 @@ def router (keys : Auth.Keys) (origin : String) : Router :=
   Http.Router.of (subRouter keys origin).mount
 
 def exportFiles : List (List String × ByteArray) :=
-  [ (["index.html"], (HomePage {}).document.toUTF8),
-    (["about", "index.html"], (AboutPage {}).document.toUTF8),
+  [ (["index.html"], (HomePage {} .files).document.toUTF8),
+    (["about", "index.html"], (AboutPage {} .files).document.toUTF8),
     (stylesheet.path, stylesheet.body) ]
-    ++ posts.map fun p => (["posts", p.slug.text, "index.html"], (PostPage {} p).document.toUTF8)
+    ++ posts.map fun p => (["posts", p.slug.text, "index.html"], (PostPage {} p .files).document.toUTF8)
 
 end Site.Web
