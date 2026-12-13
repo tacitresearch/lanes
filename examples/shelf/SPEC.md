@@ -147,8 +147,6 @@ Commands (the top-level write transactions):
       m db
   ```
 
-They print with the notation of Lean and Lanes only.
-
 ## 5. The application's propositions those statements name
 - `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one.
   ```lean
@@ -172,6 +170,8 @@ They print with the notation of Lean and Lanes only.
           config.maxFiles).eval
       db
   ```
+
+Sections 4 and 5 print with the notation of Lean and Lanes only.
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
 - The C

@@ -512,8 +512,6 @@ Commands (the top-level write transactions):
     Lanes.Http.Router.routesDisjoint (Shop.Web.router config s) = true
   ```
 
-They print with the notation of Lean and Lanes only.
-
 ## 5. The application's propositions those statements name
 - `Shop.IsRequest`: The transaction is a router command of the shop's (`Cmd`: an order placed or a webhook).
   ```lean
@@ -579,6 +577,8 @@ They print with the notation of Lean and Lanes only.
   ```lean
   fun j ↦ j.key = Shop.chargeKey j.work.order ∧ j.every_ms = 0
   ```
+
+Sections 4 and 5 print with the notation of Lean and Lanes only.
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
 - The C

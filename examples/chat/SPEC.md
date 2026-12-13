@@ -108,8 +108,6 @@ Commands (the top-level write transactions):
   ∀ (origin : String), Lanes.Http.Router.routesDisjoint (Chat.Web.router origin) = true
   ```
 
-They print with the notation of Lean and Lanes only.
-
 ## 5. The application's propositions those statements name
 - `Chat.ValidDb`: Every line stored is valid.
   ```lean
@@ -135,6 +133,8 @@ They print with the notation of Lean and Lanes only.
           (∃ s, r[1]? = some (Lanes.Db.Sql.Value.text s) ∧ Chat.ValidText s) ∧
             r[2]? = some (Lanes.Db.Sql.Value.text "general")
   ```
+
+Sections 4 and 5 print with the notation of Lean and Lanes only.
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
 - The C

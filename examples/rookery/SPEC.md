@@ -732,8 +732,6 @@ Commands (the top-level write transactions):
                 (lb₁.send req).snd = (lb₂.send req).snd
   ```
 
-They print with the notation of Lean and Lanes only.
-
 ## 5. The application's propositions those statements name
 - `Rookery.Valid`: Full domain invariant: bounds, `posts` and `follows` foreign keys, and keyed `members` and `sessions`.
   ```lean
@@ -816,6 +814,8 @@ They print with the notation of Lean and Lanes only.
   ```lean
   fun config w ↦ w.count.toInt ≤ config.maxPerWindow.toInt
   ```
+
+Sections 4 and 5 print with the notation of Lean and Lanes only.
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
 - The C
