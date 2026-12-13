@@ -379,7 +379,7 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 419 lines\
-`Lanes/Web/IO/App.lean`, 286 lines
+`Lanes/Web/IO/App.lean`, 304 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -1143,8 +1143,8 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 
 ## The platform: the environment and signals
 
-- A reader lists every problem it finds and reads only the variables it asks for. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
-- A signing key (`Hmac.Key`) is at least 32 bytes, by its type: `Hmac.Key.of?` gives none of fewer, `Hmac.Key.of` takes the proof, and `Hmac.Key.fresh` draws 32 from the system or fails. `Environment.key` and `Environment.key?` read one as the UTF-8 bytes of a variable's text, and one too short is a problem that does not show it, so `App.run` refuses a short `LANES_LIVE_KEY`. proved: `Lanes.Hmac.Key.of?_eq_none_iff`, `Lanes.Hmac.Key.of?_eq_some_iff`, `Lanes.Environment.key?_value`, `Lanes.Environment.key?_problems`, `Lanes.Environment.key_problems`. tested: `LanesTests/Environment.lean`, `LanesTests/MemoryStore.lean`
+- A reader lists every problem it finds and reads only the variables it asks for. It goes on past a problem with a stand-in value that no run gives out: a run holds a value or its problems, never both. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.problems_eq_nil_iff`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
+- A signing key (`Hmac.Key`) is at least 32 bytes, by its type: `Hmac.Key.of?` gives none of fewer, `Hmac.Key.of` takes the proof, and `Hmac.Key.fresh` draws 32 from the system or fails. `Environment.key` and `Environment.key?` read one as the UTF-8 bytes of a variable's text, as `Environment.secretBytes` and `Environment.secretBytes?` read secret bytes that are no key (a password pepper); a value too short is a problem that says only that it is short, and a key unset or too short is no key at all, so `App.run` refuses a short `LANES_LIVE_KEY`. proved: `Lanes.Hmac.Key.of?_eq_none_iff`, `Lanes.Hmac.Key.of?_eq_some_iff`, `Lanes.Environment.key?_problems`, `Lanes.Environment.key_problems`, `Lanes.Environment.secretBytes?_problems`, `Lanes.Environment.secretBytes_problems`. tested: `LanesTests/Environment.lean`, `LanesTests/MemoryStore.lean`
 - limit: A key's length is checked and its randomness is not: 32 bytes of text an operator typed are a key. A key read from a variable is the text's bytes, so 32 random bytes are given in an encoding that is text (base64, hex) and none is decoded.
 - limit: A key made at start (`Hmac.Key.fresh`: `App.run`'s live key off PostgreSQL, `App.keyOrFresh`) is lost when the process ends and is no other replica's: what it signed is then refused. `App.keyOrFresh` says so on stderr.
 - A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. rests on: `Running.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")

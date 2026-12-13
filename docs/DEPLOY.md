@@ -79,6 +79,8 @@ at startup, reporting every missing or malformed variable together without print
     back to an ephemeral store. Mount database passwords via `LANES_DB_PASSWORD_FILE` rather than
     process-visible URLs; outbound PostgreSQL TLS verifies hostnames automatically for non-loopback
     hosts (`Lanes/Services/Postgres/README.md`).
+- **Arguments:** after the store's flag, `App.run` takes one argument, the port. It reads them
+  before it opens the store: a port that is none, or an argument after the port, ends with `2`.
 - **Listener & drain:** `LANES_HOST` (`0.0.0.0` in containers), `LANES_ORIGIN` (required when `port`
   is `0` or behind a reverse proxy for CSRF), `LANES_IDLE_MS`, and `LANES_DRAIN_MS` (how long
   `SIGTERM` waits for in-flight requests).
@@ -86,7 +88,9 @@ at startup, reporting every missing or malformed variable together without print
   store identically on every replica. Read a signing key with `Environment.key` (required) or
   `Environment.key?` (optional): the key is the UTF-8 bytes of the variable's text and must be at
   least 32 bytes, so give 32 random bytes as text (`openssl rand -base64 32`). A shorter value is
-  reported at start without being shown. Where a key is optional because one process may serve
+  reported at start as shorter than 32 bytes, without being shown. A secret that is no signing
+  key, such as a password pepper, is read the same way with `Environment.secretBytes` or
+  `Environment.secretBytes?`. Where a key is optional because one process may serve
   alone, `App.keyOrFresh` makes one at start and says on stderr that what it signs ends at
   restart and differs between replicas (`examples/site`); `examples/rookery` refuses to start on
   SQLite or PostgreSQL without its key and its password pepper.
@@ -230,7 +234,7 @@ Only apps declaring `live table`s and `RouteM.withLiveQuery` enable `/_lanes/liv
   `LANES_LIVE_KEY` on PostgreSQL whenever `liveTables` is non-empty (`Live.startKey`), and generates
   an ephemeral key on single-process `--memory` / SQLite when unset. The key is the UTF-8 bytes of
   the variable's text and must be at least 32 bytes (`openssl rand -base64 32` gives 44); a
-  shorter one is refused at start without being shown, as every signing key read with
+  shorter one is refused at start, said to be short and not shown, as every signing key read with
   `Environment.key` or `Environment.key?` is (`Hmac.Key`). Rotate keys by prepending a new
   key ID in `Live.Options.keys` while retaining the previous key ID for `Live.Options.token_s` (24 h).
 - **Use an HTTP/2 reverse proxy with unbuffered SSE:** Lanes speaks HTTP/1.1, and browsers cap

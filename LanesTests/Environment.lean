@@ -127,17 +127,30 @@ def tests : List (String × Bool) :=
         && ((read (key? "APP_KEY") []).toOption.map (·.isNone)) == some true),
     ("environment: a key too short or unset is a problem that does not show it",
       (match read (key "APP_KEY") [("APP_KEY", "hunter2")] with
-        | .error ps => ps == [{ name := "APP_KEY", why := .hidden }]
-            && ps.all fun p => (p.render.splitOn "hunter2").length == 1
+        | .error ps => ps == [{ name := "APP_KEY", why := .short 32 }]
+            && ps.map (·.render) == ["APP_KEY: shorter than 32 bytes (a secret, not shown)"]
         | .ok _ => false)
         && (match read (key? "APP_KEY") [("APP_KEY", String.ofList (List.replicate 31 'k'))] with
-          | .error ps => ps == [{ name := "APP_KEY", why := .hidden }]
+          | .error ps => ps == [{ name := "APP_KEY", why := .short 32 }]
           | .ok _ => false)
+        && (match read (secretBytes "APP_PEPPER") [("APP_PEPPER", "hunter2")] with
+          | .error ps => ps == [{ name := "APP_PEPPER", why := .short 32 }]
+          | .ok _ => false)
+        && ((read (secretBytes? "APP_PEPPER") [("APP_PEPPER", key32)]).toOption.map (·.map (·.val)))
+          == some (some key32.toUTF8)
         && (match read (key "APP_KEY") [] with
           | .error ps => ps == [{ name := "APP_KEY", why := .unset }]
           | .ok _ => false)
         && (describe (key "APP_KEY")).all (fun v => v.secret && v.required)
-        && (describe (key? "APP_KEY")).all (fun v => v.secret && !v.required)) ]
+        && (describe (key? "APP_KEY")).all (fun v => v.secret && !v.required)),
+    ("environment: a run with a problem holds no value, so a key unset or too short is no key at all",
+      (((key "APP_KEY").run []).outcome matches .error _)
+        && (((key "APP_KEY").run [("APP_KEY", "hunter2")]).outcome matches .error _)
+        && (((secretBytes "APP_KEY").run []).outcome matches .error _)
+        && (((do let k ← key "APP_KEY"; let n ← need (α := Nat) "APP_N"; pure (k, n) : Reader _).run
+              [("APP_N", "3")]).outcome matches .error [{ name := "APP_KEY", why := .unset }])
+        && (((key "APP_KEY").run [("APP_KEY", key32)]).outcome matches .ok _)
+        && ((key "APP_KEY").run [("APP_KEY", key32)]).problems == []) ]
 
 /-- A name no environment sets. -/
 def unset : String := "LANES_TEST_UNSET_9f3c1a"

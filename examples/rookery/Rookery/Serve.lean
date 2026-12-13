@@ -6,15 +6,33 @@ namespace Rookery.Serve
 
 open Lanes Lanes.Http Lanes.Db
 
-/-- What `rookery` reads from its environment at start. -/
+/-- What `rookery` reads from its environment at start, before the store is chosen: each secret
+as the environment gives it. -/
 structure Setup where
   env : App.EnvConfig
-  /-- The key sessions, API tokens and form tokens are signed with: `none` only on `--memory`. -/
   key : Option Hmac.Key
-  /-- The secret every password hash is made under: `none` only on `--memory`. -/
-  pepper : Option Hmac.Key
+  pepper : Option Secret.Bytes
   cost : Argon2id
   config : Config
+
+/-- The secrets `rookery` starts with, by what its store does with what it holds. -/
+inductive Secrets where
+  /-- A store that keeps what it holds has the key its sessions are signed with and the pepper its
+  password hashes are made under: with either made at start, a restart would end every session or
+  every password. -/
+  | kept (key : Hmac.Key) (pepper : Secret.Bytes)
+  /-- The store in memory ends with the process, as a secret made at its start does. -/
+  | lost (key : Option Hmac.Key) (pepper : Option Secret.Bytes)
+
+/-- The secrets for the store chosen, or each one a store that keeps what it holds lacks. -/
+def Setup.secrets (s : Setup) (choice : Db.Choice) : Except (List Environment.Problem) Secrets :=
+  match choice, s.key, s.pepper with
+  | .memory, key, pepper | .none, key, pepper => .ok (.lost key pepper)
+  | .sqlite _, some key, some pepper | .postgres, some key, some pepper => .ok (.kept key pepper)
+  | .sqlite _, key, pepper | .postgres, key, pepper =>
+    let lacks (name : String) (given : Bool) : List Environment.Problem :=
+      if given then [] else [{ name, why := .refused "not set, and a store that keeps what it holds needs it" }]
+    .error (lacks "ROOKERY_KEY" key.isSome ++ lacks "ROOKERY_PEPPER" pepper.isSome)
 
 /-- The Argon2id cost of `text` KiB of memory, at two passes. -/
 def costOfText (text : String) : Except String Argon2id :=
@@ -32,20 +50,15 @@ def postsOfText (text : String) : Except String Int64 :=
   | none => .error "not a whole number"
 
 open Environment in
-/-- The reader of `Setup`, for a store that keeps what it holds (`persistent`) or the one in
-memory. A persistent store needs the key and the pepper: with a key made at each start every
-session would end at a restart, and with a pepper made at each start every password would stop
-working. `describe (setup true)` lists the variables. -/
-def setup (persistent : Bool) : Reader Setup := do
+/-- The reader of `Setup`: `describe setup` lists the variables. -/
+def setup : Reader Setup := do
   let base ← App.envReader
   let origin ← opt "ROOKERY_ORIGIN" (doc := "The origin pages are served from (else LANES_ORIGIN).")
-  let keyDoc := "Signing key for sessions, API tokens and forms: at least 32 bytes of text. \
-    Changing it signs everyone out."
-  let pepperDoc := "Secret mixed into every password hash: at least 32 bytes of text. \
-    Changing it invalidates every password, so it is not the signing key and is never rotated with it."
-  let key ← if persistent then some <$> key "ROOKERY_KEY" keyDoc else key? "ROOKERY_KEY" keyDoc
-  let pepper ← if persistent then some <$> Environment.key "ROOKERY_PEPPER" pepperDoc
-    else key? "ROOKERY_PEPPER" pepperDoc
+  let key ← key? "ROOKERY_KEY" (doc := "Signing key for sessions, API tokens and forms: at least 32 \
+    bytes of text, required on SQLite and PostgreSQL. Changing it signs everyone out.")
+  let pepper ← secretBytes? "ROOKERY_PEPPER" (doc := "Secret mixed into every password hash: at \
+    least 32 bytes of text, required on SQLite and PostgreSQL. Changing it invalidates every \
+    password, so it is not the signing key and is never rotated with it.")
   let cost ← field { name := "ROOKERY_ARGON2_MEM_KIB", default := some "19456"
                      doc := "Argon2id memory for a password hash, in KiB." } costOfText
   let maxPerWindow ← field { name := "ROOKERY_POSTS_PER_WINDOW", default := some "10"

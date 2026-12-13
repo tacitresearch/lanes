@@ -167,14 +167,15 @@ def migrationsDeclared : Bool :=
   made.length == ShelfDb.schema.length && ShelfDb.schema.all made.contains
 
 /-- What `main` builds when started with `args` and no `LANES_ORIGIN`, with Google configured. -/
-def bootOf (args : List String) (extra : Environment.Vars := []) : Except String Boot :=
+def bootOf (args : List String) (extra : Environment.Vars := [])
+    (server : Http.ServerConfig := App.serverConfig) : Except String Boot :=
   let vars : Environment.Vars :=
     extra ++ [ ("SHELF_SESSION_KEY", "shelf-test-session-key, thirty-two bytes or more"),
       ("SHELF_OAUTH_KEY", "shelf-test-oauth-key, thirty-two bytes or more of it"),
       ("AWS_SECRET_ACCESS_KEY", "secret"),
       ("GOOGLE_CLIENT_ID", "id"), ("GOOGLE_CLIENT_SECRET", "secret") ]
   match Environment.read setup vars with
-  | .ok s => s.boot args
+  | .ok s => s.boot server args
   | .error ps => .error ("; ".intercalate (ps.map (·.render)))
 
 /-- Whether every part of `boot` that names an origin names `origin`. -/
@@ -188,12 +189,13 @@ def bootAt (origin : String) (boot : Except String Boot) : Bool :=
 def bootTests : List (String × Bool) :=
   [ ("shelf: started on port 9000 it redirects sign-ins to port 9000, as it serves",
       bootAt "http://127.0.0.1:9000" (bootOf ["--memory", "9000"])
-        && bootAt "http://127.0.0.1:8080" (bootOf ["--memory"])),
+        && bootAt "http://127.0.0.1:8080" (bootOf ["--memory"])
+        && bootAt "http://127.0.0.1:7000" (bootOf ["--memory"] [] { App.serverConfig with port := 7000 })),
     ("shelf: LANES_ORIGIN is the origin of the redirects, the settings and the cookies' Secure",
       bootAt "https://shelf.example" (bootOf ["9000"] [("LANES_ORIGIN", "https://shelf.example")])),
     ("shelf: a session key shorter than 32 bytes is refused without being shown",
       match bootOf [] [("SHELF_SESSION_KEY", "dev-session")] with
-      | .error why => why == "SHELF_SESSION_KEY: the value is not valid (a secret, not shown)"
+      | .error why => why == "SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"
       | .ok _ => false) ]
 
 end Shelf.Tests

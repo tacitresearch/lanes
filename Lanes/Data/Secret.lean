@@ -84,4 +84,10 @@ theorem size_mac (key : Key) (msg : ByteArray) : (key.mac msg).size = 32 := size
 
 end Hmac
 
+/-- Secret bytes that are no signing key, of the length one must have: a password pepper. -/
+abbrev Secret.Bytes := { bytes : ByteArray // Hmac.Key.bytes_min ≤ bytes.size }
+
+/-- The signing key of secret bytes. -/
+def Hmac.Key.ofBytes (bytes : Secret.Bytes) : Hmac.Key := .of bytes.val bytes.property
+
 end Lanes

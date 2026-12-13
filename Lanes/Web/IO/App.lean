@@ -38,16 +38,23 @@ def envReader : Environment.Reader EnvConfig := do
     liveKey := ← Environment.key? "LANES_LIVE_KEY"
       (doc := "Shared signing key for multi-instance /_lanes/live: at least 32 bytes of text.") }
 
-/-- The port the arguments left after the store's flag give: none is `defaultPort`, one is the
-port, and an argument after it is refused, so that none is dropped unread. -/
+/-- The port the arguments left after the store's flag give: none is `defaultPort`, the first is
+the port, and an argument after a port is refused, so that none is dropped unread. The first is
+read before a second is blamed: of `--memroy 8080` it is `--memroy` that is no port. -/
 def parsePort (args : List String) (defaultPort : UInt16 := 8080) : Except String UInt16 :=
   match args with
   | [] => .ok defaultPort
-  | [raw] =>
-    match raw.toNat? with
-    | some p => if p < 65536 then .ok p.toUInt16 else .error s!"invalid port '{raw}' (must be 0..65535)"
-    | none => .error s!"invalid port '{raw}' (must be 0..65535)"
-  | _ :: extra :: _ => .error s!"unexpected argument '{extra}' after the port"
+  | raw :: rest =>
+    match raw.toNat?, rest with
+    | some p, [] => if p < 65536 then .ok p.toUInt16 else .error s!"invalid port '{raw}' (must be 0..65535)"
+    | some p, extra :: _ =>
+      if p < 65536 then .error s!"unexpected argument '{extra}' after the port"
+      else .error s!"invalid port '{raw}' (must be 0..65535)"
+    | none, _ => .error s!"invalid port '{raw}' (must be 0..65535)"
+
+/-- A host as a URL writes it: an IPv6 address in brackets, once. -/
+def hostText (host : String) : String :=
+  if host.contains ':' && !host.startsWith "[" then s!"[{host}]" else host
 
 /-- The server a binary listens as: `server` with the environment's `host` and `idle_ms`, and the
 port the arguments give after the store's flag (`Db.Choice.rest`), else `server.port`. -/
@@ -58,7 +65,7 @@ def listening (server : ServerConfig) (env : EnvConfig) (args : List String) : E
 
 /-- The public origin of a binary started with `args` under `env`, whose `App.Config.server` is
 `server`: the environment's (`LANES_ORIGIN`), else `http://` at the host and port it listens on
-(`listening`), an IPv6 address in brackets and a wildcard address as `localhost`. This is the origin `App.run` gives `App.Config.router` and `App.Config.options` and
+(`listening`), written by `hostText`, a wildcard address as `localhost`. This is the origin `App.run` gives `App.Config.router` and `App.Config.options` and
 checks requests against, so a `main` that needs it before `App.run` (for OAuth redirect URLs, or a
 cookie's `Secure`) calls this with the same three values. Port `0` requires the environment's
 origin, because the bound port is unknown before listening. -/
@@ -70,11 +77,8 @@ def publicOrigin (server : ServerConfig) (env : EnvConfig) (args : List String) 
     if listens.port == 0 then
       .error "origin is required when server.port is 0 (set LANES_ORIGIN or pass origin)"
     else
-      let host :=
-        if listens.host == "0.0.0.0" || listens.host == "::" then "localhost"
-        else if listens.host.contains ':' then s!"[{listens.host}]"
-        else listens.host
-      .ok s!"http://{host}:{listens.port}"
+      let host := if listens.host == "0.0.0.0" || listens.host == "::" then "localhost" else listens.host
+      .ok s!"http://{hostText host}:{listens.port}"
 
 /-- `key`, else one made at this start, with a line on stderr that says what its variable `name`
 being unset costs: for a key a `main` reads with `Environment.key?` because the program may run as
@@ -100,6 +104,19 @@ structure LinkedStore (S E : Type) [Db.DbState S] where
   withOpened : String → Db.Sql.Schema → List Db.Migration → List String → Db.Counts → (cores : Nat) →
     (Db.Store S E → Db.Announcements → IO UInt32) → IO (Except (List String) UInt32)
 
+/-- The store `args` and `conninfo` select among `stores` (`Db.Choice.of`), and the arguments
+left, or why there is none. -/
+private def choose {S E : Type} [Db.DbState S]
+    (schema : Db.Sql.Schema) (migrations : List Db.Migration) (args : List String) (conninfo : String)
+    (stores : List (LinkedStore S E)) : IO (Except String (Db.Choice × List String)) := do
+  let postgres := stores.find? (·.serves == .postgres)
+  let named ← match postgres with
+    | some pg => pg.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
+    | none => pure false
+  let naming := (postgres.map (·.naming)).getD ""
+  let storeless := schema.isEmpty && migrations.isEmpty && stores.isEmpty
+  return Db.Choice.of args conninfo named naming storeless
+
 /-- Open the store selected by `args` / `conninfo` (`Db.Choice.none` when `schema`, `migrations`,
 and `stores` are all empty, `--memory`, or the one of `stores` serving `sqlite:PATH` or PostgreSQL),
 run `migrations`, verify `schema`, run `body` with the choice made, and always close the store on
@@ -113,13 +130,7 @@ private def openStore {S E : Type} [Db.DbState S]
   let fail (ps : List String) : IO UInt32 := do
     for p in ps do IO.eprintln s!"{appName}: {p}"
     return 1
-  let postgres := stores.find? (·.serves == .postgres)
-  let named ← match postgres with
-    | some pg => pg.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
-    | none => pure false
-  let naming := (postgres.map (·.naming)).getD ""
   let counts ← Db.Counts.new
-  let storeless := schema.isEmpty && migrations.isEmpty && stores.isEmpty
   let linked (serves : Db.Linked) (location : String) (choice : Db.Choice) (rest : List String) :
       IO UInt32 := do
     match stores.find? (·.serves == serves) with
@@ -129,7 +140,7 @@ private def openStore {S E : Type} [Db.DbState S]
           (fun store ann => body choice rest store ann counts) with
       | .error ps => fail ps
       | .ok code => return code
-  match Db.Choice.of args conninfo named naming storeless with
+  match ← choose schema migrations args conninfo stores with
   | .error why => fail [s!"not started: {why}"]
   | .ok (.none, rest) =>
     Db.Store.withEmpty (S := S) (E := E) fun store =>
@@ -212,6 +223,12 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   /-- Run once listening, in place of waiting for a signal to stop. -/
   waitForStop : Option (Running → IO Unit) := none
 
+/-- The store `App.run cfg args` serves under `env`, or why it does not start, before anything is
+opened: for a `main` whose settings depend on whether the store keeps what it holds. -/
+def Config.choice {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+    (cfg : Config S E Cmd C A) (env : EnvConfig) (args : List String) : IO (Except String Db.Choice) :=
+  return (← choose cfg.schema cfg.migrations args ((env.database.map (·.reveal)).getD "") cfg.stores).map (·.1)
+
 /-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
 exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Spec`, so every
 write preserves `App.Spec.invariant_sql` by type. -/
@@ -245,7 +262,8 @@ def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind C
 
 /-- Open the selected store (`Db.Choice.none`, `--memory`, `sqlite:PATH`, or PostgreSQL), run
 `cfg.migrations`, verify `cfg.schema`, and run `start` on it with the router `cfg.router` makes for
-the public origin (`publicOrigin`), until signaled to stop: port parsing (`listening`), live
+the public origin (`publicOrigin`), until signaled to stop. The arguments are read before the
+store is opened (`listening`: a port that is none ends with `2` and nothing opened). Live
 signing keys (`Live.startKey`: on PostgreSQL with `liveTables` watched, `LANES_LIVE_KEY` is
 required, and one shorter than 32 bytes is refused wherever it is set), `/readyz`/`/healthz`/`/metrics`,
 and the listening announcement. -/
@@ -256,14 +274,14 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     | none => Environment.load envReader cfg.name
   let conninfo := (env.database.map (·.reveal)).getD ""
   let cores ← Cores.count cfg.server
+  let server ← match listening cfg.server env args with
+    | .ok server => pure server
+    | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 2
+  let origin ← match publicOrigin cfg.server env args with
+    | .ok o => pure o
+    | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
   openStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables cores
       fun choice _ store ann counts => do
-    let server ← match listening cfg.server env args with
-      | .ok server => pure server
-      | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 2
-    let origin ← match publicOrigin cfg.server env args with
-      | .ok o => pure o
-      | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
     let given : List Auth.Signer := (env.liveKey.map fun key => ⟨0, key⟩).toList
     let base : RouterOptions C A := cfg.options { choice, origin }
       { call := cfg.call
@@ -276,7 +294,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
     let opts : RouterOptions C A := { base with live := { base.live with keys } }
     let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind cfg.workers cfg.workers_eq
-    IO.println s!"{cfg.name} listening on http://{env.host}:{running.port}"
+    IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
     (← IO.getStdout).flush
     match cfg.waitForStop with
     | some f => f running

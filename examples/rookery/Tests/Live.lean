@@ -236,8 +236,14 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let warned ← match ← startProc #["--memory", "0"] (unset ++ #[("ROOKERY_ORIGIN", some origin)]) with
     | some (p, _, said) => stop p; pure (contains said "ROOKERY_KEY is not set: using a key made at this start")
     | none => pure false
-  let setupOf (persistent : Bool) (vars : Environment.Vars) :=
-    Environment.read (Serve.setup persistent) vars
+  let (noStoreCode, noStoreSaid) ← refusal #["0"]
+    (unset ++ #[("DATABASE_URL", none), ("PGHOST", none), ("PGDATABASE", none), ("PGUSER", none),
+      ("ROOKERY_ORIGIN", some origin)])
+  let setupOf (vars : Environment.Vars) := Environment.read Serve.setup vars
+  let secretsOf (vars : Environment.Vars) (choice : Db.Choice) :=
+    match setupOf vars with
+    | .ok s => s.secrets choice
+    | .error ps => .error ps
   let given : Environment.Vars :=
     [("ROOKERY_KEY", "rookery-live-test-key, thirty-two bytes or more"),
      ("ROOKERY_PEPPER", "rookery-live-test-pepper, thirty-two bytes or more")]
@@ -246,30 +252,38 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
       contains tl2 "persisted in sqlite" && !contains tl3 "persisted in sqlite" && again3),
     ("live (sqlite): under another ROOKERY_PEPPER the password is wrong", !again4),
     ("live (sqlite): without ROOKERY_KEY and ROOKERY_PEPPER it refuses to start, naming both",
-      noKeyCode != 0 && contains noKeySaid "ROOKERY_KEY is not set"
-        && contains noKeySaid "ROOKERY_PEPPER is not set"),
+      noKeyCode != 0 && contains noKeySaid "ROOKERY_KEY: not set"
+        && contains noKeySaid "ROOKERY_PEPPER: not set"),
+    ("live: with no store and no secrets it is the store it says is missing",
+      noStoreCode != 0 && contains noStoreSaid "no store is given" && !contains noStoreSaid "ROOKERY_KEY"),
     ("live (memory): values that do not parse are each reported, and a short key is not shown",
       badCode != 0 && contains badSaid "ROOKERY_ARGON2_MEM_KIB=\"lots\": not a whole number"
         && contains badSaid "ROOKERY_POSTS_PER_WINDOW=\"-1\": not a whole number"
         && contains badSaid "ROOKERY_LOCKOUT_S=\"soon\": not a whole number"
-        && contains badSaid "ROOKERY_KEY: the value is not valid" && !contains badSaid "hunter2"),
+        && contains badSaid "ROOKERY_KEY: shorter than 32 bytes" && !contains badSaid "hunter2"),
     ("live (memory): without ROOKERY_KEY it starts and says its key ends with the process", warned),
-    ("setup: the store in memory needs no key, a persistent one reads both, and the defaults are the documented ones",
-      (match setupOf false [] with
-        | .ok s => s.key.isNone && s.pepper.isNone && s.cost.mem_kib == 19456
-            && s.config.maxPerWindow == 10 && s.config.lockout_s == 300
+    ("setup: the store in memory needs no secret, one that keeps what it holds needs both, and the defaults are the documented ones",
+      (match setupOf [] with
+        | .ok s => s.cost.mem_kib == 19456 && s.config.maxPerWindow == 10 && s.config.lockout_s == 300
         | .error _ => false)
-        && (match setupOf true given with
-          | .ok s => s.key.isSome && s.pepper.isSome
-          | .error _ => false)
-        && (match setupOf true (given ++ [("ROOKERY_ARGON2_MEM_KIB", "64"),
+        && (secretsOf [] .memory matches .ok (.lost none none))
+        && (secretsOf given .memory matches .ok (.lost (some _) (some _)))
+        && (secretsOf given (.sqlite "x.db") matches .ok (.kept _ _))
+        && (secretsOf given .postgres matches .ok (.kept _ _))
+        && (match secretsOf [] .postgres with
+          | .error ps => ps.map (·.name) == ["ROOKERY_KEY", "ROOKERY_PEPPER"]
+          | .ok _ => false)
+        && (match secretsOf [given[0]!] (.sqlite "x.db") with
+          | .error ps => ps.map (·.name) == ["ROOKERY_PEPPER"]
+          | .ok _ => false)
+        && (match setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "64"),
               ("ROOKERY_POSTS_PER_WINDOW", "5"), ("ROOKERY_LOCKOUT_S", "60"),
               ("LANES_ORIGIN", "http://lanes"), ("ROOKERY_ORIGIN", "http://rookery")]) with
           | .ok s => s.cost.mem_kib == 64 && s.config.maxPerWindow == 5 && s.config.lockout_s == 60
               && s.env.origin == some "http://rookery"
           | .error _ => false)
-        && (setupOf true (given ++ [("ROOKERY_ARGON2_MEM_KIB", "7")])).toOption.isNone
-        && (setupOf true (given ++ [("ROOKERY_ARGON2_MEM_KIB", "4294967304")])).toOption.isNone),
+        && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "7")])).toOption.isNone
+        && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "4294967304")])).toOption.isNone),
     (if memOk then "live (memory): PRG + flash + timeline over Site.serve"
      else s!"live (memory): {memDiag}", memOk),
     ("live (sqlite): signup, PRG post, SIGKILL restart preserves data and session",

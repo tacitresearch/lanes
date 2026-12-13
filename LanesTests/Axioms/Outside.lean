@@ -111,8 +111,14 @@ import Lanes.Proofs
 /-- info: 'Lanes.Environment.key_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.key_problems
 
-/-- info: 'Lanes.Environment.key?_value' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Environment.key?_value
+/-- info: 'Lanes.Environment.secretBytes?_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.secretBytes?_problems
+
+/-- info: 'Lanes.Environment.secretBytes_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.secretBytes_problems
+
+/-- info: 'Lanes.Environment.Reader.problems_eq_nil_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.Reader.problems_eq_nil_iff
 
 /-- info: 'Lanes.Hmac.Key.of?_eq_some_iff' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Hmac.Key.of?_eq_some_iff

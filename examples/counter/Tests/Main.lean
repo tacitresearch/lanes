@@ -232,6 +232,8 @@ def inMemory : IO (List (String × Bool)) := do
   let appRunNoStore ← App.run app []
   let appRunBadPort ← App.run app ["--memory", "99999"]
   let appRunExtra ← App.run app ["--memory", "0", "extra"]
+  -- The arguments are read before the store is chosen: a bad port ends with 2 where no store would end with 1.
+  let appRunBadPortNoStore ← App.run app ["99999"]
   let sqDir ← IO.FS.createTempDir
   let sqPath := (sqDir / "counter_apprun.db").toString
   let appRunSqOk ← IO.mkRef false
@@ -257,12 +259,17 @@ def inMemory : IO (List (String × Bool)) := do
         && originOf { baseEnv none with origin := none } ["0"] == none
         && originOf { baseEnv none with origin := none, host := "::1" } [] == some "http://[::1]:8080"
         && originOf (baseEnv none) ["99999"] == none
-        && originOf (baseEnv none) ["8080", "extra"] == none),
+        && originOf { baseEnv none with origin := none, host := "[::1]" } [] == some "http://[::1]:8080"
+        && (App.publicOrigin App.serverConfig (baseEnv none) ["8080", "extra"]
+          matches .error "unexpected argument 'extra' after the port")
+        && (App.publicOrigin App.serverConfig (baseEnv none) ["--memroy", "8080"]
+          matches .error "invalid port '--memroy' (must be 0..65535)")),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
     ("counter: App.run serves --memory and sqlite:, and refuses missing store / bad port / an argument after the port",
       memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
-        && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2),
+        && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2
+        && appRunBadPortNoStore == 2),
     ("counter: memory Site.serve increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("counter: live region survives HX innerHTML increment swap and pushes to second tab",

@@ -401,8 +401,7 @@ def tests : List (String × Bool) :=
         && ((Choice.of ["--memory", "9000"] "" false naming).toOption.map (·.2)) == some ["9000"]),
     ("live key: LANES_LIVE_KEY shorter than 32 bytes is refused at start without being shown",
       (match Environment.read App.envReader [("LANES_LIVE_KEY", "hunter2")] with
-        | .error ps => ps == [{ name := "LANES_LIVE_KEY", why := .hidden }]
-            && ps.all fun p => (p.render.splitOn "hunter2").length == 1
+        | .error ps => ps.map (·.render) == ["LANES_LIVE_KEY: shorter than 32 bytes (a secret, not shown)"]
         | .ok _ => false)
         && ((Environment.read App.envReader
             [("LANES_LIVE_KEY", String.ofList (List.replicate 32 'k'))]).toOption.map (·.liveKey.isSome))

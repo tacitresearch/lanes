@@ -25,7 +25,8 @@ database tables differ from `RookeryDb.schema`.
 
 Read once at start by `Serve.setup` (an `Environment.Reader`), with the variables of `App.run`
 (`docs/DEPLOY.md`). A value that does not parse is reported and `rookery` does not start; every
-problem is listed at once, and no key is shown.
+problem is listed at once, and no key is shown. Whether the two secrets are required is decided
+from the store chosen (`Serve.Setup.secrets`), after a missing store is reported.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

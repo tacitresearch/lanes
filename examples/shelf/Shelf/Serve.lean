@@ -67,11 +67,12 @@ structure Boot where
   settings : Settings
   signIn : OAuth.SignIn.Config
 
-/-- The settings and the sign-in of a `shelf` started with `args`: every part that names the
-origin (the providers' redirect URLs, the cookies' `Secure`, `Settings.origin`) has the one
-`App.publicOrigin` gives, which is the origin `App.run` serves `args` at. -/
-def Setup.boot (s : Setup) (args : List String) : Except String Boot :=
-  match App.publicOrigin App.serverConfig s.env args with
+/-- The settings and the sign-in of a `shelf` started with `args` as `server`: every part that
+names the origin (the providers' redirect URLs, the cookies' `Secure`, `Settings.origin`) has the
+one `App.publicOrigin` gives. `main` hands `App.run` this `server`, this `Setup.env` and these
+`args`, so `App.run` serves at that origin: a port set in `server` moves both. -/
+def Setup.boot (s : Setup) (server : Http.ServerConfig) (args : List String) : Except String Boot :=
+  match App.publicOrigin server s.env args with
   | .error why => .error why
   | .ok origin =>
     let providers := configuredProviders origin s
