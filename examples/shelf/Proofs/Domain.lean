@@ -89,8 +89,7 @@ theorem begin_stores (config : Config) (who : String) (at_s : Nat) {m : Moment} 
         db'.oauthStates = db.oauthStates)
       (fun e => e = "the upload's id is taken") m db := by
   unfold exec onShelf
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-    ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.insert]
+  db_wp [TableMap.insert]
   refine ⟨fun h => absurd hroom (Nat.not_lt.mpr h), fun _ id => ?_⟩
   by_cases hc : db.uploads.contains (who, id) = true
   · simp [hc]
@@ -110,8 +109,7 @@ theorem seen_lists (config : Config) (who : String) (file : Int64) (n : Nat) {m 
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
   unfold exec
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-    ShelfDb.uploadsCodec, uploads.keyOf_eq]
+  db_wp
   simp_all [TableMap.update, TableMap.updateReturning]
 
 /-- **An upload the member did not begin is not listed.** A `seen` of an id the member has no
@@ -122,8 +120,7 @@ theorem seen_unknown (config : Config) (who : String) (file : Int64) (size : Opt
       m db := by
   cases size <;> unfold exec
   · db_wp
-  · db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-      ShelfDb.uploadsCodec, uploads.keyOf_eq]
+  · db_wp
     simp_all [TableMap.update, TableMap.updateReturning]
 
 /-- **A member's upload is taken off the shelf.** A `delete` of an upload the member has
@@ -136,7 +133,7 @@ theorem delete_removes (config : Config) (who : String) (file : Int64) {m : Mome
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
   unfold exec
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap]
+  db_wp
   simp_all [TableMap.contains]
 
 /-- **An upload that is not the member's is refused.** A `delete` of an id the member has no
@@ -146,7 +143,7 @@ theorem delete_refused (config : Config) (who : String) (file : Int64) {m : Mome
     (exec config (.delete who file)).wpTotal (fun a db' =>
       a = .refused file ∧ ∀ k, db'.uploads.get k = db.uploads.get k) m db := by
   unfold exec
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap]
+  db_wp
   simp_all [TableMap.contains]
 
 /-- **The shelf lists only uploads the store holds.** A `list` answers the viewer's shelf, and

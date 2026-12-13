@@ -2111,8 +2111,10 @@ dsimproc_decl tableRefSetMap (TableRef.setMap _ _ _) := TableRef.lensStep
 
 open Lean Meta in
 /-- The key of a row under a table's codec, as the codec's own `keyOf_eq` (which `lanes_data`
-writes for every table) states it: `(S.fRef).codec.keyOf r` is the row's key columns. A codec
-with no `keyOf_eq` is unfolded as far as an implicit argument is, for a lemma about it to match. -/
+writes for every table) states it: `(S.fRef).codec.keyOf r` is the row's key columns. Only a
+`keyOf_eq` of the shape `c.keyOf r = _` that holds by unfolding is used. A codec with none is
+unfolded as far as an implicit argument is, for a lemma about it, such as
+`Auth.Rows.Sessions.keyOf_tableCodec`, to match. -/
 meta def TableCodec.keyOfStep (e : Expr) : Simp.SimpM Simp.DStep := do
   let args := e.getAppArgs
   unless args.size == 4 do return .continue
@@ -2123,8 +2125,15 @@ meta def TableCodec.keyOfStep (e : Expr) : Simp.SimpM Simp.DStep := do
   unless c.getAppArgs.isEmpty do return unfolded
   let thm := name ++ `keyOf_eq
   unless (← getEnv).contains thm do return unfolded
-  let ty ← whnfR (← inferType (mkApp (mkConst thm lvls) args[3]!))
-  let some (_, _, rhs) := ty.eq? | return unfolded
+  let some rhs ← (try
+      let ty ← whnfR (← inferType (mkApp (mkConst thm lvls) args[3]!))
+      let some (_, lhs, rhs) := ty.eq? | pure none
+      -- Only a lemma of the shape `c.keyOf r = _` that holds by unfolding is a definitional rewrite.
+      if (← withTransparency .default <|
+          isDefEq lhs (mkAppN e.getAppFn (args.set! 2 c)) <&&> isDefEq lhs rhs) then
+        pure (some rhs)
+      else pure none
+    catch _ => pure none) | return unfolded
   return .visit rhs
 
 /-- `db_wp` reads the key of a row of a `lanes_data` table as its key columns
