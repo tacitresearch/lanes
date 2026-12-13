@@ -143,10 +143,11 @@ theorem wp_cmdHandler {A R : Type} (onAnswer : Job W → A → Verdict → TxnM 
     exact wp_finish q cfg onEnd job verdict answer onAnswer m db (hrecord _ _ _)
       fun a db₁ _ h₁ => hanswer job a verdict db₁ h₁
 
-/-- **A worker writes only its own table's rows, each in place, and what its hooks write.** Both
-worker transactions keep `P` of a table whose ids `P` keeps well when a row written again in
-place (`Queue.Reworked`), `onEnd` and `onAnswer` each keep it: the rest of the database is left
-as it was. -/
+/-- **Both worker transactions keep a fact that a row written again in place, `onEnd` and
+`onAnswer` keep.** When `P` keeps the table's ids well and holds after the table's row at one id is
+written again under that id (`Queue.Reworked`), after `onEnd` and after `onAnswer`, a claim and a
+finish keep `P`: a proof about a worker states those three facts and no step of the claim or
+the finish. -/
 theorem wp_cmdHandler_reworked [q.payload.Lawful] {A R : Type}
     (onAnswer : Job W → A → Verdict → TxnM S E Unit) (cmd : Cmd W A R) {P : S → Prop} (m : Moment)
     (db : S) (h : P db) (hwell : ∀ db₁, P db₁ → q.IdWell db₁)

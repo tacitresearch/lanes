@@ -288,8 +288,9 @@ and the key's entry, leaving every other row of the three tables as it was.
 
 The outbox's two conditions are those of `Queue.wpTotal_enqueueWithId`, and no invariant gives
 them: `enqueueWithId` checks the encoded row's bytes against a fixed bound below the table's row
-limit (`fitsHeadroom`, irreducible, so a proof takes it as given), and `ShopInv` keys every
-readable charge row by its order but says nothing of the key of a row that does not decode. -/
+limit (`fitsHeadroom`, `Queue.fitsHeadroom_iff`), and no lemma yet bounds the bytes of the
+charge's row (known-limit #1138); `ShopInv` keys every readable charge row by its order but says
+nothing of the key of a row that does not decode. -/
 theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
     (hkey : db.placed.get key = none) (horder : db.orders.get order = none)
     (hcharge : db.charges.get order = none)
@@ -316,7 +317,7 @@ theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db
     true_implies, not_true_eq_false, false_implies, and_true]
   refine charges.wpTotal_enqueueWithId _ _ _ m _ hfit hclash hcharge ?_
   db_wp [placed_ref]
-  simp +contextual [hkey, placedCharge, placedEntry]
+  simp +contextual [hkey, placedCharge, placedEntry, EnqueueSpec.job]
 
 /-- The entry `placeOrder` records under a key whose order was placed already. -/
 def refusedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.Entry :=
