@@ -29,6 +29,8 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 | Lazy retry-memoized sequence row IDs (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
+| Forms as the `Form` component (`csrf={.token t}` under a session, `csrf={.originOnly}` without one) | `site`, `counter`, `chat`, `shelf`, `rookery` |
+| An htmx write (`<Form … htmx>`, `Hx.Head`, `Hx.script`; `scripts/htmx_browser_test.py`) | `counter` |
 | Row-backed sessions & login windows (`Auth.Rows`), Argon2id passwords, bearer API & rate limits | `rookery` |
 | OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `HandlerM.call` | `shelf` |
 | WebSocket route (`Http.Endpoint.ws`: `onConnect`, `onMessage` through the same commands, `watch`; `docs/LIVE.md`) | no example: `feedRouter` in `LanesTests/WebSocket.lean` |

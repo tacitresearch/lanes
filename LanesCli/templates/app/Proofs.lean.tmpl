@@ -172,7 +172,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
           Web.router, Web.subRouter, SubRouter.mount,
           Endpoint.read, Endpoint.write,
-          Endpoint.static, Static.serve, hcss,
+          Endpoint.static, Static.serve, hcss, Hx.script_path,
           Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed

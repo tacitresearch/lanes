@@ -310,9 +310,14 @@ jobs:
             (cd "$package" && time lake test)
             echo "::endgroup::"
           done
-      - name: Real browser test of live.js against examples/chat
-        if: matrix.group == 'web'
+      # live.js against examples/chat, and an htmx write (`Hx.script`) against examples/counter.
+      - name: Real browser test
+        if: matrix.group == 'web' || matrix.group == 'core'
+        env:
+          BROWSER_APP: ${{ matrix.group == 'web' && 'chat' || 'counter' }}
+          BROWSER_TEST: ${{ matrix.group == 'web' && 'scripts/live_browser_test.py' || 'scripts/htmx_browser_test.py' }}
         run: |
+          (cd "examples/$BROWSER_APP" && lake build "$BROWSER_APP")
           PY=python3
           if ! "$PY" -c "import playwright" 2>/dev/null; then
             python3 -m venv "$RUNNER_TEMP/playwright-venv"
@@ -322,7 +327,7 @@ jobs:
           if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
             "$PY" -m playwright install chromium
           fi
-          "$PY" scripts/live_browser_test.py
+          "$PY" "$BROWSER_TEST"
 
   rookery:
     needs: [runner, changes, compile]
