@@ -188,6 +188,7 @@ def wsEchoRouter (origin : Option String := some "http://ws.test") : Http.Router
     onUnauthenticated := fun _ => .text "unauthorized\n" 401
     onForbidden := fun _ => .text "forbidden\n" 403 }
   let sub : Http.SubRouter Unit String Db.NoCmd String Unit := {
+    name := "sub"
     auth
     endpoints := [
       .ws "echo" (.get (.seg "ws")) .required none {}
@@ -199,7 +200,7 @@ def wsEchoRouter (origin : Option String := some "http://ws.test") : Http.Router
           | .text s => return .reply user [.text s!"{user}:{s}"]
           | .binary b => return .reply user [.binary b])
     ] }
-  Http.Router.of sub.mount
+  Http.Router.of [sub.mount]
 
 def endpointWsTests : List (String × Bool) :=
   let wsReq (hdrs : List (String × String)) : Http.Request :=
@@ -268,6 +269,7 @@ through `FeedCmd.post`; `watch` sends the rows committed since the cursor, whoev
 `docs/LIVE.md` shows this endpoint. -/
 def feedRouter : Http.Router FeedDb String FeedCmd :=
   let sub : Http.SubRouter FeedDb String FeedCmd := {
+    name := "sub"
     auth := { origin := some "http://ws.test" }
     endpoints := [
       .ws "feed" (.get (.seg "feed")) .anon none {}
@@ -297,7 +299,7 @@ def feedRouter : Http.Router FeedDb String FeedCmd :=
         (watch := some fun () () _ () cursor => do
           return feedMessages cursor (← feedAfter cursor))
     ] }
-  Http.Router.of sub.mount
+  Http.Router.of [sub.mount]
 
 def feedWsTests : List (String × Bool) :=
   let wsReq : Http.Request :=

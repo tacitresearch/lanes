@@ -335,11 +335,15 @@ private def Shell.wsClosed (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit :
 `Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
 `Driver`, `.call` and `.compute` off the core, live subscriptions and pulls on the live machine,
 each stream's source stepped on the core, and stateless `Endpoint.ws` WebSocket sessions. Fails
-closed at startup if any two mounted endpoints share a name (`Router.duplicateNames`). -/
+closed at startup if two sub-routers share a name (`Router.subRoutersDistinct`) or any two mounted
+endpoints do (`Router.duplicateNames`). -/
 def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E Cmd)
     (opts : RouterOptions C A := by exact {})
     (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none) : Site where
   start _ wake := do
+    unless router.subRoutersDistinct do
+      throw (IO.userError
+        s!"two sub-routers of one name in router: {", ".intercalate router.repeatedSubRouters}")
     let dups := router.duplicateNames
     unless dups.isEmpty do
       throw (IO.userError s!"duplicate endpoint names in router: {", ".intercalate dups}")

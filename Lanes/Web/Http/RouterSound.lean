@@ -105,46 +105,31 @@ theorem normalizeReq_strict (router : Router S E Cmd C A) (req : Request)
 
 /-- The endpoints of a mounted sub-router are its own, each erased by `SubRouter.mountEndpoint`. -/
 theorem _root_.Lanes.Http.SubRouter.mem_mount {U Env Cred : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred) (mountKey : String)
-    (ep : MountedEndpoint S E Cmd C A) :
-    ep ∈ sub.mount mountKey ↔ ∃ e ∈ sub.endpoints, sub.mountEndpoint mountKey e = ep :=
+    (sub : SubRouter S E Cmd U Env C A Cred) (ep : MountedEndpoint S E Cmd C A) :
+    ep ∈ sub.mount.endpoints ↔ ∃ e ∈ sub.endpoints, sub.mountEndpoint e = ep :=
   List.mem_map
 
-/-- **The endpoints after `Router.mount`** are the router's and the sub-router's, under the mount
-key `mount` gives them. For a fact about every endpoint, `forall_mem_mount` hides the key. -/
-theorem mem_mount {U Env Cred : Type} (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) (ep : MountedEndpoint S E Cmd C A) :
-    ep ∈ (router.mount sub).endpoints ↔
-      ep ∈ router.endpoints ∨ ∃ e ∈ sub.endpoints, sub.mountEndpoint
-        s!"{router.endpoints.length}:{"/" ++ "/".intercalate sub.prefixSegs}" e = ep := by
-  simp only [mount, List.mem_append, SubRouter.mem_mount]
+/-- **The endpoints of `Router.of subs`** are those of the sub-routers listed. For a fact about
+every endpoint, `forall_mem_of` takes it of each sub-router's. -/
+theorem mem_of (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
+    (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
+    (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool))
+    (ep : MountedEndpoint S E Cmd C A) :
+    ep ∈ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints ↔
+      ∃ sub ∈ subs, ep ∈ sub.endpoints :=
+  List.mem_flatMap
 
-/-- **A fact of every endpoint after `Router.mount`**, from the router's endpoints and from the
-sub-router's under any mount key: the key `mount` chose does not appear. -/
-theorem forall_mem_mount {U Env Cred : Type} (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) {P : MountedEndpoint S E Cmd C A → Prop}
-    (hrouter : ∀ ep ∈ router.endpoints, P ep)
-    (hsub : ∀ key, ∀ e ∈ sub.endpoints, P (sub.mountEndpoint key e)) :
-    ∀ ep ∈ (router.mount sub).endpoints, P ep := by
+/-- **A fact of every endpoint of `Router.of subs`**, from each sub-router's endpoints: no
+unfolding of `Router.of`, and no position in the list. -/
+theorem forall_mem_of {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+    {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
+    {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
+    {P : MountedEndpoint S E Cmd C A → Prop}
+    (hsubs : ∀ sub ∈ subs, ∀ ep ∈ sub.endpoints, P ep) :
+    ∀ ep ∈ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints, P ep := by
   intro ep hmem
-  rcases (mem_mount router sub ep).mp hmem with h | ⟨e, he, rfl⟩
-  · exact hrouter ep h
-  · exact hsub _ e he
-
-/-- `Router.mount` adds endpoints and changes no setting of the router. -/
-@[simp] theorem mount_trailingSlash {U Env Cred : Type} (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) :
-    (router.mount sub).trailingSlash = router.trailingSlash := rfl
-
-@[simp] theorem mount_cors {U Env Cred : Type} (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) : (router.mount sub).cors = router.cors := rfl
-
-@[simp] theorem mount_rateLimit {U Env Cred : Type} (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) :
-    (router.mount sub).rateLimit = router.rateLimit := rfl
-
-@[simp] theorem mount_proxy {U Env Cred : Type} (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) : (router.mount sub).proxy = router.proxy := rfl
+  obtain ⟨sub, hsub, hep⟩ := (mem_of ..).mp hmem
+  exact hsubs sub hsub ep hep
 
 /-- When no CORS preflight or trailing-slash redirect applies and `router.findEndpoint req` matches
 `(ep, prog)`, `router.decide req` runs `prog` wrapped in `router.cors` (if any). -/
@@ -887,10 +872,10 @@ under *any* `TrailingSlashPolicy` and *any* CORS configuration) bypasses shadowi
 directly to `ep`'s guarded handler. -/
 theorem decide_link {U Env Cred α β : Type}
     (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) (mountKey : String)
+    (sub : SubRouter S E Cmd U Env C A Cred)
     (ep : Endpoint S E Cmd U Env C A) (route : Route α β) (a : α) (req : Request)
     (hdisj : router.routesDisjoint = true)
-    (hmem : sub.mountEndpoint mountKey ep ∈ router.endpoints)
+    (hmem : sub.mountEndpoint ep ∈ router.endpoints)
     (hmethod : req.method = route.method)
     (hpath : req.path = (sub.under route).path.print a)
     (hnotOpt : route.method ≠ .options := by decide)
@@ -930,7 +915,7 @@ theorem decide_link {U Env Cred α β : Type}
     subPreflight?_none_of_ne_options router req hreqNotOpt
   have hstrip : Endpoint.stripPrefix sub.prefixSegs req.path = some (route.path.print a) :=
     (stripPrefix_eq_some sub.prefixSegs req.path (route.path.print a)).mpr (hpath.trans hprint)
-  have hrun : (sub.mountEndpoint mountKey ep).run router.proxy (router.normalizeReq req) =
+  have hrun : (sub.mountEndpoint ep).run router.proxy (router.normalizeReq req) =
       some ((guard sub.auth ep.auth ((ep.policy.or sub.defaultPolicy).getD {}) ep.authz
         sub.formatError (sub.auth.context router.proxy req sub.env) (sub.auth.extract req)
         (fn sub.formatError (sub.auth.context router.proxy req sub.env))).mapResponse
@@ -944,13 +929,13 @@ theorem decide_link {U Env Cred α β : Type}
 `route.method ≠ .options` and `Route.match?_link` so per-route proofs unfold directly to `handle`. -/
 theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E Cmd C A R]
     (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred) (mountKey : String)
+    (sub : SubRouter S E Cmd U Env C A Cred)
     (name : String) (route : Route α β) (access : Access U) (policy : Option RoutePolicy)
     (handle : α → β → Ctx Env → access.Cap → ReadRouteM.Of S E C A R)
     (hmethodOk : route.method = .get ∨ route.method = .head)
     (a : α) (req : Request)
     (hdisj : router.routesDisjoint = true)
-    (hmem : sub.mountEndpoint mountKey (Endpoint.read name route access policy handle hmethodOk) ∈
+    (hmem : sub.mountEndpoint (Endpoint.read name route access policy handle hmethodOk) ∈
       router.endpoints)
     (hmethod : req.method = route.method)
     (hpath : req.path = (sub.under route).path.print a) :
@@ -985,8 +970,64 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
     cases access.resolve auth with
     | ok _ => cases route.query.parse req.query <;> rfl
     | error err => rcases err with ⟨_, _⟩; rfl
-  exact router.decide_link sub mountKey _ route a req hdisj hmem hmethod hpath hnotOpt hmatch
+  exact router.decide_link sub _ route a req hdisj hmem hmethod hpath hnotOpt hmatch
+
+/-- The endpoints of `Router.of subs` are those of `subs`, and its sub-routers' names theirs, in
+the order listed. -/
+@[simp] theorem of_endpoints (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
+    (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
+    (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool)) :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints
+        = subs.flatMap (·.endpoints)
+      ∧ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).subRouters
+        = subs.map (·.name) := ⟨rfl, rfl⟩
+
+/-- What a server checks of a router before it starts, and `routesDisjoint` holds of: any two
+sub-routers listed have different names, so neither's rate limit counts in the other's bucket,
+whatever their prefixes and their order. -/
+theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A}
+    (h : router.subRoutersDistinct = true) : router.subRouters.Pairwise (· ≠ ·) := by
+  unfold subRoutersDistinct at h
+  generalize router.subRouters = names at h
+  induction names with
+  | nil => exact .nil
+  | cons name rest ih =>
+    simp only [distinctNames, Bool.and_eq_true, List.all_eq_true, bne_iff_ne, ne_eq] at h
+    exact .cons (fun b hb e => h.1 b hb e.symm) (ih h.2)
+
+/-- **Sub-routers of different names have different buckets**: in `Router.of subs` whose names
+are distinct, where each of `subs` holds its endpoints under its own name, as every
+`SubRouter.mount` does (`SubRouter.mount_subRouter`), no endpoint of one has the bucket key of an
+endpoint of another. -/
+theorem of_subRouter_ne {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+    {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
+    {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
+    (hown : ∀ sub ∈ subs, ∀ ep ∈ sub.endpoints, ep.subRouter = sub.name)
+    (hdistinct :
+      (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).subRoutersDistinct = true) :
+    subs.Pairwise fun a b => ∀ ea ∈ a.endpoints, ∀ eb ∈ b.endpoints, ea.subRouter ≠ eb.subRouter := by
+  have hnames : (subs.map (·.name)).Pairwise (· ≠ ·) := pairwise_of_subRoutersDistinct hdistinct
+  rw [List.pairwise_map] at hnames
+  have hmem : subs.Pairwise fun a b => a ∈ subs ∧ b ∈ subs ∧ a.name ≠ b.name :=
+    List.pairwise_iff_forall_sublist.mpr fun {a b} hab =>
+      ⟨hab.subset (by simp), hab.subset (by simp), List.pairwise_iff_forall_sublist.mp hnames hab⟩
+  exact hmem.imp fun {a b} ⟨ha, hb, hne⟩ ea hea eb heb h =>
+    hne ((hown a ha ea hea).symm.trans (h.trans (hown b hb eb heb)))
+
+theorem subRoutersDistinct_of_routesDisjoint {router : Router S E Cmd C A}
+    (h : router.routesDisjoint = true) : router.subRoutersDistinct = true := by
+  simp only [routesDisjoint, Bool.and_eq_true] at h
+  exact h.1.1
 
 end Router
+
+/-- Every endpoint of a sub-router mounted is under its name, whatever its prefix: its rate
+limit's bucket is the sub-router's. -/
+theorem SubRouter.mount_subRouter {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred) :
+    sub.mount.name = sub.name ∧ ∀ ep ∈ sub.mount.endpoints, ep.subRouter = sub.name := by
+  refine ⟨rfl, fun ep hep => ?_⟩
+  simp only [SubRouter.mount, List.mem_map] at hep
+  obtain ⟨_, _, rfl⟩ := hep
+  rfl
 
 end Lanes.Http

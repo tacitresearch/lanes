@@ -47,8 +47,7 @@ local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def counterRouter : Router WebCounterDb String (TxnM WebCounterDb String) :=
-  (Router.empty (S := WebCounterDb) (E := String) (Cmd := TxnM WebCounterDb String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.writeGet "counter" (.catchAllGet .root) .anon
           (some { csrf := false, securityHeaders := false })
           fun (_, segs) () _ () =>
@@ -58,7 +57,7 @@ def counterRouter : Router WebCounterDb String (TxnM WebCounterDb String) :=
               | .ok n => return .text s!"{n}"
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500 ] } :
-      SubRouter WebCounterDb String (TxnM WebCounterDb String) Unit)
+      SubRouter WebCounterDb String (TxnM WebCounterDb String) Unit)]
 
 def serveTest : Async (List (String × Bool)) := do
   let echo := Http.Site.respond fun r =>
@@ -111,8 +110,7 @@ def echoSlug : Route Slug Unit := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
 def slugRouter : Router Unit String (TxnM Unit String) :=
-  (Router.empty (S := Unit) (E := String) (Cmd := TxnM Unit String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.read "echo-slug" echoSlug .anon
           (some { csrf := false, securityHeaders := false })
           (fun slug () _ () => .done (.text slug.text)),
@@ -123,7 +121,7 @@ def slugRouter : Router Unit String (TxnM Unit String) :=
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500 ] } :
-      SubRouter Unit String (TxnM Unit String) Unit)
+      SubRouter Unit String (TxnM Unit String) Unit)]
 
 def muteBackend : Cores.Backend Unit String (TxnM Unit String) where
   State := Unit
@@ -191,8 +189,7 @@ def transferTxn (src dst amount : Nat) : TxnM BankDb String (Except String Nat) 
   return .ok (sb - amount)
 
 def bankRouter : Router BankDb String (TxnM BankDb String) :=
-  (Router.empty (S := BankDb) (E := String) (Cmd := TxnM BankDb String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.writeGet "account" (Route.get ("accounts" /> .slug)) .anon
           (some { csrf := false, securityHeaders := false })
           (fun k () _ () =>
@@ -216,7 +213,7 @@ def bankRouter : Router BankDb String (TxnM BankDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | _, _, _ => .done (.text "bad" 400))] } :
-      SubRouter BankDb String (TxnM BankDb String) Unit)
+      SubRouter BankDb String (TxnM BankDb String) Unit)]
 
 def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
@@ -267,11 +264,12 @@ def prepareTest : Async (List (String × Bool)) := do
 
 /-- Every request's route waits off the core (`.call`), then answers `worked`. -/
 def workRouter : Router Unit String (TxnM Unit String) Unit Unit :=
-  Router.empty.mount (U := Unit) {
+  Router.of [SubRouter.mount (U := Unit) {
+    name := "main"
     endpoints := [
       Endpoint.read "work" (.catchAllGet .root) .anon
         (some { csrf := false, securityHeaders := false })
-        fun _ () _ () => .call () 5000 fun _ => .done (.text "worked") ] }
+        fun _ () _ () => .call () 5000 fun _ => .done (.text "worked") ] }]
 
 /-- A route's work in IO runs for at most `offload_max` requests at once, each on a thread of its
 own: one more is answered `503` before its work begins, and once one is done the next is taken. -/

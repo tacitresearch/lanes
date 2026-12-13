@@ -119,7 +119,7 @@ def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Ty
     match ep.rateLimit with
     | none => (none, lb)
     | some rl =>
-      let bucketKey := ep.bucketKey
+      let bucketKey := ep.subRouter
       let tab := lb.subRateLimitTables[bucketKey]?.getD {}
       let (lim?, tab') := rl.check lb.router.proxy tab req
       (lim?.map (Cors.applyOpt ep.cors req),

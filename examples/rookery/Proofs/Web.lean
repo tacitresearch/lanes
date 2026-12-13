@@ -21,7 +21,7 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
   have hauth := hprot ep hmem r hr hmatch
   refine ⟨hauth, ?_⟩
   have hnorm : (Web.router config s).normalizeReq req = req := by
-    simp [Web.router, Router.normalizeReq, Router.mount, Router.empty, TrailingSlashPolicy.normalize]
+    simp [Web.router, Router.normalizeReq, Router.of, TrailingSlashPolicy.normalize]
   have hbrowser' : (Web.browserAuth s).verify (r.arrived_ms / 1000) r = none := by
     rcases hr with rfl | ⟨_, rfl⟩
     · simpa [hnorm] using hbrowser
@@ -30,7 +30,7 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
     rcases hr with rfl | ⟨_, rfl⟩
     · simpa [hnorm] using hapi
     · simpa [hnorm, Web.apiAuthScheme, Web.bearer?, Request.header?, Request.headerValues] using hapi
-  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, List.mem_map] at hmem
   rcases hmem with ⟨ep', _, rfl⟩ | ⟨ep', _, rfl⟩
   · unfold SubRouter.mountEndpoint; dsimp only; unfold AuthScheme.verifyOk AuthScheme.extract; rw [hbrowser']; rfl
@@ -47,7 +47,7 @@ theorem router_protected (config : Config) (s : Web.Settings) :
     ∀ ep ∈ (Web.router config s).endpoints, ep.auth = .required ↔
       ep.name ∈ ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow",
         "unfollow", "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"] := by
-  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map]
   rintro _ (⟨ep, hep, rfl⟩ | ⟨ep, hep, rfl⟩) <;>
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hep <;>
@@ -94,10 +94,10 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
   rw [browserAuth_authenticate_eq_extract] at hfail
   refine Router.forall_mutating_routes (Web.router config s) req hmut fun ep hmem hmatch => ?_
   have hnorm : (Web.router config s).normalizeReq req = req := by
-    simp [Web.router, Router.normalizeReq, Router.mount, Router.empty, TrailingSlashPolicy.normalize]
+    simp [Web.router, Router.normalizeReq, Router.of, TrailingSlashPolicy.normalize]
   rw [hnorm] at hmatch ⊢
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map] at hmem
   rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', _, rfl⟩
   · dsimp only at hmatch ⊢
@@ -113,11 +113,10 @@ theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Re
 
 private theorem mounted_run_commandsHold {U Env : Type}
     (sub : SubRouter RookeryDb RookeryError Cmd U Env)
-    (mountKey : String)
     (ep : Endpoint RookeryDb RookeryError Cmd U Env)
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
     {r : Http.Request} {eff : RouteM RookeryDb RookeryError Cmd (RouteResult RookeryDb RookeryError Cmd Empty Empty)}
-    (hrun : (sub.mountEndpoint mountKey ep).run {} r = some eff)
+    (hrun : (sub.mountEndpoint ep).run {} r = some eff)
     (hfn : ∀ rest fn ctx auth',
       Http.Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
       (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
@@ -167,7 +166,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
   obtain ⟨rest, hstripReq⟩ := Option.isSome_iff_exists.mp hapi
   have hpathReq : req.path = "api" :: rest := (stripPrefix_eq_some ["api"] req.path rest).mp hstripReq
   have hnorm : (Web.router config s).normalizeReq req = req := by
-    simp [Web.router, Router.normalizeReq, Router.mount, Router.empty, TrailingSlashPolicy.normalize]
+    simp [Web.router, Router.normalizeReq, Router.of, TrailingSlashPolicy.normalize]
   have hproxy : (Web.router config s).proxy = {} := rfl
   refine Router.commands_allowed (Web.router config s) req (fun c => c.name = a.user.name)
     fun ep hmem eff hrun => ?_
@@ -177,10 +176,10 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
       ep.run {} r = some eff →
       RouteM.CommandsHold (fun c => c.name = a.user.name) eff := by
     intro r hrpath hrauth hrun'
-    simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+    simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
       SubRouter.mount, List.mem_map] at hmem
     rcases hmem with ⟨ep', hep', rfl⟩ | ⟨ep', hep', rfl⟩
-    · refine mounted_run_commandsHold (Web.browserSubRouter config s) _ ep' _ hrun'
+    · refine mounted_run_commandsHold (Web.browserSubRouter config s) ep' _ hrun'
         fun rest' fn ctx auth' hst _ hm => ?_
       have hrst : rest' = "api" :: rest := by
         simpa [Web.browserSubRouter, Endpoint.stripPrefix, hrpath] using hst.symm
@@ -202,7 +201,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
       · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.unfollow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
       · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-    · refine mounted_run_commandsHold (Web.apiSubRouter config s) _ ep' _ hrun'
+    · refine mounted_run_commandsHold (Web.apiSubRouter config s) ep' _ hrun'
         fun rest' fn ctx auth' _ hdb hm => ?_
       have hauth' : auth' = some a := (hdb rfl).trans hrauth
       subst hauth'
@@ -233,14 +232,14 @@ private theorem router_subPreflight_none (config : Config) (s : Web.Settings) (r
   unfold Router.subPreflight?
   rw [List.findSome?_eq_none_iff]
   intro ep hmem
-  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map] at hmem
   rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> simp
 
 private theorem router_endpoint_rateLimit_none (config : Config) (s : Web.Settings)
     {ep : MountedEndpoint RookeryDb RookeryError Cmd}
     (hmem : ep ∈ (Web.router config s).endpoints) : ep.rateLimit = none := by
-  simp only [Web.router, Router.mount, Router.empty, List.nil_append, List.mem_append,
+  simp only [Web.router, Router.of, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append,
     Web.browserSubRouter, Web.apiSubRouter, SubRouter.mount, SubRouter.mountEndpoint, List.mem_map] at hmem
   rcases hmem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
 
@@ -389,12 +388,12 @@ private theorem read_run_congr {U Env β : Type} {access : Access U}
 `GET` of the route alike, whatever else differs, when for whoever the request authenticates as the
 handler asks no live query and each query it asks has the same outcome on both databases. -/
 private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cred α β : Type}
-    (sub : SubRouter RookeryDb RookeryError Cmd U Env Empty Empty Cred) (mountKey name : String)
+    (sub : SubRouter RookeryDb RookeryError Cmd U Env Empty Empty Cred) (name : String)
     (route : Route α β) (access : Access U) (policy : Option RoutePolicy)
     (handle : α → β → Ctx Env → access.Cap → ReadRouteM RookeryDb RookeryError Http.Response)
     (hmethodOk : route.method = .get ∨ route.method = .head)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (a : α) (req : Http.Request)
-    (hmem : sub.mountEndpoint mountKey (.read name route access policy handle hmethodOk) ∈
+    (hmem : sub.mountEndpoint (.read name route access policy handle hmethodOk) ∈
       (Web.router config s).endpoints)
     (hpure : sub.auth.resolve.isDb = false)
     (hget : route.method = .get) (hmethod : req.method = route.method)
@@ -423,7 +422,7 @@ private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cr
   change (arriving lb₁.now_ms req).method = _ at hpm
   change (arriving lb₁.now_ms req).path = _ at hpp
   generalize arriving lb₁.now_ms req = preq at hhandle hpm hpp ⊢
-  have hdecide := (Web.router config s).decide_read_link sub mountKey name route access policy handle
+  have hdecide := (Web.router config s).decide_read_link sub name route access policy handle
     hmethodOk a preq (router_routesDisjoint config s) hmem (hpm.trans hget.symm) (hpp.trans hpath)
   rw [hdecide, show (Web.router config s).cors = none from rfl,
     show (Web.router config s).proxy = {} from rfl]
@@ -493,12 +492,11 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hmem : (Web.browserSubRouter config s).mountEndpoint "0:/"
+  have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile" Web.Routes.profile .optional (some (Web.browserPolicy s)) Web.profileHandle) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_left _ (List.mem_append_right _
-      (List.mem_map_of_mem (by simp [Web.browserSubRouter])))
-  refine read_confidential config s _ _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
+    List.mem_append_left _ (List.mem_map_of_mem (by simp [Web.browserSubRouter]))
+  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
     hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun _ cursor? _ _ _ => ?_
   dsimp only [Web.profileHandle, AuthScheme.context, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
@@ -606,15 +604,14 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
       lb₁.db.sessions.get me.user.session = lb₂.db.sessions.get me.user.session ∧
         SameTimeline me.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hmem : (Web.browserSubRouter config s).mountEndpoint "0:/"
+  have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "timeline" Web.Routes.timeline .required (some (Web.browserPolicy s)) fun () cursor? ctx me =>
         RouteM.withQuery
           (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
           fun res => return Web.renderTimelineFragment ctx.env.settings (Web.viewer me) res) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_left _ (List.mem_append_right _
-      (List.mem_map_of_mem (by simp [Web.browserSubRouter])))
-  refine read_confidential config s _ _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
+    List.mem_append_left _ (List.mem_map_of_mem (by simp [Web.browserSubRouter]))
+  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
     hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun auth cursor? me hauth hres => ?_
   cases auth with
   | none => cases hres
@@ -655,14 +652,13 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
       lb₁.db.members.get me.user.name.val = lb₂.db.members.get me.user.name.val ∧
         SameTimeline me.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hmem : ∃ key, (Web.apiSubRouter config s).mountEndpoint key
+  have hmem : (Web.apiSubRouter config s).mountEndpoint
       (.read "api-timeline" Web.Routes.apiTimeline .required none fun () cursor? ctx me => do
         let out ← RouteM.runQuery
           (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
         return Web.onApiOutcome Web.feedJson out) ∈ (Web.router config s).endpoints :=
-    ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨0, rfl⟩))⟩
-  obtain ⟨key, hmem⟩ := hmem
-  refine read_confidential config s _ _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
+    List.mem_append_right _ (List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨0, rfl⟩)))
+  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
     hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun auth cursor? me hauth hres => ?_
   cases auth with
   | none => cases hres
@@ -700,7 +696,7 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hmem : ∃ key, (Web.apiSubRouter config s).mountEndpoint key
+  have hmem : (Web.apiSubRouter config s).mountEndpoint
       (.read "api-profile" Web.Routes.apiProfile .anon none fun whom cursor? ctx () => do
         match Name.ofString? whom.text with
         | none => return Web.jsonError "no such account" 404
@@ -708,9 +704,8 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
           let out ← RouteM.runQuery (profileQuery ctx.env.config name.val cursor?)
           return Web.onApiOutcome (fun (_, posts) => Web.feedJson posts) out) ∈
       (Web.router config s).endpoints :=
-    ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨5, rfl⟩))⟩
-  obtain ⟨key, hmem⟩ := hmem
-  refine read_confidential config s _ _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
+    List.mem_append_right _ (List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨5, rfl⟩)))
+  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
     hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun _ cursor? _ _ _ => ?_
   dsimp only [AuthScheme.context, Web.apiSubRouter]
   cases hn : Name.ofString? slug.text with
@@ -746,7 +741,7 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hmem : (Web.browserSubRouter config s).mountEndpoint "0:/"
+  have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile-posts" Web.Routes.profilePosts .anon (some (Web.browserPolicy s))
         fun whom cursor? ctx () => do
           match Name.ofString? whom.text with
@@ -756,9 +751,8 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
               | .ok posts => return Web.fragment (Web.Feed posts)
               | .error _ => return Web.unavailable) ∈
       (Web.router config s).endpoints :=
-    List.mem_append_left _ (List.mem_append_right _
-      (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨14, rfl⟩)))
-  refine read_confidential config s _ _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
+    List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨14, rfl⟩))
+  refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
     hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun _ cursor? _ _ _ => ?_
   dsimp only [AuthScheme.context, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with

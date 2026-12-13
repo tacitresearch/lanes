@@ -28,8 +28,7 @@ local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
-  (Router.empty (S := PgStoreDb) (E := String) (Cmd := TxnM PgStoreDb String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.writeGet "add" (Route.get (.seg "add")) .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
@@ -58,11 +57,10 @@ def asksRouter : Router PgStoreDb String (TxnM PgStoreDb String) :=
             | .ok s => return .text s
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)
+      SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)]
 
 def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb String (TxnM PgStoreDb String) :=
-  (Router.empty (S := PgStoreDb) (E := String) (Cmd := TxnM PgStoreDb String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.writeGet "ids" (Route.get (.seg "ids")) .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
@@ -77,7 +75,7 @@ def givesRouter (txn : TxnM PgStoreDb String (List Int64)) : Router PgStoreDb St
             | .ok xs => return .text s!"{xs}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)
+      SubRouter PgStoreDb String (TxnM PgStoreDb String) Unit)]
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }

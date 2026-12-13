@@ -23,7 +23,7 @@ Commands (the top-level write transactions):
   - GET `/count` (`count`): no login required
   - POST `/increment` (`increment`): no login required
   - GET `/style.css` (`assets`): no login required
-  - Auth scheme in `{{Name}}.Web.router`: none (no request is logged in)
+  - Auth scheme in `{{Name}}.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
 - `{{Name}}.within_always`: **The count never passes the limit.** In every state `Check.Service.model` reaches of any …
@@ -107,7 +107,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (db : {{Name}}.{{Name}}Db),
     have lb :=
-      Lanes.Http.Loopback.ofSchema Lanes.Http.Router.empty
+      Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of List.nil)
         (fun {β} c ↦
           {{Name}}.Web.count_shows.match_1
             (fun c ↦ Lanes.Db.TxnM {{Name}}.{{Name}}Db {{Name}}.{{Name}}Error β) c)

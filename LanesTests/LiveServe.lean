@@ -65,8 +65,7 @@ local instance {S E : Type} [Db.DbState S] : Lanes.CmdKind (Db.TxnM S E) where
   cmdKind _ := "txn"
 
 def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
-  (Router.empty (S := LiveNotesDb) (E := String) (Cmd := TxnM LiveNotesDb String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.read "note" (Route.get ("notes" /> .slug)) .anon
           (some { csrf := false, securityHeaders := false })
           (fun n () ctx () =>
@@ -99,7 +98,7 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
               | .aborted e | .unknown e => return .text e 500
               | .failed e => return .text e.describe 500
             | none => .done (.text "not found\n" 404))] } :
-      SubRouter LiveNotesDb String (TxnM LiveNotesDb String) Unit)
+      SubRouter LiveNotesDb String (TxnM LiveNotesDb String) Unit)]
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 

@@ -37,14 +37,15 @@ def renderResult : Db.Outcome String A → Response
   | .unknown _ => .text "unknown\n" 504
 
 def router : Router Unit String CoreCmd :=
-  Router.empty.mount (U := Unit) {
+  Router.of [SubRouter.mount (U := Unit) {
+    name := "main"
     endpoints := [
       Endpoint.writeGet "commit" (Route.get (.seg "commit")) .anon
         (some { csrf := false, securityHeaders := false })
         (fun _ _ _ () => .txn (.call true) fun o => .done (renderResult o)),
       Endpoint.writeGet "abort" (Route.get (.seg "abort")) .anon
         (some { csrf := false, securityHeaders := false })
-        (fun _ _ _ () => .txn (.call false) fun o => .done (renderResult o))] }
+        (fun _ _ _ () => .txn (.call false) fun o => .done (renderResult o))] }]
 
 /-- What a core serves that answers nothing itself: `enter` takes each request, and a pull is
 given an empty part. -/
@@ -66,11 +67,12 @@ def appOf (make : Cores.Place → IO Cores.Served) : Site where
 
 /-- Every request's route waits off the core (`.call`), then answers `ok`. -/
 def holdRouter : Router Unit String CoreCmd Unit Unit :=
-  Router.empty.mount (U := Unit) {
+  Router.of [SubRouter.mount (U := Unit) {
+    name := "main"
     endpoints := [
       Endpoint.read "hold" (.catchAllGet .root) .anon
         (some { csrf := false, securityHeaders := false })
-        fun _ () _ () => .call () 5000 fun _ => .done (.text "ok\n") ] }
+        fun _ () _ () => .call () 5000 fun _ => .done (.text "ok\n") ] }]
 
 def answer (r : Except IO.Error Response) : Option (Nat × String) :=
   r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
@@ -823,6 +825,7 @@ uniformly and recording real `Ops` access logs and metrics for HTTP and streams.
 def appServeLive : IO (List (String × Bool)) := do
   let logged ← IO.mkRef (#[] : Array String)
   let sub : SubRouter Unit String (fun α => Unit → α) Unit Unit String String := {
+    name := "sub"
     prefixSegs := []
     auth := { origin := some "https://eff.example" }
     cors := some { origins := .allowList ["https://eff.example"] }
@@ -856,7 +859,7 @@ def appServeLive : IO (List (String × Bool)) := do
               else .done } ]
   }
   let effRouter : Router Unit String (fun α => Unit → α) String String :=
-    { endpoints := sub.mount }
+    Router.of [sub.mount]
   let backend : Cores.Backend Unit String (fun α => Unit → α) := {
     State := Unit
     openCore := fun _ => pure ()
@@ -914,6 +917,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     pure ok
   -- 2. Request.peerAddr populated on real TCP + SubRouter.rateLimit enforced on .pure routes
   let rlSub : SubRouter Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) Unit := {
+    name := "rl"
     prefixSegs := ["rl"]
     rateLimit := some {
       config := { bucket := { count := 2, period_ms := 60000, burst := 2 }, keys_max := 16, sweep_ms := 60000 }
@@ -944,6 +948,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         | _ => .error "expected row"
       eval := fun _ => none }) .pure
   let dbSub : SubRouter Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) Unit := {
+    name := "db"
     endpoints := [
       Endpoint.write "put" (.post ("kv" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () ctx () => do
@@ -957,7 +962,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     ]
   }
   let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
-    { endpoints := rlSub.mount ++ dbSub.mount }
+    Router.of [rlSub.mount, dbSub.mount]
   let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id)
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port

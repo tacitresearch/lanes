@@ -455,6 +455,7 @@ def claimTests : List (String × Bool) :=
 def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
   let openPolicy : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let rootSub : Http.SubRouter OAuthDummyDb String OAuthCmd Unit Unit OAuth.Call OAuth.CallReply := {
+    name := "root"
     endpoints := [
       Http.Endpoint.read "root" (Http.Route.get .root) .anon openPolicy
         (fun () () _ () => .done (Http.Response.text "who?" 401))
@@ -465,7 +466,15 @@ def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd
     (onSignedIn := fun _ id _ =>
       .done (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
         name={(id.name.map (·.val)).getD "-"}"))
-  (Http.Router.empty.mount rootSub).mount authSub
+  Http.Router.of [rootSub.mount, authSub.mount]
+
+/-- Two sign-ins at two prefixes are two sub-routers of two names, as their endpoints' names are
+two: a router takes both. -/
+def twoSignIns (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
+  let signIn (prefixSegs : List String) (clean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg) :=
+    OAuth.subRouter cfg prefixSegs clean (claimState := OAuthCmd.claimState)
+      (onSignedIn := fun _ _ _ => .done (Http.Response.text "in"))
+  Http.Router.of [(signIn ["sign-in"] (by decide)).mount, (signIn ["admin", "sign-in"] (by decide)).mount]
 
 def edgeTests : List (String × Bool) :=
   let r : Request := {
@@ -480,6 +489,10 @@ def edgeTests : List (String × Bool) :=
         && matched { r with method := .post } == none
         && matched { method := .get, path := ["login", "id"] } == none
         && matched { method := .get, path := ["sign-in"] } == none),
+    ("oauth edge: two sign-ins at two prefixes are two sub-routers of two names, and a router takes both",
+      let two := twoSignIns { providers := [(oidc, client)], key }
+      two.subRouters == ["sign-in", "admin.sign-in"] && two.subRoutersDistinct && two.routesDisjoint
+        && rtr.subRouters == ["root", "sign-in"] && rtr.routesDisjoint),
     ("oauth edge: the redirect sets a __Host- cookie, HttpOnly, Lax, Secure, and over plain HTTP no prefix",
       let response := beginResponse "lanes-sign-in" true {} "https://x" "v"
       response.status == 302 && response.headers.contains ("location", "https://x")

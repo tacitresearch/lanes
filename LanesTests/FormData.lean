@@ -54,15 +54,14 @@ def uploadRoute : Route Unit := Route.post (.seg "upload")
 
 /-- Answers a form with its text fields and the name, type and size of its file. -/
 def formRouter : Http.Router Unit String (Db.TxnM Unit String) :=
-  (Http.Router.empty (S := Unit) (E := String) (Cmd := Db.TxnM Unit String)).mount
-    ({ endpoints := [
+  Http.Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Http.Endpoint.write "upload" uploadRoute .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () ctx () =>
             let file := (ctx.request.file? "upload").map fun p =>
               s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
             .done (.text s!"{ctx.request.form} {file}"))] } :
-      Http.SubRouter Unit String (Db.TxnM Unit String) Unit)
+      Http.SubRouter Unit String (Db.TxnM Unit String) Unit)]
 
 def tests : List (String × Bool) :=
   let chromeParts := parse {} chromeBoundary chrome

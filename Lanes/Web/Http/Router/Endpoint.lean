@@ -7,7 +7,7 @@ module
 public import Lanes.Web.Http.Router.Policy
 public import Lanes.Web.Http.Router.WebSocket
 
-/-! Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`, `ws`), mounted `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` with `route`, `decide`, and decidable `routesDisjoint`. -/
+/-! Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`, `ws`), named `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` built from them by `Router.of`, with `route`, `decide`, and decidable `routesDisjoint`. -/
 
 @[expose] public section
 
@@ -272,12 +272,15 @@ theorem static_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
 
 end Endpoint
 
-/-- A mounted sub-router owning its path prefix, `AuthScheme` (including pure or DB-backed
-`AuthResolver`), `defaultPolicy`, `Cors`, `RateLimit`, middleware, error formatter, typed user `U`,
-and optional app-level environment `Env` (defaulting to `Unit`, exposed as `ctx.env`). -/
+/-- A sub-router: a named group of endpoints owning its path prefix, `AuthScheme` (including pure
+or DB-backed `AuthResolver`), `defaultPolicy`, `Cors`, `RateLimit`, middleware, error formatter,
+typed user `U`, and optional app-level environment `Env` (defaulting to `Unit`, exposed as
+`ctx.env`). Its `name` is its identity in a router, whatever its prefix and wherever it is listed:
+its rate limit's bucket is kept under it, and `Router.of` takes no two sub-routers of one name. -/
 structure SubRouter (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty)
     (Cred : Type := U) : Type (max 1 v) where
+  name : String
   prefixSegs : List String := []
   prefixClean : ∀ s ∈ prefixSegs, Segment.Clean s := by decide
   auth : AuthScheme S U E Cred := by exact {}
@@ -317,8 +320,8 @@ distinct user and credential types. -/
 structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   name : String
-  prefixSegs : List String
-  mountKey : String := ""
+  /-- The name of the sub-router it is an endpoint of, which its rate limit's bucket is kept under. -/
+  subRouter : String
   method : Method
   allowHead : Bool := true
   auth : AuthMode := .required
@@ -383,12 +386,6 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
 
 namespace MountedEndpoint
 
-/-- Bucket table key isolating rate limits across distinct `Router.mount` calls even when two
-sub-routers share `prefixSegs`. -/
-def bucketKey {S E : Type} [DbState S] {Cmd : Type → Type v}
-    {C A : Type} (ep : MountedEndpoint S E Cmd C A) : String :=
-  if ep.mountKey.isEmpty then "/" ++ "/".intercalate ep.prefixSegs else ep.mountKey
-
 /-- Computable check that two mounted endpoints cannot match the same HTTP method and URL path. -/
 def disjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (e₁ e₂ : MountedEndpoint S E Cmd C A) : Bool :=
@@ -428,7 +425,6 @@ private theorem accepts_prepend_of_stripPrefix (pre segs rest : List String) (pa
 auth, CSRF, AuthZ, and URL pattern invariants once. -/
 @[simp] def SubRouter.mountEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
     (sub : SubRouter S E Cmd U Env C A Cred)
-    (mountKey : String)
     (ep : Endpoint S E Cmd U Env C A) :
     MountedEndpoint S E Cmd C A :=
   let subReq (req : Request) : Option Request :=
@@ -439,8 +435,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
     Cors.applyOpt sub.cors req (sub.middleware req resp)
   let effPolicy : RoutePolicy := (ep.policy.or sub.defaultPolicy).getD {}
   { name := ep.name
-    prefixSegs := sub.prefixSegs
-    mountKey := mountKey
+    subRouter := sub.name
     method := ep.method
     allowHead := ep.allowHead
     auth := ep.auth
@@ -604,19 +599,27 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
               rw [hunk why]
               rfl }
 
+/-- A sub-router as a router holds it: its name, and its endpoints with `U`, `Cred` and `Env`
+erased, so one list holds sub-routers of different user types. -/
+structure Mounted (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
+    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  name : String
+  endpoints : List (MountedEndpoint S E Cmd C A)
+
 /-- Erase `U`, `Cred`, and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ
-enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint. -/
+enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint: what
+`Router.of` takes a list of. -/
 def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred)
-    (mountKey : String := "/" ++ "/".intercalate sub.prefixSegs) :
-    List (MountedEndpoint S E Cmd C A) :=
-  sub.endpoints.map (sub.mountEndpoint mountKey)
+    (sub : SubRouter S E Cmd U Env C A Cred) : Mounted S E Cmd C A :=
+  { name := sub.name, endpoints := sub.endpoints.map sub.mountEndpoint }
 
 /-- Unified application router composed from mounted `SubRouter`s, with trusted-proxy resolution,
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
 `404`, and automatic `405 Method Not Allowed` (`Allow`). -/
 structure Router (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  /-- The names of its sub-routers, in the order listed. -/
+  subRouters : List String := []
   endpoints : List (MountedEndpoint S E Cmd C A) := []
   proxy : TrustedProxyConfig := {}
   trailingSlash : TrailingSlashPolicy := .strict
@@ -645,46 +648,39 @@ def prepareRequest (req : Request) : Request :=
   let req := req.parseMultipart
   { req with method := Form.overrideMethod req }
 
-def empty {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (proxy : TrustedProxyConfig := {})
-    (trailingSlash : TrailingSlashPolicy := .strict)
-    (cors : Option Cors.Config := none)
-    (rateLimit : Option RateLimitPolicy := none)
-    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
-  { endpoints := [], proxy, trailingSlash, cors, rateLimit, liveCheckSession }
-
-/-- Build a `Router` directly from a list of mounted endpoints (or `SubRouter.mount` lists). -/
+/-- The router of `subs`, each a sub-router mounted (`Router.of [browser.mount, api.mount]`),
+tried in the order listed: the one way to build a router. An application of one group of routes
+gives one sub-router, and a binary that serves no route gives none. Two sub-routers of one name
+would count their rate limits in one bucket, so a server refuses to start on them
+(`subRoutersDistinct`), and `routesDisjoint` is false of them. `Http.Loopback` runs any router:
+a test of a router asserts `routesDisjoint` of it. -/
 def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (endpoints : List (MountedEndpoint S E Cmd C A))
+    (subs : List (Mounted S E Cmd C A))
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
     (cors : Option Cors.Config := none)
     (rateLimit : Option RateLimitPolicy := none)
     (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
-  { endpoints, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
+  { subRouters := subs.map (·.name), endpoints := subs.flatMap (·.endpoints)
+    proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
-/-- Build a single-router `Router` directly from a `List Endpoint` (with `U = Env = Cred = Unit`
-and optional `auth`), without declaring an intermediate `SubRouter`. For routes with custom user,
-environment, or credential types, use `SubRouter` and `Router.of sub.mount`. -/
-def ofEndpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (endpoints : List (Endpoint S E Cmd Unit Unit C A))
-    (auth : AuthScheme S Unit E Unit := {})
-    (defaultPolicy : RoutePolicy := {})
-    (cors : Option Cors.Config := none)
-    (rateLimit : Option RateLimitPolicy := none)
-    (proxy : TrustedProxyConfig := {})
-    (trailingSlash : TrailingSlashPolicy := .strict)
-    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
-  Router.of
-    ({ auth, env := (), endpoints, defaultPolicy, cors, rateLimit } :
-      SubRouter S E Cmd Unit Unit C A Unit).mount
-    (proxy := proxy) (trailingSlash := trailingSlash) (liveCheckSession := liveCheckSession)
+/-- Whether no two of `names` are one. -/
+def distinctNames : List String → Bool
+  | [] => true
+  | name :: rest => rest.all (· != name) && distinctNames rest
 
-def mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
-    (router : Router S E Cmd C A) (sub : SubRouter S E Cmd U Env C A Cred) :
-    Router S E Cmd C A :=
-  let tag := s!"{router.endpoints.length}:{"/" ++ "/".intercalate sub.prefixSegs}"
-  { router with endpoints := router.endpoints ++ sub.mount tag }
+/-- The names more than one sub-router of `router` has, each once: what a server that does not
+start says. -/
+def repeatedSubRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) : List String :=
+  (router.subRouters.filter fun name => 1 < router.subRouters.count name).eraseDups
+
+/-- Whether no two sub-routers of `router` have one name: each sub-router's rate limit then has a
+bucket of its own, whatever the prefixes and the order listed. Checked at server startup, which
+fails closed. -/
+def subRoutersDistinct {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (router : Router S E Cmd C A) : Bool :=
+  distinctNames router.subRouters
 
 /-- Duplicate endpoint names in `router`, if any. Checked at server startup so ambiguous metric
 or route names fail closed. -/
@@ -698,11 +694,13 @@ def duplicateNames {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
         (ep.name :: seen, dups)
   dups
 
-/-- Computable check that no two endpoints in `router` share a `name` or can shadow one another on
-any HTTP method and URL path. Discharged by `rfl` or `decide` on concrete routers. -/
+/-- Computable check that no two sub-routers of `router` share a name, and no two endpoints share
+a `name` or can shadow one another on any HTTP method and URL path. Discharged by `rfl` or
+`decide` on concrete routers. -/
 def routesDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) : Bool :=
-  router.duplicateNames.isEmpty && MountedEndpoint.pairwiseDisjoint router.endpoints
+  router.subRoutersDistinct && router.duplicateNames.isEmpty
+    && MountedEndpoint.pairwiseDisjoint router.endpoints
 
 /-- Normalize a request's path according to `router.trailingSlash`. -/
 def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}

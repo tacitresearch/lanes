@@ -255,7 +255,7 @@ private def routesOf (c : Name) (sub : Bool) : MetaM (Option (List RouteLine)) :
   Meta.forallTelescope info.type fun args _ => do
     let router := mkAppN (← mkConstWithLevelParams c) args
     let endpoints ← if sub then
-        some <$> Meta.mkAppM `Lanes.Http.SubRouter.mount #[router, mkStrLit ""]
+        field? (← Meta.mkAppM `Lanes.Http.SubRouter.mount #[router]) `endpoints
       else field? router `endpoints
     let some endpoints := endpoints | return none
     let some elems ← listOf 4096 endpoints | return none
@@ -265,7 +265,7 @@ private def routesOf (c : Name) (sub : Bool) : MetaM (Option (List RouteLine)) :
 term: a definition's name, or the default scheme, which logs no request in. -/
 private def authSchemes (env : Environment) (value : Expr) : IO (List String) := do
   let found ← IO.mkRef (#[] : Array String)
-  let builders := [`Lanes.Http.SubRouter.mk, `Lanes.Http.Router.ofEndpoints]
+  let builders := [`Lanes.Http.SubRouter.mk]
   let rec stripLambdas : Expr → Expr
     | .lam _ _ body _ => stripLambdas body
     | .mdata _ inner => stripLambdas inner

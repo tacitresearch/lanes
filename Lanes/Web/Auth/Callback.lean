@@ -251,6 +251,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (cfg : SignIn.Config)
     (prefixSegs : List String := ["sign-in"])
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
+    (name : String := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs)
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
     (onSignedIn : String → Identity → Http.Ctx Unit →
@@ -261,7 +262,8 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
   let baseName := if prefixSegs.isEmpty then cfg.pathPrefix else ".".intercalate prefixSegs
   let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
-  { prefixSegs
+  { name
+    prefixSegs
     prefixClean
     endpoints := [
       Http.Endpoint.read s!"{baseName}.begin" (Http.Route.get .slug) .anon policy

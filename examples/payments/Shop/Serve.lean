@@ -78,7 +78,7 @@ def runCli (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
 /-- Entry point shared by `Main` and live operational tests:
 - `shop cli ...` runs one-shot commands/queries via `App.withStore`;
 - `shop --worker-only [port]` runs background workers, pruners, and ops endpoints with zero public
-  routes (`Http.Router.empty`);
+  routes (`Http.Router.of []`);
 - `shop [port]` runs the full HTTP server + workers + pruners. -/
 def run (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
     (out : String → IO Unit := IO.println) : IO UInt32 :=
@@ -86,7 +86,7 @@ def run (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
   | "cli" :: rest => runCli cfg rest out
   | _ =>
     if args.contains "--worker-only" then
-      App.run { cfg with router := fun _ => Http.Router.empty } (args.filter (· != "--worker-only"))
+      App.run { cfg with router := fun _ => Http.Router.of [] } (args.filter (· != "--worker-only"))
     else
       App.run cfg args
 

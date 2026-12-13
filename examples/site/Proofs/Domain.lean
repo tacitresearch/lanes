@@ -26,8 +26,8 @@ theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request
   have hnorm : (router keys origin).normalizeReq req = req := by
     simp [router, Router.of, Router.normalizeReq, TrailingSlashPolicy.normalize]
   rw [hnorm] at hmatch ⊢
-  simp only [router, Router.of, subRouter, SubRouter.mount,
-    List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
+  simp only [router, Router.of, subRouter, SubRouter.mount, List.flatMap_cons, List.flatMap_nil,
+    List.append_nil, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   rcases hmem with rfl | rfl | rfl | rfl | rfl
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.home, Route.get, hne] at hmatch

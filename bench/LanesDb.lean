@@ -90,6 +90,7 @@ def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
 def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let sub : Http.SubRouter BenchDb String BenchCmd := {
+    name := "bench"
     endpoints := [
       .writeGet "hello" helloRoute .anon p (fun () () _ () => do
         return renderOutcome (← Http.RouteM.runCmd .hello)),
@@ -104,7 +105,7 @@ def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
         return renderOutcome (← Http.RouteM.runCmd (.write connection)))
     ]
   }
-  Http.Router.empty.mount sub
+  Http.Router.of [sub.mount]
 
 /-- The value of `key=N` among the arguments. -/
 def option (args : List String) (key : String) : Option Nat :=

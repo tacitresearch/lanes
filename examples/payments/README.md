@@ -32,7 +32,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
   `400`.
 - `shop --worker-only [port]` starts the same pure `App.Spec` (`Shop.spec`: charge outbox worker
   and pruner) and `/healthz`, `/readyz`, `/metrics` with
-  `Http.Router.empty`, exposing zero public HTTP routes.
+  `Http.Router.of []`, exposing zero public HTTP routes.
 - `shop cli (status <order> | place <key> <order> <amount>)` opens the
   store through `App.withStore`, exposing only read-only `QueryM` queries and proved `Shop.Cmd`
   commands (`ShopInv` holds by type).
