@@ -211,22 +211,6 @@ private theorem sessionTxn_stepOk {config} (at_s : Int64) (n : String) (sid : In
     (sessionTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db :=
   DbM.wp_mono (sessionTxn_owner_stepOk at_s n sid m h) fun _ _ h₁ => h₁.1
 
-private theorem mem_of_mem_take {α : Type} : ∀ {k : Nat} {xs : List α} {a : α}, a ∈ xs.take k → a ∈ xs
-  | 0, _, _, h => nomatch h
-  | _ + 1, [], _, h => nomatch h
-  | _ + 1, _ :: _, _, h => by
-    rcases List.mem_cons.mp h with rfl | hrest
-    · exact List.mem_cons_self
-    · exact List.mem_cons_of_mem _ (mem_of_mem_take hrest)
-
-private theorem mem_scanInOrder {K V : Type} [BEq K] [LawfulBEq K] {m : TableMap K V}
-    {p : V → Bool} {cmp : V → V → Bool} {limit : Nat} {s : V}
-    (h : s ∈ m.scanInOrder p cmp limit) : (∃ k, m.get k = some s) ∧ p s = true := by
-  have hm : s ∈ m.filter p := List.mem_mergeSort.mp (mem_of_mem_take h)
-  simp only [TableMap.filter, List.mem_map, List.mem_filter, Prod.exists] at hm
-  obtain ⟨k, v, ⟨hkv, hp⟩, rfl⟩ := hm
-  exact ⟨⟨k, (TableMap.get_some_iff_mem m k v).mpr hkv⟩, hp⟩
-
 private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : String) (m : Moment) {db : RookeryDb} (h : Valid config db) :
     (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n db db') m db := by
   unfold openSessionTxn
@@ -255,7 +239,7 @@ private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : String) (m : 
     StepOk config n db d ∧ ∀ k r, d.sessions.get k = some r → db₁.sessions.get k = some r
   refine DbM.wp_mono (DbM.wp_forM _ _ I m db₁ ⟨h1, fun _ _ hg => hg⟩ fun s hs db' ⟨hstep, hsub⟩ => ?_)
     fun _ _ hI => hI.1
-  obtain ⟨⟨k, hget₁⟩, huser⟩ := mem_scanInOrder (List.mem_mergeSort.mp (mem_of_mem_take hs))
+  obtain ⟨⟨k, hget₁⟩, huser⟩ := TableMap.mem_scanInOrder (List.mem_mergeSort.mp (List.mem_of_mem_take hs))
   have hsid : s.id = k := h1.1.2.2.2.2 k s hget₁
   have hget_sid : db₁.sessions.get s.id = some s := hsid ▸ hget₁
   have hsn : s.user = n := beq_iff_eq.mp huser
@@ -1021,7 +1005,7 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : String) (m : Moment) 
   simp only [hins, Bool.not_true, Bool.false_eq_true, false_imp_iff, not_false_eq_true, true_imp_iff,
     true_and]
   refine closeAll_commits _ _ _ m _ ⟨hnone, _, fun s hs => ?_, fun hroom => ?_, rfl⟩
-  · obtain ⟨hk, huser⟩ := mem_scanInOrder (List.mem_mergeSort.mp (mem_of_mem_take hs))
+  · obtain ⟨hk, huser⟩ := TableMap.mem_scanInOrder (List.mem_mergeSort.mp (List.mem_of_mem_take hs))
     exact ⟨beq_iff_eq.mp huser, hk⟩
   · have hcount := TableMap.countWhere_upsert_le db.sessions id
       { id, user := n, started_s := at_s, used_s := at_s } (fun s => s.user == n)

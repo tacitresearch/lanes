@@ -134,7 +134,90 @@ theorem wp_pruneBefore {E : Type} (cutoff_ms : Int64)
           ((k.ref.getMap db).deleteWhere ((Entry.colCreatedAt k.layout).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
-attribute [db_wp_simps] wp_check wp_record wp_pruneBefore
+/-! ### `wpTotal` twins: that a check, a record and a run under a key commit -/
+
+theorem wpTotal_check {E : Type} {eff : Effect} (key reqHash : String)
+    (post : CheckResult A → S → Prop) (m : Moment) (db : S) :
+    (k.check (E := E) (eff := eff) key reqHash).wpTotal post m db ↔
+      match (k.ref.getMap db).get key with
+      | none => post .fresh db
+      | some entry =>
+        if entry.requestHash == reqHash then
+          match k.payload.decode entry.answer with
+          | some a => post (.replay a) db
+          | none => post .mismatch db
+        else post .mismatch db := by
+  unfold check
+  db_wp
+  cases (k.ref.getMap db).get key with
+  | none => rfl
+  | some entry =>
+    by_cases h : (entry.requestHash == reqHash) = true
+    · simp only [h, ↓reduceIte]
+      cases k.payload.decode entry.answer <;> rfl
+    · simp only [h]; rfl
+
+theorem wpTotal_record {E : Type} (key reqHash : String) (answer : A) (now_ms : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (k.record (E := E) key reqHash answer now_ms).wpTotal post m db ↔
+      let entry : Entry :=
+        { key, requestHash := reqHash, answer := k.payload.encode answer, created_at_ms := now_ms }
+      if k.ref.clashes (k.ref.getMap db) entry then post false db
+      else post ((k.ref.getMap db).insert key entry).1
+        (k.ref.setMap db ((k.ref.getMap db).insert key entry).2) := by
+  unfold record
+  rw [TableRef.wpTotal_insert, k.layout.keyOf_eq]
+
+/-- **A first run under a key commits when its body does.** With no entry under `key`, `once`
+commits `post` when `body` commits, for the ids `fresh` admits, to an answer whose entry clashes
+with no stored one, leaves `key` free, and gives `post` with the entry stored. -/
+theorem wpTotalFresh_once {E : Type} (fresh : Int64 → S → Prop) (key reqHash : String)
+    (body : TxnM S E A) (onMismatch : E) (post : A → S → Prop) (m : Moment) (db : S)
+    (hfree : (k.ref.getMap db).get key = none)
+    (hbody : body.wpTotalFresh fresh (fun a db₁ =>
+      let entry : Entry :=
+        { key, requestHash := reqHash, answer := k.payload.encode a,
+          created_at_ms := Int64.ofNat m.now_ms }
+      k.ref.clashes (k.ref.getMap db₁) entry = false ∧ (k.ref.getMap db₁).get key = none ∧
+        post a (k.ref.setMap db₁ ((k.ref.getMap db₁).upsert key entry))) m db) :
+    (k.once key reqHash body onMismatch).wpTotalFresh fresh post m db := by
+  unfold once
+  rw [DbM.bind_eq, DbM.wpTotalFresh_bind]
+  refine DbM.wpTotalFresh_of_wpTotal ((wpTotal_check k key reqHash _ m db).mpr ?_)
+  simp only [hfree, DbM.bind_eq, DbM.wpTotalFresh_bind, DbM.wpTotalFresh_nowMs]
+  refine DbM.wpTotalFresh_mono hbody (fun _ _ h => h) fun a db₁ ⟨hclash, hnone, hpost⟩ => ?_
+  refine DbM.wpTotalFresh_of_wpTotal ((wpTotal_record k key reqHash a _ _ m db₁).mpr ?_)
+  simp only [hclash, Bool.false_eq_true, ↓reduceIte, TableMap.insert_of_get_none hnone,
+    DbM.pure_eq, DbM.wpTotalFresh_pure]
+  exact hpost
+
+/-- `wpTotalFresh_once` for a body that commits for every drawn id. -/
+theorem wpTotal_once {E : Type} (key reqHash : String)
+    (body : TxnM S E A) (onMismatch : E) (post : A → S → Prop) (m : Moment) (db : S)
+    (hfree : (k.ref.getMap db).get key = none)
+    (hbody : body.wpTotal (fun a db₁ =>
+      let entry : Entry :=
+        { key, requestHash := reqHash, answer := k.payload.encode a,
+          created_at_ms := Int64.ofNat m.now_ms }
+      k.ref.clashes (k.ref.getMap db₁) entry = false ∧ (k.ref.getMap db₁).get key = none ∧
+        post a (k.ref.setMap db₁ ((k.ref.getMap db₁).upsert key entry))) m db) :
+    (k.once key reqHash body onMismatch).wpTotal post m db :=
+  (DbM.wpTotalFresh_true _ post m db).mp
+    (wpTotalFresh_once k _ key reqHash body onMismatch post m db hfree
+      (DbM.wpTotalFresh_of_wpTotal hbody))
+
+/-- **A repeat under a recorded key commits the recorded answer** and leaves the database as it
+was, whatever its body. -/
+theorem wpTotal_once_replay {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismatch : E)
+    (post : A → S → Prop) (m : Moment) (db : S) {entry : Entry} {a : A}
+    (hget : (k.ref.getMap db).get key = some entry) (hhash : entry.requestHash = reqHash)
+    (hdecode : k.payload.decode entry.answer = some a) (hpost : post a db) :
+    (k.once key reqHash body onMismatch).wpTotal post m db := by
+  unfold once
+  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_check]
+  simpa [hget, hhash, hdecode, DbM.pure_eq, DbM.wpTotal_pure] using hpost
+
+attribute [db_wp_simps] wp_check wp_record wp_pruneBefore wpTotal_check wpTotal_record
 
 /-- **Idempotent replay (`DbM`).** Once `k.once key reqHash body onMismatch` commits with
 `(a, db')`, any subsequent `k.once key reqHash body' onMismatch'` on `db'` returns `a`
