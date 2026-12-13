@@ -12,7 +12,9 @@ gives its routes and workers, or what is only model-checked or tested.
 - Nothing writes to the store outside an `App.Spec`.
 
 Commands (the top-level write transactions):
-- `Shelf.exec`: commits by `Shelf.begin_full`, `Shelf.seen_lists`, `Shelf.seen_unknown`, `Shelf.delete_removes`, `Shelf.delete_refused`, `Shelf.list_seen`
+- `Shelf.begin`: commits by `Shelf.begin_full`
+- `Shelf.delete`: commits by `Shelf.delete_removes`, `Shelf.delete_refused`
+- `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_unknown`
 
 ## 2. Migrations that change rows (run at start, outside `App.Spec`)
 - No reached definition changes or drops rows in a migration.
@@ -20,25 +22,24 @@ Commands (the top-level write transactions):
 ## 3. Routes
 - `Shelf.router` (`Shelf/Web.lean`)
   - GET `/` (`home`): no login required
-  - GET `/upload.js` (`script`): no login required
   - POST `/files` (`begin`): login required
-  - POST `/files/:nat/uploaded` (`uploaded`): login required
-  - POST `/files/:nat/delete` (`delete`): login required
-  - GET `/style.css` (`assets`): no login required
+  - POST `/files/:int64/uploaded` (`uploaded`): login required
+  - POST `/files/:int64/delete` (`delete`): login required
+  - GET `/style.css`, `/upload.js` (`assets`): no login required
   - GET `/sign-in/:any`: no login required
   - GET `/sign-in/:any/callback`: no login required
   - Auth scheme in `Shelf.router`: `Shelf.shelfAuth`
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Shelf.only_uploader_deletes`: **Only its uploader takes a file off the shelf.** Any `DbM` transaction of a request made as …
+- `Shelf.only_uploader_deletes`: **Only its uploader takes a file off the shelf.** Any `DbM` transaction of a command leaves …
   ```lean
-  ∀ (config : Shelf.Config) (r : Shelf.Request) (m : Lanes.Moment) (ids : Nat → Int64) (i : Nat)
-    {db db' : Shelf.ShelfDb} {a : Shelf.Answer} {i' : Nat},
-    Eq (Lanes.Db.DbM.run (Shelf.exec config r) m ids i db)
+  ∀ (config : Shelf.Config) {R : Type} (cmd : Shelf.ShelfCmd R) (m : Lanes.Moment) (ids : Nat → Int64)
+    (i : Nat) {db db' : Shelf.ShelfDb} {a : R} {i' : Nat},
+    Eq (Lanes.Db.DbM.run ((Shelf.cmdHandler config).run cmd) m ids i db)
         (Except.ok { fst := a, snd := { fst := db', snd := i' } }) →
-      ∀ (k : Prod String Int64),
-        Ne k.fst (Shelf.requestOwner r) → Eq (db'.uploads.get k) (db.uploads.get k)
+      ∀ (k : Prod Shelf.Member Int64),
+        Not (cmd.MadeAs k.fst) → Eq (db'.uploads.get k) (db.uploads.get k)
   ```
 - `Shelf.claimOAuthState_preserves_uploads`: Claiming an OAuth callback state touches only `oauthStates` and leaves `uploads` unchanged.
   ```lean
@@ -65,88 +66,83 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.begin_full`: **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits, …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (at_s : Nat) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+  ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     instLENat.le config.maxFiles (Shelf.shelfOf config db).length →
-      Lanes.Db.DbM.wpTotal (Shelf.exec config (Shelf.Request.begin who at_s))
-        (fun a db' ↦ And (Eq a Shelf.Answer.full) (Eq db' db)) m db
+      Lanes.Db.DbM.wpTotal (Shelf.begin config who)
+        (fun a db' ↦ And (Eq a Shelf.Begun.full) (Eq db' db)) m db
   ```
 - `Shelf.begin_stores`: **An upload begun is stored unseen, under a free id.** Below `maxFiles`, a `begin` either …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (at_s : Nat) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+  ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     instLTNat.lt (Shelf.shelfOf config db).length config.maxFiles →
-      Lanes.Db.DbM.wpResult (Shelf.exec config (Shelf.Request.begin who at_s))
+      Lanes.Db.DbM.wpResult (Shelf.begin config who)
         (fun a db' ↦
           Exists fun id ↦
-            And (Eq a (Shelf.Answer.form who id at_s))
+            And (Eq a (Shelf.Begun.form id))
               (And (Eq (db.uploads.get { fst := who, snd := id }) Option.none)
                 (And
                   (Eq (db'.uploads.get { fst := who, snd := id })
                     (Option.some { owner := who, id := id, size := Option.none }))
                   (And
-                    (∀ (k : Prod String Int64),
+                    (∀ (k : Prod Shelf.Member Int64),
                       Ne k { fst := who, snd := id } → Eq (db'.uploads.get k) (db.uploads.get k))
                     (Eq db'.oauthStates db.oauthStates)))))
-        (fun e ↦ Eq e "the upload's id is taken") m db
+        (fun e ↦ Eq e Shelf.ShelfError.idTaken) m db
   ```
 - `Shelf.seen_lists`: **An upload the store holds is listed with its size.** When the member began the upload, a …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (file : Int64) (n : Nat) {m : Lanes.Moment}
-    {db : Shelf.ShelfDb} {u : Shelf.Upload},
+  ∀ (who : Shelf.Member) (file : Int64) (n : Nat) {m : Lanes.Moment} {db : Shelf.ShelfDb}
+    {u : Shelf.Upload},
     Eq (db.uploads.get { fst := who, snd := file }) (Option.some u) →
-      Lanes.Db.DbM.wpTotal (Shelf.exec config (Shelf.Request.seen who file (Option.some n)))
+      Lanes.Db.DbM.wpTotal (Shelf.seen who file (Option.some n))
         (fun a db' ↦
-          And (Eq a (Shelf.Answer.listed file))
+          And (Eq a Shelf.Seen.listed)
             (And
               (Eq (db'.uploads.get { fst := who, snd := file })
                 (Option.some { owner := who, id := file, size := Option.some (Int64.ofNat n) }))
               (And
-                (∀ (k : Prod String Int64),
+                (∀ (k : Prod Shelf.Member Int64),
                   Ne k { fst := who, snd := file } → Eq (db'.uploads.get k) (db.uploads.get k))
                 (Eq db'.oauthStates db.oauthStates))))
         m db
   ```
 - `Shelf.seen_unknown`: **An upload the member did not begin is not listed.** A `seen` of an id the member has no …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (file : Int64) (size : Option Nat) {m : Lanes.Moment}
-    {db : Shelf.ShelfDb},
+  ∀ (who : Shelf.Member) (file : Int64) (size : Option Nat) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     Eq (db.uploads.get { fst := who, snd := file }) Option.none →
-      Lanes.Db.DbM.wpTotal (Shelf.exec config (Shelf.Request.seen who file size))
-        (fun a db' ↦ And (Eq a (Shelf.Answer.notSeen file)) (Eq db' db)) m db
+      Lanes.Db.DbM.wpTotal (Shelf.seen who file size)
+        (fun a db' ↦ And (Eq a Shelf.Seen.notSeen) (Eq db' db)) m db
   ```
 - `Shelf.delete_removes`: **A member's upload is taken off the shelf.** A `delete` of an upload the member has …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (file : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb}
-    {u : Shelf.Upload},
+  ∀ (who : Shelf.Member) (file : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb} {u : Shelf.Upload},
     Eq (db.uploads.get { fst := who, snd := file }) (Option.some u) →
-      Lanes.Db.DbM.wpTotal (Shelf.exec config (Shelf.Request.delete who file))
+      Lanes.Db.DbM.wpTotal (Shelf.delete who file)
         (fun a db' ↦
-          And (Eq a (Shelf.Answer.deleted file))
+          And (Eq a Shelf.Deleted.deleted)
             (And (Eq (db'.uploads.get { fst := who, snd := file }) Option.none)
               (And
-                (∀ (k : Prod String Int64),
+                (∀ (k : Prod Shelf.Member Int64),
                   Ne k { fst := who, snd := file } → Eq (db'.uploads.get k) (db.uploads.get k))
                 (Eq db'.oauthStates db.oauthStates))))
         m db
   ```
 - `Shelf.delete_refused`: **An upload that is not the member's is refused.** A `delete` of an id the member has no …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (file : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+  ∀ (who : Shelf.Member) (file : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     Eq (db.uploads.get { fst := who, snd := file }) Option.none →
-      Lanes.Db.DbM.wpTotal (Shelf.exec config (Shelf.Request.delete who file))
+      Lanes.Db.DbM.wpTotal (Shelf.delete who file)
         (fun a db' ↦
-          And (Eq a (Shelf.Answer.refused file))
+          And (Eq a Shelf.Deleted.refused)
             (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType), Eq (db'.uploads.get k) (db.uploads.get k)))
         m db
   ```
-- `Shelf.list_seen`: **The shelf lists only uploads the store holds.** A `list` answers the viewer's shelf, and …
+- `Shelf.list_seen`: **The shelf lists only uploads the store holds.** Every upload on the shelf a member sees …
   ```lean
-  ∀ (config : Shelf.Config) (who : String) (at_s : Nat) (m : Lanes.Moment) (db : Shelf.ShelfDb),
-    Lanes.Db.DbM.wpTotal (Shelf.exec config (Shelf.Request.list who at_s))
-      (fun a db' ↦
-        And
-          (Exists fun files ↦
-            And (Eq a (Shelf.Answer.shelf who files at_s))
-              (∀ (u : Shelf.Upload), List.instMembership.mem files u → Eq u.size.isSome Bool.true))
+  ∀ (config : Shelf.Config) (m : Lanes.Moment) (db : Shelf.ShelfDb),
+    Lanes.Db.DbM.wpTotal (Shelf.listed config)
+      (fun files db' ↦
+        And (∀ (u : Shelf.Upload), List.instMembership.mem files u → Eq u.size.isSome Bool.true)
           (Eq db' db))
       m db
   ```
@@ -167,11 +163,11 @@ Commands (the top-level write transactions):
   ```
 
 ## 5. The application's propositions those statements name
-- `Shelf.requestOwner`: The member a request is made as (specification helper).
+- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is …
   ```lean
-  fun x ↦
-    Shelf.requestOwner.match_1 (fun x ↦ Shelf.Member) x (fun who at_s ↦ who) (fun who at_s ↦ who)
-      (fun who file size ↦ who) fun who file ↦ who
+  fun {R} x x_1 ↦
+    Shelf.ShelfCmd.MadeAs.match_1 (fun R x x_2 ↦ Prop) R x x_1 (fun who m ↦ Eq who m)
+      (fun who file size m ↦ Eq who m) (fun who file m ↦ Eq who m) fun state expires_ms x ↦ False
   ```
 - `Shelf.UploadsKeyed`: Every upload row is stored under its own `(owner, id)` primary key.
   ```lean

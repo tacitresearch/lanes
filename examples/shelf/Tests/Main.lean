@@ -14,38 +14,57 @@ namespace Shelf.Tests
 
 open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Std.Async
 
-abbrev St := Service.State (Nat × Request) ShelfDb Unit (Db.Outcome String Answer) Unit
+/-- A command the model runs, with what it answers as one type the checker can store. -/
+inductive Ask where
+  | begin (who : Member)
+  | seen (who : Member) (file : Int64) (size : Option Nat)
+  | delete (who : Member) (file : Int64)
+  deriving DecidableEq, Repr, Hashable
+
+inductive Said where
+  | begun (a : Begun)
+  | seen (a : Seen)
+  | deleted (a : Deleted)
+  deriving DecidableEq, Repr, Hashable
+
+def Ask.run (h : CmdHandler ShelfDb ShelfError ShelfCmd) : Ask → ShelfTxn Said
+  | .begin who => .begun <$> h.run (.begin who)
+  | .seen who file size => .seen <$> h.run (.seen who file size)
+  | .delete who file => .deleted <$> h.run (.delete who file)
+
+abbrev St := Service.State (Nat × Ask) ShelfDb Unit (Db.Outcome ShelfError Said) Unit
 
 instance : BEq St := instBEqOfDecidableEq
 
 def holds (db : ShelfDb) (who : Member) (file : Int64) : Bool :=
   (db.uploads.get (who, file)).isSome
 
-def begun (s : St) : Bool := s.results.contains ((1, .begin "alice" 0), .ok (.form "alice" 0 0))
+def begun (s : St) : Bool := s.results.contains ((1, .begin "alice"), .ok (.begun (.form 0)))
 
-def after : Nat → List (Nat × Request)
-  | 1 => [(2, .seen "alice" 0 (some 5)), (3, .delete "bob" 0), (5, .begin "alice" 0)]
+def after : Nat → List (Nat × Ask)
+  | 1 => [(2, .seen "alice" 0 (some 5)), (3, .delete "bob" 0), (5, .begin "alice")]
   | 2 => [(4, .delete "alice" 0)]
   | _ => []
 
 /-- The seeded bug: a delete takes the file off whoever asks. -/
-def buggy (config : Config) : Request → ShelfTxn Answer
-  | .delete _ file => do
-    match (← DbM.liftQuery (onShelf config)).find? (·.id == file) with
-    | some u =>
-      let _ ← ShelfDb.uploadsRef.delete (u.owner, file)
-      return .deleted file
-    | none => return .refused file
-  | r => exec config r
+def buggy (config : Config) : CmdHandler ShelfDb ShelfError ShelfCmd where
+  run
+    | .delete _ file => do
+      match (← DbM.liftQuery (onShelf config)).find? (·.id == file) with
+      | some u =>
+        let _ ← ShelfDb.uploadsRef.delete (u.owner, file)
+        return .deleted
+      | none => return .refused
+    | cmd => (cmdHandler config).run cmd
 
-def modelReport (handler : Config → Request → ShelfTxn Answer) :=
-  let app : Service.Setup (Nat × Request) ShelfDb String Unit Unit (Db.Outcome String Answer) Unit Empty :=
-    { Service.transactions (handler { maxFiles := 1 } ·.2) ShelfDb.empty [(1, .begin "alice" 0)] with
+def modelReport (handler : Config → CmdHandler ShelfDb ShelfError ShelfCmd) :=
+  let app : Service.Setup (Nat × Ask) ShelfDb ShelfError Unit Unit (Db.Outcome ShelfError Said) Unit Empty :=
+    { Service.transactions (·.2.run (handler { maxFiles := 1 })) ShelfDb.empty [(1, .begin "alice")] with
       follow := fun x _ => after x.1
       firstId := 0 }
   Check.search (Service.model app)
     [ .always "the shelf holds at most one upload" fun s => s.db.uploads.size ≤ 1,
-      .sometimes "the shelf is full" fun s => s.results.any (·.2 == .ok .full),
+      .sometimes "the shelf is full" fun s => s.results.any (·.2 == .ok (.begun .full)),
       .sometimes "a file is listed" fun s => s.db.uploads.rows.any (·.size.isSome),
       .always "only its uploader deletes a file" fun s =>
         holds s.db "alice" 0 || !begun s || s.results.any (·.1.1 == 2),
@@ -77,7 +96,7 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-def start (store : Db.Store ShelfDb String) (d : Deployment) :
+def start (store : Db.Store ShelfDb ShelfError) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
   let opts : Http.RouterOptions ShelfCall ShelfReply := { call := performCall d.settings signIn }
@@ -87,7 +106,7 @@ def start (store : Db.Store ShelfDb String) (d : Deployment) :
 def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)
     (provider : Testing.OAuth.Fake) : Deployment :=
   { settings := { keys := .of (.of "the key of the test, thirty-two bytes or more of it".toUTF8), origin, bucket := store.bucket, creds
-                  providers := ["id"], length := ⟨1, 1024, by decide, by decide⟩ }
+                  providers := [⟨"id", by decide⟩], length := ⟨1, 1024, by decide, by decide⟩ }
     server := { port := 0 }
     signIn := {
       providers := [(provider.oidc "id", provider.client origin "id")]
@@ -101,12 +120,13 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let rows ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← rows.declareSchema ShelfDb.schema
     | return [("shelf: schema declared on the store in memory", false)]
-  let dbStore := rows.store ShelfDb String
+  let dbStore := rows.store ShelfDb ShelfError
   let .ok server ← start dbStore d | return [("shelf: it starts on the store in memory", false)]
   let a ← Browser.new server.port origin
   let b ← Browser.new server.port origin
   let signedOut ← a.get []
   let css ← a.get ["style.css"]
+  let js ← a.get ["upload.js"]
   let unauthedPost ← a.post ["files"] []
   let _ ← Testing.OAuth.signIn a provider "id" alice
   let _ ← Testing.OAuth.signIn b provider "id" bob
@@ -133,10 +153,12 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let gone ← a.get []
   again.stop
   return [
-    ("shelf: signed out, the shelf offers the sign-in and rejects unauthenticated POST with 303",
-      shows signedOut "Sign in with id" && status unauthedPost == 303),
-    ("shelf: GET /style.css serves the stylesheet the pages link",
-      status css == 200 && shows signedOut "href=\"/style.css\"" && shows css ".files"),
+    ("shelf: signed out, the shelf links the sign-in and rejects unauthenticated POST with 303",
+      shows signedOut "href=\"/sign-in/id\"" && shows signedOut "Sign in with id"
+        && status unauthedPost == 303),
+    ("shelf: GET /style.css and /upload.js serve the stylesheet and the script the pages link",
+      status css == 200 && shows signedOut "href=\"/style.css\"" && shows css ".files"
+        && status js == 200 && shows signedOut "src=\"/upload.js\"" && shows js "getElementById('uploaded')"),
     ("shelf: a member signed in sees the shelf, and router rejects forged CSRF with 403",
       shows shelf "Upload a file" && status badCsrf == 403),
     ("shelf: the store takes the file the form posts", status posted == 204),
@@ -197,13 +219,30 @@ def bootTests : List (String × Bool) :=
     ("shelf: a session key shorter than 32 bytes is refused without being shown",
       match bootOf [] [("SHELF_SESSION_KEY", "dev-session")] with
       | .error why => why == "SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"
-      | .ok _ => false) ]
+      | .ok _ => false),
+    ("shelf: a client id without its secret, or a secret without its id, is refused",
+      let half (v : String × String) := match bootOf [] [v] with
+        | .error why => (why.splitOn "GITHUB_CLIENT_SECRET: ").length == 2
+        | .ok _ => false
+      half ("GITHUB_CLIENT_ID", "id") && half ("GITHUB_CLIENT_SECRET", "secret")),
+    ("shelf: a provider whose name is no path segment is refused, and one with both variables is read",
+      let read (name : String) :=
+        Environment.read (client? { Oidc.Google.provider with name } "P")
+          [("P_CLIENT_ID", "id"), ("P_CLIENT_SECRET", "secret")]
+      (match read "a/b" with
+        | .error ps => ps.any (·.render.startsWith "P_CLIENT_ID: ")
+        | .ok _ => false)
+        && (match read "google" with
+          | .ok (some c) => c.name.text == "google" && c.id == "id"
+          | _ => false)),
+    ("shelf: an upload whose drawn id is taken is answered 503, to try again",
+      (refused .idTaken).status == 503) ]
 
 end Shelf.Tests
 
 open Lanes.Testing Shelf.Tests in
 def main (args : List String) : IO UInt32 := do
-  let fixed := modelReport Shelf.exec
+  let fixed := modelReport Shelf.cmdHandler
   let seeded := modelReport buggy
   let liveResults ← live.block
   report args <|

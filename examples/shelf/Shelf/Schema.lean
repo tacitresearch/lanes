@@ -23,7 +23,4 @@ lanes_data schema ShelfDb where
   uploads
   oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
 
-instance : Hashable ShelfDb where
-  hash db := mixHash (hash db.uploads) (hash db.oauthStates)
-
 end Shelf

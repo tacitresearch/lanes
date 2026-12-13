@@ -9,53 +9,51 @@ namespace Shelf
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-/-- The member a request is made as (specification helper). -/
-def requestOwner : Request → Member
-  | .list who _ | .begin who _ | .seen who .. | .delete who _ => who
-
-/-- **Only its uploader takes a file off the shelf.** Any `DbM` transaction of a request made as
-`who` leaves every upload belonging to another member untouched. -/
-theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids : Nat → Int64)
-    (i : Nat) {db db' : ShelfDb} {a : Answer} {i' : Nat}
-    (h : (exec config r).run m ids i db = .ok (a, db', i'))
-    (k : String × Int64) (other : k.1 ≠ requestOwner r) :
+/-- **Only its uploader takes a file off the shelf.** Any `DbM` transaction of a command leaves
+every upload belonging to a member it is not made as (`ShelfCmd.MadeAs`) untouched; the
+sign-in's, made as no one, leaves every upload untouched. -/
+theorem only_uploader_deletes (config : Config) {R : Type} (cmd : ShelfCmd R) (m : Moment)
+    (ids : Nat → Int64) (i : Nat) {db db' : ShelfDb} {a : R} {i' : Nat}
+    (h : ((cmdHandler config).run cmd).run m ids i db = .ok (a, db', i'))
+    (k : Member × Int64) (other : ¬ cmd.MadeAs k.1) :
     db'.uploads.get k = db.uploads.get k := by
-  have hwp : (exec config r).wp (fun _ d => d.uploads.get k = db.uploads.get k) m db := by
-    cases r with
-    | list who at_s =>
-      unfold exec list onShelf
-      db_wp
-    | begin who at_s =>
-      unfold exec onShelf
+  have hwp : ((cmdHandler config).run cmd).wp (fun _ d => d.uploads.get k = db.uploads.get k)
+      m db := by
+    cases cmd with
+    | begin who =>
+      unfold cmdHandler begin onShelf
       db_wp
       intro hlt id
-      have hne : k ≠ (who, id) := fun heq => other (by simp [heq, requestOwner])
+      have hne : k ≠ (who, id) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
       simp [TableMap.get_insert_snd, beq_eq_false_iff_ne.mpr hne]
     | seen who file size =>
       cases size with
       | none =>
-        unfold exec
+        unfold cmdHandler seen
         db_wp
       | some n =>
-        unfold exec
+        unfold cmdHandler seen
         db_wp
-        have hne : k ≠ (who, file) := fun heq => other (by simp [heq, requestOwner])
+        have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
         simp [TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
     | delete who file =>
-      unfold exec
+      unfold cmdHandler delete
       db_wp
-      have hne : k ≠ (who, file) := fun heq => other (by simp [heq, requestOwner])
+      have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
       simp [beq_eq_false_iff_ne.mpr hne]
+    | claimOAuthState state expires_ms =>
+      unfold cmdHandler Auth.Rows.OAuthStates.claim
+      db_wp
   exact DbM.wp_sound _ _ _ _ hwp ids i a db' i' h
 
 /-- Claiming an OAuth callback state touches only `oauthStates` and leaves `uploads` unchanged. -/
 theorem claimOAuthState_preserves_uploads (state : String) (expires_ms : Int64) (m : Moment)
     (ids : Nat → Int64) (i : Nat) {db db' : ShelfDb} {ok : Bool} {i' : Nat}
-    (h : (Auth.Rows.OAuthStates.claim (E := String) ShelfDb.oauthStatesRef state expires_ms).run
+    (h : (Auth.Rows.OAuthStates.claim (E := ShelfError) ShelfDb.oauthStatesRef state expires_ms).run
       m ids i db = .ok (ok, db', i')) :
     db'.uploads = db.uploads := by
   have hwp :
-      (Auth.Rows.OAuthStates.claim (E := String) ShelfDb.oauthStatesRef state expires_ms).wp
+      (Auth.Rows.OAuthStates.claim (E := ShelfError) ShelfDb.oauthStatesRef state expires_ms).wp
         (fun _ d => d.uploads = db.uploads) m db := by
     rw [Auth.Rows.OAuthStates.claim, TableRef.wp_insert]
     split <;> rfl
@@ -69,10 +67,10 @@ def shelfOf (config : Config) (db : ShelfDb) : List Upload :=
 
 /-- **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits,
 answers `full`, and leaves the database as it was. -/
-theorem begin_full (config : Config) (who : String) (at_s : Nat) {m : Moment} {db : ShelfDb}
+theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
     (hfull : config.maxFiles ≤ (shelfOf config db).length) :
-    (exec config (.begin who at_s)).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
-  unfold exec onShelf
+    (begin config who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
+  unfold begin onShelf
   db_wp
   exact fun h => absurd hfull h
 
@@ -80,15 +78,15 @@ theorem begin_full (config : Config) (who : String) (at_s : Nat) {m : Moment} {d
 commits, answers the form of the id drawn, which no upload of the member had, and stores that
 upload with no size, leaving every other upload and the sign-in states as they were; or it
 aborts because the id drawn is taken. -/
-theorem begin_stores (config : Config) (who : String) (at_s : Nat) {m : Moment} {db : ShelfDb}
+theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
     (hroom : (shelfOf config db).length < config.maxFiles) :
-    (exec config (.begin who at_s)).wpResult (fun a db' =>
-      ∃ id, a = .form who id at_s ∧ db.uploads.get (who, id) = none ∧
+    (begin config who).wpResult (fun a db' =>
+      ∃ id, a = .form id ∧ db.uploads.get (who, id) = none ∧
         db'.uploads.get (who, id) = some { owner := who, id, size := none } ∧
         (∀ k, k ≠ (who, id) → db'.uploads.get k = db.uploads.get k) ∧
         db'.oauthStates = db.oauthStates)
-      (fun e => e = "the upload's id is taken") m db := by
-  unfold exec onShelf
+      (fun e => e = .idTaken) m db := by
+  unfold begin onShelf
   db_wp [TableMap.insert]
   refine ⟨fun h => absurd hroom (Nat.not_lt.mpr h), fun _ id => ?_⟩
   by_cases hc : db.uploads.contains (who, id) = true
@@ -100,25 +98,24 @@ theorem begin_stores (config : Config) (who : String) (at_s : Nat) {m : Moment} 
 /-- **An upload the store holds is listed with its size.** When the member began the upload, a
 `seen` with the size the store gave commits, answers `listed`, and stores that size on the
 upload, leaving every other upload and the sign-in states as they were. -/
-theorem seen_lists (config : Config) (who : String) (file : Int64) (n : Nat) {m : Moment}
+theorem seen_lists (who : Member) (file : Int64) (n : Nat) {m : Moment}
     {db : ShelfDb} {u : Upload} (hget : db.uploads.get (who, file) = some u) :
-    (exec config (.seen who file (some n))).wpTotal (fun a db' =>
-      a = .listed file ∧
+    (seen who file (some n)).wpTotal (fun a db' =>
+      a = .listed ∧
       db'.uploads.get (who, file) =
         some { owner := who, id := file, size := some (Int64.ofNat n) } ∧
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
-  unfold exec
+  unfold seen
   db_wp
   simp_all [TableMap.update, TableMap.updateReturning]
 
 /-- **An upload the member did not begin is not listed.** A `seen` of an id the member has no
 upload under commits, answers `notSeen`, and leaves the database as it was. -/
-theorem seen_unknown (config : Config) (who : String) (file : Int64) (size : Option Nat)
+theorem seen_unknown (who : Member) (file : Int64) (size : Option Nat)
     {m : Moment} {db : ShelfDb} (hget : db.uploads.get (who, file) = none) :
-    (exec config (.seen who file size)).wpTotal (fun a db' => a = .notSeen file ∧ db' = db)
-      m db := by
-  cases size <;> unfold exec
+    (seen who file size).wpTotal (fun a db' => a = .notSeen ∧ db' = db) m db := by
+  cases size <;> unfold seen
   · db_wp
   · db_wp
     simp_all [TableMap.update, TableMap.updateReturning]
@@ -126,33 +123,32 @@ theorem seen_unknown (config : Config) (who : String) (file : Int64) (size : Opt
 /-- **A member's upload is taken off the shelf.** A `delete` of an upload the member has
 commits, answers `deleted`, and removes it, leaving every other upload and the sign-in states
 as they were. -/
-theorem delete_removes (config : Config) (who : String) (file : Int64) {m : Moment}
+theorem delete_removes (who : Member) (file : Int64) {m : Moment}
     {db : ShelfDb} {u : Upload} (hget : db.uploads.get (who, file) = some u) :
-    (exec config (.delete who file)).wpTotal (fun a db' =>
-      a = .deleted file ∧ db'.uploads.get (who, file) = none ∧
+    (delete who file).wpTotal (fun a db' =>
+      a = .deleted ∧ db'.uploads.get (who, file) = none ∧
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
-  unfold exec
-  db_wp
+  unfold delete
+  db_wp [ShelfDb.uploadsRef_setMap]
   simp_all [TableMap.contains]
 
 /-- **An upload that is not the member's is refused.** A `delete` of an id the member has no
 upload under commits and answers `refused`, with every upload as it was. -/
-theorem delete_refused (config : Config) (who : String) (file : Int64) {m : Moment}
+theorem delete_refused (who : Member) (file : Int64) {m : Moment}
     {db : ShelfDb} (hget : db.uploads.get (who, file) = none) :
-    (exec config (.delete who file)).wpTotal (fun a db' =>
-      a = .refused file ∧ ∀ k, db'.uploads.get k = db.uploads.get k) m db := by
-  unfold exec
-  db_wp
+    (delete who file).wpTotal (fun a db' =>
+      a = .refused ∧ ∀ k, db'.uploads.get k = db.uploads.get k) m db := by
+  unfold delete
+  db_wp [ShelfDb.uploadsRef_setMap]
   simp_all [TableMap.contains]
 
-/-- **The shelf lists only uploads the store holds.** A `list` answers the viewer's shelf, and
-every upload on it has a size. -/
-theorem list_seen (config : Config) (who : String) (at_s : Nat) (m : Moment) (db : ShelfDb) :
-    (exec config (.list who at_s)).wpTotal (fun a db' =>
-      (∃ files, a = .shelf who files at_s ∧ ∀ u ∈ files, u.size.isSome = true) ∧ db' = db)
-      m db := by
-  unfold exec list onShelf
+/-- **The shelf lists only uploads the store holds.** Every upload on the shelf a member sees
+has a size. -/
+theorem list_seen (config : Config) (m : Moment) (db : ShelfDb) :
+    (listed config).wpTotal (fun files db' =>
+      (∀ u ∈ files, u.size.isSome = true) ∧ db' = db) m db := by
+  unfold listed onShelf
   db_wp
   simp
 
@@ -165,7 +161,7 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
       if db.oauthStates.contains state then ok = false ∧ db' = db
       else ok = true ∧ db'.oauthStates.get state = some { state, expires_ms } ∧
         db'.uploads = db.uploads) m db := by
-  show (Auth.Rows.OAuthStates.claim (E := String) ShelfDb.oauthStatesRef state expires_ms).wpTotal
+  show (Auth.Rows.OAuthStates.claim (E := ShelfError) ShelfDb.oauthStatesRef state expires_ms).wpTotal
     _ m db
   rw [Auth.Rows.OAuthStates.claim, TableRef.wpTotal_insert,
     TableRef.clashes_eq_false_of_no_unique (by rfl)]
@@ -176,56 +172,56 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
 def UploadsKeyed (db : ShelfDb) : Prop :=
   ∀ k u, db.uploads.get k = some u → (u.owner, u.id) = k
 
-private theorem exec_preserves_keyed (config : Config) (r : Request) :
-    DbM.Preserves (exec config r) UploadsKeyed := by
+private theorem begin_preserves_keyed (config : Config) (who : Member) :
+    DbM.Preserves (begin config who) UploadsKeyed := by
   intro m db hinv
-  cases r with
-  | list who at_s =>
-    unfold exec list onShelf
-    db_wp
-    exact hinv
-  | begin who at_s =>
-    unfold exec onShelf
-    db_wp
-    refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
-    simp only [TableMap.get_insert_snd] at hget
-    by_cases hkeq : k = (who, id)
-    · subst hkeq
-      simp only [beq_self_eq_true, ↓reduceIte] at hget
-      split at hget
-      · exact hinv _ _ hget
-      · simp only [Option.some.injEq] at hget; subst hget; rfl
-    · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte, ite_self] at hget
-      exact hinv k u hget
-  | seen who file size =>
-    cases size with
-    | none =>
-      unfold exec; db_wp; exact hinv
-    | some n =>
-      unfold exec; db_wp
-      have hupd : UploadsKeyed (ShelfDb.uploadsRef.setMap db
-          ((ShelfDb.uploadsRef.getMap db).update
-            (ShelfDb.uploadsRef.codec.keyOf { owner := who, id := file, size := some (Int64.ofNat n) })
-            (fun _ => { owner := who, id := file, size := some (Int64.ofNat n) })).2) := by
-        intro k u hget
-        simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-          uploads.keyOf_eq, TableMap.get_update_snd] at hget
-        by_cases hkeq : k = (who, file)
-        · subst hkeq
-          simp only [beq_self_eq_true, ↓reduceIte] at hget
-          cases hg : db.uploads.get (who, file) <;> simp [hg] at hget
-          subst hget; rfl
-        · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-          exact hinv k u hget
-      exact ⟨fun _ => hupd, fun _ => hupd⟩
-  | delete who file =>
-    unfold exec; db_wp
-    have hdel : UploadsKeyed (ShelfDb.uploadsRef.setMap db
-        ((ShelfDb.uploadsRef.getMap db).deleteReturning (who, file)).2) := by
+  unfold begin onShelf
+  db_wp
+  refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
+  simp only [TableMap.get_insert_snd] at hget
+  by_cases hkeq : k = (who, id)
+  · subst hkeq
+    simp only [beq_self_eq_true, ↓reduceIte] at hget
+    split at hget
+    · exact hinv _ _ hget
+    · simp only [Option.some.injEq] at hget; subst hget; rfl
+  · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte, ite_self] at hget
+    exact hinv k u hget
+
+private theorem seen_preserves_keyed (who : Member) (file : Int64) (size : Option Nat) :
+    DbM.Preserves (seen who file size) UploadsKeyed := by
+  intro m db hinv
+  cases size with
+  | none =>
+    unfold seen; db_wp; exact hinv
+  | some n =>
+    unfold seen; db_wp
+    have hupd : UploadsKeyed (ShelfDb.uploadsRef.setMap db
+        ((ShelfDb.uploadsRef.getMap db).update
+          (ShelfDb.uploadsRef.codec.keyOf { owner := who, id := file, size := some (Int64.ofNat n) })
+          (fun _ => { owner := who, id := file, size := some (Int64.ofNat n) })).2) := by
       intro k u hget
-      simp only [ShelfDb.uploadsRef_getMap] at hget
-      exact hinv k u (TableMap.get_deleteReturning_mem hget)
-    exact ⟨fun _ => hdel, fun _ => hdel⟩
+      simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
+        uploads.keyOf_eq, TableMap.get_update_snd] at hget
+      by_cases hkeq : k = (who, file)
+      · subst hkeq
+        simp only [beq_self_eq_true, ↓reduceIte] at hget
+        cases hg : db.uploads.get (who, file) <;> simp [hg] at hget
+        subst hget; rfl
+      · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
+        exact hinv k u hget
+    exact ⟨fun _ => hupd, fun _ => hupd⟩
+
+private theorem delete_preserves_keyed (who : Member) (file : Int64) :
+    DbM.Preserves (delete who file) UploadsKeyed := by
+  intro m db hinv
+  unfold delete; db_wp
+  have hdel : UploadsKeyed (ShelfDb.uploadsRef.setMap db
+      ((ShelfDb.uploadsRef.getMap db).deleteReturning (who, file)).2) := by
+    intro k u hget
+    simp only [ShelfDb.uploadsRef_getMap] at hget
+    exact hinv k u (TableMap.get_deleteReturning_mem hget)
+  exact ⟨fun _ => hdel, fun _ => hdel⟩
 
 /-- **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state
 prune task in `Shelf.spec`. -/
@@ -236,7 +232,9 @@ theorem keyed_always (config : Config) :
     (fun _ _ h => by simp [ShelfDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h)
     { commands := fun cmd => ?_, workers := fun _ hw => (by cases hw), prunes := fun p hp => ?_ }
   · cases cmd with
-    | act r => exact exec_preserves_keyed config r
+    | begin who => exact begin_preserves_keyed config who
+    | seen who file size => exact seen_preserves_keyed who file size
+    | delete who file => exact delete_preserves_keyed who file
     | claimOAuthState state expires_ms =>
       intro m db hinv
       unfold spec cmdHandler Auth.Rows.OAuthStates.claim
