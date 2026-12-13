@@ -337,6 +337,19 @@ def gateTests : List (String × Bool) :=
         && provedNames "improved: `X`" == [] && provedNames "unproved: `X`" == []
         && provedNames "not proved: `X`" == [] && provedNames "proved: `X`. tested: `Y`" == ["X"]) ]
 
+def gateDocTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "app/lakefile.toml" "[[lean_lib]]\nname = \"App\"\nroots = [\"Proofs.Axioms\"]\n"
+  write root "app/App.lean"
+    "namespace App\n/-- Said. -/\ntheorem said : True := trivial\ntheorem bare : True := trivial\nend App\n"
+  write root "app/Proofs/Axioms.lean" ("/-- info: 'App.said' does not depend on any axioms -/\n"
+    ++ "#guard_msgs in #print axioms App.said\n/-- info: 'App.bare' does not depend on any axioms -/\n"
+    ++ "#guard_msgs in #print axioms App.bare\n")
+  let found := ((← lint root).findings.filter (·.rule == "gate-docstring")).map fun f =>
+    (f.file.toString, f.line)
+  return [("lint gate-docstring: a theorem an application's `Axioms.lean` gates with no docstring "
+      ++ "is a finding where it is declared, and a documented one is not",
+    found == [("app/App.lean", 4)])]
+
 def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Tests\"\nglobs = [\"Tests.+\"]\n"
   write root "app/lakefile.toml" "[[lean_lib]]\nname = \"App\"\nroots = [\"Proofs.Axioms\"]\n"
@@ -767,6 +780,7 @@ def tests : IO (List (String × Bool)) := do
   let fifteenth ← LanesTests.Live.scratch "lint-13"
   let sixteenth ← LanesTests.Live.scratch "lint-14"
   let seventeenth ← LanesTests.Live.scratch "lint-15"
+  let eighteenth ← LanesTests.Live.scratch "lint-16"
   try
     write sixteenth "Lanes/Db/Pure.lean"
       ("public import Std.Async\npublic import Lanes.Web.IO.Client\n"
@@ -783,7 +797,7 @@ def tests : IO (List (String × Bool)) := do
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
       ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
-      ++ (← mechanizedProseTests seventeenth)
+      ++ (← mechanizedProseTests seventeenth) ++ (← gateDocTests eighteenth)
       ++ (← blockTests)
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",

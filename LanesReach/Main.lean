@@ -226,8 +226,8 @@ def typed (lines : Array String) (c : Name) (ranges : DeclarationRanges) : Bool 
     && (((privateToUserName? c).getD c).toString (escape := false)).endsWith text
 
 /-- The facts of the built modules, with their extensions loaded (`importWithExtensions`): the
-receipt prints statements with the notation they hold. Nothing of the modules is run but their
-initializers. -/
+receipt prints statements with the notation they hold. Of the modules' code, only their
+initializers run here, and their unexpanders and delaborators when the receipt prints. -/
 def load (package : Package) : IO Facts := do
   initSearchPath (← findSysroot) package.searchPath
   let env ← importWithExtensions (package.imports.toArray.map ({ module := ·, importAll := true }))
@@ -408,14 +408,17 @@ def lintFixture : IO (List (String × Bool)) := do
         && !appProduction "Shop/Model.lean" && !appProduction "Shop/Model/Stripe.lean"
         && !appProduction "Proofs/Domain.lean" && !appProduction "Tests/Main.lean")]
   let gateSource := "namespace A\n/-- Said. -/\ntheorem said : True := trivial\n"
-    ++ "theorem bare : True := trivial\n/-- Above its attribute. -/\n@[simp]\nopen B in\n"
-    ++ "private theorem marked : True := trivial\n/-- Not a theorem. -/\ndef value := 1\nend A\n"
-  let undocumented := Lint.undocumentedGates ["A.said", "A.bare", "A.marked", "A.value", "A.gone"]
-    [("A.lean", gateSource)]
+    ++ "theorem bare : True := trivial\nopen B in\n/-- Above its attribute. -/\n@[simp]\n"
+    ++ "private theorem marked : True := trivial\n/-- Over two lines. -/\n@[simp,\n  grind]\n"
+    ++ "theorem split : True := trivial\n/-- -/\ntheorem empty : True := trivial\n"
+    ++ "/-- Not a theorem. -/\ndef value := 1\nend A\n"
+  let undocumented := Lint.undocumentedGates
+    ["A.said", "A.bare", "A.marked", "A.split", "A.empty", "A.value", "A.gone"] [("A.lean", gateSource)]
   let docResults := [
-    ("lint gate-docstring: a gated theorem with no docstring is a finding; one above its attributes "
-      ++ "and `open … in` is not, nor a name no source declares as a theorem",
-      undocumented == [("A.bare", "A.lean", 4)])]
+    ("lint gate-docstring: a gated theorem with no docstring, or an empty one, is a finding; one "
+      ++ "above its attributes, one of them over two lines, is not, nor a name no source declares "
+      ++ "as a theorem",
+      undocumented == [("A.bare", "A.lean", 4), ("A.empty", "A.lean", 14)])]
   return twinResults ++ lockdownResults ++ docResults ++ modelResults
 
 def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
@@ -629,7 +632,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             && (siteReceipt.splitOn ("LanesReach.Fixture.page n = LanesReach.Fixture.serve n + "
               ++ "LanesReach.Fixture.client n\n")).length == 2
             && (siteReceipt.splitOn "**Sections 4 and 5 print with notation from outside Lean and Lanes**").length == 2
-            && (siteReceipt.splitOn "- `Nat.add`, by `LanesReach/Fixture/SiteProofs.lean`\n").length == 2
+            && (siteReceipt.splitOn "- `Nat.add`, by `LanesReach.Fixture.SiteProofs`\n").length == 2
             && (siteReceipt.splitOn "- The fixture's section\n").length == 2
             && (siteReceipt.splitOn " ms").length == 1
             && (siteReceipt.splitOn " lines").length == 1)]

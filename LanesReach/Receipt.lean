@@ -21,8 +21,9 @@ count that an edit of the library alone changes, and every list in a fixed order
 committed as `<dir>/SPEC.md` (`--write`) and compared (`--check`, and the gate of `--app <dir>`):
 a change of what the application guarantees is a line of a reviewed diff.
 
-Nothing of the application is run but its modules' initializers, which loading the notation that
-statements print with needs (`importWithExtensions`). A router's routes are read by reducing its
+Of the application's code, only its modules' initializers run, which loading the notation that
+statements print with needs (`importWithExtensions`), and the unexpanders and delaborators that
+print them: sections 4 and 5 list any from outside Lean and Lanes. A router's routes are read by reducing its
 value in the kernel's way (`Meta.whnf`) to its list of endpoints, with its arguments left as
 variables.
 -/
@@ -184,27 +185,26 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
       return (← Meta.ppExpr e).pretty (width := 100)
   return (← runMeta env act).getD (toString e)
 
-/-- The kinds of term a delaborator is keyed on besides an application of a constant `c`
-(`app.c`), each of which every statement has. -/
-private def termKinds : List Name :=
-  [`app, `bvar, `fvar, `mvar, `sort, `const, `forallE, `lam, `letE, `lit, `mdata, `proj]
-
 /-- What prints a statement other than Lean's and Lanes' notation: each unexpander and delaborator
-of a constant in `consts`, or of a kind of term, that a module outside `Init`, `Std`, `Lean` and
-`Lanes` declares, as the constant or kind it prints with the file that declares it. An application's
-notation may print a term as something it is not, so a reader is told where to read it. -/
-def foreignNotation (env : Environment) (consts : List Name) : List (Name × String) :=
+of a constant in `consts`, and each delaborator of a kind of term (`forallE`, `mdata.k`), that a
+module outside `Init`, `Std`, `Lean` and `Lanes` declares, as the constant or kind it prints with
+the module that declares it. An application's notation may print a term as something it is not,
+so a reader is told where to read it. -/
+def foreignNotation (env : Environment) (consts : List Name) : List (Name × Name) :=
   let foreign := fun (declName : Name) => match moduleOf env declName with
-    | some m => if [`Init, `Std, `Lean, `Lanes].contains m.getRoot then none else some (modulePath m)
+    | some m => if [`Init, `Std, `Lean, `Lanes].contains m.getRoot then none else some m
     | none => none
   let unexpanders := consts.flatMap fun c =>
     (PrettyPrinter.Delaborator.appUnexpanderAttribute.getEntries env c).filterMap fun e =>
       (foreign e.declName).map (c, ·)
-  let delaborators := (consts.map fun c => (c, `app ++ c)) ++ termKinds.map (fun k => (k, k))
-    |>.flatMap fun (shown, key) =>
-      (PrettyPrinter.Delaborator.delabAttribute.getEntries env key).filterMap fun e =>
-        (foreign e.declName).map (shown, ·)
-  (unexpanders ++ delaborators).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+  -- A delaborator of `app.c` prints `c`; one of any other key prints every term of that kind.
+  let delaborators := (PrettyPrinter.Delaborator.delabAttribute.ext.getState env).table.fold
+    (init := []) fun acc key entries =>
+      let shown := if key.getRoot == `app && key != `app then key.replacePrefix `app .anonymous else key
+      if key.getRoot == `app && key != `app && !consts.contains shown then acc
+      else acc ++ entries.filterMap fun e => (foreign e.declName).map (shown, ·)
+  let sorted := delaborators.toArray.qsort (fun a b => a.1.toString < b.1.toString) |>.toList
+  (unexpanders ++ sorted).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
 
 /-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type, and any
 definition of the application's own proofs (`Proofs.*`), such as a list a statement compares
@@ -533,7 +533,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   | found =>
     out := out.push "**Sections 4 and 5 print with notation from outside Lean and Lanes**, which can show a"
     out := out.push "term as something it is not: read where it is declared."
-    for (c, file) in found do out := out.push s!"- `{c}`, by `{file}`"
+    for (c, m) in found do out := out.push s!"- `{c}`, by `{m}`"
   out := out.push ""
 
   -- The sections only: a count of lines changes with every edit of the library.
