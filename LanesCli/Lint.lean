@@ -343,8 +343,8 @@ def isTestFile (file : System.FilePath) : Bool :=
 /-- Whether `relative` is a test of an application: a file under a `Tests` directory outside Lanes'
 own library and tests. -/
 def isAppTestFile (relative : String) : Bool :=
-  !(relative.startsWith "Lanes/" || relative.startsWith "LanesTests/")
-    && (relative.splitOn "/").dropLast.contains "Tests"
+  !(relative == "Lanes.lean" || relative.startsWith "Lanes/" || relative.startsWith "LanesTests/")
+    && isTestFile relative
 
 def importsTestModule (line : String) : Bool :=
   match importedModule? line with
@@ -407,20 +407,11 @@ def appLayerOf (relative : String) : Option AppLayer :=
       else if file == "Config.lean" then some .config
       else none
 
+/-- The slot of an imported module: that of its file (`appLayerOf`), so a module is in one slot
+whether it imports or is imported. -/
 def importedAppLayer? (module : String) : Option AppLayer :=
   if module == "Lanes" || module.startsWith "Lanes." then none
-  else
-    let parts := module.splitOn "."
-    if parts.contains "Serve" then some .serve
-    else if parts.contains "Model" then some .model
-    else if parts.contains "Web" then some .web
-    else if parts.contains "Jobs" then some .jobs
-    else if parts.contains "Domain" then some .domain
-    else if parts.contains "Services" then some .services
-    else if parts.contains "Migrations" then some .migrations
-    else if parts.contains "Schema" then some .schema
-    else if parts.contains "Config" then some .config
-    else none
+  else appLayerOf ("/".intercalate (module.splitOn ".") ++ ".lean")
 
 /-- Whether a module of slot `p` may import one of slot `q`: `Schema` sees no commands,
 `Domain` no routes, and nothing the binary links sees `Model`, which the proofs and the tests
@@ -698,7 +689,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
         findings := ⟨relative, line, "no-silent-adapter", msg⟩ :: findings
     if isAppTestFile relative then
       let t := text.trimAscii.toString
-      if isImportLine t && importsProofModule false t then
+      if isImportLine t && importsProofModule true t then
         findings := ⟨relative, line, "layering",
           "a test may not import a proof module: `lake test` would build the proofs, and a broken "
             ++ "proof would stop the tests; import what both use from the application's `Model` "
@@ -721,6 +712,12 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
         else if let some src := layer then
           if let some msg := appLayerViolation src t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
+        else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
+            && !relative.startsWith "LanesReach/"
+            && ((importedModule? t).bind importedAppLayer?) == some .model then
+          findings := ⟨relative, line, "layering",
+            "only proofs and tests may import `Model`: the binary would link it (docs/APP_LAYOUT.md)"⟩
+              :: findings
         else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
             && !relative.startsWith "LanesReach/" && !relative.startsWith "bench/"
             && (System.FilePath.mk relative).fileName != some "Main.lean"

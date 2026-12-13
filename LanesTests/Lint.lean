@@ -595,6 +595,10 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Domain/Uses.lean" "import App.Schema\nimport App.Model\n"
   write root "Tests/Main.lean" "import App.Model\nimport Proofs.Domain\nimport Lanes.Proofs\n"
   write root "Proofs/Checked.lean" "import Tests.Main\nimport App.Model\n"
+  write root "app/Main.lean" "import App.Model\nimport App.Web\n"
+  write root "App/Domain/Model.lean" "import App.Schema\n"
+  write root "App/Web/Pages.lean" "import App.Domain.Model\n"
+  write root "Test/Sound.lean" "import Lanes.Db.Sound\n"
   write root "toml/lakefile.toml" "# [[lean_lib]]\n# globs = [\"Toml.+\"]\n[[lean_lib]]\nname = \"Other\"\n"
   write root "toml/Toml/Axioms.lean" "/-- info: 'Toml.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Toml.th\n"
   write root "TRUST.md" "- Toml commented. proved: `Toml.th`\n| Shell | `Shell.lean`, 1 lines |\n"
@@ -638,6 +642,9 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && byFile "App/Model.lean" == [] && byFile "App/Domain/Uses.lean" == [(2, "layering")]
         && byFile "Tests/Main.lean" == [(2, "layering"), (3, "layering")]
         && byFile "Proofs/Checked.lean" == []
+        && byFile "app/Main.lean" == [(1, "layering")]
+        && byFile "App/Web/Pages.lean" == [] && importedAppLayer? "App.Domain.Model" == some .domain
+        && byFile "Test/Sound.lean" == [(1, "layering")]
         && appLayerOf "Shop/Model/Stripe.lean" == some .model
         && appLayerOf "Shop/Migrations.lean" == some .migrations
         && isAppTestFile "examples/chat/Tests/Service.lean" && !isAppTestFile "LanesTests/Lint.lean") ]

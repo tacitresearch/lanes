@@ -105,7 +105,8 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
   crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_noCalls`).
   That payment model's keys do not expire. Beside a Stripe that forgets a key any time from 24
-  hours after first taking a request under it (`Proofs/Expiry.lean`, `Shop.Expiry.machine`),
+  hours after first taking a request under it (`Shop.Expiry.machine` in `Shop/Model/Expiry.lean`,
+  proved in `Proofs/Expiry.lean`),
   with clocks of the shop's that read within `skew` of Stripe's, the worker's send decision
   alone keeps each order to one payment while `key_ms` plus twice `skew` is within the 24 hours
   (`Shop.Expiry.charged_at_most_once`): a request sent finds its order's key still kept
