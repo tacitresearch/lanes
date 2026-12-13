@@ -138,9 +138,16 @@ def Fake.userApi (f : Fake) (name : String := "hub")
   { name, authorize := "https://hub.example/authorize", token := f.at "api/token"
     scopes := ["read:user"], source := .userApi [f.at "api/user", f.at "api/emails"] read }
 
-/-- The client the provider knows, for a site at `origin`, signing in as `name`. -/
+/-- `name` as a path segment: a test names its providers with literals. One that is no segment
+is the test's mistake, and reads as `_`, which names no provider, so its sign-in fails. -/
+def slug! (name : String) : Http.Slug :=
+  (Http.Slug.ofString? name).getD default
+
+/-- The client the provider knows, for a site at `origin` whose sign-in is at `OAuth.beginRoute`,
+signing in as `name`. -/
 def Fake.client (f : Fake) (origin name : String) : Client :=
-  { id := f.clientId, secret := ⟨f.clientSecret⟩, redirect := s!"{origin}/sign-in/{name}/callback" }
+  { id := f.clientId, secret := ⟨f.clientSecret⟩
+    redirect := origin ++ (OAuth.callbackRoute).link (slug! name) }
 
 def b64s (s : String) : String := b64 s.toUTF8
 
@@ -294,14 +301,14 @@ def Fake.approve (f : Fake) (location : String) (user : User) (token : Token := 
     redirect := get "redirect_uri" }) :: ·)
   return [("code", code), ("state", get "state")]
 
-/-- Signs `b` in with `provider` as `user`, as a browser: begins at `/sign-in/<provider>`,
+/-- Signs `b` in with `provider` as `user`, as a browser: begins at `OAuth.beginRoute`,
 agrees at the provider, and comes back to the callback with the ticket the beginning set in its
 cookie (`__Host-lanes-sign-in` over HTTPS), which the browser keeps. The callback's answer is
 given, with the session cookie it sets kept by the browser. -/
 def signIn (b : Browser) (f : Fake) (provider : String) (user : User) (token : Token := .good) :
     Async (Option Response) := do
-  let begun ← b.get ["sign-in", provider]
+  let begun ← b.get ((OAuth.beginRoute).path.print (slug! provider))
   let query ← f.approve (location begun) user token
-  b.get ["sign-in", provider, "callback"] query
+  b.get ((OAuth.callbackRoute).path.print (slug! provider)) query
 
 end Lanes.Testing.OAuth
