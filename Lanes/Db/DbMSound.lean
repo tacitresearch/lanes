@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.DbM
 public import Lanes.Proof.DbSimp
+public meta import Lean.Meta.Tactic.Simp.Simproc
 
 /-!
 Soundness proofs and verification toolkit for `DbM`: partial/total/typed-outcome weakest
@@ -2057,11 +2058,35 @@ attribute [db_frame_simps]
   TableMap.get_update_snd TableMap.contains_update_snd
   TableMap.get_deleteWhere_snd TableMap.get_updateWhere_snd TableMap.contains_updateWhere_snd
 
+open Lean Meta in
+/-- A projection of a `TableRef` that is a structure once unfolded as an implicit argument would
+be, applied: the field's value at those arguments. `lanes_data schema` writes such `TableRef`s. -/
+meta def TableRef.lensStep (e : Expr) : Simp.SimpM Simp.DStep := do
+  let .const fn _ := e.getAppFn | return .continue
+  let some info := (← getEnv).getProjectionFnInfo? fn | return .continue
+  let args := e.getAppArgs
+  unless args.size > info.numParams do return .continue
+  let t ← withTransparency .implicit (whnf args[info.numParams]!)
+  let .const ctor _ := t.getAppFn | return .continue
+  let some (.ctorInfo _) := (← getEnv).find? ctor | return .continue
+  let fields := t.getAppArgs
+  unless fields.size > info.numParams + info.i do return .continue
+  return .visit (mkAppN fields[info.numParams + info.i]!
+    (args.extract (info.numParams + 1) args.size)).headBeta
+
+/-- `db_wp` reads a table through its lens: `(S.fRef).getMap db` is `db.f`, with no lemma named. -/
+dsimproc_decl tableRefGetMap (TableRef.getMap _ _) := TableRef.lensStep
+
+/-- `db_wp` writes a table through its lens: `(S.fRef).setMap db m` is `{ db with f := m }`. -/
+dsimproc_decl tableRefSetMap (TableRef.setMap _ _ _) := TableRef.lensStep
+
+/-- Unfold a transaction to its weakest precondition (`@[db_wp_simps]`), reading and writing each
+table of a `lanes_data schema` as a field of the database (`tableRefGetMap`, `tableRefSetMap`). -/
 syntax (name := dbWp) "db_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 
 macro_rules
   | `(tactic| db_wp [$defs,*]) => `(tactic|
-      (simp only [$defs,*, db_wp_simps,
+      (simp only [$defs,*, db_wp_simps, tableRefGetMap, tableRefSetMap,
         liftM, MonadLiftT.monadLift, MonadLift.monadLift,
         implies_true, and_true, true_and, ite_self];
        try simp (discharger := decide) only [TableRef.clashes_eq_false_of_no_unique,

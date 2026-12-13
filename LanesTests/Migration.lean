@@ -183,8 +183,7 @@ theorem specV1_preserves : specV1.Preserves InvV1 := by
   cases cmd with
   | add body =>
     unfold specV1 runCmdV1
-    db_wp [NotesV1Db.notesRef_setMap, NotesV1Db.notesRef_getMap, NotesV1Db.notesRef_codec,
-      notesV1Table.keyOf_eq]
+    db_wp [NotesV1Db.notesRef_codec, notesV1Table.keyOf_eq]
     intro hlen id k n hget
     by_cases heq : k = id
     · subst heq
@@ -229,8 +228,7 @@ theorem specV2_preserves : specV2.Preserves InvV2 := by
   cases cmd with
   | add body =>
     unfold specV2 runCmdV2
-    db_wp [NotesV2Db.notesRef_setMap, NotesV2Db.notesRef_getMap, NotesV2Db.notesRef_codec,
-      notesV2Table.keyOf_eq]
+    db_wp [NotesV2Db.notesRef_codec, notesV2Table.keyOf_eq]
     intro hlen id k n hget
     by_cases heq : k = id
     · subst heq
@@ -241,12 +239,11 @@ theorem specV2_preserves : specV2.Preserves InvV2 := by
       exact hinv k n hget
   | star id =>
     unfold specV2 runCmdV2
-    db_wp [NotesV2Db.notesRef_getMap]
+    db_wp
     cases hg : db.notes.get id with
     | none => trivial
     | some cur =>
-      db_wp [NotesV2Db.notesRef_setMap, NotesV2Db.notesRef_getMap, NotesV2Db.notesRef_codec,
-        notesV2Table.keyOf_eq]
+      db_wp [NotesV2Db.notesRef_codec, notesV2Table.keyOf_eq]
       intro hlt k n hget
       obtain ⟨hcid, hclen, hcstars⟩ := hinv id cur hg
       by_cases heq : k = cur.id
