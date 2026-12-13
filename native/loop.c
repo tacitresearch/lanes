@@ -183,6 +183,30 @@ LEAN_EXPORT uint32_t lanes_loop_cpus(void) {
     return si.dwNumberOfProcessors > 0 ? (uint32_t)si.dwNumberOfProcessors : 1;
 }
 
+/* The CPUs the calling thread may run on. Windows gives a thread's mask only as what setting
+   one replaces: the process's is set, and what it replaced put back. */
+LEAN_EXPORT uint32_t lanes_loop_thread_cpus(void) {
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) || proc_mask == 0)
+        return lanes_loop_cpus();
+    DWORD_PTR was = SetThreadAffinityMask(GetCurrentThread(), proc_mask);
+    if (was == 0) return lanes_loop_cpus();
+    SetThreadAffinityMask(GetCurrentThread(), was);
+    uint32_t count = 0;
+    for (int bit = 0; bit < (int)(sizeof(DWORD_PTR) * 8); bit++) {
+        if (was & ((DWORD_PTR)1 << bit)) count++;
+    }
+    return count > 0 ? count : 1;
+}
+
+/* The calling thread may run on every CPU the process may. */
+LEAN_EXPORT lean_obj_res lanes_loop_unpin(void) {
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) && proc_mask != 0)
+        SetThreadAffinityMask(GetCurrentThread(), proc_mask);
+    return lean_box(0);
+}
+
 LEAN_EXPORT lean_obj_res lanes_loop_files(void) {
     return lean_box(0);
 }

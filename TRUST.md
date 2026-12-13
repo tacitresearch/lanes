@@ -277,7 +277,7 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Loop.lean`, 1006 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
-`native/loop.c`, 1259 lines
+`native/loop.c`, 1283 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
