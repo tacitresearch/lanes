@@ -240,8 +240,22 @@ def clearCookie (cfg : SignIn.Config) (r : Http.Response) : Http.Response :=
 
 end SignIn
 
+/-- The route `subRouter` mounted at `prefixSegs` begins a sign-in at: a link to it, with a
+provider's name, signs in with that provider. -/
+def beginRoute (prefixSegs : List String := ["sign-in"])
+    (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert) :
+    Http.Route Http.Slug :=
+  (Http.Route.get .slug).under prefixSegs prefixClean
+
+/-- The route of a provider's callback under `subRouter` mounted at `prefixSegs`: the redirect
+URI to register with the provider is the public origin followed by its link. -/
+def callbackRoute (prefixSegs : List String := ["sign-in"])
+    (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert) :
+    Http.Route Http.Slug :=
+  (Http.Route.get (.slug </ "callback")).under prefixSegs prefixClean
+
 /-- Mountable `Http.SubRouter` serving `GET /<pathPrefix>/<provider>` and
-`GET /<pathPrefix>/<provider>/callback`: draws random ticket bytes via `HandlerM.randomBytes`,
+`GET /<pathPrefix>/<provider>/callback` (`beginRoute`, `callbackRoute`): draws random ticket bytes via `HandlerM.randomBytes`,
 validates the callback ticket purely (`Callback.validate`), claims `ticket.state` in `App.Spec` via
 `claimState` (`TxnM`) *before* exchanging the authorization code via modelled `OAuth.Call`
 (`Handler.call`), clears the binding cookie, and delegates session creation / redirect to
@@ -285,7 +299,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     prefixClean
     formatError
     endpoints := [
-      Http.Endpoint.read s!"{name}.begin" (Http.Route.get .slug) .anon (policy := policy)
+      Http.Endpoint.read s!"{name}.begin" (beginRoute []) .anon (policy := policy)
         fun r =>
           match cfg.providers.find? (·.1.name == r.captures.text) with
           | none => return Http.Response.text "not found\n" 404
@@ -294,7 +308,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
             let (url, ticket) := OAuth.begin cfg.settings cfg.key p c r.request.arrived_ms seed.val
             return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
       Http.Endpoint.writeGet s!"{name}.callback"
-        (Http.Route.get (Http.Path.post .slug "callback")) .anon (policy := policy)
+        (callbackRoute []) .anon (policy := policy)
         fun r => do
           match cfg.providers.find? (·.1.name == r.captures.text) with
           | none => return clear (Http.Response.text "not found\n" 404)

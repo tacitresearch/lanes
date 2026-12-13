@@ -17,15 +17,17 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 
 - `GET /` — renders the sign-in links when signed out, or the authenticated member's uploaded
   files with presigned S3 download links and a direct-to-S3 upload form.
-- `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback` — mounted via
-  `OAuth.subRouter`, binding browser state cookies, claiming one-time `oauth_states` rows in
+- `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback` (`OAuth.beginRoute`,
+  `OAuth.callbackRoute`) — mounted via `OAuth.subRouter`, binding browser state cookies, claiming one-time `oauth_states` rows in
   `ShelfDb`, exchanging authorization codes via modelled `OAuth.Call`, and setting the signed
   session cookie.
-- `POST /files` — allocates a file row (`ShelfCmd.act` / `Request.begin`) and returns a direct-to-S3 presigned POST
+- `POST /files` — allocates a file row (`ShelfCmd.begin`) and returns a direct-to-S3 presigned POST
   form bound to `files/<id>` and the configured byte-length range.
 - `POST /files/<id>/uploaded` — checks S3 via an in-route `HandlerM.call` (`HEAD`), records the
-  observed object size (`ShelfCmd.act` / `Request.seen`) only when S3 confirms it exists, and redirects to `/`.
-- `POST /files/<id>/delete` — deletes the file row only for its uploader (`ShelfCmd.act` / `Request.delete`).
+  observed object size (`ShelfCmd.seen`) only when S3 confirms it exists, and redirects to `/`.
+- `POST /files/<id>/delete` — deletes the file row only for its uploader (`ShelfCmd.delete`).
+- `GET /style.css` and `GET /upload.js` — the stylesheet and the script that posts the upload form
+  to S3 (`assets/`).
 
 ## Environment
 
@@ -45,16 +47,16 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 ## What is proved and checked
 
 - **Proved (`Proofs/Domain.lean`, `Proofs/Axioms.lean`):**
-  - `Shelf.only_uploader_deletes` — deleting `(who, file)` never removes another member's upload row.
+  - `Shelf.only_uploader_deletes` — no command changes an upload row of a member it is not made as (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
   - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
   - `Shelf.keyed_always` — every reachable SQL state under `Shelf.spec` keeps every upload row indexed under `(owner, id)`.
   - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which the member had no upload under, and answers that id's form, or aborts because the id is taken.
   - `Shelf.seen_lists`, `Shelf.seen_unknown` — a `seen` stores the size the store gave on the member's upload and answers `listed`; for an id the member has no upload under it answers `notSeen` and writes nothing.
   - `Shelf.delete_removes`, `Shelf.delete_refused` — a `delete` removes the member's upload and answers `deleted`; for an id the member has no upload under it answers `refused` with every upload as it was.
-  - `Shelf.list_seen` — every upload a `list` answers has a size.
+  - `Shelf.list_seen` — every upload on the shelf a member sees (`Shelf.listed`) has a size.
   - `Shelf.claimOAuthState_once` — claiming a sign-in state that is stored answers `false` and writes nothing; one that is not is stored and answers `true`.
   - `Shelf.router_routesDisjoint` — no two routes in `Shelf.router` shadow each other.
 - **Model-checked & tested (`Tests/Main.lean`):**
-  - `Check.Service` checks ownership and upload invariants on the real `Shelf.exec` (and verifies a seeded cross-user delete bug is caught).
+  - `Check.Service` checks ownership and upload invariants on the real `Shelf.cmdHandler` (and verifies a seeded cross-user delete bug is caught).
   - `Setup.boot` builds the redirect URLs, the settings and the cookies' `Secure` for the origin the arguments and `LANES_ORIGIN` give (port 9000 redirects to port 9000), and a short key is refused.
   - End-to-end live HTTP test against the test kit's fake OIDC provider and fake S3 server.

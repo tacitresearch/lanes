@@ -491,6 +491,17 @@ def edgeTests : List (String × Bool) :=
         && matched { r with method := .post } == none
         && matched { method := .get, path := ["login", "id"] } == none
         && matched { method := .get, path := ["sign-in"] } == none),
+    ("oauth edge: beginRoute and callbackRoute link to the endpoints a sign-in at their prefix serves",
+      let p : Http.Slug := ⟨"id", by decide⟩
+      let get (route : Http.Route Http.Slug) : Request := { method := .get, path := route.path.print p }
+      let two := twoSignIns { providers := [(oidc, client)], key }
+      (OAuth.beginRoute).link p == "/sign-in/id" && (OAuth.callbackRoute).link p == "/sign-in/id/callback"
+        && matched (get OAuth.beginRoute) == some "sign-in.begin"
+        && matched (get OAuth.callbackRoute) == some "sign-in.callback"
+        && ((two.route (get (OAuth.beginRoute ["admin", "sign-in"]))).endpoint.map (·.name))
+          == some "admin/sign-in.begin"
+        && ((two.route (get (OAuth.callbackRoute ["admin", "sign-in"]))).endpoint.map (·.name))
+          == some "admin/sign-in.callback"),
     ("oauth edge: two sign-ins at two prefixes are two sub-routers of two names, and a router takes both",
       let two := twoSignIns { providers := [(oidc, client)], key }
       two.subRouters == ["sign-in", "admin/sign-in"] && two.subRoutersDistinct && two.routesDisjoint
