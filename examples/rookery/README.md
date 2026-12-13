@@ -12,13 +12,32 @@ cd examples/rookery
 lake build --wfail                                     # library, proofs, tests, and binary
 lake test                                              # DbM model checks, Find.Db, loopback, Memory & SQLite
 ../../scripts/with-postgres env LANES_REQUIRE=postgres lake test  # plus live HTTP on PostgreSQL 16
-lake exe rookery --memory 8080 rookery.secrets         # in-memory quick start
-DATABASE_URL=sqlite:rookery.db lake exe rookery 8080 rookery.secrets
-PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080 rookery.secrets
+lake exe rookery --memory 8080                         # in-memory quick start
+export ROOKERY_KEY=$(openssl rand -base64 32) ROOKERY_PEPPER=$(openssl rand -base64 32)  # keep both
+DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
+PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080
 ```
 
 At startup `rookery` runs its pinned migrations (`Migration.ofSchema`) and refuses to start if the
 database tables differ from `RookeryDb.schema`.
+
+## Environment
+
+Read once at start by `Serve.setup` (an `Environment.Reader`), with the variables of `App.run`
+(`docs/DEPLOY.md`). A value that does not parse is reported and `rookery` does not start; every
+problem is listed at once, and no key is shown. Whether the two secrets are required is decided
+from the store chosen (`Serve.Setup.secrets`), after a missing store is reported.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ROOKERY_KEY` | required on SQLite and PostgreSQL | Signing key for sessions, API tokens and forms: at least 32 bytes of text. Changing it signs everyone out. With `--memory` and none set, a key is made at each start and a line on stderr says so. |
+| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key. |
+| `ROOKERY_ARGON2_MEM_KIB` | `19456` | Argon2id memory for a password hash, in KiB (8 to `Argon2id.maxMem_kib`) |
+| `ROOKERY_POSTS_PER_WINDOW` | `10` | Posts an account may make in each minute |
+| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords |
+| `ROOKERY_ORIGIN` | `LANES_ORIGIN`, else `http://<host>:<port>` | The origin pages are served from |
+
+The secrets are text, not a file, and the port is the only argument: one after it is refused.
 
 A bot, once its owner has signed it up and pressed "New token" on its page:
 
@@ -48,8 +67,9 @@ than the last acted on is refused (`409`).
   live timeline; `apiSubRouter` under `/api` has Bearer tokens and JSON errors. Routes commit only
   `Cmd`s. Passwords are salted, hashed, and checked off the loop (`RouteM.randomBytes`,
   `RouteM.compute`).
-- `Rookery/Serve.lean` and `Main.lean`: `Web.router` on per-core event loops (`App.run`) over
-  PostgreSQL, SQLite, or memory, each running `spec`, whose writes are `cmdHandler`'s.
+- `Rookery/Serve.lean` and `Main.lean`: the settings read from the environment (`Serve.setup`)
+  and `Web.router` on per-core event loops (`App.run`) over PostgreSQL, SQLite, or memory, each
+  running `spec`, whose writes are `cmdHandler`'s.
 
 ## The claims
 

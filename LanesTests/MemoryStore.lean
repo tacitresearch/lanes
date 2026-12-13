@@ -396,6 +396,17 @@ def tests : List (String × Bool) :=
       Choice.of [] "sqlite:" false naming matches .error _
         && Choice.of ["--memory"] "sqlite:x.db" false naming matches .error _
         && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _),
+    ("store choice: the arguments left are Choice.rest, whatever the store",
+      Choice.rest ["--memory", "9000"] == ["9000"] && Choice.rest ["9000"] == ["9000"]
+        && ((Choice.of ["--memory", "9000"] "" false naming).toOption.map (·.2)) == some ["9000"]),
+    ("live key: LANES_LIVE_KEY shorter than 32 bytes is refused at start without being shown",
+      (match Environment.read App.envReader [("LANES_LIVE_KEY", "hunter2")] with
+        | .error ps => ps.map (·.render) == ["LANES_LIVE_KEY: shorter than 32 bytes (a secret, not shown)"]
+        | .ok _ => false)
+        && ((Environment.read App.envReader
+            [("LANES_LIVE_KEY", String.ofList (List.replicate 32 'k'))]).toOption.map (·.liveKey.isSome))
+          == some true
+        && ((Environment.read App.envReader []).toOption.map (·.liveKey.isNone)) == some true),
     ("live key: on the database with tables watched and no key, the server is not started, "
       ++ "and why names LANES_LIVE_KEY",
       match Live.startKey .postgres true false with

@@ -24,7 +24,7 @@ def client : Client :=
 
 def tests : List (String × Bool) :=
   let p := Oidc.Google.provider
-  let (url, _) := begin {} (.of ⟨#[0]⟩) p client 0 ⟨#[1]⟩
+  let (url, _) := begin {} (.of ⟨Array.replicate 32 0⟩) p client 0 ⟨#[1]⟩
   let user (issuer : String) : Identity := { issuer, subject := "1", email := some "u@gmail.com" }
   match Discovery.read discovery, p.source with
   | some d, .idToken issuers jwks =>

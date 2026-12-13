@@ -13,7 +13,7 @@ namespace RouterTests
 open Rookery.Web Lanes.Http
 
 def settings : Settings :=
-  { keys := .of (.of "test key".toUTF8)
+  { keys := .of (.of "test key, thirty-two bytes or more of it".toUTF8)
     password := { cost := { ops := 1, mem_kib := 8 }, pepper := "pepper".toUTF8 }
     origin := "http://127.0.0.1:8080", secure := false }
 

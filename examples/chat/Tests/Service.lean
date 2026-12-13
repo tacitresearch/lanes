@@ -84,7 +84,7 @@ example (asks : List Ask) (faults : Service.Faults) :
 
 open Lanes.Check.Service (Live.Served Live.Faults)
 
-def keys : Auth.Keys := .of (Hmac.Key.of "the chat's model key".toUTF8)
+def keys : Auth.Keys := .of (Hmac.Key.of "the chat's model key, thirty-two bytes or more of it".toUTF8)
 
 /-- The room with windows that show its lines live, each on an instance. -/
 def room (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :

@@ -90,7 +90,7 @@ lanes_data structure Count where
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
 let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
 let opts : Http.RouterOptions :=
-  { live := { keys := [⟨1, Hmac.Key.of key⟩] }
+  { live := { keys := [⟨1, key⟩] }  -- `key : Hmac.Key`, as `Environment.key` reads one
     announcements := some { listen := db.listen } }
 let store := db.store AppDb AppError liveTables
 Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
@@ -108,7 +108,8 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
   `Site.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
   present.
-- `App.run` takes the key from `LANES_LIVE_KEY`, and on PostgreSQL with `liveTables` watched
+- `App.run` takes the key from `LANES_LIVE_KEY` (at least 32 bytes of text, or it refuses to
+  start), and on PostgreSQL with `liveTables` watched
   refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
 - A live query runs directly on the core's loop like any other read: the router dispatches each
   request on the core, and `runLiveQuery` runs on the core's `Driver` with its token

@@ -81,7 +81,7 @@ def front : List (String × Bool) :=
     ("chat: LinesView renders keyed <li> items and escapes HTML",
       rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
 
-def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key".toUTF8⟩
+def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two bytes or more of it".toUTF8⟩
 
 def get (port : UInt16) (path : List String) (query : List (String × String) := []) : IO Http.Response :=
   Http.Client.fetch port { method := .get, path, query }
