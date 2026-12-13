@@ -732,8 +732,8 @@ theorem ResultCommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → 
   | .call _ _ _, h => fun r => ResultCommandsHold.mapResponse f (h r)
   | .offload _ _, h => fun b => ResultCommandsHold.mapResponse f (h b)
 
-theorem CommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α α' : Type w}
+theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'}
     {p : RouteM.Of S E Cmd C A α} {k : α → RouteM.Of S E Cmd C A α'}
     (hp : CommandsHold Allowed p) (hk : ∀ a, CommandsHold Allowed (k a)) :
     CommandsHold Allowed (p.bind k) := by
@@ -786,14 +786,32 @@ theorem commandsHold_pure {α : Type w} (a : α) :
 theorem commandsHold_fail {α : Type w} (fault : StoreFault) :
     RouteM.CommandsHold Allowed (run (fail fault : HandlerM.Of S E Cmd C A α)) := trivial
 
+theorem commandsHold_andThen.{w'} {α : Type w} {β : Type w'} {m : HandlerM.Of S E Cmd C A α}
+    {f : α → HandlerM.Of S E Cmd C A β}
+    (hm : RouteM.CommandsHold Allowed (run m))
+    (hf : ∀ a, RouteM.CommandsHold Allowed (run (f a))) :
+    RouteM.CommandsHold Allowed (run (andThen m f)) :=
+  RouteM.CommandsHold.bind hm fun
+    | .ok a => hf a
+    | .error _ => trivial
+
 theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A α}
     {f : α → HandlerM.Of S E Cmd C A β}
     (hm : RouteM.CommandsHold Allowed (run m))
     (hf : ∀ a, RouteM.CommandsHold Allowed (run (f a))) :
     RouteM.CommandsHold Allowed (run (m >>= f)) :=
-  RouteM.CommandsHold.bind hm fun
-    | .ok a => hf a
-    | .error _ => trivial
+  commandsHold_andThen hm hf
+
+theorem commandsHold_streamResponse (status : Nat) (headers : List (String × String))
+    (chunks : List ByteArray) :
+    RouteM.CommandsHold Allowed (run (streamResponse status headers chunks : HandlerM.Of S E Cmd C A _)) :=
+  trivial
+
+theorem commandsHold_streamPullResponse (status : Nat) (headers : List (String × String))
+    (source : StreamSource C A) :
+    RouteM.CommandsHold Allowed
+      (run (streamPullResponse status headers source : HandlerM.Of S E Cmd C A _)) :=
+  trivial
 
 theorem commandsHold_monadLift {α : Type w} {p : RouteM.Of S E Cmd C A α}
     (h : RouteM.CommandsHold Allowed p) :

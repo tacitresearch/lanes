@@ -126,7 +126,7 @@ theorem ReadQueriesAgree.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} 
     | liveToken _ _ _ => exact fun tok => ih tok (h tok)
     | compute _ => exact ih _ h
 
-theorem NoWatch.bind {S E C A : Type} [Db.DbState S] {α β : Type}
+theorem NoWatch.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
     {p : ReadRouteM.Of S E C A α} {k : α → ReadRouteM.Of S E C A β}
     (hp : NoWatch p) (hk : ∀ a, NoWatch (k a)) : NoWatch (p.bind k) := by
   induction p with
@@ -137,7 +137,7 @@ theorem NoWatch.bind {S E C A : Type} [Db.DbState S] {α β : Type}
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
-theorem ReadQueriesAgree.bind {S E C A : Type} [Db.DbState S] {α β : Type}
+theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} {p : ReadRouteM.Of S E C A α} {k : α → ReadRouteM.Of S E C A β}
     (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
@@ -166,23 +166,63 @@ theorem ReadQueriesAgree.handlerPure {S E C A : Type} [Db.DbState S] {α : Type 
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (pure a : ReadHandlerM.Of S E C A α)) :=
   trivial
 
-theorem NoWatch.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type}
+theorem NoWatch.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
     {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
     (hm : NoWatch (HandlerM.run m)) (hf : ∀ a, NoWatch (HandlerM.run (f a))) :
-    NoWatch (HandlerM.run (m >>= f)) :=
+    NoWatch (HandlerM.run (HandlerM.andThen m f)) :=
   NoWatch.bind hm fun
     | .ok a => hf a
     | .error _ => trivial
 
-theorem ReadQueriesAgree.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type}
+theorem ReadQueriesAgree.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
+    {β : Type w'}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+    (hm : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m))
+    (hf : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (HandlerM.run (f a))) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.andThen m f)) :=
+  ReadQueriesAgree.bind hm fun
+    | .ok a, rng' => hf a rng'
+    | .error _, _ => trivial
+
+theorem NoWatch.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type w}
+    {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+    (hm : NoWatch (HandlerM.run m)) (hf : ∀ a, NoWatch (HandlerM.run (f a))) :
+    NoWatch (HandlerM.run (m >>= f)) :=
+  NoWatch.handlerAndThen hm hf
+
+theorem ReadQueriesAgree.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type w}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
     (hm : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m))
     (hf : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (HandlerM.run (f a))) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (m >>= f)) :=
-  ReadQueriesAgree.bind hm fun
-    | .ok a, rng' => hf a rng'
-    | .error _, _ => trivial
+  ReadQueriesAgree.handlerAndThen hm hf
+
+@[simp] theorem NoWatch.handlerStreamResponse {S E C A : Type} [Db.DbState S] (status : Nat)
+    (headers : List (String × String)) (chunks : List ByteArray) :
+    NoWatch (HandlerM.run (HandlerM.streamResponse status headers chunks : ReadHandlerM.Of S E C A _)) :=
+  trivial
+
+@[simp] theorem NoWatch.handlerStreamPullResponse {S E C A : Type} [Db.DbState S] (status : Nat)
+    (headers : List (String × String)) (source : StreamSource C A) :
+    NoWatch (HandlerM.run
+      (HandlerM.streamPullResponse status headers source : ReadHandlerM.Of S E C A _)) :=
+  trivial
+
+@[simp] theorem ReadQueriesAgree.handlerStreamResponse {S E C A : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (HandlerM.run (HandlerM.streamResponse status headers chunks : ReadHandlerM.Of S E C A _)) :=
+  trivial
+
+@[simp] theorem ReadQueriesAgree.handlerStreamPullResponse {S E C A : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
+    ReadQueriesAgree now_ms q₁ q₂ rng
+      (HandlerM.run (HandlerM.streamPullResponse status headers source : ReadHandlerM.Of S E C A _)) :=
+  trivial
 
 theorem NoWatch.handlerFail {S E C A : Type} [Db.DbState S] {α : Type w} (fault : StoreFault) :
     NoWatch (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A α)) := trivial

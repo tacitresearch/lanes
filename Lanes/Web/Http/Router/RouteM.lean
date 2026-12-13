@@ -422,14 +422,6 @@ def randomBytes (n : Nat) : RouteM.Of S E Cmd C A { b : ByteArray // b.size = n 
 def compute {β : Type} (f : Unit → β) : RouteM.Of S E Cmd C A β :=
   .offload (.compute f) .done
 
-def streamResponse (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
-  .done (.stream status headers chunks)
-
-def streamPullResponse (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
-    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
-  .done (.streamPull status headers source)
-
 end RouteM
 
 /-! ## Handlers whose store faults the endpoint answers -/
@@ -467,11 +459,19 @@ def run {α : Type w} (m : HandlerM.Of S E Cmd C A α) : RouteM.Of S E Cmd C A (
 /-- The handler of a program that ends in a value or a fault. -/
 def mk {α : Type w} (p : RouteM.Of S E Cmd C A (Except StoreFault α)) : HandlerM.Of S E Cmd C A α := p
 
-instance : Monad (HandlerM.Of S E Cmd C A) where
-  pure a := mk (.done (.ok a))
-  bind m f := mk ((run m).bind fun
+/-- Go on from `m`'s value with `f`, or end in `m`'s fault. It is the bind of a handler's `do`
+block, which keeps one universe; written out, it goes from a value to a `RouteResult` (a stream or
+a socket), which is of a higher universe: `HandlerM.andThen (HandlerM.total q) fun rows =>
+HandlerM.streamResponse 200 hs (rows.map encode)`. -/
+def andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A α)
+    (f : α → HandlerM.Of S E Cmd C A β) : HandlerM.Of S E Cmd C A β :=
+  mk ((run m).bind fun
     | .ok a => run (f a)
     | .error fault => .done (.error fault))
+
+instance : Monad (HandlerM.Of S E Cmd C A) where
+  pure a := mk (.done (.ok a))
+  bind := andThen
 
 /-- A `RouteM` step in a handler: it has no fault. -/
 instance : MonadLift (RouteM.Of S E Cmd C A) (HandlerM.Of S E Cmd C A) where
@@ -488,6 +488,16 @@ def compute {β : Type} (f : Unit → β) : HandlerM.Of S E Cmd C A β :=
 /-- Make a modelled outside call. -/
 def call (request : C) (deadline_ms : Nat) : HandlerM.Of S E Cmd C A (Rpc.Reply A) :=
   mk ((RouteM.runCall request deadline_ms).map .ok)
+
+/-- Answer with a body sent in `chunks` (`RouteResult.stream`). -/
+def streamResponse (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
+    HandlerM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+  mk (.done (.ok (.stream status headers chunks)))
+
+/-- Answer with a body pulled from `source` as the client reads it (`RouteResult.streamPull`). -/
+def streamPullResponse (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
+    HandlerM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+  mk (.done (.ok (.streamPull status headers source)))
 
 /-- End the handler in a fault, for the endpoint to answer. -/
 def fail {α : Type w} (fault : StoreFault) : HandlerM.Of S E Cmd C A α := mk (.done (.error fault))
@@ -555,6 +565,12 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
 @[simp] theorem run_pure {α : Type w} (a : α) :
     run (pure a : HandlerM.Of S E Cmd C A α) = .done (.ok a) := rfl
 
+@[simp] theorem run_andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A α)
+    (f : α → HandlerM.Of S E Cmd C A β) :
+    run (andThen m f) = (run m).bind fun
+      | .ok a => run (f a)
+      | .error fault => .done (.error fault) := rfl
+
 @[simp] theorem run_bind {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
     (f : α → HandlerM.Of S E Cmd C A β) :
     run (m >>= f) = (run m).bind fun
@@ -574,6 +590,16 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
 @[simp] theorem run_call (request : C) (deadline_ms : Nat) :
     run (call request deadline_ms : HandlerM.Of S E Cmd C A _) =
       .call request deadline_ms fun r => .done (.ok r) := rfl
+
+@[simp] theorem run_streamResponse (status : Nat) (headers : List (String × String))
+    (chunks : List ByteArray) :
+    run (streamResponse status headers chunks : HandlerM.Of S E Cmd C A _) =
+      .done (.ok (.stream status headers chunks)) := rfl
+
+@[simp] theorem run_streamPullResponse (status : Nat) (headers : List (String × String))
+    (source : StreamSource C A) :
+    run (streamPullResponse status headers source : HandlerM.Of S E Cmd C A _) =
+      .done (.ok (.streamPull status headers source)) := rfl
 
 @[simp] theorem run_fail {α : Type w} (fault : StoreFault) :
     run (fail fault : HandlerM.Of S E Cmd C A α) = .done (.error fault) := rfl
