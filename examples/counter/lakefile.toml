@@ -11,9 +11,16 @@ restoreAllArtifacts = true
 name = "lanes"
 path = "../.."
 
+# `assets/` is embedded into the binary with `include_str`.
+[[input_dir]]
+name = "assets"
+path = "assets"
+text = true
+
 [[lean_lib]]
 name = "Counter"
 globs = ["Counter.+"]
+needs = ["@/assets"]
 
 [[lean_lib]]
 name = "Proofs"

@@ -11,9 +11,16 @@ restoreAllArtifacts = true
 name = "lanes"
 {{lanes_source}}
 
+# `assets/` is embedded into the binary with `include_str`.
+[[input_dir]]
+name = "assets"
+path = "assets"
+text = true
+
 [[lean_lib]]
 name = "{{Name}}"
 globs = ["{{Name}}.+"]
+needs = ["@/assets"]
 
 [[lean_lib]]
 name = "Proofs"

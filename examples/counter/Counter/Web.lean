@@ -2,8 +2,8 @@ import Lanes
 import Counter.Domain
 
 /-!
-The HTTP edge of `counter`: typed `Router`, HTML views with `<form route={...}>`, `Hx.*`, and a
-live region (`live={...}`), served directly on per-core loops via `Http.Site.serve`.
+The HTTP edge of `counter`: typed `Router`, HTML views with `<form route={...}>`, `Hx.*`, a
+live region (`live={...}`), and an embedded stylesheet, served directly on per-core loops via `Http.Site.serve`.
 -/
 
 namespace Counter.Web
@@ -19,9 +19,12 @@ def increment : Http.Route Unit Unit := .post (.seg "increment")
 
 end Routes
 
+def stylesheet : Http.Static.Asset :=
+  Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
+
 def CounterView (value : Int64) (error : Option String := none) : Html :=
   <>
-    <p>{s!"Count: {value}"}</p>
+    <p class="count">{s!"Count: {value}"}</p>
     {error.map fun msg => <p class="error">{msg}</p>}
     <form route={Routes.increment} {Hx.target "#counter"} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
@@ -32,14 +35,18 @@ def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
+      <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>"counter"</title>
+      <link rel="stylesheet" href={stylesheet.url}/>
       <script src="/_lanes/live.js" defer="defer"></script>
     </head>
     <body>
-      <h1>"counter"</h1>
-      <div id="counter" live={(Routes.count, live)}>
-        {body}
-      </div>
+      <main>
+        <h1>"counter"</h1>
+        <div id="counter" live={(Routes.count, live)}>
+          {body}
+        </div>
+      </main>
     </body>
   </html>
 
@@ -67,7 +74,8 @@ def router (origin : String) : Router :=
       Http.RouteM.respond do
         let res ← Http.RouteM.tryCmd Cmd.increment (request := some ctx.request)
         let (view, status) := renderResult res
-        return Http.Response.view ctx.request (Page ·) view status
+        return Http.Response.view ctx.request (Page ·) view status,
+    .static "assets" [stylesheet]
   ]
 
 end Counter.Web

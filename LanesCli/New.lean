@@ -109,6 +109,7 @@ def files : List (String × String) :=
   [ ("lakefile.toml", include_str "templates/app/lakefile.toml.tmpl"),
     ("{{Name}}/Domain.lean", include_str "templates/app/Domain.lean.tmpl"),
     ("{{Name}}/Web.lean", include_str "templates/app/Web.lean.tmpl"),
+    ("assets/style.css", include_str "templates/app/style.css.tmpl"),
     ("Proofs/Domain.lean", include_str "templates/app/Proofs.lean.tmpl"),
     ("Proofs/Axioms.lean", include_str "templates/app/Axioms.lean.tmpl"),
     ("Tests/Main.lean", include_str "templates/app/Check.lean.tmpl"),
