@@ -11,7 +11,7 @@ The server tells clients over Server-Sent Events. Nothing in a live route runs o
 
 Lanes has two ways to keep a client current, and an application may use both on the same table:
 
-| | Live route (`RouteM.withLiveQuery` in a read) | WebSocket route (`Http.Endpoint.ws`) |
+| | Live route (`HandlerM.live` in a read) | WebSocket route (`Http.Endpoint.ws`) |
 | --- | --- | --- |
 | What the server sends | That the route may have changed; the client fetches it again | The data itself, as text or binary messages |
 | What the client sends | Nothing on the stream; writes are ordinary requests | Messages, each handled by `onMessage`, which writes only through the application's commands |
@@ -84,8 +84,8 @@ lanes_data structure Count where
   live table counts key name
 
 -- In Web.lean: run a live query inside a read-only `Http.Router` endpoint
-.read "count" Routes.count .anon {} fun () () _ () =>
-  Http.RouteM.withLiveQuery readCount (Routes.count.link ()) (render · ·)
+.read "count" Routes.count .anon fun _ =>
+  Http.HandlerM.live readCount (Routes.count.link ()) fun res tok? => return render res tok?
 
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
 let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
@@ -98,9 +98,9 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
   `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
-- A route becomes live by calling `RouteM.withLiveQuery`, which attaches the minted
-  `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response
-  (`runLiveQuery` hands the token to the route, which attaches it itself), and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
+- A route becomes live by calling `HandlerM.live`, which attaches the minted
+  `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response, and
+  whose store fault the endpoint answers `503`/`504`, and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
 - On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to
   `db.prepareSchema AppDb.schema liveTables` and `db.store AppDb AppError liveTables` so writes
   touching those tables announce to `lanes_announced`.

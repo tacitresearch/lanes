@@ -53,19 +53,17 @@ def answer : Reply → Response
   | .status none => jsonError "no such order" 404
   | .noted => Response.ofJson (StatusBody.mk "noted")
 
-/-- Map all 4 `Db.Outcome` cases: `.ok`, typed domain aborts (`.keyPayloadMismatch` / `.chargeTaken`
--> `409`; `.jobTooLarge` -> `422`: each the same on every retry), retryable `.failed` (`503`), and
-`.unknown` (`504`). An order's charge is three numbers, so no request is answered `.jobTooLarge`
-today: the arm is there for the type, in step with `Serve.runCli`'s. -/
-def onOutcome : Db.Outcome ShopError Reply → Response
+/-- Answer a store call's reply or its typed domain abort (`.keyPayloadMismatch` / `.chargeTaken`
+-> `409`; `.jobTooLarge` -> `422`: each the same on every retry). A store fault never reaches it:
+the endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with
+the sub-router's `formatError`, as JSON. An order's charge is three numbers, so no request is
+answered `.jobTooLarge` today: the arm is there for the type, in step with `Serve.runCli`'s. -/
+def onOutcome : Except ShopError Reply → Response
   | .ok reply => answer reply
-  | .aborted (.keyPayloadMismatch _) =>
+  | .error (.keyPayloadMismatch _) =>
     jsonError "idempotency key already used with different order or amount" 409
-  | .aborted (.chargeTaken _) => jsonError "this order's charge is already taken" 409
-  | .aborted .jobTooLarge => jsonError "the job is too large to queue" 422
-  | .failed _ => jsonError "Nothing was changed. Try again." 503
-  | .unknown _ =>
-    jsonError "It may or may not have been done. Send it again under the same key." 504
+  | .error (.chargeTaken _) => jsonError "this order's charge is already taken" 409
+  | .error .jobTooLarge => jsonError "the job is too large to queue" 422
 
 private def missingPlaceMsg : String := "an Idempotency-Key, an order and an amount"
 
@@ -89,19 +87,20 @@ abbrev Router :=
 def subRouter (config : Config) (s : Settings) :
     Http.SubRouter ShopDb ShopError Cmd where
   name := "shop"
+  formatError := fun _ status msg => jsonError msg status
   endpoints := [
-    .write "placeOrder" Routes.placeOrder .anon RoutePolicy.api fun () () ctx () => do
-      match placeParams ctx.request with
+    .write "placeOrder" Routes.placeOrder .anon (policy := RoutePolicy.api) fun r => do
+      match placeParams r.request with
       | .error resp => return resp
       | .ok (key, order, amount) =>
-        return onOutcome (← Http.RouteM.runCmd (Cmd.place key order amount)),
-    .read "orderStatus" Routes.orderStatus .anon RoutePolicy.api fun order () _ () => do
-      return onOutcome (← Http.RouteM.runQuery (statusQuery order)),
-    .write "stripeWebhook" Routes.stripeWebhook .anon RoutePolicy.api fun () () ctx () => do
-      match webhookEvent config s ctx with
+        return onOutcome (← Http.HandlerM.cmd (Cmd.place key order amount)),
+    .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r => do
+      return onOutcome (← Http.HandlerM.query (statusQuery r.captures)),
+    .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
+      match webhookEvent config s r with
       | .error resp => return resp
       | .ok w =>
-        return onOutcome (← Http.RouteM.runCmd (Cmd.webhook w))
+        return onOutcome (← Http.HandlerM.cmd (Cmd.webhook w))
   ]
 
 def router (config : Config) (s : Settings) : Router :=

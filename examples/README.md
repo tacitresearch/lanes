@@ -30,7 +30,7 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
 | Row-backed sessions & login windows (`Auth.Rows`), Argon2id passwords, bearer API & rate limits | `rookery` |
-| OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `RouteM.runCall` | `shelf` |
+| OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `HandlerM.call` | `shelf` |
 | WebSocket route (`Http.Endpoint.ws`: `onConnect`, `onMessage` through the same commands, `watch`; `docs/LIVE.md`) | no example: `feedRouter` in `LanesTests/WebSocket.lean` |
 | Stateless multi-replica `/_lanes/live` SSE updates (`docs/LIVE.md`) | `counter`, `chat`, `rookery` |
 

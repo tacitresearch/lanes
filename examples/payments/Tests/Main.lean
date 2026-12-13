@@ -153,7 +153,7 @@ def enqueueErrorTests : List (String × Bool) :=
   let strayCharge := after
     (charges.enqueueWithId { id := 5, key := "stray", work := ⟨9, 1, 0⟩, due_ms := 0 } (chargeError 5))
     ShopDb.empty
-  let status (e : ShopError) := (Web.onOutcome (.aborted e)).status
+  let status (e : ShopError) := (Web.onOutcome (.error e)).status
   [ ("payments: an order whose charge id another job holds aborts as a charge taken",
       aborts (ran (addOrder 0 5 100) strayCharge) (.chargeTaken 5)),
     ("payments: a charge with no headroom is a job too large, and an id taken a charge taken",

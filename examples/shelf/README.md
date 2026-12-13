@@ -2,7 +2,7 @@
 
 A cloud SaaS file shelf with OAuth/OIDC sign-in (`OAuth.subRouter`), direct-to-S3 presigned POST
 uploads and presigned GET downloads (`S3.Post.form`, `S3.presign`), and in-route modelled
-external calls (`RouteM.runCall` for S3 `HEAD` and OAuth token exchange), served through
+external calls (`HandlerM.call` for S3 `HEAD` and OAuth token exchange), served through
 `App.run` with router-enforced `AuthScheme`, `Access.required`, CSRF, and security headers.
 
 ```bash
@@ -23,7 +23,7 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
   session cookie.
 - `POST /files` — allocates a file row (`ShelfCmd.act` / `Request.begin`) and returns a direct-to-S3 presigned POST
   form bound to `files/<id>` and the configured byte-length range.
-- `POST /files/<id>/uploaded` — checks S3 via an in-route `RouteM.runCall` (`HEAD`), records the
+- `POST /files/<id>/uploaded` — checks S3 via an in-route `HandlerM.call` (`HEAD`), records the
   observed object size (`ShelfCmd.act` / `Request.seen`) only when S3 confirms it exists, and redirects to `/`.
 - `POST /files/<id>/delete` — deletes the file row only for its uploader (`ShelfCmd.act` / `Request.delete`).
 

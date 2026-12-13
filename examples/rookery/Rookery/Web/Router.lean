@@ -191,7 +191,7 @@ def browserActionEndpoint (name : String)
     (route : Route Unit Unit) (form : Form.Parser Action)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
     Endpoint RookeryDb RookeryError Cmd BrowserUser AppEnv :=
-  .writeIn name route .required (fun r => do
+  .write name route .required (fun r => do
     match Form.runFirst form r.request with
     | .error msg => return prgNotice r (Routes.home.link ()) msg true
     | .ok op =>
@@ -226,7 +226,7 @@ def browserSubRouter (config : Config) (s : Settings) :
     env := { config, settings := s }
     endpoints := [
       Endpoint.static "assets" assets,
-      .readIn "home" Routes.home .optional fun r =>
+      .read "home" Routes.home .optional fun r =>
         match r.me with
         | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
         | some me =>
@@ -240,11 +240,11 @@ def browserSubRouter (config : Config) (s : Settings) :
               return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
                 (cookie r.env.settings "")
             | .error _ => return unavailable,
-      .readIn "login-page" Routes.login .optional fun r =>
+      .read "login-page" Routes.login .optional fun r =>
         return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (r.me.map (·.csrfToken))),
-      .writeIn "signup" Routes.signUp .optional fun r => signUp r (r.me.map (·.csrfToken)),
-      .writeIn "login" Routes.logIn .optional fun r => logIn r (r.me.map (·.csrfToken)),
-      .writeIn "logout" Routes.logOut .required fun r => do
+      .write "signup" Routes.signUp .optional fun r => signUp r (r.me.map (·.csrfToken)),
+      .write "login" Routes.logIn .optional fun r => logIn r (r.me.map (·.csrfToken)),
+      .write "logout" Routes.logOut .required fun r => do
         let s := r.env.settings
         match ← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩ with
         | .ok true =>
@@ -252,7 +252,7 @@ def browserSubRouter (config : Config) (s : Settings) :
             ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
         | .ok false => return notLoggedIn.clearCookie (cookie s "")
         | .error _ => return unavailable,
-      .writeIn "token" Routes.token .required fun r => do
+      .write "token" Routes.token .required fun r => do
         let s := r.env.settings
         match ← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩ with
         | .ok (some gen) =>
@@ -260,11 +260,11 @@ def browserSubRouter (config : Config) (s : Settings) :
           return prgNotice r (Routes.home.link ()) s!"Authorization: Bearer {tok}"
         | .ok none => return notLoggedIn.clearCookie (cookie s "")
         | .error _ => return unavailable,
-      .readIn "timeline" Routes.timeline .required fun r => do
+      .read "timeline" Routes.timeline .required fun r => do
         let res ← HandlerM.query
           (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
         return renderTimelineFragment r.env.settings (viewer r.me) res,
-      .readIn "timeline-live" Routes.timelineLive .required fun r =>
+      .read "timeline-live" Routes.timelineLive .required fun r =>
         HandlerM.live
           (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
           (Routes.timelineLive.link ())
@@ -273,8 +273,8 @@ def browserSubRouter (config : Config) (s : Settings) :
       browserActionEndpoint "delete" Routes.delete deleteForm,
       browserActionEndpoint "follow" Routes.follow (nameForm .follow),
       browserActionEndpoint "unfollow" Routes.unfollow (nameForm .unfollow),
-      .readIn "profile" Routes.profile .optional profileHandle,
-      .readIn "profile-posts" Routes.profilePosts .anon fun r => do
+      .read "profile" Routes.profile .optional profileHandle,
+      .read "profile-posts" Routes.profilePosts .anon fun r => do
         match Name.ofString? r.captures.text with
         | none => return fragment <p>"No such account."</p>
         | some name =>
@@ -287,7 +287,7 @@ def apiMutationEndpoint (name : String)
     (route : Route Unit Unit) (op : Change → Option Action)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
     Endpoint RookeryDb RookeryError Cmd BotUser AppEnv :=
-  .writeIn name route .required (fun r => do
+  .write name route .required (fun r => do
     match parseApiChange r.request op with
     | .error resp => return resp
     | .ok (seq, act) =>
@@ -304,7 +304,7 @@ def apiSubRouter (config : Config) (s : Settings) :
   formatError := fun _ st msg => jsonError msg st
   env := { config, settings := s }
   endpoints := [
-    .readIn "api-timeline" Routes.apiTimeline .required fun r => do
+    .read "api-timeline" Routes.apiTimeline .required fun r => do
       match ← HandlerM.query
           (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
       | .ok posts => return feedJson posts
@@ -314,7 +314,7 @@ def apiSubRouter (config : Config) (s : Settings) :
       c.id.bind fun id => if 0 ≤ id then some (.delete id) else none),
     apiMutationEndpoint "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
     apiMutationEndpoint "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
-    .readIn "api-profile" Routes.apiProfile .anon fun r => do
+    .read "api-profile" Routes.apiProfile .anon fun r => do
       match Name.ofString? r.captures.text with
       | none => return jsonError "no such account" 404
       | some name =>

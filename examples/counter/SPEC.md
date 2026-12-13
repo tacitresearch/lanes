@@ -117,11 +117,14 @@ Commands (the top-level write transactions):
             (fun c ↦ Lanes.Db.TxnM Counter.CounterDb Counter.CounterError β) c)
         db;
     Eq
-      (lb.runProgram
-            (Counter.Web.serveCount fun view status x ↦
-              Lanes.Http.Response.html view.render status)).snd.body
-      (Counter.Web.renderResult
-              (Lanes.Db.DbM.runQuery Counter.readCount lb.moment db)).fst.render.toUTF8
+      (Except.map (fun x ↦ x.body)
+        (lb.runProgram
+            (Lanes.Http.HandlerM.run
+              (Counter.Web.serveCount fun view status x ↦
+                Lanes.Http.Response.html view.render status))).snd)
+      (Except.ok
+        (Counter.Web.renderResult
+                (Lanes.Db.DbM.runQuery Counter.readCount lb.moment db)).fst.render.toUTF8)
   ```
 
 ## 5. The application's propositions those statements name

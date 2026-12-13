@@ -76,23 +76,21 @@ def subRouter (origin : String) :
   name := "chat"
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon none fun () () _ () =>
-      Http.RouteM.withLiveQuery recentLines (Routes.lines.link ()) fun res tok? =>
+    .read "home" Routes.home .anon fun _ =>
+      Http.HandlerM.live recentLines (Routes.lines.link ()) fun res tok? =>
         return onLinesResult (fun ns => .html (Page ns tok?).document) res,
-    .read "lines" Routes.lines .anon none fun () cursor? _ () =>
-      match cursor? with
-      | some cursor =>
-        Http.RouteM.withQuery (linesAfter cursor) fun res =>
-          return onLinesResult (fun ns => .html (LinesView ns).render) res
+    .read "lines" Routes.lines .anon fun r =>
+      match r.params with
+      | some cursor => do
+        return onLinesResult (fun ns => .html (LinesView ns).render)
+          (← Http.HandlerM.query (linesAfter cursor))
       | none =>
-        Http.RouteM.withLiveQuery recentLines (Routes.lines.link ()) fun res _ =>
+        Http.HandlerM.live recentLines (Routes.lines.link ()) fun res _ =>
           return onLinesResult (fun ns => .html (LinesView ns).render) res,
-    .write "say" Routes.say .anon none fun () () ctx () =>
-      match line? ctx.request with
+    .write "say" Routes.say .anon fun r => do
+      match line? r.request with
       | .error resp => return resp
-      | .ok line =>
-        Http.RouteM.withCmd (Cmd.say line) fun res =>
-          return onSayResult ctx.request res,
+      | .ok line => return onSayResult r.request (← Http.HandlerM.cmd (Cmd.say line)),
     .static "assets" [stylesheet]
   ]
 

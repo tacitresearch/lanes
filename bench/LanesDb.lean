@@ -70,39 +70,27 @@ def helloRoute : Http.Route Unit Unit := .get .root
 def readRoute : Http.Route Nat Unit := .get ("read" /> .nat)
 def writeRoute : Http.Route Nat Unit := .get ("write" /> .nat)
 
-def withLiveHeaders (resp : Http.Response) (tok? : Option Http.LiveToken) : Http.Response :=
-  match tok? with
-  | none => resp
-  | some tok =>
-    let r := match tok.token with
-      | some t => resp.withHeader Http.Live.tokenHeader t
-      | none => resp
-    match tok.versionHeader with
-    | some v => r.withHeader "lanes-version" v
-    | none => r
-
-def renderOutcome : Db.Outcome String (Option Int64) → Http.Response
+def renderOutcome : Except String (Option Int64) → Http.Response
   | .ok none => .text "hello\n"
   | .ok (some value) => .text s!"{value}\n"
-  | .aborted _ | .failed _ => .text "failed\n" 503
-  | .unknown _ => .text "unknown\n" 504
+  | .error _ => .text "failed\n" 503
 
 def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
   let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
   let sub : Http.SubRouter BenchDb String BenchCmd := {
     name := "bench"
     endpoints := [
-      .writeGet "hello" helloRoute .anon p (fun () () _ () => do
-        return renderOutcome (← Http.RouteM.runCmd .hello)),
+      .writeGet "hello" helloRoute .anon (policy := p) fun _ => do
+        return renderOutcome (← Http.HandlerM.cmd .hello),
       if live then
-        .read "read" readRoute .anon p fun connection () _ () => do
-          let (res, tok?) ← Http.RouteM.runLiveQuery (readQ connection) (readRoute.link connection)
-          return withLiveHeaders (renderOutcome res) tok?
+        .read "read" readRoute .anon (policy := p) fun r =>
+          Http.HandlerM.live (readQ r.captures) (readRoute.link r.captures) fun res _ =>
+            return renderOutcome res
       else
-        .read "read" readRoute .anon p fun connection () _ () => do
-          return renderOutcome (← Http.RouteM.runQuery (readQ connection)),
-      .writeGet "write" writeRoute .anon p (fun connection () _ () => do
-        return renderOutcome (← Http.RouteM.runCmd (.write connection)))
+        .read "read" readRoute .anon (policy := p) fun r => do
+          return renderOutcome (← Http.HandlerM.query (readQ r.captures)),
+      .writeGet "write" writeRoute .anon (policy := p) fun r => do
+        return renderOutcome (← Http.HandlerM.cmd (.write r.captures))
     ]
   }
   Http.Router.of [sub.mount]

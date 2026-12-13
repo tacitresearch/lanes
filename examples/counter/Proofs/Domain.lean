@@ -110,16 +110,19 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
 
 open Lanes.Http in
 /-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
-fragment's body is the view of what `readCount` reads from it. -/
+fragment's handler ends in a response, not a store fault, and its body is the view of what
+`readCount` reads from it. -/
 theorem Web.count_shows (db : CounterDb) :
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router CounterDb CounterError Db.NoCmd)
       (fun c => nomatch c) db
-    (lb.runProgram (Web.serveCount fun view status _ => .html view.render status)).2.body =
-      (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
+    (lb.runProgram (HandlerM.run (Web.serveCount fun view status _ => .html view.render status))).2.map
+        (·.body) =
+      .ok (Web.renderResult (readCount.runQuery lb.moment db)).1.render.toUTF8 := by
   intro lb
-  simp only [lb, Web.serveCount, RouteM.withLiveQuery, Loopback.runProgram_watch,
+  simp only [lb, Web.serveCount, HandlerM.run_live, Loopback.runProgram_watch,
     Loopback.answer, Loopback.ofSchema]
-  cases readCount.runQuery _ db <;> simp [Loopback.evalOffload, Response.html, Response.ofText]
+  cases readCount.runQuery _ db <;>
+    simp [Loopback.evalOffload, Response.html, Response.ofText, Except.map]
 
 open Lanes.Http in
 /-- **No two routes answer one request or share a name, and the sub-router's name is its own**:
@@ -140,8 +143,8 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   obtain ⟨e, he, rfl⟩ := hmem
   rcases he with rfl | rfl | rfl | rfl
-  · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
-  · simp [Endpoint.readAnon, Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
   · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
 
@@ -168,7 +171,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
       | simp [req, Http.Router.findEndpoint,
           Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
           Web.router, Web.subRouter, SubRouter.mount,
-          Endpoint.readAnon, Endpoint.writeAnon, Endpoint.read, Endpoint.write,
+          Endpoint.read, Endpoint.write,
           Endpoint.static, Static.serve, hcss,
           Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
