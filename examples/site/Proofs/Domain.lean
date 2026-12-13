@@ -23,6 +23,10 @@ name already there does not build. -/
 theorem router_routesDisjoint (keys : Auth.Keys) (origin : String) :
     (router keys origin).routesDisjoint = true := rfl
 
+/-- The static host's router passes the same check, so `--export` does not fail for two of its
+routes answering one path. -/
+theorem exportRouter_routesDisjoint : exportRouter.routesDisjoint = true := rfl
+
 /-- Every state-changing request failing `sameOrigin origin` is answered immediately without
 invoking any handler. -/
 theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request)
@@ -30,8 +34,8 @@ theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request
     ((router keys origin).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
   rw [Router.normalizeReq_strict (router keys origin) req] at hmatch ⊢
-  simp only [router, Router.mem_of, exists_eq_left, SubRouter.mem_mount, subRouter,
-    List.mem_cons, List.not_mem_nil, or_false] at hmem
+  simp only [router, Router.mem_of, exists_eq_left, SubRouter.mem_mount, subRouter, pages,
+    List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   obtain ⟨e, he, rfl⟩ := hmem
   rcases he with rfl | rfl | rfl | rfl | rfl

@@ -8,6 +8,9 @@ import Proofs.Domain
 /-- info: 'Site.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Site.Web.router_routesDisjoint
 
+/-- info: 'Site.Web.exportRouter_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Site.Web.exportRouter_routesDisjoint
+
 /-- info: 'Site.Web.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Site.Web.router_enforces_csrf
 
