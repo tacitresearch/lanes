@@ -85,7 +85,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | A command that commits changes only its account's rows across all seven tables (including `sessions`) | `others_kept` |
 | `Valid` (windows and failed log-ins within bounds, posts and follows name members, keyed `members` and `sessions`) in every state `Check.Service.model` reaches of requests through `Web.router` (including via `Check.Service.ofApp`) | `valid_service`, `valid_ofApp` |
 | `Valid` in every run of the store (`DbM.Semantics.spec`) | `valid_always`, `bounded_always`, `postsForeignKey_always`, `followsForeignKey_always` |
-| `Valid` in every database the store holds running `writes` as SQL (`App.Writes.invariant_sql`) | `social_invariant_sql` |
+| `Valid` in every database the store holds running `writes` as SQL (`App.Writes.Always`) | `social_invariant_sql` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
 | Each command commits (`DbM.wpTotal`: for every clock and drawn id) under stated preconditions, with its result and the rows it writes, and no other table changed: a sign-up for a free name with room for it; logging out of, and a new API token under, an open session of the account's | `signUp_commits`, `logOut_commits`, `newToken_commits` |

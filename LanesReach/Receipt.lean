@@ -232,14 +232,19 @@ def foreignNotation (env : Environment) (consts kinds : List Name) : List (Name 
   let sorted := delaborators.toArray.qsort (fun a b => a.1.toString < b.1.toString) |>.toList
   (unexpanders ++ sorted).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
 
+/-- The library's statements a headline names in place of its whole text, which a receipt prints
+as the application's propositions are: `App.Writes.Always` holds the SQL semantics and the empty
+database the headline starts from. -/
+def libraryStatements : List Name := [`Lanes.App.Writes.Always]
+
 /-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type, and any
 definition of the application's own proofs (`Proofs.*`), such as a list a statement compares
 with, whose body the receipt would otherwise not show (excluding `Lanes.*` framework definitions
-so the human sees their own application invariants). -/
+so the human sees their own application invariants, but for `libraryStatements`). -/
 private def referencedInvariants (facts : Facts) (thmType : Expr) : List Name :=
   let consts := thmType.foldConsts (#[] : Array Name) fun c acc =>
     if acc.contains c then acc else acc.push c
-  consts.toList.filter fun c =>
+  consts.toList.filter fun c => libraryStatements.contains c ||
     match moduleOf facts.env c with
     | some m =>
       m.getRoot != `Lanes && m.getRoot != `LanesTests &&
@@ -541,7 +546,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
         unless invariants.contains inv do invariants := invariants.push inv
   out := out.push ""
 
-  out := out.push "## 5. The application's propositions those statements name"
+  out := out.push "## 5. The propositions those statements name"
   if invariants.isEmpty then out := out.push "- None."
   -- Each is followed by the definitions its own body names: `invariants` grows as it is read.
   let mut next := 0

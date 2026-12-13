@@ -21,7 +21,7 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 | `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
 | JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
 | Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `chat`, `payments`, `rookery` |
-| Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Writes.invariant_sql` | `counter`, `chat`, `payments`, `rookery` |
+| Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Writes.always` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |
 | Transactional outbox, `--worker-only`, and sealed CLI (`App.withStore`) | `payments` |
@@ -50,7 +50,7 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
 
 - **State each invariant once:** Define the `Prop`, wrap it in `Db.Invariant` (`Counter.within`,
   `Rookery.invariants`), and reuse it across `inv.always (·.db)` (`Db.Invariant.always_holds`),
-  `Find.Db.Problem`, and `App.Writes.invariant_sql`.
+  `Find.Db.Problem`, and `App.Writes.always`.
 - **Omit unused outside models:** Apps with no external calls use `Check.Service.Closed`
   (`examples/chat/Tests/Service.lean`).
 - **Generate requests from typed routes:** `Http.Route.requests` (`Lanes/Testing/Route.lean`)
