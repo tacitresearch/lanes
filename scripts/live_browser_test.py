@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -76,7 +77,13 @@ def stop_chat(proc):
         proc.wait(timeout=5)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def post_say(port, text):
+    """Say `text` as the page's form does without htmx: answered `303` to `/`, not followed."""
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/say",
         data=urllib.parse.urlencode({"line": text}).encode("utf-8"),
@@ -86,9 +93,14 @@ def post_say(port, text):
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        if resp.status not in (200, 204):
-            raise AssertionError(f"POST /say returned {resp.status}")
+    try:
+        resp = urllib.request.build_opener(_NoRedirect).open(req, timeout=5)
+        status, location = resp.status, resp.headers.get("Location")
+        resp.close()
+    except urllib.error.HTTPError as e:
+        status, location = e.code, e.headers.get("Location")
+    if status != 303 or location != "/":
+        raise AssertionError(f"POST /say returned {status} to {location!r}, not 303 to '/'")
 
 
 def launch_browser(p):
@@ -269,7 +281,7 @@ def main():
                 with page.expect_response(lambda r: r.url.endswith("/say") and r.status == 422):
                     page.click("#say button")
                 page.wait_for_selector("#say .error", timeout=5000)
-                assert page.text_content("#say .error") == "a line is not empty", \
+                assert page.text_content("#say .error") == "a line must not be empty", \
                     f"unexpected field error: {page.text_content('#say .error')!r}"
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "a refused line reloaded the page"

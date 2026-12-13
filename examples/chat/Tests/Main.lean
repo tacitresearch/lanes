@@ -49,6 +49,9 @@ def front : List (String × Bool) :=
   let (lb11, multiBad) := lb10.send (formPost [("line", "a\nb")])
   let (lb12, noOrigin) := lb11.send (formPost [("line", "cross")] [("content-type", "application/x-www-form-urlencoded")])
   let (_, missing) := lb12.send { method := .get, path := ["missing"] }
+  let readsFail := { lb12 with runQuery := fun _ _ _ => .failed .unavailable }
+  let (_, htmxReadsFail) := readsFail.send
+    (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
   let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
   [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
       (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
@@ -70,12 +73,15 @@ def front : List (String × Bool) :=
       cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
     ("chat: a refused line answers the form 422 with the error beside the field, alone to htmx and on the page otherwise",
       emptyBad.status == 422 && shows (text emptyBad) "<form" && !shows (text emptyBad) "<html"
-        && shows (text emptyBad) "a line is not empty"
+        && shows (text emptyBad) "a line must not be empty"
         && missingFormField.status == 422 && shows (text missingFormField) "<html"
-        && shows (text missingFormField) "a line is not empty"
+        && shows (text missingFormField) "a line must not be empty"
         && longBad.status == 422 && shows (text longBad) s!"a line is at most {line_max} bytes"
-        && multiBad.status == 422 && shows (text multiBad) "a line must be on one line"
-        && shows (text multiBad) "value=\"a\nb\""),
+        && multiBad.status == 422 && shows (text multiBad) "a line must be on one line"),
+    ("chat: a refused text with a line break is not given back in the field, which would drop it",
+      shows (text multiBad) "value=\"\"" && !shows (text multiBad) "a\nb"),
+    ("chat: a line refused to htmx reads nothing: it is answered 422 with its error while the store fails reads",
+      htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
     ("chat: a cross-origin POST is 403 and an unknown path 404",
       noOrigin.status == 403 && missing.status == 404),
     ("chat: LinesView renders keyed <li> items and escapes HTML",
@@ -140,6 +146,9 @@ def servedInMemory : IO (List (String × Bool)) := do
   let home0 ← get port []
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
     && shows (text home0) "data-lanes-token=\""
+  let refused ← Http.Client.fetch port (formPost [])
+  let refusedLive := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isSome
+    && shows (text refused) "data-lanes-token=\""
   let r ← say port "hi"
   let linesNow ← get port ["lines"]
   let firstId :=
@@ -153,6 +162,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   db.close
   return [
     ("chat: GET / hydrates the live watch token on initial SSR", hydrated),
+    ("chat: a refused line's page, to a browser without htmx, is read live as GET / is", refusedLive),
     ("chat: a line said over HTTP is immediately visible on /lines and /",
       r.status == 303 && shows (text linesNow) ">hi</li>" && shows (text home1) ">hi</li>"),
     ("chat: a line said is told on the page's live route, which then shows it", told && shown),

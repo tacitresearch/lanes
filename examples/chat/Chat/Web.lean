@@ -21,7 +21,7 @@ def stylesheet : Http.Static.Asset :=
 
 /-- Why a line is refused, as the form shows it beside its field. -/
 def LineError.message : LineError → String
-  | .empty => "a line is not empty"
+  | .empty => "a line must not be empty"
   | .tooLong => s!"a line is at most {line_max} bytes"
   | .twoLines => "a line must be on one line"
   | .nul => "a line must not contain NUL bytes"
@@ -34,11 +34,17 @@ def lineForm : Form.Parser Line :=
 def LinesView (ns : List ChatLine) : Html :=
   Html.fragment (ns.map fun n => <li id={s!"line-{n.id.toInt}"}>{n.body}</li>)
 
+/-- The text a refused submit is given back in its field. An `<input>` drops the line breaks of
+its value, so a text with one is not given back: sent again, it would say what was not written. -/
+def refusedText (data : Form.Data) : String :=
+  let text := data.value "line"
+  if text.any (fun c => c == '\n' || c == '\r') then "" else text
+
 /-- The form to say a line, with the text and the error of a refused submit (`Form.Data`) when
 there is one. htmx submits it and swaps a refused submit's form in. -/
 def SayForm (data : Form.Data := .ofFields []) : Html :=
   <Form route={Routes.say} csrf={.originOnly} id="say" htmx {Hx.target "#say"} {Hx.swap .outerHTML}>
-    <input id="line" name="line" value={data.value "line"} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
+    <input id="line" name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
     {Form.fieldError data "line"}
     <button type="submit">"Say"</button>
   </Form>
@@ -73,12 +79,15 @@ def showLines : Option Int64 → ReadHandlerM ChatDb ChatError Response
       return .html (LinesView ns).render
 
 /-- Say the form's line and go to the page, or answer the form with why the line is refused
-(`422`, which htmx swaps in), alone to htmx and on the page to a browser without it. -/
+(`422`, which htmx swaps in): alone to htmx, which reads nothing, and to a browser without it on
+the page, read live as `home` reads it. -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
   match Form.run lineForm request with
   | .error data =>
-    let ns ← HandlerM.total recentLines
-    return Response.view request (Page ns none) (SayForm data) 422
+    if request.isHtmx then return Response.view request id (SayForm data) 422
+    else
+      HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns tok? =>
+        return Response.view request (Page ns tok?) (SayForm data) 422
   | .ok line =>
     match ← HandlerM.cmd (Cmd.say line) with
     | .ok _ => return Response.redirectFor request Routes.home ()
