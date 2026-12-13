@@ -9,14 +9,14 @@ else is at most model-checked or tested, and this file does not say which. Nor d
 models of outside services the theorems are about, or the IO the application gives its routes
 and workers.
 
-## 1. Writes: `App.Spec` and its commands
-- `Counter.spec` (`Counter/Domain.lean`): a gated theorem names it
-- Nothing writes to the store outside an `App.Spec`.
+## 1. Writes: `App.Writes` and its commands
+- `Counter.writes` (`Counter/Domain.lean`): a gated theorem names it
+- Nothing writes to the store outside an `App.Writes`.
 
 Commands (the top-level write transactions):
 - `Counter.increment`: commits by `Counter.increment_commits_below`, `Counter.increment_adds_one`
 
-## 2. Migrations that change rows (run at start, outside `App.Spec`)
+## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
@@ -35,12 +35,9 @@ Commands (the top-level write transactions):
     (Lanes.Check.Service.model (Counter.service config origin requests faults)).toSpec.Invariant
       fun s ↦ Counter.Within config s.db
   ```
-- `Counter.within_sql_always`: Every raw database the store reaches, running as SQL any transaction the application writes with (`spec`), stores a `CounterDb` with every count within the limit.
+- `Counter.within_sql_always`: Every raw database the store reaches, running as SQL any transaction the application writes (`writes`), stores a `CounterDb` with every count within the limit.
   ```lean
-  ∀ (config : Counter.Config),
-    (Lanes.Db.DbM.Semantics.sqlSpec (Counter.spec config).alphabet
-          (Lanes.Db.Sql.State.empty Counter.CounterDb.schema)).Invariant
-      fun w ↦ ∃ db, Lanes.Db.DbState.Stores w.db db ∧ Counter.Within config db
+  ∀ (config : Counter.Config), (Counter.writes config).Always (Counter.Within config)
   ```
 - `Counter.cmd_preserves`: Every command keeps every count within the limit.
   ```lean

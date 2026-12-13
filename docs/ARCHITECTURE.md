@@ -6,7 +6,7 @@ rules in `AGENTS.md`.
 
 ## Request & execution lifecycle
 
-Every service rests on four pure abstractions: (1) bidirectional `Http.Route` values that parse incoming URLs once at the edge and print links guaranteed to round-trip and dispatch without shadowing (`Http.Route.match?_link`, `Http.Router.routesDisjoint`, `Http.Router.decide_link`); (2) declarative per-endpoint `Http.Access`, `Http.RoutePolicy`, and `Http.AuthScheme` rules enforced in one place by `Http.SubRouter.mount` and `Http.Router.decide`; (3) pure `Db.Workflow.Of` (`Http.RouteM`) effect trees returned by handlers and folded identically by the live server, `Http.Loopback` tests, `Db.Worker` outbox loops, and `Check.Service` model checking; and (4) a closed `App.Spec` write set (`TxnM`) whose per-command proofs lift across every reachable `SERIALIZABLE` SQL history (`App.Spec.invariant_sql`). Thin IO shells only perform what those pure functions decide. On the per-core runtime, an HTTP request takes seven steps:
+Every service rests on four pure abstractions: (1) bidirectional `Http.Route` values that parse incoming URLs once at the edge and print links guaranteed to round-trip and dispatch without shadowing (`Http.Route.match?_link`, `Http.Router.routesDisjoint`, `Http.Router.decide_link`); (2) declarative per-endpoint `Http.Access`, `Http.RoutePolicy`, and `Http.AuthScheme` rules enforced in one place by `Http.SubRouter.mount` and `Http.Router.decide`; (3) pure `Db.Workflow.Of` (`Http.RouteM`) effect trees returned by handlers and folded identically by the live server, `Http.Loopback` tests, `Db.Worker` outbox loops, and `Check.Service` model checking; and (4) a closed `App.Writes` write set (`TxnM`) whose per-command proofs lift across every reachable `SERIALIZABLE` SQL history (`App.Writes.invariant_sql`). Thin IO shells only perform what those pure functions decide. On the per-core runtime, an HTTP request takes seven steps:
 
 1. **Accept (`Http.Acceptor`):** One thread accepts TCP sockets and hands each connection to the
    core loop holding the fewest connections, where `Http.Conn.step` frames the request.
@@ -37,7 +37,7 @@ Every service rests on four pure abstractions: (1) bidirectional `Http.Route` va
 Every server runs through `Http.serve` (`Lanes/Web/IO/Cores.lean`) over `Http.Site.serve` (router +
 `Db.Store`), `Http.Site.serveBackend` (per-core `Db.Backend`), or `Http.Site.respond` (pure
 handler). `App.run` (`Lanes/Web/IO/App.lean`) opens the configured store, verifies the SQL catalog,
-serves `App.Spec`'s router, and starts its `App.BoundWorker`s and `Db.PruneTask`s.
+serves `App.Writes`'s router, and starts its `App.BoundWorker`s and `Db.PruneTask`s.
 
 ## Post-commit dataflow & store drivers
 
@@ -58,7 +58,7 @@ transaction commit ──┬── outbox row (Lanes/Db/Jobs.lean) ──► lea
   (`DbM.Semantics.spec`, `Lanes/Db/DbMModel.lean`) and bind a concrete engine only in `main`
   (`Db.Choice.of`): `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`),
   `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`, executed via offload pool),
-  `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), or `Db.Choice.none` (`App.Spec.unit`). Schema
+  `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), or `Db.Choice.none` (`App.Writes.unit`). Schema
   evolution compiles one `Db.Migration` AST (`Db.Migration.ofSchema`, `Lanes/Db/Migration.lean`) to
   PostgreSQL DDL, SQLite DDL, and pure `Db.Sql.State` transitions (`Migration.Keeps`).
 
@@ -73,7 +73,7 @@ Imports flow strictly top-to-bottom within each group, enforced by `lanes lint` 
 | `runtime` (`LanesRuntime`) | `Lanes/Runtime/`, `native/loop.c` | `Offload` queue/cancellation model and `Runner` epoll/kqueue/wepoll loop |
 | `db` (`LanesDb`) | `Lanes/Db/` (core) | `TableMap`, `DbM` (`QueryM`/`TxnM`), `Sql.Op`, `Migration`, `Footprint`, `Live`, `Memory` |
 | `web` (`LanesWeb`) | `Lanes/Web/` (core) | `Http` wire/conn/gate/router/loopback, `Html`, `Auth`, `SigV4`, per-core `Cores` |
-| `ext` & `lanes` (`Lanes`) | `Lanes/Db/{AppSpec,Jobs,Lease,Idempotency,Prune}.lean`, `Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/{App,SignIn}.lean`, `Lanes.lean` | Closed `App.Spec`, outbox/leases/keys, OAuth/OIDC sign-in, `App.run`, production umbrella |
+| `ext` & `lanes` (`Lanes`) | `Lanes/Db/{AppWrites,Jobs,Lease,Idempotency,Prune}.lean`, `Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/{App,SignIn}.lean`, `Lanes.lean` | Closed `App.Writes`, outbox/leases/keys, OAuth/OIDC sign-in, `App.run`, production umbrella |
 | `services` (`LanesServices`, `LanesSqlite`) | `Lanes/Services/{Postgres,Sqlite,S3,Redis,Oidc}/` | Opt-in protocol drivers and service umbrellas (`Lanes/Services/README.md`) |
 | `model` → `check` → `proofs` | `Lanes/Model/`, `Lanes/Outside/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Proofs.lean` | Transition specs, `Rpc.Server`, outside models, BFS/lasso/DST checker, `db_wp`, `*Sound` theorems |
 | `testing` (`LanesTesting`) | `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean` | Fakes, `Testing.Browser`, `Find.Db` / `Find.Migration`, test runner |

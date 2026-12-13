@@ -9,16 +9,16 @@ else is at most model-checked or tested, and this file does not say which. Nor d
 models of outside services the theorems are about, or the IO the application gives its routes
 and workers.
 
-## 1. Writes: `App.Spec` and its commands
-- `Shelf.spec` (`Shelf/Domain.lean`): a gated theorem names it
-- Nothing writes to the store outside an `App.Spec`.
+## 1. Writes: `App.Writes` and its commands
+- `Shelf.writes` (`Shelf/Domain.lean`): a gated theorem names it
+- Nothing writes to the store outside an `App.Writes`.
 
 Commands (the top-level write transactions):
 - `Shelf.begin`: commits by `Shelf.begin_full`
 - `Shelf.delete`: commits by `Shelf.delete_removes`, `Shelf.delete_refused`
 - `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_unknown`
 
-## 2. Migrations that change rows (run at start, outside `App.Spec`)
+## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
@@ -50,12 +50,9 @@ Commands (the top-level write transactions):
         Except.ok (ok, db', i') →
       db'.uploads = db.uploads
   ```
-- `Shelf.keyed_always`: **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state prune task in `Shelf.spec`.
+- `Shelf.keyed_always`: **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state prune task in `Shelf.writes`.
   ```lean
-  ∀ (config : Shelf.Config),
-    (Lanes.Db.DbM.Semantics.sqlSpec (Shelf.spec config).alphabet
-          (Lanes.Db.Sql.State.empty Shelf.ShelfDb.schema)).Invariant
-      fun w ↦ ∃ db, Lanes.Db.DbState.Stores w.db db ∧ Shelf.UploadsKeyed db
+  ∀ (config : Shelf.Config), (Shelf.writes config).Always Shelf.UploadsKeyed
   ```
 - `Shelf.router_routesDisjoint`: **No route shadowing in Shelf**: every endpoint in `Shelf.router` (including the mounted `OAuth.subRouter` routes) is pairwise disjoint.
   ```lean

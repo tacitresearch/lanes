@@ -284,7 +284,7 @@ def Unrun.json (package : String) (module : Option Name) (v : Unrun) : String :=
     ++ s!"\"detail\":{Lint.jsonString v.describe},\"data\":\{{data}}" ++ "}"
 
 /-- A finding that is no violation of `proved-runs`: a missing `main`, an unnamed Markdown
-reference, a gated theorem that was not read, a write-set bypass, or an unproved `App.Spec`. -/
+reference, a gated theorem that was not read, a write-set bypass, or an unproved `App.Writes`. -/
 structure ListFinding where
   path : String
   message : String
@@ -455,8 +455,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
     ++ "### Not reached\n`LanesReach/Fixture/Nothing.lean`, 5 lines\n"
   let siteReceipt ← Receipt.render (some trusted) site.name site.gated siteFacts ofSite
   let siteReceiptAgain ← Receipt.render (some trusted) site.name site.gated siteFacts ofSite
-  let specTy := Expr.forallE `cfg (.const `Nat [])
-    (.mdata {} (mkApp3 (.const `Lanes.App.Spec []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
+  let writesTy := Expr.forallE `cfg (.const `Nat [])
+    (.mdata {} (mkApp3 (.const `Lanes.App.Writes []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
   let kindsOfTerm ← Receipt.termKinds
     (.mdata (KVMap.empty.insert `k (.ofBool true)) (mkApp (.const `Nat.succ []) (.lit (.natVal 0))))
@@ -489,27 +489,27 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && libraryProduction `Lanes.Db.Jobs
         && !libraryProduction `Lanes.Db.JobsSound
         && !libraryProduction `Lanes.Testing),
-    ("write-set allow-list gate flags a guarded store/serving bypass in an `App.Spec`-gated app "
+    ("write-set allow-list gate flags a guarded store/serving bypass in an `App.Writes`-gated app "
       ++ "and passes when only allow-listed entrypoints are called",
-      siteFacts.writeBypasses site.gated (specPrefix := ns ++ `page) (guarded := [ns ++ `client])
+      siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `client])
         == #[⟨ns ++ `page, ns ++ `client⟩]
-        && (siteFacts.writeBypasses site.gated (specPrefix := ns ++ `page) (guarded := [ns ++ `step])).isEmpty
+        && (siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `step])).isEmpty
         && (siteFacts.writeBypasses site.gated (guarded := [ns ++ `client])).isEmpty),
-    ("unproved-spec flags reached judged definitions returning `specHead` that no gated theorem names",
-      (siteFacts.unprovedSpecs ofSite [] (specHead := `Nat)).isEmpty
-        && siteFacts.unprovedSpecs ofSite site.gated (specHead := `Nat) == #[ns ++ `start]
-        && siteFacts.unprovedSpecs ofSite [ns ++ `orphan_eq] (specHead := `Nat)
+    ("unproved-writes flags reached judged definitions returning `writesHead` that no gated theorem names",
+      (siteFacts.unprovedWrites ofSite [] (writesHead := `Nat)).isEmpty
+        && siteFacts.unprovedWrites ofSite site.gated (writesHead := `Nat) == #[ns ++ `start]
+        && siteFacts.unprovedWrites ofSite [ns ++ `orphan_eq] (writesHead := `Nat)
             == #[ns ++ `page, ns ++ `start]
-        && returnsHead siteFacts.env specTy `Lanes.App.Spec
-        && !returnsHead siteFacts.env (.const `Nat []) `Lanes.App.Spec),
-    ("unproved-spec reads a spec's type through its definitions as the receipt does: one typed by "
+        && returnsHead siteFacts.env writesTy `Lanes.App.Writes
+        && !returnsHead siteFacts.env (.const `Nat []) `Lanes.App.Writes),
+    ("unproved-writes reads a write set's type through its definitions as the receipt does: one typed by "
       ++ "an `abbrev` or a `def` that no gated theorem names is flagged, and one a theorem names is not",
       -- `keep_n` names `keep : Kept`; `keepFive : Kept5` is past `unfoldFuel` and `Sealed` a structure.
-      siteFacts.unprovedSpecs ofSite site.gated (specHead := ns ++ `Entry)
+      siteFacts.unprovedWrites ofSite site.gated (writesHead := ns ++ `Entry)
           == #[ns ++ `keepFour, ns ++ `keepNamed, ns ++ `keepPlain]
-        && siteFacts.unprovedSpecs ofSite [ns ++ `page_serve] (specHead := ns ++ `Entry)
+        && siteFacts.unprovedWrites ofSite [ns ++ `page_serve] (writesHead := ns ++ `Entry)
             == #[ns ++ `keep, ns ++ `keepFour, ns ++ `keepNamed, ns ++ `keepPlain]
-        && (siteFacts.unprovedSpecs ofSite [] (specHead := ns ++ `Entry)).isEmpty),
+        && (siteFacts.unprovedWrites ofSite [] (writesHead := ns ++ `Entry)).isEmpty),
     ("unkept-migration flags a reached definition naming a row-changing operation unless a gated "
       ++ "theorem naming `keeps` is about it, and nothing with no gate",
       (siteFacts.unkeptMigrations ofSite [] (keeps := ns ++ `page) (ops := [ns ++ `client])).isEmpty
@@ -683,21 +683,21 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   for b in facts.writeBypasses package.gated do
     let file := ((moduleOf facts.env b.caller).map fun m => s!"{dir}/{modulePath m}").getD dir
     findings := findings ++ [⟨file, s!"write-set bypass: `{b.caller}` directly references `{b.target}` "
-      ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Spec`", "reach-lists", ""⟩]
-  let unprovedSpecs := facts.unprovedSpecs analysis package.gated
-  let specsJson := ",\"unprovedSpecs\":["
-    ++ ",".intercalate (unprovedSpecs.toList.map fun s => Lint.jsonString s.toString) ++ "]"
-  for c in unprovedSpecs do
+      ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Writes`", "reach-lists", ""⟩]
+  let unprovedWrites := facts.unprovedWrites analysis package.gated
+  let writesJson := ",\"unprovedWrites\":["
+    ++ ",".intercalate (unprovedWrites.toList.map fun s => Lint.jsonString s.toString) ++ "]"
+  for c in unprovedWrites do
     let file := ((moduleOf facts.env c).map fun m => s!"{dir}/{modulePath m}").getD dir
     findings := findings ++ [⟨file,
-      s!"unproved-spec: `{c}` is reached from `main`, and no gated theorem names it",
-      "unproved-spec", specsJson⟩]
+      s!"unproved-writes: `{c}` is reached from `main`, and no gated theorem names it",
+      "unproved-writes", writesJson⟩]
   for mig in facts.unkeptMigrations analysis package.gated do
     let file := ((moduleOf facts.env mig.definition).map fun m => s!"{dir}/{modulePath m}").getD dir
     let opNames := ", ".intercalate (mig.ops.toList.map fun o => s!"`{o}`")
     findings := findings ++ [⟨file,
       s!"unkept-migration: `{mig.definition}` names {opNames}, which changes rows outside \
-        `App.Spec`, and no gated theorem states `Migration.Keeps` of it; define the migration on \
+        `App.Writes`, and no gated theorem states `Migration.Keeps` of it; define the migration on \
         its own and prove that it keeps the invariant", "unkept-migration", ""⟩]
   for t in ← Receipt.undocumentedGates facts.env package.gated do
     let file := ((moduleOf facts.env t).map fun m => s!"{dir}/{modulePath m}").getD dir

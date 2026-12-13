@@ -226,7 +226,7 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
     return .error s!"prepareSchema failed: {problems}"
   let rounds ← IO.mkRef 0
   let store := countingRounds (db.store ShopDb ShopError) rounds
-  let running ← App.start (Shop.spec d.config)
+  let running ← App.start (Shop.writes d.config)
     (Web.router d.config settings) store d.server
     (workers := Serve.workers d.config d.stripe)
   let getOrder (id : OrderId) : Async (Option Shop.Order) := do

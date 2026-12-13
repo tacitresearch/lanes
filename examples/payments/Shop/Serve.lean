@@ -1,7 +1,7 @@
 import Shop.Migrations
 import Shop.Web
 
-/-! Everything the shop writes with (`spec`), and how its charge worker asks Stripe. This file only performs. -/
+/-! Everything the shop writes with (`writes`), and how its charge worker asks Stripe. This file only performs. -/
 
 namespace Shop.Serve
 
@@ -25,8 +25,8 @@ def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config :
       return Client.Failure.toReply answer
     | .giveUp answer => return .answer answer
 
-/-- The workers of `Shop.spec`, each with how it calls out: `chargeWorker` exchanges PaymentIntents
-with Stripe. `App.Config` and `App.start` check by `rfl` that these are `spec`'s workers. -/
+/-- The workers of `Shop.writes`, each with how it calls out: `chargeWorker` exchanges PaymentIntents
+with Stripe. `App.Config` and `App.start` check by `rfl` that these are `writes`'s workers. -/
 def workers (config : Config) (stripe : Stripe.Account) (http : Client.Config := {}) :
     List (App.BoundWorker ShopDb ShopError) :=
   [{ worker := Shop.chargeWorker config, call := stripePerform config stripe http }]
@@ -38,7 +38,7 @@ def appConfig (config : Config) (stripe : Stripe.Account) (settings : Web.Settin
   { name := appName.val
     schema := ShopDb.schema
     migrations
-    spec := Shop.spec config
+    writes := Shop.writes config
     workers := workers config stripe
     router := fun _ => Web.router config settings
     stores

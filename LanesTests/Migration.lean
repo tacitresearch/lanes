@@ -174,15 +174,15 @@ def runCmdV1 : ∀ {R : Type}, CmdV1 R → TxnM NotesV1Db String R
       return note
     else DbM.abort "too long"
 
-def specV1 : App.Spec NotesV1Db String CmdV1 where
-  handler := { run := runCmdV1 }
+def writesV1 : App.Writes NotesV1Db String CmdV1 where
+  commands := { run := runCmdV1 }
 
-theorem specV1_preserves : specV1.Preserves InvV1 := by
-  refine App.Spec.Preserves.of_commands rfl rfl ?_
+theorem writesV1_preserves : writesV1.Preserves InvV1 := by
+  refine App.Writes.Preserves.of_commands rfl rfl ?_
   intro _ cmd m db hinv
   cases cmd with
   | add body =>
-    unfold specV1 runCmdV1
+    unfold writesV1 runCmdV1
     db_wp [NotesV1Db.notesRef_codec, notesV1Table.keyOf_eq]
     intro hlen id k n hget
     by_cases heq : k = id
@@ -219,15 +219,15 @@ def runCmdV2 : ∀ {R : Type}, CmdV2 R → TxnM NotesV2Db String R
         return updated
       else DbM.abort "max stars"
 
-def specV2 : App.Spec NotesV2Db String CmdV2 where
-  handler := { run := runCmdV2 }
+def writesV2 : App.Writes NotesV2Db String CmdV2 where
+  commands := { run := runCmdV2 }
 
-theorem specV2_preserves : specV2.Preserves InvV2 := by
-  refine App.Spec.Preserves.of_commands rfl rfl ?_
+theorem writesV2_preserves : writesV2.Preserves InvV2 := by
+  refine App.Writes.Preserves.of_commands rfl rfl ?_
   intro _ cmd m db hinv
   cases cmd with
   | add body =>
-    unfold specV2 runCmdV2
+    unfold writesV2 runCmdV2
     db_wp [NotesV2Db.notesRef_codec, notesV2Table.keyOf_eq]
     intro hlen id k n hget
     by_cases heq : k = id
@@ -238,7 +238,7 @@ theorem specV2_preserves : specV2.Preserves InvV2 := by
     · simp only [TableMap.get_upsert, beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hget
       exact hinv k n hget
   | star id =>
-    unfold specV2 runCmdV2
+    unfold writesV2 runCmdV2
     db_wp
     cases hg : db.notes.get id with
     | none => trivial
@@ -303,12 +303,12 @@ theorem addStars_typed_keeps :
     exact ⟨hid, hlen, Int.le_refl 0⟩
 
 theorem notesV2_invariant_sql_after_migration {w₀ : DbM.Semantics.Snapshot Sql.State}
-    (hreach₁ : (DbM.Semantics.sqlSpec specV1.alphabet (Sql.State.empty NotesV1Db.schema)).Reachable w₀) :
-    (DbM.Semantics.sqlSpec specV2.alphabet (addStars.apply w₀.db)).Invariant
+    (hreach₁ : (DbM.Semantics.sqlSpec writesV1.alphabet (Sql.State.empty NotesV1Db.schema)).Reachable w₀) :
+    (DbM.Semantics.sqlSpec writesV2.alphabet (addStars.apply w₀.db)).Invariant
       (fun w => ∃ s₂ : NotesV2Db, DbState.Stores w.db s₂ ∧ InvV2 s₂) :=
-  App.Spec.invariant_sql_after_migration
-    NotesV1Db.stores_empty (fun _ _ h => nomatch h) specV1_preserves
-    hreach₁ addStars_typed_keeps specV2_preserves
+  App.Writes.invariant_sql_after_migration
+    NotesV1Db.stores_empty (fun _ _ h => nomatch h) writesV1_preserves
+    hreach₁ addStars_typed_keeps writesV2_preserves
     (fun s h => by cases s; exact h)
     (fun s h => by cases s; exact h)
 
@@ -362,12 +362,12 @@ def tests : List (String × Bool) :=
     ("memory store: Day-1 NotesV1Db commits, migrates via addStars, and Day-2 NotesV2Db stars the migrated row",
       let h0 : Memory.Held := Memory.Held.migrate [notesFirst] { state := { db := {}, next := 0 } }
       let (errs1, h1) := h0.declare NotesV1Db.schema
-      match h1.txn false {} (specV1.handler.run (.add "day-one note")) with
+      match h1.txn false {} (writesV1.commands.run (.add "day-one note")) with
       | (.committed n1, _, h2) =>
         let h3 := Memory.Held.migrate [addStars] h2
         let (errs2, h4) := h3.declare NotesV2Db.schema
         let (refused1, _) := h4.declare NotesV1Db.schema
-        match h4.txn false {} (specV2.handler.run (.star n1.id)) with
+        match h4.txn false {} (writesV2.commands.run (.star n1.id)) with
         | (.committed n2, _, h5) =>
           let gotOk :=
             match (NotesV2Db.notesRef.get (E := String) n1.id).runQueryViaSql {} h5.state.db with

@@ -18,7 +18,7 @@ namespace Lanes.Db
 universe u v v' w r r' r'' x
 
 /-- Uninhabited command family for read-only route programs (`Http.Endpoint.read`) and store-less
-or read-only applications (`App.Spec.unit`). -/
+or read-only applications (`App.Writes.unit`). -/
 inductive NoCmd : Type → Type where
 
 instance : Lanes.CmdKind NoCmd where

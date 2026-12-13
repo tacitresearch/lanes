@@ -17,7 +17,7 @@ open Lanes Rookery
 def main (args : List String) : IO UInt32 := do
   let s ← Environment.load Serve.setup "rookery"
   let base : App.Config RookeryDb RookeryError Cmd :=
-    { name := "rookery", schema := RookeryDb.schema, migrations, spec := spec s.config
+    { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config
       stores := [Postgres.App.store (live := { poll_ms := 30 }), Sqlite.App.store]
       env := some s.env }
   let choice ← match ← base.choice s.env args with

@@ -538,15 +538,15 @@ def runOfAppCmd : ∀ {R : Type}, OfAppCmd R → TxnM NotesDb String R
     if full.length ≤ 40 then addTxn "svc" full
     else DbM.abort "too long"
 
-def ofAppSpec : App.Spec NotesDb String OfAppCmd where
-  handler := { run := runOfAppCmd }
+def ofAppWrites : App.Writes NotesDb String OfAppCmd where
+  commands := { run := runOfAppCmd }
 
-theorem ofAppSpec_preserves : ofAppSpec.Preserves OfAppInv := by
-  refine App.Spec.Preserves.of_commands rfl rfl ?_
+theorem ofAppWrites_preserves : ofAppWrites.Preserves OfAppInv := by
+  refine App.Writes.Preserves.of_commands rfl rfl ?_
   intro _ cmd m db hinv
   cases cmd with
   | addTagged tag body =>
-    unfold ofAppSpec runOfAppCmd addTxn
+    unfold ofAppWrites runOfAppCmd addTxn
     db_wp
     intro hlen id
     exact TableMap.every_upsert hinv hlen
@@ -573,19 +573,19 @@ private def ofAppRouter : Router NotesDb String OfAppCmd String String :=
 def ofAppSetup (requests : List Request) (faults : Check.Service.Faults := {}) :=
   let C := String
   let A := String
-  Check.Service.ofApp (C := C) (A := A) ofAppSpec ofAppRouter NotesDb.empty requests (·.status)
+  Check.Service.ofApp (C := C) (A := A) ofAppWrites ofAppRouter NotesDb.empty requests (·.status)
     { faults } (answers := fun _ _ => [.route "v1"])
 
 theorem ofAppSetup_invariant (requests : List Request) (faults : Check.Service.Faults) :
     (Check.Service.model (ofAppSetup requests faults)).toSpec.Invariant (fun s => OfAppInv s.db) :=
-  Check.Service.ofApp_invariant ofAppSpec ofAppRouter NotesDb.empty requests (·.status)
+  Check.Service.ofApp_invariant ofAppWrites ofAppRouter NotesDb.empty requests (·.status)
     { faults } (Model.Rpc.Server.any _ _) (fun _ _ => [.route "v1"])
-    (TableMap.every_empty _) ofAppSpec_preserves
+    (TableMap.every_empty _) ofAppWrites_preserves
 
 abbrev OfAppState := Check.Service.State
-  (Check.Service.AppTask ofAppSpec) NotesDb
-  (Check.Service.AppReply ofAppSpec String)
-  (Check.Service.AppResult ofAppSpec Nat) Unit
+  (Check.Service.AppTask ofAppWrites) NotesDb
+  (Check.Service.AppReply ofAppWrites String)
+  (Check.Service.AppResult ofAppWrites Nat) Unit
 local instance : BEq OfAppState := instBEqOfDecidableEq
 
 private def handlerSub : SubRouter NotesDb String OfAppCmd where
@@ -1946,7 +1946,7 @@ where
         checkDbProofKitOk),
       ("proof kit: Loopback.runProgram_read_congr yields identical Response across different commits and invisible rows",
         readCongrProofKitOk),
-      ("proof kit: Check.Service.ofApp model-checks App.Spec + Router with default Model.Rpc.Server.any and faults",
+      ("proof kit: Check.Service.ofApp model-checks App.Writes + Router with default Model.Rpc.Server.any and faults",
         ofAppProofKitOk),
       ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.writeGet with 405 without mutating DB",
         let headSub : SubRouter NotesDb String ParentCmd Unit := {

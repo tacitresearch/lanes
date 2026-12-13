@@ -6,7 +6,7 @@ module
 
 public import Lanes.Check.Dst
 public import Lanes.Check.Lasso
-public import Lanes.Db.AppSpec
+public import Lanes.Db.AppWrites
 public import Lanes.Db.Memory
 public import Lanes.Db.Workflow
 public import Lanes.Model.Rpc
@@ -531,14 +531,14 @@ def Routes.decide {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
   rt.task observe (router.decide request)
 
 /-- Task identifier of `Service.ofApp`: an HTTP request, a worker round/attempt on
-`spec.workers[i]`, or a prune pass on `spec.prunes[i]` at `cutoff_ms`. -/
-inductive AppTask {S E : Type} [DbState S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) where
+`writes.workers[i]`, or a prune pass on `writes.prunes[i]` at `cutoff_ms`. -/
+inductive AppTask {S E : Type} [DbState S] {Cmd : Type → Type} (writes : App.Writes S E Cmd) where
   | request (req : Request)
-  | worker (i : Fin spec.workers.length) (workerIdx : Nat) (start : Lease.Start spec.workers[i].W)
-  | prune (i : Fin spec.prunes.length) (cutoff_ms : Int64)
+  | worker (i : Fin writes.workers.length) (workerIdx : Nat) (start : Lease.Start writes.workers[i].W)
+  | prune (i : Fin writes.prunes.length) (cutoff_ms : Int64)
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} :
-    DecidableEq (AppTask spec) := fun a b => by
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} :
+    DecidableEq (AppTask writes) := fun a b => by
   cases a <;> cases b
   · rename_i r₁ r₂
     exact if h : r₁ = r₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hr; exact h hr
@@ -561,21 +561,21 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd
     exact if h : i₁ = i₂ ∧ c₁ = c₂ then isTrue (by rw [h.1, h.2])
       else isFalse fun heq => by injection heq with hi hc; exact h ⟨hi, hc⟩
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} :
-    Hashable (AppTask spec) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} :
+    Hashable (AppTask writes) where
   hash
     | .request req => mixHash 1 (hash req)
     | .worker i wid start => mixHash 2 (mixHash (hash i.val) (mixHash (hash wid) (hash start)))
     | .prune i cutoff => mixHash 3 (mixHash (hash i.val) (hash cutoff))
 
 /-- Terminal task result of `Service.ofApp`. -/
-inductive AppResult {S E : Type} [DbState S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) (R : Type) where
+inductive AppResult {S E : Type} [DbState S] {Cmd : Type → Type} (writes : App.Writes S E Cmd) (R : Type) where
   | response (r : R)
-  | worker (i : Fin spec.workers.length) (res : Lease.Result spec.workers[i].W)
+  | worker (i : Fin writes.workers.length) (res : Lease.Result writes.workers[i].W)
   | pruned (deleted : Nat)
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {R : Type}
-    [DecidableEq R] : DecidableEq (AppResult spec R) := fun a b => by
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} {R : Type}
+    [DecidableEq R] : DecidableEq (AppResult writes R) := fun a b => by
   cases a <;> cases b
   · rename_i r₁ r₂
     exact if h : r₁ = r₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hr; exact h hr
@@ -594,21 +594,21 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd
   · rename_i n₁ n₂
     exact if h : n₁ = n₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hn; exact h hn
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {R : Type}
-    [Hashable R] : Hashable (AppResult spec R) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} {R : Type}
+    [Hashable R] : Hashable (AppResult writes R) where
   hash
     | .response r => mixHash 1 (hash r)
     | .worker i res => mixHash 2 (mixHash (hash i.val) (hash res))
     | .pruned n => mixHash 3 (hash n)
 
 /-- Outside call of `Service.ofApp`: either a route-level call `C` or an attempt call from
-`spec.workers[i]`. -/
-inductive AppCall {S E : Type} [DbState S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) (C : Type) where
+`writes.workers[i]`. -/
+inductive AppCall {S E : Type} [DbState S] {Cmd : Type → Type} (writes : App.Writes S E Cmd) (C : Type) where
   | route (req : C)
-  | worker (i : Fin spec.workers.length) (call : Lease.Call spec.workers[i].W)
+  | worker (i : Fin writes.workers.length) (call : Lease.Call writes.workers[i].W)
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {C : Type}
-    [DecidableEq C] : DecidableEq (AppCall spec C) := fun a b => by
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} {C : Type}
+    [DecidableEq C] : DecidableEq (AppCall writes C) := fun a b => by
   cases a <;> cases b
   · rename_i c₁ c₂
     exact if h : c₁ = c₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with hc; exact h hc
@@ -621,20 +621,20 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd
         else isFalse fun heq => by injection heq with _ hc'; exact hc hc'
     · exact isFalse fun heq => by injection heq with hi'; exact hi hi'
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {C : Type}
-    [Hashable C] : Hashable (AppCall spec C) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} {C : Type}
+    [Hashable C] : Hashable (AppCall writes C) where
   hash
     | .route c => mixHash 1 (hash c)
     | .worker i c => mixHash 2 (mixHash (hash i.val) (hash c))
 
 /-- Outside reply of `Service.ofApp`: either a route-level reply `A` or an attempt answer for
-`spec.workers[i]`. -/
-inductive AppReply {S E : Type} [DbState S] {Cmd : Type → Type} (spec : App.Spec S E Cmd) (A : Type) where
+`writes.workers[i]`. -/
+inductive AppReply {S E : Type} [DbState S] {Cmd : Type → Type} (writes : App.Writes S E Cmd) (A : Type) where
   | route (ans : A)
-  | worker (i : Fin spec.workers.length) (ans : spec.workers[i].A)
+  | worker (i : Fin writes.workers.length) (ans : writes.workers[i].A)
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {A : Type}
-    [DecidableEq A] : DecidableEq (AppReply spec A) := fun a b => by
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} {A : Type}
+    [DecidableEq A] : DecidableEq (AppReply writes A) := fun a b => by
   cases a <;> cases b
   · rename_i a₁ a₂
     exact if h : a₁ = a₂ then isTrue (h ▸ rfl) else isFalse fun heq => by injection heq with ha; exact h ha
@@ -647,8 +647,8 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd
         else isFalse fun heq => by injection heq with _ ha'; exact ha ha'
     · exact isFalse fun heq => by injection heq with hi'; exact hi hi'
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type} {spec : App.Spec S E Cmd} {A : Type}
-    [Hashable A] : Hashable (AppReply spec A) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E Cmd} {A : Type}
+    [Hashable A] : Hashable (AppReply writes A) where
   hash
     | .route a => mixHash 1 (hash a)
     | .worker i a => mixHash 2 (mixHash (hash i.val) (hash a))
@@ -672,45 +672,45 @@ structure Scenario (S : Type) where
   idleRounds : Bool := false
 
 def ofAppTaskAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (spec : App.Spec S E Cmd) (router : Router S E Cmd C A)
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
     (observe : Response → R) (draws : Request → List ByteArray) (now_ms : Nat) :
-    AppTask spec → Workflow S E (AppCall spec C) (AppReply spec A) (AppResult spec R)
+    AppTask writes → Workflow S E (AppCall writes C) (AppReply writes A) (AppResult writes R)
   | .request req =>
-    (({ cmd := fun c => spec.handler.run c
+    (({ cmd := fun c => writes.commands.run c
         liftCall := .route
         projectReply := fun
           | .answer (.route a) => .answer a
           | .answer (.worker ..) | .unknown => .unknown
         draws := draws req
         now_ms } :
-      Routes S E Cmd (AppCall spec C) (AppReply spec A) C A).decide router observe req).map .response
+      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A).decide router observe req).map .response
   | .worker i _ start =>
-    ((spec.workers[i].workflow start).mapCall (AppCall.worker i)
-      (fun (r : Rpc.Reply (AppReply spec A)) =>
+    ((writes.workers[i].workflow start).mapCall (AppCall.worker i)
+      (fun (r : Rpc.Reply (AppReply writes A)) =>
         match r with
         | .answer (.worker j ans) => if h : j = i then .answer (h ▸ ans) else .unknown
         | .answer (.route _) | .unknown => .unknown)).map (.worker i)
   | .prune i cutoff_ms =>
-    .txn (spec.prunes[i].run cutoff_ms) fun
+    .txn (writes.prunes[i].run cutoff_ms) fun
       | .ok n => .done (.pruned n)
       | .aborted _ | .failed _ | .unknown _ => .done (.pruned 0)
 
-/-- Build a unified `Service.Setup` directly from pure `spec : App.Spec S E Cmd` and `router`:
-runs HTTP `requests` through `router` against `spec.handler`, `scenario.workersPerQueue` lease
-workers per entry in `spec.workers` (claiming due jobs, executing attempts against `outside`, and
-recording verdicts with `onEnd`/`onAnswer`), and one-shot `spec.prunes` passes for
+/-- Build a unified `Service.Setup` directly from pure `writes : App.Writes S E Cmd` and `router`:
+runs HTTP `requests` through `router` against `writes.commands`, `scenario.workersPerQueue` lease
+workers per entry in `writes.workers` (claiming due jobs, executing attempts against `outside`, and
+recording verdicts with `onEnd`/`onAnswer`), and one-shot `writes.prunes` passes for
 `scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`. -/
 def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (spec : App.Spec S E Cmd) (router : Router S E Cmd C A)
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
     {D : Type} {OE : Type}
-    (outside : Model.Rpc.Server D (AppCall spec C) (AppReply spec A) OE :=
+    (outside : Model.Rpc.Server D (AppCall writes C) (AppReply writes A) OE :=
       by exact Model.Rpc.Server.any _ _)
-    (answers : D → Nat → List (AppReply spec A) := fun _ _ => []) :
-    Setup (AppTask spec) S E (AppCall spec C) (AppReply spec A) (AppResult spec R) D OE where
-  task := ofAppTaskAt spec router observe scenario.draws scenario.now_ms
-  taskAt := some (ofAppTaskAt spec router observe scenario.draws)
+    (answers : D → Nat → List (AppReply writes A) := fun _ _ => []) :
+    Setup (AppTask writes) S E (AppCall writes C) (AppReply writes A) (AppResult writes R) D OE where
+  task := ofAppTaskAt writes router observe scenario.draws scenario.now_ms
+  taskAt := some (ofAppTaskAt writes router observe scenario.draws)
   follow
     | .worker i wid _, .worker j res =>
       if h : j = i then (Lease.follow (h ▸ res)).map (.worker i wid) else []
@@ -721,10 +721,10 @@ def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
   db := initDb
   todo :=
     requests.map .request ++
-      (List.finRange spec.prunes.length).flatMap fun i => scenario.pruneCutoffs.map (.prune i)
+      (List.finRange writes.prunes.length).flatMap fun i => scenario.pruneCutoffs.map (.prune i)
   recur db t inFlight :=
-    (List.finRange spec.workers.length).flatMap fun i =>
-      let w := spec.workers[i]
+    (List.finRange writes.workers.length).flatMap fun i =>
+      let w := writes.workers[i]
       if scenario.idleRounds || workerDue w.queue db t then
         (List.range scenario.workersPerQueue).flatMap fun wid =>
           let mine := inFlight.filterMap fun
@@ -734,14 +734,14 @@ def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
           ((Lease.next w.lease.jobs mine).map (.worker i wid)).toList
       else []
   tasks_max :=
-    let workerCap := (List.finRange spec.workers.length).foldl
-      (fun acc i => acc + scenario.workersPerQueue * (spec.workers[i].lease.jobs.batch_max + 1)) 0
-    max 8 (requests.length + spec.prunes.length * scenario.pruneCutoffs.length + workerCap)
+    let workerCap := (List.finRange writes.workers.length).foldl
+      (fun acc i => acc + scenario.workersPerQueue * (writes.workers[i].lease.jobs.batch_max + 1)) 0
+    max 8 (requests.length + writes.prunes.length * scenario.pruneCutoffs.length + workerCap)
   outside := outside
   answers := answers
   clock db t :=
     scenario.clock db t ++
-      (List.finRange spec.workers.length).flatMap fun i => workerWake spec.workers[i].queue db t
+      (List.finRange writes.workers.length).flatMap fun i => workerWake writes.workers[i].queue db t
   now_ms := scenario.now_ms
   faults := scenario.faults
 

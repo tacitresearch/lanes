@@ -45,12 +45,9 @@ theorem within_always (config : Config) (origin : String) (requests : List Http.
   Service.invariant _ first_keeps fun _ => (routes config).task_preserves _ (cmd_preserves config) _
 
 /-- Every raw database the store reaches, running as SQL any transaction the application writes
-with (`spec`), stores a `CounterDb` with every count within the limit. -/
-theorem within_sql_always (config : Config) :
-    (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty CounterDb.schema)).Invariant
-      (fun w => ∃ db : CounterDb, DbState.Stores w.db db ∧ Within config db) :=
-  App.Spec.invariant_sql CounterDb.stores_empty first_keeps
-    (.of_commands rfl rfl (cmd_preserves config))
+(`writes`), stores a `CounterDb` with every count within the limit. -/
+theorem within_sql_always (config : Config) : (writes config).Always (Within config) :=
+  App.Writes.always CounterDb.stores_empty first_keeps (.of_commands rfl rfl (cmd_preserves config))
 
 /-- Below the limit, `increment` commits. -/
 theorem increment_commits_below {m : Moment} {db : CounterDb}

@@ -4,7 +4,7 @@ import {{Name}}.Schema
 # {{Name}} domain
 
 Pure `QueryM` / `TxnM` operations with typed domain aborts (`{{Name}}Error`), the commands the
-store runs (`Cmd`, `cmdHandler`, `spec`), and the `Within` invariant, written once for the checks
+store runs (`Cmd`, `cmdHandler`, `writes`), and the `Within` invariant, written once for the checks
 (`within`). No IO, no HTTP/HTML, and no theorems.
 -/
 
@@ -49,8 +49,8 @@ def cmdHandler (config : Config) : CmdHandler {{Name}}Db {{Name}}Error Cmd where
     | .increment => increment config
 
 /-- Everything the application writes with: its commands, and no worker or prune task. -/
-def spec (config : Config) : App.Spec {{Name}}Db {{Name}}Error Cmd where
-  handler := cmdHandler config
+def writes (config : Config) : App.Writes {{Name}}Db {{Name}}Error Cmd where
+  commands := cmdHandler config
 
 /-- Every count in `{{Name}}Db` is between zero and the limit. -/
 def Within (config : Config) (db : {{Name}}Db) : Prop :=
