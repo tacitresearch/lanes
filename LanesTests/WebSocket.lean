@@ -279,7 +279,8 @@ def feedRouter : Http.Router FeedDb String FeedCmd :=
           | .ok rows =>
             let (cursor, messages) := feedMessages 0 rows
             return .accept cursor messages
-          | .error _ => return .reject (.text "Nothing was read. Try again.\n" 503))
+          -- An abort is the application's answer, the same on every retry: not a `503`.
+          | .error _ => return .reject (.text "The feed cannot be read.\n" 500))
         (onMessage := fun _ cursor msg => do
           match msg with
           | .text body =>

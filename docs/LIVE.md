@@ -311,7 +311,7 @@ It has three parts and a cursor type of the application's choosing, kept per soc
     | .ok rows =>
       let (cursor, messages) := feedMessages 0 rows
       return .accept cursor messages
-    | .error _ => return .reject (.text "Nothing was read. Try again.\n" 503))
+    | .error _ => return .reject (.text "The feed cannot be read.\n" 500))
   (onMessage := fun _ cursor msg => do
     match msg with
     | .text body =>
