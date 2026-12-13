@@ -642,6 +642,11 @@ theorem countWhere_eq_length_filter (m : TableMap K V) (p : V → Bool) :
     m.countWhere p = (m.filter p).length := by
   simp [countWhere, filter]
 
+/-- No more rows pass a filter than are stored. -/
+theorem countWhere_le_size (m : TableMap K V) (p : V → Bool) : m.countWhere p ≤ m.size := by
+  rw [countWhere_eq_length_filter]
+  simpa [filter, size] using List.length_filter_le _ m.entries
+
 theorem existsWhere_eq_not_isEmpty_filter (m : TableMap K V) (p : V → Bool) :
     m.existsWhere p = !(m.filter p).isEmpty := by
   unfold existsWhere filter
@@ -658,6 +663,11 @@ theorem countWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool}
 theorem existsWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool}
     (h : m₁.filter p = m₂.filter p) : m₁.existsWhere p = m₂.existsWhere p := by
   rw [existsWhere_eq_not_isEmpty_filter, existsWhere_eq_not_isEmpty_filter, h]
+
+/-- A scan in order returns the rows that pass its filter, as many as its limit allows. -/
+theorem length_scanInOrder (m : TableMap K V) (p : V → Bool) (cmp : V → V → Bool) (limit : Nat) :
+    (m.scanInOrder p cmp limit).length = min limit (m.countWhere p) := by
+  simp [scanInOrder, List.length_take, List.length_mergeSort, countWhere_eq_length_filter]
 
 theorem scanInOrder_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool}
     (cmp : V → V → Bool) (limit : Nat) (h : m₁.filter p = m₂.filter p) :

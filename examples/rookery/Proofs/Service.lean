@@ -110,22 +110,21 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
   unfold Web.signUp
   cases hp : Form.runFirst (Web.credentialsForm ctx.env.settings.minPassword) ctx.request with
   | error msg =>
-    simp only [Http.HandlerM.answer_pure, Http.RouteEnd.toResult_response, Service.Routes.task, Service.Routes.foldGo,
-      Db.Workflow.Of.fold, Service.Routes.finishResult, Service.NoCalls]
+    simp [Service.Routes.task]
   | ok creds =>
     obtain ⟨name, password⟩ := creds
     have hfield : ctx.request.field? "password" = some password := credentialsForm_password hp
     simp only [Http.HandlerM.answer_eq, Http.HandlerM.run_bind, Http.HandlerM.run_randomBytes,
       Http.HandlerM.run_compute, Http.RouteEnd.toResult_response, Db.Workflow.Of.bind,
-      Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo, Db.Workflow.Of.fold, routes]
+      Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo_randomBytes,
+      Service.Routes.foldGo_compute, routes]
     cases hh : ctx.env.settings.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp only [Option.map_none, Http.HandlerM.run_pure, Db.Workflow.Of.map, Db.Workflow.Of.fold,
-        Service.Routes.finishResult, Service.NoCalls]
+      simp [Http.HandlerM.run_pure, Db.Workflow.Of.map]
     | some phc =>
       simp only [Option.map_some, Http.HandlerM.run_bind, Http.HandlerM.run_cmd_eq,
-        Db.Workflow.Of.bind, Db.Workflow.Of.map, Db.Workflow.Of.fold, Service.NoCalls]
+        Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.foldGo_txn, Service.NoCalls.txn_iff]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => by cases o <;> trivial⟩
       refine (signUp_hash config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
       exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
@@ -145,8 +144,9 @@ theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArra
   let salt := (Service.Routes.drawNext 16 draws).1
   simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.run_bind,
     Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute, Http.HandlerM.run_cmd_eq,
-    Http.RouteEnd.toResult_response, Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo,
-    Db.Workflow.Of.fold, routes, Service.NoCalls]
+    Http.RouteEnd.toResult_response, Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task,
+    Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, Service.Routes.foldGo_txn,
+    routes, Service.NoCalls.txn_iff]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => by cases o <;> trivial⟩
   have hread := logIn_against config _ name.val _ m ids i i' hrun
   exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1

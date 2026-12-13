@@ -36,7 +36,7 @@ theorem paidMonotonic_trans {a b c : ShopDb}
   exact ⟨o₂, hget₂, hpaid₂, hamt₂.trans hamt₁⟩
 
 theorem idWell_of_allKeyed {db : ShopDb} (hK : AllKeyed db) : Queue.IdWell charges db :=
-  fun id raw h => (hK id raw (by simpa [charges_ref, ShopDb.chargesRef_getMap] using h)).1
+  fun id raw h => (hK id raw (by simpa [charges_ref] using h)).1
 
 private def StepPost (db db' : ShopDb) : Prop :=
   ShopInv db' ∧
@@ -55,7 +55,7 @@ private theorem replace_orders_stepPost {db : ShopDb} {k : Int64} {o o' : Order}
     (hpaid : o.status = .paid → o'.status = .paid ∧ o'.amount = o.amount) :
     (ShopDb.ordersRef.replace_ (E := ShopError) o').wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
-  db_wp [ShopDb.ordersRef_codec, orders.keyOf_eq]
+  db_wp
   refine ⟨⟨hK, ?_, ?_⟩, fun _ _ h => h, ?_⟩
   · intro id ox hg
     rw [TableMap.get_update_snd] at hg
@@ -132,11 +132,11 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
     (addOrder now_ms order amount).wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
   unfold addOrder
-  db_wp [ShopDb.ordersRef_codec, orders.keyOf_eq]
+  db_wp
   cases hget : db.orders.get order.val with
   | some _ => db_wp; exact stepPost_refl ⟨hK, hC, hO⟩
   | none =>
-    db_wp [ShopDb.ordersRef_codec, orders.keyOf_eq, TableMap.insert_of_get_none hget, true_implies,
+    db_wp [TableMap.insert_of_get_none hget, true_implies,
       not_true_eq_false, false_implies]
     refine charges.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
     intro jNew rNew _ hcon
@@ -194,7 +194,7 @@ private theorem placeOrder_preserves_all (key : String) (order : OrderId) (amoun
   rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs]
   refine DbM.wp_mono (addOrder_preserves_all (Int64.ofNat m.now_ms) order amount m db hInv) ?_
   intro _ db₁ hpost _ _ _
-  simp only [placed_ref, ShopDb.placedRef_setMap, DbM.pure_eq, DbM.wp_pure]
+  simp only [placed_ref, DbM.pure_eq, DbM.wp_pure]
   exact hpost
 
 private theorem settle_some {o o' : Order} {amount : Amount} {status : Payments.Status}
@@ -352,7 +352,7 @@ theorem shopInv_empty : ShopInv ShopDb.empty :=
 at that run. -/
 theorem has_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge) :
     charges.Has db run work ↔ HasCharge run work db := by
-  simp only [Queue.Has, HasCharge, charges_ref, ShopDb.chargesRef_getMap]
+  simp only [Queue.Has, HasCharge, charges_ref]
   constructor
   · rintro ⟨raw, j, hget, hdec, hid, hwork, -, honce⟩
     have hev := ((hK _ raw hget).2 j hdec).1.2

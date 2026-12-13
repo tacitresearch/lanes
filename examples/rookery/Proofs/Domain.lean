@@ -61,7 +61,7 @@ theorem signUp_hash (n hash : String) (bot : Bool) (m : Moment) (ids : Nat → I
   have hwp : (signUpTxn config n hash bot).wp (fun _ db' => ∀ k row, db'.members.get k = some row →
       db.members.get k = some row ∨ row.hash = hash) m db := by
     unfold signUpTxn
-    db_wp [wp_discard, RookeryDb.membersRef_getMap, RookeryDb.membersRef_setMap, members_keyOf]
+    db_wp
     intro _ _ k row hget
     rw [TableMap.get_insert_snd] at hget
     by_cases hk : k = n

@@ -25,8 +25,7 @@ theorem only_uploader_deletes (config : Config) {R : Type} (cmd : ShelfCmd R) (m
       db_wp
       intro hlt id
       have hne : k ≠ (who, id) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
-      simp [ShelfDb.uploadsRef_codec, ShelfDb.uploadsCodec, uploads.keyOf_eq,
-        TableMap.get_insert_snd, beq_eq_false_iff_ne.mpr hne]
+      simp [TableMap.get_insert_snd, beq_eq_false_iff_ne.mpr hne]
     | seen who file size =>
       cases size with
       | none =>
@@ -36,8 +35,7 @@ theorem only_uploader_deletes (config : Config) {R : Type} (cmd : ShelfCmd R) (m
         unfold cmdHandler seen
         db_wp
         have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
-        simp [ShelfDb.uploadsRef_codec, ShelfDb.uploadsCodec, uploads.keyOf_eq,
-          TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
+        simp [TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
     | delete who file =>
       unfold cmdHandler delete
       db_wp
@@ -89,8 +87,7 @@ theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb
         db'.oauthStates = db.oauthStates)
       (fun e => e = .idTaken) m db := by
   unfold begin onShelf
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-    ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.insert]
+  db_wp [TableMap.insert]
   refine ⟨fun h => absurd hroom (Nat.not_lt.mpr h), fun _ id => ?_⟩
   by_cases hc : db.uploads.contains (who, id) = true
   · simp [hc]
@@ -110,8 +107,7 @@ theorem seen_lists (who : Member) (file : Int64) (n : Nat) {m : Moment}
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
   unfold seen
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-    ShelfDb.uploadsCodec, uploads.keyOf_eq]
+  db_wp
   simp_all [TableMap.update, TableMap.updateReturning]
 
 /-- **An upload the member did not begin is not listed.** A `seen` of an id the member has no
@@ -121,8 +117,7 @@ theorem seen_unknown (who : Member) (file : Int64) (size : Option Nat)
     (seen who file size).wpTotal (fun a db' => a = .notSeen ∧ db' = db) m db := by
   cases size <;> unfold seen
   · db_wp
-  · db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-      ShelfDb.uploadsCodec, uploads.keyOf_eq]
+  · db_wp
     simp_all [TableMap.update, TableMap.updateReturning]
 
 /-- **A member's upload is taken off the shelf.** A `delete` of an upload the member has
@@ -135,7 +130,7 @@ theorem delete_removes (who : Member) (file : Int64) {m : Moment}
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates) m db := by
   unfold delete
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap]
+  db_wp
   simp_all [TableMap.contains]
 
 /-- **An upload that is not the member's is refused.** A `delete` of an id the member has no
@@ -145,7 +140,7 @@ theorem delete_refused (who : Member) (file : Int64) {m : Moment}
     (delete who file).wpTotal (fun a db' =>
       a = .refused ∧ ∀ k, db'.uploads.get k = db.uploads.get k) m db := by
   unfold delete
-  db_wp [ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_setMap]
+  db_wp
   simp_all [TableMap.contains]
 
 /-- **The shelf lists only uploads the store holds.** Every upload on the shelf a member sees
@@ -170,9 +165,8 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
     _ m db
   rw [Auth.Rows.OAuthStates.claim, TableRef.wpTotal_insert,
     TableRef.clashes_eq_false_of_no_unique (by rfl)]
-  have hk : ShelfDb.oauthStatesCodec.keyOf { state, expires_ms } = state := rfl
   by_cases hc : db.oauthStates.contains state = true <;>
-    simp [hc, hk, ShelfDb.oauthStatesRef_getMap, ShelfDb.oauthStatesRef_setMap, TableMap.insert]
+    simp [hc, TableMap.insert]
 
 /-- Every upload row is stored under its own `(owner, id)` primary key. -/
 def UploadsKeyed (db : ShelfDb) : Prop :=
@@ -184,8 +178,7 @@ private theorem begin_preserves_keyed (config : Config) (who : Member) :
   unfold begin onShelf
   db_wp
   refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
-  simp only [ShelfDb.uploadsRef_codec,
-    ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.get_insert_snd] at hget
+  simp only [TableMap.get_insert_snd] at hget
   by_cases hkeq : k = (who, id)
   · subst hkeq
     simp only [beq_self_eq_true, ↓reduceIte] at hget
@@ -208,8 +201,8 @@ private theorem seen_preserves_keyed (who : Member) (file : Int64) (size : Optio
           (ShelfDb.uploadsRef.codec.keyOf { owner := who, id := file, size := some (Int64.ofNat n) })
           (fun _ => { owner := who, id := file, size := some (Int64.ofNat n) })).2) := by
       intro k u hget
-      simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_codec,
-        ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.get_update_snd] at hget
+      simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
+        uploads.keyOf_eq, TableMap.get_update_snd] at hget
       by_cases hkeq : k = (who, file)
       · subst hkeq
         simp only [beq_self_eq_true, ↓reduceIte] at hget
@@ -226,7 +219,7 @@ private theorem delete_preserves_keyed (who : Member) (file : Int64) :
   have hdel : UploadsKeyed (ShelfDb.uploadsRef.setMap db
       ((ShelfDb.uploadsRef.getMap db).deleteReturning (who, file)).2) := by
     intro k u hget
-    simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap] at hget
+    simp only [ShelfDb.uploadsRef_getMap] at hget
     exact hinv k u (TableMap.get_deleteReturning_mem hget)
   exact ⟨fun _ => hdel, fun _ => hdel⟩
 
