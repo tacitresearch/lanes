@@ -24,7 +24,7 @@ namespace LanesTests.OAuth
 open Lanes Lanes.OAuth Lanes.Http Std Std.Async
 open Lanes.Testing (queryOf)
 
-def key : Hmac.Key := .of "the edge's key".toUTF8
+def key : Hmac.Key := .of "the edge's key, thirty-two bytes or more of it".toUTF8
 
 def stateOf (n : Nat) : ByteArray := ByteArray.mk (Array.replicate 32 (UInt8.ofNat n))
 
@@ -113,7 +113,7 @@ def flowTests : List (String × Bool) :=
         && get q "code_challenge_method" == some "S256" && get q "nonce" == some g.nonce
         && state.length == 43 && verifier.length == 43 && g.nonce.length == 43),
     ("oauth: the cookie holds the ticket under the server's tag, and neither the nonce nor the verifier",
-      Ticket.ofCookie key 0 cookie == some t && Ticket.ofCookie (.of "another key".toUTF8) 0 cookie == none
+      Ticket.ofCookie key 0 cookie == some t && Ticket.ofCookie (.of "another key, thirty-two bytes or more of it".toUTF8) 0 cookie == none
         && Ticket.ofCookie key (t.expires_ms + 3600 * 1000) cookie == none && cookie.startsWith "v1.0." 
         && (cookie.splitOn verifier).length == 1 && (cookie.splitOn g.nonce).length == 1
         && Ticket.ofCookie key 0 (cookie.replace s!".{t.expires_ms}." s!".{t.expires_ms + 1}.") == none
@@ -128,7 +128,7 @@ def flowTests : List (String × Bool) :=
     ("oauth: a browser without a ticket of the server's is refused",
       refusal (check key 2000 "id" none state) == some .unknownState
         && refusal (check key 2000 "id" (some "forged") state) == some .unknownState
-        && refusal (check (.of "another key".toUTF8) 2000 "id" (some cookie) state)
+        && refusal (check (.of "another key, thirty-two bytes or more of it".toUTF8) 2000 "id" (some cookie) state)
           == some .unknownState),
     ("oauth: a state that is not its browser's ticket's is refused: another browser's, or none issued",
       let (_, other) := begin settings key oidc client 1000 (stateOf 1)
@@ -552,7 +552,7 @@ structure State where
 
 def ticket (i : Fin 2) : Ticket := { provider := "p", state := s!"s{i}", expires_ms := 10 }
 
-def sharedKey : Hmac.Key := .of "shared key".toUTF8
+def sharedKey : Hmac.Key := .of "shared key, thirty-two bytes or more of it".toUTF8
 
 def source : Source := .userApi [] fun _ => .ok { issuer := "p", subject := "u" }
 
@@ -739,7 +739,7 @@ def live : Async (List (String × Bool)) := do
   try
     let found ← Testing.S3.follow (p.at ".well-known/openid-configuration") .get
     let discovered := Discovery.read (text found)
-    let testKey := Hmac.Key.of "test-oauth-live-key".toUTF8
+    let testKey := Hmac.Key.of "test-oauth-live-key, thirty-two bytes or more of it".toUTF8
     let signIn ← SignIn.start {
       providers := [(p.oidc "id", p.client origin "id"), (p.userApi "hub", p.client origin "hub"),
           ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
@@ -816,7 +816,7 @@ def live : Async (List (String × Bool)) := do
           preClaimApp.stop
       finally
         preMem.close
-      let sharedKey := Hmac.Key.of "cluster-oauth-key".toUTF8
+      let sharedKey := Hmac.Key.of "cluster-oauth-key, thirty-two bytes or more of it".toUTF8
       let inst1 ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")]
         key := sharedKey

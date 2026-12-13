@@ -4,9 +4,11 @@ import Site.Serve
 
 open Lanes Site in
 def main (args : List String) : IO UInt32 := do
-  let rawKey ← match ← Environment.load (Environment.secret? "SITE_COOKIE_KEY"
-      (doc := "Secret key for AEAD session preference cookies (ephemeral per boot when unset).")) "site" with
-    | some s => pure s.reveal.toUTF8
-    | none => Random.randomBytes 32
-  let keys := Auth.Keys.of (Hmac.Key.of rawKey)
-  Serve.run keys args
+  let given ← Environment.load (Environment.key? "SITE_COOKIE_KEY"
+    (doc := "Key of the preference cookies, at least 32 bytes of text; unset, one is made at each start.")) "site"
+  let key ← match given, args with
+    | some key, _ => pure key
+    -- An export signs nothing.
+    | none, "--export" :: _ => Hmac.Key.fresh
+    | none, _ => App.keyOrFresh "site" "SITE_COOKIE_KEY" none
+  Serve.run (.of key) args

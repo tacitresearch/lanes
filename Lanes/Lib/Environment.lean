@@ -18,7 +18,8 @@ as unset, as most programs read it.
 A `Reader` says which variables it reads, how each is parsed, and its default. Written with `do`,
 it goes on past a variable it cannot read, with a stand-in value, so `read` gives every problem
 at once (`run_bind`), not the first. A variable read as a `Secret` never has its value in a
-problem (`secret_problems`), and a `Secret` prints as `<secret>`. A reader reads only the
+problem (`secret_problems`), and a `Secret` prints as `<secret>`. A signing key is read by `key`
+or `key?`, which refuse one shorter than 32 bytes without showing it (`key_problems`). A reader reads only the
 variables it asks for (`run_congr`), so a test, or the checker, runs an application under each
 of several configurations by giving each its `Vars`; `describe` lists what it asks for, with each
 variable's text and default, for a deploy's documentation or `--help`. `Environment.load`
@@ -219,6 +220,27 @@ def secret (name : String) (doc : String := "") : Reader Secret :=
     | none => .problem { name, why := .unset } (.pure default)
     | some s => .pure ⟨s⟩
 
+/-- A key read from text: its UTF-8 bytes, which must be at least `Hmac.Key.bytes_min`. -/
+def keyOfText (s : String) : Except String Hmac.Key :=
+  match Hmac.Key.of? s.toUTF8 with
+  | some key => .ok key
+  | none => .error s!"shorter than {Hmac.Key.bytes_min} bytes"
+
+/-- A stand-in for a key that could not be read, which no `read` or `Environment.load` gives:
+they give the problem. -/
+private def noKey : Hmac.Key := .of ⟨Array.replicate 32 0⟩
+
+/-- The signing key `name` if it is set. The key is the UTF-8 bytes of the variable's text, and
+must be at least 32 bytes: 32 characters of ASCII. A text is as strong as it is random, so give 32
+random bytes in an encoding that is text, such as the 44 characters of `openssl rand -base64 32`.
+A shorter value is a problem that does not show it (`key?_problems`). -/
+def key? (name : String) (doc : String := "") : Reader (Option Hmac.Key) :=
+  field { name, doc, secret := true } keyOfText
+
+/-- The signing key `name`, which must be set, read as `key?` reads it. -/
+@[no_expose] def key (name : String) (doc : String := "") : Reader Hmac.Key :=
+  return (← field { name, doc, required := true, secret := true } keyOfText).getD noKey
+
 /-- A problem with `name` unless `ok`: a check across values already read. -/
 @[no_expose] def check (ok : Bool) (name why : String) : Reader Unit :=
   if ok then .pure () else complain name (.refused why)
@@ -290,6 +312,40 @@ theorem field_secret_problems {α : Type} (vars : Vars) (v : Var) (parse : Strin
   split at hp
   · split at hp <;> simp_all
   · split at hp <;> simp_all
+
+/-- A key's value never reaches a problem: one too short is `hidden`. -/
+theorem key?_problems (vars : Vars) (name doc : String) :
+    ∀ p ∈ ((key? name doc).run vars).problems, p = { name, why := .hidden } := by
+  intro p hp
+  rcases field_secret_problems vars _ keyOfText rfl p hp with h | h
+  · exact h
+  · simp only [key?, field, Reader.run_ask] at hp
+    split at hp
+    · simp at hp
+    · split at hp <;> simp_all
+
+/-- A required key's value never reaches a problem: it is unset, or too short and `hidden`. -/
+theorem key_problems (vars : Vars) (name doc : String) :
+    ∀ p ∈ ((key name doc).run vars).problems,
+      p = { name, why := .hidden } ∨ p = { name, why := .unset } := by
+  intro p hp
+  have hb := Reader.run_bind vars
+    (field { name, doc, required := true, secret := true } keyOfText) (fun k => .pure (k.getD noKey))
+  simp only [key, Bind.bind, Pure.pure] at hp
+  rw [hb] at hp
+  simp only [Reader.run_pure, List.append_nil] at hp
+  exact field_secret_problems vars _ keyOfText rfl p hp
+
+/-- A key is read exactly when the variable's text is long enough, and is its UTF-8 bytes. -/
+theorem key?_value (vars : Vars) (name doc : String) :
+    ((key? name doc).run vars).value = (vars.get name).bind fun s => Hmac.Key.of? s.toUTF8 := by
+  simp only [key?, field, Reader.run_ask, keyOfText]
+  cases vars.get name with
+  | none => rfl
+  | some s =>
+    simp only [Option.orElse, Option.bind_some]
+    generalize Hmac.Key.of? s.toUTF8 = k
+    cases k <;> rfl
 
 theorem read_ok {α : Type} (r : Reader α) (vars : Vars) (a : α) :
     read r vars = .ok a ↔ (r.run vars).problems = [] ∧ (r.run vars).value = a := by

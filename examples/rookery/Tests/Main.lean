@@ -24,10 +24,7 @@ def livePostgres : IO (List (String × Bool)) := do
   let pg : Postgres.Client.Config :=
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
-  let dir : System.FilePath := ".lake/live-pg"
-  if ← dir.pathExists then IO.FS.removeDirAll dir
-  IO.FS.createDirAll dir
-  Rookery.Live.run dir pg
+  Rookery.Live.run pg
 
 def findConfig : Config :=
   { config with maxPerWindow := 1, maxFailures := 1 }

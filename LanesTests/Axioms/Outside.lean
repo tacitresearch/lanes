@@ -104,3 +104,18 @@ import Lanes.Proofs
 
 /-- info: 'Lanes.Environment.field_secret_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.field_secret_problems
+
+/-- info: 'Lanes.Environment.key?_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.key?_problems
+
+/-- info: 'Lanes.Environment.key_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.key_problems
+
+/-- info: 'Lanes.Environment.key?_value' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.key?_value
+
+/-- info: 'Lanes.Hmac.Key.of?_eq_some_iff' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Hmac.Key.of?_eq_some_iff
+
+/-- info: 'Lanes.Hmac.Key.of?_eq_none_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Hmac.Key.of?_eq_none_iff

@@ -215,6 +215,8 @@ def inMemory : IO (List (String × Bool)) := do
   let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := db?, liveKey := none }
+  let originOf (env : App.EnvConfig) (args : List String) : Option String :=
+    (App.publicOrigin App.serverConfig env args).toOption
   let appRunMemOk ← IO.mkRef false
   let app : App.Config CounterDb CounterError Cmd :=
     { name := "counter", migrations, spec := spec config, router := Web.router
@@ -247,9 +249,12 @@ def inMemory : IO (List (String × Bool)) := do
     for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
   return [
-    ("counter: App.defaultOrigin refuses ephemeral port 0 without an explicit origin",
-      App.defaultOrigin server none matches .error _
-        && (App.defaultOrigin { host := "127.0.0.1", port := 8080 } none matches .ok "http://127.0.0.1:8080")),
+    ("counter: App.publicOrigin is the environment's, else follows the port argument, and refuses port 0",
+      originOf (baseEnv none) ["--memory", "9000"] == some testOrigin
+        && originOf { baseEnv none with origin := none } ["--memory", "9000"] == some "http://127.0.0.1:9000"
+        && originOf { baseEnv none with origin := none, host := "0.0.0.0" } [] == some "http://localhost:8080"
+        && originOf { baseEnv none with origin := none } ["0"] == none
+        && originOf (baseEnv none) ["99999"] == none),
     ("counter: postgresConfig returns .error on malformed conninfo instead of throwing",
       badPg matches .error _),
     ("counter: App.run serves --memory and sqlite:, and refuses missing store / bad port",

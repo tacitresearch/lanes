@@ -1,10 +1,61 @@
 import Rookery.Web
 
-/-! # Serving rookery: `Web.router` on per-core loops -/
+/-! # Serving rookery: what it reads from its environment (`Setup`), and `Web.router` on per-core loops -/
 
 namespace Rookery.Serve
 
 open Lanes Lanes.Http Lanes.Db
+
+/-- What `rookery` reads from its environment at start. -/
+structure Setup where
+  env : App.EnvConfig
+  /-- The key sessions, API tokens and form tokens are signed with: `none` only on `--memory`. -/
+  key : Option Hmac.Key
+  /-- The secret every password hash is made under: `none` only on `--memory`. -/
+  pepper : Option Hmac.Key
+  cost : Argon2id
+  config : Config
+
+/-- The Argon2id cost of `text` KiB of memory, at two passes. -/
+def costOfText (text : String) : Except String Argon2id :=
+  match text.toNat? with
+  | some n =>
+    if h : 8 ≤ n.toUInt32 ∧ n.toUInt32 ≤ Argon2id.maxMem_kib ∧ n < 2 ^ 32 then
+      .ok { ops := 2, mem_kib := n.toUInt32, mem_min := h.1, mem_max := h.2.1 }
+    else .error s!"not from 8 to {Argon2id.maxMem_kib}"
+  | none => .error "not a whole number"
+
+/-- A count of posts: a whole number that fits the column. -/
+def postsOfText (text : String) : Except String Int64 :=
+  match text.toNat? with
+  | some n => if n < 2 ^ 63 then .ok (Int64.ofNat n) else .error "not below 2^63"
+  | none => .error "not a whole number"
+
+open Environment in
+/-- The reader of `Setup`, for a store that keeps what it holds (`persistent`) or the one in
+memory. A persistent store needs the key and the pepper: with a key made at each start every
+session would end at a restart, and with a pepper made at each start every password would stop
+working. `describe (setup true)` lists the variables. -/
+def setup (persistent : Bool) : Reader Setup := do
+  let base ← App.envReader
+  let origin ← opt "ROOKERY_ORIGIN" (doc := "The origin pages are served from (else LANES_ORIGIN).")
+  let keyDoc := "Signing key for sessions, API tokens and forms: at least 32 bytes of text. \
+    Changing it signs everyone out."
+  let pepperDoc := "Secret mixed into every password hash: at least 32 bytes of text. \
+    Changing it invalidates every password, so it is not the signing key and is never rotated with it."
+  let key ← if persistent then some <$> key "ROOKERY_KEY" keyDoc else key? "ROOKERY_KEY" keyDoc
+  let pepper ← if persistent then some <$> Environment.key "ROOKERY_PEPPER" pepperDoc
+    else key? "ROOKERY_PEPPER" pepperDoc
+  let cost ← field { name := "ROOKERY_ARGON2_MEM_KIB", default := some "19456"
+                     doc := "Argon2id memory for a password hash, in KiB." } costOfText
+  let maxPerWindow ← field { name := "ROOKERY_POSTS_PER_WINDOW", default := some "10"
+                             doc := "Posts an account may make in each minute." } postsOfText
+  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300
+    (doc := "Seconds an account is locked after too many wrong passwords.")
+  return { env := { base with origin := origin.orElse fun _ => base.origin }
+           key, pepper
+           cost := cost.getD { ops := 2, mem_kib := 19456 }
+           config := { maxPerWindow := maxPerWindow.getD 10, lockout_s } }
 
 def routerOptions (s : Web.Settings) (base : Http.RouterOptions := {}) :
     Http.RouterOptions :=

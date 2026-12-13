@@ -142,7 +142,7 @@ def main (args : List String) : IO UInt32 := do
       return 1
   let opts : Http.RouterOptions :=
     if live then
-      { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] }
+      { live := { keys := [⟨0, Hmac.Key.of "benchDb, thirty-two bytes or more of it".toUTF8⟩] }
         announcements := some { listen := db.listen } }
     else {}
   let server : Http.Running ←

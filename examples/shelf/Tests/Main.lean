@@ -4,7 +4,8 @@ import Lanes.Services.S3.Testing
 import Shelf.Serve
 
 /-!
-Model checks (good + seeded bug), migration schema check, and end-to-end HTTP tests against
+Model checks (good + seeded bug), migration schema check, what `main` builds for the origin it
+serves at (`Setup.boot`), and end-to-end HTTP tests against
 fake OIDC provider and fake S3 for `examples/shelf`.
 -/
 
@@ -84,12 +85,12 @@ def start (store : Db.Store ShelfDb String) (d : Deployment) :
 
 def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)
     (provider : Testing.OAuth.Fake) : Deployment :=
-  { settings := { keys := .of (.of "the key of the test".toUTF8), origin, bucket := store.bucket, creds
+  { settings := { keys := .of (.of "the key of the test, thirty-two bytes or more of it".toUTF8), origin, bucket := store.bucket, creds
                   providers := ["id"], length := ⟨1, 1024, by decide, by decide⟩ }
     server := { port := 0 }
     signIn := {
       providers := [(provider.oidc "id", provider.client origin "id")]
-      key := Hmac.Key.of "shelf-test-oauth-key".toUTF8
+      key := Hmac.Key.of "shelf-test-oauth-key, thirty-two bytes or more of it".toUTF8
       secure := false
       http := { timeout_ms := 5000 } } }
 
@@ -165,6 +166,36 @@ def migrationsDeclared : Bool :=
   let made := migrations.foldl (fun s m => m.schema s) []
   made.length == ShelfDb.schema.length && ShelfDb.schema.all made.contains
 
+/-- What `main` builds when started with `args` and no `LANES_ORIGIN`, with Google configured. -/
+def bootOf (args : List String) (extra : Environment.Vars := []) : Except String Boot :=
+  let vars : Environment.Vars :=
+    extra ++ [ ("SHELF_SESSION_KEY", "shelf-test-session-key, thirty-two bytes or more"),
+      ("SHELF_OAUTH_KEY", "shelf-test-oauth-key, thirty-two bytes or more of it"),
+      ("AWS_SECRET_ACCESS_KEY", "secret"),
+      ("GOOGLE_CLIENT_ID", "id"), ("GOOGLE_CLIENT_SECRET", "secret") ]
+  match Environment.read setup vars with
+  | .ok s => s.boot args
+  | .error ps => .error ("; ".intercalate (ps.map (·.render)))
+
+/-- Whether every part of `boot` that names an origin names `origin`. -/
+def bootAt (origin : String) (boot : Except String Boot) : Bool :=
+  match boot with
+  | .ok b => b.settings.origin == origin && !b.signIn.providers.isEmpty
+      && b.signIn.providers.all (·.2.redirect == s!"{origin}/sign-in/google/callback")
+      && b.signIn.secure == origin.startsWith "https:"
+  | .error _ => false
+
+def bootTests : List (String × Bool) :=
+  [ ("shelf: started on port 9000 it redirects sign-ins to port 9000, as it serves",
+      bootAt "http://127.0.0.1:9000" (bootOf ["--memory", "9000"])
+        && bootAt "http://127.0.0.1:8080" (bootOf ["--memory"])),
+    ("shelf: LANES_ORIGIN is the origin of the redirects, the settings and the cookies' Secure",
+      bootAt "https://shelf.example" (bootOf ["9000"] [("LANES_ORIGIN", "https://shelf.example")])),
+    ("shelf: a session key shorter than 32 bytes is refused without being shown",
+      match bootOf [] [("SHELF_SESSION_KEY", "dev-session")] with
+      | .error why => why == "SHELF_SESSION_KEY: the value is not valid (a secret, not shown)"
+      | .ok _ => false) ]
+
 end Shelf.Tests
 
 open Lanes.Testing Shelf.Tests in
@@ -178,4 +209,4 @@ def main (args : List String) : IO UInt32 := do
     ] ++ Result.tests (
       [ ("shelf: seeded cross-user delete bug is caught by the model checker", !seeded.passed)
       , ("shelf: pinned migrations produce ShelfDb.schema", migrationsDeclared)
-      ] ++ liveResults)
+      ] ++ bootTests ++ liveResults)

@@ -9,8 +9,8 @@ external calls (`RouteM.runCall` for S3 `HEAD` and OAuth token exchange), served
 cd examples/shelf
 lake build            # the application, proofs, and tests
 lake test             # model checks, ownership proof gate, Loopback, and live fake-OIDC/S3 tests
-SHELF_SESSION_KEY=dev-session SHELF_OAUTH_KEY=dev-oauth AWS_SECRET_ACCESS_KEY=dev-s3 \
-  lake exe shelf --memory 8080
+SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -base64 32) \
+  AWS_SECRET_ACCESS_KEY=dev-s3 lake exe shelf --memory 8080
 ```
 
 ## Over HTTP
@@ -31,13 +31,14 @@ SHELF_SESSION_KEY=dev-session SHELF_OAUTH_KEY=dev-oauth AWS_SECRET_ACCESS_KEY=de
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SHELF_SESSION_KEY` | required | HMAC signing key for session cookies and CSRF tokens |
-| `SHELF_OAUTH_KEY` | required | HMAC signing key for OAuth callback state cookies |
+| `SHELF_SESSION_KEY` | required | Signing key for session cookies and CSRF tokens: at least 32 bytes of text |
+| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text |
 | `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
 | `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
 | `AWS_ACCESS_KEY_ID` | `dev` | S3 access key ID |
 | `AWS_SECRET_ACCESS_KEY` | required | S3 secret access key |
+| `LANES_ORIGIN` | `http://<host>:<port>` as served | Public origin: OAuth redirect URLs, same-origin checks, and `Secure` cookies when `https:` (`Setup.boot`, `App.publicOrigin`) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in when both are set |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in when both are set |
 
@@ -55,4 +56,5 @@ SHELF_SESSION_KEY=dev-session SHELF_OAUTH_KEY=dev-oauth AWS_SECRET_ACCESS_KEY=de
   - `Shelf.router_routesDisjoint` — no two routes in `Shelf.router` shadow each other.
 - **Model-checked & tested (`Tests/Main.lean`):**
   - `Check.Service` checks ownership and upload invariants on the real `Shelf.exec` (and verifies a seeded cross-user delete bug is caught).
+  - `Setup.boot` builds the redirect URLs, the settings and the cookies' `Secure` for the origin the arguments and `LANES_ORIGIN` give (port 9000 redirects to port 9000), and a short key is refused.
   - End-to-end live HTTP test against the test kit's fake OIDC provider and fake S3 server.

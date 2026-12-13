@@ -4,8 +4,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Secret
+
 /-!
-OS-backed cryptographic random bytes and unsigned integers, built on Lean's `IO.getRandomBytes`.
+OS-backed cryptographic random bytes, unsigned integers and signing keys, built on Lean's
+`IO.getRandomBytes`.
 -/
 
 public section
@@ -39,3 +42,10 @@ def randomUInt64 : IO UInt64 :=
   return uint64OfBytes (← randomBytes 8)
 
 end Lanes.Random
+
+/-- A key of `Key.bytes_min` bytes from the operating system's cryptographic random source, for a
+process that shares it with no other and may lose it when it ends: what it signs is refused after
+a restart and by every other replica. -/
+def Lanes.Hmac.Key.fresh : IO Lanes.Hmac.Key := do
+  let bytes ← Lanes.Random.randomBytesExact Key.bytes_min
+  return .of bytes.val (Nat.le_of_eq bytes.property.symm)

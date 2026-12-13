@@ -344,9 +344,9 @@ def spans : List Span :=
 def watch : Http.Live.Watch :=
   { route := "/users/~alice/notes?a=b~c", version := { xmin := 10, xmax := 15, xip := [11, 13] }, spans }
 
-def signing : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩, previous := [⟨1, Hmac.Key.of "an older key".toUTF8⟩] }
+def signing : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩, previous := [⟨1, Hmac.Key.of "an older key, thirty-two bytes or more of it".toUTF8⟩] }
 
-def other : Auth.Keys := { current := ⟨0, Hmac.Key.of "another key".toUTF8⟩ }
+def other : Auth.Keys := { current := ⟨0, Hmac.Key.of "another key, thirty-two bytes or more of it".toUTF8⟩ }
 
 def tests : List (String × Bool) :=
   [("live wire: a cell, a span and a version read back as written, whatever their text",
@@ -363,7 +363,7 @@ def tests : List (String × Bool) :=
         && Http.Live.Watch.decodeText? (enc.drop 3).toString == none),
     ("live wire: a watch's token is encrypted, session-bound (none vs some \"\"), rotatable, and expires (#653)",
       let t := (watch.token signing 1000 (some "sess-a")).getD ""
-      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000 (some "sess-a")).getD ""
+      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key, thirty-two bytes or more of it".toUTF8⟩ } 1000 (some "sess-a")).getD ""
       let anonTok := (watch.token signing 1000 none).getD ""
       let emptySessTok := (watch.token signing 1000 (some "")).getD ""
       t.startsWith "v2." && !t.contains "notes" && !t.contains "alice"

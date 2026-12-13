@@ -56,7 +56,10 @@ ENTRYPOINT ["myapp", "8080"]
 - **`LANES_ORIGIN` (browser/cookie routes behind a proxy):** Set `LANES_ORIGIN` to the public origin
   (e.g. `https://example.com`) whenever `LANES_HOST=0.0.0.0` or TLS terminates upstream; otherwise
   `App.run` defaults its same-origin CSRF check to `http://localhost:<port>` (a wildcard host is
-  read as `localhost`) and rejects browser `POST`s from the public origin with `403`. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
+  read as `localhost`) and rejects browser `POST`s from the public origin with `403`. The origin is
+  `App.publicOrigin server env args`, a pure function of the server's bounds, the environment and
+  the arguments: a `main` that needs it before `App.run` (OAuth redirect URLs, a cookie's `Secure`)
+  calls it with the same three values, as `examples/shelf` does. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
   `--worker-only` containers do not use browser CSRF checks.
 
 ## Configuration, from the environment
@@ -80,7 +83,13 @@ at startup, reporting every missing or malformed variable together without print
   is `0` or behind a reverse proxy for CSRF), `LANES_IDLE_MS`, and `LANES_DRAIN_MS` (how long
   `SIGTERM` waits for in-flight requests).
 - **Shared secrets:** Mount cookie-signing keys, AEAD keys, or password peppers from your secret
-  store identically on every replica.
+  store identically on every replica. Read a signing key with `Environment.key` (required) or
+  `Environment.key?` (optional): the key is the UTF-8 bytes of the variable's text and must be at
+  least 32 bytes, so give 32 random bytes as text (`openssl rand -base64 32`). A shorter value is
+  reported at start without being shown. Where a key is optional because one process may serve
+  alone, `App.keyOrFresh` makes one at start and says on stderr that what it signs ends at
+  restart and differs between replicas (`examples/site`); `examples/rookery` refuses to start on
+  SQLite or PostgreSQL without its key and its password pepper.
 
 ## TLS: at the load balancer, or in the application
 
@@ -219,7 +228,10 @@ Only apps declaring `live table`s and `RouteM.withLiveQuery` enable `/_lanes/liv
   `GET /_lanes/live?sub=<handle>` without sticky sessions (`POST /_lanes/live` `upsert`/`remove` on
   a non-owning replica returns `404` so `live.js` re-subscribes). `App.run` requires
   `LANES_LIVE_KEY` on PostgreSQL whenever `liveTables` is non-empty (`Live.startKey`), and generates
-  an ephemeral key on single-process `--memory` / SQLite when unset. Rotate keys by prepending a new
+  an ephemeral key on single-process `--memory` / SQLite when unset. The key is the UTF-8 bytes of
+  the variable's text and must be at least 32 bytes (`openssl rand -base64 32` gives 44); a
+  shorter one is refused at start without being shown, as every signing key read with
+  `Environment.key` or `Environment.key?` is (`Hmac.Key`). Rotate keys by prepending a new
   key ID in `Live.Options.keys` while retaining the previous key ID for `Live.Options.token_s` (24 h).
 - **Use an HTTP/2 reverse proxy with unbuffered SSE:** Lanes speaks HTTP/1.1, and browsers cap
   HTTP/1.1 connections per origin at 6 (one `EventSource` per tab). Terminate HTTP/2 upstream so

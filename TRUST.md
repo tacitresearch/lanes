@@ -379,7 +379,7 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 419 lines\
-`Lanes/Web/IO/App.lean`, 258 lines
+`Lanes/Web/IO/App.lean`, 281 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -596,12 +596,13 @@ Assumed of every C file (`native/`):
 ### Wall clock and randomness
 
 `Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
-`Lanes/Lib/Crypto/Random.lean`, 41 lines
+`Lanes/Lib/Crypto/Random.lean`, 51 lines
 
 - **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
   when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
   non-security log timestamps. `Random` wraps `IO.getRandomBytes` into `randomBytes`, `randomNat`,
-  and `randomUInt64`.
+  and `randomUInt64`; `Hmac.Key.fresh` is 32 of its bytes as a signing key, and fails closed on
+  any other count.
 - **Assumed:** `Std.Time.Timestamp.now` reads the OS wall clock and `IO.getRandomBytes` reads the
   OS CSPRNG.
 - **Tested:** `LanesTests/Clock.lean`.
@@ -1143,6 +1144,9 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 ## The platform: the environment and signals
 
 - A reader lists every problem it finds and reads only the variables it asks for. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
+- A signing key (`Hmac.Key`) is at least 32 bytes, by its type: `Hmac.Key.of?` gives none of fewer, `Hmac.Key.of` takes the proof, and `Hmac.Key.fresh` draws 32 from the system or fails. `Environment.key` and `Environment.key?` read one as the UTF-8 bytes of a variable's text, and one too short is a problem that does not show it, so `App.run` refuses a short `LANES_LIVE_KEY`. proved: `Lanes.Hmac.Key.of?_eq_none_iff`, `Lanes.Hmac.Key.of?_eq_some_iff`, `Lanes.Environment.key?_value`, `Lanes.Environment.key?_problems`, `Lanes.Environment.key_problems`. tested: `LanesTests/Environment.lean`, `LanesTests/MemoryStore.lean`
+- limit: A key's length is checked and its randomness is not: 32 bytes of text an operator typed are a key. A key read from a variable is the text's bytes, so 32 random bytes are given in an encoding that is text (base64, hex) and none is decoded.
+- limit: A key made at start (`Hmac.Key.fresh`: `App.run`'s live key off PostgreSQL, `App.keyOrFresh`) is lost when the process ends and is no other replica's: what it signed is then refused. `App.keyOrFresh` says so on stderr.
 - A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. rests on: `Running.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
 - `Environment.load` reads the process's environment as the model reads `Vars`. rests on: "Reading the environment". tested: `LanesTests/Environment.lean`
 - limit: Lean cannot list the environment, so a reader names its variables. One built from another's value (`{NAME}_CLIENT_ID`) is listed by `describe` only under the values it was given.

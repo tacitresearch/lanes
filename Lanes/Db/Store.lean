@@ -53,6 +53,10 @@ def Linked.name : Linked → String
 def Choice.sqlite? (url : String) : Option String :=
   (url.dropPrefix? "sqlite:").map (·.toString)
 
+/-- The arguments left once the store's flag is taken: what `Choice.of` gives with the store
+(`Choice.of_rest`). -/
+def Choice.rest (args : List String) : List String := args.filter (· != "--memory")
+
 /-- The store the arguments and the environment ask for, and the arguments left: the store in
 memory with the flag `--memory`, SQLite when `url` is `sqlite:PATH`, else the database, when one
 is named; `databaseNamed` is whether one is named other than by a `sqlite:` URL. When `storeless`
@@ -62,7 +66,7 @@ that a misspelt variable never gives a store that loses what it holds. -/
 def Choice.of (args : List String) (url : String) (databaseNamed : Bool) (database : String)
     (storeless : Bool := false) :
     Except String (Choice × List String) :=
-  let rest := args.filter (· != "--memory")
+  let rest := Choice.rest args
   let both := s!"both --memory and {database} are given: give one"
   match args.contains "--memory", sqlite? url, databaseNamed with
   | true, Option.none, false => .ok (.memory, rest)
@@ -76,5 +80,13 @@ def Choice.of (args : List String) (url : String) (databaseNamed : Bool) (databa
     if storeless then .ok (.none, rest)
     else .error s!"no store is given: run with --memory for the store in memory, \
       which loses what it holds when the process ends, or name {database}"
+
+/-- The arguments `Choice.of` leaves are `Choice.rest`, whatever store it chose. -/
+theorem Choice.of_rest {args : List String} {url database : String} {databaseNamed storeless : Bool}
+    {choice : Choice} {rest : List String}
+    (h : Choice.of args url databaseNamed database storeless = .ok (choice, rest)) :
+    rest = Choice.rest args := by
+  unfold Choice.of at h
+  split at h <;> first | (split at h <;> simp_all) | simp_all
 
 end Lanes.Db
