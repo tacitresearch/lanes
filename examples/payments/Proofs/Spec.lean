@@ -124,7 +124,6 @@ theorem paid_monotonic_sql (config : Config)
 `Web.router`, the `Shop.spec` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv`
 under arbitrary interleavings, crashes, store failures, and late `COMMIT`s. -/
 theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
-   
     (initDb : ShopDb) (requests : List Http.Request) (observe : Http.Response → R)
     (scenario : Check.Service.Scenario ShopDb := {})
     (outside : Model.Rpc.Server D (Check.Service.AppCall (spec config) Empty)

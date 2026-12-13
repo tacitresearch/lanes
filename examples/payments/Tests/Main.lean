@@ -387,7 +387,9 @@ def opsTests : IO (List (String × Bool)) := do
       database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
   let stripe ← Lanes.block (Fake.start (hold_ms := 400))
   try
-    let cfg := Serve.appConfig { config with poll_ms := 20 } stripe.account settings
+    -- Two charges a round, as the service model's one-a-round config does not exercise.
+    let cfg := Serve.appConfig { config with jobs := { config.jobs with batch_max := 2 }, poll_ms := 20 }
+      stripe.account settings
       (stores := [Sqlite.App.store]) (env := some env)
     let runOut (args : List String) : IO (UInt32 × List String) := do
       let lines ← IO.mkRef ([] : List String)
@@ -398,14 +400,12 @@ def opsTests : IO (List (String × Bool)) := do
     let (cMissing, outMissing) ← runOut ["cli", "status", "999"]
     let (cFree, outFree) ← runOut ["cli", "place", "k_free", "11", "0"]
     let (cBad, _) ← runOut ["cli", "unknown"]
-    -- Whether order 10 has its charge's id saved, read through the sealed store handle.
-    let charged : IO Bool := do
-      let saved ← IO.mkRef false
-      discard <| App.withStore cfg [] fun client => do
-        if let .ok (some o) ← client.query (orderQuery ⟨10, by decide⟩) then
-          saved.set o.stripeChargeId.isSome
-        return 0
-      saved.get
+    -- How many of the worker's attempts have committed their finish, by the server's metrics.
+    let finishes (port : UInt16) : IO Nat := do
+      let r ← Client.fetch port { method := .get, path := ["metrics"] }
+      let line := "lanes_store_calls_ended_total{kind=\"jobs.finish\",outcome=\"committed\"} "
+      let text := (String.fromUTF8? r.body).getD ""
+      return ((text.splitOn "\n").findSome? (·.dropPrefix? line)).bind (·.toString.toNat?) |>.getD 0
     let workerCheckRef ← IO.mkRef (false, false, false)
     let workerExit ← Serve.run
       { cfg with
@@ -415,12 +415,20 @@ def opsTests : IO (List (String × Bool)) := do
           let health ← Client.fetch srv.port { method := .get, path := ["healthz"] }
           let metrics ← Client.fetch srv.port { method := .get, path := ["metrics"] }
           let pubOrder ← Client.fetch srv.port (statusRequest 10)
-          let chargedOk ← Lanes.block <| Lanes.Testing.waitFor 5000 (every_ms := 50) charged
+          let finished ← Lanes.block <| Lanes.Testing.waitFor 5000 (every_ms := 20) do
+            return (← finishes srv.port) ≥ 1
           workerCheckRef.set (ready.status == 200 && health.status == 200 && metrics.status == 200,
-            pubOrder.status == 404, chargedOk)
+            pubOrder.status == 404, finished)
           Lanes.block srv.stop }
       ["--worker-only", "0"]
-    let (opsOk, pub404, chargedOk) ← workerCheckRef.get
+    let (opsOk, pub404, finished) ← workerCheckRef.get
+    -- Read once the server has stopped, through the sealed store handle.
+    let saved ← IO.mkRef (none : Option Bool)
+    discard <| App.withStore cfg [] fun client => do
+      if let .ok o ← client.query (orderQuery ⟨10, by decide⟩) then
+        saved.set (some (o.any (·.stripeChargeId.isSome)))
+      return 0
+    let chargedOk := finished && (← saved.get) == some true
     let intents ← Lanes.block stripe.intents
     return [
       ("payments cli: App.withStore runs place and status, and refuses bad args",
@@ -433,8 +441,7 @@ def opsTests : IO (List (String × Bool)) := do
         workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1) ]
   finally
     Lanes.block stripe.stop
-    for p in [path, path ++ "-wal", path ++ "-shm"] do
-      if ← System.FilePath.pathExists p then IO.FS.removeFile p
+    IO.FS.removeDirAll dir
 
 def main (args : List String) : IO UInt32 := do
   if args.contains "--large" then
