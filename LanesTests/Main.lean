@@ -13,6 +13,7 @@ import LanesTests.Html
 import LanesTests.Router
 import LanesTests.GatePending
 import LanesTests.Web
+import LanesTests.Csrf
 import LanesTests.WebSocket
 import LanesTests.Clock
 import LanesTests.HttpClient
@@ -188,7 +189,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Log.tests ++ LanesTests.FormData.tests
       ++ LanesTests.ReadRequest.tests ++ LanesTests.Oracle.unitTests ++ LanesTests.Redis.Resp.tests
       ++ LanesTests.Redis.Client.tests ++ LanesTests.Redis.Model.tests
-      ++ LanesTests.HttpConn.tests ++ LanesTests.WebSocket.tests
+      ++ LanesTests.HttpConn.tests ++ LanesTests.WebSocket.tests ++ LanesTests.Csrf.tests
       ++ LanesTests.Postgres.vectorTests ++ LanesTests.Postgres.downgradeTests ++ LanesTests.Postgres.tlsTests
       ++ LanesTests.Postgres.endPointTests ++ LanesTests.Postgres.replyTests ++ LanesTests.Postgres.scriptTests
       ++ LanesTests.PostgresSettings.tests ++ LanesTests.Db.tests ++ LanesTests.DbM.tests
