@@ -37,9 +37,9 @@ Commands (the top-level write transactions):
         Lanes.Db.Workflow Shop.ShopDb Shop.ShopError (Lanes.Db.Lease.Call Shop.Charge)
           Shop.Stripe.Answer R),
     (∀ (f : F), Lanes.Check.Service.NoCalls (fun {x} t ↦ Shop.IsRequest t) (front f)) →
-      ∀ (workers : Nat) (answers : Shop.Held → Nat → List Shop.Stripe.Answer) (todo : List F)
-        (events : Shop.Held → List (Prod Shop.Event (List F))) (faults : Lanes.Check.Service.Faults)
-        (maxDeliveries : Nat) (idleRounds : Bool) (tasks_max : Nat),
+      ∀ {workers : Nat} {answers : Shop.Held → Nat → List Shop.Stripe.Answer} {todo : List F}
+        {events : Shop.Held → List (Prod Shop.Event (List F))} {faults : Lanes.Check.Service.Faults}
+        {maxDeliveries : Nat} {idleRounds : Bool} {tasks_max : Nat},
         (Lanes.Check.Service.model
                 (Shop.service config front workers answers todo events faults maxDeliveries idleRounds
                   tasks_max)).toSpec.Invariant
@@ -52,22 +52,21 @@ Commands (the top-level write transactions):
   ```
 - `Shop.charged_preserves`: **Every order is charged**, in every database a transaction of the shop leaves.
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000) {R : Type}
-    (txn : (Shop.spec config poll_ms).Txn R) (m : Lanes.Moment) (db : Shop.ShopDb),
+  ∀ (config : Shop.Config) {R : Type} (txn : (Shop.spec config).Txn R) (m : Lanes.Moment)
+    (db : Shop.ShopDb),
     Shop.ShopInv db →
-      Lanes.Db.DbM.wp ((Shop.spec config poll_ms).alphabet.run txn) (fun x db' ↦ Shop.Charged db') m
-        db
+      Lanes.Db.DbM.wp ((Shop.spec config).alphabet.run txn) (fun x db' ↦ Shop.Charged db') m db
   ```
 - `Shop.charged_store_always`: `ShopInv` holds in every database the store reaches across every sequence of the shop's …
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000),
-    (Lanes.Db.DbM.Semantics.spec (Shop.spec config poll_ms).alphabet Shop.ShopDb.empty).Invariant
-      fun w ↦ Shop.ShopInv w.db
+  ∀ (config : Shop.Config),
+    (Lanes.Db.DbM.Semantics.spec (Shop.spec config).alphabet Shop.ShopDb.empty).Invariant fun w ↦
+      Shop.ShopInv w.db
   ```
 - `Shop.charged_sql_always`: Every raw database the store reaches, running every transaction of the shop as SQL, stores a …
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000),
-    (Lanes.Db.DbM.Semantics.sqlSpec (Shop.spec config poll_ms).alphabet
+  ∀ (config : Shop.Config),
+    (Lanes.Db.DbM.Semantics.sqlSpec (Shop.spec config).alphabet
           (Lanes.Db.Sql.State.empty Shop.ShopDb.schema)).Invariant
       fun w ↦ Exists fun db ↦ And (Shop.instDbStateShopDb.Stores w.db db) (Shop.ShopInv db)
   ```
@@ -78,18 +77,16 @@ Commands (the top-level write transactions):
   ```
 - `Shop.spec_preserves`: Each component of `Shop.spec` keeps `ShopInv`: the router's commands, the charge worker, and …
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000),
-    (Shop.spec config poll_ms).Preserves Shop.ShopInv
+  ∀ (config : Shop.Config), (Shop.spec config).Preserves Shop.ShopInv
   ```
 - `Shop.spec_stepPreserves_paid`: Each component of `Shop.spec` keeps `.paid` orders and their amounts monotonic …
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000),
-    (Shop.spec config poll_ms).StepPreserves Shop.ShopInv Shop.PaidMonotonic
+  ∀ (config : Shop.Config), (Shop.spec config).StepPreserves Shop.ShopInv Shop.PaidMonotonic
   ```
 - `Shop.paid_step_sql`: Every single SQL store step of the shop satisfies `PaidMonotonic` between its pre- and …
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000),
-    (Lanes.Db.DbM.Semantics.sqlSpec (Shop.spec config poll_ms).alphabet
+  ∀ (config : Shop.Config),
+    (Lanes.Db.DbM.Semantics.sqlSpec (Shop.spec config).alphabet
           (Lanes.Db.Sql.State.empty Shop.ShopDb.schema)).StepInvariant
       fun raw raw' ↦
       Exists fun db ↦
@@ -100,10 +97,9 @@ Commands (the top-level write transactions):
   ```
 - `Shop.paid_monotonic_sql`: Across any multi-step SQL history of commits and crashes from any reachable raw database …
   ```lean
-  ∀ (config : Shop.Config) (poll_ms : optParam Nat 1000)
-    {raw raw' : Lanes.Db.DbM.Semantics.Snapshot Lanes.Db.Sql.State}
-    {ls : List (Lanes.Db.DbM.Semantics.Event (Shop.spec config poll_ms).Txn)},
-    (Lanes.Db.DbM.Semantics.sqlSpec (Shop.spec config poll_ms).alphabet
+  ∀ (config : Shop.Config) {raw raw' : Lanes.Db.DbM.Semantics.Snapshot Lanes.Db.Sql.State}
+    {ls : List (Lanes.Db.DbM.Semantics.Event (Shop.spec config).Txn)},
+    (Lanes.Db.DbM.Semantics.sqlSpec (Shop.spec config).alphabet
             (Lanes.Db.Sql.State.empty Shop.ShopDb.schema)).MTr
         raw ls raw' →
       ∀ {db : Shop.ShopDb},
@@ -158,14 +154,12 @@ Commands (the top-level write transactions):
   ```
 - `Shop.hook?_create`: A webhook about the payment this shop made for a charge names that charge: the order and …
   ```lean
-  ∀ (config : Shop.Config) (c : Shop.Charge),
-    instLEInt64.le 0 c.amount →
-      ∀ (intent : String) (status : Shop.Payments.Status),
-        Eq
-          (config.hook?
-            { intent := intent, status := status, amount := (config.create c).amount,
-              metadata := (config.create c).metadata })
-          (Option.some { id := intent, state := status, params := c })
+  ∀ (config : Shop.Config) (c : Shop.Charge) (intent : String) (status : Shop.Payments.Status),
+    Eq
+      (config.hook?
+        { intent := intent, status := status, amount := (config.create c).amount,
+          metadata := (config.create c).metadata })
+      (Option.some { id := intent, state := status, params := c })
   ```
 - `Shop.hook?_other`: A webhook about a payment another shop of the account made says nothing to this one.
   ```lean
@@ -184,11 +178,13 @@ Commands (the top-level write transactions):
     Eq (config.hook? e) (Option.some w) →
       And (Eq (List.lookup "shop" e.metadata) (Option.some config.name.val))
         (And (Eq w.id e.intent)
-          (And (Eq w.state e.status) (Eq w.params.amount (Int64.ofNat e.amount))))
+          (And (Eq w.state e.status)
+            (Eq (Shop.Amount.ofNat? e.amount) (Option.some w.params.amount))))
   ```
 - `Shop.settle_amount`: A webhook changes an order only of its payment's amount, and keeps its id and amount unchanged.
   ```lean
-  ∀ {o o' : Shop.Order} {amount : Int64} {status : Shop.Payments.Status} {intentId : Option String},
+  ∀ {o o' : Shop.Order} {amount : Shop.Amount} {status : Shop.Payments.Status}
+    {intentId : Option String},
     Eq (Shop.settle o amount status intentId) (Option.some o') →
       And (Eq o.amount amount) (And (Eq o'.id o.id) (Eq o'.amount o.amount))
   ```
@@ -207,8 +203,8 @@ Commands (the top-level write transactions):
   ```
 - `Shop.placeOrder_idempotent`: Replaying `placeOrder` under the same idempotency key and `(order, amount)` returns the …
   ```lean
-  ∀ (key : String) (order amount : Int64) (m m' : Lanes.Moment) (ids ids' : Nat → Int64)
-    (i i' i₂ : Nat) {db db' : Shop.ShopDb} {r : Shop.Reply},
+  ∀ (key : String) (order : Shop.OrderId) (amount : Shop.Amount) (m m' : Lanes.Moment)
+    (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb} {r : Shop.Placed},
     Eq (Lanes.Db.DbM.run (Shop.placeOrder key order amount) m ids i db)
         (Except.ok { fst := r, snd := { fst := db', snd := i' } }) →
       Eq (Lanes.Db.DbM.run (Shop.placeOrder key order amount) m' ids' i₂ db')
@@ -216,10 +212,10 @@ Commands (the top-level write transactions):
   ```
 - `Shop.placeOrder_payload_mismatch`: Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs …
   ```lean
-  ∀ (key : String) (order amount order' amount' : Int64),
+  ∀ (key : String) (order order' : Shop.OrderId) (amount amount' : Shop.Amount),
     Ne (Shop.placeHash order' amount') (Shop.placeHash order amount) →
       ∀ (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb}
-        {r : Shop.Reply},
+        {r : Shop.Placed},
         Eq (Lanes.Db.DbM.run (Shop.placeOrder key order amount) m ids i db)
             (Except.ok { fst := r, snd := { fst := db', snd := i' } }) →
           Eq (Lanes.Db.DbM.run (Shop.placeOrder key order' amount') m' ids' i₂ db')
@@ -350,22 +346,21 @@ Commands (the top-level write transactions):
   ```
 - `Shop.shopInv_ofApp`: **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_ofApp`)**: HTTP requests through …
   ```lean
-  ∀ {R D OE : Type} (config : Shop.Config) (settings : Shop.Web.Settings)
-    (poll_ms : optParam Nat 1000) (initDb : Shop.ShopDb) (requests : List Lanes.Http.Request)
-    (observe : Lanes.Http.Response → R)
+  ∀ {R D OE : Type} (config : Shop.Config) (settings : Shop.Web.Settings) (initDb : Shop.ShopDb)
+    (requests : List Lanes.Http.Request) (observe : Lanes.Http.Response → R)
     (scenario : optParam (Lanes.Check.Service.Scenario Shop.ShopDb) { })
     (outside :
       autoParam
-        (Lanes.Model.Rpc.Server D (Lanes.Check.Service.AppCall (Shop.spec config poll_ms) Empty)
-          (Lanes.Check.Service.AppReply (Shop.spec config poll_ms) Empty) OE)
+        (Lanes.Model.Rpc.Server D (Lanes.Check.Service.AppCall (Shop.spec config) Empty)
+          (Lanes.Check.Service.AppReply (Shop.spec config) Empty) OE)
         Shop.shopInv_ofApp._auto_1)
     (answers :
-      optParam (D → Nat → List (Lanes.Check.Service.AppReply (Shop.spec config poll_ms) Empty))
-        fun x x_1 ↦ List.nil),
+      optParam (D → Nat → List (Lanes.Check.Service.AppReply (Shop.spec config) Empty)) fun x x_1 ↦
+        List.nil),
     Shop.ShopInv initDb →
       (Lanes.Check.Service.model
-              (Lanes.Check.Service.ofApp (Shop.spec config poll_ms) (Shop.Web.router config settings)
-                initDb requests observe scenario outside answers)).toSpec.Invariant
+              (Lanes.Check.Service.ofApp (Shop.spec config) (Shop.Web.router config settings) initDb
+                requests observe scenario outside answers)).toSpec.Invariant
         fun s ↦ Shop.ShopInv s.db
   ```
 - `Shop.onChargeAnswered_saves`: **A payment made is saved on its order.** When Stripe answers a charge with a payment made …
@@ -412,24 +407,24 @@ Commands (the top-level write transactions):
           Eq w.state Shop.Payments.Status.succeeded →
             Ne o.status Shop.Status.paid →
               Lanes.Db.DbM.wpTotal (Shop.webhookTxn w)
-                (fun r db' ↦
-                  And (Eq r Shop.Reply.noted)
+                (fun x db' ↦
+                  And
+                    (Eq (db'.orders.get w.params.order)
+                      (Option.some
+                        { id := o.id, amount := o.amount, status := Shop.Status.paid,
+                          stripeChargeId := Option.some w.id }))
                     (And
-                      (Eq (db'.orders.get w.params.order)
-                        (Option.some
-                          { id := o.id, amount := o.amount, status := Shop.Status.paid,
-                            stripeChargeId := Option.some w.id }))
-                      (And
-                        (∀ (k : Int64), Ne k w.params.order → Eq (db'.orders.get k) (db.orders.get k))
-                        (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
+                      (∀ (k : Int64), Ne k w.params.order → Eq (db'.orders.get k) (db.orders.get k))
+                      (And (Eq db'.charges db.charges) (Eq db'.placed db.placed))))
                 m db
   ```
 - `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an …
   ```lean
-  ∀ (key : String) (order amount : Int64) {m : Lanes.Moment} {db : Shop.ShopDb},
+  ∀ (key : String) (order : Shop.OrderId) (amount : Shop.Amount) {m : Lanes.Moment}
+    {db : Shop.ShopDb},
     Eq (db.placed.get key) Option.none →
-      Eq (db.orders.get order) Option.none →
-        Eq (db.charges.get order) Option.none →
+      Eq (db.orders.get order.val) Option.none →
+        Eq (db.charges.get order.val) Option.none →
           Eq (Shop.charges.fitsHeadroom (Shop.placedCharge (Int64.ofNat m.now_ms) order amount))
               Bool.true →
             Eq
@@ -438,17 +433,20 @@ Commands (the top-level write transactions):
                 Bool.false →
               Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
                 (fun r db' ↦
-                  And (Eq r Shop.Reply.placed)
+                  And (Eq r Shop.Placed.placed)
                     (And
-                      (Eq (db'.orders.get order)
-                        (Option.some { id := order, amount := amount, status := Shop.Status.placed }))
-                      (And (∀ (k : Int64), Ne k order → Eq (db'.orders.get k) (db.orders.get k))
+                      (Eq (db'.orders.get order.val)
+                        (Option.some
+                          { id := order.val, amount := amount, status := Shop.Status.placed }))
+                      (And (∀ (k : Int64), Ne k order.val → Eq (db'.orders.get k) (db.orders.get k))
                         (And
-                          (Eq (db'.charges.get order)
+                          (Eq (db'.charges.get order.val)
                             (Option.some
                               (Shop.charges.encodeJobRow
                                 (Shop.placedCharge (Int64.ofNat m.now_ms) order amount))))
-                          (And (∀ (k : Int64), Ne k order → Eq (db'.charges.get k) (db.charges.get k))
+                          (And
+                            (∀ (k : Int64),
+                              Ne k order.val → Eq (db'.charges.get k) (db.charges.get k))
                             (And
                               (Eq (db'.placed.get key)
                                 (Option.some
@@ -507,16 +505,15 @@ Commands (the top-level write transactions):
           Eq w.state Shop.Payments.Status.requiresPaymentMethod →
             Eq o.status Shop.Status.placed →
               Lanes.Db.DbM.wpTotal (Shop.webhookTxn w)
-                (fun r db' ↦
-                  And (Eq r Shop.Reply.noted)
+                (fun x db' ↦
+                  And
+                    (Eq (db'.orders.get w.params.order)
+                      (Option.some
+                        { id := o.id, amount := o.amount, status := Shop.Status.declined,
+                          stripeChargeId := Option.some w.id }))
                     (And
-                      (Eq (db'.orders.get w.params.order)
-                        (Option.some
-                          { id := o.id, amount := o.amount, status := Shop.Status.declined,
-                            stripeChargeId := Option.some w.id }))
-                      (And
-                        (∀ (k : Int64), Ne k w.params.order → Eq (db'.orders.get k) (db.orders.get k))
-                        (And (Eq db'.charges db.charges) (Eq db'.placed db.placed)))))
+                      (∀ (k : Int64), Ne k w.params.order → Eq (db'.orders.get k) (db.orders.get k))
+                      (And (Eq db'.charges db.charges) (Eq db'.placed db.placed))))
                 m db
   ```
 - `Shop.Expiry.kept_of_sent`: A key Stripe has for the order of a charge sent within its key's time is one it still …
@@ -544,12 +541,13 @@ Commands (the top-level write transactions):
   ```
 - `Shop.placeOrder_refuses`: **An order placed already is refused under a new key.** Under a key not used yet, for an …
   ```lean
-  ∀ (key : String) (order amount : Int64) {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
+  ∀ (key : String) (order : Shop.OrderId) (amount : Shop.Amount) {m : Lanes.Moment} {db : Shop.ShopDb}
+    {o : Shop.Order},
     Eq (db.placed.get key) Option.none →
-      Eq (db.orders.get order) (Option.some o) →
+      Eq (db.orders.get order.val) (Option.some o) →
         Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
           (fun r db' ↦
-            And (Eq r Shop.Reply.refused)
+            And (Eq r Shop.Placed.refused)
               (And (Eq db'.orders db.orders)
                 (And (Eq db'.charges db.charges)
                   (And
@@ -619,6 +617,7 @@ Commands (the top-level write transactions):
 - The C
 - TLS
 - Authenticated encryption
+- SQLite's binding
 - The server on loops
 - Serving with a store
 - Live routes served
@@ -634,6 +633,7 @@ Commands (the top-level write transactions):
 - Reading the environment
 - The PostgreSQL client's IO
 - The typed store's driver
+- SQLite as a store
 - The HTTP wire format
 - The template macro
 - SQL compilation
