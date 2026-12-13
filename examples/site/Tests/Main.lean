@@ -22,7 +22,9 @@ def cookiePair (r : Http.Response) : String :=
 def loopbackTests : List (String × Bool) :=
   let lb0 := Http.Loopback.ofUnit (Web.router testKeys testOrigin)
   let (lb1, homeLight) := lb0.send { method := .get, path := [] }
-  let (lb2, guideLight) := lb1.send { method := .get, path := ["guide"] }
+  let (lb2, about) := lb1.send { method := .get, path := ["about"] }
+  let (_, post) := lb1.send { method := .get, path := ["posts", "lorem-ipsum"] }
+  let (_, noPost) := lb1.send { method := .get, path := ["posts", "nowhere"] }
   let (lb3, css200) := lb2.send { method := .get, path := ["style.css"] }
   let etag := (css200.header? "etag").getD ""
   let (lb4, css304) := lb3.send
@@ -36,11 +38,14 @@ def loopbackTests : List (String × Bool) :=
     { method := .get, path := [], headers := [("cookie", savedCookie)] }
   let (_, homeTampered) := lb7.send
     { method := .get, path := [], headers := [("cookie", "site_prefs=v2.0.9999999999.tampered")] }
-  [ ("site loopback: GET / and GET /guide render default light theme and security headers",
+  [ ("site loopback: GET / lists the posts in the light theme with security headers; GET /about answers",
       homeLight.status == 200 && shows (text homeLight) "data-theme=\"light\""
-        && shows (text homeLight) "Active theme: light"
+        && shows (text homeLight) "href=\"/posts/lorem-ipsum\""
         && homeLight.header? "x-content-type-options" == some "nosniff"
-        && guideLight.status == 200 && shows (text guideLight) "Guide"),
+        && about.status == 200 && shows (text about) "About"),
+    ("site loopback: GET /posts/<slug> renders the post, and an unknown slug answers 404",
+      post.status == 200 && shows (text post) "Lorem ipsum dolor sit amet"
+        && shows (text post) "Duis aute irure" && noPost.status == 404),
     ("site loopback: static style.css serves ETag and answers 304 on If-None-Match",
       css200.status == 200 && !etag.isEmpty && shows (text css200) "data-theme=\"dark\""
         && css304.status == 304 && css304.body.isEmpty),
@@ -48,8 +53,7 @@ def loopbackTests : List (String × Bool) :=
       crossPost.status == 403),
     ("site loopback: same-origin POST /theme sets AEAD v2 cookie and GET / reflects dark theme",
       toggled.status == 200 && savedCookie.startsWith "site_prefs=v2."
-        && homeDark.status == 200 && shows (text homeDark) "data-theme=\"dark\""
-        && shows (text homeDark) "Active theme: dark"),
+        && homeDark.status == 200 && shows (text homeDark) "data-theme=\"dark\""),
     ("site loopback: tampered cookie falls back cleanly to default light theme",
       homeTampered.status == 200 && shows (text homeTampered) "data-theme=\"light\"") ]
 
@@ -72,9 +76,9 @@ def liveAndExportTests : IO (List (String × Bool)) := do
           { method := .get, path := [], headers := [("cookie", c)] }
         let css ← Http.Client.fetch srv.port { method := .get, path := ["style.css"] }
         let ready ← Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
-        liveOkRef.set (home0.status == 200 && shows (text home0) "Active theme: light"
+        liveOkRef.set (home0.status == 200 && shows (text home0) "data-theme=\"light\""
           && postTheme.status == 200 && home1.status == 200
-          && shows (text home1) "Active theme: dark"
+          && shows (text home1) "data-theme=\"dark\""
           && css.status == 200 && ready.status == 200)
         Lanes.block srv.stop }
   let liveOk ← liveOkRef.get
@@ -84,21 +88,24 @@ def liveAndExportTests : IO (List (String × Bool)) := do
   let (exportExit, exportedOk) ← try
     let code ← Serve.run testKeys ["--export", outDir.toString]
     let idxExists ← (outDir / "index.html").pathExists
-    let guideExists ← (outDir / "guide" / "index.html").pathExists
+    let aboutExists ← (outDir / "about" / "index.html").pathExists
+    let postPath := outDir / "posts" / "lorem-ipsum" / "index.html"
+    let postExists ← postPath.pathExists
     let cssExists ← (outDir / "style.css").pathExists
     let idxHtml ← if idxExists then IO.FS.readFile (outDir / "index.html") else pure ""
-    let guideHtml ← if guideExists then IO.FS.readFile (outDir / "guide" / "index.html") else pure ""
+    let aboutHtml ← if aboutExists then IO.FS.readFile (outDir / "about" / "index.html") else pure ""
+    let postHtml ← if postExists then IO.FS.readFile postPath else pure ""
     let cssBody ← if cssExists then IO.FS.readFile (outDir / "style.css") else pure ""
     pure (code,
-      shows idxHtml "Store-less Lanes site" && shows guideHtml "Guide"
+      shows idxHtml "Sed ut perspiciatis" && shows aboutHtml "About"
+        && shows postHtml "Duis aute irure"
         && shows cssBody "data-theme=\"dark\"")
   finally
-    for rel in [outDir / "index.html", outDir / "guide" / "index.html", outDir / "style.css"] do
-      if ← rel.pathExists then IO.FS.removeFile rel
+    IO.FS.removeDirAll tmpDir
   return [
     ("site live: App.run starts on Db.Choice.none with [] args (no --memory, no DATABASE_URL)",
       liveExit == 0 && liveOk),
-    ("site export: --export writes static HTML pages and stylesheet to disk",
+    ("site export: --export writes the index, each post, and the stylesheet to disk",
       exportExit == 0 && exportedOk) ]
 
 def main (args : List String) : IO UInt32 := do

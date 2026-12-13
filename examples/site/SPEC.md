@@ -20,7 +20,8 @@ Commands (the top-level write transactions):
 ## 3. Routes
 - `Site.Web.router` (`Site/Web.lean`)
   - GET `/` (`home`): no login required
-  - GET `/guide` (`guide`): no login required
+  - GET `/about` (`about`): no login required
+  - GET `/posts/:any` (`post`): no login required
   - POST `/theme` (`theme`): no login required
   - GET `/style.css` (`assets`): no login required
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)

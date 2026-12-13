@@ -29,9 +29,10 @@ theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request
   simp only [router, Router.of, subRouter, SubRouter.mount,
     List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  rcases hmem with rfl | rfl | rfl | rfl
+  rcases hmem with rfl | rfl | rfl | rfl | rfl
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.home, Route.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.guide, Route.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.about, Route.get, hne] at hmatch
+  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.post, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
   · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
 
