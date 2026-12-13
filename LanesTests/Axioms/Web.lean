@@ -396,6 +396,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Conn.take_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.take_refused
+/-- info: 'Lanes.Http.Conn.answer_opens_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.answer_opens_plain
+
+/-- info: 'Lanes.Http.Conn.Outflow.frame_last' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.Outflow.frame_last
+
 /-- info: 'Lanes.Http.Conn.take_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.take_unsent
 

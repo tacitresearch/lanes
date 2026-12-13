@@ -131,6 +131,7 @@ theorem take_of
       c.slots.length < cfg.inflight_max →
       Request.read cfg.limits c.buffer c.pos = .done incoming stop →
       P c { c with pos := stop, need := 0, seen := .head {}
+                   old := if incoming.old then some (next c) else c.old
                    slots := c.slots ++ [.asked { incoming.request with body := .empty }
                      incoming.headOnly incoming.close]
                    reading := !incoming.close, continued := false, stage := .idle, since_ms := now }
@@ -836,11 +837,31 @@ head is to be written first. -/
 theorem answer_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
     (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head false close))
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
-    (hs : streamable close r = true) (hend : c.ending = false) :
+    (hs : streamable close r = true) (hend : c.ending = false) (hold : c.old ≠ some seq) :
     (answer seq r c).slots = c.slots.set (seq - c.written)
       (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id" }) := by
-  simp [answer, opening, hw, h, hm, hs, hend]
+  have hne : (c.old == some seq) = false := by simpa using hold
+  simp [answer, opening, hw, h, hm, hs, hend, hne]
+
+/-- The answer that opens a stream to the request an HTTP/1.0 client sent makes it a plain one:
+its head names no transfer coding and says the connection closes, and its parts are written as
+they are, for such a client reads no chunked body. -/
+theorem answer_opens_plain {seq : Nat} {c : Conn} {head : Request} {close : Bool}
+    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head false close))
+    {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
+    (hs : streamable close r = true) (hend : c.ending = false) (hold : c.old = some seq) :
+    (answer seq r c).slots = c.slots.set (seq - c.written)
+      (.stream { head, events := mode == .events, close, plain := true
+                 pending := plainHead r c.date, after := head.header? "last-event-id" }) := by
+  simp [answer, opening, hw, h, hm, hs, hend, hold]
+
+/-- A plain stream writes a part as its bytes and nothing at its end; any other, a chunk and
+the last chunk. -/
+theorem Outflow.frame_last (o : Outflow) (bytes : ByteArray) :
+    (o.plain = true → o.frame bytes = bytes ∧ o.last = .empty)
+      ∧ (o.plain = false → o.frame bytes = Response.chunk bytes ∧ o.last = lastChunk) := by
+  cases hp : o.plain <;> simp [Outflow.frame, Outflow.last, hp]
 
 /-! What is handed on is what the reader reads -/
 
@@ -1341,25 +1362,27 @@ events has ended, and its last chunk follows its head; one of bytes is cut short
 theorem answer_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Bool}
     (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.asked head false close))
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
-    (hs : streamable close r = true) (hend : c.ending = true) :
+    (hs : streamable close r = true) (hend : c.ending = true) (hold : c.old ≠ some seq) :
     (answer seq r c).slots = c.slots.set (seq - c.written)
       (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id"
                  state := if mode == .events then .ended else .cut }) := by
-  simp [answer, opening, hw, h, hm, hs, hend, Slot.stop]
+  have hne : (c.old == some seq) = false := by simpa using hold
+  simp [answer, opening, hw, h, hm, hs, hend, hne, Slot.stop]
 
 /-- A part of bytes the system gives for the pull it was asked is to be written as its chunk,
 after what came before it. -/
 theorem pulled_part {seq index : Nat} {c : Conn} {o : Outflow} (hw : c.written ≤ seq)
     (h : c.slots[seq - c.written]? = some (.stream o)) (hask : o.asking = true)
     (hi : o.index = index) (hst : o.state = .going) (hev : o.events = false)
-    {d : ByteArray} (hd : d.size ≤ cfg.part_max) (hne : 0 < d.size) :
+    {d : ByteArray} (hd : d.size ≤ cfg.part_max) (hne : 0 < d.size) (hp : o.plain = false) :
     (pulled cfg now seq index (.data d) c).slots = c.slots.set (seq - c.written)
       (.stream { o with asking := false, index := index + 1
                         pending := o.pending ++ Response.chunk d }) := by
   have hne' : d.isEmpty = false := by
     simp only [ByteArray.isEmpty, beq_eq_false_iff_ne, ne_eq]; omega
-  simp [pulled, hw, h, hask, hi, hst, hev, hne', show ¬ cfg.part_max < d.size by omega]
+  simp [pulled, hw, h, hask, hi, hst, hev, hne', hp, Outflow.frame,
+    show ¬ cfg.part_max < d.size by omega]
 
 /-- A part of no bytes writes nothing, whatever the stream: the chunk of no bytes is the one
 that ends a response, so the stream is asked again later instead. -/
@@ -1404,14 +1427,15 @@ last chunk, and leaves. -/
 theorem flushStream_ended {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
     (hs : c.slots = .stream o :: rest) (hst : o.state = .ended) :
     (flushStream cfg now c).2
-        = (if o.pending.isEmpty then [] else [.part c.written o.pending]) ++ [.write c.written lastChunk]
+        = (if o.pending.isEmpty then [] else [.part c.written o.pending]) ++ [.write c.written o.last]
       ∧ (flushStream cfg now c).1.written = c.written + 1 ∧ (flushStream cfg now c).1.slots = rest := by
   unfold flushStream
-  cases hp : o.pending.isEmpty <;> simp [hc, hs, hst, hp]
+  cases hp : o.pending.isEmpty <;> simp [hc, hs, hst, hp, Outflow.last]
 
 /-- A client that leaves ends the stream of events at the front, which writes its last chunk. -/
 theorem step_ended_events {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
-    (hs : c.slots = .stream o :: rest) (he : o.events = true) (hst : o.state = .going) :
+    (hs : c.slots = .stream o :: rest) (he : o.events = true) (hst : o.state = .going)
+    (hp : o.plain = false) :
     .write c.written lastChunk ∈ (step cfg now c .ended).2 := by
   have hq : (quiet c).slots = .stream { o with state := .ended } :: rest.map Slot.stop := by
     simp [quiet, hs, Slot.stop, hst, he]
@@ -1425,7 +1449,7 @@ theorem step_ended_events {c : Conn} (hc : c.closed = false) {o : Outflow} {rest
   rw [e2] at hparts
   simp only at hparts
   simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2]
-  simp [hparts, hw, quiet]
+  simp [hparts, hw, quiet, Outflow.last, hp]
 
 theorem advance_ending (now : Nat) {c : Conn} (h : c.ending = true) :
     (advance cfg now c).1.ending = true := by
@@ -1522,13 +1546,14 @@ its head and then its last chunk. -/
 theorem step_answered_ending_events {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
     {head : Request} {close : Bool} {rest : List Slot}
     (hs : c.slots = .asked head false close :: rest) {r : Response}
-    (hm : Stream.mode? r = some .events) (hok : streamable close r = true) :
+    (hm : Stream.mode? r = some .events) (hok : streamable close r = true)
+    (hold : c.old ≠ some c.written) :
     .write c.written lastChunk ∈ (step cfg now c (.answered c.written r)).2 := by
   have hq : (answer c.written r c).slots
       = .stream { head, events := true, close, pending := streamHead close r c.date
                   after := head.header? "last-event-id", state := .ended } :: rest := by
     rw [answer_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
-      hend]
+      hend hold]
     simp [hs]
   obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (answer c.written r c)
   rcases e1 : flush now (answer c.written r c) with ⟨c1, a1⟩
@@ -1542,21 +1567,22 @@ theorem step_answered_ending_events {c : Conn} (hc : c.closed = false) (hend : c
   rw [e2] at hparts
   simp only at hparts
   simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2]
-  simp [hparts, hw, (answer_closed c.written r c).2]
+  simp [hparts, hw, (answer_closed c.written r c).2, Outflow.last]
 
 /-- After the server stops, a stream of bytes that opens at the front is cut short at once: the
 connection closes. -/
 theorem step_answered_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
     {head : Request} {close : Bool} {rest : List Slot}
     (hs : c.slots = .asked head false close :: rest) {r : Response}
-    (hm : Stream.mode? r = some .bytes) (hok : streamable close r = true) :
+    (hm : Stream.mode? r = some .bytes) (hok : streamable close r = true)
+    (hold : c.old ≠ some c.written) :
     .close ∈ (step cfg now c (.answered c.written r)).2
       ∧ (step cfg now c (.answered c.written r)).1.closed = true := by
   have hq : (answer c.written r c).slots
       = .stream { head, events := false, close, pending := streamHead close r c.date
                   after := head.header? "last-event-id", state := .cut } :: rest := by
     rw [answer_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
-      hend]
+      hend hold]
     simp [hs]
   obtain ⟨-, hsl, -, -, -, -, hcl⟩ := flush_eq now (answer c.written r c)
   rcases e1 : flush now (answer c.written r c) with ⟨c1, a1⟩
@@ -1585,7 +1611,7 @@ theorem step_answered_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c.
 part only when nothing written is unsent and no pull is with the system. -/
 theorem flushStream_going {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
     (hs : c.slots = .stream o :: rest) (hst : o.state = .going) :
-    (∀ s b, .part s b ∈ (flushStream cfg now c).2 → s = c.written ∧ (b = o.pending ∨ b = heartbeatChunk))
+    (∀ s b, .part s b ∈ (flushStream cfg now c).2 → s = c.written ∧ (b = o.pending ∨ b = o.frame Sse.heartbeat))
       ∧ (∀ s k head after, .pull s k head after ∈ (flushStream cfg now c).2 →
           c.unsent = false ∧ o.pending.isEmpty ∧ o.asking = false ∧ s = c.written ∧ k = o.index
             ∧ head = o.head ∧ after = o.after)

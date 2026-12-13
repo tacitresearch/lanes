@@ -639,6 +639,14 @@ def psqlTests : IO (List (String × Bool)) := do
   let cancelFilterOk := filtered.size == 2
     && (match filtered[0]? with | some (Core.Todo.pool (.opened 1)) => true | _ => false)
     && (match filtered[1]? with | some (Core.Todo.start j) => j.reqId == 20 | _ => false)
+  -- A dropped attempt is tried again; of a call cancelled meanwhile it is the last.
+  let flowCfg : Db.CallFlow.Config := {}
+  let again := Db.CallFlow.decide (E := Unit) (A := Unit) flowCfg {} 0 0 .dropped
+  let given := Db.CallFlow.decide (E := Unit) (A := Unit) flowCfg { cancelled := true } 0 0 .dropped
+  let cancelEndsOk := (again matches .retry ..)
+    && (Core.afterCancel false again matches .retry ..)
+    && Core.afterCancel true given == .done (.failed .unavailable)
+    && Core.afterCancel true (.done (.ok ())) == .done (.ok ())
   let flag (s : Script Reply) : Option Bool :=
     match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
     | .send _ _ mayCommit => some mayCommit
@@ -665,6 +673,8 @@ def psqlTests : IO (List (String × Bool)) := do
       stopUnknown),
     ("postgres: a script's statement inside its own transaction, in flight when the client stops, has changed nothing; its COMMIT is unknown",
       inTxFailed),
+    ("postgres: an attempt that ends, of a call cancelled meanwhile, is not tried again; one that committed still counts as committed",
+      cancelEndsOk),
     ("postgres: Core.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
       cancelFilterOk),
     ("postgres: this client's recorded sessions replayed send exactly the bytes recorded",

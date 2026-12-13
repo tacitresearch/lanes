@@ -101,6 +101,45 @@ inductive Use where
 structure LineOf (S : Type) where
   wire : Wire.LineOf S
   use : Use := .idle
+  /-- A `CancelRequest` was sent for a request on it. The server may act on one late, on
+  whatever the connection runs then, so the line is closed once its request is over, not
+  pooled for another's. -/
+  cancelled : Bool := false
+
+/-- Whether a line whose request is over goes back to the pool: its connection is reusable, and
+no `CancelRequest` sent for it may still be on its way. -/
+def LineOf.poolable {S : Type} (line : LineOf S) : Bool :=
+  line.wire.conn.reusable && !line.cancelled
+
+theorem LineOf.poolable_cancelled {S : Type} (line : LineOf S) (h : line.cancelled = true) :
+    line.poolable = false := by
+  simp [LineOf.poolable, h]
+
+/-- The call a line is running, if any. -/
+def Use.job? : Use → Option Job
+  | .ids job .. | .idsInTx job .. | .attempt job .. => some job
+  | .idle | .prune _ => none
+
+/-- The call a waiter for a connection belongs to, if any. -/
+def Want.job? : Want → Option Job
+  | .ids job .. | .attempt job .. => some job
+  | .prune => none
+
+/-- What becomes of an attempt that ended, of a call cancelled meanwhile: it is not tried again,
+as nobody waits for it; it ends failed, having changed nothing, where it would have been. -/
+def afterCancel (cancelled : Bool) : CallFlow.Decision Unit Unit → CallFlow.Decision Unit Unit
+  | .retry wait next => if cancelled then .done (.failed .unavailable) else .retry wait next
+  | .done outcome => .done outcome
+
+theorem afterCancel_no_retry (d : CallFlow.Decision Unit Unit) :
+    ∃ outcome, afterCancel true d = .done outcome := by
+  cases d <;> simp [afterCancel]
+
+theorem afterCancel_done (cancelled : Bool) (outcome : Outcome Unit Unit) :
+    afterCancel cancelled (.done outcome) = .done outcome := rfl
+
+theorem afterCancel_not (d : CallFlow.Decision Unit Unit) : afterCancel false d = d := by
+  cases d <;> rfl
 
 inductive Todo where
   | pool (event : Lanes.Pool.Event)
@@ -128,12 +167,12 @@ def clientsMatchingReq (reqId : ReqId) (clients : Std.HashMap Nat (Want × Nat))
     if matchesReq then client :: acc else acc
 
 def activeLinesMatchingReq {S : Type} (reqId : ReqId) (lines : Std.HashMap Nat (LineOf S)) :
-    List (LineOf S) :=
-  lines.fold (init := []) fun acc _ line =>
+    List (Nat × LineOf S) :=
+  lines.fold (init := []) fun acc id line =>
     let matchesReq := match line.use with
       | .ids job .. | .idsInTx job .. | .attempt job .. => job.reqId == reqId
       | .idle | .prune _ => false
-    if line.wire.opened && matchesReq then line :: acc else acc
+    if line.wire.opened && matchesReq then (id, line) :: acc else acc
 
 def collectLateClients (now : Nat) (clients : Std.HashMap Nat (Want × Nat)) : List Nat :=
   clients.fold (init := []) fun late client (_, until_ms) =>

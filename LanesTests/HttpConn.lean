@@ -362,6 +362,23 @@ def tests : List (String × Bool) :=
       let (c, _) := steps c [.answered 0 (.stream 200 []), .sent]
       let (c, ended) := steps c [.pulled 0 0 .finish]
       ended.contains (.write 0 lastChunk) && c.unsent),
+    ("http conn: a stream to an HTTP/1.0 client, which reads no chunked body, is written plain: "
+        ++ "no transfer coding, the parts as they are, and the connection's close ends it",
+      let run (version : String) : Conn × List Action × String :=
+        let (c, actions) := steps {} [.received s!"GET /s HTTP/{version}\r\nHost: h\r\n\r\n".toUTF8,
+          .answered 0 (.stream 200 []), .sent, .pulled 0 0 (.data "hello".toUTF8), .sent,
+          .pulled 0 1 .finish]
+        let wrote := actions.foldl (init := ByteArray.empty) fun out (a : Action) => match a with
+          | .write _ bytes | .part _ bytes => out ++ bytes
+          | _ => out
+        (c, actions, (String.fromUTF8? wrote).getD "?")
+      let (old, oldActions, oldText) := run "1.0"
+      let (_, _, newText) := run "1.1"
+      old.closed && oldActions.getLast? == some .close
+        && !oldText.toLower.contains "transfer-encoding" && oldText.toLower.contains "connection: close"
+        && oldText.endsWith "\r\n\r\nhello"
+        && newText.toLower.contains "transfer-encoding: chunked"
+        && newText.endsWith "5\r\nhello\r\n0\r\n\r\n"),
     ("http conn: a head over its limit is refused with 431 and the connection closed",
       let (c, actions) := steps {}
         [.received ("GET / HTTP/1.1\r\nHost: h\r\nX: " ++ String.ofList (List.replicate 70 'a')).toUTF8]

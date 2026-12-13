@@ -152,7 +152,7 @@ private partial def advanceOnLine (core : Core) (id : Nat) (line : Line) (job : 
         .done (.error "freshId requires a configured Postgres.Source") (pure ())
       handleSignals core id { wire := w', use := .attempt job failStep false num } moreSigs
   | .done attempt deliver => do
-    core.checkin id line.wire.conn.reusable
+    core.checkin id line.poolable
     core.push (.ended job attempt deliver)
     return { line with use := .idle }
 
@@ -172,7 +172,7 @@ private partial def handleSignals (core : Core) (id : Nat) (line : Line) (sigs :
       | .ids job _ onId awaited =>
         if replied == awaited then
           line := { line with use := .idle }
-          core.checkin id line.wire.conn.reusable
+          core.checkin id line.poolable
           match core.source, Sql.rowsOf reply with
           | some src, some r =>
             match Sql.Sequence.fetched r with
@@ -206,7 +206,7 @@ private partial def handleSignals (core : Core) (id : Nat) (line : Line) (sigs :
         if replied == awaited then
           line := { line with use := .idle }
           core.pool.pruner.modify (·.finished)
-          core.checkin id line.wire.conn.reusable
+          core.checkin id line.poolable
     | .failed why =>
       if let some w := why then core.lastFailure.set (some w)
       if line.use matches .prune _ then line := { line with use := .idle }; core.pool.pruner.modify (·.finished)
@@ -319,7 +319,7 @@ def ended (core : Core) (job : Job) (attempt : Attempt Unit Unit) (deliver : Bas
     | .ok j => j
     | .error _ => 0
   let rstate ← job.rstate.get
-  match CallFlow.decide core.flowCfg rstate now jitter attempt with
+  match afterCancel rstate.cancelled (CallFlow.decide core.flowCfg rstate now jitter attempt) with
   | .done outcome =>
     core.count job.call (·.ended outcome)
     match outcome with
@@ -430,9 +430,17 @@ def wakeAt (core : Core) : BaseIO (Option Nat) := do
 def cancel (core : Core) (reqId : ReqId) : BaseIO Unit := do
   core.retries.modify (filterRetriesForCancel reqId)
   core.todo.modify (filterTodoForCancel reqId)
-  let waiting := clientsMatchingReq reqId (← core.clients.get)
+  let clients ← core.clients.get
+  let waiting := clientsMatchingReq reqId clients
+  let active := activeLinesMatchingReq reqId (← core.lines.get)
+  -- Its attempt, refused a connection or answered on its line, ends as any does, and is not
+  -- tried again.
+  let jobs := waiting.filterMap (clients[·]? >>= (·.1.job?)) ++ active.filterMap (·.2.use.job?)
+  for job in jobs do job.rstate.modify ({ · with cancelled := true })
   for client in waiting do core.push (.pool (.expire client))
-  for line in activeLinesMatchingReq reqId (← core.lines.get) do core.fireCancel line
+  for (id, line) in active do
+    core.fireCancel line
+    core.lines.modify (·.insert id { line with cancelled := true })
   unless waiting.isEmpty do core.drain
 
 def stop (core : Core) : BaseIO Unit := do
