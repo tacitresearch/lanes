@@ -5,8 +5,23 @@ route read may have changed, and the client fetches the route again (or dispatch
 `lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
 the same `Router` endpoint, session check, and encoding as the first fetch.
 
-The server tells clients over Server-Sent Events. WebSocket routes (`Http.Endpoint.ws`,
-`TRUST.md`) are a separate endpoint type: nothing here runs over a WebSocket.
+The server tells clients over Server-Sent Events. Nothing in a live route runs over a WebSocket.
+
+## Live routes or WebSocket routes
+
+Lanes has two ways to keep a client current, and an application may use both (`examples/chat`
+does, on the same table):
+
+| | Live route (`RouteM.withLiveQuery` in a read) | WebSocket route (`Http.Endpoint.ws`) |
+| --- | --- | --- |
+| What the server sends | That the route may have changed; the client fetches it again | The data itself, as text or binary messages |
+| What the client sends | Nothing on the stream; writes are ordinary requests | Messages, each handled by `onMessage`, which writes only through the application's commands |
+| State on the server | None: a subscription is a signed token the client holds | A cursor per open socket, in memory, lost with the connection |
+| Evidence (`TRUST.md`) | Proved and model-checked with crashes, lost announcements and several instances | The session's frames and bounds and the route's checks are proved; its serving is tested |
+
+Use a live route for a page that should stay current. Use a WebSocket route when the client must
+be sent each change rather than fetch again, or sends many small messages. "WebSocket routes",
+at the end of this page, describes them; the rest is about live routes.
 
 ## What a subscriber is promised
 
@@ -266,3 +281,55 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
   the database role needs `CREATE` on the schema once (as for `lanes_migrations`), plus `INSERT`,
   `SELECT`, and `DELETE` on `lanes_announced`. Instances need no `LISTEN` connection: each polls
   the table through its database's runner (`Postgres.Database.listen`).
+
+## WebSocket routes
+
+A WebSocket route is one endpoint of a router, `Http.Endpoint.ws`, on a `GET` route. It goes
+through the same `Router.decide` as every other endpoint: the same rate limits, the same `Access`
+check, and commands allowed by the same rule. `examples/chat/Chat/Web.lean` has one at `/ws`.
+
+It has three parts and a cursor type of the application's choosing, kept per socket in memory:
+
+- `onConnect` runs once, read-only, before the `101`. It answers `.accept cursor messages`, with
+  the first messages to send, or `.reject response` with an ordinary HTTP response.
+- `onMessage` runs for each message the client sends, with the cursor. It may run queries and the
+  application's commands (`RouteM.runCmd`), so a write over a socket is the same command, under
+  the same theorems, as a write over HTTP. It answers `.reply cursor messages` or
+  `.close code reason`.
+- `watch`, optional, is a read-only query from the cursor to a new cursor and the messages to
+  send. It is how one client's change reaches the others.
+
+```lean
+.ws "ws" Routes.ws .anon none {}
+  (onConnect := fun () () _ () => do
+    match ← Http.RouteM.runQuery recentLines with
+    | .ok ns =>
+      let cursor := (ns.getLast?.map (·.id)).getD 0
+      return .accept cursor (ns.map fun l => .text (ToJson.toJson l).compress)
+    | .aborted _ | .failed _ | .unknown _ =>
+      return .reject (.text "Nothing was read. Try again.\n" 503))
+  (onMessage := fun () () _ () cursor msg => do …)
+  (watch := some fun () () _ () cursor => do
+    let ns ← linesAfter cursor
+    let cursor' := (ns.getLast?.map (·.id)).getD cursor
+    return (cursor', ns.map fun l => .text (ToJson.toJson l).compress))
+```
+
+Before `onConnect`, a request that is not a valid RFC 6455 upgrade is refused, and so is a
+browser's upgrade from another origin (`403`): with no origin configured, an upgrade that carries
+an `Origin` header or a cookie is refused.
+
+**When `watch` runs.** Each core runs the `watch` query of every socket it holds when the store
+announces a commit, and at least once a second while it holds any socket. That is one query per
+open socket per round. A socket whose handler is still running is marked and runs `watch` once
+when it finishes, so rounds do not queue up. Write `watch` as a query on an index from the cursor
+(`linesAfter cursor`), not a read of the whole table.
+
+**Bounds** (`WebSocket.Session.Config`, the `{}` above): a frame is at most `frame_max` bytes
+(64 KiB), the bytes waiting to be written to one socket at most `outbox_max` (4 MiB), and a
+message with no room closes the socket `1008`. A quiet peer is pinged after `ping_ms` (20 s) and
+closed after `idle_ms` (60 s).
+
+**Limits.** The cursor is in memory: a client that reconnects starts from `onConnect`. There is no
+WebSocket client in Lanes and no compression (permessage-deflate). No benchmark measures one commit
+sent to many sockets. `TRUST.md` has the claims and the rest of the limits.

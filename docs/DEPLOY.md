@@ -225,3 +225,6 @@ Only apps declaring `live table`s and `RouteM.withLiveQuery` enable `/_lanes/liv
   HTTP/1.1 connections per origin at 6 (one `EventSource` per tab). Terminate HTTP/2 upstream so
   tabs multiplex over a single connection, disable proxy buffering on `/_lanes/live` (e.g. nginx
   `proxy_buffering off`), and keep upstream read timeouts above `ServerConfig.heartbeat_ms` (15 s).
+- **WebSocket routes behind a proxy:** forward the `Upgrade` and `Connection` headers on HTTP/1.1,
+  keep the proxy's idle timeout above `WebSocket.Session.Config.ping_ms` (20 s), and set
+  `LANES_ORIGIN`: a browser's upgrade from another origin is refused (`docs/LIVE.md`).

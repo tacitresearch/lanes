@@ -43,7 +43,8 @@ serves `App.Spec`'s router, and starts its `App.BoundWorker`s and `Db.PruneTask`
 
 ```text
 transaction commit ──┬── outbox row (Lanes/Db/Jobs.lean) ──► lease worker ──► external adapter
-                     └── live footprint (Lanes/Db/Footprint.lean) ──► live watches ──► SSE refetch
+                     ├── live footprint (Lanes/Db/Footprint.lean) ──► live watches ──► SSE refetch
+                     └── announcement ──► each open WebSocket's `watch` query ──► messages
 ```
 
 - **Outbox & leases (`Lanes/Db/{Jobs,Lease,Idempotency}.lean`, `Lanes/Web/IO/Jobs.lean`):** External side
