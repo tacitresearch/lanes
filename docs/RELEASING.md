@@ -8,7 +8,7 @@ change since the last release, written when the release is cut, not entry by ent
 Lanes follows [Semantic Versioning](https://semver.org/). While it is 0.x, a minor release
 (0.1.0 to 0.2.0) may break the API, and a patch release (0.1.0 to 0.1.1) only fixes: no
 declaration is removed, renamed or given another type. From 1.0.0 on, only a major release
-breaks.
+breaks a stable module (Stability, below).
 
 A release is a tag `vX.Y.Z` on `main`, at a commit whose `version` in `lakefile.lean` is
 `X.Y.Z`. Reservoir, Lean's package index, reads the tags and the version from the repository.
@@ -32,14 +32,12 @@ nothing replaces it, and removed in the minor release after. A patch release dep
 
 ## Stability
 
-A module is stable or experimental.
+Until 1.0.0 every module is experimental: it may change or go in any minor release, without
+deprecation, and the deprecation rule above applies to no module yet.
 
-- Stable: changes follow the deprecation rule above.
-- Experimental: may change or go in any minor release, without deprecation.
-
-Until 1.0.0 every module is experimental. From 1.0.0 on, a module is stable when its `/-! -/`
-header has the line `Stability: stable`, and experimental without it. `lanes lint` does not check
-this yet.
+Tagging 1.0.0 names the stable modules. From then, a module is stable when its `/-! -/` header
+has the line `Stability: stable`, and its changes follow the deprecation rule; a module without
+the line stays experimental. `lanes lint` does not check this yet.
 
 ## Checklist
 

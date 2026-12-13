@@ -230,7 +230,7 @@ def render (results : List Result) (shown : Nat := 0) (passes : Bool := true) : 
   let counts := s!"{count results .passed} passed, {count results .bounded} bounded, \
     {count results .skipped} skipped, {count results .failed} failed"
   let unrun := if count results .skipped = 0 then [] else
-    [s!"{count results .skipped} did not run: LANES_REQUIRE=all makes a skipped test a failure"]
+    [s!"{count results .skipped} did not run: LANES_REQUIRE naming what they need, or all, makes that a failure"]
   "\n".intercalate (each ++ [counts] ++ unrun)
 
 def wantsJson (args : List String) : Bool :=

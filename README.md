@@ -80,7 +80,7 @@ A property of a deployed application rests on three things, and is as strong as 
 
 Storage, HTTP interface, external services, and process mode are orthogonal (`docs/APP_LAYOUT.md`).
 Every package in `examples/` is standalone (`lake build --wfail && lake test`, or
-`../../scripts/with-postgres lake test`):
+`LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`):
 
 | Shape | What you build & verify | Example |
 | :--- | :--- | :--- |

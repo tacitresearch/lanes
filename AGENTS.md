@@ -21,8 +21,9 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
 - **Before calling a task done:** Run `lake build --wfail`, `lake test`, `lake exe lanesCheck`,
   `lake exe lanes lint`, `lake exe lanesReach --names`, and the tests of `scripts/`. When core APIs
   change, also build and test every package in `examples/*` (plus
-  `lake exe lanesReach --app examples/<name>`; a plain `lake test` there skips the PostgreSQL
-  tests, so run `LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`) **and** build `bench/` (`lake build --wfail` in
+  `lake exe lanesReach --app examples/<name>`; a plain `lake test` skips a test whose server or
+  command is not there, so for the PostgreSQL tests run
+  `LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`) **and** build `bench/` (`lake build --wfail` in
   `bench/`). Run `lake exe lanes lint --fix` to update
   `TRUST.md` line counts — never edit them or `.lake/build` by hand.
 - **Templates, oracles, & HTTP tests:** After editing the `lanes new` project templates, run

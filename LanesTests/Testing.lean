@@ -248,7 +248,7 @@ def runTests : List (String × Bool) :=
       skipped.status == .skipped && exitCode [skipped] == 0
         && render [skipped, .ofBool .test "t" true] (passes := false)
           == "SKIPPED (test) live: needs postgres\n1 passed, 0 bounded, 1 skipped, 0 failed\n\
-            1 did not run: LANES_REQUIRE=all makes a skipped test a failure"
+            1 did not run: LANES_REQUIRE naming what they need, or all, makes that a failure"
         && (Result.ofSkips (some "openssl") [("live", .postgres)]).map (·.status) == [.skipped]
         && (Result.ofSkips (some "openssl, postgres") [("live", .postgres)]).map (·.status) == [.failed]
         && (Result.ofSkips (some "all") [("live", .go)]).map (·.status) == [.failed]

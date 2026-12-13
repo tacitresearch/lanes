@@ -8,7 +8,7 @@ Each directory under `examples/` is a standalone Lake package following `docs/AP
 cd examples/<name>
 lake build --wfail
 lake test                               # Loopback, Find.Db, Check.search, Memory & SQLite
-../../scripts/with-postgres lake test   # also runs live PostgreSQL suites (-- --json for JSON)
+LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live PostgreSQL suites, none skipped (-- --json for JSON)
 ```
 
 `Lanes.Testing.report` exits `1` on failure and `2` if a model check hits a search bound.
