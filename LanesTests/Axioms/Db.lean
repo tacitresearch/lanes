@@ -340,6 +340,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.CallFlow.takeId_recordId_preserved
 
 -- Lanes.Db.DbMSound
+/-- info: 'Lanes.Db.DbM.runQuery_mapError' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.runQuery_mapError
+
 /-- info: 'Lanes.Db.DbM.wp_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wp_sound
 

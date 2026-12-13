@@ -22,7 +22,7 @@ def sharedLiveKey : ByteArray := "counter-shared-live-key-thirty-two-bytes!".toU
 /-! ## Typed counterexample search (`Find.Db`) -/
 
 def candidateRows : List (String × Count) :=
-  let names := ["main", "other"]
+  let names := [mainKey, "other"]
   let vals : List Int64 := [-1, 0, 1, 2, 3]
   names.flatMap fun n => vals.map fun v => (n, { name := n, value := v })
 

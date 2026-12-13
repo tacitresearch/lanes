@@ -9,6 +9,8 @@ Verifies end-to-end in a real browser against a live Lanes HTTP server:
 3. Subsequent `POST /say` updates `#lines` monotonically in order.
 4. Restarting the server on the same port triggers real browser `EventSource` reconnect + resync
    and updates `#lines` without reloading the page.
+5. The page's form, by htmx: a refused line is swapped in with its error beside the field, and a
+   line said goes to the page.
 
 Usage:
     python3 scripts/live_browser_test.py [path/to/chat-binary]
@@ -21,6 +23,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -39,7 +42,7 @@ def pick_free_port():
 def start_chat(binary, port=0):
     if port == 0:
         port = pick_free_port()
-    env = dict(os.environ, CHAT_LIVE_KEY=LIVE_KEY)
+    env = dict(os.environ, LANES_LIVE_KEY=LIVE_KEY)
     proc = subprocess.Popen(
         [binary, "--memory", str(port)],
         stdout=subprocess.PIPE,
@@ -76,9 +79,9 @@ def stop_chat(proc):
 def post_say(port, text):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/say",
-        data=text.encode("utf-8"),
+        data=urllib.parse.urlencode({"line": text}).encode("utf-8"),
         headers={
-            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Type": "application/x-www-form-urlencoded",
             "Origin": f"http://127.0.0.1:{port}",
         },
         method="POST",
@@ -260,11 +263,31 @@ def main():
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "page reloaded during reconnect"
 
-                # Filter benign network-drop and intentional 404 console errors.
+                # 6. The page's form, by htmx: a line refused is answered `422` and swapped in with
+                # its error beside the field, without a reload; a line said goes to the page.
+                page.fill("#line", "")
+                with page.expect_response(lambda r: r.url.endswith("/say") and r.status == 422):
+                    page.click("#say button")
+                page.wait_for_selector("#say .error", timeout=5000)
+                assert page.text_content("#say .error") == "a line is not empty", \
+                    f"unexpected field error: {page.text_content('#say .error')!r}"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
+                    "a refused line reloaded the page"
+                page.fill("#line", "said-from-the-form")
+                with page.expect_navigation(timeout=10000):
+                    page.click("#say button")
+                page.wait_for_function(
+                    "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
+                    ".includes('said-from-the-form')",
+                    timeout=10000,
+                )
+                assert page.query_selector("#say .error") is None, "the form kept its error after a line was said"
+
+                # Filter benign network-drop and intentional 404 and 422 console errors.
                 real_console_errors = [
                     e for e in console_errors
                     if "ERR_CONNECTION_REFUSED" not in e and "net::ERR_" not in e
-                    and "status of 404" not in e
+                    and "status of 404" not in e and "status of 422" not in e
                 ]
                 assert not page_errors, f"uncaught page errors: {page_errors!r}"
                 assert not real_console_errors, f"console errors: {real_console_errors!r}"
@@ -273,7 +296,7 @@ def main():
     finally:
         stop_chat(proc)
 
-    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, reconnect resync)")
+    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, reconnect resync, htmx form)")
 
 
 if __name__ == "__main__":
