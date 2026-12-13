@@ -938,7 +938,7 @@ theorem both3_commits (m : Moment) (db : LedgerDb) :
     (DbM.both3 (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
       (LedgerDb.entriesRef.get 1)).wpTotal
       (fun r db' => db' = db ∧ r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1)) m db := by
-  db_wp [LedgerDb.accountsRef_getMap, LedgerDb.entriesRef_getMap]
+  db_wp
 
 /-- Four reads likewise (`DbM.wpTotal_both4`). -/
 theorem both4_commits (m : Moment) (db : LedgerDb) :
@@ -946,7 +946,7 @@ theorem both4_commits (m : Moment) (db : LedgerDb) :
       (LedgerDb.entriesRef.get 1) (LedgerDb.entriesRef.get 2)).wpTotal
       (fun r db' => db' = db ∧
         r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1, db.entries.get 2)) m db := by
-  db_wp [LedgerDb.accountsRef_getMap, LedgerDb.entriesRef_getMap]
+  db_wp
 
 abbrev OnceDb := TableMap String IdempotencyKeys.Entry
 
