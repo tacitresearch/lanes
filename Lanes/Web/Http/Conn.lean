@@ -453,7 +453,8 @@ def flushStream (now_ms : Nat) (c : Conn) : Conn × List Action :=
       let o := if o.pending.isEmpty then o else { o with pending := .empty, wrote_ms := now_ms }
       match o.state with
       | .ended =>
-        ({ c with slots := rest, written := seq + 1, unsent := true
+        -- A plain stream writes nothing at its end, so nothing more is unsent.
+        ({ c with slots := rest, written := seq + 1, unsent := unsent || !o.plain
                   since_ms := if c.stage == .idle then now_ms else c.since_ms },
           writes ++ [.write seq o.last])
       | .cut =>

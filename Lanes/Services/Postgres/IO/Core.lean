@@ -106,10 +106,13 @@ private def closeSocket (core : Core) (sock : UInt32) : BaseIO Unit := do
   core.sockets.modify (·.erase sock)
   core.place.close sock
 
-private def fireCancel (core : Core) (line : Line) : BaseIO Unit := do
-  if let some bytes := line.wire.conn.cancelBytes then
-    if let some c ← Wire.startCancel core.place.watch line.wire.peerAddr line.wire.peerPort bytes (← core.place.now_ms) then
-      core.cancels.modify (·.insert c.socket c)
+/-- Start a `CancelRequest` for what `line` runs; whether one was started. -/
+private def fireCancel (core : Core) (line : Line) : BaseIO Bool := do
+  let some bytes := line.wire.conn.cancelBytes | return false
+  let some c ← Wire.startCancel core.place.watch line.wire.peerAddr line.wire.peerPort bytes
+    (← core.place.now_ms) | return false
+  core.cancels.modify (·.insert c.socket c)
+  return true
 
 private def checkin (core : Core) (id : Nat) (reusable : Bool) : BaseIO Unit :=
   core.push (.pool (.checkin id reusable))
@@ -130,27 +133,36 @@ private def tryDrawLocalId (core : Core) (job : Job) (slot : Nat) :
       return .ok id
     | none => return .error (some src)
 
+/-- A call given up on sends nothing more on its line: the attempt ends there, and the
+connection, which may be inside its transaction, is closed. -/
+private def giveUpOnLine (core : Core) (id : Nat) (line : Line) (job : Job) : BaseIO Line := do
+  core.checkin id false
+  core.push (.ended job .dropped (pure ()))
+  return { line with use := .idle }
+
 mutual
 
 private partial def advanceOnLine (core : Core) (id : Nat) (line : Line) (job : Job) :
     Step → BaseIO Line
   | .send request onReply isCommit => do
+    if (← job.rstate.get).cancelled then return ← giveUpOnLine core id line job
     let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
       core.pool.cfg core.trusted core.hosts line.wire request
-    handleSignals core id { wire := w', use := .attempt job onReply isCommit num } moreSigs
+    handleSignals core id { line with wire := w', use := .attempt job onReply isCommit num } moreSigs
   | .needId slot onId _ => do
+    if (← job.rstate.get).cancelled then return ← giveUpOnLine core id line job
     match ← core.tryDrawLocalId job slot with
     | .ok freshId => advanceOnLine core id line job (onId freshId)
     | .error (some src) =>
       let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
         core.pool.cfg core.trusted core.hosts line.wire (.statement src.sequence.next)
-      handleSignals core id { wire := w', use := .idsInTx job slot onId num } moreSigs
+      handleSignals core id { line with wire := w', use := .idsInTx job slot onId num } moreSigs
     | .error none =>
       let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
         core.pool.cfg core.trusted core.hosts line.wire .rollback
       let failStep : Reply → Step := fun _ =>
         .done (.error "freshId requires a configured Postgres.Source") (pure ())
-      handleSignals core id { wire := w', use := .attempt job failStep false num } moreSigs
+      handleSignals core id { line with wire := w', use := .attempt job failStep false num } moreSigs
   | .done attempt deliver => do
     core.checkin id line.poolable
     core.push (.ended job attempt deliver)
@@ -411,7 +423,7 @@ def tick (core : Core) : BaseIO Unit := do
   let cfg := core.pool.cfg
   for id in collectSlowLines cfg now (← core.lines.get) do
     if let some line ← core.takeLine id then
-      if line.wire.opened && !(line.use matches .idle) then core.fireCancel line
+      if line.wire.opened && !(line.use matches .idle) then discard <| core.fireCancel line
       let (w', sigs) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
         cfg core.trusted core.hosts line.wire .deadline
       core.keep id (← core.runSignals id { line with wire := w' } sigs)
@@ -435,12 +447,11 @@ def cancel (core : Core) (reqId : ReqId) : BaseIO Unit := do
   let active := activeLinesMatchingReq reqId (← core.lines.get)
   -- Its attempt, refused a connection or answered on its line, ends as any does, and is not
   -- tried again.
-  let jobs := waiting.filterMap (clients[·]? >>= (·.1.job?)) ++ active.filterMap (·.2.use.job?)
-  for job in jobs do job.rstate.modify ({ · with cancelled := true })
+  for job in cancelledJobs waiting clients active do
+    job.rstate.modify ({ · with cancelled := true })
   for client in waiting do core.push (.pool (.expire client))
-  for (id, line) in active do
-    core.fireCancel line
-    core.lines.modify (·.insert id { line with cancelled := true })
+  let sent ← active.filterM fun (_, line) => core.fireCancel line
+  core.lines.modify (retire (sent.map (·.1)))
   unless waiting.isEmpty do core.drain
 
 def stop (core : Core) : BaseIO Unit := do

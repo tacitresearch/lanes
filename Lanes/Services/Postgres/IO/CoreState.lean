@@ -174,6 +174,18 @@ def activeLinesMatchingReq {S : Type} (reqId : ReqId) (lines : Std.HashMap Nat (
       | .idle | .prune _ => false
     if line.wire.opened && matchesReq then (id, line) :: acc else acc
 
+/-- The calls among those waiting for a connection (`waiting`, of `clients`) and running on a
+line (`active`): the ones a cancel gives up. -/
+def cancelledJobs {S : Type} (waiting : List Nat) (clients : Std.HashMap Nat (Want × Nat))
+    (active : List (Nat × LineOf S)) : List Job :=
+  waiting.filterMap (clients[·]? >>= (·.1.job?)) ++ active.filterMap (·.2.use.job?)
+
+/-- The lines with those a `CancelRequest` was sent for (`ids`) marked: none of them is pooled
+again (`LineOf.poolable_cancelled`). -/
+def retire {S : Type} (ids : List Nat) (lines : Std.HashMap Nat (LineOf S)) :
+    Std.HashMap Nat (LineOf S) :=
+  ids.foldl (fun lines id => lines.modify id ({ · with cancelled := true })) lines
+
 def collectLateClients (now : Nat) (clients : Std.HashMap Nat (Want × Nat)) : List Nat :=
   clients.fold (init := []) fun late client (_, until_ms) =>
     if until_ms ≤ now then client :: late else late

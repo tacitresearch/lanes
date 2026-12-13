@@ -375,6 +375,8 @@ def tests : List (String × Bool) :=
       let (old, oldActions, oldText) := run "1.0"
       let (_, _, newText) := run "1.1"
       old.closed && oldActions.getLast? == some .close
+        -- Its end writes no bytes, so leaves nothing unsent.
+        && !old.unsent
         && !oldText.toLower.contains "transfer-encoding" && oldText.toLower.contains "connection: close"
         && oldText.endsWith "\r\n\r\nhello"
         && newText.toLower.contains "transfer-encoding: chunked"

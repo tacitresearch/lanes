@@ -6,6 +6,7 @@ import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Attempt
 import Lanes.Services.Postgres.Script
 import Lanes.Services.Postgres.IO.CoreState
+import Lanes.Services.Postgres.IO.Core
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
 
@@ -647,6 +648,48 @@ def psqlTests : IO (List (String × Bool)) := do
     && (Core.afterCancel false again matches .retry ..)
     && Core.afterCancel true given == .done (.failed .unavailable)
     && Core.afterCancel true (.done (.ok ())) == .done (.ok ())
+  -- `Core.cancel` on a core with a call waiting for a connection, one running on a line whose
+  -- server gave a cancel key, one on a line that has none, and another request's call.
+  let failed ← IO.mkRef (0 : Nat)
+  let mkCall (id : Runtime.ReqId) : BaseIO Core.Job := do
+    return { reqId := id, call := .counted "q", startStep := pure (.done .dropped (pure ()))
+             onFinalFailure := fun _ => failed.modify (· + 1), rstate := ← IO.mkRef {} }
+  let waitingJob ← mkCall 10
+  let keyedJob ← mkCall 10
+  let keylessJob ← mkCall 10
+  let otherJob ← mkCall 20
+  let clientCfg : Client.Config := { host := "127.0.0.1", sslmode := .disable, conn := { user := "u", database := "d" } }
+  let place : Runtime.LoopPlace :=
+    { index := 0, cores := 1, watch := fun _ => pure true, close := Loop.close
+      now_ms := pure 0, wall_ms := pure 0, offloadCancellable := fun _ _ => pure (pure ()) }
+  let core ← Core.openOnPlace (← Pool.new clientCfg) {} none none {} 1000 0 place
+  let wire (keyed : Bool) : Wire.Line :=
+    { socket := 0, peerAddr := ⟨#[127, 0, 0, 1]⟩, peerPort := 9
+      target := { host := "127.0.0.1", port := 9, password := none }, want := .any, dialRest := []
+      cfg := clientCfg.conn, conn := { backendKey := if keyed then some (1, 2) else none }, since_ms := 0
+      opened := true }
+  let running (job : Core.Job) : Core.Use := .attempt job (fun _ => .done .dropped (pure ())) false 1
+  core.clients.modify (·.insert 1 (.attempt waitingJob .commit (fun _ => .done .dropped (pure ())) false, 1000))
+  core.lines.modify fun lines => ((lines.insert 7 { wire := wire true, use := running keyedJob }).insert 8
+    { wire := wire false, use := running keylessJob }).insert 9 { wire := wire true, use := running otherJob }
+  core.cancel 10
+  let sentCancel := !(← core.cancels.get).isEmpty
+  for (socket, _) in (← core.cancels.get).toList do Loop.close socket
+  let marked (job : Core.Job) : BaseIO Bool := return (← job.rstate.get).cancelled
+  let retired (id : Nat) : BaseIO Bool := return (← core.lines.get)[id]?.any (·.cancelled)
+  let cancelMarksOk := (← marked waitingJob) && (← marked keyedJob) && (← marked keylessJob)
+    && !(← marked otherJob)
+  -- Retired exactly when a `CancelRequest` was started for it; never the line with no key, nor
+  -- another request's.
+  let cancelRetiresOk := (← retired 7) == sentCancel && !(← retired 8) && !(← retired 9)
+  core.ended waitingJob .dropped (pure ())
+  let endedOnce := (← failed.get) == 1 && (← core.retries.get).isEmpty
+  core.ended otherJob .dropped (pure ())
+  let cancelEndsCoreOk := endedOnce && (← failed.get) == 1 && (← core.retries.get).size == 1
+  let twoLines : Std.HashMap Nat (Core.LineOf Tls.Session) :=
+    (Std.HashMap.emptyWithCapacity.insert 7 { wire := wire true }).insert 8 { wire := wire true }
+  let retireOk := (Core.retire [7] twoLines)[7]?.any (!·.poolable)
+    && (Core.retire [7] twoLines)[8]?.any (!·.cancelled)
   let flag (s : Script Reply) : Option Bool :=
     match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
     | .send _ _ mayCommit => some mayCommit
@@ -675,6 +718,13 @@ def psqlTests : IO (List (String × Bool)) := do
       inTxFailed),
     ("postgres: an attempt that ends, of a call cancelled meanwhile, is not tried again; one that committed still counts as committed",
       cancelEndsOk),
+    ("postgres: Core.cancel marks the calls of its request, waiting and running, and no other's",
+      cancelMarksOk),
+    (s!"postgres: Core.cancel retires the line a CancelRequest was started for (started: {sentCancel}), and no line it sent none for",
+      cancelRetiresOk),
+    ("postgres: a cancelled call whose attempt ends is told it failed, once, and is not queued again; another's is",
+      cancelEndsCoreOk),
+    ("postgres: Core.retire leaves a line unpoolable and the others as they were", retireOk),
     ("postgres: Core.filterTodoForCancel purges queued work for cancelled reqId while keeping pool events and other reqIds",
       cancelFilterOk),
     ("postgres: this client's recorded sessions replayed send exactly the bytes recorded",
