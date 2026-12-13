@@ -410,15 +410,18 @@ def runLiveQuery {β : Type} (q : QueryM S E β) (topic : String) :
 def runCmd {R : Type} (c : Cmd R) : RouteM.Of S E Cmd C A (Db.Outcome E R) :=
   .txn c .done
 
-/-- Make a single-attempt modelled outside call `request` with explicit `deadline_ms`. -/
+/-- Make a single-attempt modelled outside call `request` with explicit `deadline_ms`. In a
+handler, `HandlerM.call` is this step. -/
 def runCall (request : C) (deadline_ms : Nat) : RouteM.Of S E Cmd C A (Rpc.Reply A) :=
   .call request deadline_ms .done
 
-/-- Draw `n` cryptographic random bytes (`{ b : ByteArray // b.size = n }`). -/
+/-- Draw `n` cryptographic random bytes (`{ b : ByteArray // b.size = n }`). In a handler,
+`HandlerM.randomBytes` is this step. -/
 def randomBytes (n : Nat) : RouteM.Of S E Cmd C A { b : ByteArray // b.size = n } :=
   .offload (.randomBytes n) .done
 
-/-- Evaluate a pure CPU-bound computation `f ()` off the core on the bounded offload pool. -/
+/-- Evaluate a pure CPU-bound computation `f ()` off the core on the bounded offload pool. In a
+handler, `HandlerM.compute` is this step. -/
 def compute {β : Type} (f : Unit → β) : RouteM.Of S E Cmd C A β :=
   .offload (.compute f) .done
 
@@ -665,46 +668,106 @@ theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd 
     answer (Cmd := Cmd) formatError request (fail fault : HandlerM.Of S E Cmd' C A R) =
       .done (.response (formatError request fault.status fault.message)) := rfl
 
+/-! The program an endpoint runs for a handler, one step at a time: each `answer_andThen_*` rule
+takes the first step of a handler, whatever its result's universe (a `Response`, or a
+`RouteResult` stream or socket). A `do` block's bind is `andThen` (`bind_eq_andThen`), so the
+same rules take its steps. -/
+
+/-- A handler's bind is `andThen`, stated so that `simp` takes a `do` block's steps with the
+`andThen` rules. -/
+@[simp] theorem bind_eq_andThen {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
+    (f : α → HandlerM.Of S E Cmd C A β) : m >>= f = andThen m f := rfl
+
 /-- A handler that binds a store call is answered by the endpoint on its fault: the rest of the
 handler does not run, and the answer is the formatter's. -/
-theorem answer_bind_query.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type}
+@[simp] theorem answer_andThen_query.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
     [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S E β)
     (f : Except E β → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (query q >>= f) = .query q fun
+    answer (Cmd := Cmd) formatError request (andThen (query q) f) = .query q fun
       | .ok a => answer formatError request (f (.ok a))
       | .aborted e => answer formatError request (f (.error e))
       | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answer_eq, run_bind, run_query, Db.Workflow.Of.bind, Db.Workflow.Of.map]
+  simp only [answer_eq, run_andThen, run_query, Db.Workflow.Of.bind, Db.Workflow.Of.map]
   congr 1; funext o; cases o <;> rfl
 
-/-- As `answer_bind_query`, for a command: on a fault nothing after it runs, and a `.unknown`
+/-- As `answer_andThen_query`, for a command: on a fault nothing after it runs, and a `.unknown`
 commit is answered `504`, never as a success or an abort. -/
-theorem answer_bind_cmd {β : Type} {R : Type} [RouteEnd S E Cmd C A R]
+@[simp] theorem answer_andThen_cmd {β : Type} {R : Type r} [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request) (c : Cmd β)
     (f : Except E β → HandlerM.Of S E Cmd C A R) :
-    answer (Cmd := Cmd) formatError request (cmd c >>= f) = .txn c fun
+    answer (Cmd := Cmd) formatError request (andThen (cmd c) f) = .txn c fun
       | .ok a => answer formatError request (f (.ok a))
       | .aborted e => answer formatError request (f (.error e))
       | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answer_eq, run_bind, run_cmd_eq, Db.Workflow.Of.bind, Db.Workflow.Of.map]
+  simp only [answer_eq, run_andThen, run_cmd_eq, Db.Workflow.Of.bind, Db.Workflow.Of.map]
   congr 1; funext o; cases o <;> rfl
 
 /-- A query that cannot abort hands its rows on, and the endpoint answers its fault. -/
-theorem answer_bind_total.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type}
+@[simp] theorem answer_andThen_total.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
     [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S Empty β)
     (f : β → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (total q >>= f) =
+    answer (Cmd := Cmd) formatError request (andThen (total q) f) =
       .query (q.mapError Empty.elim) fun
       | .ok a => answer formatError request (f a)
       | .aborted _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answer_eq, run_bind, run_total, Db.Workflow.Of.bind, Db.Workflow.Of.map]
+  simp only [answer_eq, run_andThen, run_total, Db.Workflow.Of.bind, Db.Workflow.Of.map]
   congr 1; funext o; cases o <;> rfl
+
+/-- Random bytes have no fault: the handler goes on with them. -/
+@[simp] theorem answer_andThen_randomBytes.{v'} {Cmd' : Type → Type v'} {R : Type r}
+    [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request) (n : Nat)
+    (f : { b : ByteArray // b.size = n } → HandlerM.Of S E Cmd' C A R) :
+    answer (Cmd := Cmd) formatError request (andThen (randomBytes n) f) =
+      .offload (.randomBytes n) fun b => answer formatError request (f b) := rfl
+
+/-- A computation off the core has no fault: the handler goes on with its value. -/
+@[simp] theorem answer_andThen_compute.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
+    [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request) (g : Unit → β)
+    (f : β → HandlerM.Of S E Cmd' C A R) :
+    answer (Cmd := Cmd) formatError request (andThen (compute g) f) =
+      .offload (.compute g) fun b => answer formatError request (f b) := rfl
+
+/-- An outside call has no store fault: the handler goes on with its reply, an unknown one
+included. -/
+@[simp] theorem answer_andThen_call.{v'} {Cmd' : Type → Type v'} {R : Type r}
+    [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request) (req : C)
+    (deadline_ms : Nat) (f : Rpc.Reply A → HandlerM.Of S E Cmd' C A R) :
+    answer (Cmd := Cmd) formatError request (andThen (call req deadline_ms) f) =
+      .call req deadline_ms fun reply => answer formatError request (f reply) := rfl
+
+/-- A live query's rows go on to the handler with their token, whose headers the answer carries;
+a fault is the formatter's answer, without them. -/
+@[simp] theorem answer_live.{v'} {Cmd' : Type → Type v'} {β : Type}
+    (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S E β)
+    (topic : String) (k : Except E β → Option LiveToken → HandlerM.Of S E Cmd' C A Response) :
+    answer (Cmd := Cmd) formatError request (live q topic k) = .watch q fun
+      | .ok (a, v, spans) =>
+        .offload (.liveToken topic v spans) fun tok =>
+          (run (k (.ok a) (some tok))).map fun
+            | .ok r => .response (tok.applyHeaders r)
+            | .error fault => .response (formatError request fault.status fault.message)
+      | .aborted e => answer formatError request (k (.error e) none)
+      | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
+      | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
+  simp only [answer_eq, run_live, Db.Workflow.Of.map]
+  congr 1; funext o
+  rcases o with ⟨a, v, spans⟩ | e | _ | _
+  · simp only [Db.Workflow.Of.map]
+    congr 1; funext tok
+    rw [Db.Workflow.Of.map_map]
+    congr 1; funext r; cases r <;> rfl
+  · rfl
+  · rfl
+  · rfl
 
 instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
   LawfulMonad.mk'
