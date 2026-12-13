@@ -101,35 +101,46 @@ def liveAndExportTests : IO (List (String × Bool)) := do
   let lb := Http.Loopback.ofUnit Web.exportRouter
   let server := Http.Loopback.ofUnit (Web.router testKeys testOrigin)
   let pages : List (List String) := [[], ["about"]] ++ Web.posts.map (["posts", ·.slug.text])
-  let (exportExit, parity, exportedOk) ← try
+  -- Each file, the path it is served at, the status there, and whether it is a page.
+  let targets := pages.map (fun p => (p ++ ["index.html"], p, 200, true))
+    ++ [(["style.css"], ["style.css"], 200, false),
+        (["404.html"], ["posts", "not-found"], 404, true)]
+  let (exportExit, again, parity, exportedOk) ← try
     let code ← Serve.exportToDir outDir
     let mut parity := true
-    let mut written : List String := []
-    for (file, path, page) in pages.map (fun p => (p ++ ["index.html"], p, true))
-        ++ [(["style.css"], ["style.css"], false)] do
+    let mut written : List (List String × String) := []
+    for (file, path, status, page) in targets do
       let onDisk := file.foldl (· / ·) outDir
       let bytes ← if ← onDisk.pathExists then IO.FS.readBinFile onDisk else pure ByteArray.empty
       let resp := (lb.send { method := .get, path }).2
       let served := (server.send { method := .get, path }).2
       let body := (String.fromUTF8? bytes).getD ""
-      parity := parity && resp.status == 200 && !bytes.isEmpty && bytes == resp.body
-        && served.status == 200
+      parity := parity && resp.status == status && !bytes.isEmpty && bytes == resp.body
+        && served.status == status
         && (if page then body == asExported (text served) && body != text served
             else bytes == served.body)
-      written := written ++ [body]
-    let shown := fun (i : Nat) (needle : String) => shows (written.getD i "") needle
+      written := written ++ [(file, body)]
+    let shown := fun (file : List String) (needle : String) =>
+      shows ((written.lookup file).getD "") needle
     let files ← (← outDir.walkDir).filterM fun p => return !(← p.isDir)
-    pure (code, parity,
-      files.size == pages.length + 1
-        && shown 0 "Sed ut perspiciatis" && !shown 0 "action=\"/theme\"" && shown 1 "About"
-        && shown 2 "Duis aute irure" && shown pages.length "data-theme=\"dark\"")
+    -- A second export into the same directory is refused, so no removed page lingers there.
+    let again ← Serve.exportToDir outDir
+    pure (code, again, parity,
+      files.size == targets.length
+        && shown ["index.html"] "Sed ut perspiciatis" && !shown ["index.html"] "action=\"/theme\""
+        && shown ["about", "index.html"] "About"
+        && shown ["posts", "lorem-ipsum", "index.html"] "Duis aute irure"
+        && shown ["404.html"] "No post lives at this address" && !shown ["404.html"] "<form"
+        && shown ["style.css"] "data-theme=\"dark\"")
   finally
     IO.FS.removeDirAll tmpDir
   return [
     ("site live: App.run starts on Db.Choice.none with [] args (no --memory, no DATABASE_URL)",
       liveExit == 0 && liveOk),
-    ("site export: --export writes the index, each post, and the stylesheet to disk, with no theme form",
+    ("site export: --export writes the index, each post, the stylesheet and 404.html to disk, with no theme form",
       exportExit == 0 && exportedOk),
+    ("site export: --export refuses a directory that is not empty",
+      exportExit == 0 && again == 1),
     ("site export: each exported file's bytes are what exportRouter serves at its path, and each page is the server's without its theme form",
       exportExit == 0 && parity) ]
 

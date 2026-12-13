@@ -226,18 +226,23 @@ def exportPaths : List (List String) :=
   [Routes.home.path.print (), Routes.about.path.print ()]
     ++ posts.map (Routes.post.path.print ·.slug)
 
-/-- The file of the page at `path`: `index.html` in its directory, which static hosts serve for
-the directory. -/
-def exportFile (path : List String) : List String := path ++ ["index.html"]
+/-- A path no post lives at. The export writes `exportRouter`'s answer there to `404.html`, which
+static hosts serve for a path they do not have. -/
+def notFoundPath : List String := Routes.post.path.print ⟨"not-found", by decide⟩
+
+/-- What the export writes: each file, the path `exportRouter` serves it at, and the status it
+answers there. A page is `index.html` in its directory, which static hosts serve for the directory. -/
+def exportTargets : List (List String × List String × Nat) :=
+  exportPaths.map (fun path => (path ++ ["index.html"], path, 200))
+    ++ [(stylesheet.path, stylesheet.path, 200), (["404.html"], notFoundPath, 404)]
 
 /-- Each file of the export with the body `exportRouter` serves at its path (`Loopback.ofUnit`),
-or the first path it does not answer `200`. -/
+or the first path that does not answer the status it should. -/
 def exportFiles : Except String (List (List String × ByteArray)) :=
   let lb := Http.Loopback.ofUnit exportRouter
-  let pages := exportPaths.map fun path => (exportFile path, path)
-  (pages ++ [(stylesheet.path, stylesheet.path)]).mapM fun (file, path) =>
+  exportTargets.mapM fun (file, path, status) =>
     let resp := (lb.send { method := .get, path }).2
-    if resp.status == 200 then .ok (file, resp.body)
-    else .error s!"GET /{"/".intercalate path} answered {resp.status}"
+    if resp.status == status then .ok (file, resp.body)
+    else .error s!"GET /{"/".intercalate path} answered {resp.status}, not {status}"
 
 end Site.Web

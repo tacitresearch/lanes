@@ -6,8 +6,13 @@ namespace Site.Serve
 
 open Lanes
 
-/-- Write `Web.exportFiles` under `dir`: `1` and nothing written when a page is not served. -/
+/-- Write `Web.exportFiles` into `dir`, which is new or empty, so that no page of an earlier export
+is left in it: `1` and nothing written when `dir` holds something or a page is not served. -/
 def exportToDir (dir : System.FilePath) : IO UInt32 := do
+  if ← dir.pathExists then
+    if !(← dir.isDir) || !(← dir.readDir).isEmpty then
+      IO.eprintln s!"site: not exported: {dir} is not an empty directory"
+      return 1
   match Web.exportFiles with
   | .error why =>
     IO.eprintln s!"site: not exported: {why}"
