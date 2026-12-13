@@ -14,7 +14,7 @@ open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
 theorem charges_keyIndexed : Queue.KeyIndexed charges :=
   Queue.KeyIndexed.of_codec _ rfl
 
-theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
+theorem addOrder_grew (now_ms : Int64) (order : OrderId) (amount : Amount) (m : Moment) (db : ShopDb) :
     (addOrder now_ms order amount).wp (fun _ db' => charges.Grew db db') m db := by
   unfold addOrder
   db_wp
@@ -27,7 +27,8 @@ theorem addOrder_grew (now_ms order amount : Int64) (m : Moment) (db : ShopDb) :
     cases e <;> db_wp
     exact (grew_of_charges rfl).trans hg
 
-theorem placeOrder_grew (key : String) (order amount : Int64) (m : Moment) (db : ShopDb) :
+theorem placeOrder_grew (key : String) (order : OrderId) (amount : Amount) (m : Moment)
+    (db : ShopDb) :
     (placeOrder key order amount).wp (fun _ db' => charges.Grew db db') m db := by
   unfold placeOrder
   db_wp

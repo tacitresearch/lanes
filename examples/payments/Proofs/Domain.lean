@@ -35,12 +35,12 @@ theorem classify_rejected (status : Nat) (code : String) (h : status ≠ 429) :
 
 /-- A webhook about the payment this shop made for a charge names that charge: the order and
 when it was placed by the payment's metadata, the amount by the payment's. -/
-theorem hook?_create (config : Config) (c : Charge) (h : 0 ≤ c.amount) (intent : String)
+theorem hook?_create (config : Config) (c : Charge) (intent : String)
     (status : Payments.Status) :
     config.hook? ⟨intent, status, (config.create c).amount, (config.create c).metadata⟩
       = some ⟨intent, status, c⟩ := by
   simp [Config.hook?, Config.charge?, Config.create, List.lookup, Payload.decode_encode (p := Payload.int64),
-    Int64.ofNat_toNatClampNeg _ h]
+    Amount.ofNat?_toNat]
 
 /-- A webhook about a payment another shop of the account made says nothing to this one. -/
 theorem hook?_other (config other : Config) (hne : other.name ≠ config.name) (c : Charge)
@@ -52,18 +52,18 @@ theorem hook?_other (config other : Config) (hne : other.name ≠ config.name) (
 /-- A webhook the shop takes is about a payment that carries the shop's name. -/
 theorem hook?_named {config : Config} {e : Stripe.Event} {w : Webhook} (h : config.hook? e = some w) :
     e.metadata.lookup "shop" = some config.name.val ∧ w.id = e.intent ∧ w.state = e.status ∧
-      w.params.amount = Int64.ofNat e.amount := by
+      Amount.ofNat? e.amount = some w.params.amount := by
   simp only [Config.hook?, Config.charge?, Option.map_eq_some_iff] at h
   obtain ⟨c, hc, rfl⟩ := h
   split at hc
   · next hname =>
     simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hc
-    obtain ⟨_, _, _, _, rfl⟩ := hc
-    exact ⟨hname, rfl, rfl, rfl⟩
+    obtain ⟨_, _, _, hamount, _, _, rfl⟩ := hc
+    exact ⟨hname, rfl, rfl, hamount⟩
   · simp at hc
 
 /-- A webhook changes an order only of its payment's amount, and keeps its id and amount unchanged. -/
-theorem settle_amount {o o' : Order} {amount : Int64} {status : Payments.Status}
+theorem settle_amount {o o' : Order} {amount : Amount} {status : Payments.Status}
     {intentId : Option String} (h : settle o amount status intentId = some o') :
     o.amount = amount ∧ o'.id = o.id ∧ o'.amount = o.amount := by
   unfold settle at h
@@ -88,9 +88,9 @@ theorem first_keeps :
   rcases ht with rfl | rfl | rfl <;> decide
 
 /-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` returns the
-recorded `Reply` without mutating the database. -/
-theorem placeOrder_idempotent (key : String) (order amount : Int64)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Reply}
+recorded answer without mutating the database. -/
+theorem placeOrder_idempotent (key : String) (order : OrderId) (amount : Amount)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
     (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) := by
   unfold placeOrder at h ⊢
@@ -111,9 +111,9 @@ theorem placeOrder_idempotent (key : String) (order amount : Int64)
 
 /-- Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs
 aborts with `ShopError.keyPayloadMismatch key`. -/
-theorem placeOrder_payload_mismatch (key : String) (order amount order' amount' : Int64)
+theorem placeOrder_payload_mismatch (key : String) (order order' : OrderId) (amount amount' : Amount)
     (hne : placeHash order' amount' ≠ placeHash order amount)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Reply}
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
     (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) := by
   unfold placeOrder at h ⊢
@@ -219,15 +219,14 @@ theorem onChargeFinished_keeps_id (config : Config) (j : Job Charge) {m : Moment
   simp [hsome]
 
 /-- **A payment succeeded pays its order.** When a webhook says the payment of an order's amount
-succeeded, the order is stored under its id and is not paid yet, `webhookTxn` commits, answers
-`noted`, stores the order paid with the PaymentIntent's id, and leaves every other order and
-every other table as it was. -/
+succeeded, the order is stored under its id and is not paid yet, `webhookTxn` commits, stores
+the order paid with the PaymentIntent's id, and leaves every other order and every other table
+as it was. -/
 theorem webhookTxn_pays (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
     (hget : db.orders.get w.params.order = some o) (hid : o.id = w.params.order)
     (hamount : o.amount = w.params.amount) (hstate : w.state = .succeeded)
     (hunpaid : o.status ≠ .paid) :
-    (webhookTxn w).wpTotal (fun r db' =>
-      r = .noted ∧
+    (webhookTxn w).wpTotal (fun _ db' =>
       db'.orders.get w.params.order =
         some { o with status := .paid, stripeChargeId := some w.id } ∧
       (∀ k, k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
@@ -245,14 +244,13 @@ theorem webhookTxn_pays (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
 
 /-- **A payment declined declines its order.** When a webhook says the payment of an order's
 amount was declined (`requiresPaymentMethod`), the order is stored under its id and is still
-`placed`, `webhookTxn` commits, answers `noted`, stores the order declined with the
-PaymentIntent's id, and leaves every other order and every other table as it was. -/
+`placed`, `webhookTxn` commits, stores the order declined with the PaymentIntent's id, and
+leaves every other order and every other table as it was. -/
 theorem webhookTxn_declines (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
     (hget : db.orders.get w.params.order = some o) (hid : o.id = w.params.order)
     (hamount : o.amount = w.params.amount) (hstate : w.state = .requiresPaymentMethod)
     (hplaced : o.status = .placed) :
-    (webhookTxn w).wpTotal (fun r db' =>
-      r = .noted ∧
+    (webhookTxn w).wpTotal (fun _ db' =>
       db'.orders.get w.params.order =
         some { o with status := .declined, stripeChargeId := some w.id } ∧
       (∀ k, k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
@@ -269,13 +267,14 @@ theorem webhookTxn_declines (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
   simp_all [TableMap.get_update_snd]
 
 /-- The charge `placeOrder` enqueues for an order placed at `now_ms`. -/
-def placedCharge (now_ms order amount : Int64) : Job Charge :=
-  { id := order, key := chargeKey order, work := { order, amount, placed_ms := now_ms }
+def placedCharge (now_ms : Int64) (order : OrderId) (amount : Amount) : Job Charge :=
+  { id := order.val, key := chargeKey order.val, work := { order := order.val, amount, placed_ms := now_ms }
     due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms := 0
     created_at_ms := now_ms }
 
 /-- The entry `placeOrder` records under an idempotency key used at `now_ms`. -/
-def placedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.Entry where
+def placedEntry (key : String) (order : OrderId) (amount : Amount) (now_ms : Int64) :
+    IdempotencyKeys.Entry where
   key := key
   requestHash := placeHash order amount
   answer := placed.payload.encode true
@@ -291,19 +290,20 @@ them: `enqueueWithId` checks the encoded row's bytes against a fixed bound below
 limit (`fitsHeadroom`, `Queue.fitsHeadroom_iff`), and no lemma yet bounds the bytes of the
 charge's row (known-limit #1138); `ShopInv` keys every readable charge row by its order but says
 nothing of the key of a row that does not decode. -/
-theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
-    (hkey : db.placed.get key = none) (horder : db.orders.get order = none)
-    (hcharge : db.charges.get order = none)
+theorem placeOrder_places (key : String) (order : OrderId) (amount : Amount) {m : Moment}
+    {db : ShopDb} (hkey : db.placed.get key = none) (horder : db.orders.get order.val = none)
+    (hcharge : db.charges.get order.val = none)
     (hfit : charges.fitsHeadroom (placedCharge (Int64.ofNat m.now_ms) order amount) = true)
     (hclash : ShopDb.chargesRef.clashes db.charges
       (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) = false) :
     (placeOrder key order amount).wpTotal (fun r db' =>
       r = .placed ∧
-      db'.orders.get order = some { id := order, amount, status := .placed, stripeChargeId := none } ∧
-      (∀ k, k ≠ order → db'.orders.get k = db.orders.get k) ∧
-      db'.charges.get order =
+      db'.orders.get order.val =
+        some { id := order.val, amount, status := .placed, stripeChargeId := none } ∧
+      (∀ k, k ≠ order.val → db'.orders.get k = db.orders.get k) ∧
+      db'.charges.get order.val =
         some (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
-      (∀ k, k ≠ order → db'.charges.get k = db.charges.get k) ∧
+      (∀ k, k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
       db'.placed.get key = some (placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
       (∀ k, k ≠ key → db'.placed.get k = db.placed.get k)) m db := by
   unfold placeOrder
@@ -320,14 +320,16 @@ theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db
   simp +contextual [hkey, placedCharge, placedEntry, EnqueueSpec.job]
 
 /-- The entry `placeOrder` records under a key whose order was placed already. -/
-def refusedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.Entry :=
+def refusedEntry (key : String) (order : OrderId) (amount : Amount) (now_ms : Int64) :
+    IdempotencyKeys.Entry :=
   { placedEntry key order amount now_ms with answer := placed.payload.encode false }
 
 /-- **An order placed already is refused under a new key.** Under a key not used yet, for an
 order that is stored, `placeOrder` commits, answers `refused`, and records the key with that
 answer, leaving the orders, the charges and every other key as they were. -/
-theorem placeOrder_refuses (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
-    {o : Order} (hkey : db.placed.get key = none) (horder : db.orders.get order = some o) :
+theorem placeOrder_refuses (key : String) (order : OrderId) (amount : Amount) {m : Moment}
+    {db : ShopDb} {o : Order} (hkey : db.placed.get key = none)
+    (horder : db.orders.get order.val = some o) :
     (placeOrder key order amount).wpTotal (fun r db' =>
       r = .refused ∧ db'.orders = db.orders ∧ db'.charges = db.charges ∧
       db'.placed.get key = some (refusedEntry key order amount (Int64.ofNat m.now_ms)) ∧

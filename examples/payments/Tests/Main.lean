@@ -3,6 +3,7 @@ import Lanes.Check
 import Shop.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
+import Lanes.Services.Sqlite
 import Lanes.Testing
 import Tests.Fakes.Stripe
 import Tests.Service
@@ -19,27 +20,22 @@ import Tests.Expiry
    Stripe.
 -/
 
-open Lanes Lanes.Db Lanes.Db.Jobs Shop
-
-def config : Shop.Config :=
-  { jobs := { batch_max := 2, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
-    attempt_ms := 50 }
+open Lanes Lanes.Db Lanes.Db.Jobs Shop Shop.Tests
 
 /-! ## Over HTTP, on a database in memory (`Http.Loopback`) -/
 
 open Lanes.Http Shop.Testing.Stripe
 
-def settings : Web.Settings := { webhookSecret := ⟨"whsec_test"⟩ }
-
-def payment (order amount : Int64) (status : Payments.Status) (config : Shop.Config := config) : Intent :=
-  ⟨s!"pi_{order.toInt}", status, config.create ⟨order, amount, 0⟩⟩
+def payment (order amount : Int64) (status : Payments.Status) (config : Shop.Config := config)
+    (h : 0 < amount := by decide) : Intent :=
+  ⟨s!"pi_{order.toInt}", status, config.create ⟨order, ⟨amount, h⟩, 0⟩⟩
 
 /-- Another shop that charges the same account. -/
 def otherShop : Shop.Config := { config with name := ⟨"other", by decide⟩ }
 
 /-- Stripe's webhook about `i`, signed with `secret` at 1000, arriving at `arrived_s`. -/
 def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.webhookSecret) : Request :=
-  { webhook secret 1000 ["stripe", "webhook"] ((eventBody 0 i).getD .empty) with
+  { webhook secret 1000 (Web.Routes.stripeWebhook.path.print ()) ((eventBody 0 i).getD .empty) with
     arrived_ms := arrived_s * 1000 }
 
 def said (r : Response) : Nat × String :=
@@ -48,19 +44,15 @@ def said (r : Response) : Nat × String :=
 def statusJson (s : String) : String :=
   (ToJson.toJson (Web.StatusBody.mk s)).compress
 
-def postOrder (lb : Http.Loopback ShopDb ShopError Cmd)
-    (order amount : Int64) (headers : List (String × String) := []) :=
-  lb.send {
-    method := .post, path := ["orders"]
-    headers := ("content-type", "application/json") :: headers
-    body := (ToJson.toJson (Web.PlaceOrderBody.mk order amount)).compress.toUTF8 }
+def postOrder (lb : Http.Loopback ShopDb ShopError Cmd) (order amount : Int64)
+    (key : Option String := none) :=
+  lb.send (placeRequest key order amount)
 
-def getStatus (lb : Http.Loopback ShopDb ShopError Cmd)
-    (order : Nat) :=
-  lb.send { method := .get, path := ["orders", toString order] }
+def getStatus (lb : Http.Loopback ShopDb ShopError Cmd) (order : Int64) :=
+  lb.send (statusRequest order)
 
 def webTests : List (String × Bool) :=
-  let key (k : String) := [("Idempotency-Key", k)]
+  let key (k : String) := some k
   let lb := { Http.Loopback.ofSchema (Web.router config settings) cmdHandler.run ShopDb.empty with
     now_ms := 1000 * 1000 }
   let (lb, placed) := postOrder lb 1 500 (key "k1")
@@ -70,9 +62,11 @@ def webTests : List (String × Bool) :=
   let (lb, keyless) := postOrder lb 3 500
   let (lb, free) := postOrder lb 3 0 (key "k3")
   let (lb, negOrder) := postOrder lb (-1) 500 (key "kneg")
+  let (lb, negAmount) := postOrder lb 5 (-500) (key "kneg2")
   let (lb, _) := postOrder lb 2 700 (key "k4")
   let (lb, before) := getStatus lb 1
   let (lb, missing) := getStatus lb 3
+  let (lb, negMissing) := getStatus lb (-1)
   let (lb, forged) := lb.send (hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩))
   let (lb, late) := lb.send (hook (payment 1 500 .succeeded) 1301)
   let (lb, future) := lb.send (hook (payment 1 500 .succeeded) 699)
@@ -93,8 +87,9 @@ def webTests : List (String × Bool) :=
         && other.status == 409),
     ("payments web: reusing an Idempotency-Key with a different payload returns 409",
       mismatch.status == 409),
-    ("payments web: an order without a key, negative order id, or for nothing is refused",
-      keyless.status == 400 && free.status == 400 && negOrder.status == 400 && missing.status == 404),
+    ("payments web: an order without a key, of a negative id, for nothing or for less is refused, and a negative id is no order",
+      keyless.status == 400 && free.status == 400 && negOrder.status == 400 && negAmount.status == 400
+        && missing.status == 404 && negMissing.status == 404),
     ("payments web: a webhook with another secret, too late, or too far in the future pays nothing",
       forged.status == 400 && late.status == 400 && future.status == 400
         && said before == (200, statusJson "placed") && said unpaid == (200, statusJson "placed")),
@@ -124,14 +119,15 @@ def webTests : List (String × Bool) :=
         == [.fatal "400 x", .fatal "428 x", .retry "429 x", .fatal "430 x", .fatal "499 x"]),
     ("payments: a 429 before the last attempt leaves the charge due again, one at the last fails it, each with its note",
       let job (attempts : Int64) : Job Charge :=
-        { id := 1, key := chargeKey 1, work := ⟨1, 500, 0⟩, due_ms := 0, status := .pending, attempts, lease := 1 }
+        { id := 1, key := chargeKey 1, work := ⟨1, ⟨500, by decide⟩, 0⟩, due_ms := 0, status := .pending, attempts, lease := 1 }
       let after (attempts : Int64) (a : Stripe.Answer) := config.jobs.finished 0 (job attempts) (classify a)
       (after 1 (.rejected 429 "rate_limit")).status == .pending && (after 1 (.rejected 429 "rate_limit")).note == "429 rate_limit"
         && (after 2 (.rejected 429 "rate_limit")).status == .failed && (after 2 (.rejected 429 "rate_limit")).note == "429 rate_limit"
         && (after 1 (.rejected 401 "invalid_request_error")).status == .failed
         && (after 1 (.rejected 401 "invalid_request_error")).note == "401 invalid_request_error"),
     ("payments: a webhook about the payment the shop made for a charge names that charge, and another shop's none",
-      [(1, 500), (-7, 1), (9007199254740993, 99999999)].all fun ((order, amount) : Int64 × Int64) =>
+      ([(1, ⟨500, by decide⟩), (-7, ⟨1, by decide⟩), (9007199254740993, ⟨99999999, by decide⟩)]
+          : List (Int64 × Amount)).all fun (order, amount) =>
         let c := config.create ⟨order, amount, 1764400000000⟩
         config.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩
             == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
@@ -151,11 +147,11 @@ def enqueueErrorTests : List (String × Bool) :=
     | .error e' => e' == e
     | .ok _ => false
   let strayCharge := after
-    (charges.enqueueWithId { id := 5, key := "stray", work := ⟨9, 1, 0⟩, due_ms := 0 } (chargeError 5))
+    (charges.enqueueWithId { id := 5, key := "stray", work := ⟨9, ⟨1, by decide⟩, 0⟩, due_ms := 0 } (chargeError 5))
     ShopDb.empty
-  let status (e : ShopError) := (Web.onOutcome (.error e)).status
+  let status (e : ShopError) := (Web.Said.error e).response.status
   [ ("payments: an order whose charge id another job holds aborts as a charge taken",
-      aborts (ran (addOrder 0 5 100) strayCharge) (.chargeTaken 5)),
+      aborts (ran (addOrder 0 ⟨5, by decide⟩ ⟨100, by decide⟩) strayCharge) (.chargeTaken 5)),
     ("payments: a charge with no headroom is a job too large, and an id taken a charge taken",
       chargeError 5 .noHeadroom == .jobTooLarge && chargeError 5 .idTaken == .chargeTaken 5),
     ("payments web: a charge taken is a 409 and a job too large a 422",
@@ -164,17 +160,13 @@ def enqueueErrorTests : List (String × Bool) :=
 /-! ## `Loopback` and the server answer alike -/
 
 def parityRequests : List Request :=
-  let order (id amount : Int64) (headers : List (String × String)) : Request :=
-    { method := .post, path := ["orders"]
-      headers := ("content-type", "application/json") :: headers
-      body := (ToJson.toJson (Web.PlaceOrderBody.mk id amount)).compress.toUTF8 }
-  [ order 1 500 [("idempotency-key", "k1")],
-    order 1 500 [("idempotency-key", "k1")],
-    order 1 999 [("idempotency-key", "k1")],
-    order 1 500 [("idempotency-key", "k2")],
-    order 3 500 [],
-    { method := .get, path := ["orders", "1"] },
-    { method := .get, path := ["orders", "3"] },
+  [ placeRequest "k1" 1 500,
+    placeRequest "k1" 1 500,
+    placeRequest "k1" 1 999,
+    placeRequest "k2" 1 500,
+    placeRequest none 3 500,
+    statusRequest 1,
+    statusRequest 3,
     hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩),
     { method := .get, path := ["missing"] } ]
 
@@ -197,18 +189,29 @@ structure Deployment where
   config : Shop.Config
   stripe : Stripe.Account
   server : ServerConfig
-  poll_ms : Nat
 
 def deployment (stripe : Fake) : Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 1000, backoff_ms := 50, backoff_max_ms := 200 }
-                attempt_ms := 300, method := "pm_usBankAccount_processing", name := ⟨"test", by decide⟩ }
-    stripe := stripe.account, server := { port := 0 }, poll_ms := 50 }
+                attempt_ms := 300, poll_ms := 50, method := "pm_usBankAccount_processing"
+                name := ⟨"test", by decide⟩ }
+    stripe := stripe.account, server := { port := 0 } }
+
+/-- `store`, counting in `rounds` each round of a worker's that commits (`jobs.claim`). -/
+def countingRounds (store : Db.Store ShopDb ShopError) (rounds : IO.Ref Nat) : Db.Store ShopDb ShopError :=
+  { store with onRunner := { store.onRunner with
+      txn := fun id moment c onDone => store.onRunner.txn id moment c fun o => do
+        if c.1 == "jobs.claim" && o matches .ok _ then rounds.modify (· + 1)
+        onDone o } }
 
 open Std.Async in
 structure StartedShop where
   db : Postgres.Database
   running : Running
-  getOrder : Int64 → Async (Option Shop.Order)
+  getOrder : OrderId → Async (Option Shop.Order)
+  /-- The job of the charge of an order, if it is there and reads. -/
+  getCharge : Int64 → Async (Option (Job Charge))
+  /-- The worker's rounds committed since the shop started. -/
+  rounds : IO.Ref Nat
 
 open Std.Async in
 def startShop (pg : Postgres.Client.Config) (d : Deployment) :
@@ -221,15 +224,22 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
   unless problems.isEmpty do
     db.close
     return .error s!"prepareSchema failed: {problems}"
-  let store := db.store ShopDb ShopError
-  let running ← App.start (Shop.spec d.config d.poll_ms)
+  let rounds ← IO.mkRef 0
+  let store := countingRounds (db.store ShopDb ShopError) rounds
+  let running ← App.start (Shop.spec d.config)
     (Web.router d.config settings) store d.server
-    (workers := Serve.workers d.config d.stripe (poll_ms := d.poll_ms))
-  let getOrder (id : Int64) : Async (Option Shop.Order) := do
+    (workers := Serve.workers d.config d.stripe)
+  let getOrder (id : OrderId) : Async (Option Shop.Order) := do
     match ← store.query "query" (← Moment.read) (orderQuery id) with
     | .ok o => return o
     | _ => return none
-  return .ok { db, running, getOrder }
+  let getCharge (id : Int64) : Async (Option (Job Charge)) := do
+    let q : QueryM ShopDb ShopError (Option (Job Charge)) := do
+      return (← ShopDb.chargesRef.get id).bind charges.decodeJobRow
+    match ← store.query "query" (← Moment.read) q with
+    | .ok s => return s
+    | _ => return none
+  return .ok { db, running, getOrder, getCharge, rounds }
 
 open Std.Async in
 def flow (pg : Postgres.Client.Config) (stripe : Fake) :
@@ -242,29 +252,28 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     let answer := (← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }).toOption
     return (Lanes.Testing.status answer, Lanes.Testing.text answer)
   let placeAt (port : UInt16) (key : String) (order amount : Int64) : Async (Nat × String) :=
-    askAt port { method := .post, path := ["orders"]
-                 headers := [("idempotency-key", key), ("content-type", "application/json")]
-                 body := (ToJson.toJson (Web.PlaceOrderBody.mk order amount)).compress.toUTF8 }
+    askAt port (placeRequest key order amount)
   let ask := askAt port
   let place := placeAt port
-  let status (order : Nat) : Async (Nat × String) := ask { method := .get, path := ["orders", toString order] }
+  let status (order : Int64) : Async (Nat × String) := ask (statusRequest order)
   let orderOf (i : Intent) : Option Int64 :=
     (d.config.hook? ⟨i.id, i.status, i.create.amount, i.create.metadata⟩).map (·.params.order)
-  let charged (order : Int64) (amount : Int64) : Async Nat :=
+  let charged (order : Int64) (amount : Nat) : Async Nat :=
     return ((← stripe.intents).filter fun i =>
-      orderOf i == some order && i.create.amount == amount.toNatClampNeg).length
-  let once (order : Int64) (amount : Int64) : Async Bool :=
+      orderOf i == some order && i.create.amount == amount).length
+  let once (order : Int64) (amount : Nat) : Async Bool :=
     Lanes.Testing.waitFor 8000 (every_ms := 20) do return (← charged order amount) == 1
   let tell (id : String) (to : Payments.Status) : Async (Nat × String) := do
     let some body ← stripe.move id to | return (0, "the fake does not move the payment so")
-    ask (webhook settings.webhookSecret ((← Lanes.Clock.wallMs) / 1000) ["stripe", "webhook"] body)
+    ask (webhook settings.webhookSecret ((← Lanes.Clock.wallMs) / 1000)
+      (Web.Routes.stripeWebhook.path.print ()) body)
   let placed ← place "k1" 1 500
   let again ← place "k1" 1 500
   let mismatch ← place "k1" 1 999
   let charged1 ← once 1 500
   -- Lease-fenced `onChargeAnswered` persists Stripe's actual `pi_1` id on `orders` before any webhook arrives.
   let chargeRecorded ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
-    match ← first.getOrder 1 with
+    match ← first.getOrder ⟨1, by decide⟩ with
     | some o => return o.stripeChargeId == some "pi_1"
     | none => return false
   let waiting ← status 1
@@ -281,24 +290,31 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let charged3 ← once 3 900
   let declined ← tell "pi_2" .requiresPaymentMethod
   let order2 ← status 2
+  -- Every charge recorded done: no round can claim one again.
+  let allDone ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
+    return (← [1, 2, 3].allM fun id => return ((← first.getCharge id).map (·.status)) == some .done)
+  let jobs ← [1, 2, 3].mapM first.getCharge
   first.running.stop
   first.db.close
   let keys ← stripe.keys
   let .ok again2 ← startShop pg d
     | return [("payments on postgres: the shop starts again", false)]
-  -- Time for a charge that must not happen.
-  Std.Async.sleep 400
+  -- A round of the restarted worker committed. A claim changes the row of each job it takes in
+  -- its own transaction, so every job as it was means no attempt was started, and none will be.
+  let polled ← Lanes.Testing.waitFor 8000 (every_ms := 20) do return (← again2.rounds.get) ≥ 1
+  let unclaimed := (← [1, 2, 3].mapM again2.getCharge) == jobs
   let port2 := again2.running.port
-  let after ← askAt port2 { method := .get, path := ["orders", "1"] }
+  let after ← askAt port2 (statusRequest 1)
   again2.running.stop
   again2.db.close
-  let restarted := (← stripe.keys).length == keys.length
+  let restarted := allDone && polled && unclaimed && (← stripe.keys).length == keys.length
   let .ok old ← startShop pg { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
     | return [("payments on postgres: the shop starts a third time", false)]
   let port3 := old.running.port
   let late ← placeAt port3 "k4" 4 300
-  -- Time for a charge that must not be sent.
-  Std.Async.sleep 400
+  -- The charge given up past its key's time fails at once, unsent.
+  let gaveUp ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
+    return ((← old.getCharge 4).map (·.status)) == some .failed
   old.running.stop
   old.db.close
   let intents ← stripe.intents
@@ -319,7 +335,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     ("payments on postgres: after a restart the orders are as they were and nothing is charged again",
       after == (200, statusJson "paid") && restarted),
     ("payments on postgres: a charge past its key's time is not sent",
-      late == (200, statusJson "placed") && (← stripe.keys).length == keys.length) ]
+      late == (200, statusJson "placed") && gaveUp && (← stripe.keys).length == keys.length) ]
 
 /-- The pinned migrations make the declared tables and compile to PostgreSQL and SQLite DDL. -/
 def migrationsDeclared : Bool :=
@@ -363,25 +379,22 @@ def live : IO (List (String × Bool)) := do
 
 /-! ## Operational modes: `App.withStore` CLI and `--worker-only` -/
 
+/-- The CLI and the worker-only binary in turn on one SQLite file, which `Main` links, beside a
+fake Stripe. -/
 def opsTests : IO (List (String × Bool)) := do
-  let mem ← Db.Memory.Database.new (migrations := migrations)
+  let dir ← IO.FS.createTempDir
   try
-    let .ok () ← mem.declareSchema ShopDb.schema
-      | return [("payments ops: memory schema declared", false)]
-    let sharedBackend : App.LinkedStore ShopDb ShopError :=
-      { serves := .postgres
-        named := fun _ => pure true
-        naming := "shared-memory"
-        withOpened := fun _ _ _ liveTables _ _ body =>
-          .ok <$> body (mem.store ShopDb ShopError liveTables) { listen := mem.listen } }
+    let path := (dir / "payments_ops.db").toString
     let env : App.EnvConfig :=
       { host := "127.0.0.1", origin := some "http://127.0.0.1"
         idle_ms := 10000, drain_ms := 1000
-        database := some (Secret.mk "shared-memory"), liveKey := none }
+        database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
     let stripe ← Lanes.block (Fake.start (hold_ms := 400))
     try
-      let cfg := Serve.appConfig config stripe.account settings
-        (stores := [sharedBackend]) (env := some env) (poll_ms := 20)
+      -- Two charges a round, as the service model's one-a-round config does not exercise.
+      let cfg := Serve.appConfig { config with jobs := { config.jobs with batch_max := 2 }, poll_ms := 20 }
+        stripe.account settings
+        (stores := [Sqlite.App.store]) (env := some env)
       let runOut (args : List String) : IO (UInt32 × List String) := do
         let lines ← IO.mkRef ([] : List String)
         let code ← Serve.run cfg args (fun s => lines.modify (· ++ [s]))
@@ -389,7 +402,18 @@ def opsTests : IO (List (String × Bool)) := do
       let (cPlace, outPlace) ← runOut ["cli", "place", "k_cli", "10", "1200"]
       let (cStatus, outStatus) ← runOut ["cli", "status", "10"]
       let (cMissing, outMissing) ← runOut ["cli", "status", "999"]
+      let (cNegative, outNegative) ← runOut ["cli", "status", "-1"]
+      let (cFree, outFree) ← runOut ["cli", "place", "k_free", "11", "0"]
       let (cBad, _) ← runOut ["cli", "unknown"]
+      -- Whether order 10 carries its charge's id: what only a charge recorded done with Stripe's
+      -- answer leaves, never a finish that records a retry. Read through the sealed store handle.
+      let charged : IO Bool := do
+        let saved ← IO.mkRef false
+        discard <| App.withStore cfg [] fun client => do
+          if let .ok (some o) ← client.query (orderQuery ⟨10, by decide⟩) then
+            saved.set o.stripeChargeId.isSome
+          return 0
+        saved.get
       let workerCheckRef ← IO.mkRef (false, false, false)
       let workerExit ← Serve.run
         { cfg with
@@ -398,29 +422,26 @@ def opsTests : IO (List (String × Bool)) := do
             let ready ← Client.fetch srv.port { method := .get, path := ["readyz"] }
             let health ← Client.fetch srv.port { method := .get, path := ["healthz"] }
             let metrics ← Client.fetch srv.port { method := .get, path := ["metrics"] }
-            let pubOrder ← Client.fetch srv.port { method := .get, path := ["orders", "10"] }
-            let store := mem.store ShopDb ShopError
-            let chargedOk ← Lanes.block <| Lanes.Testing.waitFor 5000 (every_ms := 20) do
-              match ← store.query "q" (← Moment.read) (orderQuery 10) with
-              | .ok (some o) => return o.stripeChargeId.isSome
-              | _ => return false
-            let opsOk := ready.status == 200 && health.status == 200 && metrics.status == 200
-            let pub404 := pubOrder.status == 404
-            workerCheckRef.set (opsOk, pub404, chargedOk)
+            let pubOrder ← Client.fetch srv.port (statusRequest 10)
+            let chargedOk ← Lanes.block <| Lanes.Testing.waitFor 8000 (every_ms := 100) charged
+            workerCheckRef.set (ready.status == 200 && health.status == 200 && metrics.status == 200,
+              pubOrder.status == 404, chargedOk)
             Lanes.block srv.stop }
         ["--worker-only", "0"]
       let (opsOk, pub404, chargedOk) ← workerCheckRef.get
       let intents ← Lanes.block stripe.intents
       return [
-        ("payments cli: App.withStore runs place and status, and refuses bad args",
+        ("payments cli: App.withStore runs place and status, says what HTTP says, and refuses bad args",
           cPlace == 0 && outPlace == ["placed"]
             && cStatus == 0 && outStatus == ["placed"]
             && cMissing == 1 && outMissing == ["no such order"]
+            && cNegative == 1 && outNegative == ["no such order"]
+            && cFree == 2 && outFree.length == 1
             && cBad == 2),
         ("payments worker-only: serves ops endpoints, answers 404 on public routes, and drains outbox",
           workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1) ]
     finally Lanes.block stripe.stop
-  finally mem.close
+  finally IO.FS.removeDirAll dir
 
 def main (args : List String) : IO UInt32 := do
   if args.contains "--large" then

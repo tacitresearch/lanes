@@ -126,13 +126,14 @@ private theorem onChargeAnswered_preserves_all (j : Job Charge) (a : Stripe.Answ
       dsimp only
       exact replace_orders_stepPost hInv hget (hInv.2.2 j.work.order o hget) (fun hp => ⟨hp, rfl⟩)
 
-private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment) (db : ShopDb)
+private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amount : Amount)
+    (m : Moment) (db : ShopDb)
     (hInv : ShopInv db) :
     (addOrder now_ms order amount).wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
   unfold addOrder
   db_wp
-  cases hget : db.orders.get order with
+  cases hget : db.orders.get order.val with
   | some _ => db_wp; exact stepPost_refl ⟨hK, hC, hO⟩
   | none =>
     db_wp [TableMap.insert_of_get_none hget, true_implies,
@@ -141,14 +142,14 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
     intro jNew rNew _ hcon
     db_wp [charges_ref]
     rw [TableMap.insert_of_get_none (by simpa [TableMap.contains] using hcon)]
-    have hgetChNone : db.charges.get order = none := by
-      cases hg : db.charges.get order with
+    have hgetChNone : db.charges.get order.val = none := by
+      cases hg : db.charges.get order.val with
       | none => rfl
       | some _ => simp [TableMap.contains, hg] at hcon
     refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
     · intro id r hg
       rw [TableMap.get_upsert] at hg
-      by_cases heq : id = order
+      by_cases heq : id = order.val
       · subst heq
         simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hg; subst hg
         refine ⟨rfl, fun j hj => ?_⟩
@@ -158,7 +159,7 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
         exact hK id r hg
     · intro id o hg
       rw [TableMap.get_upsert] at hg
-      by_cases heq : id = order
+      by_cases heq : id = order.val
       · subst heq
         exact ⟨rNew, jNew, by simp [rNew], charges.decodeJobRow_encodeJobRow jNew, rfl, rfl⟩
       · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hg
@@ -167,22 +168,22 @@ private theorem addOrder_preserves_all (now_ms order amount : Int64) (m : Moment
         rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr heq, hcg]
     · intro id o hg
       rw [TableMap.get_upsert] at hg
-      by_cases heq : id = order
+      by_cases heq : id = order.val
       · subst heq
         simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hg; subst hg
         rfl
       · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hg
         exact hO id o hg
     · intro run work ⟨r₀, j₀, hcg, hdec, hid, hwork, hruns⟩
-      have hne : run.job ≠ order := fun h => by rw [h, hgetChNone] at hcg; cases hcg
+      have hne : run.job ≠ order.val := fun h => by rw [h, hgetChNone] at hcg; cases hcg
       refine ⟨r₀, j₀, ?_, hdec, hid, hwork, hruns⟩
       rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hne, hcg]
     · intro id o hg hp
-      have hne : id ≠ order := fun h => by rw [h, hget] at hg; cases hg
+      have hne : id ≠ order.val := fun h => by rw [h, hget] at hg; cases hg
       refine ⟨o, ?_, hp, rfl⟩
       rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hne, hg]
 
-private theorem placeOrder_preserves_all (key : String) (order amount : Int64)
+private theorem placeOrder_preserves_all (key : String) (order : OrderId) (amount : Amount)
     (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
     (placeOrder key order amount).wp (fun _ db' => StepPost db db') m db := by
   unfold placeOrder
@@ -196,7 +197,7 @@ private theorem placeOrder_preserves_all (key : String) (order amount : Int64)
   simp only [placed_ref, DbM.pure_eq, DbM.wp_pure]
   exact hpost
 
-private theorem settle_some {o o' : Order} {amount : Int64} {status : Payments.Status}
+private theorem settle_some {o o' : Order} {amount : Amount} {status : Payments.Status}
     {intentId : Option String} (h : settle o amount status intentId = some o') :
     o'.id = o.id ∧ o.status ≠ .paid := by
   unfold settle at h
@@ -230,13 +231,9 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
       exact stepPost_refl hInv
     | some o' =>
       dsimp only
-      rw [DbM.bind_eq, DbM.wp_bind]
       obtain ⟨hid, hnotpaid⟩ := settle_some hset
-      refine DbM.wp_mono (replace_orders_stepPost hInv hget (hid.trans (hInv.2.2 _ _ hget))
-        (fun hp => absurd hp hnotpaid)) ?_
-      intro _ _ hpost
-      rw [DbM.pure_eq, DbM.wp_pure]
-      exact hpost
+      exact replace_orders_stepPost hInv hget (hid.trans (hInv.2.2 _ _ hget))
+        (fun hp => absurd hp hnotpaid)
 
 /-- **Every router or CLI command of the shop keeps its invariant, every charge, and paid orders.** -/
 private theorem cmdHandler_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)

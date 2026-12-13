@@ -32,10 +32,10 @@ that forgets them, see `Shop.Expiry.charged_at_most_once`. -/
 theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     [LawfulBEq (F ⊕ Lease.Of Charge)] (config : Config)
     (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-    (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) (workers : Nat)
-    (answers : Held → Nat → List Stripe.Answer) (todo : List F)
-    (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
-    (idleRounds : Bool) (tasks_max : Nat) :
+    (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) {workers : Nat}
+    {answers : Held → Nat → List Stripe.Answer} {todo : List F}
+    {events : Held → List (Event × List F)} {faults : Service.Faults} {maxDeliveries : Nat}
+    {idleRounds : Bool} {tasks_max : Nat} :
     (Service.model (service config front workers answers todo events faults maxDeliveries
       idleRounds tasks_max)).toSpec.Invariant fun s =>
       ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 := by
