@@ -33,11 +33,11 @@ def profileQuery (n : String) (cursor? : Option TimelineCursor := none) :
     QueryM RookeryDb RookeryError (Option Member × List Post) :=
   DbM.both (RookeryDb.membersRef.get n) (postsOf config n cursor?)
 
-/-- Whether `viewer` follows `n`; no one does when no one is logged in. -/
-def followsQuery (viewer : Option String) (n : String) : QueryM RookeryDb RookeryError Bool :=
+/-- `viewer`'s follow row of `n`, if they follow `n`; none when no one is logged in. -/
+def followsQuery (viewer : Option String) (n : String) : QueryM RookeryDb RookeryError (Option Follow) :=
   match viewer with
-  | none => return false
-  | some v => return (← RookeryDb.followsRef.get (v, n)).isSome
+  | none => return none
+  | some v => RookeryDb.followsRef.get (v, n)
 
 /-- Reads the session with `holder`, which leaves its row as it was. -/
 def watchTimelineQuery (at_s : Int64) (n : String) (sid : Int64)

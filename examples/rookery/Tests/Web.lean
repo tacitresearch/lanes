@@ -229,6 +229,11 @@ def tests : List (String × Bool) :=
         && !contains notFollowing.body ">Unfollow<"
         && following.status == 200 && contains following.body ">Unfollow<"
         && !contains following.body ">Follow<"),
+    ("aborts: only a stale hash and a taken id are transient (answered as a store failure); each other has its own status",
+      [RookeryError.staleHash, .idCollision].all (·.transient)
+        && ([RookeryError.badToken, .staleSeq, .reusedSeq, .nameTaken, .accountsFull, .locked].map
+          fun e => (e.transient, e.status)) == [(false, 401), (false, 409), (false, 422), (false, 409),
+            (false, 503), (false, 429)]),
     ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
       check settings salt salt_size "longenough" (some stored) == .right stored none
         && check settings salt salt_size "wrong one" (some stored) == .wrong (some stored)

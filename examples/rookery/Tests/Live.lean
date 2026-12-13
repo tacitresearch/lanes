@@ -145,12 +145,16 @@ def secrets : Array (String × Option String) :=
   #[("ROOKERY_KEY", some "rookery-live-test-key, thirty-two bytes or more"),
     ("ROOKERY_PEPPER", some "rookery-live-test-pepper, thirty-two bytes or more")]
 
+/-- `rookery` on the server `pg` names, as the test reaches it: its address, user, database,
+password and TLS mode. -/
 def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000)
     (lockout_s : Nat := 300) : Async (Option (Process × UInt16 × String)) :=
   startProc #["0"]
-    (secrets ++ #[("PGHOST", some pg.host), ("PGPORT", some (toString pg.port)),
+    (secrets ++ #[("DATABASE_URL", none), ("PGHOST", some pg.host), ("PGPORT", some (toString pg.port)),
       ("PGUSER", some pg.conn.user), ("PGDATABASE", some pg.conn.database),
-      ("PGSSLMODE", some "disable"), ("PGPASSWORD", none), ("ROOKERY_ORIGIN", some origin),
+      ("PGSSLMODE", some (match pg.sslmode with
+        | .disable => "disable" | .verifyCa => "verify-ca" | .verifyFull => "verify-full")),
+      ("PGPASSWORD", pg.conn.password.map (·.reveal)), ("ROOKERY_ORIGIN", some origin),
       ("ROOKERY_ARGON2_MEM_KIB", some (toString mem_kib)), ("ROOKERY_POSTS_PER_WINDOW", some "2"),
       ("ROOKERY_LOCKOUT_S", some (toString lockout_s))])
 

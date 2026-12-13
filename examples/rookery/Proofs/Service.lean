@@ -130,7 +130,7 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
         exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
       · rcases o with _ | e | _ | _
         all_goals (try cases e)
-        all_goals simp [Http.HandlerM.ofOutcome, Web.signedUp, Db.Workflow.Of.map]
+        all_goals simp [Http.HandlerM.ofOutcome, Web.signedUp, Web.answerAbort, RookeryError.transient, Db.Workflow.Of.map]
 
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
 stored hash, as the endpoint runs it under any error formatter, it commits on a database where
@@ -155,6 +155,6 @@ theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArra
     exact hread.trans (check_stored ctx.env.settings salt.val salt.property password stored).1
   · rcases o with ⟨_ | _⟩ | e | _ | _
     all_goals (try cases e)
-    all_goals simp [Http.HandlerM.ofOutcome, Web.loggedIn, Db.Workflow.Of.map]
+    all_goals simp [Http.HandlerM.ofOutcome, Web.loggedIn, Web.answerAbort, RookeryError.transient, Db.Workflow.Of.map]
 
 end Rookery

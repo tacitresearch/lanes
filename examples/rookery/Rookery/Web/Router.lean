@@ -54,14 +54,6 @@ def parseApiChange (r : Http.Request) (op : Change → Option Action) :
 
 /-! ## Answers: PRG with a flash notice for the browser, JSON for the API -/
 
-/-- The value of a store call, with an abort the handler does not answer itself answered as the
-sub-router answers a store that failed (`503`, its `formatError`): an aborted transaction changed
-nothing. -/
-def orFail {Cmd' : Type → Type} {C A α : Type} :
-    Except RookeryError α → HandlerM.Of RookeryDb RookeryError Cmd' C A α
-  | .ok a => pure a
-  | .error _ => HandlerM.fail .failed
-
 def prgNotice (ctx : Ctx AppEnv) (target : String) (msg : String)
     (isError : Bool := false) : Http.Response :=
   let s := ctx.env.settings
@@ -118,14 +110,23 @@ def encodeActJson : ActReply → Http.Response
   | .noSuchAccount => Http.Response.jsonError "no such account" 404
   | .notYours => Http.Response.jsonError "the account has no post with that id" 404
 
-def encodeApiError : RookeryError → Http.Response
-  | .badToken => Http.Response.jsonError "a token is missing or does not verify" 401
-  | .staleSeq => Http.Response.jsonError "a request with a later seq was already acted on" 409
-  | .reusedSeq => Http.Response.jsonError "this seq was already used for another request" 422
-  | .nameTaken => Http.Response.jsonError "that name is taken" 409
-  | .accountsFull => Http.Response.jsonError "no more accounts can be made" 503
-  | .locked => Http.Response.jsonError "account is locked" 429
-  | .staleHash | .idCollision => Http.Response.jsonError "temporary conflict; try again" 503
+def encodeApiError (e : RookeryError) : Http.Response :=
+  Http.Response.jsonError e.message e.status
+
+/-- An abort a browser handler does not answer itself. A transient one is answered as the
+sub-router answers a store that failed (`503`, its `formatError`): it changed nothing, and a retry
+may pass. Any other is answered with its own status and text, since a retry would meet it again. -/
+def answerAbort {Cmd' : Type → Type} {C A : Type} (e : RookeryError) :
+    HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response :=
+  if e.transient then HandlerM.fail .failed
+  else return Http.Response.text (e.message ++ "\n") e.status
+
+/-- Go on with the value of a store call, or answer its abort (`answerAbort`). -/
+def orAnswer {Cmd' : Type → Type} {C A α : Type}
+    (k : α → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response) :
+    Except RookeryError α → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response
+  | .ok a => k a
+  | .error e => answerAbort e
 
 /-! ## Route policies -/
 
@@ -143,7 +144,7 @@ def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
   | .error .nameTaken => return page (LoginPage (some (Error "That name is taken.")) csrf) 409
   | .error .accountsFull =>
     return page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
-  | .error _ => HandlerM.fail .failed
+  | .error e => answerAbort e
 
 def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
@@ -167,7 +168,7 @@ def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
   | .ok .refused => return page (LoginPage (some (Error "Wrong name or password.")) csrf) 401
   | .error .locked =>
     return page (LoginPage (some (Error "Too many failed log-ins. Try again later.")) csrf) 429
-  | .error _ => HandlerM.fail .failed
+  | .error e => answerAbort e
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (password : String)
@@ -182,7 +183,7 @@ def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => return page (LoginPage (some (Error msg)) csrf) 400
   | .ok (name, password) => do
-    logInAgainst ctx csrf name password (← orFail (← HandlerM.query (storedHashQuery name.val)))
+    orAnswer (logInAgainst ctx csrf name password) (← HandlerM.query (storedHashQuery name.val))
 
 /-! ## The browser's handlers -/
 
@@ -195,8 +196,7 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
   | some me =>
     HandlerM.live
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
-      (Routes.timelineLive.link ()) fun res tok? => do
-      match ← orFail res with
+      (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer fun
       | some posts => return page (HomePage me.csrfToken me.user.name posts r.flash tok?)
       | none =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
@@ -205,19 +205,20 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
 def logOut (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
   let s := r.env.settings
-  if ← orFail (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) then
-    return Flash.set s.keys s.flash r.arrived_s "Logged out."
-      ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
-  else return sessionGone s
+  (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAnswer fun
+    | true =>
+      return Flash.set s.keys s.flash r.arrived_s "Logged out."
+        ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
+    | false => return sessionGone s
 
 def newToken (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
   let s := r.env.settings
-  match ← orFail (← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩) with
-  | some gen =>
-    return prgNotice r (Routes.home.link ())
-      s!"Authorization: Bearer {apiToken s r.me.user.name gen r.arrived_s}"
-  | none => return sessionGone s
+  (← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩) |> orAnswer fun
+    | some gen =>
+      return prgNotice r (Routes.home.link ())
+        s!"Authorization: Bearer {apiToken s r.me.user.name gen r.arrived_s}"
+    | none => return sessionGone s
 
 /-- A browser's action on its own account, from the form `form` reads. -/
 def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
@@ -225,9 +226,9 @@ def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
   match Form.runFirst form r.request with
   | .error msg => return prgNotice r (Routes.home.link ()) msg true
   | .ok op =>
-    match ← orFail (← HandlerM.cmd ⟨r.me.user.name, .web r.now_s r.me.user.session op⟩) with
-    | some reply => return encodeActPrg r reply
-    | none => return sessionGone r.env.settings
+    (← HandlerM.cmd ⟨r.me.user.name, .web r.now_s r.me.user.session op⟩) |> orAnswer fun
+      | some reply => return encodeActPrg r reply
+      | none => return sessionGone r.env.settings
 
 def olderLink (config : Config) (whom : Slug) (posts : List Post) : Option String :=
   if posts.length < config.timelineMax then none
@@ -240,30 +241,31 @@ def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
   match Name.ofString? r.captures.text with
   | none => return page (ProfilePage r.captures [] who) 404
   | some name =>
-    let ((_, posts), following) ← orFail (← HandlerM.query (DbM.both
-      (profileQuery r.env.config name.val r.params)
-      (followsQuery (r.me.map (·.user.name.val)) name.val)))
-    return page (ProfilePage r.captures posts who following (olderLink r.env.config r.captures posts))
+    (← HandlerM.query (DbM.both (profileQuery r.env.config name.val r.params)
+        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun ((_, posts), row) =>
+      let change : FollowChange := if row.isSome then .unfollow else .follow
+      return page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts))
 
 def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
-  let res ← orFail (← HandlerM.query
-    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params))
-  return renderTimelineFragment r.env.settings (viewer r.me) res
+  (← HandlerM.query
+    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
+    orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
 
 def timelineLive (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response :=
   HandlerM.live
     (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
     (Routes.timelineLive.link ())
-    fun res _ => return renderTimelineFragment r.env.settings (viewer r.me) (← orFail res)
+    fun res _ => res |> orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
 
 def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match Name.ofString? r.captures.text with
   | none => return fragment <p>"No such account."</p>
   | some name =>
-    return fragment (Feed (← orFail (← HandlerM.query (postsOf r.env.config name.val r.params))))
+    (← HandlerM.query (postsOf r.env.config name.val r.params)) |> orAnswer fun posts =>
+      return fragment (Feed posts)
 
 def browserSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=

@@ -233,9 +233,9 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> trivial,
+        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> trivial⟩
+        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     refine pure₁.runQuery_eq pure₂ _ _ ?_
     rw [DbM.both_runQuery, DbM.both_runQuery,
       profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn),
@@ -336,9 +336,9 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     obtain ⟨hsession, hsame⟩ := hsee me (hauth me rfl)
     dsimp only [Web.timelineHandle, AuthScheme.context_env, Web.browserSubRouter]
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        cases r <;> trivial,
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_)
-        fun r _ => by cases r <;> trivial⟩
+        fun r _ => by cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     exact pure₁.runQuery_eq pure₂ _ _ (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
@@ -368,9 +368,9 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     obtain ⟨hmember, hsame⟩ := hsee me (hauth me rfl)
     dsimp only [Web.apiTimelineHandle, AuthScheme.context_env, Web.apiSubRouter]
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        cases r <;> trivial,
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        cases r <;> trivial⟩
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     exact pure₁.runQuery_eq pure₂ _ _ (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
@@ -426,9 +426,9 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        cases r <;> trivial,
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        cases r <;> trivial⟩
+        cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     exact pure₁.runQuery_eq pure₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 end Rookery
