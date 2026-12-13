@@ -856,7 +856,8 @@ private theorem preflight?_none_of_ne_options (cfg : Option Cors.Config) (req : 
     have hbeq : (req.method == .options) = false := beq_eq_false_iff_ne.mpr hne
     simp [Cors.Config.preflight?, Cors.isPreflight, hbeq]
 
-private theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A) (req : Request)
+/-- No sub-router answers a CORS preflight to a request that is not `OPTIONS`. -/
+theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A) (req : Request)
     (hne : req.method ≠ .options) :
     router.subPreflight? req = none := by
   unfold Router.subPreflight?
@@ -1082,5 +1083,183 @@ theorem SubRouter.mount_subRouter {U Env Cred : Type} (sub : SubRouter S E Cmd U
   simp only [SubRouter.mount, List.mem_map] at hep
   obtain ⟨_, _, rfl⟩ := hep
   rfl
+
+/-! ## An endpoint of a router, without unfolding `SubRouter.mountEndpoint`
+
+Facts a proof about one application's router asks of its endpoints: which requests one can match,
+with which scheme it verifies and checks CSRF, and the routes that require a logged-in user as a
+check computed from the router. With these, a proof neither unfolds the mounting nor splits the
+endpoint list by position, so adding or reordering a route changes no proof. -/
+
+/-- Under the prefix `pre`, every path `Endpoint.stripPrefix pre` strips is accepted by the pattern
+of all paths under `pre`. -/
+theorem PathPat.accepts_prefixWild {pre path : List String}
+    (h : (Endpoint.stripPrefix pre path).isSome = true) :
+    (PathPat.prefixWild (pre.map .lit)).accepts path = true := by
+  obtain ⟨rest, hrest⟩ := Option.isSome_iff_exists.mp h
+  rw [(stripPrefix_eq_some pre path rest).mp hrest]
+  have hpre : ∀ pre : List String,
+      SegPat.acceptsPrefix (pre.map .lit) (pre ++ rest) = some rest := by
+    intro pre
+    induction pre with
+    | nil => rfl
+    | cons s pre ih => simp [SegPat.acceptsPrefix, SegPat.accepts, ih]
+  simp [PathPat.accepts, hpre]
+
+namespace MountedEndpoint
+
+/-- An endpoint matches only requests of its own method. -/
+theorem method_of_matchesReq {ep : MountedEndpoint S E Cmd C A} {req : Request}
+    (h : ep.matchesReq req = true) : req.method = ep.method :=
+  (ep.fitsPattern req h).1
+
+/-- An endpoint whose path pattern is `PathPat.disjoint` from `pat` matches no request whose path
+`pat` accepts: with `pat := .prefixWild (pre.map .lit)` (`PathPat.accepts_prefixWild`), no request
+under the prefix `pre`. -/
+theorem matchesReq_eq_false_of_disjoint {ep : MountedEndpoint S E Cmd C A} {pat : PathPat}
+    (hd : ep.pathPattern.disjoint pat = true) {req : Request} (hacc : pat.accepts req.path = true) :
+    ep.matchesReq req = false := by
+  cases hm : ep.matchesReq req with
+  | false => rfl
+  | true =>
+    rcases PathPat.disjoint_sound hd req.path with h | h
+    · rw [(ep.fitsPattern req hm).2] at h; cases h
+    · rw [hacc] at h; cases h
+
+end MountedEndpoint
+
+namespace SubRouter
+
+variable {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred)
+
+/-- An endpoint of a sub-router mounted in `Router.of subs` is one of the router's endpoints. -/
+theorem mountEndpoint_mem_of {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+    {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
+    {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
+    {e : Endpoint S E Cmd U Env C A} (hsub : sub.mount ∈ subs) (he : e ∈ sub.endpoints) :
+    sub.mountEndpoint e ∈
+      (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints :=
+  (Router.mem_of ..).mpr ⟨_, hsub, (SubRouter.mem_mount ..).mpr ⟨e, he, rfl⟩⟩
+
+/-- A mounted endpoint of `sub` matches only requests under `sub`'s prefix. -/
+theorem stripPrefix_of_matchesReq {e : Endpoint S E Cmd U Env C A} {req : Request}
+    (h : (sub.mountEndpoint e).matchesReq req = true) :
+    (Endpoint.stripPrefix sub.prefixSegs req.path).isSome = true := by
+  cases hs : Endpoint.stripPrefix sub.prefixSegs req.path with
+  | none => simp [hs] at h
+  | some _ => rfl
+
+/-- **A mounted endpoint issues the commands of its handler and no other**: when the handler's
+program holds `Allowed` as run under `sub`'s prefix as whoever `sub`'s scheme authenticates the
+request as, so does what the mounted endpoint runs. -/
+theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
+    {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hrun : (sub.mountEndpoint e).run cfg r = some eff)
+    (hfn : ∀ rest fn ctx auth',
+      Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
+      (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
+      e.match? { r with path := rest } = some fn →
+      RouteM.CommandsHold Allowed (fn sub.formatError ctx auth')) :
+    RouteM.CommandsHold Allowed eff := by
+  unfold SubRouter.mountEndpoint at hrun
+  simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
+  obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
+  exact RouteM.CommandsHold.mapResponse _
+    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ => by
+      split
+      · trivial
+      · exact hfn rest fn _ auth' hstrip hdb hm)
+
+/-- A mounted endpoint of `sub` verifies a request's credentials with `sub`'s scheme. -/
+@[simp] theorem verifyOk_mountEndpoint (e : Endpoint S E Cmd U Env C A) :
+    (sub.mountEndpoint e).verifyOk = sub.auth.verifyOk := rfl
+
+/-- What the endpoints of `sub` reached by a mutating method check: each such endpoint's policy,
+its own or the sub-router's default, has `csrf` on. A fact of the sub-router's data, computed
+(`by decide` or `rfl`), not proved endpoint by endpoint. -/
+def mutatingChecksCsrf : Bool :=
+  sub.endpoints.all fun e => !e.method.isMutating || ((e.policy.or sub.defaultPolicy).getD {}).csrf
+
+/-- **CSRF on a mutating request, for every endpoint of a sub-router.** When each endpoint of
+`sub` a mutating method reaches checks CSRF (`mutatingChecksCsrf`), a mutating request that one
+of them matches and that `sub`'s scheme refuses (`AuthScheme.checkCsrf`) fails that endpoint's
+check: the second case `Router.forall_mutating_routes` asks of each endpoint. -/
+theorem csrf_of_mem_mount (hcsrf : sub.mutatingChecksCsrf = true)
+    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ sub.mount.endpoints) {req : Request}
+    (hmut : req.method.isMutating = true) (hm : ep.matchesReq req = true)
+    (hfail : sub.auth.checkCsrf req (sub.auth.extract req) = false) :
+    ep.policy.csrf = true ∧ ep.csrfOk req = false := by
+  obtain ⟨e, he, rfl⟩ := (mem_mount sub ep).mp hep
+  have hmeth : req.method = e.method := MountedEndpoint.method_of_matchesReq hm
+  have hall := List.all_eq_true.mp hcsrf e he
+  rw [← hmeth, hmut] at hall
+  exact ⟨by simpa using hall, hfail⟩
+
+end SubRouter
+
+namespace AuthScheme
+
+variable {U Cred : Type} (scheme : AuthScheme S U E Cred)
+
+/-- The context a handler is given holds the request it answers. -/
+@[simp] theorem context_request {Env : Type} (proxy : TrustedProxyConfig) (req : Request)
+    (env : Env) : (scheme.context proxy req env).request = req := rfl
+
+/-- The context a handler is given holds its sub-router's environment. -/
+@[simp] theorem context_env {Env : Type} (proxy : TrustedProxyConfig) (req : Request) (env : Env) :
+    (scheme.context proxy req env).env = env := rfl
+
+/-- A scheme that resolves each credential to itself (`resolve := .pure some`, the default)
+authenticates a request as it extracts it. -/
+theorem authenticate_eq_extract {scheme : AuthScheme S U E U} (h : scheme.resolve = .pure some)
+    (req : Request) : scheme.authenticate req = scheme.extract req := by
+  unfold authenticate resolvePure
+  rw [h]
+  cases scheme.extract req with
+  | none => rfl
+  | some a => cases a; rfl
+
+/-- A request the scheme's `verify` refuses is not verified, whatever the scheme resolves. -/
+theorem verifyOk_of_verify_none {req : Request}
+    (h : scheme.verify (req.arrived_ms / 1000) req = none) : scheme.verifyOk req = false := by
+  unfold verifyOk verifyExtracted extract
+  rw [h]
+  cases scheme.resolve <;> rfl
+
+/-- Two requests the scheme's `verify` reads alike are verified alike: a scheme that reads only
+headers verifies a `HEAD` request as the `GET` it falls back to. -/
+theorem verifyOk_congr {r r' : Request}
+    (h : scheme.verify (r.arrived_ms / 1000) r = scheme.verify (r'.arrived_ms / 1000) r') :
+    scheme.verifyOk r = scheme.verifyOk r' := by
+  unfold verifyOk extract
+  rw [h]
+
+/-- Two requests the scheme's `verify` reads alike authenticate alike: a scheme that reads only
+headers authenticates a `HEAD` request as the `GET` it falls back to. -/
+theorem authenticate_congr {r r' : Request}
+    (h : scheme.verify (r.arrived_ms / 1000) r = scheme.verify (r'.arrived_ms / 1000) r') :
+    scheme.authenticate r = scheme.authenticate r' := by
+  unfold authenticate extract
+  rw [h]
+
+end AuthScheme
+
+namespace Router
+
+/-- **The routes that require a logged-in user, by name (`Router.auth_required_iff`).** When
+`router.requiresExactly names` computes `true`, an endpoint requires a logged-in user exactly when
+`names` lists its name. The check is computed from the router (`by decide` or `rfl`): adding or
+reordering a route changes no proof, and a new protected route changes `names` alone. -/
+theorem auth_required_iff (router : Router S E Cmd C A) (names : List String)
+    (h : router.requiresExactly names = true) :
+    ∀ ep ∈ router.endpoints, ep.auth = .required ↔ ep.name ∈ names := by
+  intro ep hep
+  have hall := List.all_eq_true.mp (Bool.and_eq_true_iff.mp h).1 ep hep
+  rw [← List.contains_iff_mem, ← beq_iff_eq (a := ep.auth)]
+  revert hall
+  cases ep.auth == .required <;> cases names.contains ep.name <;> decide
+
+end Router
 
 end Lanes.Http

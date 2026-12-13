@@ -217,6 +217,23 @@ def profileHandle
       return page (ProfilePage r.captures posts who (olderLink r.env.config r.captures posts))
     | .error _ => return unavailable
 
+def timelineHandle
+    (r : In BrowserUser AppEnv Unit (Option TimelineCursor) (.required (U := BrowserUser))) :
+    ReadHandlerM RookeryDb RookeryError Http.Response := do
+  let res ← HandlerM.query
+    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
+  return renderTimelineFragment r.env.settings (viewer r.me) res
+
+def profilePostsHandle
+    (r : In BrowserUser AppEnv Slug (Option TimelineCursor) (.anon (U := BrowserUser))) :
+    ReadHandlerM RookeryDb RookeryError Http.Response := do
+  match Name.ofString? r.captures.text with
+  | none => return fragment <p>"No such account."</p>
+  | some name =>
+    match ← HandlerM.query (postsOf r.env.config name.val r.params) with
+    | .ok posts => return fragment (Feed posts)
+    | .error _ => return unavailable
+
 def browserSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
   { name := "browser"
@@ -260,10 +277,7 @@ def browserSubRouter (config : Config) (s : Settings) :
           return prgNotice r (Routes.home.link ()) s!"Authorization: Bearer {tok}"
         | .ok none => return notLoggedIn.clearCookie (cookie s "")
         | .error _ => return unavailable,
-      .read "timeline" Routes.timeline .required fun r => do
-        let res ← HandlerM.query
-          (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-        return renderTimelineFragment r.env.settings (viewer r.me) res,
+      .read "timeline" Routes.timeline .required timelineHandle,
       .read "timeline-live" Routes.timelineLive .required fun r =>
         HandlerM.live
           (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
@@ -274,13 +288,7 @@ def browserSubRouter (config : Config) (s : Settings) :
       browserActionEndpoint "follow" Routes.follow (nameForm .follow),
       browserActionEndpoint "unfollow" Routes.unfollow (nameForm .unfollow),
       .read "profile" Routes.profile .optional profileHandle,
-      .read "profile-posts" Routes.profilePosts .anon fun r => do
-        match Name.ofString? r.captures.text with
-        | none => return fragment <p>"No such account."</p>
-        | some name =>
-          match ← HandlerM.query (postsOf r.env.config name.val r.params) with
-          | .ok posts => return fragment (Feed posts)
-          | .error _ => return unavailable
+      .read "profile-posts" Routes.profilePosts .anon profilePostsHandle
     ] }
 
 def apiMutationEndpoint (name : String)
@@ -295,6 +303,24 @@ def apiMutationEndpoint (name : String)
       | .ok reply => return encodeActJson reply
       | .error e => return encodeApiError e) (_hmethod := _hmethod)
 
+def apiTimelineHandle
+    (r : In BotUser AppEnv Unit (Option TimelineCursor) (.required (U := BotUser))) :
+    ReadHandlerM RookeryDb RookeryError Http.Response := do
+  match ← HandlerM.query
+      (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
+  | .ok posts => return feedJson posts
+  | .error e => return encodeApiError e
+
+def apiProfileHandle
+    (r : In BotUser AppEnv Slug (Option TimelineCursor) (.anon (U := BotUser))) :
+    ReadHandlerM RookeryDb RookeryError Http.Response := do
+  match Name.ofString? r.captures.text with
+  | none => return jsonError "no such account" 404
+  | some name =>
+    match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
+    | .ok (_, posts) => return feedJson posts
+    | .error e => return encodeApiError e
+
 def apiSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BotUser AppEnv where
   name := "api"
@@ -304,23 +330,13 @@ def apiSubRouter (config : Config) (s : Settings) :
   formatError := fun _ st msg => jsonError msg st
   env := { config, settings := s }
   endpoints := [
-    .read "api-timeline" Routes.apiTimeline .required fun r => do
-      match ← HandlerM.query
-          (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
-      | .ok posts => return feedJson posts
-      | .error e => return encodeApiError e,
+    .read "api-timeline" Routes.apiTimeline .required apiTimelineHandle,
     apiMutationEndpoint "api-post" Routes.apiPost (fun c => c.text.map .post),
     apiMutationEndpoint "api-delete" Routes.apiDelete (fun c =>
       c.id.bind fun id => if 0 ≤ id then some (.delete id) else none),
     apiMutationEndpoint "api-follow" Routes.apiFollow (fun c => c.name.map .follow),
     apiMutationEndpoint "api-unfollow" Routes.apiUnfollow (fun c => c.name.map .unfollow),
-    .read "api-profile" Routes.apiProfile .anon fun r => do
-      match Name.ofString? r.captures.text with
-      | none => return jsonError "no such account" 404
-      | some name =>
-        match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-        | .ok (_, posts) => return feedJson posts
-        | .error e => return encodeApiError e
+    .read "api-profile" Routes.apiProfile .anon apiProfileHandle
   ]
 
 def router (config : Config) (s : Settings) : Router :=
