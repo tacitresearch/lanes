@@ -1256,6 +1256,24 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.prepareRequest_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.prepareRequest_get
 
+/-- info: 'Lanes.Http.Router.lowercaseHeaders_lowercaseHeaders' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.lowercaseHeaders_lowercaseHeaders
+
+/-- info: 'Lanes.Http.Router.prepareRequest_lowercaseHeaders' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.prepareRequest_lowercaseHeaders
+
+/-- info: 'Lanes.Http.Router.normalizeReq_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.normalizeReq_strict
+
+/-- info: 'Lanes.Http.SubRouter.mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.mem_mount
+
+/-- info: 'Lanes.Http.Router.mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.mem_mount
+
+/-- info: 'Lanes.Http.Router.forall_mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.forall_mem_mount
+
 /-- info: 'Lanes.Http.Router.decide_of_findEndpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_of_findEndpoint
 
@@ -1289,6 +1307,12 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Loopback.withLiveQuery_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.withLiveQuery_congr
+
+/-- info: 'Lanes.Http.Router.route_endpoint_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.route_endpoint_mem
+
+/-- info: 'Lanes.Http.Loopback.send_eq_execProgram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.send_eq_execProgram
 
 -- Lanes.Web.Http.LiveWireSound
 /-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/

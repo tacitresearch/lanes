@@ -68,6 +68,84 @@ theorem prepareRequest_get (req : Request) (hm : req.method = .get) :
     rw [Form.overrideMethod_nonPost (by rw [hm']; decide), hm']
   exact ⟨hov, hp1, hq1, ha1⟩
 
+private theorem char_toLower_toLower (c : Char) : c.toLower.toLower = c.toLower := by
+  unfold Char.toLower
+  split
+  · rename_i h
+    split
+    · rename_i h2
+      exfalso
+      have h1 : c.val.toNat ≥ 65 ∧ c.val.toNat ≤ 90 := h
+      have hv : (c.val + ('a'.val - 'A'.val)).toNat = c.val.toNat + 32 := by
+        change (c.val.toNat + 32) % 4294967296 = c.val.toNat + 32; omega
+      have h2' : (c.val + ('a'.val - 'A'.val)).toNat ≤ 90 := h2.2
+      omega
+    · rfl
+  · rfl
+
+/-- Lowercasing the header names twice is lowercasing them once. -/
+@[simp] theorem lowercaseHeaders_lowercaseHeaders (req : Request) :
+    lowercaseHeaders (lowercaseHeaders req) = lowercaseHeaders req := by
+  have hstr : ∀ s : String, s.toLower.toLower = s.toLower := fun s =>
+    String.ext_iff.mpr (by
+      simp [String.toLower, String.toList_map, Function.comp_def, char_toLower_toLower])
+  simp [lowercaseHeaders, Function.comp_def, hstr]
+
+/-- A request whose header names the gate already lowercased (`Serving.enter`, `Loopback.send`) is
+prepared as the request it came from. -/
+@[simp] theorem prepareRequest_lowercaseHeaders (req : Request) :
+    prepareRequest (lowercaseHeaders req) = prepareRequest req := by
+  unfold prepareRequest
+  rw [lowercaseHeaders_lowercaseHeaders]
+
+/-- Under the strict trailing-slash policy, the default, a request is matched as it came. -/
+theorem normalizeReq_strict (router : Router S E Cmd C A) (req : Request)
+    (hstrict : router.trailingSlash = .strict := by rfl) : router.normalizeReq req = req := by
+  simp [normalizeReq, hstrict, TrailingSlashPolicy.normalize]
+
+/-- The endpoints of a mounted sub-router are its own, each erased by `SubRouter.mountEndpoint`. -/
+theorem _root_.Lanes.Http.SubRouter.mem_mount {U Env Cred : Type}
+    (sub : SubRouter S E Cmd U Env C A Cred) (mountKey : String)
+    (ep : MountedEndpoint S E Cmd C A) :
+    ep ∈ sub.mount mountKey ↔ ∃ e ∈ sub.endpoints, sub.mountEndpoint mountKey e = ep :=
+  List.mem_map
+
+/-- **The endpoints after `Router.mount`** are the router's and the sub-router's, under the mount
+key `mount` gives them. For a fact about every endpoint, `forall_mem_mount` hides the key. -/
+theorem mem_mount {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) (ep : MountedEndpoint S E Cmd C A) :
+    ep ∈ (router.mount sub).endpoints ↔
+      ep ∈ router.endpoints ∨ ∃ e ∈ sub.endpoints, sub.mountEndpoint
+        s!"{router.endpoints.length}:{"/" ++ "/".intercalate sub.prefixSegs}" e = ep := by
+  simp only [mount, List.mem_append, SubRouter.mem_mount]
+
+/-- **A fact of every endpoint after `Router.mount`**, from the router's endpoints and from the
+sub-router's under any mount key: the key `mount` chose does not appear. -/
+theorem forall_mem_mount {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) {P : MountedEndpoint S E Cmd C A → Prop}
+    (hrouter : ∀ ep ∈ router.endpoints, P ep)
+    (hsub : ∀ key, ∀ e ∈ sub.endpoints, P (sub.mountEndpoint key e)) :
+    ∀ ep ∈ (router.mount sub).endpoints, P ep := by
+  intro ep hmem
+  rcases (mem_mount router sub ep).mp hmem with h | ⟨e, he, rfl⟩
+  · exact hrouter ep h
+  · exact hsub _ e he
+
+/-- `Router.mount` adds endpoints and changes no setting of the router. -/
+@[simp] theorem mount_trailingSlash {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) :
+    (router.mount sub).trailingSlash = router.trailingSlash := rfl
+
+@[simp] theorem mount_cors {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) : (router.mount sub).cors = router.cors := rfl
+
+@[simp] theorem mount_rateLimit {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) :
+    (router.mount sub).rateLimit = router.rateLimit := rfl
+
+@[simp] theorem mount_proxy {U Env Cred : Type} (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred) : (router.mount sub).proxy = router.proxy := rfl
+
 /-- When no CORS preflight or trailing-slash redirect applies and `router.findEndpoint req` matches
 `(ep, prog)`, `router.decide req` runs `prog` wrapped in `router.cors` (if any). -/
 theorem decide_of_findEndpoint (router : Router S E Cmd C A) (req : Request)

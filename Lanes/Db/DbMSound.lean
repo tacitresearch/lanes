@@ -820,6 +820,18 @@ theorem wpTotal_both {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r : 
     (both l r).wpTotal post m db ↔
       l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => post (a, b) db₂) m db₁) m db := .rfl
 
+theorem wpTotal_both3 {Db E α β γ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
+    (c : QueryM Db E γ) (post : α × β × γ → Db → Prop) (m : Moment) (db : Db) :
+    (both3 a b c).wpTotal post m db ↔
+      a.wpTotal (fun x db₁ => b.wpTotal (fun y db₂ =>
+        c.wpTotal (fun z db₃ => post (x, y, z) db₃) m db₂) m db₁) m db := .rfl
+
+theorem wpTotal_both4 {Db E α β γ δ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
+    (c : QueryM Db E γ) (d : QueryM Db E δ) (post : α × β × γ × δ → Db → Prop) (m : Moment) (db : Db) :
+    (both4 a b c d).wpTotal post m db ↔
+      a.wpTotal (fun w db₁ => b.wpTotal (fun x db₂ => c.wpTotal (fun y db₃ =>
+        d.wpTotal (fun z db₄ => post (w, x, y, z) db₄) m db₃) m db₂) m db₁) m db := .rfl
+
 /-! ### `wpTotalFresh` rewrite lemmas -/
 
 @[simp] theorem wpTotalFresh_pure {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
@@ -2025,7 +2037,7 @@ attribute [db_wp_simps]
   DbM.wpTotal_bind DbM.wpTotal_map DbM.wpTotal_seq DbM.wpTotal_seqLeft
   DbM.wpTotal_discard DbM.wpTotal_ite
   DbM.wpTotal_mapError DbM.wpTotal_liftQuery DbM.wpTotal_getMoment DbM.wpTotal_nowMs
-  DbM.wpTotal_freshId DbM.wpTotal_both
+  DbM.wpTotal_freshId DbM.wpTotal_both DbM.wpTotal_both3 DbM.wpTotal_both4
   DbM.wpTotalFresh_pure DbM.wpTotalFresh_abort DbM.wpTotalFresh_moment DbM.wpTotalFresh_freshIdK
   DbM.wpTotalFresh_read DbM.wpTotalFresh_write DbM.wpTotalFresh_bothK
   DbM.wpTotalFresh_bind DbM.wpTotalFresh_map DbM.wpTotalFresh_seq DbM.wpTotalFresh_seqLeft

@@ -65,6 +65,86 @@ theorem finish_uncounted {W S E A : Type} [DbState S] (q : Queue S W) (cfg : Job
   rw [DbM.bind_eq, DbM.run_bind, hfalse]
   cases answer <;> rfl
 
+/-! ## Step rules for the worker's transactions
+
+What every claim keeps, a round keeps; what the finish and the answer's hook keep, `finish` keeps.
+A proof about a worker states its own facts of `Queue.claim`, `Queue.finishWith` and `onAnswer`
+(`Queue.wp_claim`, `Queue.wp_finishWith`) and takes the walk over the round from here. -/
+
+section StepRules
+
+variable {W S E : Type} [DbState S] (q : Queue S W) (cfg : Jobs.Config)
+  (onEnd : Ending W → TxnM S E Unit)
+
+theorem wp_claimEach (now_ms : Int64) {P : S → Prop} (m : Moment)
+    (hclaim : ∀ id db, P db → (q.claim cfg onEnd id now_ms).wp (fun _ db' => P db') m db) :
+    ∀ (ids : List Int64) (db : S), P db →
+      (claimEach q cfg onEnd now_ms ids).wp (fun _ db' => P db') m db
+  | [], _, h => by
+    unfold claimEach
+    rw [DbM.pure_eq, DbM.wp_pure]
+    exact h
+  | id :: ids, db, h => by
+    unfold claimEach
+    rw [DbM.bind_eq, DbM.wp_bind]
+    refine DbM.wp_mono (hclaim id db h) fun _ db₁ h₁ => ?_
+    rw [DbM.bind_eq, DbM.wp_bind]
+    refine DbM.wp_mono (wp_claimEach now_ms m hclaim ids db₁ h₁) fun _ _ h₂ => ?_
+    rw [DbM.pure_eq, DbM.wp_pure]
+    exact h₂
+
+/-- **A round keeps what each of its claims keeps**, at the round's moment. -/
+theorem wp_claimDue (limit : Nat) {P : S → Prop} (m : Moment) (db : S) (h : P db)
+    (hclaim : ∀ id db₁, P db₁ →
+      (q.claim cfg onEnd id (Int64.ofNat m.now_ms)).wp (fun _ db' => P db') m db₁) :
+    (claimDue q cfg onEnd limit).wp (fun _ db' => P db') m db := by
+  unfold claimDue
+  rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs, DbM.bind_eq, DbM.wp_bind]
+  unfold Queue.listDue
+  db_wp
+  exact wp_claimEach q cfg onEnd _ m hclaim _ db h
+
+/-- **A finish keeps what its record and its answer's hook keep**: `onAnswer` is asked only for
+the answer given, on the database the record left. -/
+theorem wp_finish {A : Type} (job : Job W) (verdict : Verdict) (answer : Option A)
+    (onAnswer : Job W → A → Verdict → TxnM S E Unit) {P : S → Prop} (m : Moment) (db : S)
+    (hrecord : (q.finishWith cfg onEnd job.id job.lease (Int64.ofNat m.now_ms) verdict).wp
+      (fun _ db' => P db') m db)
+    (hanswer : ∀ a db₁, answer = some a → P db₁ →
+      (onAnswer job a verdict).wp (fun _ db' => P db') m db₁) :
+    (finish q cfg onEnd job verdict answer onAnswer).wp (fun _ db' => P db') m db := by
+  unfold finish
+  rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs, DbM.bind_eq, DbM.wp_bind]
+  refine DbM.wp_mono hrecord fun counted db₁ h₁ => ?_
+  cases counted <;> cases answer
+  · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact h₁
+  · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact h₁
+  · dsimp only; rw [DbM.pure_eq, DbM.wp_pure]; exact h₁
+  · dsimp only
+    rw [DbM.bind_eq, DbM.wp_bind]
+    refine DbM.wp_mono (hanswer _ db₁ rfl h₁) fun _ _ h₂ => ?_
+    rw [DbM.pure_eq, DbM.wp_pure]
+    exact h₂
+
+/-- **Both worker transactions keep `P`** when every claim, every record and the answer's hook do:
+the step rule for `Lease.cmdHandler`, with no walk over `claimDue` or `finish`. -/
+theorem wp_cmdHandler {A R : Type} (onAnswer : Job W → A → Verdict → TxnM S E Unit)
+    (cmd : Cmd W A R) {P : S → Prop} (m : Moment) (db : S) (h : P db)
+    (hclaim : ∀ id db₁, P db₁ →
+      (q.claim cfg onEnd id (Int64.ofNat m.now_ms)).wp (fun _ db' => P db') m db₁)
+    (hrecord : ∀ id lease verdict,
+      (q.finishWith cfg onEnd id lease (Int64.ofNat m.now_ms) verdict).wp (fun _ db' => P db') m db)
+    (hanswer : ∀ job a verdict db₁, P db₁ →
+      (onAnswer job a verdict).wp (fun _ db' => P db') m db₁) :
+    ((cmdHandler q cfg onEnd onAnswer).run cmd).wp (fun _ db' => P db') m db := by
+  cases cmd with
+  | claim limit => exact wp_claimDue q cfg onEnd limit m db h hclaim
+  | finish job verdict answer =>
+    exact wp_finish q cfg onEnd job verdict answer onAnswer m db (hrecord _ _ _)
+      fun a db₁ _ h₁ => hanswer job a verdict db₁ h₁
+
+end StepRules
+
 /-! ## What a claim and a finish keep -/
 
 section Keeps

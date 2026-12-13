@@ -687,6 +687,51 @@ theorem avgWhere_eq_of_filter_eq {m₁ m₂ : TableMap K V} {p : V → Bool} (f 
     (h : m₁.filter p = m₂.filter p) : m₁.avgWhere p f = m₂.avgWhere p f := by
   simp [avgWhere, h]
 
+/-! ### Inserts at a known key, and what a filter or a scan holds -/
+
+/-- An insert at an absent key is an upsert that reports a new row. -/
+theorem insert_of_get_none [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
+    (h : m.get k = none) (v : V) : m.insert k v = (true, m.upsert k v) := by
+  simp [insert, contains, h]
+
+/-- An insert at a stored key reports no new row and changes nothing. -/
+theorem insert_of_get_some [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {r : V}
+    (h : m.get k = some r) (v : V) : m.insert k v = (false, m) := by
+  simp [insert, contains, h]
+
+/-- The rows a filter keeps are the stored rows that pass it. -/
+theorem mem_filter [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool} {v : V} :
+    v ∈ m.filter p ↔ (∃ k, m.get k = some v) ∧ p v = true := by
+  simp only [filter, List.mem_map, List.mem_filter, Prod.exists]
+  constructor
+  · rintro ⟨k, v', ⟨hmem, hp⟩, rfl⟩
+    exact ⟨⟨k, (get_some_iff_mem m k _).mpr hmem⟩, hp⟩
+  · rintro ⟨⟨k, hget⟩, hp⟩
+    exact ⟨k, v, ⟨(get_some_iff_mem m k v).mp hget, hp⟩, rfl⟩
+
+/-- Filtering by a conjunction keeps what both filters keep, in the table's order. -/
+theorem filter_and (m : TableMap K V) (p q : V → Bool) :
+    m.filter (fun v => p v && q v) = (m.filter p).filter q := by
+  simp [filter, List.filter_map, List.filter_filter, Function.comp_def, Bool.and_comm]
+
+/-- Every row a scan returns is a stored row that passes its filter. -/
+theorem mem_scanInOrder [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool}
+    {cmp : V → V → Bool} {limit : Nat} {v : V} (h : v ∈ m.scanInOrder p cmp limit) :
+    (∃ k, m.get k = some v) ∧ p v = true :=
+  mem_filter.mp (List.mem_mergeSort.mp (List.mem_of_mem_take h))
+
+/-- A scan with room for a row returns one when a stored row passes its filter. -/
+theorem scanInOrder_ne_nil [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {r : V}
+    (hget : m.get k = some r) {p : V → Bool} (hp : p r = true) (cmp : V → V → Bool)
+    {limit : Nat} (hlimit : 0 < limit) : m.scanInOrder p cmp limit ≠ [] := by
+  have hmem : r ∈ (m.filter p).mergeSort cmp :=
+    List.mem_mergeSort.mpr (mem_filter.mpr ⟨⟨k, hget⟩, hp⟩)
+  intro hnil
+  have hlen := congrArg List.length hnil
+  rw [scanInOrder, List.length_take, List.length_nil] at hlen
+  have := List.length_pos_of_mem hmem
+  omega
+
 end TableMap
 
 end Lanes.Db
