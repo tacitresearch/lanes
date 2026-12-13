@@ -972,6 +972,59 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
     | error err => rcases err with ⟨_, _⟩; rfl
   exact router.decide_link sub _ route a req hdisj hmem hmethod hpath hnotOpt hmatch
 
+/-- `Router.decide_link` for `Endpoint.readIn`: a request for the route's link decides to the
+guard around the handler's own program, with a `StoreFault` answered by `sub.formatError`. -/
+theorem decide_readIn_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E Cmd C A R]
+    (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred)
+    (name : String) (route : Route α β) (access : Access U)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (policy : Option RoutePolicy)
+    (hmethodOk : route.method = .get ∨ route.method = .head)
+    (a : α) (req : Request)
+    (hdisj : router.routesDisjoint = true)
+    (hmem : sub.mountEndpoint (Endpoint.readIn name route access handle policy hmethodOk) ∈
+      router.endpoints)
+    (hmethod : req.method = route.method)
+    (hpath : req.path = (sub.under route).path.print a) :
+    router.decide req =
+      let effPolicy := (policy.or sub.defaultPolicy).getD {}
+      let ctx := sub.auth.context router.proxy req sub.env
+      let prog :=
+        (guard sub.auth access.authMode effPolicy access.authz sub.formatError ctx (sub.auth.extract req)
+          fun auth =>
+            match access.resolve auth, route.query.parse req.query with
+            | .ok cap, .ok b =>
+              (HandlerM.answer (Cmd := Cmd) sub.formatError ctx.request
+                (handle { ctx with captures := a, params := b, me := cap })).mapCmd
+                (fun c => nomatch c)
+            | .ok _, .error msg => .done (.response (sub.formatError ctx.request 400 msg))
+            | .error (st, msg), _ => .done (.response (sub.formatError ctx.request st msg))).mapResponse
+          (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))
+      match router.cors with
+      | none => prog
+      | some cfg => prog.mapResponse (cfg.apply req) := by
+  have hnotOpt : route.method ≠ .options := by
+    rcases hmethodOk with h | h <;> rw [h] <;> decide
+  have hrm : route.match? { req with path := route.path.print a } =
+      some (a, route.query.parse req.query) :=
+    route.match?_link a { req with path := route.path.print a } hmethod rfl
+  have hmatch : (Endpoint.readIn (S := S) (E := E) (Cmd := Cmd) name route access handle policy
+      hmethodOk).match? { req with path := route.path.print a } =
+      some fun formatErr ctx auth =>
+        match access.resolve auth, route.query.parse req.query with
+        | .ok cap, .ok b =>
+          (HandlerM.answer (Cmd := Cmd) formatErr ctx.request
+            (handle { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)
+        | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
+        | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg)) := by
+    simp only [Endpoint.readIn, hrm, Option.map_some, Option.some.injEq]
+    funext formatErr ctx auth
+    cases access.resolve auth with
+    | ok _ => cases route.query.parse req.query <;> rfl
+    | error err => rcases err with ⟨_, _⟩; rfl
+  exact router.decide_link sub _ route a req hdisj hmem hmethod hpath hnotOpt hmatch
+
 /-! ### `Router.of`: what it gives, for `simp` -/
 
 section Of

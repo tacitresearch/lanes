@@ -100,7 +100,7 @@ def ReadQueriesAgree {S E C A : Type} [Db.DbState S] {α : Type w}
   | rng, .offload (.liveToken ..) k => ∀ tok, ReadQueriesAgree now_ms q₁ q₂ rng (k tok)
   | rng, .offload (.compute f) k => ReadQueriesAgree now_ms q₁ q₂ rng (k (f ()))
 
-theorem NoWatch.map {S E C A : Type} [Db.DbState S] {α α' : Type w} (f : α → α') :
+theorem NoWatch.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {α' : Type w'} (f : α → α') :
     ∀ {p : ReadRouteM.Of S E C A α}, NoWatch p → NoWatch (p.map f)
   | .done _, _ => trivial
   | .query _ _, h => fun o => NoWatch.map f (h o)
@@ -109,7 +109,7 @@ theorem NoWatch.map {S E C A : Type} [Db.DbState S] {α α' : Type w} (f : α �
   | .call _ _ _, h => fun r => NoWatch.map f (h r)
   | .offload _ _, h => fun b => NoWatch.map f (h b)
 
-theorem ReadQueriesAgree.map {S E C A : Type} [Db.DbState S] {α α' : Type w}
+theorem ReadQueriesAgree.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {α' : Type w'}
     {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
     (f : α → α') {rng : Nat} {p : ReadRouteM.Of S E C A α}
     (h : ReadQueriesAgree now_ms q₁ q₂ rng p) :
@@ -154,6 +154,77 @@ theorem ReadQueriesAgree.bind {S E C A : Type} [Db.DbState S] {α β : Type}
     | randomBytes _ => exact fun b => ih b (hp b)
     | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
     | compute _ => exact ih _ hp
+
+/-! ### A read handler's program (`HandlerM`) -/
+
+theorem NoWatch.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w} (a : α) :
+    NoWatch (HandlerM.run (pure a : ReadHandlerM.Of S E C A α)) := trivial
+
+theorem ReadQueriesAgree.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w}
+    {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
+    {rng : Nat} (a : α) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (pure a : ReadHandlerM.Of S E C A α)) :=
+  trivial
+
+theorem NoWatch.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type}
+    {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+    (hm : NoWatch (HandlerM.run m)) (hf : ∀ a, NoWatch (HandlerM.run (f a))) :
+    NoWatch (HandlerM.run (m >>= f)) :=
+  NoWatch.bind hm fun
+    | .ok a => hf a
+    | .error _ => trivial
+
+theorem ReadQueriesAgree.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+    (hm : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m))
+    (hf : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (HandlerM.run (f a))) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (m >>= f)) :=
+  ReadQueriesAgree.bind hm fun
+    | .ok a, rng' => hf a rng'
+    | .error _, _ => trivial
+
+@[simp] theorem NoWatch.handlerQuery {S E C A β : Type} [Db.DbState S] (q : Db.QueryM S E β) :
+    NoWatch (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A _)) :=
+  fun _ => trivial
+
+@[simp] theorem ReadQueriesAgree.handlerQuery {S E C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (q : Db.QueryM S E β)
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A _)) :=
+  ⟨hq, trivial⟩
+
+@[simp] theorem NoWatch.handlerTotal {S E C A β : Type} [Db.DbState S] (q : Db.QueryM S Empty β) :
+    NoWatch (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A _)) :=
+  fun o => by cases o <;> trivial
+
+@[simp] theorem ReadQueriesAgree.handlerTotal {S E C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (q : Db.QueryM S Empty β)
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError Empty.elim) =
+      q₂ { now_ms, seed := UInt64.ofNat rng } (q.mapError Empty.elim)) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A _)) :=
+  ⟨hq, by
+    dsimp only
+    cases q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError Empty.elim) <;> trivial⟩
+
+/-- The endpoint's program for a read handler asks no live query when the handler asks none. -/
+theorem NoWatch.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
+    {R : Type r} [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request)
+    {m : ReadHandlerM.Of S E C A R} (h : NoWatch (HandlerM.run m)) :
+    NoWatch (HandlerM.answer (Cmd := Cmd) formatError request m) :=
+  NoWatch.map _ h
+
+/-- The endpoint's program for a read handler asks the handler's queries and no other. -/
+theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
+    {R : Type r} [RouteEnd S E Cmd C A R]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (formatError : Request → Nat → String → Response) (request : Request)
+    {m : ReadHandlerM.Of S E C A R} (h : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m)) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.answer (Cmd := Cmd) formatError request m) :=
+  ReadQueriesAgree.map _ h
 
 @[simp] theorem NoWatch.respond {S E C A : Type} [Db.DbState S]
     (m : ExceptT Response (ReadRouteM.Of S E C A) Response) (h : NoWatch m.run) :

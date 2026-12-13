@@ -613,6 +613,57 @@ abbrev OfAppState := Check.Service.State
   (Check.Service.AppResult ofAppSpec Nat) Unit
 local instance : BEq OfAppState := instBEqOfDecidableEq
 
+private def handlerSub : SubRouter NotesDb String OfAppCmd where
+  name := "handler"
+  formatError := fun _ st msg => Response.text s!"fmt:{msg}" st
+  endpoints := [
+    .readIn "h-count" (.get (.seg "h-count")) .anon fun _ => do
+      match ← HandlerM.query (NotesDb.notesRef.countWhere .true_) with
+      | .ok n => return Response.text s!"{n}"
+      | .error e => return Response.text e 422,
+    .readIn "h-total" (.get (.seg "h-total")) .anon fun _ => do
+      let n ← HandlerM.total (NotesDb.notesRef.countWhere .true_)
+      return Response.text s!"total:{n}",
+    .writeIn "h-tagged" (.post (.seg "h-tagged")) .anon (policy := RoutePolicy.api) fun r => do
+      match ← HandlerM.cmd (.addTagged "t" (r.request.text?.getD "")) with
+      | .ok note => return Response.text s!"saved:{note.body}:{r.params}:{r.captures}" 201
+      | .error msg => return Response.text msg 422
+  ]
+
+/-- A handler given as one record (`Endpoint.readIn`, `Endpoint.writeIn`) has its rows or its
+abort from `HandlerM`'s helpers, and a store fault is answered by the endpoint with the
+sub-router's formatter: `503` when nothing was done, `504` when the outcome is unknown. -/
+def handlerTests : List (String × Bool) :=
+  let router : Router NotesDb String OfAppCmd := Router.of [handlerSub.mount]
+  let lb : Loopback NotesDb String OfAppCmd := Loopback.ofSchema router runOfAppCmd NotesDb.empty
+  let count : Request := { method := .get, path := ["h-count"] }
+  let total : Request := { method := .get, path := ["h-total"] }
+  let tagged (body : String) : Request := { method := .post, path := ["h-tagged"], body := body.toUTF8 }
+  let sent (lb : Loopback NotesDb String OfAppCmd) (req : Request) := (lb.send req).2
+  let is (resp : Response) (status : Nat) (body : String) := resp.status == status && bodyText resp == body
+  let queryFails : Loopback NotesDb String OfAppCmd := { lb with runQuery := fun _ _ _ => .failed .unavailable }
+  let queryUnknown : Loopback NotesDb String OfAppCmd := { lb with runQuery := fun _ _ _ => .unknown "timeout" }
+  let queryAborts : Loopback NotesDb String OfAppCmd := { lb with runQuery := fun _ _ _ => .aborted "refused" }
+  let cmdFails : Loopback NotesDb String OfAppCmd := { lb with runCmd := fun _ _ _ _ => .failed .unavailable }
+  let cmdUnknown : Loopback NotesDb String OfAppCmd := { lb with runCmd := fun _ _ _ _ => .unknown "timeout" }
+  [ ("handler: a read handler has its rows, and a write handler its command's result and the request's record",
+      is (sent lb count) 200 "0" && is (sent lb total) 200 "total:0"
+        && is (sent lb (tagged "hi")) 201 "saved:t:hi:():()"
+        && is (sent (lb.send (tagged "hi")).1 count) 200 "1"),
+    ("handler: an abort is the handler's to answer, from a query and from a command",
+      is (sent queryAborts count) 422 "refused"
+        && is (sent lb (tagged (String.ofList (List.replicate 50 'x')))) 422 "too long"),
+    ("handler: a store that fails is answered 503 by the sub-router's formatter, on a query, a total query and a command",
+      is (sent queryFails count) 503 "fmt:temporary error, please try again"
+        && is (sent queryFails total) 503 "fmt:temporary error, please try again"
+        && is (sent cmdFails (tagged "hi")) 503 "fmt:temporary error, please try again"),
+    ("handler: an unknown outcome is answered 504 by the sub-router's formatter, never as saved or refused",
+      is (sent queryUnknown count) 504 "fmt:request outcome unknown"
+        && is (sent queryUnknown total) 504 "fmt:request outcome unknown"
+        && is (sent cmdUnknown (tagged "hi")) 504 "fmt:request outcome unknown"),
+    ("handler: a total query whose run aborts all the same is answered 503, not as rows",
+      is (sent queryAborts total) 503 "fmt:temporary error, please try again") ]
+
 def checkDbProofKitOk : Bool :=
   let mkLb (mode : CheckDbStore) : Loopback CheckDbStore String Db.NoCmd := {
     router := checkDbRouter
@@ -1138,7 +1189,7 @@ def tests : List (String × Bool) :=
         && resLeft.status == 200 && (bodyText resLeft).startsWith "L:"
         && resUnauth.status == 303
         && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
-        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests ++ edgeTests ++ subRouterNameTests
+        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests ++ edgeTests ++ subRouterNameTests ++ handlerTests
 where
   p2cTests : List (String × Bool) :=
     -- 1. TrustedProxyConfig CIDR resolution & spoof resistance

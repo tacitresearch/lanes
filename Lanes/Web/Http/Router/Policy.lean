@@ -273,6 +273,18 @@ def traceparent? {Env : Type} (c : Ctx Env) : Option String :=
 
 end Ctx
 
+/-- What a handler is given, as one record: the request's `Ctx`, the values its route's path
+captured (`captures`), its typed query parameters (`params`), and what its `Access` grants
+(`me`: the authenticated user under `.required`, an `Option` of one under `.optional`, `()` under
+`.anon`). A handler is `fun r => …`, and reads `r.request`, `r.env`, `r.now_s` as of a `Ctx`. -/
+structure In (U Env α β : Type) (access : Access U) extends Ctx Env where
+  captures : α
+  params : β
+  me : access.Cap
+
+instance {U Env α β : Type} {access : Access U} : CoeOut (In U Env α β access) (Ctx Env) :=
+  ⟨In.toCtx⟩
+
 /-- Default fail-closed CSRF verification using signing `keys`, `origin`, and optional `anonCsrf`. -/
 def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option String)
     (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String)
@@ -659,8 +671,8 @@ def CommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   | .call _ _ k => ∀ r, CommandsHold Allowed (k r)
   | .offload _ k => ∀ b, CommandsHold Allowed (k b)
 
-theorem CommandsHold.map {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α α' : Type w} (f : α → α') :
+theorem CommandsHold.map.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'} (f : α → α') :
     ∀ {p : RouteM.Of S E Cmd C A α}, CommandsHold Allowed p → CommandsHold Allowed (p.map f)
   | .done _, _ => trivial
   | .query _ _, h => fun o => CommandsHold.map f (h o)
@@ -760,6 +772,68 @@ theorem CommandsHold.ofRead {S E : Type} [DbState S] {Cmd : Type → Type v} {C 
   | .offload _ k => fun b => CommandsHold.ofRead Allowed f (k b)
 
 end RouteM
+
+/-! ### `CommandsHold` of a handler's program -/
+
+namespace HandlerM
+
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+  {Allowed : ∀ {β : Type}, Cmd β → Prop}
+
+theorem commandsHold_pure {α : Type w} (a : α) :
+    RouteM.CommandsHold Allowed (run (pure a : HandlerM.Of S E Cmd C A α)) := trivial
+
+theorem commandsHold_fail {α : Type w} (fault : StoreFault) :
+    RouteM.CommandsHold Allowed (run (fail fault : HandlerM.Of S E Cmd C A α)) := trivial
+
+theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A α}
+    {f : α → HandlerM.Of S E Cmd C A β}
+    (hm : RouteM.CommandsHold Allowed (run m))
+    (hf : ∀ a, RouteM.CommandsHold Allowed (run (f a))) :
+    RouteM.CommandsHold Allowed (run (m >>= f)) :=
+  RouteM.CommandsHold.bind hm fun
+    | .ok a => hf a
+    | .error _ => trivial
+
+theorem commandsHold_query {β : Type} (q : QueryM S E β) :
+    RouteM.CommandsHold Allowed (run (query q : HandlerM.Of S E Cmd C A _)) := fun _ => trivial
+
+theorem commandsHold_total {β : Type} (q : QueryM S Empty β) :
+    RouteM.CommandsHold Allowed (run (total q : HandlerM.Of S E Cmd C A _)) :=
+  fun o => by cases o <;> trivial
+
+/-- A handler's command holds when it is allowed: the one place a write enters a handler. -/
+theorem commandsHold_cmd {R : Type} {c : Cmd R} (h : Allowed c) :
+    RouteM.CommandsHold Allowed (run (cmd c : HandlerM.Of S E Cmd C A _)) := ⟨h, fun _ => trivial⟩
+
+theorem commandsHold_randomBytes (n : Nat) :
+    RouteM.CommandsHold Allowed (run (randomBytes n : HandlerM.Of S E Cmd C A _)) :=
+  fun _ => trivial
+
+theorem commandsHold_compute {β : Type} (f : Unit → β) :
+    RouteM.CommandsHold Allowed (run (compute f : HandlerM.Of S E Cmd C A β)) := fun _ => trivial
+
+theorem commandsHold_call (request : C) (deadline_ms : Nat) :
+    RouteM.CommandsHold Allowed (run (call request deadline_ms : HandlerM.Of S E Cmd C A _)) :=
+  fun _ => trivial
+
+theorem commandsHold_live {β : Type} (q : QueryM S E β) (topic : String)
+    {k : Except E β → Option LiveToken → HandlerM.Of S E Cmd C A Response}
+    (hk : ∀ r tok, RouteM.CommandsHold Allowed (run (k r tok))) :
+    RouteM.CommandsHold Allowed (run (live q topic k)) := fun o => by
+  cases o with
+  | ok a => exact fun tok => RouteM.CommandsHold.map _ (hk _ _)
+  | aborted e => exact hk _ _
+  | failed _ | unknown _ => trivial
+
+/-- The program an endpoint runs for a handler issues the handler's commands and no other. -/
+theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request)
+    {m : HandlerM.Of S E Cmd C A R} (h : RouteM.CommandsHold Allowed (run m)) :
+    RouteM.CommandsHold Allowed (answer (Cmd := Cmd) formatError request m) :=
+  RouteM.CommandsHold.map _ h
+
+end HandlerM
 
 /-- `guard` preserves `RouteM.CommandsHold`: when `scheme.resolve.isDb = false`, `run` is only
 called on `scheme.resolvePure extracted` passing `authz` (or `none` when `authMode = .any`); when

@@ -53,8 +53,8 @@ theorem router_protected (config : Config) (s : Web.Settings) :
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hep <;>
     rcases hep with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl <;>
-    simp [Endpoint.static, Endpoint.read, Endpoint.write, Access.authMode, Web.browserActionEndpoint,
-      Web.apiMutationEndpoint, Web.browserPolicy]
+    simp [Endpoint.static, Endpoint.readIn, Endpoint.writeIn, Access.authMode, Web.browserActionEndpoint,
+      Web.apiMutationEndpoint]
 
 /-- **A request not logged in, matched only by Rookery's protected endpoints, is answered before
 the database or the password work**: `router_requires_auth` with its premise discharged by
@@ -142,18 +142,15 @@ private theorem apiMutationEndpoint_commandsHold (name : String)
     (hm : (Web.apiMutationEndpoint name route op hmethod).match? r' = some fn)
     (fmt : Http.Request → Nat → String → Http.Response) (ctx : Ctx Web.AppEnv) :
     RouteM.CommandsHold (fun c => c.name = a.user.name) (fn fmt ctx (some a)) := by
-  simp only [Web.apiMutationEndpoint, Endpoint.write, Option.map_eq_some_iff] at hm
-  obtain ⟨⟨_, eb⟩, _, rfl⟩ := hm
-  dsimp only [Access.resolve]
-  cases eb with
-  | error _ => trivial
-  | ok _ =>
-    cases Web.parseApiChange ctx.request op with
-    | error _ => trivial
-    | ok pair =>
-      rcases pair with ⟨seq, act⟩
-      dsimp only [Bind.bind, Pure.pure, RouteM.runCmd, Db.Workflow.Of.bind, Db.Workflow.Of.map]
-      exact ⟨rfl, fun _ => trivial⟩
+  refine Endpoint.writeIn_commandsHold _ _ _ _ _ _ _ hm fmt ctx (some a) fun _ _ cap hres => ?_
+  cases hres
+  dsimp only
+  cases Web.parseApiChange ctx.request op with
+  | error _ => exact HandlerM.commandsHold_pure _
+  | ok pair =>
+    rcases pair with ⟨seq, act⟩
+    exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd rfl) fun r => by
+      cases r <;> exact HandlerM.commandsHold_pure _
 
 /-- **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).**
 For any `/api` request `req` authenticated as `a` under `Web.apiAuthScheme s`, every database write
@@ -186,32 +183,32 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
       simp only [Web.browserSubRouter, List.mem_cons, List.not_mem_nil, or_false] at hep'
       rcases hep' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       · exact Endpoint.static_commandsHold _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · simp [Endpoint.write, Web.Routes.signUp, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.logIn, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.logOut, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Endpoint.write, Web.Routes.token, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.post, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.delete, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.follow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · simp [Web.browserActionEndpoint, Endpoint.write, Web.Routes.unfollow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
+      · simp [Endpoint.writeIn, Web.Routes.signUp, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.writeIn, Web.Routes.logIn, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.writeIn, Web.Routes.logOut, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Endpoint.writeIn, Web.Routes.token, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
+      · simp [Web.browserActionEndpoint, Endpoint.writeIn, Web.Routes.post, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.writeIn, Web.Routes.delete, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.writeIn, Web.Routes.follow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · simp [Web.browserActionEndpoint, Endpoint.writeIn, Web.Routes.unfollow, Route.post, Route.match?, RoutePath.exact, Path.seg] at hm
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx auth'
     · refine mounted_run_commandsHold (Web.apiSubRouter config s) ep' _ hrun'
         fun rest' fn ctx auth' _ hdb hm => ?_
       have hauth' : auth' = some a := (hdb rfl).trans hrauth
       subst hauth'
       simp only [Web.apiSubRouter, List.mem_cons, List.not_mem_nil, or_false] at hep'
       rcases hep' with rfl | rfl | rfl | rfl | rfl | rfl
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a)
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a)
       · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
       · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
       · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
       · exact apiMutationEndpoint_commandsHold _ _ _ _ hm _ ctx
-      · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a)
+      · exact Endpoint.readIn_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a)
   rw [hnorm, hproxy] at hrun
   rcases hrun with hdirect | ⟨_, hget⟩
   · exact hstep req hpathReq hauth hdirect
@@ -254,30 +251,45 @@ private theorem send_eq_execProgram (config : Config) (s : Web.Settings)
     (hrouter ▸ rfl) (fun ep hmem => router_endpoint_rateLimit_none config s (hrouter ▸ hmem))
   rw [hsend, hrouter]
 
-private theorem read_mapResponse_bind_answer
+private theorem read_mapResponse_bind_answer {α : Type}
     (maxChunks : Nat)
-    (f g : Http.Response → Http.Response) :
-    ∀ p : ReadRouteM RookeryDb RookeryError Http.Response,
+    (f g : Http.Response → Http.Response) (t : α → Http.Response) :
+    ∀ p : ReadRouteM RookeryDb RookeryError α,
       (RouteM.mapResponse g
         (RouteM.mapResponse f
-          ((p.map RouteResult.response).mapCmd (fun c => nomatch c : ∀ {β}, Db.NoCmd β → Cmd β)))).bind
+          ((p.map fun a => RouteResult.response (t a)).mapCmd
+            (fun c => nomatch c : ∀ {β}, Db.NoCmd β → Cmd β)))).bind
         (RouteResult.answer maxChunks) =
-      (p.map (fun r => g (f r))).mapCmd (fun c => nomatch c)
+      (p.map (fun a => g (f (t a)))).mapCmd (fun c => nomatch c)
   | .done _ => rfl
   | .query q k => by
     unfold RouteM.mapResponse
     dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
-    exact congrArg (Db.Workflow.Of.query q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
+    exact congrArg (Db.Workflow.Of.query q) (funext fun o => read_mapResponse_bind_answer maxChunks f g t (k o))
   | .watch q k => by
     unfold RouteM.mapResponse
     dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
-    exact congrArg (Db.Workflow.Of.watch q) (funext fun o => read_mapResponse_bind_answer maxChunks f g (k o))
+    exact congrArg (Db.Workflow.Of.watch q) (funext fun o => read_mapResponse_bind_answer maxChunks f g t (k o))
   | .txn c _ => nomatch c
   | .call c _ _ => nomatch c
   | .offload op k => by
     unfold RouteM.mapResponse
     dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, Db.Workflow.Of.bind]
-    exact congrArg (Db.Workflow.Of.offload op) (funext fun b => read_mapResponse_bind_answer maxChunks f g (k b))
+    exact congrArg (Db.Workflow.Of.offload op) (funext fun b => read_mapResponse_bind_answer maxChunks f g t (k b))
+
+/-- What a read handler's program ends in, as the response the endpoint answers: the handler's
+own, or the sub-router formatter's on a fault. -/
+private def answered (fmt : Http.Request → Nat → String → Http.Response) (request : Http.Request) :
+    Except StoreFault Http.Response → Http.Response
+  | .ok r => r
+  | .error fault => fmt request fault.status fault.message
+
+private theorem answer_eq_map_answered (fmt : Http.Request → Nat → String → Http.Response)
+    (request : Http.Request) (m : ReadHandlerM RookeryDb RookeryError Http.Response) :
+    HandlerM.answer (Cmd := Cmd) fmt request m =
+      (HandlerM.run m).map fun x => RouteResult.response (answered fmt request x) := by
+  rw [HandlerM.answer_eq]
+  congr 1; funext x; cases x <;> rfl
 
 /-- The request as `Web.router` is asked to decide it when a `Loopback` at `now_ms` is sent `req`:
 stamped with the time it arrived, its headers lowercased and a multipart body parsed. -/
@@ -325,26 +337,31 @@ private theorem guard_read_shape {U Cred Env : Type}
 
 /-- The handler of a read route, once the guard lets it run, answers alike on two `Loopback`s when
 it asks no live query and its queries have the same outcomes on both. -/
-private theorem read_run_congr {U Env β : Type} {access : Access U}
+private theorem read_run_congr {U Env α β : Type} {access : Access U}
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
     (hnow : lb₁.now_ms = lb₂.now_ms) (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall) (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
     (g f : Http.Response → Http.Response) (fmt : Http.Request → Nat → String → Http.Response)
-    (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (parsed : Except String β)
-    (h : β → access.Cap → ReadRouteM RookeryDb RookeryError Http.Response)
+    (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (a : α) (parsed : Except String β)
+    (h : In U Env α β access → ReadHandlerM RookeryDb RookeryError Http.Response)
     (hh : ∀ b cap, access.resolve auth = .ok cap →
-      Loopback.NoWatch (h b cap) ∧
+      Loopback.NoWatch (HandlerM.run (h { ctx with captures := a, params := b, me := cap })) ∧
       Loopback.ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
-        (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter (h b cap)) :
+        (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
+        (HandlerM.run (h { ctx with captures := a, params := b, me := cap }))) :
     (lb₁.execProgram (RouteM.mapResponse g (RouteM.mapResponse f
       (match access.resolve auth, parsed with
-        | .ok cap, .ok b => ((h b cap).map RouteEnd.toResult).mapCmd (fun c => nomatch c)
+        | .ok cap, .ok b =>
+          (HandlerM.answer (Cmd := Cmd) fmt ctx.request
+            (h { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)
         | .ok _, .error msg => .done (.response (fmt ctx.request 400 msg))
         | .error (st, msg), _ => .done (.response (fmt ctx.request st msg)))))).2 =
     (lb₂.execProgram (RouteM.mapResponse g (RouteM.mapResponse f
       (match access.resolve auth, parsed with
-        | .ok cap, .ok b => ((h b cap).map RouteEnd.toResult).mapCmd (fun c => nomatch c)
+        | .ok cap, .ok b =>
+          (HandlerM.answer (Cmd := Cmd) fmt ctx.request
+            (h { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)
         | .ok _, .error msg => .done (.response (fmt ctx.request 400 msg))
         | .error (st, msg), _ => .done (.response (fmt ctx.request st msg)))))).2 := by
   cases hres : access.resolve auth with
@@ -358,13 +375,11 @@ private theorem read_run_congr {U Env β : Type} {access : Access U}
         RouteResult.mapResponse, RouteResult.answer]
     | ok b =>
       obtain ⟨hnw, hag⟩ := hh b cap hres
-      change (lb₁.execProgram (RouteM.mapResponse g (RouteM.mapResponse f
-          (((h b cap).map RouteResult.response).mapCmd fun c => nomatch c)))).2 =
-        (lb₂.execProgram (RouteM.mapResponse g (RouteM.mapResponse f
-          (((h b cap).map RouteResult.response).mapCmd fun c => nomatch c)))).2
+      dsimp only
       unfold Loopback.execProgram
-      rw [read_mapResponse_bind_answer, read_mapResponse_bind_answer]
-      exact Loopback.runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint ((h b cap).map _)
+      rw [answer_eq_map_answered, read_mapResponse_bind_answer, read_mapResponse_bind_answer]
+      exact Loopback.runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint
+        ((HandlerM.run (h { ctx with captures := a, params := b, me := cap })).map _)
         (Loopback.NoWatch.map _ hnw) (Loopback.ReadQueriesAgree.map _ hag)
 
 /-- **Read confidentiality of a non-live read route.** Two `Loopback` states serving
@@ -373,11 +388,12 @@ private theorem read_run_congr {U Env β : Type} {access : Access U}
 handler asks no live query and each query it asks has the same outcome on both databases. -/
 private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cred α β : Type}
     (sub : SubRouter RookeryDb RookeryError Cmd U Env Empty Empty Cred) (name : String)
-    (route : Route α β) (access : Access U) (policy : Option RoutePolicy)
-    (handle : α → β → Ctx Env → access.Cap → ReadRouteM RookeryDb RookeryError Http.Response)
+    (route : Route α β) (access : Access U)
+    (handle : In U Env α β access → ReadHandlerM RookeryDb RookeryError Http.Response)
+    (policy : Option RoutePolicy)
     (hmethodOk : route.method = .get ∨ route.method = .head)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (a : α) (req : Http.Request)
-    (hmem : sub.mountEndpoint (.read name route access policy handle hmethodOk) ∈
+    (hmem : sub.mountEndpoint (.readIn name route access handle policy hmethodOk) ∈
       (Web.router config s).endpoints)
     (hpure : sub.auth.resolve.isDb = false)
     (hget : route.method = .get) (hmethod : req.method = route.method)
@@ -389,10 +405,14 @@ private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cr
     (hhandle : ∀ (auth : Option (AuthenticatedAs U)) (b : β) (cap : access.Cap),
       (∀ u, auth = some u → sub.auth.authenticate (arriving lb₁.now_ms req) = some u) →
       access.resolve auth = .ok cap →
-      Loopback.NoWatch (handle a b (sub.auth.context {} (arriving lb₁.now_ms req) sub.env) cap) ∧
+      Loopback.NoWatch (HandlerM.run (handle
+        { sub.auth.context {} (arriving lb₁.now_ms req) sub.env with
+          captures := a, params := b, me := cap })) ∧
       Loopback.ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
         (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
-        (handle a b (sub.auth.context {} (arriving lb₁.now_ms req) sub.env) cap)) :
+        (HandlerM.run (handle
+          { sub.auth.context {} (arriving lb₁.now_ms req) sub.env with
+            captures := a, params := b, me := cap }))) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hsend₁ := send_eq_execProgram config s lb₁ req hrouter₁
   have hsend₂ := send_eq_execProgram config s lb₂ req hrouter₂
@@ -406,7 +426,7 @@ private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cr
   change (arriving lb₁.now_ms req).method = _ at hpm
   change (arriving lb₁.now_ms req).path = _ at hpp
   generalize arriving lb₁.now_ms req = preq at hhandle hpm hpp ⊢
-  have hdecide := (Web.router config s).decide_read_link sub name route access policy handle
+  have hdecide := (Web.router config s).decide_readIn_link sub name route access handle policy
     hmethodOk a preq (router_routesDisjoint config s) hmem (hpm.trans hget.symm) (hpp.trans hpath)
   rw [hdecide, show (Web.router config s).cors = none from rfl,
     show (Web.router config s).proxy = {} from rfl]
@@ -420,7 +440,7 @@ private theorem read_confidential (config : Config) (s : Web.Settings) {U Env Cr
     simp [Loopback.execProgram, RouteM.mapResponse, Db.Workflow.Of.map, Db.Workflow.Of.bind,
       RouteResult.mapResponse, RouteResult.answer]
   · rw [hg]
-    exact read_run_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _ _ _ _ _ _ _
+    exact read_run_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _ _ _ _ _ _ _ _
       fun b cap => hhandle auth b cap hauth
 
 private theorem postsOf_runQuery_congr (config : Config) (name : String)
@@ -477,7 +497,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
-      (.read "profile" Web.Routes.profile .optional (some (Web.browserPolicy s)) Web.profileHandle) ∈
+      (.readIn "profile" Web.Routes.profile .optional Web.profileHandle) ∈
       (Web.router config s).endpoints :=
     List.mem_append_left _ (List.mem_map_of_mem (by simp [Web.browserSubRouter]))
   refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
@@ -486,13 +506,12 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
-    refine ⟨fun o => by cases o <;> trivial, ?_, ?_⟩
-    · dsimp only
-      rw [hq₁, hq₂,
-        profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn)]
-    · dsimp only [RouteM.withQuery]
-      cases lb₁.runQuery { now_ms := lb₁.now_ms, seed := UInt64.ofNat lb₁.rngCounter } lb₁.db
-        (profileQuery config name.val cursor?) <;> trivial
+    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
+        rcases r with _ | ⟨_, _⟩ <;> trivial,
+      Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
+        rcases r with _ | ⟨_, _⟩ <;> trivial⟩
+    rw [hq₁, hq₂,
+      profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn)]
 
 /-! ## Read confidentiality of the timeline, the `/api` reads and a profile's posts -/
 
@@ -589,10 +608,10 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
         SameTimeline me.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
-      (.read "timeline" Web.Routes.timeline .required (some (Web.browserPolicy s)) fun () cursor? ctx me =>
-        RouteM.withQuery
-          (watchTimelineQuery ctx.env.config ctx.now_s me.user.name.val me.user.session cursor?)
-          fun res => return Web.renderTimelineFragment ctx.env.settings (Web.viewer me) res) ∈
+      (.readIn "timeline" Web.Routes.timeline .required fun r => do
+        let res ← HandlerM.query
+          (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
+        return Web.renderTimelineFragment r.env.settings (Web.viewer r.me) res) ∈
       (Web.router config s).endpoints :=
     List.mem_append_left _ (List.mem_map_of_mem (by simp [Web.browserSubRouter]))
   refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
@@ -603,12 +622,10 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     cases hres
     obtain ⟨hsession, hsame⟩ := hsee me (hauth me rfl)
     dsimp only [AuthScheme.context, Web.browserSubRouter]
-    refine ⟨fun o => by cases o <;> trivial, ?_, ?_⟩
-    · dsimp only
-      rw [hq₁, hq₂, watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame]
-    · dsimp only [RouteM.withQuery]
-      cases lb₁.runQuery { now_ms := lb₁.now_ms, seed := UInt64.ofNat lb₁.rngCounter } lb₁.db
-        (watchTimelineQuery config _ me.user.name.val me.user.session cursor?) <;> trivial
+    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun _ => trivial,
+      Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_)
+        fun _ _ => trivial⟩
+    rw [hq₁, hq₂, watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame]
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
 `timeline_confidential`, for a bot: the two responses are the same if, for whoever the request's
@@ -637,10 +654,11 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
         SameTimeline me.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.apiSubRouter config s).mountEndpoint
-      (.read "api-timeline" Web.Routes.apiTimeline .required none fun () cursor? ctx me => do
-        let out ← RouteM.runQuery
-          (apiTimelineQuery ctx.env.config me.user.name.val me.user.generation cursor?)
-        return Web.onApiOutcome Web.feedJson out) ∈ (Web.router config s).endpoints :=
+      (.readIn "api-timeline" Web.Routes.apiTimeline .required fun r => do
+        match ← HandlerM.query
+            (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
+        | .ok posts => return Web.feedJson posts
+        | .error e => return Web.encodeApiError e) ∈ (Web.router config s).endpoints :=
     List.mem_append_right _ (List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨0, rfl⟩)))
   refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ () req hmem rfl rfl hmethod hpath
     hrouter₁ hrouter₂ hnow hrng hcall hrunCall hmint fun auth cursor? me hauth hres => ?_
@@ -650,8 +668,10 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     cases hres
     obtain ⟨hmember, hsame⟩ := hsee me (hauth me rfl)
     dsimp only [AuthScheme.context, Web.apiSubRouter]
-    refine ⟨fun _ => trivial, ?_, trivial⟩
-    dsimp only
+    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
+        cases r <;> trivial,
+      Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
+        cases r <;> trivial⟩
     rw [hq₁, hq₂, apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame]
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
@@ -681,12 +701,13 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.apiSubRouter config s).mountEndpoint
-      (.read "api-profile" Web.Routes.apiProfile .anon none fun whom cursor? ctx () => do
-        match Name.ofString? whom.text with
+      (.readIn "api-profile" Web.Routes.apiProfile .anon fun r => do
+        match Name.ofString? r.captures.text with
         | none => return Web.jsonError "no such account" 404
         | some name =>
-          let out ← RouteM.runQuery (profileQuery ctx.env.config name.val cursor?)
-          return Web.onApiOutcome (fun (_, posts) => Web.feedJson posts) out) ∈
+          match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
+          | .ok (_, posts) => return Web.feedJson posts
+          | .error e => return Web.encodeApiError e) ∈
       (Web.router config s).endpoints :=
     List.mem_append_right _ (List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨5, rfl⟩)))
   refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
@@ -695,8 +716,10 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
-    refine ⟨fun _ => trivial, ?_, trivial⟩
-    dsimp only
+    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
+        rcases r with _ | ⟨_, _⟩ <;> trivial,
+      Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
+        rcases r with _ | ⟨_, _⟩ <;> trivial⟩
     rw [hq₁, hq₂,
       profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn)]
 
@@ -726,14 +749,13 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
-      (.read "profile-posts" Web.Routes.profilePosts .anon (some (Web.browserPolicy s))
-        fun whom cursor? ctx () => do
-          match Name.ofString? whom.text with
+      (.readIn "profile-posts" Web.Routes.profilePosts .anon fun r => do
+          match Name.ofString? r.captures.text with
           | none => return Web.fragment <p>"No such account."</p>
           | some name =>
-            RouteM.withQuery (postsOf ctx.env.config name.val cursor?) fun
-              | .ok posts => return Web.fragment (Web.Feed posts)
-              | .error _ => return Web.unavailable) ∈
+            match ← HandlerM.query (postsOf r.env.config name.val r.params) with
+            | .ok posts => return Web.fragment (Web.Feed posts)
+            | .error _ => return Web.unavailable) ∈
       (Web.router config s).endpoints :=
     List.mem_append_left _ (List.mem_map_of_mem (List.mem_iff_getElem?.mpr ⟨14, rfl⟩))
   refine read_confidential config s _ _ _ _ _ _ _ lb₁ lb₂ slug req hmem rfl rfl hmethod hpath
@@ -742,11 +764,10 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
-    refine ⟨fun o => by cases o <;> trivial, ?_, ?_⟩
-    · dsimp only
-      rw [hq₁, hq₂, postsOf_runQuery_congr config name.val cursor? _ (hposts name hn)]
-    · dsimp only [RouteM.withQuery]
-      cases lb₁.runQuery { now_ms := lb₁.now_ms, seed := UInt64.ofNat lb₁.rngCounter } lb₁.db
-        (postsOf config name.val cursor?) <;> trivial
+    refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
+        cases r <;> trivial,
+      Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
+        cases r <;> trivial⟩
+    rw [hq₁, hq₂, postsOf_runQuery_congr config name.val cursor? _ (hposts name hn)]
 
 end Rookery

@@ -119,6 +119,60 @@ def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A :
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
   fitsPattern req hm := route.fits_match? req (by simpa using hm)
 
+/-- Read-only route (`GET` or `HEAD`) whose handler takes one record (`In`) and may end in a
+`StoreFault`, which is answered by the enclosing `SubRouter.formatError`: the trial form of
+`Endpoint.read`, which it is to replace. `access` is given before the handler, and `policy`, when
+one is given, after it. -/
+def readIn {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (policy : Option RoutePolicy := none)
+    (_hmethod : route.method = .get ∨ route.method = .head := by decide) :
+    Endpoint S E Cmd U Env C A where
+  name := name
+  method := route.method
+  allowHead := true
+  auth := access.authMode
+  policy := policy
+  authz := access.authz
+  pathPattern := route.path.pattern
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) formatErr ctx auth =>
+    match access.resolve auth, eb with
+    | .ok cap, .ok b =>
+      (HandlerM.answer (Cmd := Cmd) formatErr ctx.request
+        (handle { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)
+    | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
+    | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
+  fitsPattern req hm := route.fits_match? req (by simpa using hm)
+
+/-- Command-issuing mutating route (`POST`, `PUT`, `PATCH`, `DELETE`) whose handler takes one
+record (`In`) and may end in a `StoreFault`, which is answered by the enclosing
+`SubRouter.formatError`: the trial form of `Endpoint.write`, which it is to replace. -/
+def writeIn {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (policy : Option RoutePolicy := none)
+    (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
+    Endpoint S E Cmd U Env C A where
+  name := name
+  method := route.method
+  allowHead := false
+  auth := access.authMode
+  policy := policy
+  authz := access.authz
+  pathPattern := route.path.pattern
+  matchPath segs := (route.matchPath? segs).isSome
+  match? req := (route.match? req).map fun (a, eb) formatErr ctx auth =>
+    match access.resolve auth, eb with
+    | .ok cap, .ok b =>
+      HandlerM.answer formatErr ctx.request (handle { ctx with captures := a, params := b, me := cap })
+    | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
+    | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
+  fitsPattern req hm := route.fits_match? req (by simpa using hm)
+
 /-- Shorthand for an anonymous read-only route with no path or query parameters (`Route Unit Unit`),
 avoiding positional `none` and `fun () () ctx () =>` noise. -/
 def readAnon {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
@@ -254,6 +308,63 @@ theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U En
     cases eb with
     | error _ => trivial
     | ok b => exact RouteM.CommandsHold.ofRead Allowed (fun c => nomatch c) _
+
+/-- Every `Endpoint.readIn` route issues zero write commands, vacuously satisfying
+`RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
+theorem readIn_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (policy : Option RoutePolicy)
+    (hmethod : route.method = .get ∨ route.method = .head)
+    (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
+    {req : Request}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hm : (readIn name route access handle policy hmethod).match? req = some fn)
+    (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
+    RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
+  simp only [readIn, Option.map_eq_some_iff] at hm
+  obtain ⟨⟨a, eb⟩, _, rfl⟩ := hm
+  dsimp only
+  cases access.resolve auth with
+  | error err =>
+    rcases err with ⟨st, msg⟩
+    trivial
+  | ok cap =>
+    cases eb with
+    | error _ => trivial
+    | ok b => exact RouteM.CommandsHold.ofRead Allowed (fun c => nomatch c) _
+
+/-- An `Endpoint.writeIn` route issues the commands of its handler and no other: when the
+handler's program holds `Allowed` for whoever `access` resolves, so does the route's. -/
+theorem writeIn_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (policy : Option RoutePolicy)
+    (hmethod : route.method ≠ .get ∧ route.method ≠ .head)
+    (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
+    {req : Request}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hm : (writeIn name route access handle policy hmethod).match? req = some fn)
+    (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
+    (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
+      RouteM.CommandsHold Allowed
+        (HandlerM.run (handle { ctx with captures := a, params := b, me := cap }))) :
+    RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
+  simp only [writeIn, Option.map_eq_some_iff] at hm
+  obtain ⟨⟨a, eb⟩, _, rfl⟩ := hm
+  dsimp only
+  cases hres : access.resolve auth with
+  | error err =>
+    rcases err with ⟨st, msg⟩
+    trivial
+  | ok cap =>
+    cases eb with
+    | error _ => trivial
+    | ok b => exact HandlerM.commandsHold_answer _ _ (hhandle a b cap hres)
 
 /-- Every `Endpoint.static` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed`. -/
