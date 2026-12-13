@@ -28,7 +28,8 @@ are production. The spec, in five lines:
   is a subject of a gated theorem whose statement names `Migration.Keeps` (`unkeptMigrations`).
 - `unwitnessed-command`: when an application has gated theorems, every reached judged executable
   write transaction that no other one names (`commands`) is a subject of a gated theorem whose
-  statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`).
+  statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`). A
+  transaction type is seen through at most `unfoldFuel` nested reducible definitions (`abbrev`).
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
 
@@ -396,19 +397,56 @@ def Facts.unkeptMigrations (f : Facts) (a : Analysis) (gated : List Name)
     Array RowMigration :=
   if gated.isEmpty then #[] else (f.rowMigrations a gated keeps ops).filter (·.keptBy.isEmpty)
 
-/-- Whether `e`, past outer `∀` binders and metadata, is a write transaction: `TxnM …`, or
-`DbM .write …`. -/
-def returnsWrite (e : Expr) : Bool :=
-  match e with
-  | .forallE _ _ body _ => returnsWrite body
-  | .mdata _ inner => returnsWrite inner
-  | _ =>
-    let e := e.consumeMData
-    match e.getAppFn.consumeMData.constName? with
-    | some `Lanes.Db.TxnM => true
-    | some `Lanes.Db.DbM =>
-      (e.getAppArgs[0]?.bind (·.consumeMData.constName?)) == some `Lanes.Db.Effect.write
-    | _ => false
+/-- `e` past its outer `∀` and `let` binders and metadata: what a definition of type `e` returns. -/
+def returnType : Expr → Expr
+  | .forallE _ _ body _ => returnType body
+  | .letE _ _ _ body _ => returnType body
+  | .mdata _ inner => returnType inner
+  | e => e
+
+/-- How many reducible definitions, one inside the other, `returnsUnfolded` looks through. -/
+def unfoldFuel : Nat := 4
+
+/-- `e` with the definition at its head unfolded once and applied to the arguments of `e`, when
+that definition is reducible (an `abbrev` or a `@[reducible] def`): the names a person gives a
+type, which Lean itself sees through. Any other definition is the type it names. -/
+def unfoldReducibleHead? (env : Environment) (e : Expr) : Option Expr :=
+  match e.getAppFn.consumeMData with
+  | .const c levels =>
+    match env.find? c with
+    | some (.defnInfo d) =>
+      if d.hints.isAbbrev || getReducibilityStatusCore env c == .reducible then
+        some ((d.value.instantiateLevelParams d.levelParams levels).beta e.getAppArgs)
+      else none
+    | _ => none
+  | _ => none
+
+/-- Whether what a definition of type `e` returns (`returnType`) is accepted, as written or after
+unfolding the reducible definition at its head at most `fuel` times. Past `fuel` unfoldings the
+answer is `false`: a type behind more than `unfoldFuel` nested abbreviations is not recognised. -/
+def returnsUnfolded (env : Environment) (accept : Expr → Bool) (e : Expr)
+    (fuel : Nat := unfoldFuel) : Bool :=
+  let ty := returnType e
+  accept ty ||
+    match fuel with
+    | 0 => false
+    | fuel + 1 =>
+      match unfoldReducibleHead? env ty with
+      | some unfolded => returnsUnfolded env accept unfolded fuel
+      | none => false
+
+/-- Whether `e` is an application of a write transaction: `TxnM …`, or `DbM .write …`. -/
+def isWrite (e : Expr) : Bool :=
+  match e.getAppFn.consumeMData.constName? with
+  | some `Lanes.Db.TxnM => true
+  | some `Lanes.Db.DbM =>
+    (e.getAppArgs[0]?.bind (·.consumeMData.constName?)) == some `Lanes.Db.Effect.write
+  | _ => false
+
+/-- Whether a definition of type `e` returns a write transaction (`isWrite`), named directly or
+by reducible definitions (`returnsUnfolded`): `abbrev AppTxn := TxnM Db String` is one. -/
+def returnsWrite (env : Environment) (e : Expr) : Bool :=
+  returnsUnfolded env isWrite e
 
 /-- The predicates that say a transaction commits: a theorem naming one says what the transaction
 does, where `DbM.wp` alone says only what holds if it commits. -/
@@ -428,7 +466,7 @@ the whole), with the theorems of `gated` whose statement is about it and names o
 A command that aborts on every input keeps every invariant: only such a theorem says it does its
 work. -/
 def Facts.commands (f : Facts) (a : Analysis) (gated : List Name)
-    (isCommand : Expr → Bool := returnsWrite) (positive : List Name := commitPredicates) :
+    (isCommand : Expr → Bool := returnsWrite f.env) (positive : List Name := commitPredicates) :
     Array Command := Id.run do
   let witnesses := gated.filter fun t => positive.any (f.mentionsPrefix · t)
   let replaced := csimpReplacements f.env
@@ -449,7 +487,7 @@ def Facts.commands (f : Facts) (a : Analysis) (gated : List Name)
 
 /-- The commands no gated theorem says commit. Empty when `gated` is empty. -/
 def Facts.unwitnessedCommands (f : Facts) (a : Analysis) (gated : List Name)
-    (isCommand : Expr → Bool := returnsWrite) (positive : List Name := commitPredicates) :
+    (isCommand : Expr → Bool := returnsWrite f.env) (positive : List Name := commitPredicates) :
     Array Command :=
   if gated.isEmpty then #[]
   else (f.commands a gated isCommand positive).filter (·.commitsBy.isEmpty)

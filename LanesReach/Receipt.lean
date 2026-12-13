@@ -155,25 +155,10 @@ private def ppType (env : Environment) (e : Expr) : IO String := do
       return (← Meta.ppExpr e).pretty (width := 100)
   return (← runMeta env act).getD (toString e)
 
-/-- Check whether `e` returns an application of `target`, unfolding reducible `abbrev` heads up to 4 steps. -/
+/-- Whether a definition of type `e` returns an application of `target`, named directly or by
+reducible definitions (`returnsUnfolded`). -/
 private def returnsHeadUnfolded (env : Environment) (e : Expr) (target : Name) : Bool :=
-  let rec stripForall : Expr → Expr
-    | .forallE _ _ body _ => stripForall body
-    | .letE _ _ _ body _ => stripForall body
-    | other => other
-  let rec go (fuel : Nat) (ty : Expr) : Bool :=
-    let ty := stripForall ty
-    match ty.getAppFn with
-    | .const c _ =>
-      if c == target then true
-      else match fuel with
-        | 0 => false
-        | fuel' + 1 =>
-          match env.find? c with
-          | some (.defnInfo d) => go fuel' d.value
-          | _ => false
-    | _ => false
-  go 4 e
+  returnsUnfolded env (·.getAppFn.consumeMData.constName? == some target) e
 
 /-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type (excluding
 `Lanes.*` framework definitions so the human sees their own application invariants). -/
