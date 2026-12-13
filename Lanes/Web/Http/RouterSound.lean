@@ -1255,7 +1255,7 @@ theorem auth_required_iff (router : Router S E Cmd C A) (names : List String)
     (h : router.requiresExactly names = true) :
     ∀ ep ∈ router.endpoints, ep.auth = .required ↔ ep.name ∈ names := by
   intro ep hep
-  have hall := List.all_eq_true.mp h ep hep
+  have hall := List.all_eq_true.mp (Bool.and_eq_true_iff.mp h).1 ep hep
   rw [← List.contains_iff_mem, ← beq_iff_eq (a := ep.auth)]
   revert hall
   cases ep.auth == .required <;> cases names.contains ep.name <;> decide

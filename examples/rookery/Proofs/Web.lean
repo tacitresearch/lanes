@@ -295,7 +295,7 @@ private theorem apiTimelineQuery_runQuery_congr (config : Config) (n : String) (
 `runCall` and `mint`, whatever else differs — `members`, `windows`, `failures`, `apiKeys`, every
 other session, every other account's follow rows and the posts of accounts the reader does not
 follow — `Loopback.send` produces the exact same `Http.Response` if, for whoever the request's
-session cookie authenticates as (`arriving`), the databases agree on that session's row and on the
+session cookie authenticates as (`Loopback.arriving`), the databases agree on that session's row and on the
 reader's timeline (`SameTimeline`). A request that authenticates as nobody is answered alike with
 no hypothesis on the databases. -/
 theorem timeline_confidential (config : Config) (s : Web.Settings)
@@ -326,7 +326,7 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
 `timeline_confidential`, for a bot: the two responses are the same if, for whoever the request's
-bearer token authenticates as (`arriving`), the databases agree on that member's row, which holds
+bearer token authenticates as (`Loopback.arriving`), the databases agree on that member's row, which holds
 the token's generation, and on the bot's timeline (`SameTimeline`). -/
 theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
