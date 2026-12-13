@@ -1,3 +1,4 @@
+import Counter.Migrations
 import Counter.Web
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite

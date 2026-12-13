@@ -2,13 +2,13 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes
+import Shop.Schema
 import Shop.Services.Stripe
 
 /-!
 # A shop that charges each order once
 
-Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM` operations:
+Pure `QueryM` / `TxnM` operations on `ShopDb` (`Shop/Schema.lean`):
 - **Placing an order** (`placeOrder`) uses `IdempotencyKeys.once` with `requestHash` payload-mismatch
   detection: adds the order and enqueues its charge job (`Jobs.Payload.json`) in one
   `SERIALIZABLE` `TxnM`. Reusing an `Idempotency-Key` with a different `(order, amount)` aborts
@@ -17,50 +17,16 @@ Typed schema (`lanes_data schema ShopDb`), `TableMap`, and pure `QueryM` / `TxnM
   id (with its idempotency key as fallback) on the order in one lease-fenced transaction
   (`onChargeFinished`, `onChargeAnswered`).
 - **Webhooks** (`webhookTxn`) settle orders matching the shop's name and amount; `paid` is terminal.
-- **Migrations** (`migrations`) pin the Day-1 schema and `lanes_ids` sequence via
-  `Db.Migration.ofSchema`.
 -/
 
 namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-abbrev IntentId := String
-
-lanes_data structure Charge where
-  order : Int64
-  amount : Int64
-  /-- When the order was placed, in milliseconds since the epoch. -/
-  placed_ms : Int64
-  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-
 def chargePayload : Payload Charge := Payload.json
 
 /-- The key of an order's charge in the outbox: one charge for each order. -/
 def chargeKey (order : Int64) : String := s!"charge-{order.toInt}"
-
-lanes_data inductive Status where
-  | placed
-  | paid
-  | declined
-  deriving DecidableEq, Repr, Hashable, Scalar, TagName
-
-lanes_data structure Order where
-  id : Int64
-  amount : Int64
-  status : Status
-  stripeChargeId : Option String := none
-  deriving DecidableEq, Repr, Hashable
-  table orders key id
-
-lanes_data schema ShopDb where
-  orders
-  charges : (Jobs.JobRow.tableCodec "charges")
-  placed : (IdempotencyKeys.Entry.tableCodec "placed")
-
-/-- Pinned Day-1 migration creating `lanes_ids` and the `orders`, `charges`, and `placed` tables. -/
-def migrations : List Db.Migration :=
-  [Db.Migration.ofSchema "0001_initial" ShopDb.schema [.createSequence]]
 
 /-- The outbox of charges. -/
 def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := chargePayload }
@@ -148,32 +114,5 @@ def statusQuery (order : Int64) : QueryM ShopDb ShopError Reply := do
 
 def orderQuery (order : Int64) : QueryM ShopDb ShopError (Option Order) :=
   ShopDb.ordersRef.get order
-
-/-- The job is under its order's key, and runs once. -/
-def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
-
-instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _ ∧ _ = _))
-
-/-- Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under
-its order's key, runs once, and carries its own order/table id. -/
-def AllKeyed (db : ShopDb) : Prop :=
-  ∀ id r, db.charges.get id = some r →
-    r.id = id ∧ ∀ j, charges.decodeJobRow r = some j → Keyed j ∧ j.id = id ∧ j.work.order = id
-
-/-- Every order in `ShopDb.orders` has its corresponding charge row in `ShopDb.charges`. -/
-def Charged (db : ShopDb) : Prop :=
-  ∀ id o, db.orders.get id = some o →
-    ∃ r j, db.charges.get id = some r ∧ charges.decodeJobRow r = some j ∧
-      j.id = id ∧ j.work.order = id
-
-/-- Every order in `ShopDb.orders` is stored under its own `o.id`. -/
-def OrdersKeyed (db : ShopDb) : Prop :=
-  ∀ id o, db.orders.get id = some o → o.id = id
-
-/-- Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or
-alters its `amount`. -/
-def PaidMonotonic (db db' : ShopDb) : Prop :=
-  ∀ id o, db.orders.get id = some o → o.status = .paid →
-    ∃ o', db'.orders.get id = some o' ∧ o'.status = .paid ∧ o'.amount = o.amount
 
 end Shop

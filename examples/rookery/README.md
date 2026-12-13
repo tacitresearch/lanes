@@ -53,11 +53,13 @@ than the last acted on is refused (`409`).
 
 ## How it works
 
-- `Rookery/Domain.lean`: the tables (`lanes_data schema RookeryDb`: `members`, `posts`,
-  `follows`, `windows`, `api_keys`, `login_attempts`, `sessions`), their pinned Day-1 migration
-  (`migrations`), the queries (`QueryM`), the transactions (`TxnM`, aborting with `RookeryError`),
-  and the commands: a `Cmd` is an account and what it asks (`Op`), and `cmdHandler` runs each as
-  one transaction. `followTxn` caps followed accounts at `maxFollowed` (`Scan.in_max - 1`, i.e.
+- `Rookery/Schema.lean`: the tables (`lanes_data schema RookeryDb`: `members`, `posts`,
+  `follows`, `windows`, `api_keys`, `login_attempts`, `sessions`); `Rookery/Migrations.lean`: their
+  pinned Day-1 migration (`migrations`).
+- `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean` (re-exported by
+  `Rookery/Domain.lean`): the queries (`QueryM`), the transactions (`TxnM`, aborting with
+  `RookeryError`), the commands (a `Cmd` is an account and what it asks, `Op`, and `cmdHandler`
+  runs each as one transaction), and `Valid`, checked part by part as `invariants`. `followTxn` caps followed accounts at `maxFollowed` (`Scan.in_max - 1`, i.e.
   `511`) and `timelineQuery` reads up to `maxFollowed` followed accounts so the viewer plus followed
   authors always fit `Column.anyOf`'s `512`-element `Scan.in_max` filter bound.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
@@ -70,10 +72,12 @@ than the last acted on is refused (`409`).
 - `Rookery/Serve.lean` and `Main.lean`: the settings read from the environment (`Serve.setup`)
   and `Web.router` on per-core event loops (`App.run`) over PostgreSQL, SQLite, or memory, each
   running `spec`, whose writes are `cmdHandler`'s.
+- `Rookery/Model.lean`: rookery as `Check.Service.model` runs it, each task a request through
+  `Web.router`; the proofs and the tests import it, `Main` does not.
 
 ## The claims
 
-Proved in `Proofs/Domain.lean`, `Proofs/Web.lean` and `Proofs/Service.lean`, for every `Config`,
+Proved in `Proofs/` (`Domain.lean`, `Commits.lean`, `Fresh.lean`, `Web.lean`, `Service.lean`), for every `Config`,
 gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 
 | Claim | Theorem |

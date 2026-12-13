@@ -429,7 +429,7 @@ def main (args : List String) : IO UInt32 := do
         ++ [Shop.ServiceTests.dst 500] ++ Shop.ExpiryTests.results)
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ Shop.ExpiryTests.results
-    ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
+    ++ [← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"]]
     ++ Lanes.Testing.Result.tests (webTests ++ enqueueErrorTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)]
       ++ (← parity) ++ (← opsTests) ++ (← live)))

@@ -1,20 +1,11 @@
 import Proofs.Domain
+import Chat.Model
 
 /-! The room as a service: every request through its router, and every line stored valid. -/
 
 namespace Chat
 
 open Lanes Lanes.Db Lanes.Check
-
-/-- The room's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes : Service.Routes ChatDb ChatError Cmd Unit Unit where
-  cmd c := cmdHandler.run c
-
-/-- A request to the room as a task: the router's own decision. With keys, its live queries are
-given the token a server with those keys mints. -/
-def route {R : Type} (origin : String) (observe : Http.Response → R) (request : Http.Request)
-    (keys : Option Auth.Keys := none) : Workflow ChatDb ChatError Unit Unit R :=
-  ((keys.map fun keys => routes.serving {} keys 0 request).getD routes).decide (Web.router origin) observe request
 
 /-- **Every stored line is valid, whatever is asked.** In every state `Check.Service.model`
 reaches of an application that starts on the empty room and whose every task is a request

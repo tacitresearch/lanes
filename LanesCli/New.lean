@@ -87,9 +87,11 @@ def moduleName (name : String) : String :=
   String.join ((name.split fun c => c == '-' || c == '_').toList.map fun part =>
     part.toString.capitalize)
 
-/-- Module names reserved by Lean, Lake, Lanes, or the generated application layout. -/
+/-- Module names reserved by Lean, Lake, Lanes, or the generated application layout: an
+application named after a slot (`docs/APP_LAYOUT.md`) would have every file in that slot. -/
 def reservedModuleNames : List String :=
-  ["Lanes", "Main", "Proofs", "Tests", "Test", "Testing", "Examples", "Semantics", "Migrations",
+  ["Lanes", "Main", "Proofs", "Tests", "Test", "Testing", "Examples", "Semantics",
+    "Config", "Schema", "Migrations", "Services", "Domain", "Jobs", "Web", "Model", "Serve",
     "Init", "Std", "Lean", "Lake",
     "Type", "Prop", "Sort"]
 
@@ -107,8 +109,11 @@ def validName (name : String) : Bool :=
 
 def files : List (String × String) :=
   [ ("lakefile.toml", include_str "templates/app/lakefile.toml.tmpl"),
+    ("{{Name}}/Schema.lean", include_str "templates/app/Schema.lean.tmpl"),
+    ("{{Name}}/Migrations.lean", include_str "templates/app/Migrations.lean.tmpl"),
     ("{{Name}}/Domain.lean", include_str "templates/app/Domain.lean.tmpl"),
     ("{{Name}}/Web.lean", include_str "templates/app/Web.lean.tmpl"),
+    ("{{Name}}/Model.lean", include_str "templates/app/Model.lean.tmpl"),
     ("assets/style.css", include_str "templates/app/style.css.tmpl"),
     ("Proofs/Domain.lean", include_str "templates/app/Proofs.lean.tmpl"),
     ("Proofs/Axioms.lean", include_str "templates/app/Axioms.lean.tmpl"),
