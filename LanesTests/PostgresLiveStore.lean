@@ -83,8 +83,7 @@ def migration : String × String :=
     ++ "CREATE TABLE lanes_secrets (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
 
 def router : Router PgLiveDb String (TxnM PgLiveDb String) :=
-  (Router.empty (S := PgLiveDb) (E := String) (Cmd := TxnM PgLiveDb String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.writeGet "write" (Route.get ("write" /> .slug)) .anon
           (some { csrf := false, securityHeaders := false })
           (fun n () _ () => do
@@ -92,7 +91,7 @@ def router : Router PgLiveDb String (TxnM PgLiveDb String) :=
             | .ok () => return .text "ok"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter PgLiveDb String (TxnM PgLiveDb String) Unit)
+      SubRouter PgLiveDb String (TxnM PgLiveDb String) Unit)]
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 10] do
@@ -516,6 +515,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
   let locker ← Oracle.Service.Wire.connect host port
   discard <| locker.sql s!"CREATE TABLE IF NOT EXISTS {slowTable.name} (id bigint PRIMARY KEY)"
   let sub : SubRouter Schema String (TxnM Schema String) Unit := {
+    name := "sub"
     endpoints := [
       Endpoint.write "put" (.post ("put" /> .int64)) .anon (some { csrf := false, securityHeaders := false })
         fun k () ctx () => do
@@ -550,7 +550,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
           return res.toResponse (fun _ => Response.text "slept") (fun e => Response.text e 400)
     ]
   }
-  let effRouter : Router Schema String (TxnM Schema String) := { endpoints := sub.mount }
+  let effRouter : Router Schema String (TxnM Schema String) := Router.of [sub.mount]
   let liveOpts : Live.Options := { keys := [⟨0, Hmac.Key.of LanesTests.LiveServe.key⟩], recheck_ms := 600000 }
   let srv ← Http.serve
     (Site.serve effRouter (db.store Schema String [notes.table.name]) id

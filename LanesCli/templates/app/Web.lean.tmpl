@@ -62,8 +62,12 @@ def serveCount (render : Html → Nat → Option Http.LiveToken → Http.Respons
 abbrev Router :=
   Http.Router {{Name}}Db {{Name}}Error Cmd
 
-def router (origin : String) : Router :=
-  Http.Router.ofEndpoints (auth := { origin := some origin }) [
+/-- The one group of routes: its name is its identity in the router, which its rate limit's
+bucket, when it has one, is kept under. -/
+def subRouter (origin : String) : Http.SubRouter {{Name}}Db {{Name}}Error Cmd where
+  name := "{{name}}"
+  auth := { origin := some origin }
+  endpoints := [
     .readAnon "home" Routes.home fun _ =>
       serveCount fun view status tok? => .html (Page view tok?).document status,
     .readAnon "count" Routes.count fun _ =>
@@ -75,5 +79,8 @@ def router (origin : String) : Router :=
         return Http.Response.view ctx.request (Page ·) view status,
     .static "assets" [stylesheet]
   ]
+
+def router (origin : String) : Router :=
+  Http.Router.of [(subRouter origin).mount]
 
 end {{Name}}.Web

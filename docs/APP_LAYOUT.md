@@ -65,7 +65,7 @@ examples"; verified guarantees and limits in `TRUST.md`). Keep only the slots yo
 - **JSON API & outbox microservice** (`examples/payments`): keep `Schema`, `Domain`, `Jobs`,
   `Services`, `Web`, and `migrations/`; omit HTML views and `assets/`.
 - **Worker-only service** (`examples/payments` `--worker-only`): call `App.run` with
-  `router := fun _ => Http.Router.empty` (default), keeping schema checks, workers, pruners, and
+  `router := fun _ => Http.Router.of []` (default), keeping schema checks, workers, pruners, and
   `/healthz` + `/readyz` + `/metrics`.
 - **CLI / batch / admin tool** (`examples/payments` `cli`): open a sealed `App.StoreHandle` via
   `App.withStore` so CLI writes go through `App.Spec`'s proved command alphabet.
@@ -172,8 +172,10 @@ boundary:
    (see `examples/payments/Shop/Jobs.lean`).
 4. Split `MyApp/Web.lean` into `MyApp/Web/{Auth,Layout,Views,Router}.lean` (or `Pages/` and `Api/`)
    plus `MyApp/Serve.lean`. Organize route groups as independent `Http.SubRouter`s (each with its
-   own `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
-   `Router.mount` (using `Route.under` when typed `Route.link` values carry the prefix).
+   own `name`, `prefixSegs`, `AuthScheme`, and error formatting) and assemble them with
+   `Http.Router.of [browser.mount, api.mount]`, the one way to build a router (using `Route.under`
+   when typed `Route.link` values carry the prefix). A sub-router's `name` is its identity: its
+   rate limit's bucket is kept under it, and a server does not start on two of one name.
 5. Split `Proofs/Domain.lean` into `Proofs/{Invariants,Domain,Web}.lean` mirroring the feature
    modules, all gated from `Proofs/Axioms.lean`.
 6. Split `Tests/Main.lean` into `Tests/{Model,Web,Live}.lean` + `Tests/Fakes/` as needed.

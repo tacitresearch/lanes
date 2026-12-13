@@ -228,7 +228,8 @@ def profileHandle (whom : Slug) (cursor? : Option TimelineCursor) (ctx : Ctx App
 def browserSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
   let pol := browserPolicy s
-  { prefixSegs := []
+  { name := "browser"
+    prefixSegs := []
     auth := browserAuth s
     env := { config, settings := s }
     endpoints := [
@@ -305,6 +306,7 @@ def apiMutationEndpoint (name : String)
 
 def apiSubRouter (config : Config) (s : Settings) :
     Http.SubRouter RookeryDb RookeryError Cmd BotUser AppEnv where
+  name := "api"
   prefixSegs := ["api"]
   auth := apiAuthScheme s
   defaultPolicy := some (RoutePolicy.api (body_max := some s.maxBody_bytes))
@@ -331,6 +333,6 @@ def apiSubRouter (config : Config) (s : Settings) :
   ]
 
 def router (config : Config) (s : Settings) : Router :=
-  (Http.Router.empty).mount (browserSubRouter config s) |>.mount (apiSubRouter config s)
+  Http.Router.of [(browserSubRouter config s).mount, (apiSubRouter config s).mount]
 
 end Rookery.Web

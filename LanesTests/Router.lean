@@ -165,6 +165,7 @@ inductive RouterReply where
 
 def appSub (scheme : AuthScheme NotesDb String := authScheme) :
     SubRouter NotesDb String (TxnM NotesDb String) String Unit RouterCall RouterReply where
+  name := "main"
   auth := scheme
   endpoints := [
     Endpoint.static "css" [cssAsset],
@@ -235,8 +236,7 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
   ]
 
 def appRouter : Router NotesDb String (TxnM NotesDb String) RouterCall RouterReply :=
-  (Router.empty (S := NotesDb) (E := String) (Cmd := TxnM NotesDb String) (C := RouterCall) (A := RouterReply)).mount
-    (appSub authScheme)
+  Router.of [((appSub authScheme)).mount]
 
 def runQueryNotes (m : Moment) (db : NotesDb) (q : QueryM NotesDb String β) : Db.Outcome String β :=
   match q.runQuery m db with
@@ -265,18 +265,22 @@ def startNotesLb (router : Router NotesDb String (TxnM NotesDb String) RouterCal
     db := NotesDb.empty
     now_ms }
 
-/-! ## A router built by `mount`, and a send as the run of its handler -/
+/-! ## A router built by `Router.of`, and a send as the run of its handler -/
 
-/-- A fact about every endpoint of `appRouter`, from `Router.forall_mem_mount`: no unfolding of
-`Router.mount` or `SubRouter.mountEndpoint`, no mount key and no position in the list. -/
+/-- A fact about every endpoint of `appRouter`, from `Router.forall_mem_of` and
+`SubRouter.mem_mount`: no unfolding of `Router.of` or `SubRouter.mountEndpoint`, and no position
+in the list. -/
 theorem appRouter_noRateLimit :
     ∀ ep ∈ appRouter.endpoints, ep.rateLimit = none :=
-  Router.forall_mem_mount _ _ (fun _ h => nomatch h) fun _ _ _ => rfl
+  Router.forall_mem_of fun sub hsub ep hep => by
+    obtain rfl : sub = (appSub authScheme).mount := by simpa using hsub
+    obtain ⟨_, -, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
+    rfl
 
-/-- The same endpoints, one by one (`Router.mem_mount`). -/
+/-- The same endpoints, one by one (`Router.mem_of`): each is under its sub-router's name. -/
 theorem appRouter_mem {ep : MountedEndpoint NotesDb String (TxnM NotesDb String) RouterCall RouterReply}
-    (h : ep ∈ appRouter.endpoints) : ep.prefixSegs = (appSub authScheme).prefixSegs := by
-  simp only [appRouter, Router.mem_mount, Router.empty, List.not_mem_nil, false_or] at h
+    (h : ep ∈ appRouter.endpoints) : ep.subRouter = (appSub authScheme).name := by
+  simp only [appRouter, Router.mem_of, List.mem_singleton, exists_eq_left, SubRouter.mem_mount] at h
   obtain ⟨_, -, rfl⟩ := h
   rfl
 
@@ -289,7 +293,7 @@ theorem appRouter_send (req : Request) :
     (startNotesLb appRouter).send req = (startNotesLb appRouter).execProgram
       (appRouter.decide (Router.prepareRequest
         { req with arrived_ms := if req.arrived_ms == 0 then 200_000 else req.arrived_ms })) :=
-  Loopback.send_eq_execProgram _ req rfl appRouter_noRateLimit
+  Loopback.send_eq_execProgram _ req rfl rfl appRouter_noRateLimit
 
 def lbGet (lb : NotesLoopback) (r : Route α Unit) (a : α)
     (headers : List (String × String) := []) : NotesLoopback × Response :=
@@ -334,6 +338,7 @@ private def checkDbAuth : AuthScheme CheckDbStore (String × Bool) where
   resolve := .db checkDbQuery
 
 private def checkDbSub : SubRouter CheckDbStore String Db.NoCmd (String × Bool) where
+  name := "checkDb"
   auth := checkDbAuth
   endpoints := [
     Endpoint.read "db-admin" checkDbAdminRoute
@@ -343,10 +348,10 @@ private def checkDbSub : SubRouter CheckDbStore String Db.NoCmd (String × Bool)
   ]
 
 private def checkDbRouter : Router CheckDbStore String Db.NoCmd :=
-  Router.of checkDbSub.mount
+  Router.of [checkDbSub.mount]
 
 private def checkDbEp : MountedEndpoint CheckDbStore String Db.NoCmd :=
-  checkDbSub.mount.head (by decide)
+  checkDbSub.mount.endpoints.head (by decide)
 
 private def checkDbReq : Request :=
   { method := .get, path := ["db-admin"], headers := [("authorization", "Bearer s1")] }
@@ -432,6 +437,7 @@ private def ownedAuth : AuthScheme NotesDb String where
     { cred := u, source := .header }
 
 private def ownedSub : SubRouter NotesDb String OwnedCmd String where
+  name := "owned"
   auth := ownedAuth
   endpoints := [
     Endpoint.static "css" [cssAsset],
@@ -444,7 +450,7 @@ private def ownedSub : SubRouter NotesDb String OwnedCmd String where
   ]
 
 private def ownedRouter : Router NotesDb String OwnedCmd :=
-  Router.of ownedSub.mount
+  Router.of [ownedSub.mount]
 
 theorem ownedRouter_commands_allowed (req : Request) :
     RouteM.CommandsHold
@@ -457,9 +463,10 @@ theorem ownedRouter_commands_allowed (req : Request) :
     fun x => by cases x; rfl
   intro ep hmem eff hrun
   rw [hnorm] at hrun
-  simp only [ownedRouter, Router.of, ownedSub, SubRouter.mount,
-    List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hmem
-  rcases hmem with rfl | rfl | rfl
+  simp only [ownedRouter, Router.mem_of, exists_eq_left, SubRouter.mem_mount, ownedSub,
+    List.mem_cons, List.not_mem_nil, or_false] at hmem
+  obtain ⟨e, he, rfl⟩ := hmem
+  rcases he with rfl | rfl | rfl
   · rcases hrun with hd | ⟨_, hd⟩
     · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip req] at hd
@@ -523,7 +530,7 @@ def viewerNotesProg (viewer : String) : ReadRouteM NotesDb String Response := do
 
 def viewerNotesLb (db : NotesDb) (commits : Nat) (nextId : Int64) (now_ms : Nat := 5_000) :
     Loopback NotesDb String (TxnM NotesDb String) :=
-  { Loopback.ofSchema Router.empty id db with commits, nextId, now_ms }
+  { Loopback.ofSchema (Router.of []) id db with commits, nextId, now_ms }
 
 theorem viewerNotesProg_read_congr (viewer : String) (db₁ db₂ : NotesDb)
     (c₁ c₂ : Nat) (id₁ id₂ : Int64) (now_ms : Nat)
@@ -568,6 +575,7 @@ theorem ofAppSpec_preserves : ofAppSpec.Preserves OfAppInv := by
     exact TableMap.every_upsert hinv hlen
 
 private def ofAppSub : SubRouter NotesDb String OfAppCmd Unit Unit String String where
+  name := "ofApp"
   endpoints := [
     Endpoint.read "count" (.get (.seg "count")) .anon RoutePolicy.api fun () () _ () => do
       match ← RouteM.runQuery (NotesDb.notesRef.countWhere .true_) with
@@ -585,7 +593,7 @@ private def ofAppSub : SubRouter NotesDb String OfAppCmd Unit Unit String String
   ]
 
 private def ofAppRouter : Router NotesDb String OfAppCmd String String :=
-  Router.of ofAppSub.mount
+  Router.of [ofAppSub.mount]
 
 def ofAppSetup (requests : List Request) (faults : Check.Service.Faults := {}) :=
   let C := String
@@ -663,10 +671,11 @@ def redirectRateLimitOk : Bool :=
     config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
     keyOf := fun _ _ => some "c1" }
   let sub : SubRouter Unit String (TxnM Unit String) Unit := {
+    name := "sub"
     rateLimit := some rl
     endpoints := [Endpoint.read "items" (.get (.seg "items")) .anon RoutePolicy.api fun () () _ () =>
       .done (Response.text "items")] }
-  let r : Router Unit String (TxnM Unit String) := (Router.empty (trailingSlash := .redirect)).mount sub
+  let r : Router Unit String (TxnM Unit String) := Router.of [sub.mount] (trailingSlash := .redirect)
   let slashReq : Request := { method := .get, path := ["items", ""], arrived_ms := 1000 }
   let cleanReq : Request := { method := .get, path := ["items"], arrived_ms := 1000 }
   let routedSlash := r.route slashReq
@@ -681,7 +690,7 @@ def servingTopRateLimitLiveOk : Bool :=
   let rl : RateLimitPolicy := {
     config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
     keyOf := fun _ _ => some "c-live" }
-  let r : Router Unit String (TxnM Unit String) := Router.empty (rateLimit := some rl)
+  let r : Router Unit String (TxnM Unit String) := Router.of [] (rateLimit := some rl)
   let cfg : Serving.Config Unit String (TxnM Unit String) := {
     router := r, cores := 1, live := true, liveOffCore := false
     script := fun _ => none, watches := true }
@@ -708,6 +717,7 @@ def loopbackStreamAndNoopOk : Bool :=
         | .unknown => .done
       | _ => .done }
   let sub : SubRouter NotesDb String (TxnM NotesDb String) Unit Unit String String := {
+    name := "sub"
     endpoints := [
       Endpoint.write "noop" (.post (.seg "noop")) .anon RoutePolicy.api fun () () _ () => do
         let _ ← RouteM.runCmd (pure () : TxnM NotesDb String Unit)
@@ -717,7 +727,7 @@ def loopbackStreamAndNoopOk : Bool :=
           let head := match r with | .answer a => a | .unknown => "?"
           RouteM.streamPullResponse 200 [("x-head", head)] src
     ] }
-  let r : Router NotesDb String (TxnM NotesDb String) String String := Router.of sub.mount
+  let r : Router NotesDb String (TxnM NotesDb String) String String := Router.of [sub.mount]
   let lb0 := Loopback.ofSchema r id NotesDb.empty
     (runCall := fun cid req _ => .answer s!"{cid}:{req};")
   let (lb1, noopResp) := lb0.send { method := .post, path := ["noop"] }
@@ -732,6 +742,7 @@ def loopbackStreamAndNoopOk : Bool :=
 
 def authCredNeqUserOk : Bool :=
   let sub : SubRouter Unit String Db.NoCmd Nat Unit Empty Empty String := {
+    name := "sub"
     auth := {
       verify := fun _ req =>
         (req.header? "x-token").map fun tok =>
@@ -745,7 +756,7 @@ def authCredNeqUserOk : Bool :=
         (.role fun uid => if uid == 42 then some uid else none) RoutePolicy.api
         fun () () _ adm => .done (Response.text s!"admin={adm.user}")
     ] }
-  let lb := Loopback.ofUnit (Router.empty.mount sub)
+  let lb := Loopback.ofUnit (Router.of [sub.mount])
   let (_, rOk) := lb.send { method := .get, path := ["whoami"], headers := [("x-token", "opaque-42")] }
   let (_, rBadTok) := lb.send { method := .get, path := ["whoami"], headers := [("x-token", "revoked")] }
   let (_, rMissing) := lb.send { method := .get, path := ["whoami"] }
@@ -784,6 +795,72 @@ def edgeTests : List (String × Bool) :=
         && bodyText (ranged "\"an-older-version\"") == "0123456789"
         && (ranged asset.etag).status == 206 && bodyText (ranged asset.etag) == "2345"
         && !date.isEmpty && (ranged date).status == 206) ]
+
+/-- A sub-router's name is its identity: its rate limit's bucket is under it, whatever its prefix
+and wherever it is listed, and a router does not take two of one name. -/
+def subRouterNameTests : List (String × Bool) :=
+  [ ("router: two sub-routers at one prefix and of different names each have a rate-limit bucket: at its limit a request is served, one past it refused",
+    let rl : RateLimitPolicy := {
+      config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
+      keyOf := fun _ _ => some "same-client" }
+    let sub1 : SubRouter Unit String (TxnM Unit String) Unit := {
+      name := "sub1"
+      prefixSegs := [], rateLimit := some rl
+      endpoints := [Endpoint.read "one" (.get (.seg "one")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "1")] }
+    let sub2 : SubRouter Unit String (TxnM Unit String) Unit := {
+      name := "sub2"
+      prefixSegs := [], rateLimit := some rl
+      endpoints := [Endpoint.read "two" (.get (.seg "two")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "2")] }
+    let r : Router Unit String (TxnM Unit String) := Router.of [sub1.mount, sub2.mount]
+    let req1 : Request := { method := .get, path := ["one"], arrived_ms := 1000 }
+    let req2 : Request := { method := .get, path := ["two"], arrived_ms := 1000 }
+    let (lb1, a1) := (Loopback.ofSchema r id ()).send req1
+    let (lb2, a2) := lb1.send req1
+    let (lb3, b1) := lb2.send req2
+    let (_, b2) := lb3.send req2
+    let cfg : Serving.Config Unit String (TxnM Unit String) := {
+      router := r, cores := 1, live := false, liveOffCore := false
+      script := fun _ => none, watches := false }
+    let servedStatus : List (Serving.Effect Unit String (TxnM Unit String)) → Option Nat
+      | [.answer _ resp] => some resp.status
+      | _ => none
+    let (s1, e1) := Serving.enter cfg {} 1 req1
+    let (s2, e2) := Serving.enter cfg s1 2 req1
+    let (s3, e3) := Serving.enter cfg s2 3 req2
+    let (_, e4) := Serving.enter cfg s3 4 req2
+    a1.status == 200 && a2.status == 429 && b1.status == 200 && b2.status == 429
+      && servedStatus e1 == some 200 && servedStatus e2 == some 429
+      && servedStatus e3 == some 200 && servedStatus e4 == some 429
+      && r.subRoutersDistinct && r.routesDisjoint),
+  ("router: a sub-router's bucket is under its name wherever it is listed, and two of one name are refused",
+    let rl : RateLimitPolicy := {
+      config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
+      keyOf := fun _ _ => some "same-client" }
+    let one : Endpoint Unit String (TxnM Unit String) Unit :=
+      Endpoint.read "one" (.get (.seg "one")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "1")
+    let two : Endpoint Unit String (TxnM Unit String) Unit :=
+      Endpoint.read "two" (.get (.seg "two")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "2")
+    let sub (name : String) (ep : Endpoint Unit String (TxnM Unit String) Unit) :
+        SubRouter Unit String (TxnM Unit String) Unit :=
+      { name, rateLimit := some rl, endpoints := [ep] }
+    let bucketsOf (r : Router Unit String (TxnM Unit String)) := r.endpoints.map fun ep => (ep.name, ep.subRouter)
+    let statuses (r : Router Unit String (TxnM Unit String)) : List Nat :=
+      let (lb1, a) := (Loopback.ofSchema r id ()).send { method := .get, path := ["one"], arrived_ms := 1000 }
+      let (_, b) := lb1.send { method := .get, path := ["two"], arrived_ms := 1000 }
+      [a.status, b.status]
+    let listed : Router Unit String (TxnM Unit String) := Router.of [(sub "a" one).mount, (sub "b" two).mount]
+    let swapped : Router Unit String (TxnM Unit String) := Router.of [(sub "b" two).mount, (sub "a" one).mount]
+    let twice : Router Unit String (TxnM Unit String) := Router.of [(sub "a" one).mount, (sub "a" two).mount]
+    bucketsOf listed == [("one", "a"), ("two", "b")] && bucketsOf swapped == [("two", "b"), ("one", "a")]
+      && statuses listed == [200, 200] && statuses swapped == [200, 200]
+      && listed.subRoutersDistinct && swapped.subRoutersDistinct
+      -- Two of one name would share a bucket: no server starts on them, and Loopback serves nothing.
+      && statuses twice == [500, 500] && twice.subRouters == ["a", "a"]
+      && !twice.subRoutersDistinct && !twice.routesDisjoint
+      && twice.repeatedSubRouters == ["a"] && listed.repeatedSubRouters == []
+      && (Router.of [(sub "a" one).mount, (sub "b" two).mount, (sub "b" one).mount, (sub "a" two).mount,
+            (sub "b" two).mount] : Router Unit String (TxnM Unit String)).repeatedSubRouters == ["a", "b"]
+      && (Router.of [] : Router Unit String (TxnM Unit String)).subRoutersDistinct) ]
 
 def tests : List (String × Bool) :=
   let lb0 := startNotesLb appRouter (now_ms := 200_000)
@@ -831,10 +908,10 @@ def tests : List (String × Bool) :=
     body := "keep-flash".toUTF8 }
   let (_, upperCsrfRes) := lbPostForm lb1 Routes.create () [("body", "via-hdr")]
     [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin), ("X-Csrf-Token", csrf)]
-  let noOriginRouter := Router.empty.mount (appSub { authScheme with origin := none })
+  let noOriginRouter := Router.of [(appSub { authScheme with origin := none }).mount]
   let (_, noOriginRes) := lbPostForm (startNotesLb noOriginRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
-  let noKeysRouter := Router.empty.mount (appSub { authScheme with keys := none })
+  let noKeysRouter := Router.of [(appSub { authScheme with keys := none }).mount]
   let (_, noKeysRes) := lbPostForm (startNotesLb noKeysRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
   let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
@@ -886,9 +963,10 @@ def tests : List (String × Bool) :=
   let anonCfg : AnonCsrf.Config := { cookie := "csrf", ttl_s := 600, secure := false }
   let loginRoute : Route Unit Unit := .post (.seg "login")
   let anonSub : SubRouter NotesDb String (TxnM NotesDb String) String Unit RouterCall RouterReply := {
+    name := "anon"
     auth := { authScheme with anonCsrf := some anonCfg }
     endpoints := [Endpoint.write "login" loginRoute .anon none (fun () () _ () => .done (Response.text "logged in" 200))] }
-  let lbAnon := startNotesLb (Router.empty.mount anonSub) (now_ms := 200_000)
+  let lbAnon := startNotesLb (Router.of [anonSub.mount]) (now_ms := 200_000)
   let (anonTok, anonSetResp) := AnonCsrf.issue testKeys anonCfg 200 "nonce-xyz" (Response.text "form" 200)
   let anonCookieVal := match anonSetResp.header? "set-cookie" with
     | some hdr => (((hdr.splitOn ";").headD "").drop ((AnonCsrf.cookieName anonCfg).length + 1)).toString
@@ -1019,6 +1097,7 @@ def tests : List (String × Bool) :=
     ("compose: SubRouter.mount composes prefix-mounted sub-routers with distinct auth policies",
       let rPing : Route Unit Unit := .get (.seg "ping")
       let subA : SubRouter NotesDb String (TxnM NotesDb String) String Unit RouterCall RouterReply := {
+        name := "a"
         prefixSegs := ["a"]
         auth := authScheme
         endpoints := [
@@ -1030,6 +1109,7 @@ def tests : List (String × Bool) :=
         ]
       }
       let subB : SubRouter NotesDb String (TxnM NotesDb String) String Unit RouterCall RouterReply := {
+        name := "b"
         prefixSegs := ["b", "v1"]
         auth := authScheme
         endpoints := [
@@ -1041,13 +1121,11 @@ def tests : List (String × Bool) :=
         ]
       }
       let subAssets : SubRouter NotesDb String (TxnM NotesDb String) Unit Unit RouterCall RouterReply := {
+        name := "assets"
         prefixSegs := ["assets"]
         endpoints := [Endpoint.static "css" [cssAsset]]
       }
-      let mounted := Router.empty
-        |>.mount subA
-        |>.mount subB
-        |>.mount subAssets
+      let mounted := Router.of [subA.mount, subB.mount, subAssets.mount]
       let lbM0 := startNotesLb mounted (now_ms := 1000)
       let (lbM1, resLeft) := lbM0.send { method := .post, path := ["a", "id"] }
       let (lbM2, resUnauth) := lbM1.send { method := .get, path := ["b", "v1", "ping"] }
@@ -1060,7 +1138,7 @@ def tests : List (String × Bool) :=
         && resLeft.status == 200 && (bodyText resLeft).startsWith "L:"
         && resUnauth.status == 303
         && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
-        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests ++ edgeTests
+        && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests ++ edgeTests ++ subRouterNameTests
 where
   p2cTests : List (String × Bool) :=
     -- 1. TrustedProxyConfig CIDR resolution & spoof resistance
@@ -1155,9 +1233,10 @@ where
     let rlPolicy : RateLimitPolicy := {
       config := { bucket := { count := 1, period_ms := 1000, burst := 2 }, keys_max := 16, sweep_ms := 5000 } }
     let rlSub : SubRouter NotesDb String (TxnM NotesDb String) Unit Unit RouterCall RouterReply := {
+      name := "rl"
       endpoints := [Endpoint.read "ping" (.get (.seg "ping")) .anon none (fun () () _ () => .done (Response.text "pong" 200))] }
     let rlRouter : Router NotesDb String (TxnM NotesDb String) RouterCall RouterReply :=
-      { (Router.empty.mount rlSub) with proxy := proxyCfg, rateLimit := some rlPolicy }
+      Router.of [rlSub.mount] (proxy := proxyCfg) (rateLimit := some rlPolicy)
     let lbRl0 := startNotesLb rlRouter (now_ms := 10_000)
     let rlReq1 : Request := {
       method := .get, path := ["ping"], peerAddr := some peerTrusted
@@ -1192,6 +1271,7 @@ where
             | none => none
       let publicSub : SubRouter MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) Unit := {
+        name := "public"
         endpoints := [
           .write "signup" rSignUp .anon RoutePolicy.api fun () () ctx () => do
             let raw := (ctx.request.text?.getD "").splitOn ":"
@@ -1227,6 +1307,7 @@ where
             .done (Response.text s!"lim={lim.map Path.printInt64 |>.getD "none"}" 200) ] }
       let appSub : SubRouter MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) (String × Bool) := {
+        name := "app"
         prefixSegs := ["app"]
         auth := {
           verify := fun _ req =>
@@ -1263,6 +1344,7 @@ where
               return Response.text "bye\n" 200 ] }
       let apiSub : SubRouter MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) String := {
+        name := "api"
         prefixSegs := ["api"]
         auth := {
           verify := fun _ req =>
@@ -1280,10 +1362,7 @@ where
             fun () () _ me => .done (Response.json s!"\{\"bot\":\"{me.user}\"}" 201) ] }
       let effRouter : Router MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) :=
-        (Router.empty (proxy := proxyCfg) (trailingSlash := .redirect))
-          |>.mount publicSub
-          |>.mount appSub
-          |>.mount apiSub
+        Router.of [publicSub.mount, appSub.mount, apiSub.mount] (proxy := proxyCfg) (trailingSlash := .redirect)
       let lb0 : Loopback MockAuthDb String
           (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) := {
         router := effRouter
@@ -1413,6 +1492,7 @@ where
       ("router: modelled outside calls, O(1)-RAM StreamSource pull streaming, and terminal CORS/security headers",
         let effExOk : Bool :=
           let extSub : SubRouter Unit String (fun α => Unit → α) Unit Unit String String := {
+            name := "ext"
             cors := some { origins := .allowList ["https://stream.example"] }
             endpoints := [
               Endpoint.read "ext-echo" (.get (.seg "ext")) .anon (some { csrf := false, securityHeaders := false })
@@ -1434,7 +1514,7 @@ where
                       else .done } ]
           }
           let extRouter : Router Unit String (fun α => Unit → α) String String :=
-            { endpoints := extSub.mount }
+            Router.of [extSub.mount]
           let lb : Loopback Unit String (fun α => Unit → α) String String := {
             router := extRouter
             runCmd := fun _ _ _ c => .ok (c (), (), 0)
@@ -1459,6 +1539,7 @@ where
               decode := fun | .rows rs => .ok rs | _ => .error "expected rows"
               eval := fun _ => [] }) .pure
           let typedSub : SubRouter Db.Sql.State String (Db.TxnM Db.Sql.State String) Unit := {
+            name := "typed"
             auth := { flash := some flashCfg, keys := some testKeys }
             endpoints := [
               Endpoint.read "read" rRead .anon (some { csrf := false, securityHeaders := false }) fun () () _ () => do
@@ -1472,7 +1553,7 @@ where
             ]
           }
           let typedRouter : Router Db.Sql.State String (Db.TxnM Db.Sql.State String) :=
-            { endpoints := typedSub.mount }
+            Router.of [typedSub.mount]
           let lbTyped : Loopback Db.Sql.State String (Db.TxnM Db.Sql.State String) := {
             router := typedRouter
             runQuery := fun m db q =>
@@ -1502,6 +1583,7 @@ where
           -- Typed domain abort E (non-String) preserved across Router + Db.Outcome.toResponse
           let rDom : Route Slug Unit := .get ("dom" /> .slug)
           let domSub : SubRouter SimStore Nat (TxnM SimStore Nat) Unit := {
+            name := "dom"
             endpoints := [
               Endpoint.read "dom" rDom .anon (some { csrf := false, securityHeaders := false }) fun slug () _ () => do
                 let q : QueryM SimStore Nat String :=
@@ -1512,7 +1594,7 @@ where
             ]
           }
           let lbDom : Loopback SimStore Nat (TxnM SimStore Nat) := {
-            router := { endpoints := domSub.mount }
+            router := Router.of [domSub.mount]
             runQuery := fun m mode q =>
               match mode with
               | .fail => .failed .unavailable
@@ -1569,11 +1651,12 @@ where
           config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
           keyOf := fun _ _ => some "k" }
         let sub : SubRouter Unit String (TxnM Unit String) Unit := {
+          name := "sub"
           prefixSegs := ["api"]
           cors := some subCors
           rateLimit := some subRl
           endpoints := [Endpoint.read "ping" (.get (.seg "ping")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "ok")] }
-        let r : Router Unit String (TxnM Unit String) := Router.empty.mount sub
+        let r : Router Unit String (TxnM Unit String) := Router.of [sub.mount]
         let req : Request := {
           method := .get, path := ["api", "ping"]
           headers := [("origin", "https://sub.example")], arrived_ms := 1000 }
@@ -1593,8 +1676,9 @@ where
           && (servedResp effs2).any (fun x => x.status == 429 && x.header? "access-control-allow-origin" == some "https://sub.example")),
       ("router: TrailingSlashPolicy.redirect strips leading empty segments so GET //evil.com/ never emits a protocol-relative Location",
         let sub : SubRouter Unit String (TxnM Unit String) Unit := {
+          name := "sub"
           endpoints := [Endpoint.read "host" (.get (.seg "evil.com")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "ok")] }
-        let r : Router Unit String (TxnM Unit String) := (Router.empty (trailingSlash := .redirect)).mount sub
+        let r : Router Unit String (TxnM Unit String) := Router.of [sub.mount] (trailingSlash := .redirect)
         let req1 : Request := { method := .get, path := ["", "evil.com", ""] }
         let req2 : Request := { method := .get, path := ["", "", "a", "b", ""], query := [("k", "v")] }
         let reqRoot : Request := { method := .get, path := ["", "", ""] }
@@ -1604,42 +1688,12 @@ where
           && TrailingSlashPolicy.redirect.redirectTarget? reqRoot == some "/"
           && redir1.status == 308 && redir1.header? "location" == some "/evil.com"
           && redir2.status == 308 && redir2.header? "location" == some "/a/b?k=v"),
-      ("router: multiple sub-routers mounted at the same prefixSegs isolate rate-limit buckets via mountKey",
-        let rl : RateLimitPolicy := {
-          config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
-          keyOf := fun _ _ => some "same-client" }
-        let sub1 : SubRouter Unit String (TxnM Unit String) Unit := {
-          prefixSegs := [], rateLimit := some rl
-          endpoints := [Endpoint.read "one" (.get (.seg "one")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "1")] }
-        let sub2 : SubRouter Unit String (TxnM Unit String) Unit := {
-          prefixSegs := [], rateLimit := some rl
-          endpoints := [Endpoint.read "two" (.get (.seg "two")) .anon RoutePolicy.api fun () () _ () => .done (Response.text "2")] }
-        let r : Router Unit String (TxnM Unit String) := Router.empty |>.mount sub1 |>.mount sub2
-        let req1 : Request := { method := .get, path := ["one"], arrived_ms := 1000 }
-        let req2 : Request := { method := .get, path := ["two"], arrived_ms := 1000 }
-        let (lb1, a1) := (Loopback.ofSchema r id ()).send req1
-        let (lb2, a2) := lb1.send req1
-        let (lb3, b1) := lb2.send req2
-        let (_, b2) := lb3.send req2
-        let cfg : Serving.Config Unit String (TxnM Unit String) := {
-          router := r, cores := 1, live := false, liveOffCore := false
-          script := fun _ => none, watches := false }
-        let servedStatus : List (Serving.Effect Unit String (TxnM Unit String)) → Option Nat
-          | [.answer _ resp] => some resp.status
-          | _ => none
-        let (s1, e1) := Serving.enter cfg {} 1 req1
-        let (s2, e2) := Serving.enter cfg s1 2 req1
-        let (s3, e3) := Serving.enter cfg s2 3 req2
-        let (_, e4) := Serving.enter cfg s3 4 req2
-        a1.status == 200 && a2.status == 429 && b1.status == 200 && b2.status == 429
-          && servedStatus e1 == some 200 && servedStatus e2 == some 429
-          && servedStatus e3 == some 200 && servedStatus e4 == some 429),
       ("serving: Serving.enter answers OPTIONS /_lanes/live CORS preflight when live is enabled",
         let corsCfg : Cors.Config := {
           origins := .allowList ["https://live.example"] (credentials := true)
           allowMethods := [.get, .post]
           allowHeaders := ["content-type"] }
-        let r : Router Unit String (TxnM Unit String) := { Router.empty with cors := some corsCfg }
+        let r : Router Unit String (TxnM Unit String) := Router.of [] (cors := some corsCfg)
         let cfg : Serving.Config Unit String (TxnM Unit String) := {
           router := r, cores := 1, live := true, liveOffCore := false
           script := fun _ => none, watches := true }
@@ -1669,6 +1723,7 @@ where
         loopbackStreamAndNoopOk),
       ("access: default .required fails closed (401), .role enforces 401/403/200, .optional passes none/some, and .anon passes ()",
         let sub : SubRouter Unit String Db.NoCmd (String × Bool) := {
+          name := "sub"
           auth := {
             verify := fun _ req =>
               match req.header? "x-user" with
@@ -1687,7 +1742,7 @@ where
             Endpoint.read "anon" (.get (.seg "anon")) .anon none fun () () _ () =>
               .done (Response.text "anon:unit")
           ] }
-        let lb := Loopback.ofUnit (Router.empty.mount sub)
+        let lb := Loopback.ofUnit (Router.of [sub.mount])
         let (_, reqUnauth) := lb.send { method := .get, path := ["req"] }
         let (_, reqAlice) := lb.send { method := .get, path := ["req"], headers := [("x-user", "alice")] }
         let (_, roleUnauth) := lb.send { method := .get, path := ["role"] }
@@ -1697,7 +1752,7 @@ where
         let (_, optAlice) := lb.send { method := .get, path := ["opt"], headers := [("x-user", "alice")] }
         let (_, anonUnauth) := lb.send { method := .get, path := ["anon"] }
         let (_, anonAlice) := lb.send { method := .get, path := ["anon"], headers := [("x-user", "alice")] }
-        (sub.mount.map (·.auth)) == [.required, .required, .any, .any]
+        (sub.mount.endpoints.map (·.auth)) == [.required, .required, .any, .any]
           && reqUnauth.status == 401
           && reqAlice.status == 200 && bodyText reqAlice == "req:alice:true"
           && roleUnauth.status == 401
@@ -1711,6 +1766,7 @@ where
         authCredNeqUserOk),
       ("endpoint: Endpoint.read serves GET/HEAD as ReadRouteM, Endpoint.write serves POST, and Endpoint.writeGet serves state-changing GET",
         let sub : SubRouter NotesDb String (TxnM NotesDb String) Unit := {
+          name := "sub"
           endpoints := [
             Endpoint.read "head-only" (.head (.seg "head-only")) .anon RoutePolicy.api
               fun () () _ () => .done (Response.text ""),
@@ -1730,7 +1786,7 @@ where
                 | .ok n => return Response.text s!"get:{n.id.toInt}" 200
                 | _ => return Response.text "err" 500
           ] }
-        let lb0 := Loopback.ofSchema (Router.empty.mount sub) id NotesDb.empty
+        let lb0 := Loopback.ofSchema (Router.of [sub.mount]) id NotesDb.empty
         let (lb1, rHead) := lb0.send { method := .head, path := ["head-only"] }
         let (lb2, rHead405) := lb1.send { method := .get, path := ["head-only"] }
         let (lb3, rPost) := lb2.send { method := .post, path := ["post-write"] }
@@ -1745,6 +1801,7 @@ where
           && rHeadRead.status == 200),
       ("program: RouteM.randomBytes, compute, runCall, SubRouter.mapCall, SubRouter.mapCmd, and Loopback.ofUnit",
         let childCallSub : SubRouter Unit String Db.NoCmd Unit Unit ChildCall String := {
+          name := "childCall"
           prefixSegs := ["child"]
           endpoints := [
             Endpoint.read "work" (.get (.seg "work")) .anon RoutePolicy.api fun () () _ () => do
@@ -1759,13 +1816,14 @@ where
           | .answer (.text s) => .answer s
           | .answer .pong | .unknown => .unknown
         let parentCallSub : SubRouter Unit String Db.NoCmd Unit Unit ParentCall ParentReply := {
+          name := "parentCall"
           endpoints := [
             Endpoint.read "ping" (.get (.seg "ping")) .anon RoutePolicy.api fun () () _ () => do
               match ← RouteM.runCall .ping 100 with
               | .answer .pong => return Response.text "pong"
               | .answer (.text _) | .unknown => return Response.text "bad" 502
           ] }
-        let unitRouter := (Router.empty.mount parentCallSub).mount mappedCallSub
+        let unitRouter := Router.of [parentCallSub.mount, mappedCallSub.mount]
         let lbUnit0 := Loopback.ofUnit unitRouter fun _ call deadline_ms =>
           match call with
           | .ping => .answer .pong
@@ -1783,6 +1841,7 @@ where
           && parts1.drop 2 == ["45", "HI@250"] && parts2.drop 2 == ["45", "HI@250"]
         -- SubRouter.mapCmd lifts child command algebra into parent command algebra
         let childCmdSub : SubRouter NotesDb String ChildCmd Unit := {
+          name := "childCmd"
           prefixSegs := ["child"]
           endpoints := [
             Endpoint.write "bump" (.post (.seg "bump")) .anon RoutePolicy.api fun () () _ () => do
@@ -1791,6 +1850,7 @@ where
               | _ => return Response.text "err" 500
           ] }
         let parentCmdSub : SubRouter NotesDb String ParentCmd Unit := {
+          name := "parentCmd"
           endpoints := [
             Endpoint.write "clear" (.post (.seg "clear")) .anon RoutePolicy.api fun () () _ () => do
               match ← RouteM.runCmd .clear with
@@ -1804,7 +1864,7 @@ where
           | _, .clear => pure ()
         let liftChildCmd : ∀ {β : Type}, ChildCmd β → ParentCmd β
           | _, .bump => .bump
-        let cmdRouter := (Router.empty.mount parentCmdSub).mount (childCmdSub.mapCmd liftChildCmd)
+        let cmdRouter := Router.of [parentCmdSub.mount, (childCmdSub.mapCmd liftChildCmd).mount]
         let lbCmd0 := Loopback.ofSchema cmdRouter runParentCmd NotesDb.empty
         let (lbCmd1, c1) := lbCmd0.send { method := .post, path := ["child", "bump"] }
         let (lbCmd2, c2) := lbCmd1.send { method := .post, path := ["clear"] }
@@ -1819,6 +1879,7 @@ where
         ofAppProofKitOk),
       ("router: HEAD falls back onto Endpoint.read GET routes (200) and refuses Endpoint.writeGet with 405 without mutating DB",
         let headSub : SubRouter NotesDb String ParentCmd Unit := {
+          name := "head"
           endpoints := [
             Endpoint.read "read-get" (.get (.seg "read-get")) .anon RoutePolicy.api fun () () _ () =>
               return Response.text "ok",
@@ -1833,7 +1894,7 @@ where
             let n ← addTxn "cb" "once"
             return n.id
           | _, .clear => pure ()
-        let lb0 := Loopback.ofSchema (Router.empty.mount headSub) runParentCmd NotesDb.empty
+        let lb0 := Loopback.ofSchema (Router.of [headSub.mount]) runParentCmd NotesDb.empty
         let (lb1, rHeadRead) := lb0.send { method := .head, path := ["read-get"] }
         let (lb2, rHeadWrite) := lb1.send { method := .head, path := ["write-get"] }
         let (lb3, rGetWrite) := lb2.send { method := .get, path := ["write-get"] }
@@ -1863,6 +1924,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let ann := mem.announcements
   let edgeHits ← IO.mkRef 0
   let offloadSub : SubRouter NotesDb String (TxnM NotesDb String) Unit Unit RouterCall RouterReply := {
+    name := "offload"
     endpoints := [
       Endpoint.read "rnd-compute" (.get (.seg "rnd-compute")) .anon RoutePolicy.api
         fun () () _ () => do
@@ -1870,7 +1932,8 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
           let sq ← RouteM.compute fun () => 21 * 2
           return Response.text s!"{b.val.size}:{sq}"
     ] }
-  let liveRouter := appRouter.mount offloadSub
+  let liveRouter : Router NotesDb String (TxnM NotesDb String) RouterCall RouterReply :=
+    Router.of [(appSub authScheme).mount, offloadSub.mount]
   let server ← Http.serve
     (Site.serve liveRouter store id
       (opts := { live := { keys := [testKeys.current] }
@@ -1913,6 +1976,16 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let prepResp ← Client.fetch prepServer.port { method := .get, path := [] }
   let prepBody := bodyText prepResp
   prepServer.stop
+  -- Two sub-routers of one name would share a rate-limit bucket: the server does not start.
+  let twiceRouter : Router NotesDb String (TxnM NotesDb String) RouterCall RouterReply :=
+    Router.of [(appSub authScheme).mount, (appSub authScheme).mount]
+  let twiceStart ← try
+      let started ← Http.serve
+        (Site.serve twiceRouter store id (opts := { call := performRouterCall edgeHits none }))
+        { port := 0, cores := 1 }
+      started.stop
+      pure "started"
+    catch e => pure (toString e)
   let oauthTests ← if ← Testing.OAuth.hasOpenssl then do
       let provider ← Testing.OAuth.Fake.start
       try
@@ -1931,7 +2004,8 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
           fun
             | .answer (.oauth r) => .answer r
             | .answer (.edgeCompute _) | .unknown => .unknown
-        let oRouter := appRouter.mount oauthSub
+        let oRouter : Router NotesDb String (TxnM NotesDb String) RouterCall RouterReply :=
+          Router.of [(appSub authScheme).mount, oauthSub.mount]
         let oServer ← Http.serve
           (Site.serve oRouter store id
             (opts := { live := { keys := [testKeys.current] }
@@ -1980,6 +2054,8 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
     headers := [("origin", "https://app.example")] }
   corsServer.stop
   return [
+    ("router live: a server does not start on two sub-routers of one name, and names it",
+      twiceStart.contains "two sub-routers of one name in router: main" && !twiceStart.contains "main, main"),
     ("router live: full-SSR liveQuery returns hydrated HTML with live token/version headers and attrs",
       homeResp.status == 200 && homeLive),
     ("router live: SSR watchRoute matches fragment URL and avoids rewatch (lanes-rewatch: 0)",
@@ -2017,6 +2093,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         && s8.config.bucket.burst == 1 && s8.config.bucket.count == 1 && s8.config.bucket.period_ms == 8000 && s8.config.keys_max == 1),
     ("router: RouteM.withQuery/withCmd answer 503/504 automatically (JSON when Accept: application/json) and pass Ctx.env and Ctx.now_s",
       let sub : SubRouter SimStore String (fun α => Unit → Db.Outcome String α) Unit String := {
+        name := "sub"
         env := "cfg-42"
         endpoints := [
           Endpoint.read "q" (.get (.seg "q")) .anon (some { csrf := false, securityHeaders := false }) fun () () ctx () =>
@@ -2031,7 +2108,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
               return Response.text "unreachable") (request := some ctx.request)
         ]
       }
-      let r := Router.of sub.mount
+      let r := Router.of [sub.mount]
       let lb : Loopback SimStore String (fun α => Unit → Db.Outcome String α) := {
         router := r, now_ms := 9_500, db := .ok
         runQuery := fun m mode q =>
@@ -2068,7 +2145,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       let ep2 : Endpoint Unit String (TxnM Unit String) Unit :=
         Endpoint.read "dup" (.get (.seg "b")) .anon none fun () () _ () => return Response.text "b"
       let r : Router Unit String (TxnM Unit String) :=
-        Router.of ({ endpoints := [ep1, ep2] } : SubRouter Unit String (TxnM Unit String) Unit).mount
+        Router.of [({ name := "main", endpoints := [ep1, ep2] } : SubRouter Unit String (TxnM Unit String) Unit).mount]
       r.duplicateNames == ["dup"]),
     ("router: Router.routesDisjoint accepts disjoint literal/numeric/static/prefixed routes and rejects shadowing or duplicate names",
       let epHome : Endpoint Unit String Db.NoCmd Unit :=
@@ -2085,22 +2162,25 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       let epCss : Endpoint Unit String Db.NoCmd Unit :=
         Endpoint.static "css" [cssAsset]
       let apiSub : SubRouter Unit String Db.NoCmd Unit := {
+        name := "api"
         prefixSegs := ["api"]
         endpoints := [
           Endpoint.read "api-orders" (.get (.seg "orders")) .anon RoutePolicy.api
             fun () () _ () => .done (Response.text "[]") ] }
-      let goodRouter :=
-        (Router.ofEndpoints [epHome, epExport, epOrder, epPostOrder, epCss]).mount apiSub
+      let rootOf (endpoints : List (Endpoint Unit String Db.NoCmd Unit)) : SubRouter Unit String Db.NoCmd Unit :=
+        { name := "root", endpoints }
+      let goodRouter : Router Unit String Db.NoCmd :=
+        Router.of [(rootOf [epHome, epExport, epOrder, epPostOrder, epCss]).mount, apiSub.mount]
       let epShadowSlug : Endpoint Unit String Db.NoCmd Unit :=
         Endpoint.read "user-slug" (.get ("u" /> .slug)) .anon none
           fun s () _ () => .done (Response.text s.text)
       let epShadowLit : Endpoint Unit String Db.NoCmd Unit :=
         Endpoint.read "user-settings" (.get ("u" /> .seg "settings")) .anon none
           fun () () _ () => .done (Response.text "settings")
-      let shadowedRouter := Router.ofEndpoints [epShadowSlug, epShadowLit]
-      let dupNameRouter : Router Unit String Db.NoCmd := Router.ofEndpoints [
+      let shadowedRouter := Router.of [(rootOf [epShadowSlug, epShadowLit]).mount]
+      let dupNameRouter : Router Unit String Db.NoCmd := Router.of [(rootOf [
         Endpoint.read "same" (.get (.seg "a")) .anon none fun () () _ () => .done (Response.text "a"),
-        Endpoint.read "same" (.get (.seg "b")) .anon none fun () () _ () => .done (Response.text "b") ]
+        Endpoint.read "same" (.get (.seg "b")) .anon none fun () () _ () => .done (Response.text "b") ]).mount]
       goodRouter.routesDisjoint
         && !shadowedRouter.routesDisjoint
         && !dupNameRouter.routesDisjoint) ] ++ oauthTests

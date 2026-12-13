@@ -190,6 +190,7 @@ def onOutcome (s : Settings) : Db.Outcome String Answer → Http.Response
 def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
     Http.Router ShelfDb String ShelfCmd ShelfCall ShelfReply :=
   let sub : Http.SubRouter ShelfDb String ShelfCmd Member Unit ShelfCall ShelfReply := {
+    name := "shelf"
     auth := shelfAuth s
     endpoints := [
       .read "home" Routes.home .optional none fun () () ctx who? => do
@@ -221,6 +222,6 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
     fun
       | .answer (.oauth r) => .answer r
       | .answer (.headObject _) | .unknown => .unknown
-  (Http.Router.empty.mount sub).mount authSub
+  Http.Router.of [sub.mount, authSub.mount]
 
 end Shelf

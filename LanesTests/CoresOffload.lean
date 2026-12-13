@@ -23,14 +23,15 @@ inductive Arrival where
 
 /-- Every route first hands its path off the core, then makes the call or gives the answer. -/
 def arriving : Router Unit String CoreCmd (List String) Arrival :=
-  Router.empty.mount (U := Unit) {
+  Router.of [SubRouter.mount (U := Unit) {
+    name := "main"
     endpoints := [
       Endpoint.writeGet "arrive" (.catchAllGet .root) .anon
         (some { csrf := false, securityHeaders := false })
         fun (_, segs) () _ () => .call (segs.map (·.text)) 5000 fun
           | .unknown => .done Serving.Lost.failed.response
           | .answer (.answer response) => .done response
-          | .answer (.call commit) => .txn (.call commit) fun o => .done (renderResult o) ] }
+          | .answer (.call commit) => .txn (.call commit) fun o => .done (renderResult o) ] }]
 
 /-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
 `throw` throws; `cpus` answers the CPUs the thread its work runs on may use; `wait` waits for `gate`; any other request calls as `commit` or `abort`.

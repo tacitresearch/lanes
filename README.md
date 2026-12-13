@@ -99,6 +99,7 @@ requires explicit `.anon` to expose a public route:
 
 ```lean
 def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
+  name := "api"
   prefixSegs := ["api"]
   auth := bearerAuth origin
   defaultPolicy := some .api

@@ -124,6 +124,7 @@ def crashTickSpec : App.Spec CrashTickDb String CrashTickCmd where
   }
 
 def crashTickSub : Http.SubRouter CrashTickDb String CrashTickCmd Unit := {
+  name := "crashTick"
   endpoints := [
     Http.Endpoint.write "stamp" (.post (.seg "stamp")) .anon Http.RoutePolicy.api
       fun () () ctx () =>
@@ -137,7 +138,7 @@ def crashTickSub : Http.SubRouter CrashTickDb String CrashTickCmd Unit := {
 }
 
 def crashTickRouter : Http.Router CrashTickDb String CrashTickCmd :=
-  Http.Router.of crashTickSub.mount
+  Http.Router.of [crashTickSub.mount]
 
 abbrev CrashTickSt := Service.State
   (Service.AppTask crashTickSpec) CrashTickDb

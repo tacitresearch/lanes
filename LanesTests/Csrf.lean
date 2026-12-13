@@ -38,12 +38,13 @@ def scheme : AuthScheme Unit String where
 
 def router : Router Unit String Db.NoCmd :=
   let sub : SubRouter Unit String Db.NoCmd String Unit := {
+    name := "forms"
     auth := scheme
     endpoints := [
       .write "save" Routes.save .required none fun () () _ me => return .text s!"saved by {me.user}",
       .write "remove" Routes.remove .required none fun n () _ _ => return .text s!"removed {n}",
       .write "hello" Routes.hello .anon none fun () () _ () => return .text "hello" ] }
-  Router.of sub.mount
+  Router.of [sub.mount]
 
 def token : String := Auth.formToken keys "ada"
 

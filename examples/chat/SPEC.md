@@ -112,6 +112,10 @@ Commands (the top-level write transactions):
     instLTInt64.lt last.id bound →
       Eq (Chat.nextLineId (List.cons last rest)).toInt (instHAdd.hAdd last.id.toInt 1)
   ```
+- `Chat.router_routesDisjoint`: No two routes answer one request or share a name, and the sub-router's name is its own: what a …
+  ```lean
+  ∀ (origin : String), Eq (Lanes.Http.Router.routesDisjoint (Chat.Web.router origin)) Bool.true
+  ```
 
 ## 5. The application's propositions those statements name
 - `Chat.ValidDb`: Every line stored is valid.

@@ -119,7 +119,7 @@ def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Ty
     match ep.rateLimit with
     | none => (none, lb)
     | some rl =>
-      let bucketKey := ep.bucketKey
+      let bucketKey := ep.subRouter
       let tab := lb.subRateLimitTables[bucketKey]?.getD {}
       let (lim?, tab') := rl.check lb.router.proxy tab req
       (lim?.map (Cors.applyOpt ep.cors req),
@@ -127,9 +127,15 @@ def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Ty
 
 /-- Send one `Request` through `Router.lowercaseHeaders`, top-level `RateLimitPolicy` check,
 `Router.prepareRequest` (single-pass `parseMultipart`, `Form.overrideMethod`), `router.route`,
-sub-router `RateLimitPolicy` check, and `execProgram`, matching `Serving.enter`. -/
+sub-router `RateLimitPolicy` check, and `execProgram`, matching `Serving.enter`. A router a server
+does not start on (`Router.subRoutersDistinct`) serves nothing here either: every request is
+answered `500`, naming the sub-router names that repeat. -/
 def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (lb : Loopback S E Cmd C A) (request : Request) : Loopback S E Cmd C A × Response :=
+  if !lb.router.subRoutersDistinct then
+    (lb, Response.text s!"two sub-routers of one name in router: \
+      {", ".intercalate lb.router.repeatedSubRouters}\n" 500)
+  else
   let baseReq := Router.lowercaseHeaders { request with
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
   let (topLim?, topTab) := match lb.router.rateLimit with

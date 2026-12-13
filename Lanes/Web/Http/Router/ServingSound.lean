@@ -129,7 +129,7 @@ theorem enter_topRateLimit_refuses (cfg : Config S E Cmd C A) (s : State) (id : 
   simp [enter, hrl, hlim]
 
 /-- A mounted sub-router's rate-limit refusal in `enter` applies both the sub-router's CORS headers
-and the top-level router's CORS headers on the prepared request, keyed under `ep.bucketKey`. -/
+and the top-level router's CORS headers on the prepared request, keyed under `ep.subRouter`. -/
 theorem enter_subRateLimit_cors (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
     (request : Request) {ep : MountedEndpoint S E Cmd C A} {policy : RateLimitPolicy}
     {response : Response} {table : RateLimit.Table String}
@@ -143,12 +143,12 @@ theorem enter_subRateLimit_cors (cfg : Config S E Cmd C A) (s : State) (id : Req
       | none => True)
     (hep : (cfg.router.route (Router.prepareRequest request)).endpoint = some ep)
     (hrl : ep.rateLimit = some policy)
-    (hlim : limited cfg policy (s.mounts[ep.bucketKey]?.getD {}) (Router.prepareRequest request) =
+    (hlim : limited cfg policy (s.mounts[ep.subRouter]?.getD {}) (Router.prepareRequest request) =
       (some response, table)) :
     (enter cfg s id request).2 =
       [.answer id (Cors.applyOpt cfg.router.cors (Router.prepareRequest request)
         (Cors.applyOpt ep.cors (Router.prepareRequest request) response))] ∧
-    (enter cfg s id request).1.mounts = s.mounts.insert ep.bucketKey table := by
+    (enter cfg s id request).1.mounts = s.mounts.insert ep.subRouter table := by
   unfold enter
   cases htr : cfg.router.rateLimit with
   | none =>
@@ -185,5 +185,63 @@ theorem finish_streamPull (s : State) (id : ReqId) (status : Nat) (headers : Lis
     finish (S := S) (E := E) (Cmd := Cmd) s id (.streamPull status headers src) =
       ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
         [.hold id src, .answer id (Response.stream status headers)]) := rfl
+
+/-- Ending a request's program changes no rate-limit bucket. -/
+theorem finish_mounts (s : State) (id : ReqId) (result : RouteResult S E Cmd C A) :
+    (finish s id result).1.mounts = s.mounts := by
+  cases result <;> rfl
+
+/-- A step of a request's program changes no rate-limit bucket. -/
+theorem run_mounts (watches : Bool) (s : State) (id : ReqId) (p : Serving.RouteM S E Cmd C A) :
+    (run watches s id p).1.mounts = s.mounts := by
+  fun_induction run watches s id p <;> first | rfl | assumption | (rw [finish_mounts])
+
+/-- A request changes at most one rate-limit bucket: that under the name of the sub-router whose
+endpoint it is routed to. -/
+theorem enter_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
+    (enter cfg s id request).1.mounts = s.mounts ∨
+      ∃ ep table, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep ∧
+        (enter cfg s id request).1.mounts = s.mounts.insert ep.subRouter table := by
+  unfold enter
+  dsimp only
+  split
+  · exact .inl rfl
+  · split
+    · exact .inl rfl
+    · split
+      · exact .inl rfl
+      · split
+        · exact .inl rfl
+        · split
+          · exact .inl rfl
+          · cases hep : (cfg.router.route (Router.prepareRequest request)).endpoint with
+            | none =>
+              left
+              simp only
+              split <;> first | rfl | (rw [run_mounts])
+            | some ep =>
+              cases hrl : ep.rateLimit with
+              | none =>
+                left
+                simp only [hrl]
+                split <;> first | rfl | (rw [run_mounts])
+              | some policy =>
+                refine .inr ⟨ep, (limited cfg policy (s.mounts[ep.subRouter]?.getD {})
+                  (Router.prepareRequest request)).2, rfl, ?_⟩
+                simp only [hrl]
+                split <;> first | rfl | (rw [run_mounts])
+
+/-- **Each sub-router's rate limit has its own bucket**: a request leaves the bucket under `name`
+as it was, unless it is routed to an endpoint of the sub-router of that name. So no request to
+one sub-router is counted against another's limit, whatever their prefixes. -/
+theorem enter_mounts_of_ne (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
+    (name : String)
+    (hne : ∀ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep →
+      ep.subRouter ≠ name) :
+    (enter cfg s id request).1.mounts[name]? = s.mounts[name]? := by
+  rcases enter_mounts cfg s id request with h | ⟨ep, table, hep, h⟩
+  · rw [h]
+  · rw [h, Std.HashMap.getElem?_insert]
+    simp [hne ep hep]
 
 end Lanes.Http.Serving

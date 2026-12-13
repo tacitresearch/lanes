@@ -319,17 +319,20 @@ theorem _root_.Lanes.Http.Router.route_endpoint_mem {S E : Type} [Db.DbState S]
           simp only [hf, Option.map_some, Option.some.injEq] at h
           exact h ▸ (Router.findEndpoint_mem router req hf).1
 
-/-- **A send with no rate limit is the run of the router's handler.** When neither the router nor
-any mounted endpoint sets a `RateLimitPolicy`, `send` stamps the arrival, prepares the request and
+/-- **A send with no rate limit is the run of the router's handler.** When the router is one a
+server starts on (`Router.subRoutersDistinct`) and neither it nor any mounted endpoint sets a
+`RateLimitPolicy`, `send` stamps the arrival, prepares the request and
 runs `Router.decide` of it: a theorem about a response starts from the handler, without unfolding
 `send`. -/
 theorem send_eq_execProgram {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (req : Request) (hrate : lb.router.rateLimit = none)
+    (lb : Loopback S E Cmd C A) (req : Request)
+    (hdistinct : lb.router.subRoutersDistinct = true) (hrate : lb.router.rateLimit = none)
     (hsub : ∀ ep ∈ lb.router.endpoints, ep.rateLimit = none) :
     lb.send req = lb.execProgram (lb.router.decide (Router.prepareRequest
       { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms })) := by
   unfold send Router.decide
-  simp only [hrate, Router.prepareRequest_lowercaseHeaders]
+  simp only [hdistinct, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hrate,
+    Router.prepareRequest_lowercaseHeaders]
   change (match lb.checkSubRateLimit (lb.router.route _).endpoint _ with
     | (subLim?, lb') =>
       match subLim? with
@@ -341,6 +344,15 @@ theorem send_eq_execProgram {S E : Type} [Db.DbState S] {Cmd : Type → Type v} 
     | none => rfl
     | some ep => simp only [hsub ep (Router.route_endpoint_mem lb.router r hep)]
   rw [hnone]
+
+/-- **A router a server does not start on serves nothing in `Loopback`**: every request is answered
+`500`, and nothing changes. -/
+theorem send_of_not_subRoutersDistinct {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (req : Request) (h : lb.router.subRoutersDistinct = false) :
+    (lb.send req).1 = lb ∧ (lb.send req).2.status = 500 := by
+  unfold send
+  simp only [h, Bool.not_false, ↓reduceIte]
+  exact ⟨trivial, rfl⟩
 
 end Loopback
 

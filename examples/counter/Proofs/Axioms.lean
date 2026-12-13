@@ -26,6 +26,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Counter.increment_aborts_at_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counter.increment_aborts_at_limit
 
+/-- info: 'Counter.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Counter.Web.router_routesDisjoint
+
 /-- info: 'Counter.Web.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Counter.Web.router_enforces_csrf
 

@@ -73,6 +73,7 @@ abbrev Router :=
 
 def subRouter (origin : String) :
     Http.SubRouter ChatDb ChatError Cmd where
+  name := "chat"
   auth := { origin := some origin }
   endpoints := [
     .read "home" Routes.home .anon none fun () () _ () =>
@@ -96,6 +97,6 @@ def subRouter (origin : String) :
   ]
 
 def router (origin : String) : Router :=
-  Http.Router.of (subRouter origin).mount
+  Http.Router.of [(subRouter origin).mount]
 
 end Chat.Web

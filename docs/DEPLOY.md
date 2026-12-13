@@ -10,7 +10,7 @@ which shape you built (`README.md`, "Shapes & examples"):
 | **Stateless API, S3/Redis service, or session-cookie site** (`App.Spec.unit`, `Db.Choice.none`) | 1+ stateless or scale-to-zero containers behind a load balancer or direct TLS | No `DATABASE_URL` and no `--memory`; optional `Lanes.Services.{S3,Redis,Oidc}` / upstream HTTP credentials; share cookie signing/AEAD keys across replicas if using `Auth.sign` / `Auth.box` |
 | **Single-host SQLite service** (`Lanes.Services.Sqlite`) | Single container or VM with a mounted local disk (never NFS/SMB) | `DATABASE_URL=sqlite:/data/app.db`; queries run on the server's offload thread pool |
 | **Multi-replica PostgreSQL API or web app** (`Lanes.Services.Postgres`) | 1+ stateless (or scale-to-zero) replicas behind a load balancer sharing PostgreSQL | `DATABASE_URL` / `PG*` / `LANES_DB_*` (`SERIALIZABLE`); add `LANES_ORIGIN` for browser CSRF routes and `LANES_LIVE_KEY` for `live table` SSE routes |
-| **Background workers & admin CLIs** (`examples/payments`) | Dedicated `--worker-only` containers (`Http.Router.empty`, no public ingress) or one-shot `App.withStore` jobs | Same database env vars as the API; workers coordinate via row leases and expose `/healthz`, `/readyz`, and `/metrics` internally |
+| **Background workers & admin CLIs** (`examples/payments`) | Dedicated `--worker-only` containers (`Http.Router.of []`, no public ingress) or one-shot `App.withStore` jobs | Same database env vars as the API; workers coordinate via row leases and expose `/healthz`, `/readyz`, and `/metrics` internally |
 
 Across every running shape, **process memory is only for state you can lose** (caches, socket state,
 rate-limit buckets, open SSE handles): restarts wipe RAM, and anything durable or shared across

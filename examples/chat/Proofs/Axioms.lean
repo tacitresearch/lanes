@@ -34,3 +34,6 @@ If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Chat.nextLineId_above' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Chat.nextLineId_above
+
+/-- info: 'Chat.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Chat.router_routesDisjoint

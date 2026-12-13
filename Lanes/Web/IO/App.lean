@@ -204,8 +204,8 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   /-- Paired `(worker, call)` bindings for `spec.workers` (automatic when `spec.workers = []`). -/
   workers : List (BoundWorker S E) := []
   workers_eq : workers.map (·.worker) = spec.workers := by rfl
-  /-- The router for the public origin (defaults to `Router.empty` for worker-only binaries). -/
-  router : String → Http.Router S E Cmd C A := fun _ => Http.Router.empty
+  /-- The router for the public origin (defaults to the router of no sub-router, for worker-only binaries). -/
+  router : String → Http.Router S E Cmd C A := fun _ => Http.Router.of []
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- The databases the binary links; the store in memory is always there. -/

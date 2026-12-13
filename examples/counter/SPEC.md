@@ -23,7 +23,7 @@ Commands (the top-level write transactions):
   - GET `/count` (`count`): no login required
   - POST `/increment` (`increment`): no login required
   - GET `/style.css` (`assets`): no login required
-  - Auth scheme in `Counter.Web.router`: none (no request is logged in)
+  - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
 - `Counter.within_always`: **The count never passes the limit.** In every state `Check.Service.model` reaches of any …
@@ -84,6 +84,10 @@ Commands (the top-level write transactions):
           (Counter.CounterError.outOfBounds
             ((db.counts.get "main").getD { name := "main", value := 0 }).value config.limit))
   ```
+- `Counter.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: …
+  ```lean
+  ∀ (origin : String), Eq (Lanes.Http.Router.routesDisjoint (Counter.Web.router origin)) Bool.true
+  ```
 - `Counter.Web.router_enforces_csrf`: **Every state-changing request needs the same origin**: whatever its path, a request of a …
   ```lean
   ∀ (origin : String) (req : Lanes.Http.Request),
@@ -107,7 +111,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (db : Counter.CounterDb),
     have lb :=
-      Lanes.Http.Loopback.ofSchema Lanes.Http.Router.empty
+      Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of List.nil)
         (fun {β} c ↦
           Counter.Web.count_shows.match_1
             (fun c ↦ Lanes.Db.TxnM Counter.CounterDb Counter.CounterError β) c)

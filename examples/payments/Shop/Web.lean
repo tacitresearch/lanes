@@ -88,6 +88,7 @@ abbrev Router :=
 
 def subRouter (config : Config) (s : Settings) :
     Http.SubRouter ShopDb ShopError Cmd where
+  name := "shop"
   endpoints := [
     .write "placeOrder" Routes.placeOrder .anon RoutePolicy.api fun () () ctx () => do
       match placeParams ctx.request with
@@ -104,6 +105,6 @@ def subRouter (config : Config) (s : Settings) :
   ]
 
 def router (config : Config) (s : Settings) : Router :=
-  Http.Router.of (subRouter config s).mount
+  Http.Router.of [(subRouter config s).mount]
 
 end Shop.Web

@@ -190,7 +190,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
     (∀ (ep : Lanes.Http.MountedEndpoint Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd),
-        List.instMembership.mem ((Rookery.Web.router config s).endpoints Empty Empty) ep →
+        List.instMembership.mem (Lanes.Http.Router.endpoints (Rookery.Web.router config s)) ep →
           ∀ (r : Lanes.Http.Request),
             Or (Eq r (Lanes.Http.Router.normalizeReq (Rookery.Web.router config s) req))
                 (And (Eq req.method Lanes.Http.Method.head)
@@ -217,7 +217,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings)
     (ep : Lanes.Http.MountedEndpoint Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd),
-    List.instMembership.mem ((Rookery.Web.router config s).endpoints Empty Empty) ep →
+    List.instMembership.mem (Lanes.Http.Router.endpoints (Rookery.Web.router config s)) ep →
       Iff (Eq (ep.auth Empty Empty) Lanes.Http.AuthMode.required)
         (List.instMembership.mem
           (List.cons "logout"
@@ -239,7 +239,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
     (∀ (ep : Lanes.Http.MountedEndpoint Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd),
-        List.instMembership.mem ((Rookery.Web.router config s).endpoints Empty Empty) ep →
+        List.instMembership.mem (Lanes.Http.Router.endpoints (Rookery.Web.router config s)) ep →
           ∀ (r : Lanes.Http.Request),
             Or (Eq r (Lanes.Http.Router.normalizeReq (Rookery.Web.router config s) req))
                 (And (Eq req.method Lanes.Http.Method.head)

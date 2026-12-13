@@ -48,8 +48,7 @@ def failTxn : TxnM StoreSchema String Int64 := do
   DbM.abort "no"
 
 def router : Router StoreSchema String (TxnM StoreSchema String) :=
-  (Router.empty (S := StoreSchema) (E := String) (Cmd := TxnM StoreSchema String)).mount
-    ({ endpoints := [
+  Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Endpoint.writeGet "add" (Route.get (.seg "add")) .anon
           (some { csrf := false, securityHeaders := false })
           (fun () () _ () => do
@@ -64,7 +63,7 @@ def router : Router StoreSchema String (TxnM StoreSchema String) :=
             | .ok n => return .text s!"{n}"
             | .aborted e | .unknown e => return .text e 500
             | .failed e => return .text e.describe 500)] } :
-      SubRouter StoreSchema String (TxnM StoreSchema String) Unit)
+      SubRouter StoreSchema String (TxnM StoreSchema String) Unit)]
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }

@@ -26,7 +26,8 @@ def plain : String := String.ofList (List.replicate 4000 'a')
 /-- `called` is a call to the store that opens a stream of its answer, `orphan` a stream head no
 source answers, and `sink` is limited to three requests. -/
 def answering : Router Unit String CoreCmd :=
-  (Router.empty.mount (U := Unit) {
+  Router.of [SubRouter.mount (U := Unit) {
+    name := "main"
     endpoints := [
       Endpoint.read "orphan" (.get (.seg "orphan")) .anon
         (some { csrf := false, securityHeaders := false })
@@ -34,7 +35,9 @@ def answering : Router Unit String CoreCmd :=
       Endpoint.writeGet "called" (.get (.seg "called")) .anon
         (some { csrf := false, securityHeaders := false })
         (fun () () _ () => .txn (.call true) fun o =>
-          .done (RouteResult.stream 200 [] [(renderResult o).body] : RouteResult Unit String CoreCmd Empty Empty)) ] }).mount (U := Unit) {
+          .done (RouteResult.stream 200 [] [(renderResult o).body] : RouteResult Unit String CoreCmd Empty Empty)) ] },
+    SubRouter.mount (U := Unit) {
+    name := "sink"
     prefixSegs := ["sink"]
     rateLimit := some {
       config := { bucket := { count := 3, period_ms := 600000, burst := 3 }, keys_max := 8, sweep_ms := 600000 }
@@ -42,7 +45,7 @@ def answering : Router Unit String CoreCmd :=
     endpoints := [
       Endpoint.writeAnon "sink" (.post .root)
         (fun _ => .done (.text "sunk\n"))
-        (some { csrf := false, securityHeaders := false }) ] }
+        (some { csrf := false, securityHeaders := false }) ] }]
 
 /-- The streams a handler opens: their heads. -/
 def heads (r : Request) : Response :=
@@ -102,7 +105,8 @@ def raw (port : UInt16) (request : String) : Async ByteArray := do
 /-- `queried` calls the store, then answers with a pulled stream: the store's answer, a part
 whose work waits off the core (`.call`), then `end`. -/
 def queried : Router Unit String CoreCmd Unit Unit :=
-  Router.empty.mount (U := Unit) {
+  Router.of [SubRouter.mount (U := Unit) {
+    name := "main"
     endpoints := [
       Endpoint.writeGet "queried" (.get (.seg "queried")) .anon
         (some { csrf := false, securityHeaders := false })
@@ -112,7 +116,7 @@ def queried : Router Unit String CoreCmd Unit Unit :=
             step := fun
               | 0 => .yield (renderResult o).body 1
               | 1 => .call () 5000 fun _ => .yield "end".toUTF8 2
-              | _ => .done } : RouteResult Unit String CoreCmd Unit Unit) ] }
+              | _ => .done } : RouteResult Unit String CoreCmd Unit Unit) ] }]
 
 /-- A route that asks the store before it opens a pulled stream is streamed in chunks, the part
 of it worked off the core is counted against `offload_max`, and the open stream in flight. -/

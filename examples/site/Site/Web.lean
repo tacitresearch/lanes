@@ -187,6 +187,7 @@ abbrev Router := Http.Router Unit String Db.NoCmd
 
 def subRouter (keys : Auth.Keys) (origin : String) :
     Http.SubRouter Unit String Db.NoCmd where
+  name := "site"
   auth := { origin := some origin }
   endpoints := [
     .read "home" Routes.home .anon none fun () () ctx () =>
@@ -209,7 +210,7 @@ def subRouter (keys : Auth.Keys) (origin : String) :
   ]
 
 def router (keys : Auth.Keys) (origin : String) : Router :=
-  Http.Router.of (subRouter keys origin).mount
+  Http.Router.of [(subRouter keys origin).mount]
 
 def exportFiles : List (List String × ByteArray) :=
   [ (["index.html"], (HomePage {} .files).document.toUTF8),

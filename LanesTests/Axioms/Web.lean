@@ -676,6 +676,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Serving.enter_subRateLimit_cors' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.enter_subRateLimit_cors
 
+/-- info: 'Lanes.Http.Serving.enter_mounts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.enter_mounts
+
+/-- info: 'Lanes.Http.Serving.enter_mounts_of_ne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Serving.enter_mounts_of_ne
+
 /-- info: 'Lanes.Http.Serving.step_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Serving.step_stop
 
@@ -1268,11 +1274,11 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.SubRouter.mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.SubRouter.mem_mount
 
-/-- info: 'Lanes.Http.Router.mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Router.mem_mount
+/-- info: 'Lanes.Http.Router.mem_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.mem_of
 
-/-- info: 'Lanes.Http.Router.forall_mem_mount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Router.forall_mem_mount
+/-- info: 'Lanes.Http.Router.forall_mem_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.forall_mem_of
 
 /-- info: 'Lanes.Http.Router.decide_of_findEndpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_of_findEndpoint
@@ -1301,6 +1307,30 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.decide_read_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_read_link
 
+/-- info: 'Lanes.Http.Router.of_endpoints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.of_endpoints
+
+/-- info: 'Lanes.Http.Router.mem_of_cons' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.mem_of_cons
+
+/-- info: 'Lanes.Http.Router.mem_of_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.mem_of_nil
+
+/-- info: 'Lanes.Http.Router.of_subRouters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.of_subRouters
+
+/-- info: 'Lanes.Http.Router.pairwise_of_subRoutersDistinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.pairwise_of_subRoutersDistinct
+
+/-- info: 'Lanes.Http.Router.subRouter_ne_of_subRoutersDistinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.subRouter_ne_of_subRoutersDistinct
+
+/-- info: 'Lanes.Http.Router.subRoutersDistinct_of_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.subRoutersDistinct_of_routesDisjoint
+
+/-- info: 'Lanes.Http.SubRouter.mount_subRouter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.mount_subRouter
+
 -- Lanes.Web.Http.Router.LoopbackSound
 /-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr
@@ -1313,6 +1343,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Loopback.send_eq_execProgram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.send_eq_execProgram
+
+/-- info: 'Lanes.Http.Loopback.send_of_not_subRoutersDistinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.send_of_not_subRoutersDistinct
 
 -- Lanes.Web.Http.LiveWireSound
 /-- info: 'Lanes.Http.Live.subCookie_scoped' does not depend on any axioms -/

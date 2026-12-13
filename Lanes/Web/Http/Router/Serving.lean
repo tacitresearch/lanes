@@ -204,7 +204,7 @@ def enter (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request
           | some ep =>
             match ep.rateLimit with
             | some policy =>
-              let key := ep.bucketKey
+              let key := ep.subRouter
               let (refused?, table) := limited cfg policy (s.mounts[key]?.getD {}) request
               (refused?.map (Cors.applyOpt ep.cors request),
                 { s with mounts := s.mounts.insert key table })

@@ -201,13 +201,12 @@ private def rfcHeadSseDefaultsTest : Bool :=
   let preResp := corsCfg.preflight? preReq
   let getRoute : Route Unit := Route.get (.seg "items")
   let router : Http.Router Unit String (Db.TxnM Unit String) :=
-    ({ Http.Router.empty (S := Unit) (E := String) (Cmd := Db.TxnM Unit String) with cors := some corsCfg }).mount
-      ({ endpoints := [
+    Http.Router.of [SubRouter.mount ({ name := "main", endpoints := [
           Http.Endpoint.read "items" getRoute .anon (some { csrf := false })
             (fun () () _ () => .done (Response.text "hello")),
           Http.Endpoint.static "static"
             [Static.Asset.ofText ["static", "app.js"] "console.log(1);"]] } :
-        Http.SubRouter Unit String (Db.TxnM Unit String) Unit)
+        Http.SubRouter Unit String (Db.TxnM Unit String) Unit)] (cors := some corsCfg)
   let lb : Http.Loopback Unit String (Db.TxnM Unit String) :=
     Http.Loopback.ofSchema router id ()
   let (_, headGet) := lb.send { method := .head, path := ["items"] }
