@@ -19,8 +19,15 @@ inductive Ask where
 
 def testOrigin : String := "http://127.0.0.1:8080"
 
+/-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
+def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
+
+/-- A browser's post of the form, without htmx. -/
+def formHeaders : List (String × String) :=
+  [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
+
 def Ask.request : Ask → Http.Request
-  | .say text => Web.Routes.say.request () () [("origin", testOrigin)] text.toUTF8
+  | .say text => Web.Routes.say.request () () formHeaders (Http.encodeForm [("line", text)]).toUTF8
   | .lines | .watch _ => Web.Routes.lines.request () none
 
 def twoLines : String := "a\nb"
@@ -48,14 +55,13 @@ def claims : List (Check.Property St) :=
   [ valid.always (·.db),
     .always "a line answered as said is stored" fun s =>
       s.results.all fun
-        | (.say text, 204) => holds s text
+        | (.say text, 303) => holds s text
         | _ => true,
     .always "a line is stored under its id" fun s => s.db.lines.entries.all fun (id, l) => l.id == id ]
 
 def witnesses : List (Check.Property St) :=
   [ .sometimes "two lines are said" fun s => (stored s).length == 2,
-    .sometimes "a line on two lines is refused" (answered · twoLines 400),
-    .sometimes "a line past line_max is refused" (answered · tooLong 413),
+    .sometimes "a line on two lines is refused" (answered · twoLines 422),
     .sometimes "a say the store fails says nothing" fun s =>
       settled s && answered s "hi" 503 && !holds s "hi",
     .sometimes "a say not answered commits late" fun s =>
@@ -65,7 +71,15 @@ def witnesses : List (Check.Property St) :=
     .sometimes "a say is cut by a crash after it commits" fun s =>
       settled s && holds s "hi" && !s.results.any (·.1 == .say "hi") ]
 
-def asks : List Ask := [.say "hi", .say "yo", .say twoLines, .say tooLong, .lines]
+/-- A refused say reads the lines to answer the form on the page. The search with faults holds
+one; both kinds are refused here, beside a say that commits, without faults to multiply their
+steps. -/
+def refusals : List (Check.Property St) :=
+  [ .sometimes "a line on two lines is refused" (answered · twoLines 422),
+    .sometimes "a line past line_max is refused" (answered · tooLong 422),
+    .always "a refused line is not stored" fun s => !holds s twoLines && !holds s tooLong ]
+
+def asks : List Ask := [.say "hi", .say "yo", .say twoLines, .lines]
 
 def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
@@ -73,6 +87,12 @@ def result : Lanes.Testing.Result :=
   let report := Check.search (Service.model (app asks faults)) (claims ++ witnesses)
     { states_max := 250000 } Service.Label.kind
   .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
+    report (report.render (fun _ => "") reprStr)
+
+def refused : Lanes.Testing.Result :=
+  let report := Check.search (Service.model (app [.say "hi", .say twoLines, .say tooLong] {}))
+    (claims ++ refusals) { states_max := 250000 } Service.Label.kind
+  .check "chat in the service model: a line that is not valid is refused with the form's errors"
     report (report.render (fun _ => "") reprStr)
 
 /-! ## The windows' live lines -/

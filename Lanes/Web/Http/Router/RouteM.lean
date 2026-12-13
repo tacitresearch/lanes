@@ -545,6 +545,17 @@ def live {β : Type} (q : QueryM S E β) (topic : String)
     | .failed _ => .done (.error .failed)
     | .unknown _ => .done (.error .unknown))
 
+/-- Run a live query that cannot abort and go on with its rows and the token to watch them by,
+with no abort to match. It is `live` on the query read at the application's error type. -/
+def liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
+    (k : β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
+    HandlerM.Of S E Cmd C A Response :=
+  live (q.mapError Empty.elim) topic fun
+    | .ok a, tok => k a tok
+    -- No run of `q.mapError Empty.elim` aborts (`DbM.runQuery_mapError`). Failing closed here
+    -- keeps the match total without an arm a handler could reach.
+    | .error _, _ => fail .failed
+
 /-- The program an endpoint runs for a handler: the handler's, with a fault answered by
 `formatError`. A read handler's program (`Cmd' = Db.NoCmd`) ends in a result of the router's
 commands all the same. -/
@@ -627,6 +638,16 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
         .offload (.liveToken topic v spans) fun tok =>
           (run (k (.ok a) (some tok))).map (Except.map tok.applyHeaders)
       | .aborted e => run (k (.error e) none)
+      | .failed _ => .done (.error .failed)
+      | .unknown _ => .done (.error .unknown) := rfl
+
+@[simp] theorem run_liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
+    (k : β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
+    run (liveTotal q topic k) = .watch (q.mapError Empty.elim) fun
+      | .ok (a, v, spans) =>
+        .offload (.liveToken topic v spans) fun tok =>
+          (run (k a (some tok))).map (Except.map tok.applyHeaders)
+      | .aborted _ => .done (.error .failed)
       | .failed _ => .done (.error .failed)
       | .unknown _ => .done (.error .unknown) := rfl
 
@@ -768,6 +789,24 @@ a fault is the formatter's answer, without them. -/
   · rfl
   · rfl
   · rfl
+
+/-- A live query that cannot abort hands its rows on with their token, whose headers the answer
+carries; a fault is the formatter's answer, without them. -/
+@[simp] theorem answer_liveTotal.{v'} {Cmd' : Type → Type v'} {β : Type}
+    (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S Empty β)
+    (topic : String) (k : β → Option LiveToken → HandlerM.Of S E Cmd' C A Response) :
+    answer (Cmd := Cmd) formatError request (liveTotal q topic k) =
+      .watch (q.mapError Empty.elim) fun
+      | .ok (a, v, spans) =>
+        .offload (.liveToken topic v spans) fun tok =>
+          (run (k a (some tok))).map fun
+            | .ok r => .response (tok.applyHeaders r)
+            | .error fault => .response (formatError request fault.status fault.message)
+      | .aborted _ => .done (.response (formatError request 503 StoreFault.failed.message))
+      | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
+      | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
+  simp only [liveTotal, answer_live]
+  congr 1
 
 instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
   LawfulMonad.mk'

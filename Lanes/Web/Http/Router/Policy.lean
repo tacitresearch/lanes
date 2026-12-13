@@ -849,6 +849,14 @@ theorem commandsHold_live {β : Type} (q : QueryM S E β) (topic : String)
   | aborted e => exact hk _ _
   | failed _ | unknown _ => trivial
 
+theorem commandsHold_liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
+    {k : β → Option LiveToken → HandlerM.Of S E Cmd C A Response}
+    (hk : ∀ a tok, RouteM.CommandsHold Allowed (run (k a tok))) :
+    RouteM.CommandsHold Allowed (run (liveTotal q topic k)) :=
+  commandsHold_live _ topic fun
+    | .ok a, tok => hk a tok
+    | .error _, _ => trivial
+
 /-- The program an endpoint runs for a handler issues the handler's commands and no other. -/
 theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request)
