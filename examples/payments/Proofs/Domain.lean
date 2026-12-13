@@ -84,7 +84,7 @@ theorem first_keeps :
   refine ⟨by decide, ?_, shopInv_empty⟩
   intro t ht
   simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl | rfl <;> decide
+  rcases ht with rfl | rfl | rfl <;> decide
 
 /-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` returns the
 recorded `Reply` without mutating the database. -/
@@ -180,7 +180,7 @@ theorem onChargeAnswered_saves (j : Job Charge) (intent : String) (st : Payments
     (onChargeAnswered j (.made intent st) v).wpTotal (fun _ db' =>
       db'.orders.get j.work.order = some { o with stripeChargeId := some intent } ∧
       (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
-      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+      db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   unfold onChargeAnswered
   db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
   rw [hget]
@@ -197,7 +197,7 @@ theorem onChargeFinished_saves (config : Config) (j : Job Charge) {m : Moment} {
       db'.orders.get j.work.order =
         some { o with stripeChargeId := some (Stripe.jobKey config.name j.run) } ∧
       (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
-      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+      db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   unfold onChargeFinished
   db_wp [ShopDb.ordersRef_getMap, ShopDb.ordersRef_setMap]
   rw [hget]
@@ -230,7 +230,7 @@ theorem webhookTxn_pays (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
       db'.orders.get w.params.order =
         some { o with status := .paid, stripeChargeId := some w.id } ∧
       (∀ k, k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
-      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+      db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   have hsettle : settle o w.params.amount w.state (some w.id) =
       some { o with status := .paid, stripeChargeId := some w.id } := by
     simp [settle, hamount, hstate, hunpaid]
@@ -255,7 +255,7 @@ theorem webhookTxn_declines (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
       db'.orders.get w.params.order =
         some { o with status := .declined, stripeChargeId := some w.id } ∧
       (∀ k, k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
-      db'.charges = db.charges ∧ db'.placed = db.placed ∧ db'.schedules = db.schedules) m db := by
+      db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   have hsettle : settle o w.params.amount w.state (some w.id) =
       some { o with status := .declined, stripeChargeId := some w.id } := by
     simp [settle, hamount, hstate, hplaced]
@@ -283,7 +283,7 @@ def placedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.E
 /-- **An order placed is stored with its charge and its key.** Under a key not used yet, for an
 order not placed yet whose charge the outbox can take (no row at its id or under its key, and
 the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge
-and the key's entry, leaving every other row of the three tables and the schedules as they were. -/
+and the key's entry, leaving every other row of the three tables as it was. -/
 theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
     (hkey : db.placed.get key = none) (horder : db.orders.get order = none)
     (hcharge : db.charges.get order = none)
@@ -298,8 +298,7 @@ theorem placeOrder_places (key : String) (order amount : Int64) {m : Moment} {db
         some (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
       (∀ k, k ≠ order → db'.charges.get k = db.charges.get k) ∧
       db'.placed.get key = some (placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
-      (∀ k, k ≠ key → db'.placed.get k = db.placed.get k) ∧
-      db'.schedules = db.schedules) m db := by
+      (∀ k, k ≠ key → db'.placed.get k = db.placed.get k)) m db := by
   unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record addOrder
     Queue.enqueueWithId
   db_wp [placed_ref, charges_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap,
@@ -329,14 +328,13 @@ def refusedEntry (key : String) (order amount now_ms : Int64) : IdempotencyKeys.
 
 /-- **An order placed already is refused under a new key.** Under a key not used yet, for an
 order that is stored, `placeOrder` commits, answers `refused`, and records the key with that
-answer, leaving the orders, the charges, every other key and the schedules as they were. -/
+answer, leaving the orders, the charges and every other key as they were. -/
 theorem placeOrder_refuses (key : String) (order amount : Int64) {m : Moment} {db : ShopDb}
     {o : Order} (hkey : db.placed.get key = none) (horder : db.orders.get order = some o) :
     (placeOrder key order amount).wpTotal (fun r db' =>
       r = .refused ∧ db'.orders = db.orders ∧ db'.charges = db.charges ∧
       db'.placed.get key = some (refusedEntry key order amount (Int64.ofNat m.now_ms)) ∧
-      (∀ k, k ≠ key → db'.placed.get k = db.placed.get k) ∧
-      db'.schedules = db.schedules) m db := by
+      (∀ k, k ≠ key → db'.placed.get k = db.placed.get k)) m db := by
   unfold placeOrder IdempotencyKeys.once IdempotencyKeys.check IdempotencyKeys.record addOrder
   db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, ShopDb.ordersRef_getMap,
     ShopDb.ordersRef_setMap]
@@ -349,106 +347,5 @@ theorem placeOrder_refuses (key : String) (order amount : Int64) {m : Moment} {d
   db_wp [placed_ref, ShopDb.placedRef_getMap, ShopDb.placedRef_setMap, TableMap.insert]
   simp [hkp, hnk, refusedEntry, placedEntry]
   exact fun _ h h' => absurd h' h
-
-/-- The job `scheduleJob` enqueues under the fresh id `id` at `now_ms`. -/
-def scheduledJob (id : Int64) (key work : String) (every_ms now_ms : Int64) : Job String :=
-  { id, key, work, due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms
-    created_at_ms := now_ms }
-
-/-- No stored schedule is under `key`. -/
-def Unscheduled (db : ShopDb) (key : String) : Prop :=
-  ∀ id r, db.schedules.get id = some r → r.key ≠ key
-
-/-- A job row under a key no stored schedule has clashes with none. -/
-theorem schedules_noClash {db : ShopDb} {key : String} (hkey : Unscheduled db key) (r : JobRow)
-    (hr : r.key = key) : ShopDb.schedulesRef.clashes db.schedules r = false := by
-  rw [← schedules_ref, Queue.KeyIndexed.of_codec schedules rfl, Bool.eq_false_iff]
-  intro hany
-  obtain ⟨⟨k, u⟩, hmem, hp⟩ := List.any_eq_true.mp hany
-  simp only [Bool.and_eq_true, beq_iff_eq] at hp
-  exact hkey k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem) (hp.2.trans hr)
-
-/-- A lookup a stored schedule answers finds a row. -/
-theorem schedules_scan_ne_nil {db : ShopDb} {id : Int64} {r : JobRow}
-    (hget : db.schedules.get id = some r) (p : JobRow → Bool) (hp : p r = true)
-    (cmp : JobRow → JobRow → Bool) : db.schedules.scanInOrder p cmp 1 ≠ [] := by
-  have hmem : r ∈ (db.schedules.filter p).mergeSort cmp :=
-    List.mem_mergeSort.mpr (List.mem_map.mpr ⟨(id, r), List.mem_filter.mpr
-      ⟨(TableMap.get_some_iff_mem _ _ _).mp hget, hp⟩, rfl⟩)
-  rw [TableMap.scanInOrder]
-  intro hnil
-  cases hsort : (db.schedules.filter p).mergeSort cmp with
-  | nil => rw [hsort] at hmem; cases hmem
-  | cons r' rest => simp [hsort] at hnil
-
-/-- **A schedule is stored under a free id.** With a positive period, no schedule stored under
-`key` yet and a row that fits under whichever id is drawn, `scheduleJob` on any database commits
-for every drawn id no stored schedule has (`DbM.wpTotalFresh`), answers `noted`, and stores the
-pending job of `key` and `work`, due now and repeating every `every_ms`, under that id, leaving
-every other schedule and the other tables as they were. -/
-theorem scheduleJob_schedules (key work : String) (every_ms : Int64) {m : Moment} {db : ShopDb}
-    (hpos : 0 < every_ms) (hkey : Unscheduled db key)
-    (hfit : ∀ id, schedules.fitsHeadroom
-      (scheduledJob id key work every_ms (Int64.ofNat m.now_ms)) = true) :
-    (scheduleJob key work every_ms).wpTotalFresh (fun id db => db.schedules.get id = none)
-      (fun r db' =>
-        r = .noted ∧
-        (∃ id, db.schedules.get id = none ∧
-          db'.schedules.get id =
-            some (schedules.encodeJobRow (scheduledJob id key work every_ms (Int64.ofNat m.now_ms))) ∧
-          ∀ k : Int64, k ≠ id → db'.schedules.get k = db.schedules.get k) ∧
-        db'.orders = db.orders ∧ db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
-  have hkc : ∀ j : Job String, ShopDb.schedulesCodec.keyOf (schedules.encodeJobRow j) = j.id :=
-    fun _ => rfl
-  unfold scheduleJob Queue.enqueueWithId
-  unfold scheduledJob at hfit
-  db_wp [schedules_ref, ShopDb.schedulesRef_getMap, ShopDb.schedulesRef_setMap, TableMap.insert,
-    hfit, hkc]
-  refine ⟨fun h => absurd hpos (Int64.not_lt.mpr h), fun _ id hfree => ?_⟩
-  have hc : db.schedules.contains id = false := by simpa [TableMap.contains] using hfree
-  rw [schedules_noClash hkey _ rfl]
-  simp [hkc, hc, scheduledJob]
-  exact ⟨id, hfree, by simp, fun k hk hki => absurd hki hk⟩
-
-/-- **A key scheduled already is not scheduled again.** With a positive period, a schedule
-stored under `key` at its own id and a row that fits under whichever id is drawn, `scheduleJob`
-commits, answers `noted`, and leaves the database as it was. -/
-theorem scheduleJob_dedupes (key work : String) (every_ms : Int64) {m : Moment} {db : ShopDb}
-    {id₀ : Int64} {r₀ : JobRow} (hpos : 0 < every_ms) (hget : db.schedules.get id₀ = some r₀)
-    (hid : r₀.id = id₀) (hkey : r₀.key = key)
-    (hfit : ∀ id, schedules.fitsHeadroom
-      (scheduledJob id key work every_ms (Int64.ofNat m.now_ms)) = true) :
-    (scheduleJob key work every_ms).wpTotal (fun r db' => r = .noted ∧ db' = db) m db := by
-  have hkc : ∀ j : Job String, ShopDb.schedulesCodec.keyOf (schedules.encodeJobRow j) = j.id :=
-    fun _ => rfl
-  have hfound := schedules_scan_ne_nil hget ((JobRow.colKey schedules.layout).eq key).eval
-    (by simp [Column.eq, JobRow.colKey, Column.of, hkey])
-  have hhas : ∀ row : JobRow, ShopDb.schedulesRef.clashes db.schedules row = false →
-      row.key = key → db.schedules.contains row.id = true :=
-    fun row hcl hrow => by
-      rw [← schedules_ref, Queue.KeyIndexed.of_codec schedules rfl, List.any_eq_false] at hcl
-      have := hcl (id₀, r₀) ((TableMap.get_some_iff_mem _ _ _).mp hget)
-      have hsame : r₀.id = row.id := by simpa [hkey, hrow] using this
-      simp [TableMap.contains, ← hsame, hid, hget]
-  unfold scheduleJob Queue.enqueueWithId
-  unfold scheduledJob at hfit
-  db_wp [schedules_ref, ShopDb.schedulesRef_getMap, ShopDb.schedulesRef_setMap, TableMap.insert,
-    hfit, hkc]
-  refine ⟨fun h => absurd hpos (Int64.not_lt.mpr h), fun _ id => ?_⟩
-  have hsame : ShopDb.schedulesRef.clashes db.schedules (schedules.encodeJobRow
-      (scheduledJob id key work every_ms (Int64.ofNat m.now_ms))) = false →
-      db.schedules.contains id = true := fun hcl => hhas _ hcl rfl
-  unfold scheduledJob at hsame
-  cases hcl : ShopDb.schedulesRef.clashes db.schedules (schedules.encodeJobRow
-      { id, key, work, due_ms := Int64.ofNat m.now_ms, status := .pending, attempts := 0,
-        lease := 0, every_ms, created_at_ms := Int64.ofNat m.now_ms })
-  · simp [hkc, hsame hcl]
-    split
-    · simp
-    · next hnil => exact absurd hnil (hfound _)
-  · simp
-    split
-    · simp
-    · next hnil => exact absurd hnil (hfound _)
 
 end Shop
