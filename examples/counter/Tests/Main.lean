@@ -1,6 +1,7 @@
 import Lanes
 import Lanes.Testing
-import Proofs.Domain
+import Counter.Migrations
+import Counter.Model
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite
 

@@ -1,7 +1,7 @@
 import Lanes
 import Lanes.Check
 import Lanes.Testing
-import Proofs.Service
+import Shop.Model.Service
 import Tests.Fakes.Stripe
 
 /-! The shop in `Check.Service.model`: requests through its router, two charge workers and the payment service, with crashes and calls not answered. -/
@@ -147,13 +147,5 @@ def dst (runs : Nat) : Lanes.Testing.Result :=
   let report := Check.dstWithRole (Service.model (app f)) (claims ++ [.sometimes "an order is paid" (paid ·)])
     Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
   .dst s!"payments (simulated): {f.name}" report (report.render (fun _ => "") reprStr)
-
-/-- The theorem `Shop.charged_at_most_once` is of these runs: the requests are tasks of the
-router's. -/
-example (f : Faults) :
-    (Service.model (app f)).toSpec.Invariant fun s =>
-      ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 :=
-  charged_at_most_once config front (fun ask => route_noCalls config settings _ ask.request)
-    _ _ _ _ _ _ _ _
 
 end Shop.ServiceTests

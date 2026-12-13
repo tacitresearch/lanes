@@ -76,7 +76,7 @@ At each limit and fault:
 ## Declaring one
 
 ```lean
--- In Domain.lean: mark tables that announce commits with `live table`
+-- In Schema.lean: mark tables that announce commits with `live table`
 lanes_data structure Count where
   name : String
   value : Int64

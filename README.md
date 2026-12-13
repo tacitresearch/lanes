@@ -78,7 +78,8 @@ A property of a deployed application rests on three things, and is as strong as 
 
 ## Shapes & examples
 
-Storage, HTTP interface, external services, and process mode are orthogonal (`docs/APP_LAYOUT.md`).
+Storage, HTTP interface, external services, and process mode are orthogonal; every application has
+the same slots (`docs/APP_LAYOUT.md`).
 Every package in `examples/` is standalone (`lake build --wfail && lake test`, or
 `LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`):
 
@@ -289,7 +290,8 @@ lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md after a g
 
 | Document | Contents |
 | :--- | :--- |
-| `docs/APP_LAYOUT.md` | Application directory layout, optional shape slots, and import DAG |
+| `docs/APP_LAYOUT.md` | An application's files: its slots, what each may import, and the examples' layouts |
+| `docs/FORMS.md` | The `Form` component, its CSRF field, and htmx |
 | `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
 | `TRUST.md` | One ledger: how strong each status is, the line-counted unproved code and assumptions, and every claim and limit |
 | `docs/SCHEMA.md` & `docs/LIVE.md` | `lanes_data` schemas, migrations, stateless live SSE routes, and WebSocket routes |

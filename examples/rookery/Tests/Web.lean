@@ -1,3 +1,4 @@
+import Rookery.Migrations
 import Rookery.Web
 import Tests.Model
 import Lanes.Testing

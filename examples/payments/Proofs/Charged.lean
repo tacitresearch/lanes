@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Proofs
 import Shop.Jobs
 import Proofs.Stripe
+import Proofs.Invariants
 
 /-! Every command of the shop keeps each charge row under its order and each order with its charge, and keeps every job of the charges table. -/
 

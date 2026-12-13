@@ -1,3 +1,4 @@
+import Chat.Migrations
 import Chat.Web
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite

@@ -590,6 +590,11 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Web.lean" "import App.Jobs\nimport App.Serve\nimport Lanes.Services.Postgres\n"
   write root "App/Serve.lean" "import App.Web\nimport Main\nimport Lanes.Services.Postgres\n"
   write root "App/Tabs.lean" "import\tMathlib.Tactic\n"
+  write root "App/Migrations.lean" "import App.Schema\nimport App.Domain\nimport App.Web\n"
+  write root "App/Model.lean" "import App.Web\nimport Lanes.Check\n"
+  write root "App/Domain/Uses.lean" "import App.Schema\nimport App.Model\n"
+  write root "Tests/Main.lean" "import App.Model\nimport Proofs.Domain\nimport Lanes.Proofs\n"
+  write root "Proofs/Checked.lean" "import Tests.Main\nimport App.Model\n"
   write root "toml/lakefile.toml" "# [[lean_lib]]\n# globs = [\"Toml.+\"]\n[[lean_lib]]\nname = \"Other\"\n"
   write root "toml/Toml/Axioms.lean" "/-- info: 'Toml.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Toml.th\n"
   write root "TRUST.md" "- Toml commented. proved: `Toml.th`\n| Shell | `Shell.lean`, 1 lines |\n"
@@ -627,7 +632,15 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && byFile "App/Domain.lean" == [(2, "layering")]
         && byFile "App/Jobs.lean" == [(2, "layering")]
         && byFile "App/Web.lean" == [(2, "layering"), (3, "layering")]
-        && byFile "App/Serve.lean" == [(2, "layering"), (3, "layering")]) ]
+        && byFile "App/Serve.lean" == [(2, "layering"), (3, "layering")]),
+    ("lint app slots: Migrations imports no Domain or Web, only Model, proofs and tests import Model, and a test imports no proof",
+      byFile "App/Migrations.lean" == [(2, "layering"), (3, "layering")]
+        && byFile "App/Model.lean" == [] && byFile "App/Domain/Uses.lean" == [(2, "layering")]
+        && byFile "Tests/Main.lean" == [(2, "layering"), (3, "layering")]
+        && byFile "Proofs/Checked.lean" == []
+        && appLayerOf "Shop/Model/Stripe.lean" == some .model
+        && appLayerOf "Shop/Migrations.lean" == some .migrations
+        && isAppTestFile "examples/chat/Tests/Service.lean" && !isAppTestFile "LanesTests/Lint.lean") ]
 
 def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "TRUST.md" "| Shell | `Shell.lean`, 1 lines |\n"

@@ -1,3 +1,4 @@
+import Shelf.Migrations
 import Shelf.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite

@@ -1,6 +1,5 @@
 import Lanes
 import Lanes.Testing
-import Proofs.Domain
 import Site.Serve
 
 /-! `lake test`: proof & axiom gate, `Loopback.ofUnit` cookie/static/CSRF tests, live store-less `App.run` (`Db.Choice.none` with `[]` args), and `--export` static export tests. -/

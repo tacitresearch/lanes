@@ -1,6 +1,6 @@
 import Lanes.Check
 import Lanes.Testing
-import Proofs.Service
+import Rookery.Model
 import Tests.Web
 
 /-!
