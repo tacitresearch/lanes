@@ -190,6 +190,9 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
   let sub : Http.SubRouter ShelfDb String ShelfCmd Member Unit ShelfCall ShelfReply := {
     name := "shelf"
     auth := shelfAuth s
+    formatError := fun _ status msg =>
+      page (Message (match status with | 503 => "Not now" | 504 => "Not known" | _ => "Not done") msg)
+        status
     endpoints := [
       .read "home" Routes.home .optional fun r => do
         match r.me with

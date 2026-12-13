@@ -24,7 +24,7 @@ public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.WebSocketSession
 
-/-! Route programs (`Handler`, `ReadRouteM`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), and pull streams. -/
+/-! Route programs (`RouteM`, `ReadRouteM`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), pull streams, store faults (`StoreFault`), and the handler's program (`HandlerM`, `ReadHandlerM`), whose store faults the endpoint answers. -/
 
 @[expose] public section
 

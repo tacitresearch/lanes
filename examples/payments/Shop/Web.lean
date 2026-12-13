@@ -87,7 +87,11 @@ abbrev Router :=
 def subRouter (config : Config) (s : Settings) :
     Http.SubRouter ShopDb ShopError Cmd where
   name := "shop"
-  formatError := fun _ status msg => jsonError msg status
+  -- Every error of this API is JSON, a store fault's included; an order placed again under its
+  -- Idempotency-Key is placed at most once, so that is how a client checks a `504`.
+  formatError := fun _ status msg =>
+    jsonError (if status == 504 then s!"{msg} (send it again under the same Idempotency-Key)" else msg)
+      status
   endpoints := [
     .write "placeOrder" Routes.placeOrder .anon (policy := RoutePolicy.api) fun r => do
       match placeParams r.request with
