@@ -21,8 +21,8 @@ def stripe (maxDeliveries : Nat := 1) :
     Lanes.Model.Rpc.Server Held (Outside.Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
   (Outside.Resource.keyedServer Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
-/-- The shop as `Check.Service.model` runs it: `workers` charge workers (the worker of `Shop.spec`) beside
-the shop's own tasks `front` and the payment service. -/
+/-- The shop as `Check.Service.model` runs it: `workers` charge workers (`Shop.chargeWorker`, the
+worker of `Shop.spec`) beside the shop's own tasks `front` and the payment service. -/
 def service {F R : Type} (config : Config)
     (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F := [])
@@ -31,9 +31,9 @@ def service {F R : Type} (config : Config)
     (tasks_max : Nat := todo.length + workers * (config.jobs.batch_max + 1)) :
     Service.Setup (F ⊕ Lease.Of Charge) ShopDb ShopError (Lease.Call Charge) Stripe.Answer
       (R ⊕ Lease.Result Charge) Held Event :=
-  Lease.beside charges front workers config.lease (onChargeFinished config)
-    ShopDb.empty (stripe maxDeliveries) answers todo events faults idleRounds tasks_max
-    onChargeAnswered
+  Lease.beside (chargeWorker config).queue front workers (chargeWorker config).lease
+    (chargeWorker config).onEnd ShopDb.empty (stripe maxDeliveries) answers todo events faults
+    idleRounds tasks_max (chargeWorker config).onAnswer
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
