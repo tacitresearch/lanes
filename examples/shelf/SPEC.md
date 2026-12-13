@@ -175,6 +175,13 @@ Commands (the top-level write transactions):
     ∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
       Eq (db.uploads.get k) (Option.some u) → Eq { fst := u.owner, snd := u.id } k
   ```
+- `Shelf.shelfOf`: The uploads `onShelf` reads from a database (specification helper).
+  ```lean
+  fun config db ↦
+    (Shelf.ShelfDb.uploadsRef.scanWhereOp Lanes.Db.WhereClause.true_ Lanes.Db.OrderBy.pk
+          config.maxFiles).eval
+      db
+  ```
 
 ## 6. Unproved library code `main` reaches (sections of Lanes' `TRUST.md`)
 - The C
