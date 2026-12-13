@@ -99,9 +99,11 @@ lanes_data structure FeedPage where
   next_cursor : Option NextCursor := none
   deriving ToJson, FromJson
 
-def feedJson (posts : List Post) : Http.Response :=
-  Http.Response.ofJson
-    { posts, next_cursor := posts.getLast?.map fun q => ⟨q.posted_s, q.id⟩ : FeedPage }
+/-- A page of `posts`, with where the next starts when the page is full (as `olderLink` links it). -/
+def feedJson (config : Config) (posts : List Post) : Http.Response :=
+  let next := if posts.length < config.timelineMax then none
+    else posts.getLast?.map fun q => ⟨q.posted_s, q.id⟩
+  Http.Response.ofJson { posts, next_cursor := next : FeedPage }
 
 def jsonOk (fields : List (String × Json)) (status : Nat := 200) : Http.Response :=
   Http.Response.json (Json.mkObj fields).compress status
@@ -307,7 +309,7 @@ def apiTimelineHandle (r : BotIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match ← HandlerM.query
       (apiTimelineQuery r.env.config r.me.user.name.val r.me.user.generation r.params) with
-  | .ok posts => return feedJson posts
+  | .ok posts => return feedJson r.env.config posts
   | .error e => return encodeApiError e
 
 def apiProfileHandle (r : BotIn Slug (Option TimelineCursor) .anon) :
@@ -316,7 +318,7 @@ def apiProfileHandle (r : BotIn Slug (Option TimelineCursor) .anon) :
   | none => return Http.Response.jsonError "no such account" 404
   | some name =>
     match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-    | .ok (_, posts) => return feedJson posts
+    | .ok (_, posts) => return feedJson r.env.config posts
     | .error e => return encodeApiError e
 
 def apiSubRouter (config : Config) (s : Settings) :

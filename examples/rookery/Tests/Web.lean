@@ -2,7 +2,6 @@ import Rookery.Migrations
 import Rookery.Web
 import Tests.Model
 import Lanes.Testing
-import Lanes.Web.Http.CookieSound
 
 /-! # Pure `Loopback` and Argon2id tests for rookery -/
 
@@ -136,6 +135,9 @@ def tests : List (String × Bool) :=
   let (_, apiPage2) := lbS9.send
     (apiReq Routes.apiTimeline () (page1.bind (·.next_cursor) |>.map fun c => ⟨c.before_s, c.before_id⟩) bobTok)
   let page2 : Option FeedPage := jsonOf apiPage2
+  let secondAt := (page1.bind (·.posts.head?)).map fun q => ((⟨q.posted_s, q.id⟩ : TimelineCursor))
+  let (_, apiMiddle) := lbS9.send (apiReq Routes.apiTimeline () secondAt bobTok)
+  let middle : Option FeedPage := jsonOf apiMiddle
   -- Password rehash through Loopback when stored hash has another cost
   let (lbRehash, rehashLogin) := (mkLoopback (seed (signUpTxn Rookery.Check.config "ann" storedOther false))
     (now_ms := 3000 * 1000)).send (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none)
@@ -200,7 +202,10 @@ def tests : List (String × Bool) :=
         && lbS6.db == lbS5.db
         && apiReused.status == 422 && apiP2.status == 201 && apiStale.status == 409
         && apiPage1.status == 200 && (page1.map (·.posts.map (·.body))) == some ["second", "first"]
-        && apiPage2.status == 200 && (page2.map (·.posts.map (·.body))) == some []),
+        && (page1.bind (·.next_cursor)).isSome
+        && apiPage2.status == 200 && (page2.map (·.posts.map (·.body))) == some []
+        && (page2.bind (·.next_cursor)).isNone
+        && apiMiddle.status == 200 && (middle.map (·.posts.map (·.body))) == some ["first"]),
     ("loopback: login through Router rehashes stored Argon2id hash when cost changes",
       rehashLogin.status == 303 && (lbRehash.db.members.get "ann").map (·.hash) == some stored),
     ("loopback: forged cookie redirects 303 without touching DB",

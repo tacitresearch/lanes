@@ -3,7 +3,6 @@ import Rookery.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Testing
-import Lanes.Web.Http.CookieSound
 
 /-!
 Live HTTP tests for rookery on `Site.serve`:

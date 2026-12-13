@@ -297,6 +297,13 @@ def testingTests : List (String × Bool) :=
       ["127.0.0.1:65536", "127.0.0.1:x", ":5432", "127.0.0.1", "a:1:2", "host=x port=1"].all
         (Postgres.Testing.ofHostPort? · |>.isNone)) ]
 
+/-- A value `LANES_POSTGRES` cannot hold is an error to report, never a throw. -/
+def testingLive : IO (List (String × Bool)) := do
+  let bad ← Postgres.Testing.config "port=notanumber"
+  let neither ← Postgres.Testing.config "nonsense"
+  return [("postgres testing: a conninfo or text that does not read is an error, not a throw",
+    bad matches .error _ && neither matches .error _)]
+
 def tests : List (String × Bool) :=
   defaultTests ++ readTests ++ connInfoTests ++ serviceTests ++ optionTests ++ namedTests
     ++ testingTests

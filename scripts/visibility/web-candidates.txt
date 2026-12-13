@@ -591,7 +591,6 @@ Lanes.Http.Ops.accessLine
 Lanes.Http.Ops.addKey
 Lanes.Http.Ops.allows
 Lanes.Http.Ops.answer
-Lanes.Http.Ops.bearer?
 Lanes.Http.Ops.bumpKey
 Lanes.Http.Ops.drain
 Lanes.Http.Ops.families
@@ -632,6 +631,7 @@ Lanes.Http.Request.Head.incoming
 Lanes.Http.Request.Limits.message_max
 Lanes.Http.Request.Scan.Holds
 Lanes.Http.Request.Tokens
+Lanes.Http.Request.bearer?
 Lanes.Http.Request.boundary?
 Lanes.Http.Request.chunkSize
 Lanes.Http.Request.chunks

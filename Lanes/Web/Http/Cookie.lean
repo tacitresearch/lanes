@@ -91,6 +91,25 @@ def parseCookie (part : List Char) : Option (String × String) :=
 def parseCookies (header : String) : List (String × String) :=
   (header.toList.splitOn ';').filterMap parseCookie
 
+/-- What a browser stores from a `Set-Cookie` header: the name and value, split at the first `=`
+of the text before the first `;`, and the attributes, the pieces between the later `;`, each
+trimmed. `none` if the text has no `=` or the name is empty. -/
+def readSetCookie (header : String) : Option (String × String × List String) :=
+  match header.toList.splitOn ';' with
+  | pair :: attrs =>
+    match pair.dropWhile (· != '=') with
+    | '=' :: value =>
+      let name := trimBlank (pair.takeWhile (· != '='))
+      if name.isEmpty then none
+      else some (String.ofList name, String.ofList (trimBlank value),
+        attrs.map fun attr => String.ofList (trimBlank attr))
+    | _ => none
+  | [] => none
+
+/-- The `Cookie` header a browser sends for the cookies it holds. -/
+def cookieHeader (pairs : List (String × String)) : String :=
+  "; ".intercalate (pairs.map fun pair => pair.1 ++ "=" ++ pair.2)
+
 namespace Request
 
 def cookies (r : Request) : List (String × String) :=

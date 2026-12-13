@@ -15,21 +15,25 @@ function (`Postgres.runMigration`), and the server a test runs against (`Postgre
 
 namespace Lanes.Postgres.Testing
 
-/-- The server `host:port` names, as `scripts/with-postgres` starts it: the user `lanes_trust` on
-the database `lanes_test`, without TLS. -/
-def ofHostPort? (spec : String) : Option Client.Config :=
+/-- The server `host:port` names, as `scripts/with-postgres` starts it: `user` (`lanes_trust`) on
+`database` (`lanes_test`), without TLS. -/
+def ofHostPort? (spec : String) (user : String := "lanes_trust") (database : String := "lanes_test")
+    (password : Option String := none) : Option Client.Config :=
   match spec.splitOn ":" with
   | [host, port] =>
     (port.toNat?.filter (· < 65536)).bind fun p =>
       if host.isEmpty then none
       else some { host, port := p.toUInt16, sslmode := .disable,
-                  conn := { user := "lanes_trust", database := "lanes_test" } }
+                  conn := { user, database, password := password.map Secret.mk } }
   | _ => none
 
-/-- The server `spec` names: `host:port` (`ofHostPort?`), or a `postgresql://` URI or libpq
-`keyword=value` pairs, read as `Client.fromEnv` reads them. -/
+/-- The server `spec` names: `host:port` (`ofHostPort?`, as `PGUSER`, `PGDATABASE` and
+`PGPASSWORD` name the user, the database and the password when set), or a `postgresql://` URI or
+libpq `keyword=value` pairs, read as `Client.fromEnv` reads them. -/
 def config (spec : String) : IO (Except String Client.Config) := do
-  if let some cfg := ofHostPort? spec then return .ok cfg
+  let user := (← IO.getEnv "PGUSER").getD "lanes_trust"
+  let database := (← IO.getEnv "PGDATABASE").getD "lanes_test"
+  if let some cfg := ofHostPort? spec user database (← IO.getEnv "PGPASSWORD") then return .ok cfg
   if (spec.splitOn "://").length > 1 || (spec.splitOn "=").length > 1 then
     try return .ok (← Client.fromEnv spec)
     catch e => return .error (toString e)
