@@ -614,6 +614,12 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
       | .error msg => return Response.text msg 422
   ]
 
+/-- A `do` block's steps are taken by the `andThen` rules alone: its bind is `andThen`. -/
+example (fmt : Request → Nat → String → Response) (req : Request) (q : QueryM NotesDb String Nat)
+    (f : Except String Nat → ReadHandlerM NotesDb String Response) :
+    ∃ k, HandlerM.answer (Cmd := OfAppCmd) fmt req (HandlerM.query q >>= f) = .query q k :=
+  ⟨_, by simp only [HandlerM.bind_eq_andThen, HandlerM.answer_andThen_query]; exact rfl⟩
+
 /-- A handler given as one record (`Endpoint.read`, `Endpoint.write`) has its rows or its
 abort from `HandlerM`'s helpers, and a store fault is answered by the endpoint with the
 sub-router's formatter: `503` when nothing was done, `504` when the outcome is unknown. -/

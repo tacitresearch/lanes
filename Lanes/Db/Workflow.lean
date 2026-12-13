@@ -133,6 +133,13 @@ theorem map_eq_bind {R : Type r} {R' : Type r'} (f : R → R') (p : Of Q Cmd Op 
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
     simp only [map, bind]; congr; funext a; exact ih a
 
+theorem map_map {R : Type r} {R' : Type r'} {R'' : Type r''} (f : R → R') (g : R' → R'')
+    (p : Of Q Cmd Op E C A R) : (p.map f).map g = p.map (g ∘ f) := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [map]; congr; funext a; exact ih a
+
 /-- Map every command in `p` through `f`. -/
 def mapCmd {Cmd' : Type → Type v'} (f : ∀ {β : Type}, Cmd β → Cmd' β) {R : Type r} :
     Of Q Cmd Op E C A R → Of Q Cmd' Op E C A R
