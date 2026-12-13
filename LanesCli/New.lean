@@ -87,9 +87,11 @@ def moduleName (name : String) : String :=
   String.join ((name.split fun c => c == '-' || c == '_').toList.map fun part =>
     part.toString.capitalize)
 
-/-- Module names reserved by Lean, Lake, Lanes, or the generated application layout. -/
+/-- Module names reserved by Lean, Lake, Lanes, or the generated application layout: an
+application named after a slot (`docs/APP_LAYOUT.md`) would have every file in that slot. -/
 def reservedModuleNames : List String :=
-  ["Lanes", "Main", "Proofs", "Tests", "Test", "Testing", "Examples", "Semantics", "Migrations",
+  ["Lanes", "Main", "Proofs", "Tests", "Test", "Testing", "Examples", "Semantics",
+    "Config", "Schema", "Migrations", "Services", "Domain", "Jobs", "Web", "Model", "Serve",
     "Init", "Std", "Lean", "Lake",
     "Type", "Prop", "Sort"]
 

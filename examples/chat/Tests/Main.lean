@@ -237,7 +237,7 @@ def onPostgres : IO (List (String × Bool)) := do
 
 def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args
-    ([← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"],
+    ([← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"],
       Chat.ServiceTests.result]
       ++ Chat.ServiceTests.liveResults
       ++ Lanes.Testing.Result.tests (front ++ (← servedInMemory) ++ (← onSqlite) ++ (← onPostgres)))

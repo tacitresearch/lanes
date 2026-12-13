@@ -340,11 +340,11 @@ def isTestFile (file : System.FilePath) : Bool :=
     part == "Test" || part == "Tests" || part == "LanesTests" || part == "Testing" || part == "Examples"
       || part == "Check.lean" || part.endsWith "Testing.lean"
 
-/-- Whether `relative` is a test of an application: a file under a `Tests` directory outside Lanes'
-own library and tests. -/
+/-- Whether `relative` is a test of an application: a file under a `Test` or `Tests` directory
+outside Lanes' own library and tests. -/
 def isAppTestFile (relative : String) : Bool :=
   !(relative == "Lanes.lean" || relative.startsWith "Lanes/" || relative.startsWith "LanesTests/")
-    && isTestFile relative
+    && (relative.splitOn "/").dropLast.any fun part => part == "Test" || part == "Tests"
 
 def importsTestModule (line : String) : Bool :=
   match importedModule? line with
@@ -374,44 +374,42 @@ def isDbDriver (module : String) : Bool :=
   module == "Lanes.Services.Postgres" || module.startsWith "Lanes.Services.Postgres."
     || module == "Lanes.Services.Sqlite" || module.startsWith "Lanes.Services.Sqlite."
 
-/-- The `docs/APP_LAYOUT.md` slot of a downstream application module, or `none` for Lanes itself,
-proofs, tests, or `Main.lean`. -/
-def appLayerOf (relative : String) : Option AppLayer :=
-  if relative.startsWith "Lanes/" || relative == "Lanes.lean"
-      || relative.startsWith "LanesCli/"
-      || isProofFile relative || isTestFile relative then
+/-- The slot named `name`, a directory or a file without `.lean`. -/
+def AppLayer.named? : String → Option AppLayer
+  | "Config" => some .config
+  | "Schema" => some .schema
+  | "Migrations" => some .migrations
+  | "Services" => some .services
+  | "Domain" => some .domain
+  | "Jobs" => some .jobs
+  | "Web" => some .web
+  | "Model" => some .model
+  | "Serve" => some .serve
+  | _ => none
+
+/-- The `docs/APP_LAYOUT.md` slot of a file of an application, by its `path` inside its package:
+the part right under the application's directory, a file (`MyApp/Domain.lean`) or a directory
+(`MyApp/Web/Auth.lean`), so `MyApp/Web/Model/Form.lean` is of `Web`. None for Lanes itself,
+proofs, tests, or a file at the package's top (`Main.lean`). -/
+def appLayerOf (path : String) : Option AppLayer :=
+  if path.startsWith "Lanes/" || path == "Lanes.lean" || path.startsWith "LanesCli/"
+      || isProofFile path || isTestFile path then
     none
   else
-    let parts := relative.splitOn "/"
-    if parts.length < 2 then none
-    else
-      let dirParts := parts.dropLast
-      let file := parts.getLast?.getD ""
-      if dirParts.contains "Serve" then some .serve
-      else if dirParts.contains "Model" then some .model
-      else if dirParts.contains "Web" then some .web
-      else if dirParts.contains "Jobs" then some .jobs
-      else if dirParts.contains "Domain" then some .domain
-      else if dirParts.contains "Services" then some .services
-      else if dirParts.contains "Migrations" then some .migrations
-      else if dirParts.contains "Schema" then some .schema
-      else if dirParts.contains "Config" then some .config
-      else if file == "Serve.lean" then some .serve
-      else if file == "Model.lean" then some .model
-      else if file == "Web.lean" then some .web
-      else if file == "Jobs.lean" then some .jobs
-      else if file == "Domain.lean" then some .domain
-      else if file == "Services.lean" then some .services
-      else if file == "Migrations.lean" then some .migrations
-      else if file == "Schema.lean" then some .schema
-      else if file == "Config.lean" then some .config
-      else none
+    match path.splitOn "/" with
+    | _ :: slot :: rest => AppLayer.named? (if rest.isEmpty then (slot.dropSuffix ".lean").toString else slot)
+    | _ => none
 
-/-- The slot of an imported module: that of its file (`appLayerOf`), so a module is in one slot
-whether it imports or is imported. -/
+/-- The path inside its package of the module `module`. -/
+def modulePath (module : String) : String :=
+  "/".intercalate (module.splitOn ".") ++ ".lean"
+
+/-- The slot of an imported module, as of its file (`appLayerOf`), so a module is in one slot
+whether it imports or is imported. Whether the module is the application's own is the caller's
+to say (`checkFile` looks for its file in the package). -/
 def importedAppLayer? (module : String) : Option AppLayer :=
   if module == "Lanes" || module.startsWith "Lanes." then none
-  else appLayerOf ("/".intercalate (module.splitOn ".") ++ ".lean")
+  else appLayerOf (modulePath module)
 
 /-- Whether a module of slot `p` may import one of slot `q`: `Schema` sees no commands,
 `Domain` no routes, and nothing the binary links sees `Model`, which the proofs and the tests
@@ -420,7 +418,7 @@ def AppLayer.mayImport : AppLayer → AppLayer → Bool
   | .config, .config => true
   | .config, _ => false
   | .schema, q => q == .config || q == .schema || q == .services
-  | .migrations, q => q == .config || q == .schema || q == .services || q == .migrations
+  | .migrations, q => q == .schema
   | .services, q => q == .config || q == .schema || q == .services
   | .domain, q => q == .config || q == .schema || q == .services || q == .domain
   | .jobs, q => q == .config || q == .schema || q == .services || q == .domain || q == .jobs
@@ -428,7 +426,9 @@ def AppLayer.mayImport : AppLayer → AppLayer → Bool
   | .model, q => q != .serve
   | .serve, q => q != .model
 
-def appLayerViolation (src : AppLayer) (line : String) : Option String :=
+/-- What is wrong with an import `line` of a module of slot `src`; `dst` is the slot of the
+imported module when it is the application's own. -/
+def appLayerViolation (src : AppLayer) (dst : Option AppLayer) (line : String) : Option String :=
   match importedModule? line with
   | none => none
   | some module =>
@@ -442,7 +442,7 @@ def appLayerViolation (src : AppLayer) (line : String) : Option String :=
           || src == .jobs) then
       some s!"a `{src.name}` module may not import `Lanes.Web` (docs/APP_LAYOUT.md)"
     else
-      match importedAppLayer? module with
+      match dst with
       | some dst =>
         if src.mayImport dst then none
         else some s!"a `{src.name}` module may not import `{dst.name}` (docs/APP_LAYOUT.md)"
@@ -630,6 +630,16 @@ def silentAdapterViolation? (prev? : Option String) (text : String) : Option Str
       some "silent `pure .unknown` default in `Lanes/` (require explicit adapter or dependent `Empty.elim` default)"
     else none
 
+/-- The directory, relative to `root`, of the package `relative` is in: the nearest one with a
+lakefile, or `root` (`""`). -/
+def packageDir (root : System.FilePath) (relative : String) : IO String := do
+  let parts := relative.splitOn "/"
+  for k in (List.range parts.length).reverse do
+    let dir := "/".intercalate (parts.take k)
+    if (← (root / dir / "lakefile.toml").pathExists) || (← (root / dir / "lakefile.lean").pathExists) then
+      return dir
+  return ""
+
 /-- `trusted` is the files `TRUST.md` lists with a line count. With the findings, the lines of
 the file's catch-alls at a seam. -/
 def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRepo : Bool := false) :
@@ -651,7 +661,16 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
   let inFile := fun (words : List String) => words.filter (Generated.occursIn ·.toUTF8 bytes)
   let unproved := inFile ["sorry", "admit", "sorryAx"]
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
-  let layer := appLayerOf relative
+  let pkg ← packageDir root relative
+  let inPackage := if pkg.isEmpty then relative else (relative.drop (pkg.length + 1)).toString
+  let layer := appLayerOf inPackage
+  -- The slot of an imported module of this package; a module of another package has none.
+  let ownLayer := fun (t : String) => do
+    match importedModule? t with
+    | some module =>
+      if ← (root / pkg / modulePath module).pathExists then return importedAppLayer? module
+      else return none
+    | none => return none
   let checkPureIo := isPureCheckedModule relative layer
   let checkEnvLookup := isEnvLookupChecked relative && Generated.occursIn "IO.getEnv".toUTF8 bytes
   let checkConcurrency := isConcurrencyChecked relative
@@ -710,11 +729,11 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
             "a test module imported from executable code links tests into the binary"⟩
               :: findings
         else if let some src := layer then
-          if let some msg := appLayerViolation src t then
+          if let some msg := appLayerViolation src (← ownLayer t) t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
         else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
             && !relative.startsWith "LanesReach/"
-            && ((importedModule? t).bind importedAppLayer?) == some .model then
+            && (← ownLayer t) == some .model then
           findings := ⟨relative, line, "layering",
             "only proofs and tests may import `Model`: the binary would link it (docs/APP_LAYOUT.md)"⟩
               :: findings

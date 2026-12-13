@@ -28,15 +28,19 @@ This is what `lake exe lanes new` writes (`examples/counter`).
 
 | Slot | Holds | May import |
 | --- | --- | --- |
-| `Schema` | `lanes_data` tables and schema; refined types they hold (`Chat.Line`) | `Config`, `Services` |
-| `Migrations` | the `Db.Migration`s | `Schema` |
-| `Domain` | queries, transactions, commands, `App.Spec`, and the invariants code checks (`Invariant`) | `Schema`, `Services` |
-| `Services` | clients of outside services (`Shop/Services/Stripe.lean`) | `Schema` |
-| `Jobs` | workers and what they commit (`Shop/Jobs.lean`) | `Domain` |
-| `Web` | routes, views, sub-routers, the router | everything above |
-| `Model` | routes as tasks, the service, its model-check properties | `Web` |
-| `Serve` | IO wiring: `App.Config`, worker adapters, outside clients | all but `Model` |
 | `Config` | a typed configuration read once at start | `Config` |
+| `Schema` | `lanes_data` tables and schema; refined types they hold (`Chat.Line`) | `Config`, `Schema`, `Services` |
+| `Migrations` | the `Db.Migration`s | `Schema` |
+| `Services` | clients of outside services (`Shop/Services/Stripe.lean`) | `Config`, `Schema`, `Services` |
+| `Domain` | queries, transactions, commands, `App.Spec`, and the invariants code checks (`Invariant`) | `Config`, `Schema`, `Services`, `Domain` |
+| `Jobs` | workers and what they commit (`Shop/Jobs.lean`) | those `Domain` may, and `Jobs` |
+| `Web` | routes, views, sub-routers, the router | all but `Serve` and `Model` |
+| `Model` | routes as tasks, the service, its model-check properties | all but `Serve` |
+| `Serve` | IO wiring: `App.Config`, worker adapters, outside clients | all but `Model` |
+
+A file's slot is the part right under the application's directory: `MyApp/Web.lean` and
+`MyApp/Web/Auth.lean` are of `Web`, and so is `MyApp/Web/Model/Form.lean`. An application may not
+be named after a slot (`lanes new`).
 
 `lanes lint` also checks that `Schema`, `Migrations`, `Domain`, `Web` and `Model` do no IO; that
 only `Main.lean` and `Tests/` import a database driver, so `Serve` runs on any store; that the
