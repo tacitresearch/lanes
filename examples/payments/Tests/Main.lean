@@ -208,8 +208,8 @@ structure StartedShop where
   db : Postgres.Database
   running : Running
   getOrder : OrderId → Async (Option Shop.Order)
-  /-- The status of the charge of an order, if its job is there and reads. -/
-  getCharge : Int64 → Async (Option Jobs.Status)
+  /-- The job of the charge of an order, if it is there and reads. -/
+  getCharge : Int64 → Async (Option (Job Charge))
   /-- The worker's rounds committed since the shop started. -/
   rounds : IO.Ref Nat
 
@@ -233,9 +233,9 @@ def startShop (pg : Postgres.Client.Config) (d : Deployment) :
     match ← store.query "query" (← Moment.read) (orderQuery id) with
     | .ok o => return o
     | _ => return none
-  let getCharge (id : Int64) : Async (Option Jobs.Status) := do
-    let q : QueryM ShopDb ShopError (Option Jobs.Status) := do
-      return ((← ShopDb.chargesRef.get id).bind charges.decodeJobRow).map (·.status)
+  let getCharge (id : Int64) : Async (Option (Job Charge)) := do
+    let q : QueryM ShopDb ShopError (Option (Job Charge)) := do
+      return (← ShopDb.chargesRef.get id).bind charges.decodeJobRow
     match ← store.query "query" (← Moment.read) q with
     | .ok s => return s
     | _ => return none
@@ -292,26 +292,29 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let order2 ← status 2
   -- Every charge recorded done: no round can claim one again.
   let allDone ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
-    return (← [1, 2, 3].allM fun id => return (← first.getCharge id) == some .done)
+    return (← [1, 2, 3].allM fun id => return ((← first.getCharge id).map (·.status)) == some .done)
+  let jobs ← [1, 2, 3].mapM first.getCharge
   first.running.stop
   first.db.close
   let keys ← stripe.keys
   let .ok again2 ← startShop pg d
     | return [("payments on postgres: the shop starts again", false)]
-  -- A round of the restarted worker committed, and claimed nothing.
+  -- A round of the restarted worker committed. A claim changes the row of each job it takes in
+  -- its own transaction, so every job as it was means no attempt was started, and none will be.
   let polled ← Lanes.Testing.waitFor 8000 (every_ms := 20) do return (← again2.rounds.get) ≥ 1
+  let unclaimed := (← [1, 2, 3].mapM again2.getCharge) == jobs
   let port2 := again2.running.port
   let after ← askAt port2 (statusRequest 1)
   again2.running.stop
   again2.db.close
-  let restarted := allDone && polled && (← stripe.keys).length == keys.length
+  let restarted := allDone && polled && unclaimed && (← stripe.keys).length == keys.length
   let .ok old ← startShop pg { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
     | return [("payments on postgres: the shop starts a third time", false)]
   let port3 := old.running.port
   let late ← placeAt port3 "k4" 4 300
   -- The charge given up past its key's time fails at once, unsent.
   let gaveUp ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
-    return (← old.getCharge 4) == some .failed
+    return ((← old.getCharge 4).map (·.status)) == some .failed
   old.running.stop
   old.db.close
   let intents ← stripe.intents
@@ -380,68 +383,65 @@ def live : IO (List (String × Bool)) := do
 fake Stripe. -/
 def opsTests : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir
-  let path := (dir / "payments_ops.db").toString
-  let env : App.EnvConfig :=
-    { host := "127.0.0.1", origin := some "http://127.0.0.1"
-      idle_ms := 10000, drain_ms := 1000
-      database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
-  let stripe ← Lanes.block (Fake.start (hold_ms := 400))
   try
-    -- Two charges a round, as the service model's one-a-round config does not exercise.
-    let cfg := Serve.appConfig { config with jobs := { config.jobs with batch_max := 2 }, poll_ms := 20 }
-      stripe.account settings
-      (stores := [Sqlite.App.store]) (env := some env)
-    let runOut (args : List String) : IO (UInt32 × List String) := do
-      let lines ← IO.mkRef ([] : List String)
-      let code ← Serve.run cfg args (fun s => lines.modify (· ++ [s]))
-      return (code, ← lines.get)
-    let (cPlace, outPlace) ← runOut ["cli", "place", "k_cli", "10", "1200"]
-    let (cStatus, outStatus) ← runOut ["cli", "status", "10"]
-    let (cMissing, outMissing) ← runOut ["cli", "status", "999"]
-    let (cFree, outFree) ← runOut ["cli", "place", "k_free", "11", "0"]
-    let (cBad, _) ← runOut ["cli", "unknown"]
-    -- How many of the worker's attempts have committed their finish, by the server's metrics.
-    let finishes (port : UInt16) : IO Nat := do
-      let r ← Client.fetch port { method := .get, path := ["metrics"] }
-      let line := "lanes_store_calls_ended_total{kind=\"jobs.finish\",outcome=\"committed\"} "
-      let text := (String.fromUTF8? r.body).getD ""
-      return ((text.splitOn "\n").findSome? (·.dropPrefix? line)).bind (·.toString.toNat?) |>.getD 0
-    let workerCheckRef ← IO.mkRef (false, false, false)
-    let workerExit ← Serve.run
-      { cfg with
-        server := { App.serverConfig with port := 0, cores := 1, poll_ms := 20 }
-        waitForStop := some fun srv => do
-          let ready ← Client.fetch srv.port { method := .get, path := ["readyz"] }
-          let health ← Client.fetch srv.port { method := .get, path := ["healthz"] }
-          let metrics ← Client.fetch srv.port { method := .get, path := ["metrics"] }
-          let pubOrder ← Client.fetch srv.port (statusRequest 10)
-          let finished ← Lanes.block <| Lanes.Testing.waitFor 5000 (every_ms := 20) do
-            return (← finishes srv.port) ≥ 1
-          workerCheckRef.set (ready.status == 200 && health.status == 200 && metrics.status == 200,
-            pubOrder.status == 404, finished)
-          Lanes.block srv.stop }
-      ["--worker-only", "0"]
-    let (opsOk, pub404, finished) ← workerCheckRef.get
-    -- Read once the server has stopped, through the sealed store handle.
-    let saved ← IO.mkRef (none : Option Bool)
-    discard <| App.withStore cfg [] fun client => do
-      if let .ok o ← client.query (orderQuery ⟨10, by decide⟩) then
-        saved.set (some (o.any (·.stripeChargeId.isSome)))
-      return 0
-    let chargedOk := finished && (← saved.get) == some true
-    let intents ← Lanes.block stripe.intents
-    return [
-      ("payments cli: App.withStore runs place and status, and refuses bad args",
-        cPlace == 0 && outPlace == ["placed"]
-          && cStatus == 0 && outStatus == ["placed"]
-          && cMissing == 1 && outMissing == ["no such order"]
-          && cFree == 2 && outFree.length == 1
-          && cBad == 2),
-      ("payments worker-only: serves ops endpoints, answers 404 on public routes, and drains outbox",
-        workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1) ]
-  finally
-    Lanes.block stripe.stop
-    IO.FS.removeDirAll dir
+    let path := (dir / "payments_ops.db").toString
+    let env : App.EnvConfig :=
+      { host := "127.0.0.1", origin := some "http://127.0.0.1"
+        idle_ms := 10000, drain_ms := 1000
+        database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
+    let stripe ← Lanes.block (Fake.start (hold_ms := 400))
+    try
+      -- Two charges a round, as the service model's one-a-round config does not exercise.
+      let cfg := Serve.appConfig { config with jobs := { config.jobs with batch_max := 2 }, poll_ms := 20 }
+        stripe.account settings
+        (stores := [Sqlite.App.store]) (env := some env)
+      let runOut (args : List String) : IO (UInt32 × List String) := do
+        let lines ← IO.mkRef ([] : List String)
+        let code ← Serve.run cfg args (fun s => lines.modify (· ++ [s]))
+        return (code, ← lines.get)
+      let (cPlace, outPlace) ← runOut ["cli", "place", "k_cli", "10", "1200"]
+      let (cStatus, outStatus) ← runOut ["cli", "status", "10"]
+      let (cMissing, outMissing) ← runOut ["cli", "status", "999"]
+      let (cNegative, outNegative) ← runOut ["cli", "status", "-1"]
+      let (cFree, outFree) ← runOut ["cli", "place", "k_free", "11", "0"]
+      let (cBad, _) ← runOut ["cli", "unknown"]
+      -- Whether order 10 carries its charge's id: what only a charge recorded done with Stripe's
+      -- answer leaves, never a finish that records a retry. Read through the sealed store handle.
+      let charged : IO Bool := do
+        let saved ← IO.mkRef false
+        discard <| App.withStore cfg [] fun client => do
+          if let .ok (some o) ← client.query (orderQuery ⟨10, by decide⟩) then
+            saved.set o.stripeChargeId.isSome
+          return 0
+        saved.get
+      let workerCheckRef ← IO.mkRef (false, false, false)
+      let workerExit ← Serve.run
+        { cfg with
+          server := { App.serverConfig with port := 0, cores := 1, poll_ms := 20 }
+          waitForStop := some fun srv => do
+            let ready ← Client.fetch srv.port { method := .get, path := ["readyz"] }
+            let health ← Client.fetch srv.port { method := .get, path := ["healthz"] }
+            let metrics ← Client.fetch srv.port { method := .get, path := ["metrics"] }
+            let pubOrder ← Client.fetch srv.port (statusRequest 10)
+            let chargedOk ← Lanes.block <| Lanes.Testing.waitFor 8000 (every_ms := 100) charged
+            workerCheckRef.set (ready.status == 200 && health.status == 200 && metrics.status == 200,
+              pubOrder.status == 404, chargedOk)
+            Lanes.block srv.stop }
+        ["--worker-only", "0"]
+      let (opsOk, pub404, chargedOk) ← workerCheckRef.get
+      let intents ← Lanes.block stripe.intents
+      return [
+        ("payments cli: App.withStore runs place and status, says what HTTP says, and refuses bad args",
+          cPlace == 0 && outPlace == ["placed"]
+            && cStatus == 0 && outStatus == ["placed"]
+            && cMissing == 1 && outMissing == ["no such order"]
+            && cNegative == 1 && outNegative == ["no such order"]
+            && cFree == 2 && outFree.length == 1
+            && cBad == 2),
+        ("payments worker-only: serves ops endpoints, answers 404 on public routes, and drains outbox",
+          workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1) ]
+    finally Lanes.block stripe.stop
+  finally IO.FS.removeDirAll dir
 
 def main (args : List String) : IO UInt32 := do
   if args.contains "--large" then

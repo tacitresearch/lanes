@@ -37,7 +37,8 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
 - `shop cli (status <order> | place <key> <order> <amount>)` opens the
   store through `App.withStore`, exposing only read-only `QueryM` queries and proved `Shop.Cmd`
   commands (`ShopInv` holds by type). It says what the routes answer (`Web.Said`, one table for
-  both), and exits `0` when done, `1` when refused, `2` on arguments it does not take.
+  both), and exits `0` when done; `1` when refused, when the store failed, or when the outcome
+  is unknown (it says which); and `2` on arguments it does not take.
 
 ## The environment
 

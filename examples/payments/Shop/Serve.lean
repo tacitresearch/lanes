@@ -67,9 +67,13 @@ def runCli (cfg : App.Config ShopDb ShopError Cmd) (args : List String)
   App.withStore cfg args fun client =>
     match client.args with
     | ["status", rawOrder] =>
-      match (int64? rawOrder).bind OrderId.of? with
-      | some order => client.query (statusQuery order) >>= printOutcome out Web.Said.status
-      | none => out "usage: shop cli status <order>, the order not negative" *> pure 2
+      match int64? rawOrder with
+      | some raw =>
+        -- A negative id is no order's, as `GET /orders/<order>` says.
+        match OrderId.of? raw with
+        | some order => client.query (statusQuery order) >>= printOutcome out Web.Said.status
+        | none => printOutcome out Web.Said.status (.ok none)
+      | none => out "usage: shop cli status <order>" *> pure 2
     | ["place", key, rawOrder, rawAmount] =>
       match (int64? rawOrder).bind OrderId.of?, (int64? rawAmount).bind Amount.of? with
       | some order, some amount =>
