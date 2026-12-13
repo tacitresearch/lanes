@@ -52,7 +52,7 @@ private def printOutcome (out : String → IO Unit) : Db.Outcome ShopError Reply
   | .aborted (.keyPayloadMismatch _) =>
     out "idempotency key already used with different order or amount" *> pure 1
   | .aborted (.chargeTaken _) => out "this order's charge is already taken" *> pure 1
-  | .aborted (.jobError msg) => out msg *> pure 1
+  | .aborted .jobTooLarge => out "the job is too large to queue" *> pure 1
   | .failed _ => out "temporary store failure" *> pure 1
   | .unknown _ => out "outcome unknown" *> pure 1
 

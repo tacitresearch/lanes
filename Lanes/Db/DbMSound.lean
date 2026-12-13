@@ -376,6 +376,21 @@ theorem drawsFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM ef
       · trivial
       · exact ihk _ _ _
 
+/-- A typed-outcome postcondition that asks nothing of an abort is the partial one. -/
+theorem wp_of_wpResult {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {post : α → Db → Prop} {m : Moment} {db : Db}
+    (h : t.wpResult post (fun _ => True) m db) : t.wp post m db := by
+  induction t generalizing db with
+  | pure _ => exact h
+  | abort _ => trivial
+  | moment k ih => exact ih m h
+  | freshIdK _ k ih => exact fun id => ih id (h id)
+  | read op k ih => exact ih _ h
+  | write _ op k ih => exact ih _ h
+  | bothK l r k ihl ihr ihk =>
+    exact ihl (wpResult_mono h (fun a db₁ h₁ =>
+      ihr (wpResult_mono h₁ (fun b db₂ h₂ => ihk (a, b) h₂) fun _ h => h)) fun _ h => h)
+
 /-- A transaction that commits for every drawn id meets any typed-outcome postcondition. -/
 theorem wpResult_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
     {post : α → Db → Prop} {postErr : E → Prop} {m : Moment} {db : Db}

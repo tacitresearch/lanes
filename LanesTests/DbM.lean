@@ -327,20 +327,28 @@ def testJobsHardening : Bool :=
   let jsonRt := emailQueue.payload.decode (emailQueue.payload.encode jobWork) == some jobWork
   -- 2. Enqueue headroom: reject row with < 800 bytes headroom below Table.rowBytes_max
   let huge := String.ofList (List.replicate (Table.rowBytes_max - 500) 'a')
-  let tooBig := runJ (emailQueue.enqueueWithId { id := 1, key := "big", work := (huge, 1), due_ms := 0 } id) db0
-  let fitsOk := runJ (emailQueue.enqueueWithId { id := 2, key := "small", work := jobWork, due_ms := 0 } id) db0
-  let headroomOk := (match tooBig with | .error _ => true | .ok _ => false)
+  let enq (spec : Jobs.EnqueueSpec (String × Int64)) (db : LanesTests.Standalone.JobsDb "email_jobs") :=
+    (emailQueue.enqueueWithId spec id).run {} (fun _ => 0) 0 db
+  let tooBig := enq { id := 1, key := "big", work := (huge, 1), due_ms := 0 } db0
+  let fitsOk := enq { id := 2, key := "small", work := jobWork, due_ms := 0 } db0
+  let headroomOk := (tooBig matches .error .noHeadroom)
     && (match fitsOk with | .ok (.added 2, _, _) => true | _ => false)
+  -- An id held under another key is told apart from a row too large, and a key held is neither
+  let idTakenOk := match fitsOk with
+    | .ok (_, db1, _) =>
+      (enq { id := 2, key := "other", work := jobWork, due_ms := 0 } db1 matches .error .idTaken)
+        && (enq { id := 9, key := "small", work := jobWork, due_ms := 0 } db1 matches .ok (.already 2, _, _))
+    | .error _ => false
   let padded (n : Nat) : String × Int64 := (String.ofList (List.replicate n 'a'), 1)
   let rowBytes (n : Nat) := emailQueue.table.rowBytes (Jobs.JobRow.toRow (emailQueue.encodeJobRow
     { id := 3, key := "edge", work := padded n, due_ms := 0, status := .pending, attempts := 0,
       lease := 0 }))
   let rowBytes_max := Table.rowBytes_max - 800
   let pad := rowBytes_max - rowBytes 0
-  let edge (n : Nat) := runJ (emailQueue.enqueueWithId { id := 3, key := "edge", work := padded n, due_ms := 0 } id) db0
+  let edge (n : Nat) := enq { id := 3, key := "edge", work := padded n, due_ms := 0 } db0
   let headroomEdge := rowBytes pad == rowBytes_max
     && (match edge pad with | .ok (.added 3, _, _) => true | _ => false)
-    && (match edge (pad + 1) with | .error _ => true | .ok _ => false)
+    && (edge (pad + 1) matches .error .noHeadroom)
   -- 3. attempts_max := 0 normalized to 1
   let cfgZero : Jobs.Config := { attempts_max := 0, lease_ms := 1000 }
   let jFresh : Jobs.Job (String × Int64) :=
@@ -389,7 +397,7 @@ def testJobsHardening : Bool :=
       let ids := ((db'.jobs.entries.map (·.2)).filterMap emailQueue.decodeJobRow).map (·.id)
       ids.contains 22 && ids.contains 23 && !ids.contains 20 && !ids.contains 21
     | _ => false
-  jsonRt && headroomOk && headroomEdge && zeroAttemptsOk && clampedAdd && clampedLease
+  jsonRt && headroomOk && idTakenOk && headroomEdge && zeroAttemptsOk && clampedAdd && clampedLease
     && periodicSafe && poisonOk && isolateOk && pruneJobsOk
 
 def testOncePrune : Bool :=
@@ -744,9 +752,9 @@ def testJobsDbM : Bool :=
   let work2 : MailJob := { recipient := "b@x", priority := 2 }
   let enqTxn : TxnM (LanesTests.Standalone.JobsDb "mail_jobs") String
       (Jobs.Queue.Enqueued × Jobs.Queue.Enqueued × Jobs.Queue.Enqueued) := do
-    let e1 ← mailQueue.enqueue "k1" work1 10
-    let e2 ← mailQueue.enqueue "k1" work2 5
-    let e3 ← mailQueue.enqueue "k2" work2 20
+    let e1 ← mailQueue.enqueue "k1" work1 10 (onErr := reprStr)
+    let e2 ← mailQueue.enqueue "k1" work2 5 (onErr := reprStr)
+    let e3 ← mailQueue.enqueue "k2" work2 20 (onErr := reprStr)
     return (e1, e2, e3)
   match enqTxn.run m ids 0 ∅ with
   | .error _ => false
@@ -1112,7 +1120,7 @@ def live : IO (List (String × Bool)) := do
   let mut enqOk := true
   for i in [:totalJobs] do
     let w : MailJob := { recipient := s!"u{i}@example.com", priority := Int64.ofNat i }
-    let res ← ((mem.store _ String).txn "txn" (← Moment.read) (mailQueue.enqueue s!"job-{i}" w 0)).block
+    let res ← ((mem.store _ String).txn "txn" (← Moment.read) (mailQueue.enqueue s!"job-{i}" w 0 (onErr := reprStr))).block
     match res with
     | .ok (.added _) => pure ()
     | _ => enqOk := false

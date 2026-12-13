@@ -194,6 +194,12 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.claim_leases_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_leases_no_wrap
 
+/-- info: 'Lanes.Db.Jobs.Queue.wpResult_enqueueWithId' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wpResult_enqueueWithId
+
+/-- info: 'Lanes.Db.Jobs.Queue.wpResult_enqueue' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wpResult_enqueue
+
 /-- info: 'Lanes.Db.Jobs.Queue.finishWith_abort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishWith_abort
 
@@ -357,6 +363,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.DbM.drawsFresh_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.drawsFresh_true
+
+/-- info: 'Lanes.Db.DbM.wp_of_wpResult' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_of_wpResult
 
 /-- info: 'Lanes.Db.DbM.wpResult_of_wpTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.wpResult_of_wpTotal

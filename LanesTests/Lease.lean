@@ -35,7 +35,7 @@ def cfg : Lease.Config Said := { jobs := jobsCfg, attempt_ms := 50, finish_retri
 /-- The table with a job of each id, due at 0, run again every `every_ms` if that is not 0. -/
 def table (ids : List Int64) (every_ms : Int64 := 0) : JDb :=
   ids.foldl (init := (∅ : JDb)) fun db id =>
-    match (q.enqueueWithId (E := String) { id, key := s!"k{id.toInt}", work := "w", due_ms := 0, every_ms } (fun why => why)).run {} (fun _ => 0) 0 db with
+    match (q.enqueueWithId { id, key := s!"k{id.toInt}", work := "w", due_ms := 0, every_ms } _root_.id).run {} (fun _ => 0) 0 db with
     | .ok (_, db', _) => db'
     | .error _ => db
 
