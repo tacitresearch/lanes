@@ -248,11 +248,16 @@ validates the callback ticket purely (`Callback.validate`), claims `ticket.state
 `onSignedIn` (or refusal rendering to `onRefused`). Compose into a wider call algebra with
 `SubRouter.mapCall`.
 
-The binding cookie is cleared on every answer of the callback: an abort of `claimState`
-(`onAbort`), every refusal, and every answer of the sub-router's `formatError` (a store fault of
-`claimState`, `503`/`504`; a malformed request), which is `formatError` with the cookie cleared. A
-store fault of `onSignedIn` comes after the state is claimed, so a retry would be refused as used:
-it is answered as the refusal `.unfinished`, which tells the user to begin again.
+The callback's handler clears the binding cookie on every answer where a retry of that callback
+cannot succeed, and on no other: a `claimState` that failed changed nothing, so its `503`
+(`formatError`'s) keeps the cookie, and the same callback again signs in. Its abort (`onAbort`),
+every refusal, an unknown provider, and a `claimState` whose outcome is unknown (`504`: the state
+may be claimed) clear it. After the state is claimed, a retry is refused as used: a token exchange
+that is not answered, or a failed store call in `onSignedIn`, is the refusal `.unfinished`, to
+begin again; one in `onSignedIn` whose outcome is unknown may have signed the user in, so it is a
+`504` that says to check before beginning again. `formatError` answers the sub-router's other
+errors (`begin`'s and the guard's) and leaves the cookie, which a sign-in under way in another tab
+holds.
 
 Its `name`, the sub-router's identity in a router and the stem of its two endpoints' names
 (`<name>.begin`, `<name>.callback`), defaults to `prefixSegs` joined by `/`, which no segment
@@ -274,10 +279,11 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     Http.SubRouter S E Cmd Unit Unit Call CallReply :=
   let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
+  let maySignedIn := "sign-in outcome unknown: you may be signed in; look before beginning again"
   { name
     prefixSegs
     prefixClean
-    formatError := fun req status msg => clear (formatError req status msg)
+    formatError
     endpoints := [
       Http.Endpoint.read s!"{name}.begin" (Http.Route.get .slug) .anon (policy := policy)
         fun r =>
@@ -291,28 +297,33 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
         (Http.Route.get (Http.Path.post .slug "callback")) .anon (policy := policy)
         fun r => do
           match cfg.providers.find? (·.1.name == r.captures.text) with
-          | none => return Http.Response.text "not found\n" 404
+          | none => return clear (Http.Response.text "not found\n" 404)
           | some (p, c) =>
             let cookie := r.request.cookie? (hostCookie cfg.cookie cfg.secure)
             let now_ms := r.request.arrived_ms
             match Callback.validate cfg.key p.name c now_ms cookie r.request.query with
             | .error why => return clear (onRefused p.name why r)
             | .ok x =>
-              match ← Http.HandlerM.cmd (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms)) with
-              | .error e => return clear (onAbort e)
+              let claim : Http.RouteM.Of S E Cmd Call CallReply (Db.Outcome E Bool) :=
+                Http.RouteM.runCmd (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms))
+              match ← (monadLift claim : Http.HandlerM.Of S E Cmd Call CallReply _) with
+              | .aborted e => return clear (onAbort e)
+              -- Nothing changed: the cookie stays, and the same callback again signs in.
+              | .failed _ => Http.HandlerM.fail .failed
+              | .unknown _ => return clear (Http.StoreFault.unknown.response formatError r.request)
               | .ok false => return clear (onRefused p.name .used r)
               | .ok true =>
                 match ← Http.HandlerM.call ⟨p.name, x⟩ cfg.http.timeout_ms with
-                | .unknown => return clear (Http.Response.text "sign-in outcome unknown\n" 504)
+                -- Nothing was written to the application, and the state is spent.
+                | .unknown => return clear (onRefused p.name .unfinished r)
                 | .answer (.error why) => return clear (onRefused p.name why r)
                 | .answer (.ok id) =>
-                  -- The state is claimed: a store fault here is no `503` to retry but a sign-in
-                  -- to begin again.
                   let signedIn : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response) :=
                     (Http.HandlerM.run (onSignedIn p.name id r)).mapCall Empty.elim (fun _ => .unknown)
                   match ← (monadLift signedIn : Http.HandlerM.Of S E Cmd Call CallReply _) with
                   | .ok resp => return clear resp
-                  | .error _ => return clear (onRefused p.name .unfinished r)
+                  | .error .failed => return clear (onRefused p.name .unfinished r)
+                  | .error .unknown => return clear (formatError r.request 504 maySignedIn)
     ] }
 
 end Lanes.OAuth

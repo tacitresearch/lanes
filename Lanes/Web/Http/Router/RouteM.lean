@@ -670,7 +670,13 @@ theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd 
 
 /-! The program an endpoint runs for a handler, one step at a time: each `answer_andThen_*` rule
 takes the first step of a handler, whatever its result's universe (a `Response`, or a
-`RouteResult` stream or socket), and each `answer_bind_*` is that rule for a `do` block's bind. -/
+`RouteResult` stream or socket). A `do` block's bind is `andThen` (`bind_eq_andThen`), so the
+same rules take its steps. -/
+
+/-- A handler's bind is `andThen`, stated so that `simp` takes a `do` block's steps with the
+`andThen` rules. -/
+@[simp] theorem bind_eq_andThen {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
+    (f : α → HandlerM.Of S E Cmd C A β) : m >>= f = andThen m f := rfl
 
 /-- A handler that binds a store call is answered by the endpoint on its fault: the rest of the
 handler does not run, and the answer is the formatter's. -/
@@ -762,60 +768,6 @@ a fault is the formatter's answer, without them. -/
   · rfl
   · rfl
   · rfl
-
-@[simp] theorem answer_bind_query.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type}
-    [RouteEnd S E Cmd C A R]
-    (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S E β)
-    (f : Except E β → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (query q >>= f) = .query q fun
-      | .ok a => answer formatError request (f (.ok a))
-      | .aborted e => answer formatError request (f (.error e))
-      | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
-      | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) :=
-  answer_andThen_query formatError request q f
-
-@[simp] theorem answer_bind_cmd {β : Type} {R : Type} [RouteEnd S E Cmd C A R]
-    (formatError : Request → Nat → String → Response) (request : Request) (c : Cmd β)
-    (f : Except E β → HandlerM.Of S E Cmd C A R) :
-    answer (Cmd := Cmd) formatError request (cmd c >>= f) = .txn c fun
-      | .ok a => answer formatError request (f (.ok a))
-      | .aborted e => answer formatError request (f (.error e))
-      | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
-      | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) :=
-  answer_andThen_cmd formatError request c f
-
-@[simp] theorem answer_bind_total.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type}
-    [RouteEnd S E Cmd C A R]
-    (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S Empty β)
-    (f : β → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (total q >>= f) =
-      .query (q.mapError Empty.elim) fun
-      | .ok a => answer formatError request (f a)
-      | .aborted _ => .done (.response (formatError request 503 StoreFault.failed.message))
-      | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
-      | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) :=
-  answer_andThen_total formatError request q f
-
-@[simp] theorem answer_bind_randomBytes.{v'} {Cmd' : Type → Type v'} {R : Type}
-    [RouteEnd S E Cmd C A R]
-    (formatError : Request → Nat → String → Response) (request : Request) (n : Nat)
-    (f : { b : ByteArray // b.size = n } → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (randomBytes n >>= f) =
-      .offload (.randomBytes n) fun b => answer formatError request (f b) := rfl
-
-@[simp] theorem answer_bind_compute.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type}
-    [RouteEnd S E Cmd C A R]
-    (formatError : Request → Nat → String → Response) (request : Request) (g : Unit → β)
-    (f : β → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (compute g >>= f) =
-      .offload (.compute g) fun b => answer formatError request (f b) := rfl
-
-@[simp] theorem answer_bind_call.{v'} {Cmd' : Type → Type v'} {R : Type}
-    [RouteEnd S E Cmd C A R]
-    (formatError : Request → Nat → String → Response) (request : Request) (req : C)
-    (deadline_ms : Nat) (f : Rpc.Reply A → HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request (call req deadline_ms >>= f) =
-      .call req deadline_ms fun reply => answer formatError request (f reply) := rfl
 
 instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
   LawfulMonad.mk'

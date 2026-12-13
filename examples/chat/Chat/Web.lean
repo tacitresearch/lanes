@@ -60,13 +60,15 @@ def line? (request : Http.Request) : Except Http.Response Line := do
 def onLinesResult (render : List ChatLine → Http.Response) :
     Except ChatError (List ChatLine) → Http.Response
   | .ok ns => render ns
-  | .error _ => .text "Nothing was read. Try again.\n" 503
+  -- An abort is the application's answer, the same on every retry: a store fault, which a retry
+  -- may get past, is answered `503` by the endpoint.
+  | .error _ => .text "The lines cannot be read.\n" 500
 
 def onSayResult (req : Http.Request) : Except ChatError ChatLine → Http.Response
   | .ok _ =>
     if isForm req then Response.redirectFor req Routes.home ()
     else Response.empty
-  | .error _ => .text "Nothing was said. Try again.\n" 503
+  | .error _ => .text "The line cannot be said.\n" 500
 
 abbrev Router :=
   Http.Router ChatDb ChatError Cmd

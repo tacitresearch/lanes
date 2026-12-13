@@ -180,7 +180,8 @@ def encode (s : Settings) : Answer → Http.Response
 
 def onOutcome (s : Settings) : Except String Answer → Http.Response
   | .ok a => encode s a
-  | .error _ => page (Message "Not now" "Nothing was changed. Try again.") 503
+  -- An abort is the shelf's answer, the same on every retry; a store fault is `faultPage`'s.
+  | .error _ => page (Message "Not done" "The shelf refused this, and changed nothing.") 500
 
 /-- A store fault as a page, on both sub-routers; any other error of the router (`400`, `413`) is
 `Http.formatError`'s, which answers what the client accepts. -/

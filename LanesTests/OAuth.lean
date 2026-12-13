@@ -687,9 +687,10 @@ def modelTests (_ : Unit) : List (String × Bool) :=
   let (b, p) := spawnModelChecks ()
   reportModelChecks b.get p.get
 
-/-- Every answer of the callback clears the ticket cookie: a sign-in, an abort or a store fault of
-`claimState` (answered by the sub-router's formatter), and a store fault of `onSignedIn`, which
-comes after the state is claimed and so is a refusal to begin again, not a `503` to retry. -/
+/-- The callback clears the ticket cookie where a retry of it cannot succeed, and keeps it where
+one can: a `claimState` that failed changed nothing, so it is answered `503` with the cookie kept,
+and the same callback again signs in. Once the state is claimed, a fault is a sign-in to begin
+again, or, when it may have signed the user in, a `504` that says so. -/
 def callbackFaultTests : List (String × Bool) :=
   let cfg : SignIn.Config := { providers := [(oidc, client)], key, secure := false }
   let (_, cookie) := begin settings key oidc client 1000 (stateOf 0)
@@ -710,19 +711,33 @@ def callbackFaultTests : List (String × Bool) :=
   let body (r : Response) : String := String.fromUTF8! r.body
   let signedIn := answer plainLb
   let aborted := answer { plainLb with runCmd := fun _ _ _ _ => .aborted "no" }
-  let failed := answer { plainLb with runCmd := fun _ _ _ _ => .failed .unavailable }
+  let failedLb := { plainLb with runCmd := fun _ _ _ _ => .failed .unavailable }
+  let (afterFailed, failed) := failedLb.send req
+  let retried := (({ afterFailed with runCmd := plainLb.runCmd } :
+    Http.Loopback OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply).send req).2
   let unknown := answer { plainLb with runCmd := fun _ _ _ _ => .unknown "lost" }
-  let late := answer (lb (oauthRouter cfg (onSignedIn := fun _ _ _ => Http.HandlerM.fail .failed)))
+  let unanswered := answer { plainLb with runCall := fun _ _ _ => .unknown }
+  let lateFailed := answer (lb (oauthRouter cfg (onSignedIn := fun _ _ _ => Http.HandlerM.fail .failed)))
+  let lateUnknown := answer (lb (oauthRouter cfg (onSignedIn := fun _ _ _ => Http.HandlerM.fail .unknown)))
+  let noProvider := (plainLb.send { req with path := ["sign-in", "nope", "callback"] }).2
   [ ("oauth callback: a sign-in is answered by onSignedIn, and clears the ticket cookie",
       signedIn.status == 200 && cleared signedIn),
     ("oauth callback: an abort of claimState is answered by onAbort, and clears the ticket cookie",
       aborted.status == 500 && body aborted == "sign-in failed" && cleared aborted),
-    ("oauth callback: a store fault of claimState is answered 503/504 by the formatter, and clears the ticket cookie",
-      failed.status == 503 && (body failed).contains Http.StoreFault.failed.message && cleared failed
-        && unknown.status == 504 && (body unknown).contains Http.StoreFault.unknown.message
+    ("oauth callback: a claimState that failed is answered 503 with the cookie kept, and the same callback again signs in",
+      failed.status == 503 && (body failed).contains Http.StoreFault.failed.message && !cleared failed
+        && retried.status == 200 && cleared retried),
+    ("oauth callback: a claimState whose outcome is unknown is answered 504, and clears the ticket cookie",
+      unknown.status == 504 && (body unknown).contains Http.StoreFault.unknown.message
         && cleared unknown),
-    ("oauth callback: a store fault of onSignedIn, after the state is claimed, is a refusal to begin again",
-      late.status == 403 && (body late).contains "not finished" && cleared late) ]
+    ("oauth callback: a token exchange not answered after the state is claimed is a refusal to begin again",
+      unanswered.status == 403 && (body unanswered).contains "not finished" && cleared unanswered),
+    ("oauth callback: a failed store call of onSignedIn, after the state is claimed, is a refusal to begin again",
+      lateFailed.status == 403 && (body lateFailed).contains "not finished" && cleared lateFailed),
+    ("oauth callback: an onSignedIn whose outcome is unknown is answered 504, saying the user may be signed in",
+      lateUnknown.status == 504 && (body lateUnknown).contains "may be signed in" && cleared lateUnknown),
+    ("oauth callback: a callback of an unknown provider is answered 404, and clears the ticket cookie",
+      noProvider.status == 404 && cleared noProvider) ]
 
 def unitTests : List (String × Bool) :=
   flowTests ++ callbackTests ++ callbackFaultTests ++ keysTests ++ claimTests ++ edgeTests

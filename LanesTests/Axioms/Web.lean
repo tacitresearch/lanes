@@ -1331,15 +1331,6 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.HandlerM.answer_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.answer_eq
 
-/-- info: 'Lanes.Http.HandlerM.answer_bind_query' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_bind_query
-
-/-- info: 'Lanes.Http.HandlerM.answer_bind_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_bind_cmd
-
-/-- info: 'Lanes.Http.HandlerM.answer_bind_total' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_bind_total
-
 /-- info: 'Lanes.Http.HandlerM.answer_andThen_query' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.answer_andThen_query
 
