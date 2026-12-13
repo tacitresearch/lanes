@@ -191,10 +191,10 @@ def wsEchoRouter (origin : Option String := some "http://ws.test") : Http.Router
     name := "sub"
     auth
     endpoints := [
-      .ws "echo" (.get (.seg "ws")) .required none {}
-        (onConnect := fun () () _ who =>
-          return .accept who.user [.text s!"hello:{who.user}"])
-        (onMessage := fun () () _ _ user msg =>
+      .ws "echo" (.get (.seg "ws")) .required
+        (onConnect := fun r =>
+          return .accept r.me.user [.text s!"hello:{r.me.user}"])
+        (onMessage := fun _ user msg =>
           match msg with
           | .text "bye" => return .close 1000 "done" [.text "cya"]
           | .text s => return .reply user [.text s!"{user}:{s}"]
@@ -272,15 +272,15 @@ def feedRouter : Http.Router FeedDb String FeedCmd :=
     name := "sub"
     auth := { origin := some "http://ws.test" }
     endpoints := [
-      .ws "feed" (.get (.seg "feed")) .anon none {}
-        (onConnect := fun () () _ () => do
-          match ← Http.RouteM.runQuery (feedAfter 0) with
+      .ws "feed" (.get (.seg "feed")) .anon
+        -- A store fault here is answered by the sub-router's `formatError` in place of the upgrade.
+        (onConnect := fun _ => do
+          match ← Http.HandlerM.query (feedAfter 0) with
           | .ok rows =>
             let (cursor, messages) := feedMessages 0 rows
             return .accept cursor messages
-          | .aborted _ | .failed _ | .unknown _ =>
-            return .reject (.text "Nothing was read. Try again.\n" 503))
-        (onMessage := fun () () _ () cursor msg => do
+          | .error _ => return .reject (.text "Nothing was read. Try again.\n" 503))
+        (onMessage := fun _ cursor msg => do
           match msg with
           | .text body =>
             match ← Http.RouteM.runCmd (FeedCmd.post body) with
@@ -296,7 +296,7 @@ def feedRouter : Http.Router FeedDb String FeedCmd :=
             -- It may have committed: say nothing, and `watch` sends the row if it did.
             | .unknown _ => return .reply cursor []
           | .binary _ => return .close 1003 "text frames only")
-        (watch := some fun () () _ () cursor => do
+        (watch := some fun _ cursor => do
           return feedMessages cursor (← feedAfter cursor))
     ] }
   Http.Router.of [sub.mount]

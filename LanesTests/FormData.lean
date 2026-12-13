@@ -56,11 +56,11 @@ def uploadRoute : Route Unit := Route.post (.seg "upload")
 def formRouter : Http.Router Unit String (Db.TxnM Unit String) :=
   Http.Router.of [SubRouter.mount ({ name := "main", endpoints := [
         Http.Endpoint.write "upload" uploadRoute .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () ctx () =>
-            let file := (ctx.request.file? "upload").map fun p =>
+          (fun r =>
+            let file := (r.request.file? "upload").map fun p =>
               s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
-            .done (.text s!"{ctx.request.form} {file}"))] } :
+            return Response.text s!"{r.request.form} {file}")
+          (policy := some { csrf := false, securityHeaders := false })] } :
       Http.SubRouter Unit String (Db.TxnM Unit String) Unit)]
 
 def tests : List (String × Bool) :=

@@ -49,20 +49,16 @@ def failTxn : TxnM StoreSchema String Int64 := do
 
 def router : Router StoreSchema String (TxnM StoreSchema String) :=
   Router.of [SubRouter.mount ({ name := "main", endpoints := [
-        Endpoint.writeGet "add" (Route.get (.seg "add")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runCmd addTxn with
-            | .ok n => return .text s!"{n}"
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500),
-        Endpoint.read "read" (Route.get (.seg "read")) .anon
-          (some { csrf := false, securityHeaders := false })
-          (fun () () _ () => do
-            match ← RouteM.runQuery readQuery with
-            | .ok n => return .text s!"{n}"
-            | .aborted e | .unknown e => return .text e 500
-            | .failed e => return .text e.describe 500)] } :
+        Endpoint.writeGet "add" (Route.get (.seg "add")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.cmd addTxn with
+            | .ok n => return Response.text s!"{n}"
+            | .error e => return Response.text e 500),
+        Endpoint.read "read" (Route.get (.seg "read")) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun _ => do
+            match ← HandlerM.query readQuery with
+            | .ok n => return Response.text s!"{n}"
+            | .error e => return Response.text e 500)] } :
       SubRouter StoreSchema String (TxnM StoreSchema String) Unit)]
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do

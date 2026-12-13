@@ -457,14 +457,14 @@ def oauthRouter (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd
   let rootSub : Http.SubRouter OAuthDummyDb String OAuthCmd Unit Unit OAuth.Call OAuth.CallReply := {
     name := "root"
     endpoints := [
-      Http.Endpoint.read "root" (Http.Route.get .root) .anon openPolicy
-        (fun () () _ () => .done (Http.Response.text "who?" 401))
+      Http.Endpoint.read "root" (Http.Route.get .root) .anon
+        (fun _ => return Http.Response.text "who?" 401) (policy := openPolicy)
     ]
   }
   let authSub := OAuth.subRouter cfg (prefixSegs := ["sign-in"])
     (claimState := OAuthCmd.claimState)
     (onSignedIn := fun _ id _ =>
-      .done (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
+      return (Http.Response.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
         name={(id.name.map (·.val)).getD "-"}"))
   Http.Router.of [rootSub.mount, authSub.mount]
 
@@ -473,7 +473,7 @@ two: a router takes both. -/
 def twoSignIns (cfg : SignIn.Config) : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply :=
   let signIn (prefixSegs : List String) (clean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg) :=
     OAuth.subRouter cfg prefixSegs clean (claimState := OAuthCmd.claimState)
-      (onSignedIn := fun _ _ _ => .done (Http.Response.text "in"))
+      (onSignedIn := fun _ _ _ => return Http.Response.text "in")
   Http.Router.of [(signIn ["sign-in"] (by decide)).mount, (signIn ["admin", "sign-in"] (by decide)).mount]
 
 def edgeTests : List (String × Bool) :=

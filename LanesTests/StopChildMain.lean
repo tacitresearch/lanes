@@ -21,13 +21,11 @@ def slowRouter : Router Unit String SlowCmd :=
   Router.of [SubRouter.mount (U := Unit) {
     name := "main"
     endpoints := [
-      Endpoint.writeGet "slow" (.catchAllGet .root) .anon
-        (some { csrf := false, securityHeaders := false })
-        fun _ () _ () => do
-          match ← RouteM.runCmd .wait with
-          | .ok () => return .text "done\n"
-          | .aborted _ | .failed _ => return .text "failed\n" 503
-          | .unknown _ => return .text "unknown\n" 504 ] }]
+      Endpoint.writeGet "slow" (.catchAllGet .root) .anon (policy := some { csrf := false, securityHeaders := false })
+        fun _ => do
+          match ← HandlerM.cmd .wait with
+          | .ok () => return Response.text "done\n"
+          | .error _ => return Response.text "failed\n" 503 ] }]
 
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has
