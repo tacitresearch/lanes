@@ -1,7 +1,7 @@
 import Lanes
 import Lanes.Check
 import Lanes.Testing
-import Proofs.Service
+import Chat.Model
 
 /-! The room in `Check.Service.model`: requests through its router, with a crash and store calls failed and not answered. -/
 
@@ -74,11 +74,6 @@ def result : Lanes.Testing.Result :=
     { states_max := 250000 } Service.Label.kind
   .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
     report (report.render (fun _ => "") reprStr)
-
-/-- The theorem `Chat.valid_served` is of these runs: the requests are tasks of the router's. -/
-example (asks : List Ask) (faults : Service.Faults) :
-    (Service.model (app asks faults)).toSpec.Invariant fun s => ValidDb s.db :=
-  valid_served testOrigin _ rfl fun _ => ⟨_, _, _, rfl⟩
 
 /-! ## The windows' live lines -/
 
@@ -192,12 +187,5 @@ def liveResults : List Lanes.Testing.Result :=
       (live.render (fun _ => "") reprStr),
     .ofBool .check "chat's live lines: an announcement dropped with no re-check starves the window"
       !starved.ok ]
-
-/-- The theorems are of these runs: `Chat.valid_live`, and of every application served live,
-`Service.Live.recorded` and `Service.Live.shown_forward`. -/
-example (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
-    (Service.Live.model (room asks windows instances faults live)).toSpec.Invariant fun s =>
-      ValidDb s.base.db ∧ Service.Live.Recorded (room asks windows instances faults live) s :=
-  fun s hs => ⟨(valid_live testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩)) s hs, Service.Live.recorded _ s hs⟩
 
 end Chat.ServiceTests

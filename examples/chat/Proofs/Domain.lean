@@ -1,4 +1,5 @@
 import Lanes.Proofs
+import Chat.Migrations
 import Chat.Web
 
 /-! Every command of the room keeps its lines valid, in every database the store may hold, a line said is stored, and saying one commits when its id is free. -/

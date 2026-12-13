@@ -1,4 +1,5 @@
 import Proofs.Domain
+import Proofs.Fresh
 import Proofs.Web
 import Proofs.Service
 

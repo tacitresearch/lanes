@@ -25,36 +25,34 @@ replicas lives in the database (`SERIALIZABLE`) or encrypted client cookies.
 
 ## Container image
 
-Build with Lake in a builder stage and copy the binary into a minimal runtime image:
+`lake exe lanes new` writes the image's `Dockerfile` (`LanesCli/templates/app/Dockerfile.tmpl`;
+`examples/counter/Dockerfile` is it filled in) and a `.dockerignore` that keeps `.lake` out of the
+build context, along with local SQLite files and `.env`. Build it from the app's directory once
+`lake build` has written `lake-manifest.json`, which pins the commit of Lanes the image builds. It
+assumes a `lakefile.toml` that requires Lanes by `git`: an app that requires it by a `path` outside
+its directory, as `examples/counter` does, has no Lanes in the build context.
 
-```dockerfile
-FROM debian:bookworm AS build
-RUN apt-get update && apt-get install -y curl git clang && \
-    curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
-ENV PATH=/root/.elan/bin:$PATH
-WORKDIR /app
-COPY . .
-RUN lake build
-
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/.lake/build/bin/myapp /usr/local/bin/myapp
-# Only needed if loading plain-SQL files from migrations/ rather than Lean Db.Migration.ofSchema or Db.Choice.none:
-# COPY --from=build /app/migrations /app/migrations
-WORKDIR /app
-ENV LANES_HOST=0.0.0.0
-ENV LEAN_NUM_THREADS=2
-EXPOSE 8080
-ENTRYPOINT ["myapp", "8080"]
-```
-
+- **Layers:** the builder installs the toolchain `lean-toolchain` names, then copies `lakefile.toml`
+  and `lake-manifest.json` and builds the Lanes libraries the app links (`import Lanes` and the
+  PostgreSQL and SQLite stores), and only then copies the app's sources and builds its binary. A
+  change to a source file builds the app again, not Lanes; a change to `lean-toolchain`,
+  `lakefile.toml` or `lake-manifest.json` builds both.
+- **Runtime:** `debian:bookworm-slim` with the binary, run as the user `app`, listening on
+  `0.0.0.0:8080`, with a `HEALTHCHECK` on `/healthz`.
+- **Store:** the image names none, and an app with a store refuses to start without one (a
+  store-less app picks `Db.Choice.none`; see "Configuration, from the environment" below). Give
+  `DATABASE_URL` (`postgresql://...`, or `sqlite:/var/lib/<name>/<name>.db` with a named volume
+  at `/var/lib/<name>`, a directory the user `app` owns; a bind-mounted directory keeps its host
+  owner, so make it writable by `app`), or append `--memory` to `docker run` for a trial whose
+  data ends with the container.
 - `ca-certificates` provides the root bundle for outbound TLS to PostgreSQL, S3, OIDC, or webhooks
   (`Tls.Trust.system`).
 - **`LEAN_NUM_THREADS`:** Lean defaults to the host machine's physical core count rather than the
-  container's cgroup CPU quota; set it to match the container's allocated CPUs (`2` above; see
-  "Cores, processes and connections to PostgreSQL" below).
-- **`LANES_ORIGIN` (browser/cookie routes behind a proxy):** Set `LANES_ORIGIN` to the public origin
-  (e.g. `https://example.com`) whenever `LANES_HOST=0.0.0.0` or TLS terminates upstream; otherwise
+  container's cgroup CPU quota; set it to match the container's allocated CPUs (the image sets
+  `2`; see "Cores, processes and connections to PostgreSQL" below).
+- **`LANES_ORIGIN` (browser/cookie routes behind a proxy):** The image sets
+  `http://localhost:8080`; set `LANES_ORIGIN` to the public origin (e.g. `https://example.com`)
+  whenever `LANES_HOST=0.0.0.0` or TLS terminates upstream; otherwise
   `App.run` defaults its same-origin CSRF check to `http://localhost:<port>` (a wildcard host is
   read as `localhost`) and rejects browser `POST`s from the public origin with `403`. The origin is
   `App.publicOrigin server env args`, a pure function of the server's bounds, the environment and

@@ -1,3 +1,4 @@
+import Shop.Migrations
 import Shop.Web
 
 /-! Everything the shop writes with (`spec`), and how its charge worker asks Stripe. This file only performs. -/

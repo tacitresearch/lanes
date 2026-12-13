@@ -1,7 +1,7 @@
 import Lanes
 import Lanes.Check
 import Lanes.Testing
-import Proofs.Expiry
+import Shop.Model.Expiry
 
 /-! The charge worker's send decision beside a Stripe whose keys expire, at and one past the bound on the clocks' skew. -/
 
@@ -67,12 +67,5 @@ def results : List Lanes.Testing.Result :=
       skewed (render skewed),
     .check "payments beside a Stripe whose keys expire: without the worker's guard an order is charged twice"
       bare (render bare) ]
-
-/-- The theorem `Shop.Expiry.charged_at_most_once` is of these runs, and of every other offer of
-steps. -/
-example (orders : List Int64) :
-    (machine config.send skew_max (offer skew_max orders)).toSpec.Invariant fun s =>
-      ∀ order, (payments s order).length ≤ 1 :=
-  charged_at_most_once config skew_max (by decide) _
 
 end Shop.ExpiryTests

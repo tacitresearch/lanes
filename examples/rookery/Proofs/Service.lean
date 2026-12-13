@@ -1,24 +1,11 @@
 import Proofs.Domain
-import Rookery.Web
-import Lanes.Check
+import Rookery.Model
 
 /-! Rookery as a service: `Valid` in every state `Check.Service.model` reaches of requests through `Web.router`, and what sign-up and log-in commit. -/
 
 namespace Rookery
 
 open Lanes Lanes.Db Lanes.Check
-
-/-- Rookery's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes (config : Config) (draws : List ByteArray := []) :
-    Service.Routes RookeryDb RookeryError Cmd Unit Unit where
-  cmd c := (cmdHandler config).run c
-  draws := draws
-
-/-- A request to rookery as a task: the router's own decision. -/
-def route {R : Type} (config : Config) (settings : Web.Settings)
-    (observe : Http.Response → R) (request : Http.Request) (draws : List ByteArray := []) :
-    Workflow RookeryDb RookeryError Unit Unit R :=
-  (routes config draws).decide (Web.router config settings) observe request
 
 /-- **`Valid` holds of the service.** In every state `Check.Service.model` reaches of tasks that
 are requests through `Web.router`, whatever the requests and whatever salts `randomBytes` draws:

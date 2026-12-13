@@ -1,3 +1,4 @@
+import Rookery.Migrations
 import Rookery.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing

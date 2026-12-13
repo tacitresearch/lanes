@@ -137,13 +137,19 @@ def packageName (lakefile : String) : Option String :=
     | [key, name, ""] => if key.trimAscii.toString == "name =" then some name else none
     | _ => none
 
+/-- Whether a file of an application is production: not a proof, not a test, and not in its `Model`
+slot, which only its proofs and tests import (`docs/APP_LAYOUT.md`), like the library's models. -/
+def appProduction (file : String) : Bool :=
+  let path := System.FilePath.mk file
+  !Lint.isTestFile path && !Lint.isProofFile path && Lint.appLayerOf file != some .model
+
 /-- An application in `dir`: served from its `main`, with its gates in `Proofs/Axioms.lean`, and
-every module outside its proofs and tests production. -/
+every module outside its proofs, tests and `Model` production (`appProduction`). -/
 def application (root : System.FilePath) (dir : String) : IO Package := do
   let appRoot := root / dir
   let sources := (← leanFiles appRoot "").filter fun f => !Lint.isTestFile (System.FilePath.mk f)
   let modules := sources.map moduleName
-  let production := (sources.filter fun f => !Lint.isProofFile (System.FilePath.mk f)).map moduleName
+  let production := (sources.filter appProduction).map moduleName
   let gateFiles := sources.filter (·.endsWith "Axioms.lean")
   -- Its name is its package's, whatever path it was given by: `--app .` names no directory.
   let name := ((← Generated.readIfExists (appRoot / "lakefile.toml")).bind packageName).getD
@@ -401,7 +407,12 @@ def lintFixture : IO (List (String × Bool)) := do
           ("examples/app/App.lean", 1)]),
       ("lint no-silent-adapter: flags `:= ... pure .unknown` defaults in `Lanes/` outside `Testing`, ignoring match arms and pure `.unknown`",
         silent == [("Lanes/Web/IO/Adapter.lean", 2), ("Lanes/Web/IO/Adapter.lean", 4)])]
-  return twinResults ++ lockdownResults
+  let modelResults := [
+    ("lanesReach application: its `Model` slot, proofs and tests are not production",
+      appProduction "Shop/Domain.lean" && appProduction "Main.lean"
+        && !appProduction "Shop/Model.lean" && !appProduction "Shop/Model/Stripe.lean"
+        && !appProduction "Proofs/Domain.lean" && !appProduction "Tests/Main.lean")]
+  return twinResults ++ lockdownResults ++ modelResults
 
 def explain (args : Args) (facts : Facts) (analysis : Analysis) : IO Unit := do
   for name in args.why do

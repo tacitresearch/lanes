@@ -71,9 +71,10 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 ## How it works
 
-- `Shop/Domain.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`),
-  Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`), `IdempotencyKeys.once` with
-  `requestHash` payload-mismatch rejection, and pure `DbM` transactions.
+- `Shop/Schema.lean`: the `lanes_data schema ShopDb` (`orders`, `charges`, `placed`);
+  `Shop/Migrations.lean`: its Day-1 migration (`Shop.migrations` via `Db.Migration.ofSchema`).
+- `Shop/Domain.lean`: `IdempotencyKeys.once` with `requestHash` payload-mismatch rejection, and
+  pure `DbM` transactions.
 - `Shop/Jobs.lean`: the charge worker's configuration (`Config.lease`,
   `Shop.chargeWorker`), how it reads Stripe's
   answers (`classify`), `onChargeFinished` and `onChargeAnswered` (saving Stripe's PaymentIntent id
@@ -93,6 +94,9 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   (`--worker-only` and normal serving). It decides nothing: `stripePerform` reads the clock and
   performs what `Config.send` says.
 - `Main.lean` reads the environment and runs `Serve.appConfig` through `Serve.run`.
+- `Shop/Model/{Stripe,Expiry,Service}.lean`: the payment service's lifecycle, the worker beside a
+  Stripe whose keys expire, and the shop as `Check.Service.model` runs it; the proofs and the
+  tests import them, `Main` does not.
 
 ## The claims
 
@@ -101,7 +105,8 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   shop's charge workers beside any request through `Web.router` and the payment model, whatever
   crashes, fails, is not answered or commits late (`Shop.charged_at_most_once`, `Shop.route_noCalls`).
   That payment model's keys do not expire. Beside a Stripe that forgets a key any time from 24
-  hours after first taking a request under it (`Proofs/Expiry.lean`, `Shop.Expiry.machine`),
+  hours after first taking a request under it (`Shop.Expiry.machine` in `Shop/Model/Expiry.lean`,
+  proved in `Proofs/Expiry.lean`),
   with clocks of the shop's that read within `skew` of Stripe's, the worker's send decision
   alone keeps each order to one payment while `key_ms` plus twice `skew` is within the 24 hours
   (`Shop.Expiry.charged_at_most_once`): a request sent finds its order's key still kept

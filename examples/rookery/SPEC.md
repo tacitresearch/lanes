@@ -8,7 +8,7 @@ It does not show the models of outside services the theorems are about, the IO t
 gives its routes and workers, or what is only model-checked or tested.
 
 ## 1. Writes: `App.Spec` and its commands
-- `Rookery.spec` (`Rookery/Domain.lean`): a gated theorem names it
+- `Rookery.spec` (`Rookery/Domain/Commands.lean`): a gated theorem names it
 - Nothing writes to the store outside an `App.Spec`.
 
 Commands (the top-level write transactions):

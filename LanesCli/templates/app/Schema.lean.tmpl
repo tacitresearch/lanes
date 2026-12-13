@@ -1,0 +1,18 @@
+import Lanes
+
+/-! The {{name}} tables: `Count` rows in `{{Name}}Db`. -/
+
+namespace {{Name}}
+
+open Lanes Lanes.Db
+
+lanes_data structure Count where
+  name : String
+  value : Int64
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+  live table counts key name
+
+lanes_data schema {{Name}}Db where
+  counts
+
+end {{Name}}

@@ -7,7 +7,7 @@ import Lanes
 /-!
 Example-local Stripe PaymentIntents client and webhook verifier for the `payments` example.
 Pure production code (`import Lanes` only — zero `Model`/`Outside`/`Proof` imports). The abstract
-payment lifecycle model lives in `Proofs/Stripe.lean`.
+payment lifecycle model is `Shop/Model/Stripe.lean`.
 -/
 
 open Lanes

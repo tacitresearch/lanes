@@ -111,6 +111,9 @@ def tests : IO (List (String × Bool)) := do
         && !validName "lanes" && !validName "main" && !validName "proofs" && !validName "tests"
         && !validName "std" && !validName "init" && !validName "lean" && !validName "lake"
         && !validName "type" && !validName "prop" && !validName "sort" && !validName "migrations"
-        && !validName "bad-" && !validName "bad_" && !validName "bad--app") ]
+        && !validName "bad-" && !validName "bad_" && !validName "bad--app"),
+    ("lanes new: an application may not be named after a slot, whose files would all be in it",
+      ["config", "schema", "migrations", "services", "domain", "jobs", "web", "model", "serve"].all
+        (!validName ·) && validName "models" && validName "webapp") ]
 
 end LanesTests.New
