@@ -337,7 +337,7 @@ def live : IO (List (String × Bool)) := do
     let stripe ← Fake.start (hold_ms := 400)
     return compared :: (← try flow pg stripe finally stripe.stop)
 
-/-! ## Operational modes: `App.withStore` CLI, `--worker-only`, and recurring `every_ms` schedules -/
+/-! ## Operational modes: `App.withStore` CLI and `--worker-only` -/
 
 def opsTests : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (migrations := migrations)
@@ -356,10 +356,8 @@ def opsTests : IO (List (String × Bool)) := do
         database := some (Secret.mk "shared-memory"), liveKey := none }
     let stripe ← Lanes.block (Fake.start (hold_ms := 400))
     try
-      let scheduleTicks ← IO.mkRef (0 : Nat)
       let cfg := Serve.appConfig config stripe.account settings
         (stores := [sharedBackend]) (env := some env) (poll_ms := 20)
-        (onSchedule := fun _ => do scheduleTicks.modify (· + 1))
       let runOut (args : List String) : IO (UInt32 × List String) := do
         let lines ← IO.mkRef ([] : List String)
         let code ← Serve.run cfg args (fun s => lines.modify (· ++ [s]))
@@ -367,9 +365,8 @@ def opsTests : IO (List (String × Bool)) := do
       let (cPlace, outPlace) ← runOut ["cli", "place", "k_cli", "10", "1200"]
       let (cStatus, outStatus) ← runOut ["cli", "status", "10"]
       let (cMissing, outMissing) ← runOut ["cli", "status", "999"]
-      let (cSched, outSched) ← runOut ["cli", "schedule", "reconcile", "25"]
       let (cBad, _) ← runOut ["cli", "unknown"]
-      let workerCheckRef ← IO.mkRef (false, false, false, false)
+      let workerCheckRef ← IO.mkRef (false, false, false)
       let workerExit ← Serve.run
         { cfg with
           server := { App.serverConfig with port := 0, cores := 1, poll_ms := 20 }
@@ -383,29 +380,21 @@ def opsTests : IO (List (String × Bool)) := do
               match ← store.query "q" (← Moment.read) (orderQuery 10) with
               | .ok (some o) => return o.stripeChargeId.isSome
               | _ => return false
-            let schedOk ← Lanes.block <| Lanes.Testing.waitFor 5000 (every_ms := 20) do
-              match ← store.query "q" (← Moment.read) (scheduleQuery "reconcile") with
-              | .ok (some j) => return j.status == .pending && j.every_ms == 25 && j.runs ≥ 2
-              | _ => return false
             let opsOk := ready.status == 200 && health.status == 200 && metrics.status == 200
             let pub404 := pubOrder.status == 404
-            workerCheckRef.set (opsOk, pub404, chargedOk, schedOk)
+            workerCheckRef.set (opsOk, pub404, chargedOk)
             Lanes.block srv.stop }
         ["--worker-only", "0"]
-      let (opsOk, pub404, chargedOk, schedOk) ← workerCheckRef.get
-      let ticks ← scheduleTicks.get
+      let (opsOk, pub404, chargedOk) ← workerCheckRef.get
       let intents ← Lanes.block stripe.intents
       return [
-        ("payments cli: App.withStore runs place, status, schedule, and refuses bad args",
+        ("payments cli: App.withStore runs place and status, and refuses bad args",
           cPlace == 0 && outPlace == ["placed"]
             && cStatus == 0 && outStatus == ["placed"]
             && cMissing == 1 && outMissing == ["no such order"]
-            && cSched == 0 && outSched == ["noted"]
             && cBad == 2),
         ("payments worker-only: serves ops endpoints, answers 404 on public routes, and drains outbox",
-          workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1),
-        ("payments schedules: recurring every_ms job runs repeatedly and stays pending",
-          schedOk && ticks ≥ 2) ]
+          workerExit == 0 && opsOk && pub404 && chargedOk && intents.length == 1) ]
     finally Lanes.block stripe.stop
   finally mem.close
 

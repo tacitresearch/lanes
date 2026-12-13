@@ -18,25 +18,21 @@ theorem pruneTasks_preserve (config : Config) :
     ∀ t ∈ pruneTasks config, Db.PruneTask.Preserves t ShopInv := by
   intro t ht cutoff_ms m db h
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl
-  · simp only [PruneTask.keys, IdempotencyKeys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
-      ShopDb.placedRef_setMap]
-    exact h
-  · simp only [PruneTask.jobs, Jobs.Queue.pruneTerminalBefore, schedules_ref,
-      TableRef.wp_deleteWhereCount, ShopDb.schedulesRef_setMap]
-    exact h
+  subst ht
+  simp only [PruneTask.keys, IdempotencyKeys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
+    ShopDb.placedRef_setMap]
+  exact h
 
-/-- Each component of `Shop.spec` keeps `ShopInv`: the router's commands, both workers, and
-every prune task. -/
+/-- Each component of `Shop.spec` keeps `ShopInv`: the router's commands, the charge worker, and
+the prune task. -/
 theorem spec_preserves (config : Config) (poll_ms : Nat := 1000) :
     (spec config poll_ms).Preserves ShopInv where
   commands := cmdHandler_preserves
   workers := by
     intro w hw
     simp only [spec, List.mem_cons, List.not_mem_nil, or_false] at hw
-    rcases hw with rfl | rfl
-    · exact workerHandler_preserves config
-    · exact scheduleWorker_preserves config
+    subst hw
+    exact workerHandler_preserves config
   prunes := pruneTasks_preserve config
 
 /-- **Every order is charged**, in every database a transaction of the shop leaves. -/
@@ -65,18 +61,15 @@ theorem charged_sql_always (config : Config) (poll_ms : Nat := 1000) :
   App.Spec.invariant_sql ShopDb.stores_empty shopInv_empty
     (spec_preserves config poll_ms)
 
-/-- Pruning touches only `placed` and `schedules`, leaving `.paid` orders untouched. -/
+/-- Pruning touches only `placed`, leaving `.paid` orders untouched. -/
 theorem pruneTasks_stepPreserve_paid (config : Config) :
     ∀ t ∈ pruneTasks config, Db.PruneTask.StepPreserves t ShopInv PaidMonotonic := by
   intro t ht cutoff_ms m db _
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl
-  · simp only [PruneTask.keys, IdempotencyKeys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
-      ShopDb.placedRef_setMap]
-    exact paidMonotonic_refl db
-  · simp only [PruneTask.jobs, Jobs.Queue.pruneTerminalBefore, schedules_ref,
-      TableRef.wp_deleteWhereCount, ShopDb.schedulesRef_setMap]
-    exact paidMonotonic_refl db
+  subst ht
+  simp only [PruneTask.keys, IdempotencyKeys.pruneBefore, placed_ref, TableRef.wp_deleteWhereCount,
+    ShopDb.placedRef_setMap]
+  exact paidMonotonic_refl db
 
 /-- Each component of `Shop.spec` keeps `.paid` orders and their amounts monotonic
 (`PaidMonotonic`) from every `ShopInv` state. -/
@@ -86,9 +79,8 @@ theorem spec_stepPreserves_paid (config : Config) (poll_ms : Nat := 1000) :
   workers := by
     intro w hw
     simp only [spec, List.mem_cons, List.not_mem_nil, or_false] at hw
-    rcases hw with rfl | rfl
-    · exact workerHandler_stepPreserves_paid config
-    · exact scheduleWorker_stepPreserves_paid config
+    subst hw
+    exact workerHandler_stepPreserves_paid config
   prunes := pruneTasks_stepPreserve_paid config
 
 /-- Every single SQL store step of the shop satisfies `PaidMonotonic` between its pre- and
@@ -129,9 +121,8 @@ theorem paid_monotonic_sql (config : Config) (poll_ms : Nat := 1000)
   exact ⟨db', hR', hI', hmono id o hget hpaid⟩
 
 /-- **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_ofApp`)**: HTTP requests through
-`Web.router`, both `Shop.spec` workers (`charges` and `schedules`), and both `Shop.pruneTasks`
-pruners preserve `ShopInv` under arbitrary interleavings, crashes, store failures, and late
-`COMMIT`s. -/
+`Web.router`, the `Shop.spec` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv`
+under arbitrary interleavings, crashes, store failures, and late `COMMIT`s. -/
 theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
     (poll_ms : Nat := 1000)
     (initDb : ShopDb) (requests : List Http.Request) (observe : Http.Response → R)
