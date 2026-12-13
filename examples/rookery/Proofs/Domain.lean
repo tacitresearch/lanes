@@ -325,22 +325,21 @@ private theorem postTxn_stepOk {config} (at_s : Int64) (n body : String) (m : Mo
   have hlt63 : sc.2 + 1 < 2 ^ 63 := by have := Int64.toInt_lt config.maxPerWindow; omega
   refine ⟨⟨⟨fun k row hw => ?_, h.1.2⟩, fun k p hp => ?_, h.2.2⟩, fun _ ha => ha,
           { posts := fun k hk => ?_, windows := fun k hk => ?_ }⟩
-  · simp only [RookeryDb.windowsRef_setMap, RookeryDb.postsRef_setMap] at hw; rw [TableMap.get_upsert] at hw
+  · rw [TableMap.get_upsert] at hw
     by_cases hkeq : k = n
     · subst hkeq; simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hw; subst hw
       change (Int64.ofNat (sc.2 + 1)).toInt ≤ config.maxPerWindow.toInt
       rw [Int64.toInt_ofNat_of_lt hlt63]; omega
     · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hw; exact h.1.1 k row hw
-  · simp only [RookeryDb.windowsRef_setMap, RookeryDb.postsRef_setMap, RookeryDb.postsRef_getMap] at hp
-    rw [TableMap.get_insert_snd] at hp
+  · rw [TableMap.get_insert_snd] at hp
     by_cases hkeq : k = (n, id)
     · subst hkeq; simp only [beq_self_eq_true, ↓reduceIte] at hp; split at hp
       · exact h.2.1 (n, id) p hp
       · simp only [Option.some.injEq] at hp; subst hp; exact hmem
     · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte, ite_self] at hp; exact h.2.1 k p hp
-  · simp only [RookeryDb.windowsRef_setMap, RookeryDb.postsRef_setMap, RookeryDb.postsRef_getMap]; rw [TableMap.get_insert_snd]
+  · rw [TableMap.get_insert_snd]
     simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, id) from fun heq => hk (congrArg Prod.fst heq))]
-  · simp only [RookeryDb.windowsRef_setMap, RookeryDb.postsRef_setMap]; rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hk]
+  · rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hk]
 
 private theorem deleteTxn_stepOk {config} (n : String) (postId : Int64) (m : Moment) {db : RookeryDb} (h : Valid config db) :
     (deleteTxn n postId).wp (fun _ db' => StepOk config n db db') m db := by
@@ -367,26 +366,26 @@ private theorem followTxn_stepOk {config} (n whom : String) (m : Moment) {db : R
     have hme : (db.members.get n).isSome = true := by cases hg : db.members.get n <;> simp [hg] at hboth ⊢
     have hwh : (db.members.get whom).isSome = true := by cases hg : db.members.get whom <;> simp [hg] at hboth ⊢
     refine ⟨⟨h.1, h.2.1, fun k f hf => ?_, h.2.2.2⟩, fun _ ha => ha, { follows := fun k hk => ?_ }⟩
-    · simp only [RookeryDb.followsRef_setMap, RookeryDb.followsRef_getMap] at hf; rw [TableMap.get_insert_snd] at hf
+    · rw [TableMap.get_insert_snd] at hf
       by_cases hkeq : k = (n, whom)
       · subst hkeq; simp only [beq_self_eq_true, ↓reduceIte] at hf; split at hf
         · exact h.2.2.1 (n, whom) f hf
         · simp only [Option.some.injEq] at hf; subst hf; exact ⟨hme, hwh⟩
       · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte, ite_self] at hf; exact h.2.2.1 k f hf
-    · simp only [RookeryDb.followsRef_setMap, RookeryDb.followsRef_getMap]; rw [TableMap.get_insert_snd]
+    · rw [TableMap.get_insert_snd]
       simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, whom) from fun heq => hk (congrArg Prod.fst heq))]
 
 private theorem unfollowTxn_stepOk {config} (n whom : String) (m : Moment) {db : RookeryDb} (h : Valid config db) :
     (unfollowTxn n whom).wp (fun _ db' => StepOk config n db db') m db := by
   unfold unfollowTxn; db_wp
   exact ⟨⟨h.1, h.2.1, fun k f hf => by
-      simp only [RookeryDb.followsRef_setMap] at hf; rw [TableMap.get_deleteReturning_snd] at hf
+      rw [TableMap.get_deleteReturning_snd] at hf
       split at hf
       · cases hf
       · exact h.2.2.1 k f hf, h.2.2.2⟩,
     fun _ ha => ha,
     { follows := fun k hk => by
-        simp only [RookeryDb.followsRef_setMap]; rw [TableMap.get_deleteReturning_snd]
+        rw [TableMap.get_deleteReturning_snd]
         simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, whom) from fun heq => hk (congrArg Prod.fst heq))] }⟩
 
 private theorem actTxn_stepOk {config} (at_s : Int64) (n : String) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid config db) :

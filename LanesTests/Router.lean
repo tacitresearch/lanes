@@ -570,7 +570,7 @@ theorem ofAppSpec_preserves : ofAppSpec.Preserves OfAppInv := by
   cases cmd with
   | addTagged tag body =>
     unfold ofAppSpec runOfAppCmd addTxn
-    db_wp [NotesDb.notesRef_setMap, NotesDb.notesRef_getMap]
+    db_wp
     intro hlen id
     exact TableMap.every_upsert hinv hlen
 

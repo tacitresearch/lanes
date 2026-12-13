@@ -47,7 +47,7 @@ theorem only_uploader_deletes (config : Config) (r : Request) (m : Moment) (ids 
       unfold exec
       db_wp
       have hne : k ≠ (who, file) := fun heq => other (by simp [heq, requestOwner])
-      simp [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap, beq_eq_false_iff_ne.mpr hne]
+      simp [beq_eq_false_iff_ne.mpr hne]
   exact DbM.wp_sound _ _ _ _ hwp ids i a db' i' h
 
 /-- Claiming an OAuth callback state touches only `oauthStates` and leaves `uploads` unchanged. -/
@@ -194,7 +194,7 @@ private theorem exec_preserves_keyed (config : Config) (r : Request) :
     unfold exec onShelf
     db_wp
     refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
-    simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_getMap, ShelfDb.uploadsRef_codec,
+    simp only [ShelfDb.uploadsRef_codec,
       ShelfDb.uploadsCodec, uploads.keyOf_eq, TableMap.get_insert_snd] at hget
     by_cases hkeq : k = (who, id)
     · subst hkeq
