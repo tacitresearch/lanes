@@ -53,23 +53,29 @@ Commands (the top-level write transactions):
 - `{{Name}}.increment_commits_below`
   ```lean
   ∀ {config : {{Name}}.Config} {m : Lanes.Moment} {db : {{Name}}.{{Name}}Db},
-    instLTInt64.lt ((db.counts.get "main").getD { name := "main", value := 0 }).value config.limit →
+    instLTInt64.lt
+        ((db.counts.get {{Name}}.mainKey).getD { name := {{Name}}.mainKey, value := 0 }).value
+        config.limit →
       Lanes.Db.DbM.commits ({{Name}}.increment config) m db
   ```
 - `{{Name}}.increment_adds_one`: **An increment that commits adds one.** Below the limit, `increment` commits, answers the …
   ```lean
   ∀ {config : {{Name}}.Config} {m : Lanes.Moment} {db : {{Name}}.{{Name}}Db},
-    instLTInt64.lt ((db.counts.get "main").getD { name := "main", value := 0 }).value config.limit →
+    instLTInt64.lt
+        ((db.counts.get {{Name}}.mainKey).getD { name := {{Name}}.mainKey, value := 0 }).value
+        config.limit →
       Lanes.Db.DbM.wpTotal ({{Name}}.increment config)
         (fun r db' ↦
           And
             (Eq r
-              { name := "main",
+              { name := {{Name}}.mainKey,
                 value :=
-                  instHAdd.hAdd ((db.counts.get "main").getD { name := "main", value := 0 }).value
+                  instHAdd.hAdd
+                    ((db.counts.get {{Name}}.mainKey).getD
+                        { name := {{Name}}.mainKey, value := 0 }).value
                     1 })
-            (And (Eq (db'.counts.get "main") (Option.some r))
-              (∀ (k : String), Ne k "main" → Eq (db'.counts.get k) (db.counts.get k))))
+            (And (Eq (db'.counts.get {{Name}}.mainKey) (Option.some r))
+              (∀ (k : String), Ne k {{Name}}.mainKey → Eq (db'.counts.get k) (db.counts.get k))))
         m db
   ```
 - `{{Name}}.increment_aborts_at_limit`
@@ -77,12 +83,14 @@ Commands (the top-level write transactions):
   ∀ {config : {{Name}}.Config} {m : Lanes.Moment} {ids : Nat → Int64} {i : Nat}
     {db : {{Name}}.{{Name}}Db},
     Not
-        (instLTInt64.lt ((db.counts.get "main").getD { name := "main", value := 0 }).value
+        (instLTInt64.lt
+          ((db.counts.get {{Name}}.mainKey).getD { name := {{Name}}.mainKey, value := 0 }).value
           config.limit) →
       Eq (Lanes.Db.DbM.run ({{Name}}.increment config) m ids i db)
         (Except.error
           ({{Name}}.{{Name}}Error.outOfBounds
-            ((db.counts.get "main").getD { name := "main", value := 0 }).value config.limit))
+            ((db.counts.get {{Name}}.mainKey).getD { name := {{Name}}.mainKey, value := 0 }).value
+            config.limit))
   ```
 - `{{Name}}.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: …
   ```lean
@@ -116,15 +124,14 @@ Commands (the top-level write transactions):
           {{Name}}.Web.count_shows.match_1
             (fun c ↦ Lanes.Db.TxnM {{Name}}.{{Name}}Db {{Name}}.{{Name}}Error β) c)
         db;
-    Eq
-      (Except.map (fun x ↦ x.body)
-        (lb.runProgram
-            (Lanes.Http.HandlerM.run
-              ({{Name}}.Web.serveCount fun view status x ↦
-                Lanes.Http.Response.html view.render status))).snd)
-      (Except.ok
-        ({{Name}}.Web.renderResult
-                (Lanes.Db.DbM.runQuery {{Name}}.readCount lb.moment db)).fst.render.toUTF8)
+    Exists fun c ↦
+      And (Eq (Lanes.Db.DbM.runQuery {{Name}}.readCount lb.moment db) (Except.ok c))
+        (Eq
+          (Except.map (fun x ↦ x.body)
+            (lb.runProgram
+                (Lanes.Http.HandlerM.run
+                  ({{Name}}.Web.serveCount fun view x ↦ Lanes.Http.Response.html view.render))).snd)
+          (Except.ok ({{Name}}.Web.{{Name}}View c.value).render.toUTF8))
   ```
 
 ## 5. The application's propositions those statements name

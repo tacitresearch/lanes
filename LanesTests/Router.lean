@@ -608,6 +608,9 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
         match res with
         | .ok n => return Response.text s!"live:{n}:{tok?.isSome}"
         | .error e => return Response.text s!"{e}:{tok?.isSome}" 422,
+    .read "h-live-total" (.get (.seg "h-live-total")) .anon fun _ =>
+      HandlerM.liveTotal (NotesDb.notesRef.countWhere .true_) "/h-live-total" fun n tok? =>
+        return Response.text s!"live-total:{n}:{tok?.isSome}",
     .write "h-tagged" (.post (.seg "h-tagged")) .anon (policy := RoutePolicy.api) fun r => do
       match ← HandlerM.cmd (.addTagged "t" (r.request.text?.getD "")) with
       | .ok note => return Response.text s!"saved:{note.body}:{r.params}:{r.captures}" 201
@@ -663,6 +666,14 @@ def handlerTests : List (String × Bool) :=
         && (sent queryAborts live).headers.length == (sent lb count).headers.length
         && is (sent queryFails live) 503 "fmt:temporary error: the step that failed changed nothing; try again"
         && is (sent queryUnknown live) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
+    ("handler: a live query that cannot abort hands its rows on with its token's headers, and its run aborting all the same or a fault is the endpoint's to answer",
+      let liveTotal : Request := { method := .get, path := ["h-live-total"] }
+      let tok := lb.mint "/h-live-total" (Version.ofCount lb.commits) []
+      (sent lb liveTotal) == tok.applyHeaders (Response.text "live-total:0:true")
+        && is (sent queryAborts liveTotal) 503 "fmt:temporary error: the step that failed changed nothing; try again"
+        && (sent queryAborts liveTotal).headers.length == (sent lb count).headers.length
+        && is (sent queryFails liveTotal) 503 "fmt:temporary error: the step that failed changed nothing; try again"
+        && is (sent queryUnknown liveTotal) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
     ("handler: a fault is said of its own call: a command before it stays committed, and nothing after it runs",
       let twice : Request := { method := .post, path := ["h-twice"] }
       let secondFails : Loopback NotesDb String OfAppCmd := { lb with

@@ -9,66 +9,91 @@ open scoped Lanes.Html
 
 namespace Routes
 
-def home : Route Unit Unit := .get .root
+def home : Route Unit := .get .root
 def lines : Route Unit (Option Int64) :=
   (Route.get (.seg "lines")).params (Query.optInt64 "after")
-def say : Route Unit Unit := .post (.seg "say")
+def say : Route Unit := .post (.seg "say")
 
 end Routes
 
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
+/-- Why a line is refused, as the form shows it beside its field. -/
+def LineError.message : LineError → String
+  | .empty => "a line must not be empty"
+  | .tooLong => s!"a line is at most {line_max} bytes"
+  | .twoLines => "a line must be on one line"
+  | .nul => "a line must not contain NUL bytes"
+
+/-- The form's one field, a line. -/
+def lineForm : Form.Parser Line :=
+  Form.parseRaw "line" (fun text => (Line.parse text).mapError LineError.message)
+    (LineError.message .empty)
+
 def LinesView (ns : List ChatLine) : Html :=
   Html.fragment (ns.map fun n => <li id={s!"line-{n.id.toInt}"}>{n.body}</li>)
 
-def Page (ns : List ChatLine) (live : Option LiveToken := none) : Html :=
+/-- The text a refused submit is given back in its field. An `<input>` drops the line breaks of
+its value, so a text with one is not given back: sent again, it would say what was not written. -/
+def refusedText (data : Form.Data) : String :=
+  let text := data.value "line"
+  if text.any (fun c => c == '\n' || c == '\r') then "" else text
+
+/-- The form to say a line, with the text and the error of a refused submit (`Form.Data`) when
+there is one. htmx submits it and swaps a refused submit's form in. -/
+def SayForm (data : Form.Data := .ofFields []) : Html :=
+  <Form route={Routes.say} csrf={.originOnly} id="say" htmx {Hx.target "#say"} {Hx.swap .outerHTML}>
+    <input id="line" name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
+    {Form.fieldError data "line"}
+    <button type="submit">"Say"</button>
+  </Form>
+
+def Page (ns : List ChatLine) (live : Option LiveToken) (form : Html) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>"Chat"</title>
       <link rel="stylesheet" href={stylesheet.url}/>
+      <Hx.Head csrf={.originOnly}/>
     </head>
     <body>
       <h1>"Chat"</h1>
       <ul id="lines" live={(Routes.lines, live)}>
         {LinesView ns}
       </ul>
-      <Form route={Routes.say} csrf={.originOnly} id="say">
-        <input id="line" name="line" autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
-        <button type="submit">"Say"</button>
-      </Form>
+      {form}
       <script src="/_lanes/live.js"></script>
     </body>
   </html>
 
-def isForm (request : Http.Request) : Bool :=
-  (request.header? "content-type").any (·.toLower.startsWith "application/x-www-form-urlencoded")
+def home : ReadHandlerM ChatDb ChatError Response :=
+  HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns tok? =>
+    return .html (Page ns tok? (SayForm)).document
 
-def lineForm : Form.Parser String :=
-  Form.present "line" "a line is not empty\n"
+def showLines : Option Int64 → ReadHandlerM ChatDb ChatError Response
+  | some cursor => do return .html (LinesView (← HandlerM.total (linesAfter cursor))).render
+  | none =>
+    HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns _ =>
+      return .html (LinesView ns).render
 
-def line? (request : Http.Request) : Except Http.Response Line := do
-  let text ←
-    if isForm request then
-      (Form.runFirst lineForm request).mapError fun msg => .text msg 400
+/-- Say the form's line and go to the page, or answer the form with why the line is refused
+(`422`, which htmx swaps in): alone to htmx, which reads nothing, and to a browser without it on
+the page, read live as `home` reads it. -/
+def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
+  match Form.run lineForm request with
+  | .error data =>
+    if request.isHtmx then return Response.view request id (SayForm data) 422
     else
-      (String.fromUTF8? request.body).elim (.error (.text "a line is text\n" 400)) .ok
-  (Line.parse text).mapError fun (status, msg) => .text msg status
-
-def onLinesResult (render : List ChatLine → Http.Response) :
-    Except ChatError (List ChatLine) → Http.Response
-  | .ok ns => render ns
-  -- An abort is the application's answer, the same on every retry: a store fault, which a retry
-  -- may get past, is answered `503` by the endpoint.
-  | .error _ => .text "The lines cannot be read.\n" 500
-
-def onSayResult (req : Http.Request) : Except ChatError ChatLine → Http.Response
-  | .ok _ =>
-    if isForm req then Response.redirectFor req Routes.home ()
-    else Response.empty
-  | .error _ => .text "The line cannot be said.\n" 500
+      HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns tok? =>
+        return Response.view request (Page ns tok?) (SayForm data) 422
+  | .ok line =>
+    match ← HandlerM.cmd (Cmd.say line) with
+    | .ok _ => return Response.redirectFor request Routes.home ()
+    -- An abort is the application's answer, the same on every retry: a store fault, which a
+    -- retry may get past, is answered `503` by the endpoint.
+    | .error (.idTaken _) => return .text "The line cannot be said.\n" 500
 
 abbrev Router :=
   Http.Router ChatDb ChatError Cmd
@@ -78,22 +103,10 @@ def subRouter (origin : String) :
   name := "chat"
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon fun _ =>
-      Http.HandlerM.live recentLines (Routes.lines.link ()) fun res tok? =>
-        return onLinesResult (fun ns => .html (Page ns tok?).document) res,
-    .read "lines" Routes.lines .anon fun r =>
-      match r.params with
-      | some cursor => do
-        return onLinesResult (fun ns => .html (LinesView ns).render)
-          (← Http.HandlerM.query (linesAfter cursor))
-      | none =>
-        Http.HandlerM.live recentLines (Routes.lines.link ()) fun res _ =>
-          return onLinesResult (fun ns => .html (LinesView ns).render) res,
-    .write "say" Routes.say .anon fun r => do
-      match line? r.request with
-      | .error resp => return resp
-      | .ok line => return onSayResult r.request (← Http.HandlerM.cmd (Cmd.say line)),
-    .static "assets" [stylesheet]
+    .read "home" Routes.home .anon fun _ => home,
+    .read "lines" Routes.lines .anon fun r => showLines r.params,
+    .write "say" Routes.say .anon fun r => say r.request,
+    .static "assets" [stylesheet, Hx.script]
   ]
 
 def router (origin : String) : Router :=

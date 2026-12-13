@@ -116,10 +116,10 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
 **2. Pure transaction → millisecond counterexample → proof (`examples/counter`):**
 
 ```lean
-def incrementTxn (config : Config) : TxnM CounterDb CounterError Count := do
-  let c ← readCount
+def increment (config : Config) : TxnM CounterDb CounterError Count := do
+  let c ← liftQuery (readCount.mapError nofun)
   if c.value < config.limit then
-    let next : Count := { name := "main", value := c.value + 1 }
+    let next : Count := { name := mainKey, value := c.value + 1 }
     CounterDb.countsRef.upsert_ next
     return next
   else

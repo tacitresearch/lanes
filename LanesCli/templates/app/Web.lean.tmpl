@@ -13,9 +13,9 @@ open scoped Lanes.Html
 
 namespace Routes
 
-def home : Http.Route Unit Unit := .get .root
-def count : Http.Route Unit Unit := .get (.seg "count")
-def increment : Http.Route Unit Unit := .post (.seg "increment")
+def home : Http.Route Unit := .get .root
+def count : Http.Route Unit := .get (.seg "count")
+def increment : Http.Route Unit := .post (.seg "increment")
 
 end Routes
 
@@ -49,16 +49,27 @@ def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
     </body>
   </html>
 
-def renderResult : Except {{Name}}Error Count → Html × Nat
+/-- What an increment answers: the count it reached, or the count at the limit with why. -/
+def incrementView : Except {{Name}}Error Count → Html × Nat
   | .ok c => ({{Name}}View c.value, 200)
   | .error (.outOfBounds cur lim) =>
-    ({{Name}}View cur (some s!"The counter is at its limit ({lim})."), 422)
+    ({{Name}}View cur (some s!"The {{name}} is at its limit ({lim})."), 422)
 
-def serveCount (render : Html → Nat → Option Http.LiveToken → Http.Response) :
+/-- The count, read live, rendered by `render` with the token to watch it by. -/
+def serveCount (render : Html → Option Http.LiveToken → Http.Response) :
     Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
-  Http.HandlerM.live readCount (Routes.count.link ()) fun res tok? =>
-    let (view, status) := renderResult res
-    return render view status tok?
+  Http.HandlerM.liveTotal readCount (Routes.count.link ()) fun c tok? =>
+    return render ({{Name}}View c.value) tok?
+
+def home : Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
+  serveCount fun view tok? => .html (Page view tok?).document
+
+def count : Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
+  serveCount fun view _ => .html view.render
+
+def increment (request : Http.Request) : Http.HandlerM {{Name}}Db {{Name}}Error Cmd Http.Response := do
+  let (view, status) := incrementView (← Http.HandlerM.cmd Cmd.increment)
+  return Http.Response.view request (Page ·) view status
 
 abbrev Router :=
   Http.Router {{Name}}Db {{Name}}Error Cmd
@@ -69,13 +80,9 @@ def subRouter (origin : String) : Http.SubRouter {{Name}}Db {{Name}}Error Cmd wh
   name := "{{name}}"
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon fun _ =>
-      serveCount fun view status tok? => .html (Page view tok?).document status,
-    .read "count" Routes.count .anon fun _ =>
-      serveCount fun view status _ => .html view.render status,
-    .write "increment" Routes.increment .anon fun r => do
-      let (view, status) := renderResult (← Http.HandlerM.cmd Cmd.increment)
-      return Http.Response.view r.request (Page ·) view status,
+    .read "home" Routes.home .anon fun _ => home,
+    .read "count" Routes.count .anon fun _ => count,
+    .write "increment" Routes.increment .anon fun r => increment r.request,
     .static "assets" [stylesheet, Hx.script]
   ]
 
