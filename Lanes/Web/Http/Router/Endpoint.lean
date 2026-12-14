@@ -42,6 +42,9 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
   fitsPattern : ∀ req, (match? req).isSome = true →
     req.method = method ∧ pathPattern.accepts req.path = true
+  /-- A request it matches has a path `matchPath` accepts, so the methods `Router.allowedMethods`
+  lists for a path include each method a request on it is matched under. -/
+  matchPath_of_match : ∀ req, (match? req).isSome = true → matchPath req.path = true
 
 namespace Endpoint
 
@@ -74,6 +77,7 @@ def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Typ
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
   fitsPattern req hm := route.fits_match? req (by simpa using hm)
+  matchPath_of_match req hm := route.matchPath?_of_match? req (by simpa using hm)
 
 /-- Command-issuing mutating route (`POST`, `PUT`, `PATCH`, `DELETE`; never `GET` or `HEAD`): as
 `Endpoint.read`, with a handler in `HandlerM`, which may issue the application's commands. For a
@@ -100,6 +104,7 @@ def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Ty
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
   fitsPattern req hm := route.fits_match? req (by simpa using hm)
+  matchPath_of_match req hm := route.matchPath?_of_match? req (by simpa using hm)
 
 /-- Explicit state-changing `GET` callback route (such as OAuth 2.0 / OIDC redirect callbacks or
 signed single-use verification links; never matched by `HEAD` fallback): as `Endpoint.write`, on
@@ -127,6 +132,7 @@ def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A :
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
   fitsPattern req hm := route.fits_match? req (by simpa using hm)
+  matchPath_of_match req hm := route.matchPath?_of_match? req (by simpa using hm)
 
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, `Accept-Encoding`, and `405` on non-`GET`/`HEAD` requests to asset paths). -/
@@ -151,6 +157,16 @@ def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
       refine ⟨hget, ?_⟩
       simp only [PathPat.accepts, List.contains_eq_mem, decide_eq_true_eq, List.mem_map]
       exact ⟨asset, hmem, hpath⟩
+    · have hne : (req.method != .get) = true := bne_iff_ne.mpr hget
+      simp [hne] at hm
+  matchPath_of_match req hm := by
+    simp only [Option.isSome_map, Static.serve] at hm
+    by_cases hget : req.method = .get
+    · simp only [hget, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+        Option.isSome_map, Option.isSome_iff_exists] at hm
+      obtain ⟨asset, hfind⟩ := hm
+      have hbeq := List.find?_some hfind
+      exact List.any_eq_true.mpr ⟨asset, List.mem_of_find?_eq_some hfind, hbeq⟩
     · have hne : (req.method != .get) = true := bne_iff_ne.mpr hget
       simp [hne] at hm
 
@@ -206,6 +222,7 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
   fitsPattern req hm := route.fits_match? req (by simpa using hm)
+  matchPath_of_match req hm := route.matchPath?_of_match? req (by simpa using hm)
 
 /-- Map every command issued by `ep` through `f`. -/
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
@@ -214,7 +231,8 @@ def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Typ
   { ep with
     match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
       ((fn fmt ctx auth).mapCmd f).map (·.mapCmd f)
-    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm) }
+    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm)
+    matchPath_of_match := fun req hm => ep.matchPath_of_match req (by simpa using hm) }
 
 /-- Map every outside call and reply in `ep` through `toCall` and `fromReply`. -/
 def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
@@ -223,7 +241,8 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : 
   { ep with
     match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
       ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply)
-    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm) }
+    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm)
+    matchPath_of_match := fun req hm => ep.matchPath_of_match req (by simpa using hm) }
 
 /-- Every `Endpoint.read` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
@@ -402,6 +421,8 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
   run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
   fitsPattern : ∀ req, matchesReq req = true →
     req.method = method ∧ pathPattern.accepts req.path = true
+  /-- A request it matches has a path `matchPath` accepts (`Router.findEndpoint_eq_none`). -/
+  matchPath_of_matchesReq : ∀ req, matchesReq req = true → matchPath req.path = true
   run_some_iff : ∀ cfg req, (run cfg req).isSome = matchesReq req
   run_maxBody :
     ∀ cfg req limit, matchesReq req = true → policy.body_max = some limit →
@@ -551,6 +572,13 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
         simp only [hstrip, Option.map_some, Option.bind_some] at hm
         obtain ⟨hmeth, hacc⟩ := ep.fitsPattern { req with path := rest } hm
         exact ⟨hmeth, accepts_prepend_of_stripPrefix sub.prefixSegs req.path rest ep.pathPattern hstrip hacc⟩
+    matchPath_of_matchesReq := fun req hm => by
+      dsimp only [matchSub, subReq] at hm
+      cases hstrip : Http.Endpoint.stripPrefix sub.prefixSegs req.path with
+      | none => simp [hstrip] at hm
+      | some rest =>
+        simp only [hstrip, Option.map_some, Option.bind_some] at hm
+        simpa [hstrip] using ep.matchPath_of_match { req with path := rest } hm
     run_some_iff := fun cfg req => by
       cases h : matchSub req <;> simp
     run_maxBody := fun cfg req limit hm hlim hbig => by

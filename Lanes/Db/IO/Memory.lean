@@ -73,17 +73,24 @@ def drawBegin : IO (Fin begin_max) := do
   return ⟨n % begin_max, Nat.mod_lt _ (by decide)⟩
 
 /-- A store that holds the tables the migrations make, as their functions leave them
-(`Memory.Held.migrate`), its calls numbered from `begin`, drawn at random unless given. -/
+(`Memory.Held.migrate`), its calls numbered from `begin`, drawn at random unless given, and its
+live versions from `liveBase` (`HeardRing.base`), unless given the clock's milliseconds times
+`HeardRing.span`: past those of a store an earlier process held, in memory or on a SQLite file
+(`Sqlite.Store.boot`), while the clock goes forward. A test that compares it with `Http.Loopback`, which numbers from zero, gives `0`. -/
 def new (begin : Option (Fin begin_max) := none)
     (counts : Option Counts := none) (migrations : List Migration := []) (heard_max : Nat := 1024)
-    (listeners_max : Nat := 64) : IO Database := do
+    (listeners_max : Nat := 64) (liveBase : Option Nat := none) : IO Database := do
   let first ← match begin with
     | some b => pure b
     | none => drawBegin
   let held := Held.migrate migrations { state := { db := {}, next := first.val } }
   let (runner, runnerCounts) ← Runtime.Runner.start {} (fun _ => counts.mapM (·.part)) fun _ => {}
   let listeners ← HeardRing.Listeners.new listeners_max "the store in memory"
-  return { held := ← IO.mkRef { held }, runner, runnerCounts, counts, written := ← Hint.new,
+  let base ← match liveBase with
+    | some base => pure base
+    | none => pure ((← Lanes.Clock.wallMs) * HeardRing.span)
+  let ring : HeardRing := { base }
+  return { held := ← IO.mkRef { held, ring }, runner, runnerCounts, counts, written := ← Hint.new,
            heard_max, listeners_max, listeners }
 
 /-- Open an in-memory database with typed `Migration`s, matching `Sqlite.Database.openMigrations`
@@ -141,7 +148,7 @@ private def watchQuery (db : Database) {S E α : Type} [DbState S] (moment : Mom
     (liveTables : List String) (kind : String) (counts : Option Counts) :
     BaseIO (Outcome E (α × Version × List Span)) := do
   let st ← db.held.get
-  finish counts kind (some (watched q moment st.held.state.db st.ring.commits)) (liveChecked liveTables)
+  finish counts kind (some (watched q moment st.held.state.db (st.ring.number st.ring.commits))) (liveChecked liveTables)
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced. Call
 `db.declareSchema` before serving. -/
@@ -158,6 +165,9 @@ def store (db : Database) (S E : Type) [DbState S] (liveTables : List String := 
       driver := driver }
     runner := db.runner
     onRunner := driver db.runnerCounts }
+
+/-- Where this store's live versions begin (`HeardRing.base`). -/
+def liveBase (db : Database) : BaseIO Nat := return (← db.held.get).ring.base
 
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/

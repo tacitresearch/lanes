@@ -18,10 +18,7 @@ import Tests.Service
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
-
-def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
-
-def shows (haystack needle : String) : Bool := (haystack.splitOn needle).length > 1
+open Lanes.Testing (text shows)
 
 def testOrigin : String := "http://127.0.0.1:8080"
 
@@ -31,67 +28,71 @@ def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
 def formPost (fields : List (String × String)) (headers := ServiceTests.formHeaders) : Http.Request :=
-  { method := .post, path := ["say"], headers, body := (Http.encodeForm fields).toUTF8 }
+  Web.Routes.say.request () () headers (Http.encodeForm fields).toUTF8
 
+/-- `GET /`, the page. -/
+def getHome : Http.Request := Web.Routes.home.request () ()
+
+/-- `GET /lines`, the lines after the one `after` names when given. -/
+def getLines (after : Option Int64 := none) : Http.Request := Web.Routes.lines.request () after
+
+open Http.Loopback (fetch peek) in
 def front : List (String × Bool) :=
-  let lb0 := Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty
-  let (lb1, home0) := lb0.send { method := .get, path := [] }
-  let (lb2, lines0) := lb1.send { method := .get, path := ["lines"] }
-  let (_, css) := lb1.send { method := .get, path := ["style.css"] }
-  let (_, htmxJs) := lb1.send { method := .get, path := ["_lanes", "htmx.js"] }
-  let (lb3, formOk) := lb2.send (formPost [("line", "hi")])
-  let (lb4, afterForm) := lb3.send { method := .get, path := ["lines"] }
-  let (lb5, htmxOk) := lb4.send (formPost [("line", "hello")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
-  let (lb6, afterHtmx) := lb5.send { method := .get, path := ["lines"] }
-  let (lb7, cursorPage) := lb6.send { method := .get, path := ["lines"], query := [("after", "1")] }
-  let (lb8, emptyBad) := lb7.send (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
-  let (lb9, missingFormField) := lb8.send (formPost [])
-  let (lb10, longBad) := lb9.send (formPost [("line", String.ofList (List.replicate (line_max + 1) 'x'))])
-  let (lb11, multiBad) := lb10.send (formPost [("line", "a\nb")])
-  let (lb12, noOrigin) := lb11.send (formPost [("line", "cross")] [("content-type", "application/x-www-form-urlencoded")])
-  let (_, missing) := lb12.send { method := .get, path := ["missing"] }
-  let readsFail := { lb12 with runQuery := fun _ _ _ => .failed .unavailable }
-  let (_, htmxReadsFail) := readsFail.send
-    (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
-  let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
-  [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
-      (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
-    ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
-      home0.status == 200 && shows (text home0) "<ul id=\"lines\" data-lanes-live=\"/\" data-lanes-version="
-        && shows (text home0) "</ul><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
-        && home0.header? "x-content-type-options" == some "nosniff"
-        && lines0.status == 200),
-    ("chat: GET /style.css serves the stylesheet the page links, and the page loads the htmx it serves",
-      css.status == 200 && shows (text home0) "href=\"/style.css\"" && shows (text css) "#lines"
-        && htmxJs.status == 200 && shows (text home0) "src=\"/_lanes/htmx.js\""
-        && shows (text home0) "hx-post=\"/say\""),
-    ("chat: POST /say from a form redirects (303), from htmx sends HX-Redirect, with immediate read-your-writes",
-      formOk.status == 303 && formOk.header? "location" == some "/"
-        && shows (text afterForm) "<li id=\"line-1\">hi</li>"
-        && htmxOk.status == 200 && htmxOk.header? "hx-redirect" == some "/"
-        && shows (text afterHtmx) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
-    ("chat: GET /lines?after=<cursor> returns keyset-paginated lines strictly after cursor",
-      cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
-    ("chat: a refused line answers the form 422 with the error beside the field, alone to htmx and on the page otherwise",
-      emptyBad.status == 422 && shows (text emptyBad) "<form" && !shows (text emptyBad) "<html"
-        && shows (text emptyBad) "a line must not be empty"
-        && missingFormField.status == 422 && shows (text missingFormField) "<html"
-        && shows (text missingFormField) "a line must not be empty"
-        && longBad.status == 422 && shows (text longBad) s!"a line is at most {line_max} bytes"
-        && multiBad.status == 422 && shows (text multiBad) "a line must be on one line"),
-    ("chat: a refused text with a line break is not given back in the field, which would drop it",
-      shows (text multiBad) "value=\"\"" && !shows (text multiBad) "a\nb"),
-    ("chat: a line refused to htmx reads nothing: it is answered 422 with its error while the store fails reads",
-      htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
-    ("chat: a cross-origin POST is 403 and an unknown path 404",
-      noOrigin.status == 403 && missing.status == 404),
-    ("chat: LinesView renders keyed <li> items and escapes HTML",
-      rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
+  (Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty).session do
+    let home0 ← fetch getHome
+    let lines0 ← fetch getLines
+    let css ← fetch Web.stylesheet.request
+    let htmxJs ← fetch Hx.script.request
+    let formOk ← fetch (formPost [("line", "hi")])
+    let afterForm ← fetch getLines
+    let htmxOk ← fetch (formPost [("line", "hello")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
+    let afterHtmx ← fetch getLines
+    let cursorPage ← fetch (getLines (some 1))
+    let emptyBad ← fetch (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
+    let missingFormField ← fetch (formPost [])
+    let longBad ← fetch (formPost [("line", String.ofList (List.replicate (line_max + 1) 'x'))])
+    let multiBad ← fetch (formPost [("line", "a\nb")])
+    let noOrigin ← fetch (formPost [("line", "cross")] [("content-type", "application/x-www-form-urlencoded")])
+    let htmxReadsFail ← peek fun lb =>
+      ({ lb with runQuery := fun _ _ _ => .failed .unavailable }.send
+        (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))).2
+    let missing ← fetch { method := .get, path := ["missing"] }
+    let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
+    return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
+          (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
+        ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
+          home0.status == 200 && shows (text home0) "<ul id=\"lines\" data-lanes-live=\"/\" data-lanes-version="
+            && shows (text home0) "</ul><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+            && home0.header? "x-content-type-options" == some "nosniff"
+            && lines0.status == 200),
+        ("chat: GET /style.css serves the stylesheet the page links, and the page loads the htmx it serves",
+          css.status == 200 && shows (text home0) "href=\"/style.css\"" && shows (text css) "#lines"
+            && htmxJs.status == 200 && shows (text home0) "src=\"/_lanes/htmx.js\""
+            && shows (text home0) "hx-post=\"/say\""),
+        ("chat: POST /say from a form redirects (303), from htmx sends HX-Redirect, with immediate read-your-writes",
+          formOk.status == 303 && formOk.header? "location" == some "/"
+            && shows (text afterForm) "<li id=\"line-1\">hi</li>"
+            && htmxOk.status == 200 && htmxOk.header? "hx-redirect" == some "/"
+            && shows (text afterHtmx) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
+        ("chat: GET /lines?after=<cursor> returns keyset-paginated lines strictly after cursor",
+          cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
+        ("chat: a refused line answers the form 422 with the error beside the field, alone to htmx and on the page otherwise",
+          emptyBad.status == 422 && shows (text emptyBad) "<form" && !shows (text emptyBad) "<html"
+            && shows (text emptyBad) "a line must not be empty"
+            && missingFormField.status == 422 && shows (text missingFormField) "<html"
+            && shows (text missingFormField) "a line must not be empty"
+            && longBad.status == 422 && shows (text longBad) s!"a line is at most {line_max} bytes"
+            && multiBad.status == 422 && shows (text multiBad) "a line must be on one line"),
+        ("chat: a refused text with a line break is not given back in the field, which would drop it",
+          shows (text multiBad) "value=\"\"" && !shows (text multiBad) "a\nb"),
+        ("chat: a line refused to htmx reads nothing: it is answered 422 with its error while the store fails reads",
+          htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
+        ("chat: a cross-origin POST is 403 and an unknown path 404",
+          noOrigin.status == 403 && missing.status == 404),
+        ("chat: LinesView renders keyed <li> items and escapes HTML",
+          rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
 
 def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two bytes or more of it".toUTF8⟩
-
-def get (port : UInt16) (path : List String) (query : List (String × String) := []) : IO Http.Response :=
-  Http.Client.fetch port { method := .get, path, query }
 
 def say (port : UInt16) (s : String) : IO Http.Response :=
   Http.Client.fetch port (formPost [("line", s)])
@@ -115,7 +116,7 @@ def parseSubHandle (r : Http.Response) : String :=
 /-- On `a`'s port a line is said once a stream on `b`'s port watches the page: whether the stream
 was told it changed, and whether `b`'s page immediately shows the line after. -/
 def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
-  let first ← get b []
+  let first ← Http.Client.fetch b getHome
   let token := (first.header? Http.Live.tokenHeader).getD ""
   let subRes ← postLiveSub b (.create [{ id := 0, token }])
   let setCookie := (subRes.header? "set-cookie").getD ""
@@ -133,7 +134,7 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
         said.set true
         discard <| say a s)
   let told := events.any (·.event == some "changed")
-  let shown := shows (text (← get b [])) s
+  let shown := shows (text (← Http.Client.fetch b getHome)) s
   return (told, shown)
 
 def servedInMemory : IO (List (String × Bool)) := do
@@ -144,21 +145,21 @@ def servedInMemory : IO (List (String × Bool)) := do
     { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
   IO.sleep 100
-  let home0 ← get port []
+  let home0 ← Http.Client.fetch port getHome
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
     && shows (text home0) "data-lanes-token=\""
   let refused ← Http.Client.fetch port (formPost [])
   let refusedStill := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isNone
     && shows (text refused) "<ul id=\"lines\">" && !shows (text refused) "data-lanes-live"
   let r ← say port "hi"
-  let linesNow ← get port ["lines"]
+  let linesNow ← Http.Client.fetch port getLines
   let firstId :=
     match (text linesNow).splitOn "id=\"line-" with
     | _ :: rest :: _ => (rest.splitOn "\"").headD ""
     | _ => ""
-  let home1 ← get port []
+  let home1 ← Http.Client.fetch port getHome
   let (told, shown) ← tellsAcross port port "again"
-  let afterFirst ← get port ["lines"] [("after", firstId)]
+  let afterFirst ← Http.Client.fetch port (getLines (firstId.toInt?.map Int64.ofInt))
   Lanes.block server.stop
   db.close
   return [
@@ -195,7 +196,7 @@ def onSqlite : IO (List (String × Bool)) := do
     let ps2 ← (sq2.prepareSchema ChatDb.schema).block
     let srv2 ← serve (sq2.store ChatDb ChatError ServiceTests.liveTables) [key]
       { listen := sq2.listen } { port := 0, cores := 1, poll_ms := 20 }
-    let kept ← get srv2.port ["lines"]
+    let kept ← Http.Client.fetch srv2.port getLines
     Lanes.block srv2.stop
     sq2.close
     cleanup
@@ -230,7 +231,7 @@ def onPostgres : IO (List (String × Bool)) :=
         IO.sleep 300
         let r ← tellsAcross a b "hi-from-instance-a"
         let immediate ← say a "second-line"
-        let seenOnB := shows (text (← get b ["lines"])) "second-line"
+        let seenOnB := shows (text (← Http.Client.fetch b getLines)) "second-line"
         pure (r.1 && r.2 && immediate.status == 303 && seenOnB, [stopA, stopB])
       | a?, b? =>
         pure (false, (a?.map (·.2)).toList ++ (b?.map (·.2)).toList)

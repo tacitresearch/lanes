@@ -62,6 +62,16 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
 - **Generate requests from typed routes:** `Http.Route.requests` (`Lanes/Testing/Route.lean`)
   enumerates valid requests matching each route (`Http.Route.match?_request`); feed
   `Check.search`, `Check.live`, and `Check.dstWithRole` reports to `Testing.Result.{check,live,dst}`.
+- **Test a front end as a session, by its routes:** `Http.Loopback.session` runs requests in order,
+  each `Http.Loopback.fetch` on the state the ones before left, so a request added names its answer
+  and renumbers nothing; make each request from its route (`Http.Route.request`,
+  `Http.Static.Asset.request`) so a renamed route keeps the tests right, and read answers with
+  `Testing.text`, `Testing.shows` and `Testing.between` (`examples/counter/Tests/Main.lean`).
+- **Prove router facts without naming endpoints:** `SubRouter.csrf_of_mem_mount` for CSRF and
+  `Router.methodNotAllowed_405` for `405`, whose premises are computed from the router
+  (`Counter.Web.router_enforces_csrf`, `Counter.Web.router_405_on_wrong_method`), so adding a route
+  changes no proof; CI's `app` job checks this on a page and a form added
+  (`scripts/routine_change.py`).
 - **Prove rendered responses & read confidentiality:** Express handler output in `Http.Loopback`
   as a function of `QueryM` reads using `Lanes/Web/Http/Router/LoopbackSound.lean`
   (`Counter.Web.home_shows` in `examples/counter/Proofs/Domain.lean`;
