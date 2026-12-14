@@ -488,7 +488,11 @@ def hangUpTest : Async (List (String × Bool)) := do
   let server ← Http.serve tallyApp { port := 0, poll_ms, heartbeat_ms := 600000 }
   let port := server.port
   let pulls : Async Nat := count.get
-  discard <| (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300 : IO _)
+  -- Waited for at most five seconds: a client that reads past its deadline fails the test below,
+  -- and does not hang the group.
+  let reading ← IO.asTask (prio := .dedicated)
+    (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300)
+  discard <| within 5000 (await reading)
   let left ← pulls
   let start ← IO.monoMsNow
   let mut last := left

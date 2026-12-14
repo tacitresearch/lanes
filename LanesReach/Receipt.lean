@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lean
 import LanesCli.Lint
+import LanesCli.New
 import LanesCli.Routes
 import LanesCli.Toml
 import LanesReach.Graph
@@ -20,7 +21,9 @@ sections of `TRUST.md` that `main` reaches.
 The text is the same on every run of one build: no timing, no path outside the application, no
 count that an edit of the library alone changes, and every list in a fixed order. So it is
 committed as `<dir>/SPEC.md` (`--write`) and compared (`--check`, and the gate of `--app <dir>`):
-a change of what the application guarantees is a line of a reviewed diff.
+a change of what the application guarantees is a line of a reviewed diff. Nor does it depend on
+the length of the application's name (`prettyNamed`): the receipt of an application `lanes new`
+makes is the template's, which is `examples/counter`'s with its name taken out.
 
 Of the application's code, only its modules' initializers run, which loading the notation that
 statements print with needs (`importWithExtensions`), and the unexpanders and delaborators that
@@ -204,11 +207,34 @@ private def runMeta {α : Type} (env : Environment) (act : MetaM α) : IO (Optio
     return some a
   catch _ => return none
 
-/-- A kernel term as text, wrapped at 100 columns. -/
-private def ppType (env : Environment) (e : Expr) : IO String := do
+/-- Each text of a layout, through `f`: where it may break is unchanged. -/
+def mapText (f : String → String) : Format → Format
+  | .text s => .text (f s)
+  | .nest n x => .nest n (mapText f x)
+  | .append a b => .append (mapText f a) (mapText f b)
+  | .group x b => .group (mapText f x) b
+  | .tag t x => .tag t (mapText f x)
+  | other => other
+
+/-- The marks the application's names stand as while a statement is laid out: one per name, each
+as wide as `Counter`, a name of a character no statement prints. -/
+def nameMarks : List String :=
+  ['\uE000', '\uE001'].map fun c => String.ofList (List.replicate 7 c)
+
+/-- A layout as text, wrapped at 100 columns, with each of `names` (the application's, as its code
+and its package write it) counted as wide as `Counter`: an application named otherwise has the
+same lines with its name in place, so the receipt of a new application is the template's with its
+name filled in (`lanes new`). -/
+def prettyNamed (names : List String) (f : Format) : String :=
+  let pairs := names.zip nameMarks |>.filter (!·.1.isEmpty)
+  let marked := mapText (fun s => pairs.foldl (fun s (name, mark) => s.replace name mark) s) f
+  pairs.foldl (fun s (name, mark) => s.replace mark name) (marked.pretty (width := 100))
+
+/-- A kernel term as text, laid out by `prettyNamed names`. -/
+private def ppType (env : Environment) (names : List String) (e : Expr) : IO String := do
   let act : MetaM String :=
     withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
-      return (← Meta.ppExpr e).pretty (width := 100)
+      return prettyNamed names (← Meta.ppExpr e)
   return (← runMeta env act).getD (toString e)
 
 /-- The keys a delaborator of a subterm of `e` may have: its kind as Lean's delaborator names it
@@ -476,6 +502,8 @@ private def codeBlock (text : String) : List String :=
 def render (trusted : Option String) (appName : String) (gated : List Name)
     (facts : Facts) (analysis : Analysis) : IO String := do
   let env := facts.env
+  -- Its name as its code writes it first: a package named as its code is is one name.
+  let names := [New.moduleName appName, appName]
   let mut out : Array String := (header appName).toArray
   let bypasses := facts.writeBypasses gated
   let unproved := facts.unprovedWrites analysis gated
@@ -561,7 +589,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     | none => out := out.push s!"- `{t}`: **in no module that was read**"
     | some info =>
       out := out.push s!"- `{t}`{← docOf t}"
-      out := out ++ codeBlock (← ppType env info.type)
+      out := out ++ codeBlock (← ppType env names info.type)
       printed := info.type.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
       kinds := (← termKinds info.type).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
       for inv in referencedInvariants facts info.type do
@@ -577,7 +605,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     next := next + 1
     let some (.defnInfo d) := env.find? inv | continue
     out := out.push s!"- `{inv}`{← docOf inv}"
-    out := out ++ codeBlock (← ppType env d.value)
+    out := out ++ codeBlock (← ppType env names d.value)
     printed := d.value.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
     kinds := (← termKinds d.value).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
     for named in referencedInvariants facts d.value do

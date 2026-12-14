@@ -614,6 +614,18 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                 == "DELETE `/p/:int64` (`post`): login optional, CSRF checked"
             && ({ name := none, method := "?", paths := ["?"], access := none }
                   : Receipt.RouteLine).text == "? `?`: access not read, CSRF not read"),
+        ("receipt: a statement is laid out with the application's name as wide as `Counter`, so "
+          ++ "another name moves no line break and a new application's receipt is the template's",
+          let names := fun (name : String) =>
+            Std.Format.group (behavior := .fill) <| Std.Format.joinSep
+              ((List.range 24).map fun i => Std.Format.text s!"{name}.f{i} \"{name.toLower}\"")
+              Std.Format.line
+          let counter := Receipt.prettyNamed ["Counter", "counter"] (names "Counter")
+          let renamed := (counter.replace "Counter" "MyApp").replace "counter" "myapp"
+          (counter.splitOn "\n").length > 2
+            && Receipt.prettyNamed ["MyApp", "myapp"] (names "MyApp") == renamed
+            && (names "MyApp").pretty (width := 100) != renamed
+            && counter == (names "Counter").pretty (width := 100)),
         ("receipt: `SPEC.md` is stale at its first line that differs, past either end too, and "
           ++ "when there is none",
           Receipt.firstDifference "a\nb\n" "a\nb\n" == none
