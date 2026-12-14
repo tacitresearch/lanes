@@ -29,12 +29,12 @@ globs = ["Proofs.+"]
 name = "Tests"
 globs = ["Tests.+"]
 
-# The web application: `chat [--memory] [port]`.
+# The application.
 [[lean_exe]]
 name = "chat"
 root = "Main"
 
-# The room's checks: the front, the program on the store in memory, and the room served, run by `lake test`.
+# `lake test`: the proofs built with warnings as errors, then the tests, then the model checks.
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"

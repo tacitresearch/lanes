@@ -23,7 +23,7 @@ def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
 /-- Why a line is refused, as the form shows it beside its field. -/
-def LineError.message : LineError → String
+def _root_.Chat.LineError.message : LineError → String
   | .empty => "a line must not be empty"
   | .tooLong => s!"a line is at most {line_max} bytes"
   | .twoLines => "a line must be on one line"
@@ -31,8 +31,7 @@ def LineError.message : LineError → String
 
 /-- The form's one field, a line. -/
 def lineForm : Form.Parser Line :=
-  Form.parseRaw "line" (fun text => (Line.parse text).mapError LineError.message)
-    (LineError.message .empty)
+  Form.parseRaw "line" (fun text => (Line.parse text).mapError (·.message)) LineError.empty.message
 
 /-- The list of lines: the page's live region, and the page a refused submit is answered on. -/
 def linesId : Html.Id := .lit "lines"
@@ -43,8 +42,8 @@ def sayId : Html.Id := .lit "say"
 /-- The form's field. -/
 def fieldId : Html.Id := .lit "line"
 
-/-- The line with the id `id`: `line-<id>`. -/
-def lineId (id : LineId) : Html.Id := (Html.Id.lit "line").index id.val.toInt
+/-- The line with the id `id`, an item of the list `linesId`: `lines-<id>`. -/
+def lineId (id : LineId) : Html.Id := linesId.index id.val.toInt
 
 /-- The lines, oldest first, each an item keyed by its id. -/
 def LinesView (ns : List ChatLine) : Html :=
@@ -57,16 +56,16 @@ def refusedText (data : Form.Data) : String :=
   if text.any (fun c => c == '\n' || c == '\r') then "" else text
 
 /-- Why the room did not say a line, as the form shows it beside its field. -/
-def ChatError.message : ChatError → String
+def _root_.Chat.ChatError.message : ChatError → String
   | .full => "the room has no id left for a line"
 
-/-- The form to say a line, with the text and the error of a refused submit (`Form.Data`) when
-there is one, and why the room did not say it (`refused`) when it did not. htmx submits it and
-swaps a refused submit's form in. -/
-def SayForm (data : Form.Data := .ofFields []) (refused : Option ChatError := none) : Html :=
+/-- The form to say a line, with the text of a refused submit and why it was refused beside its
+field (`Form.Data`), whether the form or the room refused it. htmx submits it and swaps a refused
+submit's form in. -/
+def SayForm (data : Form.Data := .ofFields []) : Html :=
   <Form route={Routes.say} csrf={.originOnly} id={sayId} htmx {Hx.target (.id sayId)} {Hx.swap .outerHTML}>
     <input id={fieldId} name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
-    {Form.fieldError ((refused.map fun e => data.addError "line" (ChatError.message e)).getD data) "line"}
+    {Form.fieldError data "line"}
     <button type="submit">"Say"</button>
   </Form>
 
@@ -87,6 +86,9 @@ def Page (lines : Html) (form : Html) : Html :=
     </body>
   </html>
 
+/-- No layout: the fragment alone, as htmx is answered it. -/
+def alone (fragment : Html) : Html := fragment
+
 /-- The room's page, its lines read live: when a line is said, `live.js` fetches this page again
 and shows the lines it reads. -/
 def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
@@ -99,7 +101,7 @@ that is not live. -/
 def refuse (request : Request) (form : Html) (status : Nat) :
     HandlerM ChatDb ChatError Cmd Response := do
   -- `Response.view` gives htmx the form alone; asking first skips reading lines it would not show.
-  if request.isHtmx then return Response.view request id form status
+  if request.isHtmx then return Response.view request alone form status
   let ns ← HandlerM.total recentLines
   return Response.view request (Page <ul id={linesId}>{LinesView ns}</ul>) form status
 
@@ -110,9 +112,9 @@ refused alike. It is a handler, not a function to a response, because the page a
 htmx is answered on reads the lines. -/
 def answer (request : Request) : Except ChatError ChatLine → HandlerM ChatDb ChatError Cmd Response
   | .ok _ =>
-    return if request.isHtmx then Response.view request id SayForm
+    return if request.isHtmx then Response.view request alone SayForm
       else Response.redirectFor request Routes.home ()
-  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422
+  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError "line" e.message)) 422
 
 /-- Say the form's line, or answer the form with why it is refused (`422`). -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do

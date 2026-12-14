@@ -13,7 +13,10 @@ open Lanes Lanes.Db Lanes.Check Chat
 def config : Config := { kept := ⟨2, by decide⟩ }
 
 /-- The origin the tests' server is configured with and their requests come from. -/
-def testOrigin : String := "http://127.0.0.1:8080"
+def testOrigin : String := "http://127.0.0.1"
+
+/-- The id `n`, which must be above zero. -/
+def lid (n : Int64) (h : 0 < n := by decide) : LineId := ⟨n, h⟩
 
 /-- The request a window sends: a say is the form posted without htmx from `testOrigin`. -/
 def Ask.request : Ask → Http.Request
@@ -45,11 +48,10 @@ def refused : Lanes.Testing.Result :=
 
 /-- Rooms of up to three lines, valid or not, each under its own id or another. -/
 def candidateDbs : List ChatDb :=
-  let id (n : Int64) (h : 0 < n := by decide) : LineId := ⟨n, h⟩
   let rows : List (LineId × ChatLine) :=
-    [ (id 1, { id := id 1, body := "a" }), (id 2, { id := id 2, body := "b" }),
-      (id 3, { id := id 3, body := "" }), (id 3, { id := id 1, body := "c" }),
-      (id Int64.maxValue, { id := id Int64.maxValue, body := "last" }) ]
+    [ (lid 1, { id := lid 1, body := "a" }), (lid 2, { id := lid 2, body := "b" }),
+      (lid 3, { id := lid 3, body := "" }), (lid 3, { id := lid 1, body := "c" }),
+      (lid Int64.maxValue, { id := lid Int64.maxValue, body := "last" }) ]
   (Find.Db.tableMaps rows 3).map fun m => { lines := m }
 
 /-- The counterexample search: from each candidate room `valid` holds of, no say leaves one it
@@ -68,6 +70,12 @@ def searches : List Find.Search :=
 
 /-! ## The windows' live lines -/
 
+/-- The window shows the line, at the version `n` commits reach: exactly one item of the page it
+was answered has the text `text`. -/
+def showsAt (s : Room) (w : Nat) (text : String) (n : Nat) : Bool :=
+  (window s w).shown.any fun (v, r) =>
+    v == .ofCount n && Lanes.Testing.page r fun p => ((p.elements "li").filter (·.text == text)).length == 1
+
 /-- Two says and a window, with a crash and store calls failed and not answered. -/
 def twoSays := room config testOrigin Ask.request [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}
 
@@ -84,6 +92,9 @@ def crowded :=
   { room config testOrigin Ask.request [.say "hi"] 2 1 {} {} with
     machine := { watches_per_session_max := 1 }, client := fun _ => .session "one" }
 
+/-- The model checks of the windows' live lines (`twoSays`, `told`, `across`, `crowded`), with
+the states each must reach, and the liveness checks: a window behind a commit is shown it in
+every fair run, and an announcement dropped with no re-check starves it. -/
 def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=
     let report := Check.search (Service.Live.model lv) (promised config lv ++ extra)
