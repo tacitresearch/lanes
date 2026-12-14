@@ -59,7 +59,7 @@ inductive Deleted where
   deriving DecidableEq, Repr, Hashable
 
 /-- The uploads on the shelf, at most one scan's worth (`Sql.Scan.limit_max`), which is at least
-`maxFiles`: lowering `maxFiles` hides none. -/
+any `maxFiles` (`MaxFiles`): lowering `maxFiles` hides none. -/
 def onShelf {E : Type} : QueryM ShelfDb E (List Upload) :=
   ShelfDb.uploadsRef.scanWhere .true_ .pk Sql.Scan.limit_max
 
@@ -76,7 +76,7 @@ def listed (who : Member) : QueryM ShelfDb Empty (List Upload) := do
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
 member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : TxnM ShelfDb ShelfError Begun := do
-  if config.maxFiles ≤ (← DbM.liftQuery count) then return .full
+  if config.maxFiles.val ≤ (← DbM.liftQuery count) then return .full
   let id := ⟨← DbM.freshId⟩
   if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken
   ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }
@@ -137,7 +137,7 @@ def OneOwner (db : ShelfDb) : Prop :=
   deriving Decidable
 
 /-- **The shelf holds at most `maxFiles` uploads**, begun or stored. -/
-def Bounded (config : Config) (db : ShelfDb) : Prop := db.uploads.size ≤ config.maxFiles
+def Bounded (config : Config) (db : ShelfDb) : Prop := db.uploads.size ≤ config.maxFiles.val
   deriving Decidable
 
 /-- What every write of the shelf keeps: an id is one member's, and the shelf holds at most
@@ -150,11 +150,16 @@ def shelfInv (config : Config) : Invariant ShelfDb :=
   { name := "an id is one member's, and the shelf holds at most maxFiles uploads"
     holds := ShelfInv config }
 
+/-- How long a pending upload is kept after it was begun: its form's life and the grace after
+it, in milliseconds. -/
+def pendingRetention_ms (config : Config) : Nat :=
+  (config.upload_s.val + config.prune_grace_s) * 1000
+
 /-- Everything the shelf writes with: its commands, and the tasks that prune sign-in states and
-pending uploads whose form has expired (`upload_s`). -/
+pending uploads kept `pendingRetention_ms`. -/
 def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
   commands := cmdHandler config
   prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,
-    { name := "prune.uploads", retention_ms := config.upload_s.val * 1000, run := prunePending }]
+    { name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending }]
 
 end Shelf

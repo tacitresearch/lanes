@@ -84,13 +84,13 @@ Commands (the top-level write transactions):
 - `Shelf.begin_full`: **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits, answers `full`, and leaves the database as it was.
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    config.maxFiles ≤ db.uploads.size →
+    config.maxFiles.val ≤ db.uploads.size →
       Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
   ```
 - `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    db.uploads.size < config.maxFiles →
+    db.uploads.size < config.maxFiles.val →
       Lanes.Db.DbM.wpResult (Shelf.begin config who)
         (fun a db' ↦
           ∃ id,
@@ -252,6 +252,14 @@ Commands (the top-level write transactions):
           db'.oauthStates = db.oauthStates)
       m db
   ```
+- `Shelf.pendingPrune_spares`: **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`), and `prunePending` takes off a pending upload begun before the cutoff (`prunePending_takes`). Every run of `prune.uploads` up to an upload's form's expiry and the grace after it (`Config.prune_grace_s`) has a cutoff that is not past the time the upload was begun, so it keeps the upload: an upload begun before its form expired has the grace to reach the store and be listed.
+  ```lean
+  ∀ (config : Shelf.Config) (begun_ms now_ms : Nat),
+    now_ms ≤ begun_ms + (config.upload_s.val + config.prune_grace_s) * 1000 →
+      ∀ (p : Lanes.Db.PruneTask Shelf.ShelfDb Shelf.ShelfError),
+        p ∈ (Shelf.writes config).prunes →
+          p.name = "prune.uploads" → now_ms - p.retention_ms ≤ begun_ms
+  ```
 
 ## 5. The propositions those statements name
 - `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one.
@@ -287,7 +295,7 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.Bounded`: **The shelf holds at most `maxFiles` uploads**, begun or stored.
   ```lean
-  fun config db ↦ db.uploads.size ≤ config.maxFiles
+  fun config db ↦ db.uploads.size ≤ config.maxFiles.val
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

@@ -28,7 +28,10 @@ offers a sign-in for each provider configured (none until you set one, below).
   answers a page with the form that posts the file to S3 under `files/<id>`, within the size
   range of `Config.length`. A full shelf (`SHELF_MAX_FILES` uploads, pending ones included)
   answers `409` until a member deletes a file or a pending upload expires: once its form has
-  (`Config.upload_s`), a pruner takes it off (`prunePending`).
+  (`Config.upload_s`) and an hour's grace after it (`Config.prune_grace_s`), for an upload still on
+  its way, a pruner takes it off (`prunePending`). One member's pending uploads can fill the shelf
+  until then (#1203). Lowering `SHELF_MAX_FILES` hides no file, but a shelf already over the new
+  bound refuses uploads until enough files are gone.
 - `POST /files/<id>/uploaded`: `upload.js` posts it once S3 took the file. The shelf asks S3 for
   the file (`HEAD`) and lists it with the size S3 gave (`ShelfCmd.seen`, `303` to `/`). It answers
   `409` when S3 does not hold the file or the member began no such upload, and `504` when S3 gave
@@ -118,7 +121,8 @@ none.
   keeps it. `Shelf.shelfInv_served`: so does every state of the model check's requests through
   `Web.router` and prunes, with crashes, failed and unanswered store calls, and any answer of S3.
   `Shelf.prunePending_takes`: the prune takes off exactly the pending uploads begun before its
-  cutoff.
+  cutoff. `Shelf.pendingPrune_spares`: no run of it before an upload's form expires and the grace
+  after it takes the upload off. `Bounded` is of the `maxFiles` the database has always run with.
 - **What each command does** (`Proofs/Domain.lean`):
   - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
     nothing; below `maxFiles` it stores the upload pending under an id no upload held and answers

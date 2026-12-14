@@ -1,6 +1,7 @@
 import Lanes.Check
 import Lanes.Testing
 import Shelf.Model
+import Shelf.Serve
 
 /-!
 The shelf the tests run: its settings, two members and their signed-in requests, and the model
@@ -17,7 +18,7 @@ open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Shelf.Web
 /-- The origin the tests' shelf is configured with and their requests come from. -/
 def testOrigin : String := "http://shelf.test"
 
-def config : Config := { maxFiles := 1, length := ⟨1, 1024, by decide, by decide⟩ }
+def config : Config := { maxFiles := ⟨1, by decide⟩, length := ⟨1, 1024, by decide, by decide⟩ }
 
 /-- What the tests' shelf is set up with, as `main` reads a `Setup`: no provider, since the tests
 sign in by cookie or with the test kit's fake provider. -/

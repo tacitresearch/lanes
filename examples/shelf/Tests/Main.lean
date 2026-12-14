@@ -139,10 +139,11 @@ def setupTests : List (String × Bool) :=
   [ ("shelf: the origin names the sign-in's redirects, the settings and the cookies' Secure",
       bootAt "http://127.0.0.1:9000" s && bootAt "https://shelf.example" s),
     ("shelf: SHELF_MAX_FILES is the one Config's, and one out of 1 to the scan's limit is refused",
-      s.config.maxFiles == 7
-        && problems (vars [("SHELF_MAX_FILES", "0")]) == ["SHELF_MAX_FILES=\"0\": not at least 1"]
+      s.config.maxFiles.val == 7
+        && problems (vars [("SHELF_MAX_FILES", "0")])
+          == [s!"SHELF_MAX_FILES=\"0\": not a whole number from 1 to {Db.Sql.Scan.limit_max}"]
         && problems (vars [("SHELF_MAX_FILES", toString (Db.Sql.Scan.limit_max + 1))])
-          == [s!"SHELF_MAX_FILES=\"{Db.Sql.Scan.limit_max + 1}\": not at most {Db.Sql.Scan.limit_max}"]),
+          == [s!"SHELF_MAX_FILES=\"{Db.Sql.Scan.limit_max + 1}\": not a whole number from 1 to {Db.Sql.Scan.limit_max}"]),
     ("shelf: a session key shorter than 32 bytes is refused without being shown",
       problems (vars [("SHELF_SESSION_KEY", "dev-session")])
         == ["SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"]),
@@ -188,7 +189,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     { providers := [(provider.oidc "id", provider.client testOrigin "id")], key := noSignIn.key
       secure := false, http := { timeout_ms := 5000 } }
   let started ← OAuth.SignIn.start signIn
-  let config : Config := { config with maxFiles := 100 }
+  let config : Config := { config with maxFiles := ⟨100, by decide⟩ }
   let start := App.start (writes config) (router config s signIn) store { port := 0 }
     (opts := ({ call := performCall { testSetup with bucket := s3.bucket, creds } started } :
       Http.RouterOptions ShelfCall ShelfReply))
@@ -212,10 +213,16 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let bigFile := (fileOf big).getD ⟨-1⟩
   let bigChecked ← submit a big Routes.uploaded bigFile ()
   let beforePrune ← a.get (Routes.home.path.print ())
-  -- The prunes of `writes`, as the server runs them, at a time past the pending upload's form.
-  let later_ms := (← Clock.wallMs) + config.upload_s.val * 1000 + 1000
-  for p in (writes config).prunes do
-    discard <| store.txn p.name (← Moment.read) (p.run (Int64.ofNat (later_ms - p.retention_ms)))
+  -- The prunes of `writes` as the server runs them at `now_ms` (`cutoff = now_ms - retention`).
+  let pruneAt (now_ms : Nat) : Async Unit := do
+    for p in (writes config).prunes do
+      discard <| store.txn p.name (← Moment.read) (p.run (Int64.ofNat (now_ms - p.retention_ms)))
+  let begun_ms ← Clock.wallMs
+  -- Within the form's life and the grace after it: the upload may still reach the store.
+  pruneAt (begun_ms + pendingRetention_ms config - 1000)
+  let inGrace ← a.get (Routes.home.path.print ())
+  -- Past them.
+  pruneAt (begun_ms + pendingRetention_ms config + 1000)
   let afterPrune ← a.get (Routes.home.path.print ())
   server.stop
   let again ← start
@@ -231,8 +238,9 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
         && (fetched.map (·.body) == some "twelve bytes".toUTF8)),
     (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
       Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
-    (s!"shelf {on}: once its form has expired, the pruner of `writes` takes the pending upload off, and the stored file stays",
-      lists beforePrune bigFile && listsNot afterPrune bigFile && lists afterPrune file),
+    (s!"shelf {on}: the pruner of `writes` keeps a pending upload through its form's life and the grace after it, then takes it off; the stored file stays",
+      lists beforePrune bigFile && lists inGrace bigFile && listsNot afterPrune bigFile
+        && lists afterPrune file),
     (s!"shelf {on}: the shelf is in the store: after a restart its uploader deletes the file",
       lists afterRestart file && hasForm afterRestart Routes.delete file && status deleted == 303
         && noForm gone Routes.delete file && listsNot gone file) ]

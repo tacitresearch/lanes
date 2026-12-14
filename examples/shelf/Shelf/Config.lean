@@ -11,15 +11,29 @@ namespace Shelf
 
 open Lanes
 
+/-- How many uploads the shelf holds at most: at least one, and at most what one scan reads
+(`Sql.Scan.limit_max`), so the page, which lists one scan, shows every upload. -/
+abbrev MaxFiles := { n : Nat // 0 < n ∧ n ≤ Db.Sql.Scan.limit_max }
+
+/-- A bound is read as a whole number from 1 to `Sql.Scan.limit_max`; any other text is refused
+at start. -/
+instance : Environment.Value MaxFiles :=
+  .refine (fun s => s.toNat?.bind fun n =>
+      if h : 0 < n ∧ n ≤ Db.Sql.Scan.limit_max then some ⟨n, h⟩ else none)
+    (toString ·.val) s!"a whole number from 1 to {Db.Sql.Scan.limit_max}"
+
 /-- The shelf's limits: `main` reads one, and the writes and the router take the same one. -/
 structure Config where
-  /-- Uploads on the shelf at once, begun or stored. `begin` reads them in one scan, so at most
-  `Sql.Scan.limit_max`. -/
-  maxFiles : Nat := 100
+  /-- Uploads on the shelf at once, begun or stored. -/
+  maxFiles : MaxFiles := ⟨100, by decide⟩
   /-- The sizes of a file the store takes, in bytes. -/
   length : S3.Post.Length := ⟨1, 10 * 1024 * 1024, by decide, by decide⟩
   /-- How long an upload's form is good for. -/
   upload_s : SigV4.Expiry := ⟨900, by decide⟩
+  /-- How long past its form's expiry a pending upload is kept before it is pruned: an upload
+  begun just before the form expired may still be on its way to the store, and its `uploaded`
+  after it, its `HEAD` included. -/
+  prune_grace_s : Nat := 3600
   /-- How long a link to a file is good for. -/
   link_s : SigV4.Expiry := ⟨3600, by decide⟩
   /-- How long the store has to say whether it holds a file. -/
@@ -67,8 +81,7 @@ open Environment in
 def setup : Environment.Reader Setup := do
   let env ← App.envReader
   let maxFiles ← get "SHELF_MAX_FILES" ({} : Config).maxFiles
-    (doc := "Uploads on the shelf at once, begun or stored.")
-    (rules := [.atLeast 1, .atMost Db.Sql.Scan.limit_max])
+    (doc := s!"Uploads on the shelf at once, begun or stored: from 1 to {Db.Sql.Scan.limit_max}.")
   let sessionKey ← key "SHELF_SESSION_KEY"
     (doc := "Key session cookies and form tokens are sealed with: at least 32 bytes of text.")
   let oauthKey ← key "SHELF_OAUTH_KEY"

@@ -71,3 +71,6 @@ or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shelf.prunePending_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.prunePending_takes
+
+/-- info: 'Shelf.pendingPrune_spares' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.pendingPrune_spares

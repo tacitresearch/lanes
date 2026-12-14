@@ -111,7 +111,7 @@ MUTANTS = [
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
-     "  if config.maxFiles ≤ (← DbM.liftQuery count) then return .full\n", ""),
+     "  if config.maxFiles.val ≤ (← DbM.liftQuery count) then return .full\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
      "  ShelfDb.uploadsRef.upsert_ { owner := Member.of \"\" \"\", id, state := .pending, begun_ms := ← DbM.nowMs }"),
@@ -159,8 +159,16 @@ MUTANTS = [
     ("shelf writes: pending uploads whose form has expired are never pruned",
      "examples/shelf/Shelf/Domain.lean",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
-     "    { name := \"prune.uploads\", retention_ms := config.upload_s.val * 1000, run := prunePending }]",
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]"),
+    ("shelf writes: a pending upload is pruned as soon as it is begun",
+     "examples/shelf/Shelf/Domain.lean",
+     "retention_ms := pendingRetention_ms config, run := prunePending }]",
+     "retention_ms := 0, run := prunePending }]"),
+    ("shelf writes: a pending upload is pruned when its form expires, with no grace",
+     "examples/shelf/Shelf/Domain.lean",
+     "  (config.upload_s.val + config.prune_grace_s) * 1000",
+     "  config.upload_s.val * 1000"),
     ("shelf claimOAuthState: a state is accepted and not used up",
      "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",

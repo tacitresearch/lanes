@@ -297,6 +297,23 @@ theorem prunePending_takes (cutoff_ms : Int64) {m : Moment} {db : ShelfDb} :
   rw [hlt]
   cases kv.2.state <;> simp
 
+/-- **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each
+prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`), and
+`prunePending` takes off a pending upload begun before the cutoff (`prunePending_takes`). Every
+run of `prune.uploads` up to an upload's form's expiry and the grace after it
+(`Config.prune_grace_s`) has a cutoff that is not past the time the upload was begun, so it keeps
+the upload: an upload begun before its form expired has the grace to reach the store and be
+listed. -/
+theorem pendingPrune_spares (config : Config) (begun_ms now_ms : Nat)
+    (hnow : now_ms ≤ begun_ms + (config.upload_s.val + config.prune_grace_s) * 1000) :
+    ∀ p ∈ (writes config).prunes, p.name = "prune.uploads" → now_ms - p.retention_ms ≤ begun_ms := by
+  intro p hp hname
+  simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hp
+  repeat' rcases hp with rfl | hp
+  all_goals first
+    | (simp only [pendingRetention_ms]; omega)
+    | simp [Auth.Rows.OAuthStates.pruneTask] at hname
+
 /-- The empty database, which the shelf starts from, has no upload. -/
 theorem first_keeps (config : Config) : ShelfInv config ShelfDb.empty :=
   ⟨(fun _ h => nomatch h), Nat.zero_le _⟩
