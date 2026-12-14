@@ -13,13 +13,10 @@ PostgreSQL it refuses to start without `ROOKERY_KEY` and `ROOKERY_PEPPER` (`Serv
 
 open Lanes Rookery
 
--- Not the template's one `App.run`: which secrets rookery needs depends on the store `App.run`
--- would choose (both are required unless it is the store in memory), so they are settled first.
+-- The template's `App.run`, after one step: which secrets rookery needs depends on the store
+-- `App.run` will choose (both, unless it is the store in memory), so they are settled first.
 def main (args : List String) : IO UInt32 := do
   let s ← Environment.load setup "rookery" args
-  let stores := [Postgres.App.store (live := { poll_ms := 30 }), Sqlite.App.store]
-  match ← Serve.secrets s stores args with
-  | .ok secrets => App.run (Serve.appConfig s secrets stores) args
-  | .error problems =>
-    for p in problems do IO.eprintln s!"rookery: not started: {p}"
-    return 1
+  let stores := [Postgres.App.store, Sqlite.App.store]
+  let some secrets ← Serve.secrets s stores args | return 1
+  App.run { Serve.app s secrets with stores } args
