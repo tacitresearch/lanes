@@ -156,6 +156,11 @@ MUTANTS = [
      "  else return .refused", "  else return .deleted"),
     ("shelf list: another member's pending uploads are listed", "examples/shelf/Shelf/Domain.lean",
      "(u.state matches .stored _) || u.owner == who", "(u.state matches .stored _) || true"),
+    ("shelf writes: pending uploads whose form has expired are never pruned",
+     "examples/shelf/Shelf/Domain.lean",
+     "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
+     "    { name := \"prune.uploads\", retention_ms := config.upload_s.val * 1000, run := prunePending }]",
+     "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]"),
     ("shelf claimOAuthState: a state is accepted and not used up",
      "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
@@ -449,6 +454,9 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "shelf writes: pending uploads whose form has expired are never pruned":
+        "that the prune runs is a fact of the pruner `App.start` runs, not of a transaction: the "
+        "served test runs `writes`' prunes past a form's expiry and sees the pending upload gone",
     "shelf route uploaded: a store that gave no answer is said not to hold the file":
         "what a route answers each outcome with is a page and a status, checked by the Loopback "
         "tests; the theorems are of what the commands store and whom they are made as",

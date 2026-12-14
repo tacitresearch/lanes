@@ -53,7 +53,7 @@ def loopback : List (String × Bool) :=
     let css ← fetch stylesheet.request
     let js ← fetch uploadScript.request
     let anonBegin ← fetch (Routes.begin.request () () [("origin", testOrigin)])
-    let forged ← fetch (Routes.begin.request () () (as alice) (encodeForm [("csrf", "forged")]).toUTF8)
+    let forged ← fetch (Routes.begin.formRequest () () [("csrf", "forged")] (as alice))
     let crossSite ← fetch (post Routes.begin () () alice "https://evil.example")
     let began ← fetch (post Routes.begin () () alice)
     let pendingPage ← fetch (Routes.home.request () () (as alice))
@@ -159,8 +159,7 @@ def setupTests : List (String × Bool) :=
           != memberOf { issuer := "https://b.example", subject := "x" }
         && memberOf { issuer := "a b", subject := "c" } != memberOf { issuer := "a", subject := "b c" }),
     ("shelf: the migrations make ShelfDb.schema",
-      let made := migrations.foldl (fun s m => m.schema s) []
-      made.length == ShelfDb.schema.length && ShelfDb.schema.all made.contains) ]
+      migrationsDeclare migrations ShelfDb.schema) ]
 
 /-! ## Served, against the fake OIDC provider and the fake S3 -/
 
@@ -171,6 +170,12 @@ def fileOf (r : Option Response) : Option FileId := do
   let f ← (← parse (text r)).byId uploadedId
   let (file, _) ← Routes.uploaded.match? { method := .post, path := segments (← f.attr? "action") }
   return file
+
+/-- The form of `page` that submits to `route` at `a`, sent with the session's CSRF token the
+page carries, as a browser submits it. -/
+def submit {α β : Type} (b : Browser) (page : Option Response) (route : Route α β) (a : α) (q : β) :
+    Async (Option Response) :=
+  b.send route a q [("csrf", (field page "csrf").getD "")]
 
 /-- The whole flow on `store`, named `on`: two members sign in, one uploads a file and another
 fetches it, a file over the policy's size is not listed, and after a restart its uploader
@@ -193,23 +198,30 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let _ ← Testing.OAuth.signIn a provider "id" (googleUser "alice")
   let _ ← Testing.OAuth.signIn b provider "id" (googleUser "bob")
   let shelfPage ← a.get (Routes.home.path.print ())
-  let uploadPage ← a.submit shelfPage (Routes.begin.path.print ())
+  let uploadPage ← submit a shelfPage Routes.begin () ()
   let (action, fields) := (uploadOf uploadPage).getD ("", [])
   let posted ← Testing.S3.postForm action fields "twelve bytes".toUTF8
   let file := (fileOf uploadPage).getD ⟨-1⟩
-  let listed ← a.submit uploadPage (Routes.uploaded.path.print file)
+  let listed ← submit a uploadPage Routes.uploaded file ()
   let seenByBob ← b.get (Routes.home.path.print ())
   let link := ((parse (text seenByBob)).bind (fileEntry · file)).bind (·.attr? "href")
   let fetched ← Testing.S3.follow (link.getD "") .get
-  let big ← a.submit shelfPage (Routes.begin.path.print ())
+  let big ← submit a shelfPage Routes.begin () ()
   let (bigAction, bigFields) := (uploadOf big).getD ("", [])
   let tooLarge ← Testing.S3.postForm bigAction bigFields (ByteArray.mk (Array.replicate 2048 0))
-  let bigChecked ← a.submit big (Routes.uploaded.path.print ((fileOf big).getD ⟨-1⟩))
+  let bigFile := (fileOf big).getD ⟨-1⟩
+  let bigChecked ← submit a big Routes.uploaded bigFile ()
+  let beforePrune ← a.get (Routes.home.path.print ())
+  -- The prunes of `writes`, as the server runs them, at a time past the pending upload's form.
+  let later_ms := (← Clock.wallMs) + config.upload_s.val * 1000 + 1000
+  for p in (writes config).prunes do
+    discard <| store.txn p.name (← Moment.read) (p.run (Int64.ofNat (later_ms - p.retention_ms)))
+  let afterPrune ← a.get (Routes.home.path.print ())
   server.stop
   let again ← start
   let a := a.at again.port
   let afterRestart ← a.get (Routes.home.path.print ())
-  let deleted ← a.submit afterRestart (Routes.delete.path.print file)
+  let deleted ← submit a afterRestart Routes.delete file ()
   let gone ← a.get (Routes.home.path.print ())
   again.stop
   return [
@@ -219,6 +231,8 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
         && (fetched.map (·.body) == some "twelve bytes".toUTF8)),
     (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
       Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
+    (s!"shelf {on}: once its form has expired, the pruner of `writes` takes the pending upload off, and the stored file stays",
+      lists beforePrune bigFile && listsNot afterPrune bigFile && lists afterPrune file),
     (s!"shelf {on}: the shelf is in the store: after a restart its uploader deletes the file",
       lists afterRestart file && hasForm afterRestart Routes.delete file && status deleted == 303
         && noForm gone Routes.delete file && listsNot gone file) ]

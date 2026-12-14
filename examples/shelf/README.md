@@ -142,4 +142,5 @@ none.
   upload, listing and delete, and another member's delete, through `Web.router` (`Shelf/Model.lean`),
   and finds that no request of the other member's deletes the file; it catches a seeded delete
   that takes the file off whoever asks. Pure `Loopback` tests cover every route's answers, and a
-  served test runs the whole flow against the test kit's fake OIDC provider and fake S3.
+  served test runs the whole flow against the test kit's fake OIDC provider and fake S3, in
+  memory and on PostgreSQL, the prunes of `writes` included.

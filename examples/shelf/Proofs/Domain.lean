@@ -308,13 +308,15 @@ id is one member's and at most `maxFiles` uploads are. -/
 theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv config) := by
   refine App.Writes.always ShelfDb.stores_empty (first_keeps config)
     { commands := cmd_preserves config, workers := fun _ hw => (by cases hw), prunes := fun p hp => ?_ }
+  -- Each prune listed keeps it, whichever are: no step names one by its place in the list.
   simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hp
-  rcases hp with rfl | rfl
-  · intro cutoff m db hinv
-    unfold Auth.Rows.OAuthStates.pruneTask Auth.Rows.OAuthStates.pruneBefore
-    db_wp
-    exact hinv
-  · exact prunePending_preserves config
+  repeat' rcases hp with rfl | hp
+  all_goals first
+    | exact prunePending_preserves config
+    | intro cutoff m db hinv
+      unfold Auth.Rows.OAuthStates.pruneTask Auth.Rows.OAuthStates.pruneBefore
+      db_wp
+      exact hinv
 
 /-- **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the
 router.** In every state `Check.Service.model` reaches of any setup from the empty database whose

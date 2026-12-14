@@ -47,15 +47,12 @@ def bob : Member := Member.of "https://issuer.test" "bob"
 the shelf's origin. -/
 def as (who : Member) (from_ : String := testOrigin) : List (String × String) :=
   [("cookie", s!"{settings.cookieName}={(sessionBox.box keys 4_000_000_000 who).getD ""}"),
-   ("origin", from_), ("content-type", "application/x-www-form-urlencoded")]
+   ("origin", from_)]
 
-/-- The form `who`'s page posts: the session's CSRF token. -/
-def tokenOf (who : Member) : ByteArray := (encodeForm [("csrf", Auth.formToken keys who.key)]).toUTF8
-
-/-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s token. -/
+/-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s CSRF token. -/
 def post {α β : Type} (route : Route α β) (a : α) (b : β) (who : Member) (from_ : String := testOrigin) :
     Request :=
-  route.request a b (as who from_) (tokenOf who)
+  route.formRequest a b [("csrf", Auth.formToken keys who.key)] (as who from_)
 
 def file1 : FileId := ⟨1⟩
 
