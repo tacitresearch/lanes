@@ -28,25 +28,28 @@ an exhaustive model checker, and Lean 4 kernel proofs.
 ## Quick start
 
 Requires [elan](https://github.com/leanprover/elan), git, and a C compiler (`build-essential` or
-`xcode-select --install`). Scaffold an app from a checkout of Lanes:
+`xcode-select --install`).
 
-```bash
-git clone https://github.com/tacitresearch/lanes && cd lanes
-lake exe lanes new my-app --dir ../my-app    # App, Proofs, Tests, migrations, Dockerfile, .env.example
-cd ../my-app
-lake test                                    # builds and runs unit, property, live, and model-check suites
-lake exe lanes dev                           # serves on --memory, rebuilt and restarted on save
-lake exe lanes routes                        # lists each route: method, path, name, access, CSRF check
-```
-
-Or require Lanes in an existing `lakefile.toml` (`lake update` downloads prebuilt artifacts for a
-tagged release):
+Add Lanes to your `lakefile.toml` — `lake update` downloads the prebuilt libraries and `lanes` CLI
+for a tagged release with no build from source:
 
 ```toml
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
 rev = "v0.1.0"
+```
+
+Then scaffold a full application (`App`, `Proofs`, `Tests`, migrations, `Dockerfile`, `.env.example`)
+and run it:
+
+```bash
+lake update
+lake exe lanes new my-app --rev v0.1.0       # scaffolds ./my-app
+cd my-app
+lake test                                    # unit, property, live, and model-check suites
+lake exe lanes dev                           # serves on --memory, rebuilt and restarted on save
+lake exe lanes routes                        # lists each route: method, path, name, access, CSRF check
 ```
 
 - **Imports:** `Lanes` (production, zero proof/checker code),
