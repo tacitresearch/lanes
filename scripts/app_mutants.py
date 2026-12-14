@@ -159,7 +159,7 @@ MUTANTS = [
      "  if config.maxFiles.val ≤ (← count) then return .full\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
-     "  ShelfDb.uploadsRef.upsert_ { owner := Member.of \"\" \"\", id, state := .pending, begun_ms := ← DbM.nowMs }"),
+     "  ShelfDb.uploadsRef.upsert_ { owner := ⟨\"\", \"\"⟩, id, state := .pending, begun_ms := ← DbM.nowMs }"),
     ("shelf begin: an upload begun is listed before the store holds it",
      "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
@@ -199,6 +199,15 @@ MUTANTS = [
     ("shelf delete: an upload that is not the member's is answered deleted",
      "examples/shelf/Shelf/Domain.lean",
      "  else return .refused", "  else return .deleted"),
+    ("shelf members: an address the provider did not verify is a member", "examples/shelf/Shelf/Domain.lean",
+     "  who.emailVerified && match who.email with", "  true && match who.email with"),
+    ("shelf members: no entry admits everyone", "examples/shelf/Shelf/Domain.lean",
+     "    | some email => members.any (·.admits who email)", "    | some email => members.all (·.admits who email)"),
+    ("shelf members: a domain entry trusts any verified address at it", "examples/shelf/Shelf/Domain.lean",
+     "  | .domain listed => atDomain email listed && who.hostedDomain.map (·.toLower) == some listed",
+     "  | .domain listed => atDomain email listed"),
+    ("shelf members: a domain admits its subdomains' addresses", "examples/shelf/Shelf/Domain.lean",
+     "  | [_, host] => host == domain", "  | [_, host] => host.endsWith domain"),
     ("shelf list: another member's pending uploads are listed", "examples/shelf/Shelf/Domain.lean",
      "(u.state matches .stored _) || u.owner == who", "(u.state matches .stored _) || true"),
     ("shelf writes: pending uploads whose form has expired are never pruned",
@@ -212,38 +221,48 @@ MUTANTS = [
      "retention_ms := 0, run := prunePending }]"),
     ("shelf writes: a pending upload is pruned when its form expires, with no grace",
      "examples/shelf/Shelf/Domain.lean",
-     "  (config.upload_s.val + config.prune_grace_s) * 1000",
+     "  (config.upload_s.val + config.prune_grace_s.val) * 1000",
      "  config.upload_s.val * 1000"),
     ("shelf claimOAuthState: a state is accepted and not used up",
      "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
      "      Pure.pure true"),
     ("shelf route begin: an upload is begun as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.begin r.me.user)", "Http.HandlerM.cmd (.begin (Member.of \"\" \"\"))"),
+     "Http.HandlerM.cmd (.begin r.me.user)", "Http.HandlerM.cmd (.begin ⟨\"\", \"\"⟩)"),
     ("shelf route uploaded: an upload is listed as another member", "examples/shelf/Shelf/Web.lean",
      "Http.HandlerM.cmd (.seen r.me.user r.captures head)",
-     "Http.HandlerM.cmd (.seen (Member.of \"\" \"\") r.captures head)"),
+     "Http.HandlerM.cmd (.seen ⟨\"\", \"\"⟩ r.captures head)"),
     ("shelf route delete: a file is deleted as another member", "examples/shelf/Shelf/Web.lean",
      "Http.HandlerM.cmd (.delete r.me.user r.captures)",
-     "Http.HandlerM.cmd (.delete (Member.of \"\" \"\") r.captures)"),
+     "Http.HandlerM.cmd (.delete ⟨\"\", \"\"⟩ r.captures)"),
     ("shelf route uploaded: a store that gave no answer is said not to hold the file",
      "examples/shelf/Shelf/Web.lean",
      "          | Http.HandlerM.fail .unknown",
-     "          | return (Said.seen .notSeen).response config s r.csrf r.me r.request r.arrived_s"),
+     "          | return (Said.seen .notSeen).response r.request"),
     ("shelf routes: the shelf's writes check no CSRF token or origin", "examples/shelf/Shelf/Web.lean",
      "    formatError := faultPage\n    endpoints := [",
      "    formatError := faultPage\n    defaultPolicy := some { csrf := false }\n    endpoints := ["),
     ("shelf session: a request without a session is someone's", "examples/shelf/Shelf/Web.lean",
      "  verify now_s req := (s.session? now_s req).map fun who =>",
-     "  verify now_s req := (some ((s.session? now_s req).getD (Member.of \"\" \"\"))).map fun who =>"),
+     "  verify now_s req := (some ((s.session? now_s req).getD ⟨\"\", \"\"⟩)).map fun who =>"),
     ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
      "  keys := some s.keys\n", "  keys := none\n"),
     ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
      "        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,",
      "        return Http.Response.redirectFor r.request Routes.home (),"),
     ("shelf member: two providers' members of one subject are one", "examples/shelf/Shelf/Web.lean",
-     "def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject",
-     "def memberOf (who : OAuth.Identity) : Member := Member.of \"\" who.subject"),
+     "def memberOf (who : OAuth.Identity) : Member := ⟨who.issuer, who.subject⟩",
+     "def memberOf (who : OAuth.Identity) : Member := ⟨\"\", who.subject⟩"),
+    ("shelf sign-in: an identity that is no member gets a session", "examples/shelf/Shelf/Web.lean",
+     "  if admits config.members who then", "  if true then"),
+    ("shelf route uploaded: the store is asked about an id the member has no upload under",
+     "examples/shelf/Shelf/Web.lean",
+     "        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user, r.captures))\n"
+     "          | return (Said.seen .notSeen).response r.request\n", ""),
+    ("shelf route upload: an expired form is shown", "examples/shelf/Shelf/Web.lean",
+     "    if begun_s + config.upload_s.val ≤ at_s then", "    if false then"),
+    ("shelf route upload: a stored upload's form is shown again", "examples/shelf/Shelf/Web.lean",
+     "  | some { state := .pending, begun_ms, .. } =>", "  | some { begun_ms, .. } =>"),
     ("shelf page: a member's page lists others' uploads the store does not hold", "examples/shelf/Shelf/Web.lean",
      "(← Http.HandlerM.total (listed who.user))", "(← Http.HandlerM.total onShelf)"),
     ("shelf routes: delete is served where the listing is", "examples/shelf/Shelf/Web.lean",
@@ -647,18 +666,24 @@ TESTED = {
         "theorem of it would restate the table",
     "payments answers: a webhook that settles its order says it changed nothing":
         "as the mutant before: an arm of the answers' table, read by the tests through the router",
-    "shelf writes: pending uploads whose form has expired are never pruned":
-        "that the prune runs is a fact of the pruner `App.start` runs, not of a transaction: the "
-        "served test runs `writes`' prunes past a form's expiry and sees the pending upload gone",
     "shelf route uploaded: a store that gave no answer is said not to hold the file":
         "what a route answers each outcome with is a page and a status, checked by the Loopback "
         "tests; the theorems are of what the commands store and whom they are made as",
     "shelf session: signing out keeps the session's cookie":
         "a session is a sealed cookie, not a row: clearing it is a header of the answer, which the "
         "Loopback test reads",
-    "shelf member: two providers' members of one subject are one":
-        "that the key of `Member.of` tells issuers apart is a fact of base64 text around a `.`, "
-        "a proof about strings the shelf does not otherwise need; the setup tests check it",
+    "shelf route uploaded: the store is asked about an id the member has no upload under":
+        "a call made in vain changes no state and no theorem states which calls a route makes: the "
+        "Loopback test asks for `409` with no store to answer, which a `HEAD` would make `504`",
+    "shelf route upload: a stored upload's form is shown again":
+        "which page a read shows is markup, which no theorem states: the Loopback test asks for "
+        "`404` on a stored upload's page",
+    "shelf members: a domain admits its subdomains' addresses":
+        "`domain_needs_attestation` states a domain entry through `atDomain`, whose text matching "
+        "no theorem restates: the setup tests ask that an address at a subdomain is not admitted",
+    "shelf route upload: an expired form is shown":
+        "which page a read shows is markup, which no theorem states: the Loopback test asks for "
+        "`410` at the form's expiry",
     "payments place: a key used again for another amount is answered as before":
         "`placeOrder_payload_mismatch` assumes the two fingerprints differ: that `placeHash` "
         "tells two payloads apart is that two decimal numbers around a colon can be split, a "

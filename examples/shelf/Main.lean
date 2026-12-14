@@ -13,9 +13,5 @@ open Lanes Shelf
 
 def main (args : List String) : IO UInt32 := do
   let s ← Environment.load setup "shelf" args
-  -- The origin `App.run` serves at, which the sign-in's redirects name.
-  match App.publicOrigin App.serverConfig s.env args with
-  | .error why => IO.eprintln s!"shelf: {why}"; return 2
-  | .ok origin =>
-    let signIn ← OAuth.SignIn.start (s.signIn origin)
-    App.run { Serve.app s signIn with stores := [Postgres.App.store, Sqlite.App.store] } args
+  let some signIn ← Serve.signIn s args | return 1
+  App.run { Serve.app s signIn with stores := [Postgres.App.store, Sqlite.App.store] } args

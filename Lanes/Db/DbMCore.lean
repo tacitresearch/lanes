@@ -347,16 +347,26 @@ private theorem scalar_toValue_beq_null {α : Type} [Scalar α] (a : α) :
     (Scalar.toValue a == .null) = false :=
   beq_eq_false_iff_ne.mpr (Scalar.toValue_ne_null a)
 
-/-- `col IS NULL` on an `Option α` column. -/
-def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
-    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
+/-- `col IS NULL` on a column of a type stored as `Option α` is (`ColumnValue.ofOption to …`):
+the rows whose value `to` makes `none`. -/
+def isNullBy {K V α β : Type} {t : TableCodec K V} [Scalar α] (col : Column t β) (to : β → Option α)
+    (henc : col.encode = fun b => ColumnValue.toValue (to b) := by rfl) : WhereClause t where
   sql := .atom col.index .isNull
-  eval v := (col.get v).isNone
+  eval v := (to (col.get v)).isNone
   sound v := by
     simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
-    cases col.get v with
+    cases to (col.get v) with
     | none => rfl
     | some a => exact scalar_toValue_beq_null a
+
+@[simp] theorem isNullBy_eval {K V α β : Type} {t : TableCodec K V} [Scalar α] (col : Column t β)
+    (to : β → Option α) (henc : col.encode = fun b => ColumnValue.toValue (to b)) (v : V) :
+    (col.isNullBy to henc).eval v = (to (col.get v)).isNone := rfl
+
+/-- `col IS NULL` on an `Option α` column: `isNullBy` with nothing to convert. -/
+def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t :=
+  col.isNullBy id henc
 
 /-- `col IS NOT NULL` on an `Option α` column. -/
 def isNotNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))

@@ -47,17 +47,11 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
       have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
       simp [beq_eq_false_iff_ne.mpr hne]
     | claimOAuthState state expires_ms =>
-      unfold cmdHandler Auth.Rows.OAuthStates.claim
+      unfold cmdHandler
       db_wp
   exact DbM.wp_sound _ _ _ _ hwp ids i a db' i' h
 
 /-! ## What each request stores and answers -/
-
-/-- Counting every upload counts the shelf. -/
-theorem size_eq_count (m : TableMap (Member × FileId) Upload) :
-    m.countWhere (fun _ => true) = m.size := by
-  simp [TableMap.countWhere, TableMap.size]
-
 
 /-- **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits,
 answers `full`, and leaves the database as it was. -/
@@ -66,7 +60,7 @@ theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
     (begin config who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
   unfold begin count
   db_wp
-  exact fun h => absurd (by simpa [WhereClause.true_, size_eq_count] using hfull) h
+  exact fun h => absurd (by simpa [WhereClause.true_, TableMap.countWhere_true] using hfull) h
 
 /-- **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a
 `begin` either commits, answers the form of the id drawn, which no upload of any member had, so
@@ -77,13 +71,15 @@ theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb
     (hroom : db.uploads.size < config.maxFiles) :
     (begin config who).wpResult (fun a db' =>
       ∃ id, a = .form id ∧ (∀ k u, db.uploads.get k = some u → u.id ≠ id) ∧
-        db'.uploads.get (who, id) = some { owner := who, id, state := .pending, begun_ms := Int64.ofNat m.now_ms } ∧
+        db'.uploads.get (who, id) =
+          some { owner := who, id, state := .pending, begun_ms := Int64.ofNat m.now_ms } ∧
         (∀ k, k ≠ (who, id) → db'.uploads.get k = db.uploads.get k) ∧
         db'.oauthStates = db.oauthStates)
       (fun e => e = .idTaken) m db := by
   unfold begin count
   db_wp
-  refine ⟨fun h => absurd hroom (Nat.not_lt.mpr (by simpa [WhereClause.true_, size_eq_count] using h)),
+  refine ⟨fun h => absurd hroom
+      (Nat.not_lt.mpr (by simpa [WhereClause.true_, TableMap.countWhere_true] using h)),
     fun _ id => ?_⟩
   by_cases hx : db.uploads.existsWhere (uploads.col.id.eq ⟨id⟩).eval = true
   · simp [hx]
@@ -165,21 +161,59 @@ theorem listed_stored (who : Member) (m : Moment) (db : ShelfDb) :
   | stored bytes => exact .inl ⟨bytes, rfl⟩
   | pending => exact .inr (by simpa [hs] using this)
 
-/-- **A sign-in state is claimed once.** Claiming a state that is stored commits, answers
-`false`, and leaves the database as it was; claiming one that is not answers `true` and stores
-it, leaving the uploads as they were. -/
+/-- **A sign-in state is claimed once.** On any database, claiming a state that is stored
+commits, answers `false`, and leaves the database as it was; claiming one that is not answers
+`true` and stores it, leaving the uploads as they were. -/
 theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : Int64) {m : Moment}
     {db : ShelfDb} :
     ((cmdHandler config).run (.claimOAuthState state expires_ms)).wpTotal (fun ok db' =>
       if db.oauthStates.contains state then ok = false ∧ db' = db
       else ok = true ∧ db'.oauthStates.get state = some { state, expires_ms } ∧
         db'.uploads = db.uploads) m db := by
-  show (Auth.Rows.OAuthStates.claim (E := ShelfError) ShelfDb.oauthStatesRef state expires_ms).wpTotal
-    _ m db
-  rw [Auth.Rows.OAuthStates.claim, TableRef.wpTotal_insert,
-    TableRef.clashes_eq_false_of_no_unique (by rfl)]
+  unfold cmdHandler
+  db_wp
   by_cases hc : db.oauthStates.contains state = true <;>
     simp [hc, TableMap.insert]
+
+/-- **A claimed state is refused on every later claim**: the library's
+`Auth.Rows.OAuthStates.claim_once` on the shelf's table. A claim that answers `true` found the
+state unclaimed and stored it, and any claim of it after that answers `false` and changes nothing. -/
+theorem claimOAuthState_replay (config : Config) (state : String) (expires_ms expires_ms' : Int64)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShelfDb}
+    (h : ((cmdHandler config).run (.claimOAuthState state expires_ms)).run m ids i db =
+      .ok (true, db', i')) :
+    db.oauthStates.contains state = false ∧
+    db'.oauthStates.get state = some { state, expires_ms } ∧
+    ((cmdHandler config).run (.claimOAuthState state expires_ms')).run m' ids' i₂ db' =
+      .ok (false, db', i₂) :=
+  Auth.Rows.OAuthStates.claim_once ShelfDb.oauthStatesRef (fun _ => rfl) state expires_ms expires_ms'
+    m m' ids ids' i i' i₂ h
+
+/-! ## Who is a member -/
+
+/-- **Who is a member**: an identity whose provider verified its email address, which an entry of
+`members` admits (`Admit.admits`), and no other. -/
+theorem admits_iff (members : List Admit) (who : OAuth.Identity) :
+    admits members who = true ↔ who.emailVerified = true ∧
+      ∃ email, who.email = some email ∧ ∃ a ∈ members, a.admits who email = true := by
+  unfold admits
+  cases who.email <;> simp
+
+/-- **A domain entry trusts only the domain's own accounts**: it admits an address only at that
+domain, and only from an account its provider says the domain administers (`hostedDomain`), so a
+personal account that kept a verified work address is not admitted, nor is any account of a
+provider that attests no domain. -/
+theorem domain_needs_attestation (domain : String) (who : OAuth.Identity) (email : String)
+    (h : (Admit.domain domain).admits who email = true) :
+    who.hostedDomain.map (·.toLower) = some domain ∧ atDomain email domain = true := by
+  simp only [Admit.admits, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.2, h.1⟩
+
+/-- **With no entry, no one is a member**: the shelf `setup` reads with `SHELF_MEMBERS` unset lets
+no one in. -/
+theorem admits_nil (who : OAuth.Identity) : admits [] who = false := by
+  unfold admits
+  cases who.email <;> simp
 
 /-! ## An id is one member's, and the shelf holds at most `maxFiles` -/
 
@@ -225,9 +259,9 @@ theorem cmd_preserves (config : Config) :
         (TableMap.get_some_iff_mem _ _ _).mpr hkv, by show (kv.2.id == ⟨id⟩) = true; simp [hid]⟩
     · have hup := TableMap.countWhere_upsert_le db.uploads (who, ⟨id⟩)
         { owner := who, id := ⟨id⟩, state := .pending, begun_ms := Int64.ofNat m.now_ms } (fun _ => true)
-      simp only [size_eq_count, ↓reduceIte] at hup
+      simp only [TableMap.countWhere_true, ↓reduceIte] at hup
       have hlt : db.uploads.size < config.maxFiles := by
-        simpa [WhereClause.true_, size_eq_count] using Nat.lt_of_not_le hroom
+        simpa [WhereClause.true_, TableMap.countWhere_true] using Nat.lt_of_not_le hroom
       exact Nat.le_trans hup hlt
   | seen who file head =>
     cases head with
@@ -241,7 +275,7 @@ theorem cmd_preserves (config : Config) :
         split
         · have hle := TableMap.countWhere_update_le db.uploads (who, file)
             (fun _ => { v with state := .stored bytes }) (fun _ => true) (fun _ _ => rfl)
-          simp only [TableMap.update, TableMap.updateReturning, hv, size_eq_count] at hle ⊢
+          simp only [TableMap.update, TableMap.updateReturning, hv, TableMap.countWhere_true] at hle ⊢
           have h := oneOwner_upsert hone (who, file) { v with state := .stored bytes } fun kv hkv hid =>
             hone ((who, file), v) ((TableMap.get_some_iff_mem _ _ _).mp hv) kv hkv hid
           exact ⟨fun _ => ⟨h, bounded_le hbound _ hle⟩, fun _ => ⟨h, bounded_le hbound _ hle⟩⟩
@@ -254,7 +288,7 @@ theorem cmd_preserves (config : Config) :
         bounded_le hbound _ (size_filter_le _ _ _)⟩
     exact ⟨fun _ => h, fun _ => h⟩
   | claimOAuthState state expires_ms =>
-    unfold cmdHandler Auth.Rows.OAuthStates.claim
+    unfold cmdHandler
     db_wp
     exact ⟨hone, hbound⟩
 
@@ -278,27 +312,49 @@ theorem prunePending_takes (cutoff_ms : Int64) {m : Moment} {db : ShelfDb} :
   unfold prunePending
   db_wp
   intro kv
-  simp only [TableMap.deleteWhere, List.mem_filter, WhereClause.and, pending]
+  have hpend : pending.eval kv.2 = (UploadState.bytes? kv.2.state).isNone := rfl
+  simp only [TableMap.deleteWhere, List.mem_filter, WhereClause.and, hpend]
   have hlt : (uploads.col.begun_ms.lt cutoff_ms).eval kv.2 = decide (kv.2.begun_ms < cutoff_ms) := rfl
   rw [hlt]
-  cases kv.2.state <;> simp
+  cases kv.2.state <;> simp [UploadState.bytes?]
+
+/-- **Pending uploads are pruned**: `writes` holds the prune of pending uploads (`prunePending`),
+kept `pendingRetention_ms`, which the pruner runs (`Lanes.Db.IO.Prune`). -/
+theorem writes_prunes_pending (config : Config) :
+    ∃ p ∈ (writes config).prunes,
+      p.retention_ms = pendingRetention_ms config ∧ p.run = prunePending :=
+  ⟨{ name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending },
+    by simp [writes], rfl, rfl⟩
 
 /-- **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each
-prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`), and
-`prunePending` takes off a pending upload begun before the cutoff (`prunePending_takes`). Every
-run of `prune.uploads` up to an upload's form's expiry and the grace after it
-(`Config.prune_grace_s`) has a cutoff that is not past the time the upload was begun, so it keeps
-the upload: an upload begun before its form expired has the grace to reach the store and be
-listed. -/
-theorem pendingPrune_spares (config : Config) (begun_ms now_ms : Nat)
-    (hnow : now_ms ≤ begun_ms + (config.upload_s.val + config.prune_grace_s) * 1000) :
-    ∀ p ∈ (writes config).prunes, p.name = "prune.uploads" → now_ms - p.retention_ms ≤ begun_ms := by
-  intro p hp hname
+prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`). Every
+such run up to an upload's form's expiry and the grace after it (`Config.upload_s`,
+`Config.prune_grace_s`) leaves the
+upload as it was, whichever prune it is: an upload begun before its form expired has the grace to
+reach the store and be listed. -/
+theorem pendingPrune_spares (config : Config) {k : Member × FileId} {u : Upload} {db : ShelfDb}
+    (m : Moment) (begun_ms now_ms : Nat) (hget : db.uploads.get k = some u)
+    (hbegun : u.begun_ms = Int64.ofNat begun_ms) (hsmall : begun_ms < 2 ^ 63)
+    (hnow : now_ms ≤ begun_ms + (config.upload_s.val + config.prune_grace_s.val) * 1000) :
+    ∀ p ∈ (writes config).prunes,
+      (p.run (Int64.ofNat (now_ms - p.retention_ms))).wpTotal
+        (fun _ db' => db'.uploads.get k = db.uploads.get k) m db := by
+  intro p hp
   simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hp
-  repeat' rcases hp with rfl | hp
-  all_goals first
-    | (simp only [pendingRetention_ms]; omega)
-    | simp [Auth.Rows.OAuthStates.pruneTask] at hname
+  rcases hp with rfl | rfl
+  · unfold Auth.Rows.OAuthStates.pruneTask
+    exact (Auth.Rows.OAuthStates.wpTotal_pruneBefore ShelfDb.oauthStatesRef _ _ _ _ _ m db).mpr rfl
+  · simp only [prunePending]
+    db_wp
+    have hcut : now_ms - pendingRetention_ms config ≤ begun_ms := by
+      simp only [pendingRetention_ms]; omega
+    have hkeep : ¬ u.begun_ms < Int64.ofNat (now_ms - pendingRetention_ms config) := by
+      rw [hbegun, Int64.lt_iff_toInt_lt, Int64.toInt_ofNat_of_lt hsmall,
+        Int64.toInt_ofNat_of_lt (by omega)]
+      omega
+    have hlt : (uploads.col.begun_ms.lt (Int64.ofNat (now_ms - pendingRetention_ms config))).eval u =
+        decide (u.begun_ms < Int64.ofNat (now_ms - pendingRetention_ms config)) := rfl
+    simp [hget, WhereClause.and, hlt, hkeep]
 
 /-- The empty database, which the shelf starts from, has no upload. -/
 theorem first_keeps (config : Config) : ShelfInv config ShelfDb.empty :=
@@ -317,7 +373,7 @@ theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv con
   all_goals first
     | exact prunePending_preserves config
     | intro cutoff m db hinv
-      unfold Auth.Rows.OAuthStates.pruneTask Auth.Rows.OAuthStates.pruneBefore
+      unfold Auth.Rows.OAuthStates.pruneTask
       db_wp
       exact hinv
 
