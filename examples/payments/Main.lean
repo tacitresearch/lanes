@@ -24,7 +24,7 @@ structure Setup where
   customer : Option String
 
 instance : Environment.Value Stripe.Name :=
-  .refine Stripe.Name.of? (·.val) "at most 200 characters, none a colon"
+  .refine Stripe.Name.of? (·.val) "a name of at most 200 characters with no colon"
 
 open Environment in
 def setup : Environment.Reader Setup := do

@@ -114,6 +114,9 @@ import Lanes.Proofs
 /-- info: 'Lanes.Environment.get_rules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.get_rules
 
+/-- info: 'Lanes.Environment.need_rules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.need_rules
+
 /-- info: 'Lanes.Environment.distinct_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.distinct_problems
 

@@ -177,6 +177,10 @@ def ruleTests : List (String × Bool) :=
         && (match read lock [("LOCK_S", "0")] with
           | .error ps => ps.map (·.render) == ["LOCK_S=\"0\": not at least 1"]
           | .ok _ => false)
+        && read (get "MAX" 3 (rules := [.atMost 5])) [("MAX", "5")] == .ok 5
+        && (match read (get "MAX" 3 (rules := [.atMost 5])) [("MAX", "6")] with
+          | .error ps => ps.map (·.render) == ["MAX=\"6\": not at most 5"]
+          | .ok _ => false)
         && read mem [("MEM", "8")] == .ok 8 && read mem [("MEM", "64")] == .ok 64
         && (read mem [("MEM", "7")]).toOption.isNone && (read mem [("MEM", "65")]).toOption.isNone),
     ("rules: a default that breaks a rule is a problem at every start",
@@ -199,6 +203,10 @@ def ruleTests : List (String × Bool) :=
       ((distinct [("A", bytes "x"), ("B", bytes "y"), ("C", none), ("D", none)]).run []).problems == []
         && (((distinct [("A", bytes "x"), ("B", bytes "y"), ("C", bytes "x")]).run []).problems.map (·.name))
           == ["C"]),
+    ("distinct: a name given once, or twice, says no empty rule and each other name once",
+      (describe (distinct [("A", none)])).isEmpty
+        && (((distinct [("A", none), ("A", none), ("B", none)]).run []).said
+          == [("A", "differs from B"), ("B", "differs from A")])),
     ("distinct: two required keys unset, or too short, are those problems alone, not a clash",
       let two : Reader Unit := do
         let a ← key "A_KEY"

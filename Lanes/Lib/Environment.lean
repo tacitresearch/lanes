@@ -29,10 +29,11 @@ variable's text and default, for a deploy's documentation or `--help`. `Environm
 
 What a value must be beyond its type is said, not hand-checked: a `Rule` on `get`, `need`, `opt`
 or `field` (`Rule.atLeast`, `Rule.within`) refuses a value or a default that breaks it
-(`get_rules`); `Value.refine` makes a type of an `ofString?`; `distinct` refuses two secrets of the
-same bytes without showing them (`distinct_problems`, `clashes_eq_nil`); `pairOrNeither` reads two
-variables set together or not at all (`pairOrNeither_ok`). Each rule is listed by `describe` with
-its variable (`Reader.says`), so `.env.example` says it.
+(`get_rules`, `need_rules`); `Value.refine` makes a type of an `ofString?`; `distinct` refuses
+two secrets of the same bytes, compared in constant time, without showing them
+(`distinct_problems`, `clashes_eq_nil`); `pairOrNeither` reads two variables set together or not
+at all (`pairOrNeither_ok`). Each rule is listed by `describe` with its variable (`Reader.says`),
+so `.env.example` says it.
 
 A problem found with a stand-in value in hand may be followed by others that the stand-in
 caused, where a later variable is read only because of an earlier one's value.
@@ -286,11 +287,7 @@ def get {α : Type} [Value α] (name : String) (default : α) (doc : String := "
 /-- The variable `name`, which must be set, kept to `rules`. -/
 def need {α : Type} [Value α] [Inhabited α] (name : String) (doc : String := "")
     (rules : List (Rule α) := []) : Reader α :=
-  .ask { name, doc, required := true, rules := rules.map (·.says) } fun
-    | none => .problem { name, why := .unset } (.pure default)
-    | some s => match Rule.parseWith Value.parse rules s with
-      | .ok a => .pure a
-      | .error why => .problem { name, why := .invalid s why } (.pure default)
+  return (← field { name, doc, required := true } Value.parse rules).getD default
 
 /-- The secret `name` if it is set. -/
 def secret? (name : String) (doc : String := "") : Reader (Option Secret) :=
@@ -338,11 +335,17 @@ def key? (name : String) (doc : String := "") : Reader (Option Hmac.Key) :=
 def key (name : String) (doc : String := "") : Reader Hmac.Key :=
   (secretBytes name doc).bind fun bytes => .pure (Hmac.Key.ofBytes bytes)
 
+/-- Whether two secrets are set to the same bytes, compared in constant time
+(`Bytes.sameReference`); unset is the same as nothing. -/
+def sameSecret : Option ByteArray → Option ByteArray → Bool
+  | some a, some b => Bytes.sameReference a b
+  | _, _ => false
+
 /-- Each secret of `secrets` set to the same bytes as one before it, with the first such one's
 name: names only. -/
 def clashes (secrets : List (String × Option ByteArray)) : List (String × String) :=
   secrets.zipIdx.filterMap fun ((name, b), i) =>
-    if b.isSome then ((secrets.take i).find? (·.2 == b)).map (name, ·.1) else none
+    if b.isSome then ((secrets.take i).find? (sameSecret ·.2 b)).map (name, ·.1) else none
 
 /-- A problem for each of `clashes` and then `next`. -/
 def problemsOf {α : Type} (clashed : List (String × String)) (next : Reader α) : Reader α :=
@@ -354,9 +357,11 @@ says which it repeats and never the bytes (`distinct_problems`); so a run of it 
 has every two set differ (`clashes_eq_nil`). Each says it differs from the others, for
 `describe`. -/
 def distinct (secrets : List (String × Option ByteArray)) : Reader Unit :=
-  let names := secrets.map (·.1)
+  let names := (secrets.map (·.1)).eraseDups
   names.foldr (fun name next =>
-    .says name s!"differs from {", ".intercalate (names.filter (· != name))}" next)
+    match names.filter (· != name) with
+    | [] => next
+    | others => .says name s!"differs from {", ".intercalate others}" next)
     (problemsOf (clashes secrets) (.pure ()))
 
 /-- The two variables read as `a` and `b`: both when both are set, none when neither is, and a
@@ -579,35 +584,55 @@ theorem field_rules {α : Type} (vars : Vars) (v : Var) (parse : String → Exce
       exact Rule.parseWith_holds parse rules s a' ha
     · simp at h
 
-/-- `field` with a default gives a value or a problem, never none. -/
-private theorem field_default_some {α : Type} (vars : Vars) (v : Var) (parse : String → Except String α)
-    (rules : List (Rule α)) (d : String) (hd : v.default = some d) :
+/-- `field` with a default, or required, gives a value or a problem, never none. -/
+private theorem field_some {α : Type} (vars : Vars) (v : Var) (parse : String → Except String α)
+    (rules : List (Rule α)) (hv : v.default.isSome ∨ v.required = true) :
     ((field v parse rules).run vars).outcome ≠ .ok none := by
   simp only [field, Reader.run_ask]
   split
-  · rename_i h; simp [hd] at h
+  · rename_i h
+    split
+    · simp
+    · rename_i hr
+      rcases hv with hd | hr'
+      · obtain ⟨d, hd'⟩ := Option.isSome_iff_exists.mp hd
+        rw [hd'] at h
+        cases hg : vars.get v.name <;> simp [hg, Option.orElse] at h
+      · simp_all
   · split <;> simp
 
-/-- A value `get` reads, from the environment or its default, keeps its rules. -/
-theorem get_rules {α : Type} [Value α] (vars : Vars) (name : String) (default : α) (doc : String)
-    (rules : List (Rule α)) (a : α) (h : ((get name default doc rules).run vars).outcome = .ok a) :
+/-- A value read by `field` with a default or required, then that value or `d`, keeps its rules. -/
+private theorem getD_rules {α : Type} (vars : Vars) (v : Var) (parse : String → Except String α)
+    (rules : List (Rule α)) (d : α) (hv : v.default.isSome ∨ v.required = true) (a : α)
+    (h : (((field v parse rules).bind fun o => .pure (o.getD d)).run vars).outcome = .ok a) :
     ∀ r ∈ rules, r.holds a = true := by
-  let fr := field (α := α) { name, doc, default := some (Value.text default) } Value.parse rules
-  obtain ⟨x, hx, hp, -, ho⟩ := Reader.run_bind vars fr (fun o => .pure (o.getD default))
-  have hb : ((fr.bind fun o => .pure (o.getD default)).run vars).outcome = .ok a := h
+  let fr := field v parse rules
+  obtain ⟨x, hx, hp, -, ho⟩ := Reader.run_bind vars fr (fun o => .pure (o.getD d))
   have hnil : (fr.run vars).problems = [] := by
-    have : ((fr.bind fun o => .pure (o.getD default)).run vars).problems = [] :=
-      (Reader.problems_eq_nil_iff _ _).mpr ⟨a, hb⟩
+    have : ((fr.bind fun o => .pure (o.getD d)).run vars).problems = [] :=
+      (Reader.problems_eq_nil_iff _ _).mpr ⟨a, h⟩
     rw [hp] at this
     exact List.append_eq_nil_iff.mp this |>.1
   obtain ⟨y, hy⟩ := (Reader.problems_eq_nil_iff _ _).mp hnil
   have hxy := hx y hy
   subst hxy
-  rw [ho hnil] at hb
-  simp only [Reader.run_pure, Except.ok.injEq] at hb
+  rw [ho hnil] at h
+  simp only [Reader.run_pure, Except.ok.injEq] at h
   cases x with
-  | none => exact absurd hy (field_default_some vars _ Value.parse rules _ rfl)
-  | some y => simp at hb; subst hb; exact field_rules vars _ Value.parse rules y hy
+  | none => exact absurd hy (field_some vars v parse rules hv)
+  | some y => simp at h; subst h; exact field_rules vars v parse rules y hy
+
+/-- A value `get` reads, from the environment or its default, keeps its rules. -/
+theorem get_rules {α : Type} [Value α] (vars : Vars) (name : String) (default : α) (doc : String)
+    (rules : List (Rule α)) (a : α) (h : ((get name default doc rules).run vars).outcome = .ok a) :
+    ∀ r ∈ rules, r.holds a = true :=
+  getD_rules vars _ Value.parse rules default (.inl rfl) a h
+
+/-- A value `need` reads keeps its rules. -/
+theorem need_rules {α : Type} [Value α] [Inhabited α] (vars : Vars) (name : String) (doc : String)
+    (rules : List (Rule α)) (a : α) (h : ((need name doc rules).run vars).outcome = .ok a) :
+    ∀ r ∈ rules, r.holds a = true :=
+  getD_rules vars _ Value.parse rules default (.inr rfl) a h
 
 private theorem problemsOf_run {α : Type} (vars : Vars) (clashed : List (String × String))
     (next : Reader α) :
@@ -621,13 +646,14 @@ private theorem problemsOf_run {α : Type} (vars : Vars) (clashed : List (String
     simp only [List.cons.injEq, true_and]
     exact ih
 
-private theorem says_problems {α : Type} (vars : Vars) (names : List String) (rule : String → String)
+private theorem fold_problems {α : Type} (vars : Vars) (names : List String)
+    (step : String → Reader α → Reader α)
+    (h : ∀ name next, ((step name next).run vars).problems = (next.run vars).problems)
     (next : Reader α) :
-    ((names.foldr (fun name next => .says name (rule name) next) next).run vars).problems =
-      (next.run vars).problems := by
+    ((names.foldr step next).run vars).problems = (next.run vars).problems := by
   induction names with
   | nil => rfl
-  | cons n ns ih => simp only [List.foldr_cons, Reader.run_says]; exact ih
+  | cons n ns ih => simp only [List.foldr_cons]; rw [h]; exact ih
 
 /-- `distinct`'s problems are its `clashes`, each named by the secret that repeats another, and
 saying which: no bytes. -/
@@ -635,22 +661,27 @@ theorem distinct_problems (vars : Vars) (secrets : List (String × Option ByteAr
     ((distinct secrets).run vars).problems = (clashes secrets).map (fun (name, first) =>
       { name, why := .refused s!"the same as {first}: they must differ" }) := by
   unfold distinct
-  rw [says_problems vars _ (fun name => s!"differs from {", ".intercalate
-    ((secrets.map (·.1)).filter (· != name))}"), problemsOf_run]
+  simp only
+  rw [fold_problems vars _ _ (fun name next => by split <;> simp only [Reader.run_says] <;> rfl),
+    problemsOf_run]
   simp
 
 /-- With no `clashes`, every two secrets set differ: a run of `distinct` with no problem
 (`distinct_problems`) has read no two the same. -/
 theorem clashes_eq_nil (secrets : List (String × Option ByteArray)) (h : clashes secrets = [])
     (i j : Nat) (hij : i < j) (hj : j < secrets.length) (hset : secrets[j].2.isSome = true) :
-    (secrets[i].2 == secrets[j].2) = false := by
+    secrets[i].2 ≠ secrets[j].2 := by
   unfold clashes at h
   have hmem : (secrets[j], j) ∈ secrets.zipIdx := List.mk_mem_zipIdx_iff_getElem?.mpr (by simp [hj])
   have hnone := List.filterMap_eq_nil_iff.mp h _ hmem
   simp only [hset, ite_true, Option.map_eq_none_iff, List.find?_eq_none] at hnone
   have hi : secrets[i] ∈ secrets.take j :=
     List.mem_iff_getElem.mpr ⟨i, by simp; omega, by simp⟩
-  simpa using hnone _ hi
+  intro heq
+  have := hnone _ hi
+  obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp hset
+  rw [heq, hx] at this
+  exact this ((Bytes.sameReference_iff x x).mpr rfl)
 
 /-- `pairOrNeither` gives no problem exactly when both or neither are set, and then both when
 both are. -/
