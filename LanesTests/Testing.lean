@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Testing
 import Lanes.Services.S3
 import Lanes.Services.S3.Testing
+import LanesTests.Migration
 
 /-!
 The test kit itself (`Lanes/Testing/`): what its fakes refuse, a form beyond its policy
@@ -326,9 +327,69 @@ def sessionTests : List (String × Bool) :=
         && text (Response.text "a note" 200) == "a note"
         && shows (Response.text "a note" 200) "note" && shows (some (Response.text "a note" 200)) "note") ]
 
+def edit : Route Int64 := .post ("notes" /> .int64 </ "edit")
+
+def routeTests : List (String × Bool) :=
+  let r := edit.formRequest 7 () [("body", "a b&c")] [("origin", "http://a.example")]
+  [ ("kit route: a form request is the route's, its fields encoded under their content type",
+      (edit.match? r).map (·.1) == some 7 && r.method == .post
+        && r.header? "content-type" == some "application/x-www-form-urlencoded"
+        && r.header? "origin" == some "http://a.example"
+        && parseForm ((String.fromUTF8? r.body).getD "") == [("body", "a b&c")]),
+    ("kit route: a form request keeps the content type its headers give, and adds none",
+      ((edit.formRequest 7 () [] [("Content-Type", "text/plain")]).headers.filter
+        (·.1.toLower == "content-type")) == [("Content-Type", "text/plain")]),
+    ("kit route: a request from htmx says so, and one not from htmx does not",
+      r.fromHtmx.isHtmx && !r.isHtmx && r.fromHtmx.body == r.body) ]
+
+def migrationTests : List (String × Bool) :=
+  open LanesTests.Migration in
+  [ ("kit migrations: the pinned migrations make the declared tables",
+      migrationsDeclare [notesFirst] NotesV1Db.schema
+        && migrationsDeclare [notesFirst, addStars] NotesV2Db.schema
+        && migrationsDeclare [notesFirst] (NotesV1Db.schema.map ({ · with live := true }))),
+    ("kit migrations: a table declared and not made, or made and not declared, or changed since, fails",
+      !migrationsDeclare [] NotesV1Db.schema && !migrationsDeclare [notesFirst] []
+        && !migrationsDeclare [notesFirst] NotesV2Db.schema
+        && !migrationsDeclare [notesFirst, .ofOps "0002_other.sql" [.createTable { notesV1 with name := "other" }]]
+          (NotesV1Db.schema ++ NotesV1Db.schema)
+        && !migrationsDeclare [notesFirst] (NotesV1Db.schema ++ NotesV1Db.schema)
+        && !migrationsDeclare [notesFirst, addStars] NotesV1Db.schema) ]
+
+def subscribed (handle : String) (cookie : List (String × String)) : Response :=
+  let r := (Live.SubResponse.subscribed handle 1).toHttpResponse 200
+  { r with headers := r.headers ++ cookie.map fun (k, v) => ("set-cookie", s!"{k}={v}; Path=/_lanes/live; HttpOnly") }
+
+def liveTests : List (String × Bool) :=
+  let made := Live.Sub.answered [("session", "s")] (subscribed "h1" [(Http.Live.subCookieName, "one")])
+  let again := made.bind fun sub => Live.Sub.answered sub.cookies (subscribed "h1" [(Http.Live.subCookieName, "two")])
+  let unset := again.bind fun sub => Live.Sub.answered sub.cookies (subscribed "h1" [])
+  let emptied := again.bind fun sub => Live.Sub.answered sub.cookies (subscribed "h1" [(Http.Live.subCookieName, "")])
+  let expired := again.bind fun sub => Live.Sub.answered sub.cookies
+    { (subscribed "h1" []) with headers := [("set-cookie", s!"{Http.Live.subCookieName}=two; Max-Age=0")] }
+  let req := Live.request "http://a.example" (.create (Live.watches ["t0", "t1"])) [("session", "s")]
+  [ ("kit live: a subscription request is a POST from the origin, with its cookies and its watches numbered",
+      req.method == .post && req.path == Http.Live.streamPath
+        && req.header? "origin" == some "http://a.example"
+        && req.header? "cookie" == some "session=s"
+        && ((String.fromUTF8? req.body).bind fun b => (Json.parse b >>= Http.Live.SubRequest.ofJson?).toOption)
+          == some (.create [{ id := 0, token := "t0" }, { id := 1, token := "t1" }])),
+    ("kit live: a subscription keeps its handle and cookies, and the server's newest live cookie",
+      made.map (·.handle) == some "h1"
+        && made.map (·.cookies) == some [("session", "s"), (Http.Live.subCookieName, "one")]
+        && again.map (·.cookies) == some [("session", "s"), (Http.Live.subCookieName, "two")]
+        && unset.map (·.cookies) == again.map (·.cookies)),
+    ("kit live: a live cookie the server clears, emptied or expired, is dropped",
+      emptied.map (·.cookies) == some [("session", "s")] && expired.map (·.cookies) == some [("session", "s")]),
+    ("kit live: an answer that subscribes nothing is no subscription",
+      (Live.Sub.answered [] ((Live.SubResponse.err "full" "conns_max").toHttpResponse 503)).isNone
+        && (Live.Sub.answered [] (Response.text "not json" 200)).isNone
+        && (Live.Sub.answered [] ((Live.SubResponse.subscribed "h1" 1).toHttpResponse 404)).isNone
+        && (Live.Sub.answered [] ((Live.SubResponse.closed "h1").toHttpResponse 200)).isNone) ]
+
 def tests : List (String × Bool) :=
   s3Tests ++ formTests ++ browserTests ++ httpTests ++ pageFormTests ++ providerTests
-    ++ runTests ++ sessionTests
+    ++ runTests ++ sessionTests ++ routeTests ++ migrationTests ++ liveTests
 
 /-- The browser against a site of `listen` that sets a cookie, clears it, and has a form. -/
 def live : Async (List (String × Bool)) := do
@@ -339,6 +400,7 @@ def live : Async (List (String × Bool)) := do
     match r.path with
     | ["set"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=1; Path=/")] }
     | ["clear"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=; Path=/; Max-Age=0")] }
+    | ["notes", "7", "edit"] => return { answer with body := ("edit " ++ text (some answer)).toUTF8 }
     | ["form"] => return json "<input name=\"csrf\" value=\"t&amp;1\">"
     | ["go"] => return { Response.redirect "/show" 302 with
         headers := [("location", "/show"), ("set-cookie", "r=1; Path=/")] }
@@ -378,6 +440,9 @@ def live : Async (List (String × Bool)) := do
   let tls ← Browser.new port "http://site.test" (secure := true)
   let _ ← tls.get ["secure"]
   let overTls ← tls.get ["show"]
+  let typed ← Browser.new port "http://site.test"
+  let sent ← typed.send edit 7 () [("a", "b c")]
+  let gotten ← typed.send (.get (.seg "show") : Route Unit) () ()
   server.close
   return [
     ("kit browser: no redirect is followed unless asked", status unfollowed == 302),
@@ -394,6 +459,8 @@ def live : Async (List (String × Bool)) := do
       text first == "false none none "
         && text kept == "true s=1 http://site.test a=b%20c"
         && text cleared == "false none none "),
+    ("kit browser: a typed route is sent as its method and path, a form only when it posts",
+      text sent == "edit true none http://site.test a=b%20c" && text gotten == "false none none "),
     ("kit browser: a cookie forgotten is not sent, and a form goes with the token its page carries",
       text forgotten == "false none none "
         && text submitted == "true none http://site.test csrf=t%261&x=y") ]

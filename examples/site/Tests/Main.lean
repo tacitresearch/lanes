@@ -5,7 +5,7 @@ import Site.Serve
 /-! `lake test`: proof & axiom gate, `Loopback.ofUnit` cookie/static/CSRF tests, live store-less `App.run` (`Db.Choice.none` with `[]` args), and `--export` static export tests. -/
 
 open Lanes Site
-open Lanes.Testing (text shows)
+open Lanes.Testing (text shows page)
 
 def testOrigin : String := "http://127.0.0.1"
 
@@ -26,6 +26,10 @@ def cookiePair (r : Http.Response) : String :=
 /-- The post the tests read, and a slug no post has. -/
 def lorem : Http.Slug := ⟨"lorem-ipsum", by decide⟩
 def nowhere : Http.Slug := ⟨"nowhere", by decide⟩
+
+/-- Whether the page `r` is in `theme`. -/
+def inTheme {α : Type} [Testing.Body α] (r : α) (theme : Web.Theme) : Bool :=
+  page r fun p => (p.elements "body").any (·.attr? "data-theme" == some theme.name)
 
 /-- `POST /theme` from `origin`, with `headers`. -/
 def postTheme (origin : String) (headers : List (String × String) := []) : Http.Request :=
@@ -51,8 +55,8 @@ def loopbackTests : List (String × Bool) :=
     let homeTampered ← fetch
       (Web.Routes.home.request () () [("cookie", "site_prefs=v2.0.9999999999.tampered")])
     return [ ("site loopback: GET / lists the posts in the light theme with security headers; GET /about answers",
-        homeLight.status == 200 && shows (text homeLight) "data-theme=\"light\""
-          && shows (text homeLight) "href=\"/posts/lorem-ipsum\""
+        homeLight.status == 200 && inTheme homeLight .light
+          && page homeLight (·.elements "a" |>.any (·.attr? "href" == some (Web.Routes.post.link lorem)))
           && homeLight.header? "x-content-type-options" == some "nosniff"
           && about.status == 200 && shows (text about) "About"),
       ("site loopback: GET /posts/<slug> renders the post, and an unknown slug answers 404",
@@ -66,9 +70,9 @@ def loopbackTests : List (String × Bool) :=
       ("site loopback: same-origin POST /theme sets AEAD v2 cookie, returns to the page it came from, and GET / reflects dark theme",
         toggled.status == 303 && toggled.header? "location" == some "/posts/lorem-ipsum"
           && toggledElsewhere.header? "location" == some "/" && savedCookie.startsWith "site_prefs=v2."
-          && homeDark.status == 200 && shows (text homeDark) "data-theme=\"dark\""),
+          && homeDark.status == 200 && inTheme homeDark .dark),
       ("site loopback: tampered cookie falls back cleanly to default light theme",
-        homeTampered.status == 200 && shows (text homeTampered) "data-theme=\"light\""),
+        homeTampered.status == 200 && inTheme homeTampered .light),
       ("site loopback: a theme whose cookie would pass Auth.box_max bytes, under a key id of 4000 digits, is refused 500 with no cookie",
         let longKeys : Auth.Keys := { current := ⟨10 ^ 4000, testKeys.current.key⟩ }
         let (_, refused) := (Http.Loopback.ofUnit (Web.router longKeys testOrigin)).send
@@ -92,9 +96,8 @@ def liveAndExportTests : IO (List (String × Bool)) := do
         let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () [("cookie", c)])
         let css ← Http.Client.fetch srv.port Web.stylesheet.request
         let ready ← Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
-        liveOkRef.set (home0.status == 200 && shows (text home0) "data-theme=\"light\""
-          && themed.status == 303 && home1.status == 200
-          && shows (text home1) "data-theme=\"dark\""
+        liveOkRef.set (home0.status == 200 && inTheme home0 .light
+          && themed.status == 303 && home1.status == 200 && inTheme home1 .dark
           && css.status == 200 && ready.status == 200)
         Lanes.block srv.stop } []
   let liveOk ← liveOkRef.get
@@ -126,15 +129,19 @@ def liveAndExportTests : IO (List (String × Bool)) := do
       written := written ++ [(file, body)]
     let shown := fun (file : List String) (needle : String) =>
       shows ((written.lookup file).getD "") needle
+    let read := fun (file : List String) (holds : Testing.Html.Page → Bool) =>
+      page ((written.lookup file).getD "") holds
     let files ← (← outDir.walkDir).filterM fun p => return !(← p.isDir)
     -- A second export into the same directory is refused, so no removed page lingers there.
     let again ← Serve.exportToDir outDir
     pure (code, again, parity,
       files.size == targets.length
-        && shown ["index.html"] "Sed ut perspiciatis" && !shown ["index.html"] "action=\"/theme\""
+        && shown ["index.html"] "Sed ut perspiciatis"
+        && read ["index.html"] (·.formFor? Web.Routes.theme () |>.isNone)
         && shown ["about", "index.html"] "About"
         && shown ["posts", "lorem-ipsum", "index.html"] "Duis aute irure"
-        && shown ["404.html"] "No post lives at this address" && !shown ["404.html"] "<form"
+        && shown ["404.html"] "No post lives at this address"
+        && read ["404.html"] (·.elements "form" |>.isEmpty)
         && shown ["style.css"] "data-theme=\"dark\"")
   finally
     IO.FS.removeDirAll tmpDir

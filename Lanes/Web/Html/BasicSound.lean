@@ -1282,4 +1282,53 @@ theorem safeUrl_scheme (url : String) {view : List Char} {scheme : String}
     · exact .inr ⟨hu ▸ rfl, about (hu ▸ rfl)⟩
   · exact .inr ⟨hb, about hb⟩
 
+/-! ## `lex` in linear time
+
+`Lexer.step` appends what it reads to all it has read, so `lex` written with it takes time
+quadratic in the page. What a step appends depends only on its mode (`Lexer.step_out`), so
+`lexFast` keeps the tokens newest first and reverses them once; `lex_eq_lexFast` makes it what
+compiled code runs, and the theorems above stay about `lex`. -/
+
+/-- A step appends to what was read, and what it appends depends only on the mode. -/
+theorem Lexer.step_out (l : Lexer) (c : Char) :
+    l.step c = ⟨(Lexer.step ⟨l.mode, []⟩ c).mode, l.out ++ (Lexer.step ⟨l.mode, []⟩ c).out⟩ := by
+  obtain ⟨m, out⟩ := l
+  cases m <;> simp only [Lexer.step] <;> (repeat' split) <;> simp
+
+/-- One step of `lexFast`: the mode, and the tokens read so far, newest first. -/
+def Lexer.stepRev (s : Lexer.Mode × List Token) (c : Char) : Lexer.Mode × List Token :=
+  let l := Lexer.step ⟨s.1, []⟩ c
+  (l.mode, l.out.reverse ++ s.2)
+
+/-- `lex`, with the tokens kept newest first and reversed once. -/
+def lexFast (page : String) : Option (List Token) :=
+  match page.toList.foldl Lexer.stepRev (.data, []) with
+  | (.data, rev) => some rev.reverse
+  | _ => none
+
+private theorem foldl_stepRev : ∀ (cs : List Char) (m : Lexer.Mode) (rev : List Token),
+    let r := cs.foldl Lexer.stepRev (m, rev)
+    let l := cs.foldl Lexer.step ⟨m, rev.reverse⟩
+    r.1 = l.mode ∧ r.2.reverse = l.out
+  | [], _, _ => by simp
+  | c :: cs, m, rev => by
+    simp only [List.foldl_cons]
+    rw [Lexer.step_out ⟨m, rev.reverse⟩ c]
+    have := foldl_stepRev cs (Lexer.step ⟨m, []⟩ c).mode ((Lexer.step ⟨m, []⟩ c).out.reverse ++ rev)
+    simpa [Lexer.stepRev, List.reverse_append] using this
+
+@[csimp] theorem lex_eq_lexFast : @lex = @lexFast := by
+  funext page
+  have h := foldl_stepRev page.toList .data []
+  simp only [List.reverse_nil] at h
+  unfold lex lexFast
+  obtain ⟨h1, h2⟩ := h
+  revert h1 h2
+  generalize page.toList.foldl Lexer.stepRev (.data, []) = r
+  generalize page.toList.foldl Lexer.step ⟨.data, []⟩ = l
+  obtain ⟨m, rev⟩ := r
+  obtain ⟨m', out⟩ := l
+  rintro (rfl : m = m') (rfl : rev.reverse = out)
+  cases m <;> rfl
+
 end Lanes.Html
