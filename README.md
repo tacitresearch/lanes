@@ -78,7 +78,26 @@ lake exe lanesReach --app . --receipt --write
 
 ## What it looks like
 
-In `examples/counter` (the app `lanes new` generates), a command is a pure `TxnM` transaction:
+**1. Fail-closed routes:** `Http.Endpoint.read` cannot write the database by type, `Http.Access`
+has no default (every route explicitly chooses `.required`, `.optional`, or `.anon`), handlers
+receive one typed record (`r.me`, `r.captures`, `r.params`, `r.env`), and the router handles auth,
+CSRF, `405`, and store faults (`503`/`504`):
+
+```lean
+def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
+  name := "api"
+  prefixSegs := ["api"]
+  auth := bearerAuth origin
+  defaultPolicy := some .api
+  endpoints := [
+    Http.Endpoint.read "get-profile" Routes.profile .required fun r => do
+      match ← Http.HandlerM.query (loadProfile r.me.user r.captures) with
+      | .ok p    => return Http.Response.ofJson p
+      | .error _ => return Http.Response.jsonError "no such profile" 404,
+    Http.Endpoint.write "create-post" Routes.createPost .required fun r => ... ]
+```
+
+**2. Pure transaction → millisecond counterexample → proof (`examples/counter`):**
 
 ```lean
 def increment (limit : Limit) : TxnM CounterDb CounterError Count := do
@@ -89,16 +108,6 @@ def increment (limit : Limit) : TxnM CounterDb CounterError Count := do
     return next
   else
     DbM.abort (.atLimit c.value limit)
-```
-
-Routes are pure values too — each names its access explicitly, and `.read` rules out writes by type:
-
-```lean
-endpoints := [
-  .read "home" Routes.home .anon fun r => home r.request,
-  .write "increment" Routes.increment .anon fun r => increment r.request,
-  .static "assets" [stylesheet, Hx.script]
-]
 ```
 
 Write `≤` instead of `<` and `Find.Db` catches it in milliseconds, shrinking to a minimal trace
