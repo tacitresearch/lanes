@@ -23,7 +23,7 @@ theorem router_405_on_wrong_method (config : Config) (req : Request)
   refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within
 `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that
@@ -128,8 +128,8 @@ theorem orderStatus_shows (config : Config) (db : ShopDb) (order : OrderId) :
   intro lb
   have hq : ∀ m, (statusQuery order).runQuery m db = .ok ((db.orders.get order).map (·.status)) :=
     fun m => by simp [statusQuery, Db.DbM.runQuery_map, Except.map]
-  simp only [lb, orderStatus, HandlerM.run_bind, HandlerM.run_total, Workflow.Of.bind,
-    Loopback.runProgram_query, Loopback.ofSchema]
-  cases h : db.orders.get order <;> simp [hq, h, Except.mapError, Said.order, Workflow.Of.bind]
+  simp only [lb, orderStatus, HandlerM.run_bind, HandlerM.run_total, Workflow.Of.query_bind,
+    Loopback.runProgram_query, Loopback.ofSchema_runQuery, Loopback.ofSchema_db]
+  cases h : db.orders.get order <;> simp [hq, h, Except.mapError, Said.order]
 
 end Shop.Web

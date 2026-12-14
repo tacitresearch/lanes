@@ -542,6 +542,24 @@ def EnqueueSpec.job {W : Type} (spec : EnqueueSpec W) : Job W :=
     status := .pending, attempts := 0, lease := 0,
     every_ms := spec.every_ms, created_at_ms := spec.created_at_ms }
 
+section
+variable {W : Type} (spec : EnqueueSpec W)
+/-- The job of `spec`, field by field: pending, under lease 0, never attempted. -/
+theorem EnqueueSpec.job_eq : spec.job =
+    { id := spec.id, key := spec.key, work := spec.work, due_ms := spec.due_ms,
+      status := .pending, attempts := 0, lease := 0,
+      every_ms := spec.every_ms, created_at_ms := spec.created_at_ms } := rfl
+@[simp] theorem EnqueueSpec.job_id : spec.job.id = spec.id := rfl
+@[simp] theorem EnqueueSpec.job_key : spec.job.key = spec.key := rfl
+@[simp] theorem EnqueueSpec.job_work : spec.job.work = spec.work := rfl
+@[simp] theorem EnqueueSpec.job_due_ms : spec.job.due_ms = spec.due_ms := rfl
+@[simp] theorem EnqueueSpec.job_status : spec.job.status = .pending := rfl
+@[simp] theorem EnqueueSpec.job_attempts : spec.job.attempts = 0 := rfl
+@[simp] theorem EnqueueSpec.job_lease : spec.job.lease = 0 := rfl
+@[simp] theorem EnqueueSpec.job_every_ms : spec.job.every_ms = spec.every_ms := rfl
+@[simp] theorem EnqueueSpec.job_created_at_ms : spec.job.created_at_ms = spec.created_at_ms := rfl
+end
+
 namespace Queue
 
 variable {Db W : Type} [DbState Db] (q : Queue Db W)

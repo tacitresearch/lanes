@@ -49,6 +49,12 @@ def Machine.toSpec {S L : Type} (m : Machine S L) : Lanes.Model.Spec S L where
   init s := s ∈ m.init
   Tr s l s' := (l, s') ∈ m.next s
 
+@[simp] theorem Machine.toSpec_init {S L : Type} (m : Machine S L) (s : S) :
+    m.toSpec.init s ↔ s ∈ m.init := Iff.rfl
+
+@[simp] theorem Machine.toSpec_Tr {S L : Type} (m : Machine S L) (s : S) (l : L) (s' : S) :
+    m.toSpec.Tr s l s' ↔ (l, s') ∈ m.next s := Iff.rfl
+
 /-- View an executable `Check.Machine` restricted to a state constraint as a `Lanes.Model.Spec`. -/
 def Machine.constrainedSpec {S L : Type} (m : Machine S L) (constraint : S → Bool) : Lanes.Model.Spec S L where
   init s := s ∈ m.init ∧ constraint s = true

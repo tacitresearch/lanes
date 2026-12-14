@@ -191,6 +191,11 @@ def Has  (db : S) (run : Run) (w : W) : Prop :=
   ∃ raw j, (q.ref.getMap db).get run.job = some raw ∧ q.decodeJobRow raw = some j ∧
     j.id = run.job ∧ j.work = w ∧ run.number ≤ j.runs ∧ (¬ 0 < j.every_ms → j.runs = run.number)
 
+theorem has_iff (db : S) (run : Run) (w : W) : q.Has db run w ↔
+    ∃ raw j, (q.ref.getMap db).get run.job = some raw ∧ q.decodeJobRow raw = some j ∧
+      j.id = run.job ∧ j.work = w ∧ run.number ≤ j.runs ∧ (¬ 0 < j.every_ms → j.runs = run.number) :=
+  Iff.rfl
+
 /-- A `DbM` transaction preserves `IdWell` and every `Has` job in `ref`. -/
 def Keeps {E α : Type} (t : TxnM S E α) : Prop :=
   ∀ m ids i db a db' i', q.IdWell db → t.run m ids i db = .ok (a, db', i') →

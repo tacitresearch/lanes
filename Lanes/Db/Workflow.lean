@@ -113,6 +113,13 @@ instance : Monad (Of Q Cmd Op E C A) where
   bind := bind
   map := map
 
+@[simp] theorem done_bind {R : Type r} {R' : Type r'} (a : R) (f : R → Of Q Cmd Op E C A R') :
+    (Of.done a : Of Q Cmd Op E C A R).bind f = f a := rfl
+@[simp] theorem query_bind {R : Type r} {R' : Type r'} {β : Type} (q : Q β) (k : Outcome E β → Of Q Cmd Op E C A R)
+    (f : R → Of Q Cmd Op E C A R') : (Of.query q k).bind f = .query q fun o => (k o).bind f := rfl
+@[simp] theorem txn_bind {R : Type r} {R' : Type r'} {β : Type} (c : Cmd β) (k : Outcome E β → Of Q Cmd Op E C A R)
+    (f : R → Of Q Cmd Op E C A R') : (Of.txn c k).bind f = .txn c fun o => (k o).bind f := rfl
+
 theorem bind_done {R : Type r} (p : Of Q Cmd Op E C A R) : p.bind .done = p := by
   induction p with
   | done => rfl

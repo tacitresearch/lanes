@@ -125,11 +125,11 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
     refine charges.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
     intro jNew rNew _ hcon
     db_wp [charges_ref]
-    rw [TableMap.insert_of_get_none (by simpa [TableMap.contains] using hcon)]
+    rw [TableMap.insert_of_get_none (by simpa [TableMap.contains_eq_isSome] using hcon)]
     have hgetChNone : db.charges.get order.val = none := by
       cases hg : db.charges.get order.val with
       | none => rfl
-      | some _ => simp [TableMap.contains, hg] at hcon
+      | some _ => simp [TableMap.contains_eq_isSome, hg] at hcon
     refine ⟨⟨allKeyed_iff.mpr ?_, charged_iff.mpr ?_, ordersKeyed_iff.mpr ?_⟩, ?_, ?_⟩
     · intro id r hg
       rw [TableMap.get_upsert] at hg
@@ -346,7 +346,7 @@ theorem first_keeps : ShopInv ShopDb.empty :=
 at that run. -/
 theorem has_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge) :
     charges.Has db run work ↔ HasCharge run work db := by
-  simp only [Queue.Has, HasCharge, charges_ref]
+  simp only [Queue.has_iff, HasCharge, charges_ref]
   constructor
   · rintro ⟨raw, j, hget, hdec, hid, hwork, -, honce⟩
     have hev := ((allKeyed_iff.mp hK _ raw hget).2 j hdec).1.2

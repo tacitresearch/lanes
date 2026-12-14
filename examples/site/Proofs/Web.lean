@@ -42,7 +42,7 @@ theorem router_405_on_wrong_method (s : Settings) (req : Request)
   refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
 `prefs`. -/
