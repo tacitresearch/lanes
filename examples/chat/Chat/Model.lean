@@ -88,7 +88,7 @@ def refusals (config : Config) : List (Check.Property State) :=
     .sometimes "a line past line_max is refused" (answered · tooLong 422),
     .always "a refused line is not stored" fun s => !holds s twoLines && !holds s tooLong,
     .sometimes "a full room deletes its oldest line" fun s =>
-      holds s "yo" && holds s "hey" && !holds s "hi" ]
+      settled s && answered s "hi" 303 && holds s "yo" && holds s "hey" && !holds s "hi" ]
 
 /-! ## The windows' live lines -/
 

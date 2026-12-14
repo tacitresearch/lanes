@@ -17,9 +17,7 @@ def testOrigin : String := "http://127.0.0.1:8080"
 
 /-- The request a window sends: a say is the form posted without htmx from `testOrigin`. -/
 def Ask.request : Ask → Http.Request
-  | .say text => Web.Routes.say.request () ()
-      [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
-      (Http.encodeForm [("line", text)]).toUTF8
+  | .say text => Web.Routes.say.formRequest () () [("line", text)] [("origin", testOrigin)]
   | .watch _ => Web.Routes.home.request () ()
 
 /-- What the model check runs: two lines and one on two lines said, and a read of the page, with

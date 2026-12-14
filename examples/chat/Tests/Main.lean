@@ -1,5 +1,4 @@
-import Chat.Migrations
-import Chat.Web
+import Chat.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Services.Sqlite
@@ -21,24 +20,28 @@ open Chat.ServiceTests (config testOrigin)
 /-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
 def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
 
-/-- `Web.router` served from `store` on `server`, its live queries signed with `keys` and told
-of commits by `announcements`; ready once it returns. -/
+/-- What `Main` would read in the tests' environment: the room the tests check, on `testOrigin`. -/
+def testSetup : Setup :=
+  { env := { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 10000
+             database := none, liveKey := none }
+    config }
+
+/-- `Serve.app testSetup`, what `Main` serves, served from `store` on `server`, its live queries
+signed with `keys` and told of commits by `announcements`; ready once it returns. -/
 def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
     (announcements : Db.Announcements) (server : Http.ServerConfig) : IO Http.Running :=
-  App.start (writes config) (Web.router testOrigin) store server
+  let app := Serve.app testSetup
+  App.start app.writes (app.router testOrigin) store server
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
-/-- A browser's post of the form, without htmx. -/
-def formHeaders : List (String × String) :=
-  [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
+/-- A browser's post of the form, without htmx, with `headers`: the page's origin unless given. -/
+def formPost (fields : List (String × String))
+    (headers : List (String × String) := [("origin", testOrigin)]) : Http.Request :=
+  Web.Routes.say.formRequest () () fields headers
 
-/-- `POST /say` of the form's `fields`. -/
-def formPost (fields : List (String × String)) (headers := formHeaders) : Http.Request :=
-  Web.Routes.say.request () () headers (Http.encodeForm fields).toUTF8
-
-/-- `POST /say` of the form's `fields` by htmx. -/
+/-- The same post by htmx. -/
 def htmxPost (fields : List (String × String)) : Http.Request :=
-  formPost fields (formHeaders ++ [("hx-request", "true")])
+  (formPost fields).fromHtmx
 
 /-- `GET /`, the page. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
@@ -72,7 +75,7 @@ def front : List (String × Bool) :=
     let missingFormField ← fetch (formPost [])
     let longBad ← fetch (formPost [("line", String.ofList (List.replicate (line_max + 1) 'x'))])
     let multiBad ← fetch (formPost [("line", "a\nb")])
-    let noOrigin ← fetch (formPost [("line", "cross")] [("content-type", "application/x-www-form-urlencoded")])
+    let noOrigin ← fetch (formPost [("line", "cross")] [])
     let htmxReadsFail ← peek fun lb =>
       ({ lb with runQuery := fun _ _ _ => .failed .unavailable }.send (htmxPost [("line", "")])).2
     let missing ← fetch { method := .get, path := ["missing"] }
@@ -83,7 +86,7 @@ def front : List (String × Bool) :=
     let kept ← peek fun lb => lb.db
     let rendered := (LinesView [lineAt 1 "a", lineAt 2 "<b>"]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
-          (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
+          Testing.migrationsDeclare migrations ChatDb.schema),
         ("chat: GET / server-renders its lines in a live region on the page itself, loads live.js, and sends default security headers",
           home0.status == 200
             && page home0 (fun p =>
@@ -154,42 +157,13 @@ def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two byt
 def say (port : UInt16) (s : String) : IO Http.Response :=
   Http.Client.fetch port (formPost [("line", s)])
 
-def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response :=
-  Http.Client.fetch port {
-    method := .post
-    path := Http.Live.streamPath
-    headers := [("origin", testOrigin), ("content-type", "application/json")]
-    body := req.toJson.compress.toUTF8
-  }
-
-def parseSubHandle (r : Http.Response) : String :=
-  match (String.fromUTF8? r.body).bind fun s =>
-    match Json.parse s with
-    | .ok j => (Http.Live.SubResponse.ofJson? j).toOption
-    | .error _ => none with
-  | some (.subscribed h _ _ _) => h
-  | _ => ""
-
 /-- On `a`'s port a line is said once a stream on `b`'s port watches the page: whether the stream
 was told it changed, and whether `b`'s page immediately shows the line after. -/
 def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
   let first ← Http.Client.fetch b getHome
-  let token := (first.header? Http.Live.tokenHeader).getD ""
-  let subRes ← postLiveSub b (.create [{ id := 0, token }])
-  let setCookie := (subRes.header? "set-cookie").getD ""
-  let cookiePair := (setCookie.splitOn ";").headD ""
-  let subHandle := parseSubHandle subRes
-  if subHandle.isEmpty then return (false, false)
-  let said ← IO.mkRef false
-  let events ← Http.Client.events b
-    { method := .get, path := Http.Live.streamPath
-      query := [("sub", subHandle)]
-      headers := [("cookie", cookiePair)] }
-    (fun es => es.any (·.event == some "changed")) (timeout_ms := 5000)
-    (onEvent := fun e => do
-      if e.event == some "watching" && !(← said.get) then
-        said.set true
-        discard <| say a s)
+  let some token := first.header? Http.Live.tokenHeader | return (false, false)
+  let some sub ← Testing.Live.subscribe b testOrigin [token] | return (false, false)
+  let events ← sub.watch b (discard <| say a s)
   let told := events.any (·.event == some "changed")
   let shown := showsLine (← Http.Client.fetch b getHome) s
   return (told, shown)

@@ -73,6 +73,15 @@ MUTANTS = [
      "    else none", "    else some ⟨1, by decide⟩"),
     ("chat say: a full room does not delete its oldest line", "examples/chat/Chat/Domain.lean",
      "      ChatDb.linesRef.delete_ oldest.id", "      ChatDb.linesRef.delete_ id"),
+    ("chat say: the delete takes the newest line, not the oldest", "examples/chat/Chat/Domain.lean",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1 then"),
+    ("chat line: an empty line is a line", "examples/chat/Chat/Schema.lean",
+     'def ValidText (s : String) : Prop :=\n  s ≠ "" ∧ s.utf8ByteSize ≤ line_max ∧ s.contains \'\\n\' = false ∧ s.contains \'\\x00\' = false\n  deriving Decidable\n\n/-- A line\'s text, valid by its type: what the form\'s field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hempty : text = "" then .error .empty\n  else if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains \'\\n\' = false then\n      if hnul : text.contains \'\\x00\' = false then .ok ⟨text, hempty, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong',
+     "def ValidText (s : String) : Prop :=\n  s.utf8ByteSize ≤ line_max ∧ s.contains '\\n' = false ∧ s.contains '\\x00' = false\n  deriving Decidable\n\n/-- A line's text, valid by its type: what the form's field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains '\\n' = false then\n      if hnul : text.contains '\\x00' = false then .ok ⟨text, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong"),
+    ("chat web: two routes answer one request", "examples/chat/Chat/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
     ("chat web: a post from another origin is not refused", "examples/chat/Chat/Web.lean",
      "  auth := { origin := some origin }",
      "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
@@ -437,6 +446,9 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "chat line: an empty line is a line":
+        "`Line` is the guarantee: with `ValidText` and `Line.parse` weakened together, every theorem "
+        "still holds of the weaker `Valid`; the Loopback test asks the empty line refused `422`",
     "chat web: a line said to htmx reloads the page":
         "which answer a said line gets is a view's markup and a header, which no theorem states: "
         "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",

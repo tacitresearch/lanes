@@ -47,8 +47,11 @@ them, printed by `lake exe chat --env-example`.
 
 ## What is proved
 
-Each is gated in `Proofs/Axioms.lean`, and each has a mutant in `scripts/app_mutants.py` that
-stops it building.
+Each is gated in `Proofs/Axioms.lean`. `python3 scripts/app_mutants.py chat` (from the
+repository's root) breaks each of the room's own with a mutant of the code it is about;
+`Chat.valid_always`, `valid_served` and `valid_live` stop building with `cmd_preserves`, which they
+apply. The empty start `Chat.first_keeps` and `Chat.parse_ok` have none: a parse that answers
+another text, or an empty one, does not compile against `Line`.
 
 - `Chat.cmd_preserves`: every command keeps the room `Valid`: every stored line is valid text
   under its own id, and there are at most `config.kept`.
@@ -59,8 +62,9 @@ stops it building.
   lost announcements). `Proofs/Checked.lean` applies them to the runs `lake test` checks
   (`Chat.ServiceTests.checked`).
 - `Chat.say_above`: a line said is stored under its id, above every other line's id.
-- `Chat.say_commits`: while an id is left, `say` commits and answers the line with the next id
-  and the text given.
+- `Chat.say_commits`: in a `Valid` room, while an id is left, `say` commits, answers the line with
+  the next id and the text given, and stores it there; every other line keeps its row, but for
+  the oldest, deleted when the room held `config.kept`.
 - `Chat.say_refused_full`: when the latest line has the greatest `Int64`, `say` aborts with
   `full` and commits nothing, rather than wrap around.
 - `Chat.migration_0002_keeps`: migration `0002` keeps every stored line's valid text and puts it
