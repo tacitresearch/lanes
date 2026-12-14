@@ -211,7 +211,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
       password := { cost := { ops := 1, mem_kib := 8 }, pepper := "pepper".toUTF8 }
       origin, secure := false }
   let srv ← App.start (writes config) (Web.router config settings)
-    (mem.store RookeryDb RookeryError liveTables)
+    (mem.store RookeryDb RookeryError RookeryDb.schema.liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
     (Serve.routerOptions config settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })

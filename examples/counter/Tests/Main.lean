@@ -127,7 +127,7 @@ def loopback : List (String × Bool) :=
 
 /-! ## Live `Site.serve` on Memory -/
 
-def liveTables : List String := (CounterDb.schema.filter (·.live)).map (·.name)
+def liveTables : List String := CounterDb.schema.liveTables
 def postgresMigrations : List (String × String) := Db.Migration.postgresFiles migrations
 def sqliteMigrations : List (String × String) := Db.Migration.sqliteFiles migrations
 

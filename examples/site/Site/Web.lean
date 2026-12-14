@@ -43,7 +43,7 @@ def writePrefsCookie (keys : Auth.Keys) (origin : String) (now_s : Nat)
       value := token
       maxAge_s := some prefsTtl_s
       httpOnly := true
-      secure := origin.startsWith "https://"
+      secure := Http.Origin.isSecure origin
       sameSite := .lax
     }
   | none => .text "preferences too large\n" 500

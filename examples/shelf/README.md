@@ -72,7 +72,7 @@ Read once at start by `setup`, from the process's environment and `.env`, where 
   - `Shelf.only_uploader_deletes` — no command changes an upload row of a member it is not made as (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
   - `Shelf.commands_as_caller` — every command the shelf's own routes issue (all but the sign-in's) for a request signed in as a member is made as that member (`ShelfCmd.OnlyAs`): the member `only_uploader_deletes` speaks of is the caller, not one the request names.
   - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
-  - `Shelf.keyed_always` — every reachable SQL state under `Shelf.writes` keeps every upload row indexed under `(owner, id)`.
+  - `Shelf.keyed_always` — every upload row is keyed by `(owner, id)` in every stored state, so in every state `Shelf.writes` reaches. It is a fact of every stored table (`Lanes.Db.TableRef.keyed_of_stores`), not of shelf's commands.
   - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which no upload of any member held, so the file it names in the bucket (`files/<id>`) is no other upload's, and answers that id's form, or aborts because the id is taken.
   - `Shelf.seen_lists`, `Shelf.seen_unknown` — a `seen` stores the size the store gave on the member's upload and answers `listed`; for an id the member has no upload under it answers `notSeen` and writes nothing.
   - `Shelf.delete_removes`, `Shelf.delete_refused` — a `delete` removes the member's upload and answers `deleted`; for an id the member has no upload under it answers `refused` with every upload as it was.

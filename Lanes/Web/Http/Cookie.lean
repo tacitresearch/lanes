@@ -142,6 +142,12 @@ def bodyWithin (r : Request) (limit : Nat) : Bool :=
 
 end Request
 
+/-- Whether the public origin `origin` (`scheme://host[:port]`, as `LANES_ORIGIN` sets it and
+`App.publicOrigin` gives it) is served over HTTPS: the one test of it, for a cookie's `Secure` and
+its name (`hostCookie`). A scheme is read in any case (RFC 3986, 3.1), so `HTTPS://` is secure. -/
+def Origin.isSecure (origin : String) : Bool :=
+  (origin.take 8).toString.toLower == "https://"
+
 /-- A cookie's name, with the `__Host-` prefix when the cookie is `Secure`: a browser then keeps
 it only if it was set over HTTPS with `Path=/` and no `Domain`, so no subdomain and no page over
 plain HTTP can set it in its place. Over plain HTTP, for a test, a browser would drop a cookie of

@@ -459,7 +459,9 @@ def liftTests : List (String × Bool) := [
     `return` takes a term-level `if` on the next line",
     liftLines "  let m := x &&& (← y)\n  let n := x ||| (← y)\n" == []
       && liftLines "  let v := a <|> (← b)\n" == [1]
-      && liftLines "  return\n    if c then 0 else (← a)\n" == [2]),
+      && liftLines "  return\n    if c then 0 else (← a)\n" == [2]
+      && liftLines "def f : IO Nat :=\n  match o with\n  | some n => return n\n  | none => return (← eff)\n"
+        == []),
   ("eager-lift: `(←` in a string or a comment is not code",
     liftLines "  let s := a && \"(← b)\" == t -- c && (← d)\n" == []
       && liftLines "  /- a && (← b) -/ pure ()\n" == [])]

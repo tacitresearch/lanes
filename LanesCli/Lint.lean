@@ -1699,7 +1699,8 @@ def liftGuarded (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Bool :=
         return (liftIfOf toks indents j).any (liftTermAt toks indents (k + 1))
       else if t == "=>" then
         return (liftMatchOf toks indents j).any (liftTermAt toks indents (k + 1))
-      if ["do", "←", "<-", "fun", "λ"].contains t then return false
+      -- `return` starts a statement, or, as a term, a `do` of its own (`do return …`).
+      if ["do", "←", "<-", "fun", "λ", "return"].contains t then return false
       else if [",", ":=", "|", ";", "with"].contains t then sibling := true
   return false
 

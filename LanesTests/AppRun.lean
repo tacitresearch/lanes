@@ -63,7 +63,7 @@ def origin : String := "http://127.0.0.1"
 
 def env (database : Option Secret := none) : App.EnvConfig :=
   { host := "127.0.0.1", origin := some origin, idle_ms := 10000, drain_ms := 1000, database,
-    liveKey := none }
+    liveKey := none, uses := .live }
 
 def originOf (env : App.EnvConfig) (args : List String) : Except String String :=
   App.publicOrigin App.serverConfig env args
@@ -135,7 +135,7 @@ def onPostgres : IO (List (String × Bool)) :=
       let db ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := files }
       try (db.prepareSchema schema liveTables).block
       finally Lanes.block db.close
-    let liveTables := (ItemDb.schema.filter (·.live)).map (·.name)
+    let liveTables := ItemDb.schema.liveTables
     let starts ← [0, 1].mapM fun _ => IO.asTask (prepare ItemDb.schema liveTables)
     let prepared ← starts.mapM fun t => (IO.wait t : IO _)
     let announced ← (Postgres.Database.once pg do
