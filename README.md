@@ -298,6 +298,7 @@ lake exe my-app --env-example > .env.example         # after the variables read 
 | Document | Contents |
 | :--- | :--- |
 | `docs/APP_LAYOUT.md` | An application's files: its slots, what each may import, and the examples' layouts |
+| `docs/ROUTES.md` | Typed routes: paths that read like their URLs, captures by name, query parameters |
 | `docs/FORMS.md` | The `Form` component, its CSRF field, and htmx |
 | `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
 | `TRUST.md` | One ledger: how strong each status is, the line-counted unproved code and assumptions, and every claim and limit |
