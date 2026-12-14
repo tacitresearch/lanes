@@ -50,31 +50,24 @@ Commands (the top-level write transactions):
       req.sameOrigin s.origin = false →
         Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router s) req) = true
   ```
-- `Site.Web.home_renders`: Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200` and renders `HomePage` for those preferences.
+- `Site.Web.home_shows`: **The home page is in the theme the reader's cookie carries**: the router mounts the home endpoint that answers each request with its page in the preferences `readPrefs` reads from it, and to a request with a cookie the site sealed for `prefs`, not yet expired, that page is the home page rendered for `prefs`, answered `200`.
   ```lean
-  ∀ (s : Site.Web.Settings) (req : Lanes.Http.Request) (prefs : Site.Web.SessionPrefs),
-    req.method = Lanes.Http.Method.get →
-      req.path = [] →
-        req.query = [] →
-          req.arrived_ms = 0 →
-            ∀ {token : String},
-              Site.Web.prefsBox.box s.keys
-                    ((Lanes.Http.Loopback.ofUnit (Site.Web.router s)).now_ms Empty Empty / 1000 +
-                      Site.Web.prefsTtl_s)
-                    prefs =
-                  some token →
-                (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router s);
-                  (Lanes.Http.Router.prepareRequest
-                          { method := req.method, path := req.path, query := req.query,
-                            headers := req.headers, body := req.body,
-                            arrived_ms := lb.now_ms Empty Empty, peerAddr := req.peerAddr,
-                            parsedMultipart := req.parsedMultipart }).cookie?
-                      (Site.Web.prefsCookieName s.secure) =
-                    some token) →
-                  have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router s);
-                  (lb.send req).snd.status = 200 ∧
-                    (lb.send req).snd.body =
-                      (Site.Web.HomePage prefs Site.Web.Host.server).document.toUTF8
+  ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
+    {prefs : Site.Web.SessionPrefs} {token : String},
+    Site.Web.prefsBox.box s.keys exp prefs = some token →
+      now_s < exp →
+        req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
+          (Site.Web.subRouter s).mountEndpoint
+                (Lanes.Http.Endpoint.read "home" Site.Web.Routes.home Lanes.Http.Access.anon
+                  (fun r ↦
+                    pure
+                      (Site.Web.Here.response (Site.Web.readPrefs s r.arrived_s (r.request Unit))
+                        Site.Web.Host.server Site.Web.Here.home))
+                  none ⋯) ∈
+              Lanes.Http.Router.endpoints (Site.Web.router s) ∧
+            Site.Web.Here.response (Site.Web.readPrefs s now_s req) Site.Web.Host.server
+                Site.Web.Here.home =
+              Lanes.Http.Response.html (Site.Web.HomePage prefs Site.Web.Host.server).document
   ```
 - `Site.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without running a handler.
   ```lean
@@ -86,17 +79,23 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back to the page its form names.
+- `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, and a token for the other theme that fits a cookie (`hnext`), the handler answers the redirect back to the page its form names with a cookie of the site's name, which a later request carrying it, before it expires, reads as the other theme.
   ```lean
   ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
-    {prefs : Site.Web.SessionPrefs} {token : String},
+    {prefs : Site.Web.SessionPrefs} {token next : String},
     Site.Web.prefsBox.box s.keys exp prefs = some token →
       now_s < exp →
         req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
-          Site.Web.theme s now_s req =
-            Site.Web.writePrefsCookie s now_s { theme := prefs.theme.toggle }
-              (Site.Web.Here.redirect req
-                ((Lanes.Form.run Site.Web.backForm req).toOption.getD Site.Web.Here.home))
+          Site.Web.prefsBox.box s.keys (now_s + Site.Web.prefsTtl_s) { theme := prefs.theme.toggle } =
+              some next →
+            ∃ c,
+              Site.Web.theme s now_s req =
+                  (Site.Web.Here.redirect req (Site.Web.backOf req)).setCookie c ∧
+                c.name = Site.Web.prefsCookieName s.secure ∧
+                  ∀ (later : Nat) (req' : Lanes.Http.Request),
+                    later < now_s + Site.Web.prefsTtl_s →
+                      req'.cookie? c.name = some c.value →
+                        Site.Web.readPrefs s later req' = { theme := prefs.theme.toggle }
   ```
 
 ## 5. The propositions those statements name

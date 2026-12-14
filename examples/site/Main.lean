@@ -16,4 +16,4 @@ def main : List String → IO UInt32
     return 2
   | args => do
     let s ← Environment.load setup "site" args
-    App.run (Serve.app s (← App.keyOrFresh "site" "SITE_COOKIE_KEY" s.cookieKey)) args
+    App.run (Serve.app s (← Serve.freshKey s)) args

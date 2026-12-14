@@ -4,6 +4,7 @@
 lake build --wfail
 lake test
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
+lake exe check find
 lake exe lanes dev
 lake exe lanes routes
 lake exe chat --memory 8080
