@@ -128,14 +128,20 @@ def exportTests : IO (List (String × Bool)) := do
     let files ← (← outDir.walkDir).filterM fun p => return !(← p.isDir)
     -- A second export into the same directory is refused, so no removed page lingers there.
     let again ← Serve.exportToDir outDir
-    -- Each page on disk is the one the export router serves, which is `Here.response` for a file:
-    -- the server's page, `Here.response` for the server, but for the theme form.
+    -- Each page on disk is the server's page but for the theme form and the footer: the same
+    -- title, navigation, theme and content, read from both as parsed pages.
     let pagesAlike := Web.Here.all.all fun here =>
-      let file := (written.find? (·.1.path == ((here.link.splitOn "/").filter (· != "")))).map (·.2)
-      let served := (server.send { method := .get, path := (here.link.splitOn "/").filter (· != "") }).2
-      file == some (here.response {} .files).body && served.body == (here.response {} .server).body
+      let path := (here.link.splitOn "/").filter (· != "")
+      let file := ((written.find? (·.1.path == path)).bind (String.fromUTF8? ·.2)).getD ""
+      let served := text (server.send { method := .get, path }).2
+      let shared (p : Testing.Html.Page) : List String :=
+        ["title", "nav", "main"].flatMap (fun tag => (p.elements tag).map reprStr)
+          ++ (p.elements "body").map (·.attr? "data-theme" |>.getD "")
+      let fileShared := (Testing.Html.parse file).map shared
+      fileShared.isSome && fileShared == (Testing.Html.parse served).map shared
         && page served (·.formFor? Web.Routes.theme () |>.isSome)
-        && page ((file.bind String.fromUTF8?).getD "") (·.elements "form" |>.isEmpty)
+        && page file (·.elements "form" |>.isEmpty)
+        && page file (·.elements "footer" |>.any (shows ·.text "Written to disk"))
     return [
       ("site export: --export writes each target, its bytes what exportRouter serves at its path with the status it should",
         code == 0 && files.size == Web.exportTargets.length

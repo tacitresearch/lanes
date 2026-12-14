@@ -24,7 +24,7 @@ DATABASE_URL=sqlite:counter.db lake exe counter 8080
 
 | Variable | Default | What it is |
 | --- | --- | --- |
-| `COUNTER_LIMIT` | `1000` | The most the count reaches: an increment at it is refused. A whole number below 2^63. |
+| `COUNTER_LIMIT` | `1000` | The most the count reaches: an increment at it is refused. A whole number below 2^63. Lowered below a count already stored, it leaves that count above it and refuses every increment: the theorems start from an empty database under one limit. |
 
 `lake exe counter --env-example` prints them all (`.env.example`); a copy filled in as `.env` is
 read beside the process's environment, where the process wins.
