@@ -76,8 +76,10 @@ MUTANTS = [
     ("chat web: a post from another origin is not refused", "examples/chat/Chat/Web.lean",
      "  auth := { origin := some origin }",
      "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
-    ("chat web: the form is said with another method", "examples/chat/Chat/Web.lean",
-     "def say : Route Unit := .post (.seg \"say\")", "def say : Route Unit := .put (.seg \"say\")"),
+    ("chat web: a wrong method is answered 404", "examples/chat/Chat/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
     ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
      "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
     ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",

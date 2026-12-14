@@ -12,6 +12,8 @@ Verifies end-to-end in a real browser against a live Lanes HTTP server:
 5. The page's form, by htmx: a refused line is swapped in with its error beside the field, and a
    line said is answered with an empty form while the live region shows it.
 6. On SQLite, a page open while the server restarts takes the restarted server's first answer.
+7. On the library's fixture (`lanesLiveFixture`), an element on a fragment route takes the
+   fragment whole without a reload.
 
 Usage:
     python3 scripts/live_browser_test.py [path/to/chat-binary]
@@ -34,6 +36,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BIN = os.path.join(ROOT, "examples", "chat", ".lake", "build", "bin", "chat")
+FIXTURE_BIN = os.path.join(ROOT, ".lake", "build", "bin", "lanesLiveFixture")
 LIVE_KEY = "lanes-browser-test-live-key-0123456789"
 
 
@@ -360,8 +363,46 @@ def main():
         stop_chat(proc)
 
     sqlite_restart(binary)
+    fragment(FIXTURE_BIN)
 
-    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, moved/swapped/canceled regions, reconnect resync, htmx form, SQLite restart under an open page)")
+    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, fragment, moved/swapped/canceled regions, reconnect resync, htmx form, SQLite restart under an open page)")
+
+
+def fragment(binary):
+    """7. On the library's fixture (`LanesTests/LiveFixtureMain.lean`), a hand-written element with
+    an id on a fragment route takes the fragment whole, and does not reload the page."""
+    if not os.path.isfile(binary):
+        sys.exit(f"fixture binary not found at {binary}; run `lake build lanesLiveFixture` first")
+    proc, port = start_chat(binary, port=0)
+    try:
+        with sync_playwright() as p:
+            browser = launch_browser(p)
+            try:
+                page = browser.new_page()
+                page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
+                page_errors = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                with page.expect_response(
+                    lambda r: "/_lanes/live?" in r.url and r.status == 200, timeout=10000
+                ):
+                    page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+                page.evaluate("() => { window.__lanesMarker = 'no-reload'; }")
+                page.evaluate("""() => {
+                  const d = document.createElement('div');
+                  d.id = 'frag';
+                  d.setAttribute('data-lanes-live', '/items');
+                  document.body.appendChild(d);
+                  window.lanesLive.bind(document.body);
+                }""")
+                page.wait_for_function("() => document.querySelectorAll('#frag li').length === 2", timeout=10000)
+                assert page.evaluate("() => Array.from(document.querySelectorAll('#frag li')).map(e => e.textContent)") \
+                    == ["one", "two"], "the fragment was not taken whole"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "a fragment reloaded the page"
+                assert not page_errors, f"uncaught page errors: {page_errors!r}"
+            finally:
+                browser.close()
+    finally:
+        stop_chat(proc)
 
 
 def sqlite_restart(binary):
