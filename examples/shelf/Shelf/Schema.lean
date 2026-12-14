@@ -1,37 +1,109 @@
 import Lanes
 
 /-! The shelf's tables, each member's uploads and the sign-in states, and the types they hold:
-who a member is (`Member`), an upload's id (`FileId`) and whether the store holds its file
-(`UploadState`). -/
+who a member is (`Member`, and the key it is stored as), an upload's id (`FileId`) and whether
+the store holds its file (`UploadState`). -/
 
 namespace Shelf
 
 open Lanes Lanes.Db
 
 /-- A member: the issuer and the subject of an identity a sign-in verified, which do not change.
-Its only constructor is `Member.of`, so no other text names a member. Its `key` is the issuer's
-and the subject's UTF-8, each base64url, joined by a `.`, which base64url never writes: two
-identities are one member only when both their issuers and their subjects are equal, and the key
-holds no character a cookie or a column could not. -/
+Two identities are one member only when both their issuers and their subjects are equal. -/
 structure Member where
-  private ofKey ::
-  /-- The text the member is stored as. -/
-  key : String
+  /-- Who verified the identity: an OpenID issuer, or the provider's API. -/
+  issuer : String
+  /-- The provider's id for the user, which no other user of the issuer has. -/
+  subject : String
   deriving DecidableEq, Hashable, Repr
 
-/-- The member an identity of `issuer` and `subject` is. -/
-def Member.of (issuer subject : String) : Member :=
-  ⟨Base64.encode .rawUrl issuer.toUTF8 ++ "." ++ Base64.encode .rawUrl subject.toUTF8⟩
+namespace Member
 
-/-- A member is stored as its key. A key read back is a member's: only the shelf writes them. -/
-instance : Scalar Member :=
-  Scalar.ofIso Member.key (fun k => some ⟨k⟩) (fun _ => rfl) (fun h => by cases h; rfl)
+/-- A character of an issuer or a subject as its key writes it: `\` and `|` behind a `\`, so
+that the one `|` the key does not escape is the one between them, and `NUL`, which PostgreSQL
+text cannot hold, as `\0`. -/
+def escapeChar (c : Char) : List Char :=
+  if c = '\\' ∨ c = '|' then ['\\', c] else if c = '\x00' then ['\\', '0'] else [c]
 
-/-- A member in a session's cookie is its key; `Web.sessionBox` seals it. -/
-instance : ToJson Member := ⟨fun m => toJson m.key⟩
-instance : FromJson Member := ⟨fun j => (fromJson? j : Except String String).map Member.ofKey⟩
-instance : LawfulJson Member := ⟨fun m => by simp [toJson, fromJson?, Json.getStr?, Except.map]⟩
-instance : PlainJson Member := ⟨fun m => toJson_plain m.key⟩
+/-- The characters read back from text `escapeChar` wrote, up to the first `|` it did not
+escape, and the rest after that `|`. -/
+def unescape : List Char → List Char × List Char
+  | [] => ([], [])
+  | c :: r =>
+    if c = '|' then ([], r)
+    else if c = '\\' then
+      match r with
+      | [] => ([], [])
+      | d :: r' => let p := unescape r'; ((if d = '0' then '\x00' else d) :: p.1, p.2)
+    else let p := unescape r; (c :: p.1, p.2)
+
+theorem unescape_escapeChar (c : Char) (t : List Char) :
+    unescape (escapeChar c ++ t) = (c :: (unescape t).1, (unescape t).2) := by
+  unfold escapeChar
+  by_cases h₁ : c = '\\'
+  · subst h₁; simp [unescape]
+  by_cases h₂ : c = '|'
+  · subst h₂; simp [unescape]
+  by_cases h₃ : c = '\x00'
+  · subst h₃; simp [unescape]
+  · simp only [h₁, h₂, h₃, or_self, ↓reduceIte, List.singleton_append]
+    rw [unescape.eq_def]
+    simp [h₁, h₂]
+
+theorem unescape_bar (t : List Char) : unescape ('|' :: t) = ([], t) := by
+  rw [unescape.eq_def]; simp
+
+theorem unescape_nil : unescape [] = ([], []) := by
+  rw [unescape.eq_def]
+
+theorem unescape_escape (l t : List Char) :
+    unescape (l.flatMap escapeChar ++ t) = (l ++ (unescape t).1, (unescape t).2) := by
+  induction l with
+  | nil => simp
+  | cons c l ih => simp [List.append_assoc, unescape_escapeChar, ih]
+
+/-- The text a member is stored as: its issuer and its subject, each escaped (`escapeChar`), with
+a `|` between them. -/
+def key (m : Member) : String :=
+  String.ofList (m.issuer.toList.flatMap escapeChar ++ '|' :: m.subject.toList.flatMap escapeChar)
+
+/-- The member `key` wrote `k` for, and none for text it writes for no member. -/
+def ofKey? (k : String) : Option Member :=
+  let parts := unescape k.toList
+  let m : Member := ⟨String.ofList parts.1, String.ofList (unescape parts.2).1⟩
+  if m.key = k then some m else none
+
+theorem ofKey?_key (m : Member) : ofKey? m.key = some m := by
+  have h := unescape_escape m.issuer.toList ('|' :: m.subject.toList.flatMap escapeChar)
+  have hs := unescape_escape m.subject.toList []
+  rw [unescape_bar] at h
+  rw [unescape_nil, List.append_nil] at hs
+  simp only [List.append_nil] at h hs
+  have hm : (⟨String.ofList (unescape (key m).toList).1,
+      String.ofList (unescape (unescape (key m).toList).2).1⟩ : Member) = m := by
+    simp [key, String.toList_ofList, h, hs]
+  simp [ofKey?, hm]
+
+theorem key_of_ofKey? {k : String} {m : Member} (h : ofKey? k = some m) : m.key = k := by
+  simp only [ofKey?] at h
+  split at h
+  · cases h; assumption
+  · cases h
+
+end Member
+
+/-- A member is stored as its key. -/
+instance : Scalar Member := Scalar.ofIso Member.key Member.ofKey? Member.ofKey?_key Member.key_of_ofKey?
+
+/-- A member in a session's cookie is its issuer and its subject; `Web.sessionBox` seals it. -/
+instance : ToJson Member := ⟨fun m => toJson (m.issuer, m.subject)⟩
+instance : FromJson Member :=
+  ⟨fun j => (fromJson? j : Except String (String × String)).map
+    fun (issuer, subject) => ⟨issuer, subject⟩⟩
+instance : LawfulJson Member := ⟨fun m => by
+  show Except.map _ (fromJson? (toJson (m.issuer, m.subject))) = _
+  rw [fromJson?_toJson]; rfl⟩
+instance : PlainJson Member := ⟨fun m => toJson_plain (m.issuer, m.subject)⟩
 
 /-- An upload's id, drawn by `begin`. The file it names in the store is `Web.objectKey`. -/
 structure FileId where
@@ -54,30 +126,20 @@ inductive UploadState where
   | stored (bytes : Bytes)
   deriving DecidableEq, Hashable, Repr
 
+/-- The size an upload's state stores: none while it is pending. -/
+def UploadState.bytes? : UploadState → Option Bytes
+  | .pending => none
+  | .stored b => some b
+
+/-- The state a nullable size is: `NULL` is pending. -/
+def UploadState.ofBytes? : Option Bytes → UploadState
+  | none => .pending
+  | some b => .stored b
+
 /-- An upload's state is one nullable column: `NULL` while pending, the size once stored. -/
-instance : ColumnValue UploadState where
-  ty := Scalar.ty Bytes
-  nullable := true
-  toValue
-    | .pending => .null
-    | .stored b => Scalar.toValue b
-  ofValue
-    | .null => some .pending
-    | v => (Scalar.ofValue v).map .stored
-  ofValue_toValue
-    | .pending => rfl
-    | .stored b => by
-      have := Scalar.toValue_ne_null b
-      split
-      · contradiction
-      · simp [Scalar.ofValue_toValue]
-  toValue_ofValue {v a} h := by
-    cases v with
-    | null => simp at h; subst h; rfl
-    | _ =>
-      simp only [Option.map_eq_some_iff] at h
-      obtain ⟨b, hb, rfl⟩ := h
-      exact Scalar.toValue_ofValue hb
+instance : ColumnValue UploadState :=
+  .ofOption UploadState.bytes? UploadState.ofBytes?
+    (by intro s; cases s <;> rfl) (by intro o; cases o <;> rfl)
 
 /-- An upload, keyed by its uploader and its id, so that only a request made as its uploader
 names its key. Ids are unique across members (`begin` checks every upload's, by `byId`), since an

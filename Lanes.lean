@@ -45,6 +45,7 @@ public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Csv
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json
+public import Lanes.Lib.Encoding.Utf8
 public import Lanes.Lib.Dotenv
 public import Lanes.Lib.Environment
 public import Lanes.Lib.Log

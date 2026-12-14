@@ -7,12 +7,14 @@ The HTTP edge of the shelf. Its routes:
 
 - `GET /`: the sign-in links, or every member's files the store holds, each with a link to its
   bytes, a Delete button on the member's own, and a button that begins an upload.
-- `POST /files`: begins an upload and answers the form that posts its file to the store.
+- `POST /files`: begins an upload and sends the member to its page.
+- `GET /files/<id>`: the page of the member's pending upload: the form that posts its file to the
+  store.
 - `POST /files/<id>/uploaded`: asks the store whether it holds the file, and lists it if so.
 - `POST /files/<id>/delete`: takes the member's own file off the shelf.
 - `POST /sign-out`: ends the member's session.
 - `GET /sign-in/<provider>` and its callback: the sign-in (`OAuth.subRouter`), which sets the
-  session's cookie.
+  session's cookie for a member (`admits`) and for no one else.
 - `GET /style.css` and `GET /upload.js`: the stylesheet and the script that posts the upload form.
 
 A session's cookie seals the member (`sessionBox`); the router checks it, and the CSRF token of
@@ -46,10 +48,17 @@ namespace Routes
 /-- An upload's id in a path: its number. -/
 def file : Path FileId := Path.int64.map FileId.mk FileId.val
 
+/-- `GET /`: the shelf, or the sign-in's links. -/
 def home : Route Unit := .get .root
+/-- `POST /files`: begin an upload. -/
 def begin : Route Unit := .post (.seg "files")
+/-- `GET /files/<id>`: the page that posts a pending upload's file to the store. -/
+def upload : Route FileId := .get ("files" /> file)
+/-- `POST /files/<id>/uploaded`: the browser says it posted the file. -/
 def uploaded : Route FileId := .post ("files" /> file </ "uploaded")
+/-- `POST /files/<id>/delete`: take the member's own file off the shelf. -/
 def delete : Route FileId := .post ("files" /> file </ "delete")
+/-- `POST /sign-out`: end the session. -/
 def signOut : Route Unit := .post (.seg "sign-out")
 /-- Where the sign-in is mounted: its sub-router, its links and its callbacks take this prefix. -/
 def signInAt : List String := OAuth.defaultPrefix
@@ -62,8 +71,8 @@ end Routes
 
 /-! ## Sessions -/
 
-/-- The member an identity the sign-in verified is. -/
-def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject
+/-- The member an identity the sign-in verified is: its issuer and its subject. -/
+def memberOf (who : OAuth.Identity) : Member := ⟨who.issuer, who.subject⟩
 
 /-- A session's cookie: the member, sealed (encrypted and authenticated) under `Settings.keys`,
 so a cookie neither shows nor names a member it was not made for. -/
@@ -80,40 +89,17 @@ def cookie (s : Settings) (value : String) : Cookie :=
 def Settings.session? (s : Settings) (now_s : Nat) (req : Http.Request) : Option Member :=
   (req.cookie? s.cookieName).bind (sessionBox.unbox? s.keys now_s)
 
-/-- The member of a request's session (`Settings.session?`). A request without one is signed out:
-a write is sent home (`onUnauthenticated`). The router checks each write's CSRF token against the
-member's session (`keys`) and its origin against the shelf's (`origin`). -/
-def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError where
-  verify now_s req := (s.session? now_s req).map fun who => { cred := who, source := .cookie who.key }
-  keys := some s.keys
-  origin := some s.origin
-  onUnauthenticated _ := .redirect (Routes.home.link ())
-  onForbidden _ := .text "forbidden\n" 403
-
 /-! ## The store -/
 
-/-- A string's bytes are at most four for each of its characters. The library's lemma is in a
-proof module, which the binary does not import. -/
-private theorem utf8ByteSize_le (l : List Char) : (String.ofList l).utf8ByteSize ≤ 4 * l.length := by
-  induction l with
-  | nil => simp
-  | cons c cs ih =>
-    rw [show c :: cs = [c] ++ cs from rfl, String.ofList_append, String.utf8ByteSize_append,
-      ← String.singleton_eq_ofList, String.utf8ByteSize_singleton]
-    have := Char.utf8Size_le_four c
-    simp only [List.length_cons, List.nil_append, List.cons_append] at ih ⊢
-    omega
+/-- The key an upload's file has in the store: `files/` and the id's number, as `Int64` bits. -/
+def objectKey (file : FileId) : S3.Key := S3.Key.numbered "files/" file.val.toUInt64
 
-/-- The key an upload's file has in the store: `files/` and the id's number, as `Int64` bits,
-never more than 26 bytes. -/
-def objectKey (file : FileId) : S3.Key :=
-  ⟨"files/" ++ file.val.toUInt64.toNat.repr, by
-    have hlen : file.val.toUInt64.toNat.repr.length ≤ 20 :=
-      (Nat.length_repr_le_iff (by decide)).mpr (Nat.lt_trans (UInt64.toNat_lt _) (by decide))
-    have hsize := utf8ByteSize_le file.val.toUInt64.toNat.repr.toList
-    rw [String.ofList_toList, String.length_toList] at hsize
-    simp only [String.utf8ByteSize_append]
-    constructor <;> simp only [show "files/".utf8ByteSize = 6 by decide] <;> omega⟩
+/-- What the store's answer to a `HEAD` says of a file: that it holds it, of its size, or that it
+does not; none for any other answer, or a size no column holds (`2 ^ 63` bytes or more). -/
+def headOf? : S3.Answer → Option Head
+  | .found info => if h : info.size < 2 ^ 63 then some (.stored ⟨info.size, h⟩) else none
+  | .missing => some .missing
+  | _ => none
 
 /-- The form a browser posts the file with: its key exact, its size in `length`, for `upload_s`
 from `at_s`. -/
@@ -127,6 +113,7 @@ def link (config : Config) (s : Settings) (file : FileId) (at_s : Nat) : String 
 
 /-! ## Pages -/
 
+/-- The shelf's stylesheet. -/
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
@@ -161,10 +148,10 @@ def SignedOut (s : Settings) : Html :=
 
 /-- The shelf as the member `me` sees it at `at_s`: every file listed, with a link to its bytes
 and its size, or, the member's own pending, that it is not uploaded yet; a Delete button on the
-member's own; a button that begins an upload; and one
-that signs out. Each form carries the session's CSRF token. -/
-def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member) (files : List Upload)
-    (at_s : Nat) : Html :=
+member's own; a button that begins an upload; and one that signs out. Each form carries the
+session's CSRF token. -/
+def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
+    (files : List Upload) (at_s : Nat) : Html :=
   Layout [
     <ul class="files">
       {files.map fun u =>
@@ -192,18 +179,20 @@ def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Au
       <button type="submit">"Sign out"</button>
     </Form>]
 
-/-- The form that sends the file to the object store, the line that says how it went, and the
-form that says it arrived: the upload form's `data-then` and `data-status` name the last two for
-`upload.js`. -/
+/-- The form that sends the file to the object store. -/
 def uploadId : Html.Id := .lit "upload"
+/-- The line that says how the upload went: the upload form's `data-status` names it for
+`upload.js`. -/
 def statusId : Html.Id := .lit "status"
+/-- The form that says the file arrived: the upload form's `data-then` names it for `upload.js`. -/
 def uploadedId : Html.Id := .lit "uploaded"
 
-/-- The page that uploads `file`: the form that posts it straight to the store, and the form
-that then asks the shelf to list it. -/
-def UploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member) (file : FileId)
-    (at_s : Nat) : Html :=
-  let form := uploadForm config s file at_s
+/-- The page that uploads `file`, begun at `begun_s`: the form that posts it straight to the
+store, good for `upload_s` from when the upload was begun however late the page is shown, and the
+form that then asks the shelf to list it. -/
+def UploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
+    (file : FileId) (begun_s : Nat) : Html :=
+  let form := uploadForm config s file begun_s
   Layout [
     <form id={uploadId} method="post" action={form.url} enctype="multipart/form-data"
         data-then={uploadedId} data-status={statusId}>
@@ -217,48 +206,99 @@ def UploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : A
 /-- A page that says what happened, under `title`. -/
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 
+/-- A page, answered with `status`. The router adds the security headers. -/
+def page (html : Html) (status : Nat := 200) : Http.Response :=
+  Http.Response.html html.document status
+
+/-- A request not done: its status, and what its page says under its title. -/
+structure Refusal where
+  /-- The response's status. -/
+  status : Nat
+  /-- The page's heading. -/
+  title : String
+  /-- What the page says. -/
+  text : String
+  deriving DecidableEq, Repr
+
+/-- The page that says why, answered with the refusal's status. -/
+def Refusal.page (r : Refusal) : Http.Response := Web.page (Message r.title r.text) r.status
+
+/-! ## The session's check -/
+
+/-- The member of a request's session (`Settings.session?`). A request without one is signed out:
+a write is sent home (`onUnauthenticated`). The router checks each write's CSRF token against the
+member's session (`keys`) and its origin against the shelf's (`origin`). -/
+def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError where
+  verify now_s req := (s.session? now_s req).map fun who => { cred := who, source := .cookie who.key }
+  keys := some s.keys
+  origin := some s.origin
+  onUnauthenticated _ := .redirect (Routes.home.link ())
+  onForbidden _ := page (Message "Refused" "This form is stale or from another site: reload the shelf.") 403
+
 /-! ## What the routes answer -/
 
 /-- A call a route makes to the outside: whether the store holds a file, and the sign-in's token
 exchange. -/
 inductive ShelfCall where
+  /-- Ask the store whether it holds `file`'s object. -/
   | head (file : FileId)
+  /-- The sign-in's token exchange. -/
   | oauth (call : OAuth.Call)
 
 /-- The outside's answer to a `ShelfCall`. -/
 inductive ShelfReply where
+  /-- What the store said of the file. -/
   | head (head : Head)
+  /-- What the sign-in's exchange gave. -/
   | oauth (reply : OAuth.CallReply)
 
-/-- A page of the member's: no cache keeps it. The router adds the security headers. -/
-def page (html : Html) (status : Nat := 200) : Http.Response :=
-  (Http.Response.html html.document status).noStore
-
-/-- What a write of the shelf's own said, which `Said.response` answers. -/
+/-- What the shelf says of a write's outcome: the one table of its answers. -/
 inductive Said where
-  | begun (b : Begun)
-  | seen (s : Seen)
-  | deleted (d : Deleted)
-  | refused (e : ShelfError)
+  /-- `303` to the page of the member's upload, whose form posts its file to the store. -/
+  | toUpload (file : FileId)
+  /-- `303` to the shelf. -/
+  | toShelf
+  /-- Not done: the refusal's page. -/
+  | refused (why : Refusal)
+  deriving DecidableEq, Repr
 
-/-- A command's outcome as what it said. -/
-def Said.of {α : Type} (say : α → Said) : Except ShelfError α → Said
+namespace Said
+
+/-- What beginning an upload answers: its page, or `409` on a full shelf, which stays so until a
+file is deleted or a pending upload pruned. -/
+def begun : Begun → Said
+  | .form file => .toUpload file
+  | .full => .refused ⟨409, "Full", "The shelf holds as many files as it may."⟩
+
+/-- What saying a file arrived answers: the shelf, or `409` when the store does not hold the file
+or the member began no such upload. -/
+def seen : Seen → Said
+  | .listed => .toShelf
+  | .notSeen =>
+    .refused ⟨409, "Not uploaded", "The store does not hold this file, or you began no such upload."⟩
+
+/-- What deleting a file answers: the shelf, or `403` for an upload that is not the member's. -/
+def deleted : Deleted → Said
+  | .deleted => .toShelf
+  | .refused => .refused ⟨403, "Not yours", "Only its uploader can delete a file."⟩
+
+/-- A domain abort: an id drawn twice is `503`, since the next try draws another and succeeds. -/
+def error : ShelfError → Refusal
+  | .idTaken => ⟨503, "Not now", "No file was begun; try again."⟩
+
+/-- A command's answer, said by `say`, or its domain abort. A store fault never reaches it: the
+endpoint answers `503` or `504` with `faultPage`. -/
+def outcome {α : Type} (say : α → Said) : Except ShelfError α → Said
   | .ok a => say a
-  | .error e => .refused e
+  | .error e => .refused (error e)
 
-/-- Each outcome of a write, answered: a form to post the file to, a full shelf (`409`, which
-stays so until a file is deleted), a file the store does not hold (`409`), one that is not the
-member's (`403`), an id drawn twice (`503`: the next try draws another), and otherwise the shelf
-again (`303`). A store fault is `faultPage`'s. -/
-def Said.response (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
-    (request : Http.Request) (at_s : Nat) : Said → Http.Response
-  | .begun (.form file) => page (UploadPage config s names me file at_s)
-  | .begun .full => page (Message "Full" "The shelf holds as many files as it may.") 409
-  | .seen .listed | .deleted .deleted => Http.Response.redirectFor request Routes.home ()
-  | .seen .notSeen =>
-    page (Message "Not uploaded" "The store does not hold this file, or you began no such upload.") 409
-  | .deleted .refused => page (Message "Not yours" "Only its uploader can delete a file.") 403
-  | .refused e => page (Message "Not now" e.message) 503
+/-- The HTTP response of what is said to `request`. -/
+def response (request : Http.Request) : Said → Http.Response
+  | .toUpload file => Http.Response.redirectFor request Routes.upload file
+  | .toShelf => Http.Response.redirectFor request Routes.home ()
+  | .refused why => why.page
+
+end Said
 
 /-- A store fault as a page, on both sub-routers; any other error of the router (`400`, `413`) is
 `Http.formatError`'s, which answers what the client accepts. -/
@@ -269,13 +309,41 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
   | _ => Http.formatError req status msg
 
 /-- The shelf's page for `me` at `at_s`: signed in, every file the store holds and the member's
-own pending (`listed`); signed out, the sign-in's links. -/
-def home (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Option (AuthenticatedAs Member)) (at_s : Nat) :
-    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
+own pending (`listed`), kept by no cache, since its forms carry the session's token and its links
+are signed; signed out, the sign-in's links. -/
+def home (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Option (AuthenticatedAs Member))
+    (at_s : Nat) : Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
   match me with
   | some who =>
-    return page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user)) at_s)
+    return (page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user)) at_s)).noStore
   | none => return page (SignedOut s)
+
+/-- The page of `me`'s pending upload `file` at `at_s`, kept by no cache: its form, signed for
+when the upload was begun. Once that form has expired (`Config.upload_s`) it is `410`, saying to
+begin again; any other id, a stored upload's or another member's included, is `404`. -/
+def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
+    (file : FileId) (at_s : Nat) :
+    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response := do
+  match ← Http.HandlerM.total (ShelfDb.uploadsRef.get (me.user, file)) with
+  | some { state := .pending, begun_ms, .. } =>
+    let begun_s := begun_ms.toNatClampNeg / 1000
+    if begun_s + config.upload_s.val ≤ at_s then
+      return page (Message "Expired" "This upload's form has expired: begin the upload again.") 410
+    else return (page (UploadPage config s names me file begun_s)).noStore
+  | _ => return page (Message "No such upload" "You have no upload under this id waiting for its file.") 404
+
+/-- The page that tells an identity that is not a member it is not one, with no session. -/
+def notMember : Http.Response :=
+  page (Message "Not a member" "This shelf is its team's: ask whoever runs it to add your email address.") 403
+
+/-- What signing in as `who` at `arrived_s` answers: for a member (`admits`), the shelf, with a
+session's cookie that seals it for `Config.session_s`; for anyone else, `notMember`. -/
+def signedIn (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s : Nat) : Http.Response :=
+  if admits config.members who then
+    match sessionBox.box s.keys (arrived_s + config.session_s.val) (memberOf who) with
+    | some token => (Http.Response.redirect (Routes.home.link ())).setCookie (cookie s token)
+    | none => page (Message "Not signed in" "This identity is too long for a session.") 422
+  else notMember
 
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/
 def shelfSub (config : Config) (s : Settings) :
@@ -285,35 +353,38 @@ def shelfSub (config : Config) (s : Settings) :
     formatError := faultPage
     endpoints := [
       .read "home" Routes.home .optional fun r => home config s r.csrf r.me r.arrived_s,
+      .read "upload" Routes.upload .required fun r => uploadPage config s r.csrf r.me r.captures r.arrived_s,
       .write "begin" Routes.begin .required fun r => do
-        let said := Said.of .begun (← Http.HandlerM.cmd (.begin r.me.user))
-        return said.response config s r.csrf r.me r.request r.arrived_s,
-      -- The store's answer decides; with none, whether it holds the file is not known (`504`).
+        return (Said.outcome .begun (← Http.HandlerM.cmd (.begin r.me.user))).response r.request,
       .write "uploaded" Routes.uploaded .required fun r => do
-        let .answer (.head head) ← Http.HandlerM.call (.head r.captures) config.head_ms
+        -- No `HEAD` for an id the member has no upload under: `seen` would refuse it anyway.
+        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user, r.captures))
+          | return (Said.seen .notSeen).response r.request
+        -- The store's answer decides; with none, whether it holds the file is not known (`504`).
+        let .answer (.head head) ← Http.HandlerM.call (.head r.captures) config.head_ms.val
           | Http.HandlerM.fail .unknown
-        let said := Said.of .seen (← Http.HandlerM.cmd (.seen r.me.user r.captures head))
-        return said.response config s r.csrf r.me r.request r.arrived_s,
+        return (Said.outcome .seen (← Http.HandlerM.cmd (.seen r.me.user r.captures head))).response
+          r.request,
       .write "delete" Routes.delete .required fun r => do
-        let said := Said.of .deleted (← Http.HandlerM.cmd (.delete r.me.user r.captures))
-        return said.response config s r.csrf r.me r.request r.arrived_s,
+        return (Said.outcome .deleted (← Http.HandlerM.cmd (.delete r.me.user r.captures))).response
+          r.request,
       .write "signOut" Routes.signOut .required fun r =>
         return (Http.Response.redirectFor r.request Routes.home ()).clearCookie (cookie s ""),
       .static "assets" [stylesheet, uploadScript]
     ]
   }
 
-/-- The sign-in, mounted at `Routes.signInAt`: its session cookie seals the member it verified,
-for `Config.session_s`. -/
+/-- The sign-in, mounted at `Routes.signInAt`: it answers `signedIn`, and its refusals and aborts
+as pages. -/
 def signInSub (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
     Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=
   (OAuth.subRouter signIn Routes.signInAt
     (claimState := ShelfCmd.claimOAuthState)
     (formatError := faultPage)
-    (onSignedIn := fun _ who ctx => do
-      match sessionBox.box s.keys (ctx.arrived_s + config.session_s) (memberOf who) with
-      | some token => return (Http.Response.redirect (Routes.home.link ())).setCookie (cookie s token)
-      | none => return page (Message "Not signed in" "This identity is too long for a session.") 422)).mapCall
+    (onAbort := fun e => (Said.error e).page)
+    (onRefused := fun _ why _ =>
+      page (Message "Not signed in" s!"The sign-in was refused: {why.describe}.") 403)
+    (onSignedIn := fun _ who ctx => return signedIn config s who ctx.arrived_s)).mapCall
     (A' := ShelfReply) ShelfCall.oauth
     fun
       | .answer (.oauth r) => .answer r

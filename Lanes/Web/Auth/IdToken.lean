@@ -60,13 +60,18 @@ end DisplayName
 
 /-- Who signed in. A user is named by `issuer` and `subject` together, which do not change; the
 email is the provider's, and `emailVerified` whether the provider says it checked the address.
-`name` is what the provider calls the user, for display only: anyone may choose it. -/
+`name` is what the provider calls the user, for display only: anyone may choose it.
+`hostedDomain` is the domain the provider says administers the account, such as a Google Workspace
+domain (Google's `hd` claim): an address at a domain that its owner controls, unlike a verified
+address alone, which a personal account may keep after the domain's owner has let it go. A
+provider that attests no domain leaves it `none`. -/
 structure Identity where
   issuer : String
   subject : String
   email : Option String := none
   emailVerified : Bool := false
   name : Option DisplayName := none
+  hostedDomain : Option String := none
   deriving DecidableEq, Repr, Hashable
 
 namespace IdToken
@@ -84,11 +89,13 @@ structure Claims where
   emailVerified : Bool := false
   /-- OpenID Connect's `name`, which the `profile` scope asks for. -/
   name : Option String := none
+  /-- Google's `hd`: the Workspace domain of the account, absent for a personal one. -/
+  hd : Option String := none
   deriving DecidableEq, Repr
 
 def Claims.identity (c : Claims) : Identity :=
   { issuer := c.iss, subject := c.sub, email := c.email, emailVerified := c.emailVerified
-    name := c.name.bind DisplayName.clean }
+    name := c.name.bind DisplayName.clean, hostedDomain := c.hd }
 
 /-- What a token must say to be accepted now. -/
 structure Expect where
@@ -130,7 +137,7 @@ private def audience? : Json → Option (List String)
   | _ => none
 
 /-- `exp` and `nbf` must be whole seconds; `email_verified` a Boolean, `false` when absent;
-`name` a string when present. -/
+`name` and `hd` strings when present. -/
 @[no_expose] def Claims.read (payload : ByteArray) : Option Claims := do
   let j ← (String.fromUTF8? payload).bind fun text => (Json.parseUnique text).toOption
   let iss ← (j.getObjVal? "iss").toOption.bind string?
@@ -144,7 +151,8 @@ private def audience? : Json → Option (List String)
   let email ← optional j "email" string?
   let verified ← optional j "email_verified" fun | .bool b => some b | _ => none
   let name ← optional j "name" string?
-  return { iss, sub, aud, azp, exp, nbf, nonce, email, emailVerified := verified.getD false, name }
+  let hd ← optional j "hd" string?
+  return { iss, sub, aud, azp, exp, nbf, nonce, email, emailVerified := verified.getD false, name, hd }
 
 /-- Every check of OpenID Connect Core §3.1.3.7 that is about the claims (items 2 to 5, 9 and
 11), and `nbf` as RFC 7519 §4.1.5 has it. A token for several audiences must name this client

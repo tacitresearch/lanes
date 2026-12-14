@@ -40,7 +40,7 @@ theorem valid_ofApp {R D OE : Type} (settings : Web.Settings)
       (fun s => Valid settings.config s.db) :=
   Service.ofApp_invariant (writes settings.config) (Web.router settings) initDb requests observe
     scenario outside answers hinit
-    (.of_commands rfl rfl (cmd_preserves settings.config))
+    (writes_preserves settings.config)
 
 /-- What the check says of a password is about the hash it was given, and a hash it says to store
 is the password's Argon2id encoding. -/
@@ -70,7 +70,7 @@ private theorem signUpForm_password {minPassword : Nat} {req : Http.Request}
     req.field? "password" = some password := by
   have hsome : ((Web.signUpForm minPassword).run (Form.Data.ofRequest req)).1 =
       some (name, password, kind) := Form.runData_ok_some hp
-  dsimp [Web.signUpForm, Web.nameField, Form.parseRaw, Form.present, Form.check, Form.checkbox,
+  dsimp [Web.signUpForm, Web.nameField, Web.Field.key, Form.parseRaw, Form.present, Form.check, Form.checkbox,
     Bind.bind, Pure.pure] at hsome
   cases hn : (Form.Data.ofRequest req).values.lookup "name" with
   | none => simp [hn] at hsome
@@ -126,8 +126,8 @@ theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
       · rcases o with reply | e | _ | _
         all_goals (try cases reply)
         all_goals (try cases e)
-        all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.signedUp, Web.orAbort,
-          Web.refusedEntry, RookeryError.transient, Web.SignUpReply.said]
+        all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.Said.outcome,
+          Web.Said.browse, Web.Said.signUp, Web.Said.error, Web.refusedEntry]
 
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
 stored hash, as the endpoint runs it under any error formatter, it commits on a database where
@@ -148,12 +148,12 @@ theorem logInAgainst_current {R : Type} (draws : List ByteArray)
     Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, Service.Routes.foldGo_txn,
     routes, Service.NoCalls.txn_iff]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => ?_⟩
-  · have hread := logIn_against cx.env.config _ name _ m ids i i' hrun
+  · have hread := logIn_against cx.env.config _ name _ _ m ids i i' hrun
     exact hread.trans (check_stored cx.env salt.val salt.property password stored).1
-  · rcases o with ⟨_ | _⟩ | e | _ | _
+  · rcases o with ⟨_ | _ | _⟩ | e | _ | _
     all_goals (try cases e)
-    all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.loggedIn, Web.orAbort,
-      Web.refusedEntry, RookeryError.transient]
+    all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.loggedIn, Web.Said.outcome,
+      Web.Said.browse, Web.Said.logIn, Web.Said.error, Web.refusedEntry]
     all_goals split <;> simp
 
 end Rookery
