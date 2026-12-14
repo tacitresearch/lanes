@@ -1,4 +1,5 @@
-import Proofs.Domain
+import Proofs.Checked
+import Proofs.Web
 
 /-!
 The axiom gate: each headline theorem depends only on Lean's three standard
@@ -8,8 +9,8 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: '{{Name}}.within_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.within_always
 
-/-- info: '{{Name}}.within_sql_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.within_sql_always
+/-- info: '{{Name}}.within_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms {{Name}}.within_served
 
 /-- info: '{{Name}}.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.cmd_preserves
@@ -17,14 +18,11 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: '{{Name}}.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.first_keeps
 
-/-- info: '{{Name}}.increment_commits_below' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.increment_commits_below
-
 /-- info: '{{Name}}.increment_adds_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.increment_adds_one
 
-/-- info: '{{Name}}.increment_aborts_at_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.increment_aborts_at_limit
+/-- info: '{{Name}}.increment_refused_at_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms {{Name}}.increment_refused_at_limit
 
 /-- info: '{{Name}}.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms {{Name}}.Web.router_routesDisjoint

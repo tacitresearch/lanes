@@ -80,7 +80,7 @@ MUTANTS = [
      "{ name := \"channel\", ty := .text } (.text \"general\")",
      "{ name := \"channel\", ty := .text } (.text \"\")"),
 
-    # examples/counter: the command `increment`.
+    # examples/counter: the command `increment`, and the router and page of `Counter/Web.lean`.
     ("counter increment: the count is stored under another name",
      "examples/counter/Counter/Domain.lean",
      "    let next : Count := { name := mainKey, value := c.value + 1 }",
@@ -94,14 +94,28 @@ MUTANTS = [
      "    CounterDb.countsRef.upsert_ next\n    return next",
      "    CounterDb.countsRef.upsert_ next\n    return c"),
     ("counter increment: a count at the limit goes up", "examples/counter/Counter/Domain.lean",
-     "  if c.value < config.limit then", "  if c.value ≤ config.limit then"),
+     "  if c.value.toInt < (config.limit.val : Int) then",
+     "  if c.value.toInt ≤ (config.limit.val : Int) then"),
     ("counter increment: at the limit it commits instead of aborting",
      "examples/counter/Counter/Domain.lean",
-     "    DbM.abort (.outOfBounds c.value config.limit)", "    return c"),
+     "    DbM.abort (.atLimit c.value config.limit)", "    return c"),
     ("counter increment: a count not stored is read as one",
      "examples/counter/Counter/Domain.lean",
-     "  | none => return { name := mainKey, value := 0 }",
-     "  | none => return { name := mainKey, value := 1 }"),
+     "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 0 }",
+     "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 1 }"),
+    ("counter router: a post from another origin is let through", "examples/counter/Counter/Web.lean",
+     "  auth := { origin := some origin }", "  auth := {}"),
+    ("counter router: a wrong method is answered 404", "examples/counter/Counter/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("counter router: two routes answer one request", "examples/counter/Counter/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
+    ("counter page: the page shows another count than the one stored",
+     "examples/counter/Counter/Web.lean",
+     "    return .html (Page <Live of={live} id=\"counter\">{CounterView c.value}</Live>).document",
+     "    return .html (Page <Live of={live} id=\"counter\">{CounterView (c.value + 1)}</Live>).document"),
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, and the
     # query `listed`.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",

@@ -8,17 +8,23 @@ checks what each slot imports. A slot an application does not need is left out.
 ```text
 my-app/
 ├── MyApp/
+│   ├── Config.lean       # Setup and its Environment.Reader: what the binary reads at start
 │   ├── Schema.lean       # lanes_data tables and schema, refined domain types
 │   ├── Migrations.lean   # the Db.Migrations, run at start
 │   ├── Domain.lean       # QueryM queries, TxnM transactions, Cmd, cmdHandler, App.Writes
 │   ├── Web.lean          # routes, views, the router
-│   └── Model.lean        # the application as Check.Service.model runs it
-├── Main.lean             # environment and flags → App.run with the database drivers
+│   ├── Model.lean        # the application as Check.Service.model runs it
+│   └── Serve.lean        # the App.Config a Setup gives, pure
+├── Main.lean             # Environment.load setup → Serve's App.Config → App.run with the drivers
 ├── assets/               # stylesheets and scripts, embedded with include_str
 ├── Proofs/
-│   ├── Domain.lean       # the theorems
+│   ├── Domain.lean       # the theorems of the domain and of the service model
+│   ├── Web.lean          # the theorems of the router and the page
+│   ├── Checked.lean      # the theorems are of the runs the tests check
 │   └── Axioms.lean       # the axiom gate of the headline theorems
-├── Tests/Main.lean       # `lake test`
+├── Tests/
+│   ├── Main.lean         # `lake test`
+│   └── Service.lean      # the model check and the counterexample search
 ├── SPEC.md               # the receipt `lanesReach` writes
 └── .env.example          # the variables read, as `my-app --env-example` prints them
 ```
@@ -65,7 +71,7 @@ imports the tests.
 
 | Example | Application | Proofs | Tests |
 | --- | --- | --- | --- |
-| `counter` | `Counter/{Schema,Migrations,Domain,Web,Model}.lean` | `Domain`, `Axioms` | `Main` |
+| `counter` | `Counter/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
 | `chat` | `Chat/{Schema,Migrations,Domain,Web,Model}.lean` | `Domain`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
 | `shelf` | `Shelf/{Schema,Migrations,Domain,Web,Serve}.lean` | `Domain`, `Axioms` | `Main` |
 | `site` | `Site/{Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Domain`, `Axioms` | `Main` |

@@ -23,23 +23,26 @@ file changes (arguments after `--` go to the application, such as a port). A bui
 is printed, and nothing is served until a change builds. `lanes routes` prints the routes of the
 built application, as `SPEC.md` holds them.
 
-Each file has one place: tables in `{{Name}}/Schema.lean`, migrations in
-`{{Name}}/Migrations.lean`, queries, transactions and commands in `{{Name}}/Domain.lean`, routes
-and views in `{{Name}}/Web.lean`, the application as the model check runs it in
-`{{Name}}/Model.lean`, theorems in `Proofs/`, and checks in `Tests/`. A file that grows is split
+Each file has one place: settings in `{{Name}}/Config.lean`, tables in `{{Name}}/Schema.lean`,
+migrations in `{{Name}}/Migrations.lean`, queries, transactions and commands in
+`{{Name}}/Domain.lean`, routes, views and handlers in `{{Name}}/Web.lean`, the application as the
+model check runs it in `{{Name}}/Model.lean`, the `App.Config` it is served with in
+`{{Name}}/Serve.lean`, theorems in `Proofs/`, and checks in `Tests/`. A file that grows is split
 inside its place (`{{Name}}/Domain/*.lean`). `lanes lint` checks what each imports; the tests
-import no proof, so `lake test` runs while a proof is broken.
+import no proof, so `lake test` runs while a proof is broken. `Proofs/Checked.lean` proves the
+theorems are of the runs the tests check.
 
 A page or a form on a new path is added in `{{Name}}/Web.lean` alone: its route in `Routes`, its
-view, its handler, and its endpoint in `subRouter`. No proof names an endpoint, so none changes
-(a new method on `/increment` does change `router_405_on_wrong_method`, which is about its
-methods); the receipt lists the new route, so write it again. A test makes each request from its route
+view, its handler, and its endpoint in `subRouter`. No proof names an endpoint, so none changes;
+the receipt lists the new route, so write it again. A test makes each request from its route
 (`Web.Routes.home.request () ()`) in a `Http.Loopback.session`, so a request added renumbers
 nothing and a route renamed moves the requests with it.
 
-Settings are environment variables read once at start, from the process and from `.env` (a
-filled-in copy of `.env.example`, gitignored), where the process wins. `.env.example` is what
-`{{name}} --env-example` prints from the reader; `lanesReach --app .` fails when it is stale.
+Settings are environment variables read once at start (`setup` in `{{Name}}/Config.lean`), from
+the process and from `.env`, where the process wins. `.env` is a filled-in copy of
+`.env.example` that holds secrets, so it stays out of git (`.gitignore` lists it). `.env.example`
+is what `{{name}} --env-example` prints from the reader; `lanesReach --app .` fails when it is
+stale.
 
 `SPEC.md` is what is proved of this application: its commands, migrations, routes and the
 statements of its gated theorems. `lanesReach --app .` fails when it is not what the build says,
