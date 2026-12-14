@@ -617,10 +617,13 @@ Assumed of every C file (`native/`):
 
 ### Reading the environment
 
-`Lanes/Runtime/IO/Environment.lean`, 39 lines
+`Lanes/Runtime/IO/Environment.lean`, 103 lines
 
 - **Assumed:** `IO.getEnv` gives the value the process was started with. Nothing sets a
-  variable while it reads.
+  variable while it reads. `IO.FS.Handle.read` gives the `.env` file's bytes; a file that grows
+  is read to its bound and a byte, no further.
+- **Not tested in-process:** `--env-example`, which ends the process; `lanesReach --app` runs it
+  on each built example.
 
 ### Signature Version 4's IO
 
@@ -1206,7 +1209,11 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - limit: A key's length is checked and its randomness is not: 32 bytes of text an operator typed are a key. A key read from a variable is the text's bytes, so 32 random bytes are given in an encoding that is text (base64, hex) and none is decoded.
 - limit: A key made at start (`Hmac.Key.fresh`: `App.run`'s live key off PostgreSQL, `App.keyOrFresh`) is lost when the process ends and is no other replica's: what it signed is then refused. `App.keyOrFresh` says so on stderr.
 - A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. rests on: `Running.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
-- `Environment.load` reads the process's environment as the model reads `Vars`. rests on: "Reading the environment". tested: `LanesTests/Environment.lean`
+- `Environment.load` reads the process's environment, and a `.env` file in the working directory when there is one, as the model reads the process's `Vars` before the file's: a variable the process sets, even empty, wins (`Dotenv.layered`). proved: `Lanes.Environment.Dotenv.get_append`. rests on: "Reading the environment". tested: `LanesTests/Environment.lean`
+- A `.env` file is read by a total parser of a stated grammar (`Lanes/Lib/Dotenv.lean`), bounded in bytes and in each line's bytes, reading only a regular file and no more of it than its bound and a byte, refusing a file too large, one not UTF-8, a malformed line and a name set twice, with the file's path and the line's number and none of its text. `Dotenv.line` writes what `Dotenv.parseLine` reads, for every name and value; `Environment.load` logs how many of the variables read came from the file and the names it sets that are not read, never a value. proved: `Lanes.Environment.Dotenv.parseLine_line`, `Lanes.Environment.Dotenv.unescape_escape`. tested: `LanesTests/Environment.lean` (a file and a line at their bounds and one byte past, a pipe named `.env`, the round trip of drawn values, a `.env.example` read back)
+- `<app> --env-example` prints the variables its reader asks for (`Environment.describe`), each once, with its doc text, whether it is required or secret, and its default (`Dotenv.exampleFile`), and `lake exe lanesReach --app <dir>` fails with `stale-env-example` when a committed `.env.example` is not what the built binary prints, or when `main` reaches `Environment.load` and there is none. tested: `lake exe lanesReach --fixture` (the test `stale-env-example: …`), `.github/workflows/ci.yml`
+- limit: `.env` feeds only what `Environment.load` reads: Lean cannot set a process variable, so libpq's `PG*` and `LANES_DB_*` (`Postgres.Client.fromEnv`), the AWS credential chain and `HTTPS_PROXY` (`Environment.vars`) are read from the process alone. `Environment.load` names such a variable set in the file as not read.
+- limit: A `.env` left in a production working directory is read for every variable the process does not set; a line on stderr at start says so (`docs/DEPLOY.md`).
 - limit: Lean cannot list the environment, so a reader names its variables. One built from another's value (`{NAME}_CLIENT_ID`) is listed by `describe` only under the values it was given.
 - limit: The model of the environment allows every list of variables, so there is nothing to record against it.
 - limit: Signals other than SIGTERM and SIGINT keep their default actions, but for SIGHUP in a server with TLS. The rest of the configuration is read once.

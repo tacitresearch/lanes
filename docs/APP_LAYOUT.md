@@ -19,7 +19,8 @@ my-app/
 │   ├── Domain.lean       # the theorems
 │   └── Axioms.lean       # the axiom gate of the headline theorems
 ├── Tests/Main.lean       # `lake test`
-└── SPEC.md               # the receipt `lanesReach` writes
+├── SPEC.md               # the receipt `lanesReach` writes
+└── .env.example          # the variables read, as `my-app --env-example` prints them
 ```
 
 This is what `lake exe lanes new` writes (`examples/counter`).
@@ -80,6 +81,14 @@ command and row-changing migration with its theorems, each route with its method
 serves (anonymous, a login optional or required, a role checked) and, for a method that changes
 data, whether its CSRF check is on, and the statement of each gated theorem. `lake exe lanesReach --app .`
 fails when it differs from the build. Commit it with the change that moved it and review its diff.
+
+## `.env.example`
+
+`lake exe my-app --env-example > .env.example` writes the variables the application's reader asks
+for, each with its doc text, whether it is required or secret, and its default
+(`Environment.load`, `docs/DEPLOY.md`). `lake exe lanesReach --app .` fails with
+`stale-env-example` when it is not what the built binary prints. `.env`, a filled-in copy, is
+gitignored.
 
 ## Assets
 

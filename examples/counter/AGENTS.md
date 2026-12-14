@@ -12,6 +12,7 @@ DATABASE_URL=sqlite:app.db lake exe counter 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
+lake exe counter --env-example > .env.example
 ```
 
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
@@ -28,6 +29,10 @@ and views in `Counter/Web.lean`, the application as the model check runs it in
 `Counter/Model.lean`, theorems in `Proofs/`, and checks in `Tests/`. A file that grows is split
 inside its place (`Counter/Domain/*.lean`). `lanes lint` checks what each imports; the tests
 import no proof, so `lake test` runs while a proof is broken.
+
+Settings are environment variables read once at start, from the process and from `.env` (a
+filled-in copy of `.env.example`, gitignored), where the process wins. `.env.example` is what
+`counter --env-example` prints from the reader; `lanesReach --app .` fails when it is stale.
 
 `SPEC.md` is what is proved of this application: its commands, migrations, routes and the
 statements of its gated theorems. `lanesReach --app .` fails when it is not what the build says,

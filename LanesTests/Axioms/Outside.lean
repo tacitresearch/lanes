@@ -105,6 +105,16 @@ import Lanes.Proofs
 /-- info: 'Lanes.Environment.field_secret_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.field_secret_problems
 
+-- Lanes.Lib.Dotenv
+/-- info: 'Lanes.Environment.Dotenv.unescape_escape' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Environment.Dotenv.unescape_escape
+
+/-- info: 'Lanes.Environment.Dotenv.parseLine_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.Dotenv.parseLine_line
+
+/-- info: 'Lanes.Environment.Dotenv.get_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.Dotenv.get_append
+
 /-- info: 'Lanes.Environment.key?_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.key?_problems
 

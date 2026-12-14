@@ -9,8 +9,8 @@ external calls (`HandlerM.call` for S3 `HEAD` and OAuth token exchange), served 
 cd examples/shelf
 lake build            # the application, proofs, and tests
 lake test             # model checks, ownership proof gate, Loopback, and live fake-OIDC/S3 tests
-SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -base64 32) \
-  AWS_SECRET_ACCESS_KEY=dev-s3 lake exe shelf --memory 8080
+cp .env.example .env  # then set the two keys to `openssl rand -base64 32` each, and AWS_SECRET_ACCESS_KEY
+lake exe shelf --memory 8080
 ```
 
 ## Over HTTP
@@ -30,6 +30,9 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
   to S3 (`assets/`).
 
 ## Environment
+
+Read once at start by `setup`, from the process's environment and `.env`, where the process wins
+(`docs/DEPLOY.md`); `.env.example` is what `lake exe shelf --env-example` prints.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

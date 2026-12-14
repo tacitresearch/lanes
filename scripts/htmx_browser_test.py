@@ -20,6 +20,7 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -37,6 +38,7 @@ def start_counter(binary):
     proc = subprocess.Popen(
         [binary, "--memory", str(pick_free_port())],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+        cwd=tempfile.mkdtemp(),  # no `.env` but the test's
     )
     deadline = time.monotonic() + 15.0
     line = ""
