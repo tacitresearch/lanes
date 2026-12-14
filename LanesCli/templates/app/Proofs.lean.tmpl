@@ -10,8 +10,10 @@ open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 /-- Every command keeps every count within the limit. -/
 theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
   intro _ cmd m db hinv
-  cases cmd
-  unfold cmdHandler increment readCount
+  cases cmd <;> unfold cmdHandler
+  -- A command that reads and writes nothing keeps every count as it found it.
+  all_goals try (db_wp; exact hinv)
+  unfold increment readCount
   db_wp
   intro hlt
   -- The count read is from zero: `0` when none is stored, else by `hinv`.

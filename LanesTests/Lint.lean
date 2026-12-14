@@ -734,7 +734,7 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Model.lean" "import App.Web\nimport Lanes.Check\n"
   write root "App/Domain/Uses.lean" "import App.Schema\nimport App.Model\n"
   write root "Tests/Main.lean" "import App.Model\nimport Proofs.Domain\nimport Lanes.Proofs\n"
-  write root "Proofs/Checked.lean" "import Tests.Main\nimport App.Model\n"
+  write root "Proofs/Checked.lean" "import Lanes.Proofs\nimport Tests.Main\nimport App.Model\n"
   write root "cli/Main.lean" "import App.Model\nimport App.Web\n"
   write root "App/Domain/Model.lean" "import App.Schema\n"
   write root "App/Web/Pages.lean" "import App.Domain.Model\n"

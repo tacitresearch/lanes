@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Shop.Domain
 
 /-! The shop's invariant (`ShopInv`, in `Shop/Domain.lean`) read row by row, and what the proofs

@@ -1791,9 +1791,11 @@ def checkFileExtras (root file : System.FilePath) : IO (List Finding) := do
 /-- Whether the code of an application's proof imports `Lanes.Proofs` or another of its proofs
 (`Proofs.…`), which do: the linter `proof-unfolds-library` runs in every module that does. -/
 def provesUnderLinter (code : String) : Bool :=
-  (code.splitOn "\n").any fun line =>
+  let imports := (code.splitOn "\n").filterMap fun line =>
     let t := line.trimAscii.toString
-    isImportLine t && (importedModule? t).any fun m => m == "Lanes.Proofs" || m.startsWith "Proofs."
+    if isImportLine t then importedModule? t else none
+  -- A file that imports nothing reads no definition of Lanes.
+  imports.isEmpty || imports.any fun m => m == "Lanes.Proofs" || m.startsWith "Proofs."
 
 /-- `superseded`: in application code (`examples/` in Lanes itself, every file of a downstream
 project), each hand-rolled form of `Superseded.rows`, naming the helper to use. -/

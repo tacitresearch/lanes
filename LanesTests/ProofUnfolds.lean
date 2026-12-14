@@ -25,7 +25,7 @@ def mine (n : Nat) : Nat := n + 1
 /-! It fires: `unfold`, `delta`, `simp only`, `simp` with an equation lemma, `dsimp`, `rw`. -/
 
 /--
-error: proof-unfolds-library: `unfold` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `unfold` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) : t.size = t.size := by
@@ -33,7 +33,7 @@ example (t : TableMap Nat Nat) : t.size = t.size := by
   rfl
 
 /--
-error: proof-unfolds-library: `delta` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `delta` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) : t.size = t.size := by
@@ -41,14 +41,14 @@ example (t : TableMap Nat Nat) : t.size = t.size := by
   rfl
 
 /--
-error: proof-unfolds-library: `simp` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `simp` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) : t.size = t.size := by
   simp only [TableMap.size]
 
 /--
-error: proof-unfolds-library: `simp` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `simp` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) (h : t.size = 0) : t.size = 0 := by
@@ -56,14 +56,14 @@ example (t : TableMap Nat Nat) (h : t.size = 0) : t.size = 0 := by
   exact h
 
 /--
-error: proof-unfolds-library: `dsimp` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `dsimp` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) : t.size = t.size := by
   dsimp only [TableMap.size]
 
 /--
-error: proof-unfolds-library: `rw` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `rw` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) (h : t.entries.length = 0) : t.size = 0 := by
