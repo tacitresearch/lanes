@@ -20,6 +20,19 @@ htmx, with the session's token sent in a header.
 
 @[expose] public section
 
+namespace Lanes.Http
+
+/-- The form field and the request header a sub-router reads a form's CSRF token from
+(`defaultCheckCsrf`). Its `AuthScheme` names them (`AuthScheme.csrf`) and hands them to each of its
+handlers (`Ctx.csrf`), whose pages give them to their forms and `Hx.Head` with the token
+(`Form.Csrf.token`): a page sends its token where the sub-router that serves it reads it. -/
+structure CsrfNames where
+  field : String := "csrf"
+  header : String := "x-csrf-token"
+  deriving DecidableEq, Repr
+
+end Lanes.Http
+
 namespace Lanes.Form
 
 open Lanes.Http
@@ -340,8 +353,10 @@ def fieldError (d : Data) (field : String) : Html :=
 serves them (`Http.defaultCheckCsrf`). -/
 inductive Csrf where
   /-- The token of the session the page is rendered for (`AuthenticatedAs.csrfToken`,
-  `Auth.formToken`): what a sub-router with cookie sessions checks, beside the `Origin`. -/
-  | token (value : String)
+  `Auth.formToken`): what a sub-router with cookie sessions checks, beside the `Origin`. `names`
+  are the field and header that sub-router reads it from, which it hands the handler rendering the
+  page (`Http.Ctx.csrf`): `.token t r.csrf`. -/
+  | token (value : String) (names : Http.CsrfNames)
   /-- No token. The submit passes on its `Origin` alone, which is all a sub-router checks of a
   request with no session; with a cookie session it is refused `403`. -/
   | originOnly
@@ -356,9 +371,9 @@ into the URL. -/
 def Csrf.ofGet {α β : Type} (route : Route α β) (_h : route.method = .get) : Csrf.For route :=
   .originOnly
 
-/-- The token to send, when there is one. -/
-def Csrf.token? : Csrf → Option String
-  | .token value => some value
+/-- The token to send, when there is one, with the field and header it is sent in. -/
+def Csrf.token? : Csrf → Option (String × Http.CsrfNames)
+  | .token value names => some (value, names)
   | .originOnly => none
 
 /-- `runData` succeeds with `a` only when no validation errors were recorded. -/
@@ -408,12 +423,13 @@ namespace Lanes
 
 open Lanes.Http
 
-/-- The `<form>` for a typed `route`: `<Form route={Routes.say} csrf={.token t}>…</Form>` in a
-template. It is the one way to write a form that targets a route.
+/-- The `<form>` for a typed `route`: `<Form route={Routes.say} csrf={.token t r.csrf}>…</Form>` in
+a template. It is the one way to write a form that targets a route.
 
 - `path` gives the route's path parameters, and is left out when it has none.
-- `csrf` is required unless the route is `GET`: leaving it out does not compile. `.token t`
-  renders the hidden field `Http.defaultCheckCsrf` reads; `.originOnly` renders none.
+- `csrf` is required unless the route is `GET`: leaving it out does not compile. `.token t r.csrf`
+  renders the hidden field `Http.defaultCheckCsrf` reads, under the name the sub-router of the
+  handler `r` reads it by (`Http.Ctx.csrf`); `.originOnly` renders none.
 - `id` is the form's `id`; other attributes are spliced, as on a tag: `{Hx.target "#out"}`.
 - It is a plain form: `method` and `action`, with a hidden `_method` field for `PUT`, `PATCH`
   and `DELETE` (`Form.overrideMethod`).
@@ -421,20 +437,17 @@ template. It is the one way to write a form that targets a route.
   the script did not load it is still the plain form. htmx sends the fields of a `DELETE` in the
   URL, so an htmx `DELETE` form also has `hx-params`, which keeps the token and `_method` fields
   out of htmx's request; `Hx.script` sends the token in a header, read from the field that the
-  form's `data-lanes-csrf-field` names (`csrfField`), which a form with a token renders, so an
-  `Hx.request` element in a form without `htmx` sends it too. The header is `csrfHeader`
-  (`data-lanes-csrf-header` when it is not the default). The caller passes the sub-router's
-  `AuthScheme.csrfField` and `csrfHeader`: nothing derives or checks them, and a name that does not
-  match the sub-router's is refused `403` there. -/
+  form's `data-lanes-csrf-field` names, which a form with a token renders, so an `Hx.request`
+  element in a form without `htmx` sends it too. The header is the token's (`data-lanes-csrf-header`
+  when it is not the default). Both names come with the token from the sub-router
+  (`Http.CsrfNames`), so a form sends its token where that sub-router reads it. -/
 def Form {α β : Type} (route : Route α β) (path : α := by exact ())
     (csrf : Form.Csrf.For route := by
       first
         | exact Lanes.Form.Csrf.ofGet _ (by decide)
-        | fail "this form needs `csrf={.token t}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is")
+        | fail "this form needs `csrf={.token t r.csrf}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is")
     (htmx : Bool := false) (id : Option String := none) (attrs : List Html.Attr := [])
-    (children : List Html := [])
-    (csrfField : String := "csrf") (methodField : String := "_method")
-    (csrfHeader : String := "x-csrf-token") : Html :=
+    (children : List Html := []) (methodField : String := "_method") : Html :=
   let method := route.method
   let hidden (name value : String) : Html :=
     .element "input" [⟨"type", some "hidden"⟩, ⟨"name", some name⟩, ⟨"value", some value⟩] []
@@ -444,7 +457,7 @@ def Form {α β : Type} (route : Route α β) (path : α := by exact ())
   let override? := Form.methodOverride? method
   -- htmx sends the fields of a `DELETE` in the URL, where a token would reach logs and history:
   -- `hx-params` keeps the two hidden fields out of its request, and `Hx.script` sends the token.
-  let hiddenNames := (token?.map fun _ => csrfField).toList ++ (override?.map fun _ => methodField).toList
+  let hiddenNames := (token?.map (·.2.field)).toList ++ (override?.map fun _ => methodField).toList
   let hxAttrs : List Html.Attr :=
     if !htmx then []
     else Hx.request route path ++
@@ -455,10 +468,11 @@ def Form {α β : Type} (route : Route α β) (path : α := by exact ())
   let fieldAttrs : List Html.Attr :=
     match token? with
     | none => []
-    | some _ =>
-      ⟨"data-lanes-csrf-field", some csrfField⟩ ::
-        (if csrfHeader.toLower == "x-csrf-token" then [] else [⟨"data-lanes-csrf-header", some csrfHeader⟩])
-  let csrfNodes := (token?.map (hidden csrfField)).toList
+    | some (_, names) =>
+      ⟨"data-lanes-csrf-field", some names.field⟩ ::
+        (if names.header.toLower == "x-csrf-token" then []
+          else [⟨"data-lanes-csrf-header", some names.header⟩])
+  let csrfNodes := (token?.map fun (value, names) => hidden names.field value).toList
   let methodNodes := (override?.map (hidden methodField)).toList
   .element "form" ((id.map fun v => (⟨"id", some v⟩ : Html.Attr)).toList ++ plainAttrs ++ hxAttrs ++
       fieldAttrs ++ attrs)
@@ -469,8 +483,8 @@ namespace Hx
 /-- htmx 2.0.11 (`htmx.min.js`, vendored, Zero-Clause BSD) followed by the lines of
 `htmx-lanes.js`: htmx evaluates no attribute as script and runs no `<script>` it swaps in, swaps
 in a `422` (a form answered with its errors), and sends the CSRF token of the page (`Hx.Head`), or
-else of the field that the form's `data-lanes-csrf-field` names (`Form`'s `csrfField`), in a header
-with each request that is not a `GET`. An application
+else of the field that the form's `data-lanes-csrf-field` names, in the header its sub-router reads
+(`Http.CsrfNames`) with each request that is not a `GET`. An application
 that uses `Hx.request` or `<Form … htmx>` serves it from a `.static` endpoint. -/
 def script : Static.Asset :=
   Static.Asset.ofText ["_lanes", "htmx.js"] ((include_str "htmx.min.js") ++ (include_str "htmx-lanes.js"))
@@ -480,13 +494,13 @@ def script : Static.Asset :=
 @[simp] theorem script_path : script.path = ["_lanes", "htmx.js"] := rfl
 
 /-- What a page that uses htmx has in its `<head>`: the session's CSRF token for `Hx.script` to
-send, when there is one, and `Hx.script` itself. `csrf` is the value the page's forms take. An
-htmx element that is in no form has no other way to send the token. `csrfHeader` is the
-sub-router's `AuthScheme.csrfHeader` when that is not the default; nothing checks that they agree. -/
-def Head (csrf : Form.Csrf) (csrfHeader : String := "x-csrf-token") : Html :=
-  let header : List Html.Attr :=
-    if csrfHeader.toLower == "x-csrf-token" then [] else [⟨"data-header", some csrfHeader⟩]
-  .fragment ((csrf.token?.map fun value =>
+send, when there is one, with the header its sub-router reads it from when that is not the
+default, and `Hx.script` itself. `csrf` is the value the page's forms take. An htmx element that is
+in no form has no other way to send the token. -/
+def Head (csrf : Form.Csrf) : Html :=
+  .fragment ((csrf.token?.map fun (value, names) =>
+      let header : List Html.Attr :=
+        if names.header.toLower == "x-csrf-token" then [] else [⟨"data-header", some names.header⟩]
       Html.element "meta" ([⟨"name", some "csrf-token"⟩, ⟨"content", some value⟩] ++ header) []).toList
     ++ [.element "script" [⟨"src", some script.url⟩, ⟨"defer", some "defer"⟩] []])
 

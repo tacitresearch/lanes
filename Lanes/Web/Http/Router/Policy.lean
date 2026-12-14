@@ -275,6 +275,9 @@ structure Ctx (Env : Type := Unit) where
   arrived_ms : Nat
   flash : Option String := none
   routerOrigin : Option String := none
+  /-- The CSRF field and header of the sub-router serving the request (`AuthScheme.csrf`), for
+  the forms of the page its handler renders: `csrf={.token t r.csrf}`. -/
+  csrf : CsrfNames := {}
   env : Env := by exact ()
 
 namespace Ctx
@@ -307,7 +310,7 @@ instance {U Env α β : Type} {access : Access U} : CoeOut (In U Env α β acces
 
 /-- Default fail-closed CSRF verification using signing `keys`, `origin`, and optional `anonCsrf`. -/
 def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option String)
-    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String)
+    (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames)
     (req : Request) (auth : Option (AuthenticatedAs U)) : Bool :=
   let arrived_s := req.arrived_ms / 1000
   match auth with
@@ -320,7 +323,7 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
         | none => false
       let tokenOk := match keys with
         | some k =>
-          let supplied := (req.header? csrfHeader.toLower).orElse (fun _ => req.field? csrfField)
+          let supplied := (req.header? csrf.header.toLower).orElse (fun _ => req.field? csrf.field)
           match supplied with
           | some tok => Auth.checkForm k sessionKey tok
           | none => false
@@ -335,7 +338,7 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
       | some cfg =>
         match keys with
         | some k =>
-          let supplied := (req.header? csrfHeader.toLower).orElse (fun _ => req.field? csrfField)
+          let supplied := (req.header? csrf.header.toLower).orElse (fun _ => req.field? csrf.field)
           match supplied with
           | some tok => AnonCsrf.verify k cfg arrived_s req tok
           | none => false
@@ -371,11 +374,11 @@ structure AuthScheme (S : Type) [DbState S] (U : Type) (E : Type := String) (Cre
   origin : Option String := none
   flash : Option Flash.Config := none
   anonCsrf : Option AnonCsrf.Config := none
-  csrfField : String := "csrf"
-  csrfHeader : String := "x-csrf-token"
+  /-- The form field and header the token is read from, which the scheme hands its handlers
+  (`Ctx.csrf`) for their forms. -/
+  csrf : CsrfNames := {}
   /-- Optional custom CSRF predicate over extracted `Option (AuthenticatedAs Cred)`; when `none`,
-  `AuthScheme.checkCsrf` runs `defaultCheckCsrf` using `keys`, `origin`, `anonCsrf`, `csrfField`,
-  and `csrfHeader`. -/
+  `AuthScheme.checkCsrf` runs `defaultCheckCsrf` using `keys`, `origin`, `anonCsrf` and `csrf`. -/
   customCheckCsrf : Option (Request → Option (AuthenticatedAs Cred) → Bool) := none
   onUnauthenticated : Request → Response := fun req => Http.formatError req 401 "unauthorized"
   onForbidden : Request → Response := fun req => Http.formatError req 403 "forbidden"
@@ -386,18 +389,18 @@ def checkCsrf {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S U 
     (req : Request) (auth : Option (AuthenticatedAs Cred)) : Bool :=
   match scheme.customCheckCsrf with
   | some f => f req auth
-  | none => defaultCheckCsrf scheme.keys scheme.origin scheme.anonCsrf scheme.csrfField scheme.csrfHeader req auth
+  | none => defaultCheckCsrf scheme.keys scheme.origin scheme.anonCsrf scheme.csrf req auth
 
 @[simp] theorem checkCsrf_default {S : Type} [DbState S] {U E Cred : Type}
     {verify : Nat → Request → Option (Auth.Verified Cred)}
     {resolve : AuthResolver S E Cred U}
     {keys : Option Auth.Keys} {origin : Option String} {flash : Option Flash.Config}
-    {anonCsrf : Option AnonCsrf.Config} {csrfField csrfHeader : String}
+    {anonCsrf : Option AnonCsrf.Config} {csrf : CsrfNames}
     {onUnauthenticated onForbidden : Request → Response}
     (req : Request) (auth : Option (AuthenticatedAs Cred)) :
-    ({ verify, resolve, keys, origin, flash, anonCsrf, csrfField, csrfHeader,
+    ({ verify, resolve, keys, origin, flash, anonCsrf, csrf,
        customCheckCsrf := none, onUnauthenticated, onForbidden : AuthScheme S U E Cred }).checkCsrf req auth =
-      defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req auth := rfl
+      defaultCheckCsrf keys origin anonCsrf csrf req auth := rfl
 
 /-- Extract the raw verified `AuthenticatedAs Cred` capability from `req` prior to `resolve`. -/
 def extract {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S U E Cred)
@@ -455,6 +458,7 @@ def context {S : Type} [DbState S] {U E Cred Env : Type} (scheme : AuthScheme S 
     arrived_ms := req.arrived_ms
     flash
     routerOrigin := scheme.origin
+    csrf := scheme.csrf
     env }
 
 end AuthScheme

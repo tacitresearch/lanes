@@ -35,7 +35,7 @@ when the committed file is not what the built binary prints.
 | Lazy retry-memoized sequence row IDs (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
-| Forms as the `Form` component (`csrf={.token t}` under a session, `csrf={.originOnly}` without one) | `site`, `counter`, `chat`, `shelf`, `rookery` |
+| Forms as the `Form` component (`csrf={.token t r.csrf}` under a session, `csrf={.originOnly}` without one) | `site`, `counter`, `chat`, `shelf`, `rookery` |
 | An htmx write (`<Form … htmx>`, `Hx.Head`, `Hx.script`; `scripts/htmx_browser_test.py`) | `counter`, `chat` |
 | A refused form answered `422` with its error beside the field (`Form.run`, `Form.fieldError`, `Response.view`) | `chat` |
 | Queries that cannot abort (`QueryM S Empty`, `HandlerM.total`, `HandlerM.liveTotal`) | `counter`, `chat` |

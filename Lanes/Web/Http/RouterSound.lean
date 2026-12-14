@@ -693,9 +693,9 @@ variable {U : Type}
 /-- `defaultCheckCsrf` fails closed when `origin` is unset for anonymous or cookie-authenticated
 requests. -/
 theorem defaultCheckCsrf_none_origin (keys : Option Auth.Keys) (anonCsrf : Option AnonCsrf.Config)
-    (csrfField csrfHeader : String) (req : Request) (auth : Option (AuthenticatedAs U))
+    (csrf : CsrfNames) (req : Request) (auth : Option (AuthenticatedAs U))
     (hnotBearer : auth.all (·.viaCookie) = true) :
-    defaultCheckCsrf keys none anonCsrf csrfField csrfHeader req auth = false := by
+    defaultCheckCsrf keys none anonCsrf csrf req auth = false := by
   cases auth with
   | none => simp [defaultCheckCsrf]
   | some a =>
@@ -707,18 +707,18 @@ theorem defaultCheckCsrf_none_origin (keys : Option Auth.Keys) (anonCsrf : Optio
 /-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
 CSRF checks. -/
 theorem defaultCheckCsrf_bearer (keys : Option Auth.Keys) (origin : Option String)
-    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames) (req : Request)
     {a : AuthenticatedAs U} (hbearer : a.viaCookie = false) :
-    defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req (some a) = true := by
+    defaultCheckCsrf keys origin anonCsrf csrf req (some a) = true := by
   cases hs : a.source with
   | header => simp [defaultCheckCsrf, hs]
   | cookie _ => simp [AuthenticatedAs.viaCookie, Auth.Source.isCookie, hs] at hbearer
 
 /-- `defaultCheckCsrf` fails closed for cookie-authenticated requests when `keys` is unset. -/
 theorem defaultCheckCsrf_cookie_none_keys (origin : Option String)
-    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames) (req : Request)
     {a : AuthenticatedAs U} (hcookie : a.viaCookie = true) :
-    defaultCheckCsrf none origin anonCsrf csrfField csrfHeader req (some a) = false := by
+    defaultCheckCsrf none origin anonCsrf csrf req (some a) = false := by
   cases hs : a.source with
   | header => simp [AuthenticatedAs.viaCookie, Auth.Source.isCookie, hs] at hcookie
   | cookie _ => simp [defaultCheckCsrf, hs]
@@ -726,10 +726,10 @@ theorem defaultCheckCsrf_cookie_none_keys (origin : Option String)
 /-- `defaultCheckCsrf` fails closed for anonymous and cookie-authenticated requests when both
 `Origin` and `Sec-Fetch-Site` headers are absent. -/
 theorem defaultCheckCsrf_missing_origin_headers (keys : Option Auth.Keys) (origin : Option String)
-    (anonCsrf : Option AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames) (req : Request)
     (auth : Option (AuthenticatedAs U)) (hnotBearer : auth.all (·.viaCookie) = true)
     (ho : req.headerValues "origin" = []) (hs : req.headerValues "sec-fetch-site" = []) :
-    defaultCheckCsrf keys origin anonCsrf csrfField csrfHeader req auth = false := by
+    defaultCheckCsrf keys origin anonCsrf csrf req auth = false := by
   have hsame : ∀ o, req.sameOrigin o = false := fun o => by
     simp [Request.sameOrigin, ho, hs]
   cases auth with
@@ -743,22 +743,22 @@ theorem defaultCheckCsrf_missing_origin_headers (keys : Option Auth.Keys) (origi
 /-- `defaultCheckCsrf` fails closed for anonymous requests when `anonCsrf` is configured without
 signing `keys`. -/
 theorem defaultCheckCsrf_anon_none_keys (origin : Option String) (cfg : AnonCsrf.Config)
-    (csrfField csrfHeader : String) (req : Request) :
-    defaultCheckCsrf (U := U) none origin (some cfg) csrfField csrfHeader req none = false := by
+    (csrf : CsrfNames) (req : Request) :
+    defaultCheckCsrf (U := U) none origin (some cfg) csrf req none = false := by
   simp [defaultCheckCsrf]
 
 /-- `defaultCheckCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the
 request lacks the anonymous CSRF cookie. -/
 theorem defaultCheckCsrf_anon_missing_cookie (keys : Option Auth.Keys) (origin : Option String)
-    (cfg : AnonCsrf.Config) (csrfField csrfHeader : String) (req : Request)
+    (cfg : AnonCsrf.Config) (csrf : CsrfNames) (req : Request)
     (hnoCookie : req.cookie? (AnonCsrf.cookieName cfg) = none) :
-    defaultCheckCsrf (U := U) keys origin (some cfg) csrfField csrfHeader req none = false := by
+    defaultCheckCsrf (U := U) keys origin (some cfg) csrf req none = false := by
   simp only [defaultCheckCsrf]
   cases keys with
   | none => simp
   | some keys =>
     simp only
-    cases hsup : (req.header? csrfHeader.toLower).orElse (fun _ => req.field? csrfField) with
+    cases hsup : (req.header? csrf.header.toLower).orElse (fun _ => req.field? csrf.field) with
     | none => simp
     | some tok => simp [AnonCsrf.verify, hnoCookie]
 
@@ -770,7 +770,7 @@ variable {Cred : Type} (scheme : AuthScheme S U E Cred) (req : Request)
 theorem AuthScheme.checkCsrf_eq_default (hc : scheme.customCheckCsrf = none)
     (auth : Option (AuthenticatedAs Cred)) :
     scheme.checkCsrf req auth = defaultCheckCsrf scheme.keys scheme.origin scheme.anonCsrf
-      scheme.csrfField scheme.csrfHeader req auth := by
+      scheme.csrf req auth := by
   simp [AuthScheme.checkCsrf, hc]
 
 /-- `checkCsrf` fails closed when `AuthScheme.origin` is unset for anonymous or cookie-authenticated
@@ -779,21 +779,21 @@ theorem checkCsrf_none_origin (hc : scheme.customCheckCsrf = none) (h : scheme.o
     (auth : Option (AuthenticatedAs Cred)) (hnotBearer : auth.all (·.viaCookie) = true) :
     scheme.checkCsrf req auth = false := by
   rw [scheme.checkCsrf_eq_default req hc, h]
-  exact defaultCheckCsrf_none_origin _ _ _ _ _ _ hnotBearer
+  exact defaultCheckCsrf_none_origin _ _ _ _ _ hnotBearer
 
 /-- Non-cookie credentials (`viaCookie = false`, e.g. Bearer tokens) are not subject to browser
 CSRF checks. -/
 theorem checkCsrf_bearer (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs Cred}
     (hbearer : a.viaCookie = false) : scheme.checkCsrf req (some a) = true := by
   rw [scheme.checkCsrf_eq_default req hc]
-  exact defaultCheckCsrf_bearer _ _ _ _ _ _ hbearer
+  exact defaultCheckCsrf_bearer _ _ _ _ _ hbearer
 
 /-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
 theorem checkCsrf_cookie_none_keys (hc : scheme.customCheckCsrf = none) {a : AuthenticatedAs Cred}
     (hcookie : a.viaCookie = true) (hk : scheme.keys = none) :
     scheme.checkCsrf req (some a) = false := by
   rw [scheme.checkCsrf_eq_default req hc, hk]
-  exact defaultCheckCsrf_cookie_none_keys _ _ _ _ _ hcookie
+  exact defaultCheckCsrf_cookie_none_keys _ _ _ _ hcookie
 
 /-- `checkCsrf` fails closed for anonymous and cookie-authenticated requests when both `Origin`
 and `Sec-Fetch-Site` headers are absent. -/
@@ -802,7 +802,7 @@ theorem checkCsrf_missing_origin_headers (hc : scheme.customCheckCsrf = none)
     (ho : req.headerValues "origin" = []) (hs : req.headerValues "sec-fetch-site" = []) :
     scheme.checkCsrf req auth = false := by
   rw [scheme.checkCsrf_eq_default req hc]
-  exact defaultCheckCsrf_missing_origin_headers _ _ _ _ _ _ _ hnotBearer ho hs
+  exact defaultCheckCsrf_missing_origin_headers _ _ _ _ _ _ hnotBearer ho hs
 
 /-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured without signing
 `keys`. -/
@@ -810,7 +810,7 @@ theorem checkCsrf_anon_none_keys (hc : scheme.customCheckCsrf = none) {cfg : Ano
     (hcfg : scheme.anonCsrf = some cfg) (hk : scheme.keys = none) :
     scheme.checkCsrf req none = false := by
   rw [scheme.checkCsrf_eq_default req hc, hcfg, hk]
-  exact defaultCheckCsrf_anon_none_keys _ _ _ _ _
+  exact defaultCheckCsrf_anon_none_keys _ _ _ _
 
 /-- `checkCsrf` fails closed for anonymous requests when `anonCsrf` is configured and the request
 lacks the anonymous CSRF cookie. -/
@@ -819,7 +819,7 @@ theorem checkCsrf_anon_missing_cookie (hc : scheme.customCheckCsrf = none) {cfg 
     (hnoCookie : req.cookie? (AnonCsrf.cookieName cfg) = none) :
     scheme.checkCsrf req none = false := by
   rw [scheme.checkCsrf_eq_default req hc, hcfg]
-  exact defaultCheckCsrf_anon_missing_cookie _ _ _ _ _ _ hnoCookie
+  exact defaultCheckCsrf_anon_missing_cookie _ _ _ _ _ hnoCookie
 
 end Scheme
 

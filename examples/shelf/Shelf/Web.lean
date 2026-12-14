@@ -94,9 +94,10 @@ def stylesheet : Http.Static.Asset :=
 def uploadScript : Http.Static.Asset :=
   Http.Static.Asset.ofText ["upload.js"] (include_str "../assets/upload.js")
 
-/-- The token of `who`'s session, which every form of a member's page carries. -/
-def csrf (s : Settings) (who : Member) : Form.Csrf :=
-  .token (Auth.formToken s.keys who)
+/-- The token of `who`'s session, which every form of a member's page carries, under the names the
+sub-router serving the page reads it by (`Http.Ctx.csrf`). -/
+def csrf (s : Settings) (names : Http.CsrfNames) (who : Member) : Form.Csrf :=
+  .token (Auth.formToken s.keys who) names
 
 def Layout (children : List Html) : Html :=
   <html lang="en">
@@ -121,7 +122,7 @@ def SignedOut (s : Settings) : Html :=
       {s.providers.map fun p => <a class="button" href={Routes.signIn.link p}>{s!"Sign in with {p}"}</a>}
     </div>]
 
-def ShelfPage (s : Settings) (who : Member) (files : List Upload) (at_s : Nat) : Html :=
+def ShelfPage (s : Settings) (names : Http.CsrfNames) (who : Member) (files : List Upload) (at_s : Nat) : Html :=
   Layout [
     <ul class="files">
       {files.map fun u =>
@@ -129,17 +130,17 @@ def ShelfPage (s : Settings) (who : Member) (files : List Upload) (at_s : Nat) :
           <a href={link s u.id at_s}>{s!"File {u.id.toInt}"}</a>
           <span class="size">{s!"{(u.size.getD 0).toInt} bytes"}</span>
           {if u.owner == who then
-            <Form route={Routes.delete} path={u.id} csrf={csrf s who}>
+            <Form route={Routes.delete} path={u.id} csrf={csrf s names who}>
               <button type="submit">"Delete"</button>
             </Form>
           else Html.empty}
         </li>}
     </ul>,
-    <Form route={Routes.begin} csrf={csrf s who}>
+    <Form route={Routes.begin} csrf={csrf s names who}>
       <button type="submit">"Upload a file"</button>
     </Form>]
 
-def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html :=
+def UploadPage (s : Settings) (names : Http.CsrfNames) (who : Member) (file : Int64) (at_s : Nat) : Html :=
   Layout [
     match uploadForm s file at_s with
     | some form =>
@@ -150,7 +151,7 @@ def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html 
         <span id="status" role="status"></span>
       </form>
     | none => <p>"This file cannot be uploaded."</p>,
-    <Form route={Routes.uploaded} path={file} csrf={csrf s who} id="uploaded"/>]
+    <Form route={Routes.uploaded} path={file} csrf={csrf s names who} id="uploaded"/>]
 
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 
@@ -189,11 +190,11 @@ def shelfSub (s : Settings) (config : Config) :
     endpoints := [
       .read "home" Routes.home .optional fun r => do
         match r.me with
-        | some who => return page (ShelfPage s who.user (← Http.HandlerM.total (listed config)) r.arrived_s)
+        | some who => return page (ShelfPage s r.csrf who.user (← Http.HandlerM.total (listed config)) r.arrived_s)
         | none => return page (SignedOut s),
       .write "begin" Routes.begin .required fun r => do
         return match ← Http.HandlerM.cmd (.begin r.me.user) with
-          | .ok (.form file) => page (UploadPage s r.me.user file r.arrived_s)
+          | .ok (.form file) => page (UploadPage s r.csrf r.me.user file r.arrived_s)
           | .ok .full => page (Message "Full" "The shelf holds as many files as it may.") 503
           | .error e => refused e,
       .write "uploaded" Routes.uploaded .required fun r => do

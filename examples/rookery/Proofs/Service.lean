@@ -96,7 +96,7 @@ private theorem credentialsForm_password {minPassword : Nat} {req : Http.Request
 endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id
 encoding of the request's password under the drawn salt. -/
 theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
-    (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (observe : Http.Response → R)
+    (ctx : Http.Ctx Web.AppEnv) (csrf : Form.Csrf) (observe : Http.Response → R)
     (formatError : Http.Request → Nat → String → Http.Response) :
     let salt := (Service.Routes.drawNext 16 draws).1
     Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
@@ -137,7 +137,7 @@ theorem signUp_stores_hash {R : Type} (config : Config) (draws : List ByteArray)
 stored hash, as the endpoint runs it under any error formatter, it commits on a database where
 the member's hash is still the one read: the one the password was checked against. -/
 theorem logInAgainst_current {R : Type} (config : Config) (draws : List ByteArray)
-    (ctx : Http.Ctx Web.AppEnv) (csrf : Option String) (name : Name) (password : String)
+    (ctx : Http.Ctx Web.AppEnv) (csrf : Form.Csrf) (name : Name) (password : String)
     (stored : Option String) (observe : Http.Response → R)
     (formatError : Http.Request → Nat → String → Http.Response) :
     Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →

@@ -76,8 +76,8 @@ def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .unfollowed => prgNotice ctx (Routes.home.link ()) "Not following."
   | .noSuchAccount => prgNotice ctx (Routes.home.link ()) "No such account." true
 
-def viewer (me : (Access.required (U := BrowserUser)).Cap) : Viewer :=
-  { csrf := me.csrfToken, name := me.user.name.val }
+def viewer (names : Http.CsrfNames) (me : (Access.required (U := BrowserUser)).Cap) : Viewer :=
+  { csrf := .token me.csrfToken names, name := me.user.name.val }
 
 
 /-- Where the next page of a feed starts: the time and number of the last post shown. -/
@@ -152,7 +152,7 @@ def browserPolicy (s : Settings) : RoutePolicy :=
 
 /-! ## Sign-up and log-in -/
 
-def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
+def signedUp (ctx : Ctx AppEnv) (csrf : Form.Csrf) :
     Except RookeryError Unit → HandlerM RookeryDb RookeryError Cmd Http.Response
   | .ok () =>
     let s := ctx.env.settings
@@ -163,7 +163,7 @@ def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
     return page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
   | .error e => answerAbort e
 
-def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
+def signUp (ctx : Ctx AppEnv) (csrf : Form.Csrf) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => return page (LoginPage (some (Error msg)) csrf) 400
@@ -176,7 +176,7 @@ def signUp (ctx : Ctx AppEnv) (csrf : Option String) :
     | some hash =>
       signedUp ctx csrf (← HandlerM.cmd ⟨name, .signUp hash (ctx.request.field? "bot" == some "yes")⟩)
 
-def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
+def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Form.Csrf) :
     Except RookeryError LogInResult → HandlerM RookeryDb RookeryError Cmd Http.Response
   | .ok (.loggedIn sid t) =>
     let s := ctx.env.settings
@@ -188,14 +188,14 @@ def loggedIn (ctx : Ctx AppEnv) (name : Name) (csrf : Option String) :
   | .error e => answerAbort e
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
-def logInAgainst (ctx : Ctx AppEnv) (csrf : Option String) (name : Name) (password : String)
+def logInAgainst (ctx : Ctx AppEnv) (csrf : Form.Csrf) (name : Name) (password : String)
     (stored : Option String) : HandlerM RookeryDb RookeryError Cmd Http.Response := do
   let salt ← HandlerM.randomBytes 16
   let checked ← HandlerM.compute fun () =>
     check ctx.env.settings salt.val salt.property password stored
   loggedIn ctx name csrf (← HandlerM.cmd ⟨name, .logIn ctx.now_s checked⟩)
 
-def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
+def logIn (ctx : Ctx AppEnv) (csrf : Form.Csrf) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
   match Form.runFirst (credentialsForm ctx.env.settings.minPassword) ctx.request with
   | .error msg => return page (LoginPage (some (Error msg)) csrf) 400
@@ -210,9 +210,10 @@ abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser 
 request carries a session cookie whose session ended or could not be read, the token bound to that
 cookie, which the router checks the next form against (`AuthScheme.extract`), so that a log-in
 from it passes; else none, and the forms are checked by their origin. -/
-def openCsrf {α β : Type} (r : BrowserIn α β .optional) : Option String :=
-  (r.me.map (·.csrfToken)).orElse fun _ =>
+def openCsrf {α β : Type} (r : BrowserIn α β .optional) : Form.Csrf :=
+  let token := (r.me.map (·.csrfToken)).orElse fun _ =>
     ((browserAuth r.env.config r.env.settings).extract r.request).map (·.csrfToken)
+  (token.map (.token · r.csrf)).getD .originOnly
 
 def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response :=
@@ -223,7 +224,7 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
       fun res => res |> orAnswer fun
       | (some posts, live) =>
-        return page (HomePage me.csrfToken me.user.name posts live r.flash (olderHome r.env.config posts))
+        return page (HomePage (.token me.csrfToken r.csrf) me.user.name posts live r.flash (olderHome r.env.config posts))
       | (none, _) =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
           (cookie r.env.settings "")
@@ -258,7 +259,7 @@ def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
 
 def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
-  let who : Option Viewer := r.me.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
+  let who : Option Viewer := r.me.map (viewer r.csrf)
   match Name.ofString? r.captures.text with
   | none => return page (NoAccountPage r.captures who) 404
   | some name =>
@@ -274,7 +275,7 @@ def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   (← HandlerM.query
     (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
-    orAnswer fun res => return renderTimelineFragment r.env.config r.env.settings (viewer r.me) res
+    orAnswer fun res => return renderTimelineFragment r.env.config r.env.settings (viewer r.csrf r.me) res
 
 def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do

@@ -32,21 +32,19 @@ def Notice (text? : Option String) : Html :=
   | none => Html.empty
   | some msg => <p id="notice" role="status">{msg}</p>
 
-def LoginPage (notice : Option Html := none) (csrf : Option String := none) : Html :=
-  -- Someone logged in who opens this page has a session, and their forms its token.
-  let how : Form.Csrf := (csrf.map .token).getD .originOnly
+def LoginPage (notice : Option Html := none) (csrf : Form.Csrf := .originOnly) : Html :=
   Layout "Log in" [
     <main class="entry">
       <h1>"rookery"</h1>
       <p class="lede">"Short posts, by people and their bots."</p>
       <p id="notice" role="status">{notice}</p>
-      <Form route={Routes.logIn} csrf={how}>
+      <Form route={Routes.logIn} csrf={csrf}>
         <h2>"Log in"</h2>
         <label>"Name" <input name="name" autocomplete="username" required/></label>
         <label>"Password" <input name="password" type="password" autocomplete="current-password" required/></label>
         <button type="submit">"Log in"</button>
       </Form>
-      <Form route={Routes.signUp} csrf={how}>
+      <Form route={Routes.signUp} csrf={csrf}>
         <h2>"New here? Sign up"</h2>
         <label>"Name" <input name="name" autocomplete="username" required/></label>
         <label>"Password" <input name="password" type="password" autocomplete="new-password" required/></label>
@@ -62,17 +60,17 @@ def Avatar (name : String) : Html :=
   <span class="avatar" aria-hidden="true">{(name.take 1).toString.toUpper}</span>
 
 structure Viewer where
-  csrf : String
+  csrf : Form.Csrf
   name : String
 
 def PostAction (viewer : Viewer) (q : Post) : Html :=
   if q.author == viewer.name then
-    <Form route={Routes.delete} csrf={.token viewer.csrf}>
+    <Form route={Routes.delete} csrf={viewer.csrf}>
       <input type="hidden" name="id" value={toString q.id.toInt}/>
       <button type="submit">"Delete"</button>
     </Form>
   else
-    <Form route={Routes.unfollow} csrf={.token viewer.csrf}>
+    <Form route={Routes.unfollow} csrf={viewer.csrf}>
       <input type="hidden" name="name" value={q.author}/>
       <button type="submit">"Unfollow"</button>
     </Form>
@@ -103,7 +101,7 @@ def Sidebar (viewer : Option Viewer) : Html :=
          <div class="account">
            <Avatar name={v.name}/>
            <span>{v.name}</span>
-           <Form route={Routes.logOut} csrf={.token v.csrf}>
+           <Form route={Routes.logOut} csrf={v.csrf}>
              <button type="submit">"Log out"</button>
            </Form>
          </div>
@@ -121,13 +119,13 @@ def TimelineFeed (posts : List Post) (viewer : Viewer) (older : Option String) :
 /-- The home page: its timeline is a region live on the page itself, so a page of older posts
 (`?before_s=…&before_id=…`) stays that page when it refreshes. `older` links the page after this
 one, inside the region, so it moves with the posts shown. -/
-def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken)
+def HomePage (csrf : Form.Csrf) (name : Name) (posts : List Post) (live : LiveToken)
     (notice : Option String := none) (older : Option String := none) : Html :=
   Layout "Home" [
     <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
       {Notice notice}
-      <Form route={Routes.post} csrf={.token csrf}>
+      <Form route={Routes.post} csrf={csrf}>
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
         <button type="submit">"Post"</button>
       </Form>
@@ -137,14 +135,14 @@ def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>
-      <Form route={Routes.follow} csrf={.token csrf}>
+      <Form route={Routes.follow} csrf={csrf}>
         <input name="name" required placeholder="Their name" aria-label="Name"/>
         <button type="submit">"Follow"</button>
         <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
       </Form>
       <h2>"Bots"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <Form route={Routes.token} csrf={.token csrf}>
+      <Form route={Routes.token} csrf={csrf}>
         <button type="submit">"New token"</button>
       </Form>
     </aside>]
@@ -157,12 +155,12 @@ inductive FollowChange where
 /-- The button that follows `whom`, or unfollows them. -/
 def FollowButton (viewer : Viewer) (whom : String) : FollowChange → Html
   | .follow =>
-    <Form route={Routes.follow} csrf={.token viewer.csrf}>
+    <Form route={Routes.follow} csrf={viewer.csrf}>
       <input type="hidden" name="name" value={whom}/>
       <button type="submit">"Follow"</button>
     </Form>
   | .unfollow =>
-    <Form route={Routes.unfollow} csrf={.token viewer.csrf}>
+    <Form route={Routes.unfollow} csrf={viewer.csrf}>
       <input type="hidden" name="name" value={whom}/>
       <button type="submit">"Unfollow"</button>
     </Form>

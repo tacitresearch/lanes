@@ -6,14 +6,14 @@
 2. A click on the form's button is an htmx `POST /increment` (`HX-Request`), answered with a
    fragment that replaces the count without loading the page again, twice in a row.
 3. With no `<meta name="csrf-token">` on the page the request has no `X-CSRF-Token` header; with
-   one, as `<Hx.Head csrf={.token t}/>` renders for a session, the header carries its content,
+   one, as `<Hx.Head csrf={.token t r.csrf}/>` renders for a session, the header carries its content,
    under the name the tag gives when it gives one.
 4. An answer of `422` is swapped in; htmx evaluates no attribute and runs no `<script>` of what
    it swaps in (`allowEval` and `allowScriptTags` are off).
 5. An htmx `DELETE` form as `Form` renders it, on a page with no meta tag: the request's URL has
    neither hidden field, and its token is in the header, read from the field the form's
-   `data-lanes-csrf-field` names: `csrf`, or another name (`Form`'s `csrfField`), in the header
-   `data-lanes-csrf-header` names when it names one (`Form`'s `csrfHeader`); in a hand-written
+   `data-lanes-csrf-field` names: `csrf`, or another name (the sub-router's `Http.CsrfNames`), in the
+   header `data-lanes-csrf-header` names when it names one; in a hand-written
    form that names no field, an `Hx.request` button's request carries the form's `csrf` field.
 
 Usage:
