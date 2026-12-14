@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Auth.Token
 public import Lanes.Proof.Utf8
+public import Lanes.Lib.Encoding.Json.PlainSound
 import all Lanes.Web.Auth.Token
 
 /-!
@@ -16,6 +17,12 @@ exactly the tokens `Signer.sign` makes, before their expiry, with a key the keys
 tag (`verify_sign_other`, through `message_inj`). `checkForm` accepts exactly the form tokens of
 its session under such a key (`checkForm_iff`); another session's passes only if two different
 messages have one tag (`checkForm_other`).
+
+A typed `Box α` opens what it sealed as that value, before expiry and across a rotation
+(`Box.unbox?_box`, `Box.unbox?_box_rotate`), for every lawful, plain `α`, and refuses it once
+expired (`Box.unbox?_box_expired`), under another purpose or scope where the bytes under it are
+refused (`Box.unbox?_eq_some`), and past `box_max` bytes (`Box.box_eq_none`, `Box.unbox?_oversize`); it seals every value whose
+token fits (`Box.box_eq_some_of_size`).
 -/
 
 @[expose] public section
@@ -368,5 +375,89 @@ theorem boxNonceInput_ne_message (ad plain : ByteArray) (purpose payload : Strin
   · exact ff_not_mem_toUTF8 purpose h1
   · cases h2
   · exact ff_not_mem_toUTF8 payload h3
+
+namespace Box
+
+variable {α : Type} [ToJson α] [FromJson α]
+
+omit [FromJson α] in
+/-- What `box` makes is the bytes token of the value's text, at most `box_max` bytes. -/
+theorem box_eq_some {b : Box α} {keys : Keys} {expires_s : Nat} {a : α} {scope t : String}
+    (h : b.box keys expires_s a scope = some t) :
+    t = Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope ∧ t.utf8ByteSize ≤ box_max := by
+  simp only [box] at h
+  split at h
+  · cases h; exact ⟨rfl, by assumption⟩
+  · cases h
+
+omit [FromJson α] in
+/-- `box` makes the token of every value whose token fits in `box_max` bytes. -/
+theorem box_eq_some_of_size {b : Box α} {keys : Keys} {expires_s : Nat} {a : α} {scope : String}
+    (h : (Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope).utf8ByteSize ≤ box_max) :
+    b.box keys expires_s a scope = some (Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope) := by
+  simp only [box]
+  exact ite_eq_left h
+
+omit [FromJson α] in
+/-- `box` refuses a value exactly when its token would pass `box_max` bytes. -/
+theorem box_eq_none {b : Box α} {keys : Keys} {expires_s : Nat} {a : α} {scope : String} :
+    b.box keys expires_s a scope = none
+      ↔ box_max < (Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope).utf8ByteSize := by
+  simp only [box]
+  split <;> simp_all
+
+private theorem unbox?_of_bytes {b : Box α} [LawfulJson α] [PlainJson α] {keys : Keys}
+    {now_s : Nat} {a : α} {scope t : String} (ht : t.utf8ByteSize ≤ box_max)
+    (hb : Auth.unbox? keys b.purpose now_s t scope = some (Json.text a).toUTF8) :
+    b.unbox? keys now_s t scope = some a := by
+  have hu : String.fromUTF8? (Json.text a).toUTF8 = some (Json.text a) := by
+    simp [String.fromUTF8?, (Json.text a).isValidUTF8, String.fromUTF8]
+  simp only [unbox?, ht, ↓reduceIte, hb, Option.bind_some]
+  rw [hu, Option.bind_some, Json.ofText?_text]
+
+/-- What `box` makes opens as the value it sealed, for its purpose and scope, before its expiry. -/
+theorem unbox?_box [LawfulJson α] [PlainJson α] (b : Box α) (keys : Keys) {now_s expires_s : Nat}
+    (h : now_s < expires_s) {a : α} {scope t : String} (ht : b.box keys expires_s a scope = some t) :
+    b.unbox? keys now_s t scope = some a := by
+  obtain ⟨rfl, hs⟩ := box_eq_some ht
+  exact unbox?_of_bytes hs (Auth.unbox?_box keys b.purpose h _ scope)
+
+/-- A token made before a rotation to a new key id still opens after it. -/
+theorem unbox?_box_rotate [LawfulJson α] [PlainJson α] (b : Box α) (keys : Keys) {next : Signer}
+    (hid : next.id ≠ keys.current.id) {now_s expires_s : Nat} (h : now_s < expires_s) {a : α}
+    {scope t : String} (ht : b.box keys expires_s a scope = some t) :
+    b.unbox? (keys.rotate next) now_s t scope = some a := by
+  obtain ⟨rfl, hs⟩ := box_eq_some ht
+  exact unbox?_of_bytes hs (Auth.unbox?_box_rotate keys hid b.purpose h _ scope)
+
+/-- From its expiry on, a token is refused under any keys. -/
+theorem unbox?_box_expired (b : Box α) (keys keys' : Keys) {now_s expires_s : Nat}
+    (h : expires_s ≤ now_s) {a : α} {scope t : String} (ht : b.box keys expires_s a scope = some t) :
+    b.unbox? keys' now_s t scope = none := by
+  obtain ⟨rfl, _⟩ := box_eq_some ht
+  simp [unbox?, Auth.box, Auth.unbox?_box_expired keys' keys.current b.purpose h _ scope]
+
+omit [ToJson α] in
+/-- A token opens as a value only where the bytes under it open for `b`'s purpose and that very
+scope: what refuses a token of another purpose or scope (`boxAd_inj`, and the AEAD's
+authentication) refuses it here. -/
+theorem unbox?_eq_some {b : Box α} {keys : Keys} {now_s : Nat} {token scope : String} {a : α}
+    (h : b.unbox? keys now_s token scope = some a) :
+    token.utf8ByteSize ≤ box_max ∧ ∃ bytes, Auth.unbox? keys b.purpose now_s token scope = some bytes := by
+  unfold unbox? at h
+  split at h
+  · rename_i hs
+    obtain ⟨bytes, hb, _⟩ := Option.bind_eq_some_iff.mp h
+    exact ⟨hs, bytes, hb⟩
+  · cases h
+
+omit [ToJson α] in
+/-- A token of more than `box_max` bytes is refused before it is decrypted. -/
+theorem unbox?_oversize (b : Box α) (keys : Keys) (now_s : Nat) {token : String}
+    (h : box_max < token.utf8ByteSize) (scope : String := "") :
+    b.unbox? keys now_s token scope = none := by
+  simp [unbox?, Nat.not_le.mpr h]
+
+end Box
 
 end Lanes.Auth

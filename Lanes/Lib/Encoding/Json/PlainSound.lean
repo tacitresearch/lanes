@@ -5,9 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Encoding.Json.ParserSound
+public import Lanes.Lib.Encoding.Json.Text
 
 /-! A plain value's text is at least as long as it is deep and as its numbers have digits, so
-the text's length is a limit under which the parser reads it back (`Json.parse_compress_plain`). -/
+the text's length is a limit under which the parser reads it back (`Json.parse_compress_plain`),
+and a plain value's `Json.text` reads back as it (`Json.ofText?_text`). -/
 
 @[expose] public section
 
@@ -149,5 +151,11 @@ decreasing_by
 theorem parse_compress_plain {j : Json} (h : j.Plain) :
     parse (compress j) (compress j).length (compress j).length = .ok j := by
   rw [parse_compress j (depth_le_compress_length j) (digits_le_compress_length j h.2), h.1]
+
+/-- A lawful, plain value's text reads back as it: the round trip of every `lanes_data` type of
+plain fields, proved once. -/
+theorem ofText?_text {α : Type} [ToJson α] [FromJson α] [LawfulJson α] [PlainJson α] (a : α) :
+    ofText? (text a) = some a := by
+  simp [ofText?, text, parse_compress_plain (toJson_plain a), Except.toOption, fromJson?_toJson]
 
 end Lanes.Json

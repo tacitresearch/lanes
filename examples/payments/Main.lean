@@ -23,6 +23,9 @@ structure Setup where
   method : String
   customer : Option String
 
+instance : Environment.Value Stripe.Name :=
+  .refine Stripe.Name.of? (·.val) "a name of at most 200 characters with no colon"
+
 open Environment in
 def setup : Environment.Reader Setup := do
   let env ← App.envReader
@@ -36,12 +39,9 @@ def setup : Environment.Reader Setup := do
   let at_ ← field url fun url =>
     (Http.Client.Call.at url { method := .post, path := Stripe.path }).elim
       (.error "not an origin, https://host[:port]") .ok
-  let named : Environment.Var :=
-    { name := "STRIPE_NAME", default := some appName.val
-      doc := "What the shop is called at the account: before a charge's id in its idempotency \
-        key and in its payments' metadata. One for each database that charges the account." }
-  let name ← field named fun name =>
-    (Stripe.Name.of? name).elim (.error "at most 200 characters, none a colon") .ok
+  let name ← get "STRIPE_NAME" appName
+    (doc := "What the shop is called at the account: before a charge's id in its idempotency \
+      key and in its payments' metadata. One for each database that charges the account.")
   let currency ← get "SHOP_CURRENCY" "usd" (doc := "The currency of every order, as Stripe names it.")
   let method ← get "SHOP_PAYMENT_METHOD" "pm_card_visa"
     (doc := "The payment method every order is charged to: a test method, or one saved to \
@@ -50,10 +50,10 @@ def setup : Environment.Reader Setup := do
   let stripe : Stripe.Account := match at_ with
     | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
     | none => { secret := key }
-  return { env, stripe, webhookSecret, name := name.getD appName, currency, method, customer }
+  return { env, stripe, webhookSecret, name, currency, method, customer }
 
 def main (args : List String) : IO UInt32 := do
-  let s ← Environment.load setup appName.val
+  let s ← Environment.load setup appName.val args
   let config : Config :=
     { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
   let cfg := Serve.appConfig config s.stripe { webhookSecret := s.webhookSecret }

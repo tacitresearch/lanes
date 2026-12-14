@@ -292,6 +292,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Json.parse_compress_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.parse_compress_plain
 
+/-- info: 'Lanes.Json.ofText?_text' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.ofText?_text
+
 -- Lanes.Db.TableMap
 /-- info: 'Lanes.Db.TableMap.get_upsert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.get_upsert

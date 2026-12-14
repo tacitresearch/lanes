@@ -70,6 +70,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`LanesTests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`LanesTests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Verify.lean` | `LanesTests/Signature.lean` | A binding: OpenSSL's check against `Rsa.verifyReference` and keys `openssl` made |
+| `Lanes/Lib/Dotenv.lean` | | No standard: the common subset of dotenv files, its grammar stated in the module. Compared by hand with python-dotenv 1.0.1 (`interpolate=False`) on the grammar case of `LanesTests/Environment.lean`: it reads each line alike but `H= #only a comment`, as `#only a comment`, where a `#` after a space begins a comment here. Known also: it reads `\t` in double quotes as a tab, which is refused here, and skips a line it cannot read, where the file is refused here |
 | `Lanes/Lib/Encoding/Base32.lean` | `oracles/go/base32` | Known: Go skips `\r` and `\n`, does not check the unused bits of the last character, reads nothing after a last group's padding, and reads a last group of one, three or six characters without padding as no bytes; proved to read back as written (`Base32.decode_eq_some_iff`) |
 | `Lanes/Lib/Encoding/Base64.lean` | `oracles/go/base64` | |
 | `Lanes/Lib/Encoding/Csv.lean` | `oracles/go/csv` | Known: Go reads CRLF inside a quoted field as LF, where we keep the field as written |
@@ -83,6 +84,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`LanesTests/Json.lean`) |
 | `Lanes/Lib/Encoding/Json/Parser.lean` | `oracles/go/json` | |
 | `Lanes/Lib/Encoding/Json/Printer.lean` | `oracles/go/json` | Go parses what the printer writes in the parser's cases; proved to read back (`Json.parse_compress`) |
+| `Lanes/Lib/Encoding/Json/Text.lean` | | `Json.compress` and `Json.parse` composed, not a format of its own; proved to read back (`Json.ofText?_text`) |
 | `Lanes/Lib/Environment.lean` | `LanesTests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
 | `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`LanesTests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
@@ -126,7 +128,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Router/WebSocket.lean` | | Stateless actor-free `Endpoint.ws` types and upgrade guard (`guardWs`), not a wire format (wire codec is oracle-tested via `WebSocket.lean`): proved (`Lanes/Web/Http/Router/WebSocketSound.lean`) and tested (`LanesTests/WebSocket.lean`) |
 | `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes, not a format: tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Serving.lean` | | What one core decides for its requests, programs and streams (`Serving.step`), not a format: proved (`Lanes/Web/Http/Router/ServingSound.lean`) and tested (`LanesTests/CoresStream.lean`, `LanesTests/CoresOffload.lean`, `LanesTests/CoresLive.lean`) |
-| `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Flash.lean` | | Encrypted-cookie flash messages sealed with `Auth.Box`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
 | `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |

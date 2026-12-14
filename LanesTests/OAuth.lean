@@ -95,7 +95,7 @@ def checked (c : IdToken.Claims) (x : IdToken.Expect := expect) : Option IdToken
 def readClaims (json : String) : Option IdToken.Claims := IdToken.Claims.read json.toUTF8
 
 def flowTests : List (String × Bool) :=
-  let (url, cookie) := begin settings key oidc client 1000 (stateOf 0)
+  let (url, cookie) := (begin settings key oidc client 1000 (stateOf 0)).getD ("", "")
   let q := queryOf url
   let state := (get q "state").getD ""
   let t := ticketOf 0 1000
@@ -112,16 +112,24 @@ def flowTests : List (String × Bool) :=
         && get q "code_challenge" == some (challenge verifier)
         && get q "code_challenge_method" == some "S256" && get q "nonce" == some g.nonce
         && state.length == 43 && verifier.length == 43 && g.nonce.length == 43),
-    ("oauth: the cookie holds the ticket under the server's tag, and neither the nonce nor the verifier",
+    ("oauth: the cookie holds the ticket sealed under the server's key, and neither the nonce nor the verifier",
+      let until_s := t.expires_ms / 1000 + 3600
       Ticket.ofCookie key 0 cookie == some t && Ticket.ofCookie (.of "another key, thirty-two bytes or more of it".toUTF8) 0 cookie == none
-        && Ticket.ofCookie key (t.expires_ms + 3600 * 1000) cookie == none && cookie.startsWith "v1.0." 
+        && Ticket.ofCookie key (t.expires_ms + 3600 * 1000) cookie == none
+        && cookie.startsWith s!"v2.0.{until_s}."
         && (cookie.splitOn verifier).length == 1 && (cookie.splitOn g.nonce).length == 1
-        && Ticket.ofCookie key 0 (cookie.replace s!".{t.expires_ms}." s!".{t.expires_ms + 1}.") == none
-        && Ticket.ofCookie key 0 ((ticketOf 1 5 "a.b").toCookie key) == some (ticketOf 1 5 "a.b")
+        && (cookie.splitOn state).length == 1
+        && Ticket.ofCookie key 0 (cookie.replace s!".{until_s}." s!".{until_s + 1}.") == none
+        && ((ticketOf 1 5 "a.b").toCookie key).bind (Ticket.ofCookie key 0) == some (ticketOf 1 5 "a.b")
         && (ticketOf 1 5).grant key != g),
+    ("oauth: a sign-in whose cookie would pass Auth.box_max bytes is not begun, and a long one under it is",
+      (begin settings key { oidc with name := String.ofList (List.replicate 4000 'p') } client 1000
+        (stateOf 0)).isNone
+        && (begin settings key { oidc with name := String.ofList (List.replicate 2500 'p') } client 1000
+          (stateOf 0)).isSome),
     ("oauth: OAuth 2.0 alone is asked for no nonce, and extra parameters are added",
-      let (url, _) := begin settings key { plain with extra := [("prompt", "consent")] } client
-        1000 (stateOf 0)
+      let (url, _) := (begin settings key { plain with extra := [("prompt", "consent")] } client
+        1000 (stateOf 0)).getD ("", "")
       (get (queryOf url) "nonce").isNone && get (queryOf url) "prompt" == some "consent"),
     ("oauth: a callback with its browser's ticket, on its provider's route, before it expires, is accepted",
       accepts (check key 2000 "id" (some cookie) state)),
@@ -131,7 +139,7 @@ def flowTests : List (String × Bool) :=
         && refusal (check (.of "another key, thirty-two bytes or more of it".toUTF8) 2000 "id" (some cookie) state)
           == some .unknownState),
     ("oauth: a state that is not its browser's ticket's is refused: another browser's, or none issued",
-      let (_, other) := begin settings key oidc client 1000 (stateOf 1)
+      let (_, other) := (begin settings key oidc client 1000 (stateOf 1)).getD ("", "")
       refusal (check key 2000 "id" (some other) state) == some .otherBrowser
         && refusal (check key 2000 "id" (some cookie) "forged") == some .otherBrowser),
     ("oauth: on another provider's route the state is refused",
@@ -226,8 +234,8 @@ def compact (header : String) : Option Jose.Compact :=
   (Jose.Compact.read s!"{b64 header.toUTF8}.{b64 "{}".toUTF8}.{b64 "sig".toUTF8}").toOption
 
 def callbackTests : List (String × Bool) :=
-  let (url, cookie) := begin settings key oidc client 1000 (stateOf 0)
-  let (_, other) := begin settings key oidc client 1000 (stateOf 1)
+  let (url, cookie) := (begin settings key oidc client 1000 (stateOf 0)).getD ("", "")
+  let (_, other) := (begin settings key oidc client 1000 (stateOf 1)).getD ("", "")
   let t := ticketOf 0 1000
   let code := [("code", "c"), ("state", t.state)]
   let denied := [("error", "access_denied"), ("state", t.state)]
@@ -608,7 +616,7 @@ def finished (t : Ticket) (told : Told) : Except OAuth.Refusal Identity :=
 def signInStep (s : State) : In → State × List Out
   | .begin i b =>
     ({ s with issued := (i, b) :: s.issued,
-              jar := (b, (ticket i).toCookie sharedKey) :: s.jar.filter (·.1 != b) }, [])
+              jar := (b, ((ticket i).toCookie sharedKey).getD "") :: s.jar.filter (·.1 != b) }, [])
   | .callback b i =>
     match Callback.validate sharedKey "p" client 0 (s.jar.lookup b)
         [("code", "c"), ("state", (ticket i).state)] with
@@ -706,7 +714,7 @@ and the same callback again signs in. Once the state is claimed, a fault is a si
 again, or, when it may have signed the user in, a `504` that says so. -/
 def callbackFaultTests : List (String × Bool) :=
   let cfg : SignIn.Config := { providers := [(oidc, client)], key, secure := false }
-  let (_, cookie) := begin settings key oidc client 1000 (stateOf 0)
+  let (_, cookie) := (begin settings key oidc client 1000 (stateOf 0)).getD ("", "")
   let t := ticketOf 0 1000
   let req : Request := {
     method := .get, path := ["sign-in", "id", "callback"],
@@ -750,7 +758,23 @@ def callbackFaultTests : List (String × Bool) :=
     ("oauth callback: an onSignedIn whose outcome is unknown is answered 504, saying the user may be signed in",
       lateUnknown.status == 504 && (body lateUnknown).contains "may be signed in" && cleared lateUnknown),
     ("oauth callback: a callback of an unknown provider is answered 404, and clears the ticket cookie",
-      noProvider.status == 404 && cleared noProvider) ]
+      noProvider.status == 404 && cleared noProvider),
+    ("oauth begin: a sign-in is sent to its provider with its binding cookie, and one whose cookie \
+      would pass Auth.box_max bytes is answered 500 with none",
+      let long := String.ofList (List.replicate 4000 'p')
+      let beginOf (lb : Http.Loopback OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply)
+          (name : String) :=
+        (lb.send { method := .get, path := ["sign-in", name], arrived_ms := 1000 }).2
+      let sets (r : Response) := r.headers.any fun (n, c) => n == "set-cookie" && c.startsWith "lanes-sign-in=v2."
+      let begun := beginOf plainLb "id"
+      let tooLong := beginOf (lb (oauthRouter { cfg with providers := [({ oidc with name := long }, client)] })) long
+      begun.status == 302 && sets begun
+        && tooLong.status == 500 && !(tooLong.headers.any (·.1 == "set-cookie"))),
+    ("oauth: the tickets these tests and the model take make binding cookies, none left empty",
+      (begin settings key oidc client 1000 (stateOf 0)).isSome
+        && (begin settings key oidc client 1000 (stateOf 1)).isSome
+        && (begin settings key plain client 1000 (stateOf 0)).isSome
+        && [0, 1].all fun (i : Fin 2) => ((Model.ticket i).toCookie Model.sharedKey).isSome) ]
 
 def unitTests : List (String × Bool) :=
   flowTests ++ callbackTests ++ callbackFaultTests ++ keysTests ++ claimTests ++ edgeTests

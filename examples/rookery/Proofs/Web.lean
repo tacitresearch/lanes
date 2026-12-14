@@ -397,9 +397,9 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        rcases r with _ | ⟨_, _⟩ <;> trivial,
+        rcases r with _ | ⟨_ | _, _⟩ <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        rcases r with _ | ⟨_, _⟩ <;> trivial⟩
+        rcases r with _ | ⟨_ | _, _⟩ <;> trivial⟩
     exact pure₁.runQuery_eq pure₂ _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
 
 /-- **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The

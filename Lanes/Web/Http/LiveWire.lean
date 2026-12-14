@@ -32,7 +32,9 @@ structure Watch where
 /-- Version tag of `Watch.encodeText`, so future wire formats fail closed instead of misparsing. -/
 def watchVersion : String := "v1"
 
-/-- The raw text encoding of `w` before encryption. -/
+/-- The raw text encoding of `w` before encryption. It is not `Auth.Box`'s JSON: a watch token is
+held under `token_max` bytes, coarsened past them, and this text, with no field names, is also
+the unencrypted `Watch.payload`. -/
 def Watch.encodeText (w : Watch) : String :=
   "~".intercalate ([watchVersion, b64 w.route.toUTF8, Live.version w.version] ++ w.spans.map span)
 
@@ -255,9 +257,6 @@ def subCookieName : String := "__lanes_live"
 /-- Dedicated cryptographic purpose separating stateless subscription cookies from single-watch tokens. -/
 private def subCookiePurpose : Auth.Purpose := { name := "lanes-live-sub" }
 
-/-- Maximum byte length of a stateless subscription cookie value (fits comfortably inside 4 KiB). -/
-def subCookie_max : Nat := 3800
-
 /-- Wire version tag of `StatelessSub.encodeText`. -/
 private def statelessSubVersion : String := "s1"
 
@@ -297,7 +296,7 @@ private def StatelessSub.coarsen (sub : StatelessSub) : StatelessSub :=
 /-- Encrypt and authenticate `sub` under `keys` bound to `session`, valid until `expires_s`.
 Coarsens spans if the fine-grained encoding exceeds `maxBytes`; returns `none` if even that does. -/
 @[no_expose] def StatelessSub.token (sub : StatelessSub) (keys : Auth.Keys) (expires_s : Nat)
-    (session : Option String := none) (maxBytes : Nat := subCookie_max) : Option String :=
+    (session : Option String := none) (maxBytes : Nat := Auth.box_max) : Option String :=
   let scope := sessionScope session
   let t := Auth.box keys subCookiePurpose expires_s sub.encodeText.toUTF8 scope
   if t.utf8ByteSize ≤ maxBytes then some t
@@ -308,7 +307,7 @@ Coarsens spans if the fine-grained encoding exceeds `maxBytes`; returns `none` i
 /-- Decrypt, authenticate, and validate a stateless subscription token under `keys` for `session`
 at `now_s`. Fails closed if tampered, wrong session, expired, or any individual watch expired. -/
 @[no_expose] def StatelessSub.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String)
-    (session : Option String := none) (maxBytes : Nat := subCookie_max) : Option StatelessSub := do
+    (session : Option String := none) (maxBytes : Nat := Auth.box_max) : Option StatelessSub := do
   if token.utf8ByteSize > maxBytes then none
   let bs ← Auth.unbox? keys subCookiePurpose now_s token (sessionScope session)
   let text ← String.fromUTF8? bs

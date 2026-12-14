@@ -1,16 +1,16 @@
 import Lanes
 
-/-! Store-less web site (`S = Unit`, `Cmd = Db.NoCmd`): AEAD-encrypted cookie preferences (`Auth.box` / `Auth.unbox?`), an embedded stylesheet (`Endpoint.static`), and static site export of a small blog. -/
+/-! Store-less web site (`S = Unit`, `Cmd = Db.NoCmd`): AEAD-encrypted cookie preferences (`Auth.Box`), an embedded stylesheet (`Endpoint.static`), and static site export of a small blog. -/
 
 namespace Site.Web
 
 open Lanes
 open scoped Lanes.Html
 
-inductive Theme where
+lanes_data inductive Theme where
   | light
   | dark
-  deriving DecidableEq, Repr
+  deriving ToJson, FromJson, DecidableEq, Repr
 
 def Theme.name : Theme → String
   | .light => "light"
@@ -20,43 +20,33 @@ def Theme.toggle : Theme → Theme
   | .light => .dark
   | .dark => .light
 
-structure SessionPrefs where
+lanes_data structure SessionPrefs where
   theme : Theme := .light
-  deriving DecidableEq, Repr
+  deriving ToJson, FromJson, DecidableEq, Repr
 
-def SessionPrefs.encode : SessionPrefs → ByteArray
-  | { theme := .light } => ⟨#[0]⟩
-  | { theme := .dark } => ⟨#[1]⟩
-
-def SessionPrefs.decode? (b : ByteArray) : Option SessionPrefs :=
-  if b == ⟨#[0]⟩ then some { theme := .light }
-  else if b == ⟨#[1]⟩ then some { theme := .dark }
-  else none
-
-def prefsPurpose : Auth.Purpose := ⟨"site-prefs", by decide⟩
-def prefsScope : String := "prefs"
+/-- The preference cookie's tokens: `SessionPrefs`, sealed for the site's own purpose. -/
+def prefsBox : Auth.Box SessionPrefs := ⟨{ name := "site-prefs" }⟩
 def prefsCookieName : String := "site_prefs"
 def prefsTtl_s : Nat := 30 * 24 * 3600
 
-def boxPrefs (keys : Auth.Keys) (now_s : Nat) (prefs : SessionPrefs) : String :=
-  Auth.box keys prefsPurpose (now_s + prefsTtl_s) prefs.encode prefsScope
-
-def unboxPrefs? (keys : Auth.Keys) (now_s : Nat) (token : String) : Option SessionPrefs :=
-  (Auth.unbox? keys prefsPurpose now_s token prefsScope).bind SessionPrefs.decode?
-
 def readPrefs (keys : Auth.Keys) (now_s : Nat) (req : Http.Request) : SessionPrefs :=
-  ((req.cookie? prefsCookieName).bind (unboxPrefs? keys now_s)).getD {}
+  ((req.cookie? prefsCookieName).bind (prefsBox.unbox? keys now_s)).getD {}
 
+/-- `resp` with the cookie of `prefs`, or a refusal if their token would pass `Auth.box_max`
+bytes, which no `SessionPrefs` comes near. -/
 def writePrefsCookie (keys : Auth.Keys) (origin : String) (now_s : Nat)
     (prefs : SessionPrefs) (resp : Http.Response) : Http.Response :=
-  resp.setCookie {
-    name := prefsCookieName
-    value := boxPrefs keys now_s prefs
-    maxAge_s := some prefsTtl_s
-    httpOnly := true
-    secure := origin.startsWith "https://"
-    sameSite := .lax
-  }
+  match prefsBox.box keys (now_s + prefsTtl_s) prefs with
+  | some token =>
+    resp.setCookie {
+      name := prefsCookieName
+      value := token
+      maxAge_s := some prefsTtl_s
+      httpOnly := true
+      secure := origin.startsWith "https://"
+      sameSite := .lax
+    }
+  | none => .text "preferences too large\n" 500
 
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")

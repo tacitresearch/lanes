@@ -262,9 +262,10 @@ requires Lanes by git, at that checkout's release tag, else its commit (`docs/RE
 
 ```bash
 git clone https://github.com/tacitresearch/lanes && cd lanes
-lake exe lanes new my-app --dir ../my-app    # App, Proofs, Tests, migrations, Dockerfile, .dockerignore
+lake exe lanes new my-app --dir ../my-app    # App, Proofs, Tests, migrations, Dockerfile, .env.example
 cd ../my-app
 lake test                                    # fetches Lanes at that rev, builds, runs the checks
+cp .env.example .env                         # optional: settings read at start, the process's win
 lake exe lanes dev                           # serves on --memory, rebuilt and restarted at each save
 lake exe lanes routes                        # each route: method, path, name, access, CSRF check
 ```
@@ -288,6 +289,7 @@ lake test                                            # Loopback, Find.Db, Check.
 scripts/lean-goals --daemon Proofs/Domain.lean 42    # millisecond LSP proof goals
 lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md after a guarantee changed
+lake exe my-app --env-example > .env.example         # after the variables read changed
 ```
 
 ---

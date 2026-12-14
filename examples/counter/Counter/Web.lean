@@ -60,9 +60,15 @@ def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Htt
     let view := CounterView c.value
     return .html (Page <Live of={live} id="counter">{view}</Live>).document
 
+/-- Add one: to htmx, the count it reached; a form posted without htmx goes back to the live page
+(`303`), so reloading it does not post again. At the limit both are answered `422` with why: to a
+browser without htmx, on a page that is not live, as chat answers a refused line. -/
 def increment (request : Http.Request) : Http.HandlerM CounterDb CounterError Cmd Http.Response := do
-  let (view, status) := incrementView (← Http.HandlerM.cmd Cmd.increment)
-  return Http.Response.view request (fun v => Page <div id="counter">{v}</div>) view status
+  match ← Http.HandlerM.cmd Cmd.increment, request.isHtmx with
+  | .ok _, false => return Http.Response.redirectFor request Routes.home ()
+  | result, _ =>
+    let (view, status) := incrementView result
+    return Http.Response.view request (fun v => Page <div id="counter">{v}</div>) view status
 
 abbrev Router :=
   Http.Router CounterDb CounterError Cmd

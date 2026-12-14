@@ -36,8 +36,7 @@ def config : Reader Config := do
   let host ← get "APP_HOST" "127.0.0.1" (doc := "The address to listen on.")
   let port ← need "APP_PORT"
   let password ← secret "APP_DB_PASSWORD"
-  let limit ← get "APP_LIMIT" 3
-  check (0 < limit && limit ≤ 10) "APP_LIMIT" "must be from 1 to 10"
+  let limit ← get "APP_LIMIT" 3 (rules := [.within 1 10])
   let mode ← get "APP_MODE" Mode.dev
   return { host, port, password, limit, mode }
 
@@ -152,21 +151,250 @@ def tests : List (String × Bool) :=
         && (((key "APP_KEY").run [("APP_KEY", key32)]).outcome matches .ok _)
         && ((key "APP_KEY").run [("APP_KEY", key32)]).problems == []) ]
 
+/-! ## Rules and checks across variables -/
+
+instance {ε α : Type} [BEq ε] [BEq α] : BEq (Except ε α) where
+  beq
+    | .ok a, .ok b => a == b
+    | .error a, .error b => a == b
+    | _, _ => false
+
+structure Slugish where
+  text : String
+  deriving BEq
+
+instance : Value Slugish :=
+  .refine (fun s => if s.all (fun c => c.isLower || c == '-') && !s.isEmpty then some ⟨s⟩ else none)
+    (·.text) "a slug: lowercase letters and -"
+
+def ruleTests : List (String × Bool) :=
+  let lock := get "LOCK_S" 300 (rules := [.atLeast 1])
+  let mem := need (α := Nat) "MEM" (rules := [.within 8 64])
+  let bytes (t : String) : Option ByteArray := some t.toUTF8
+  let pair (a b : Option String) := (pairOrNeither ("ID", a) ("SECRET", b)).run []
+  [ ("rules: a value at the bound is read and one past it is refused, saying the rule",
+      read lock [("LOCK_S", "1")] == .ok 1
+        && (match read lock [("LOCK_S", "0")] with
+          | .error ps => ps.map (·.render) == ["LOCK_S=\"0\": not at least 1"]
+          | .ok _ => false)
+        && read (get "MAX" 3 (rules := [.atMost 5])) [("MAX", "5")] == .ok 5
+        && (match read (get "MAX" 3 (rules := [.atMost 5])) [("MAX", "6")] with
+          | .error ps => ps.map (·.render) == ["MAX=\"6\": not at most 5"]
+          | .ok _ => false)
+        && read mem [("MEM", "8")] == .ok 8 && read mem [("MEM", "64")] == .ok 64
+        && (read mem [("MEM", "7")]).toOption.isNone && (read mem [("MEM", "65")]).toOption.isNone),
+    ("rules: a default that breaks a rule is a problem at every start",
+      (read (get "N" 0 (rules := [.atLeast 1])) []).toOption.isNone),
+    ("rules: a secret that breaks a rule is refused without its value",
+      match read (field { name := "K", secret := true } (fun s => .ok s.length)
+          [⟨"at least 40", (40 ≤ ·)⟩]) [("K", "hunter2")] with
+      | .error ps => ps == [{ name := "K", why := .hidden }]
+      | .ok _ => false),
+    ("rules: a refined type refuses what its parser refuses, saying what it must be",
+      read (opt (α := Slugish) "SLUG") [("SLUG", "a-b")] == .ok (some ⟨"a-b"⟩)
+        && (match read (opt (α := Slugish) "SLUG") [("SLUG", "A b")] with
+          | .error ps => ps.map (·.render) == ["SLUG=\"A b\": not a slug: lowercase letters and -"]
+          | .ok _ => false)),
+    ("distinct: two secrets of the same bytes are a problem naming both and showing neither",
+      match ((distinct [("A", bytes "hunter2"), ("B", bytes "hunter2")]).run []).problems with
+      | [p] => p.name == "B" && p.render == "B: the same as A: they must differ" && !p.render.contains "hunter2"
+      | _ => false),
+    ("distinct: secrets that differ, or are unset, are no problem; a third repeating the first is",
+      ((distinct [("A", bytes "x"), ("B", bytes "y"), ("C", none), ("D", none)]).run []).problems == []
+        && (((distinct [("A", bytes "x"), ("B", bytes "y"), ("C", bytes "x")]).run []).problems.map (·.name))
+          == ["C"]),
+    ("distinct: a name given once, or twice, says no empty rule and each other name once",
+      (describe (distinct [("A", none)])).isEmpty
+        && (((distinct [("A", none), ("A", none), ("B", none)]).run []).said
+          == [("A", "differs from B"), ("B", "differs from A")])),
+    ("distinct: two required keys unset, or too short, are those problems alone, not a clash",
+      let two : Reader Unit := do
+        let a ← key "A_KEY"
+        let b ← key "B_KEY"
+        distinct [("A_KEY", some a.bytes), ("B_KEY", some b.bytes)]
+      ((two.run []).problems.map (·.name)) == ["A_KEY", "B_KEY"]
+        && ((two.run [("A_KEY", "short"), ("B_KEY", "short")]).problems
+          == [{ name := "A_KEY", why := .short 32 }, { name := "B_KEY", why := .short 32 }])),
+    ("pairOrNeither: both is the pair, neither is none, and one alone is a problem with the other",
+      (pair (some "i") (some "s")).outcome == .ok (some ("i", "s"))
+        && (pair none none).outcome == .ok none
+        && (pair (some "i") none).problems == [{ name := "SECRET", why := .refused "set with ID, or neither" }]
+        && (pair none (some "s")).problems == [{ name := "ID", why := .refused "set with SECRET, or neither" }]),
+    ("describe: each variable carries the rules said of it, and the example prints them",
+      let r : Reader Unit := do
+        let k ← key? "APP_KEY"
+        let p ← secretBytes? "APP_PEPPER"
+        let _ ← get "APP_N" 3 (rules := [.atLeast 1])
+        distinct [("APP_KEY", k.map (·.bytes)), ("APP_PEPPER", p.map (·.val))]
+      ((describe r).map (fun v => (v.name, v.rules))) ==
+          [("APP_KEY", ["differs from APP_PEPPER"]), ("APP_PEPPER", ["differs from APP_KEY"]),
+           ("APP_N", ["at least 1"])]
+        && (Dotenv.exampleFile "app" (describe r)).contains "# At least 1.\n# APP_N=3"
+        && (Dotenv.exampleFile "app" (describe r)).contains "# Differs from APP_PEPPER.\n") ]
+
+/-! ## Dotenv files -/
+
+
+open Dotenv in
+def parsed (text : String) (limits : Limits := {}) : Except Error Vars :=
+  parse text.toUTF8 limits
+
+/-- Values that `Dotenv.line` must quote, and some it need not. -/
+def awkward : List String :=
+  ["", "plain", "127.0.0.1", "https://example.com:8443/a?b=c", "two words", " lead", "trail ",
+   "a#b", "# hash", "a #b", "say \"hi\"", "it's", "'single'", "back\\slash", "\\n", "line\nbreak",
+   "\n", "tab\there", "$HOME", "${HOME}", "é ü 中", "=", "x=y", "\r", "end\\"]
+
+/-- Values drawn from the characters that matter to the grammar, by a fixed generator. -/
+def drawn (count : Nat) : List String :=
+  let alphabet := " \t#\"'\\\n=$aZ9_-é".toList
+  let rec go : Nat → Nat → List String → List String
+    | 0, _, acc => acc
+    | n + 1, seed, acc =>
+      let len := seed % 9
+      let (cs, seed) := (List.range len).foldl (fun (cs, s) _ =>
+        let s := (s * 1103515245 + 12345) % 2147483648
+        (alphabet[s % alphabet.length]! :: cs, s)) ([], seed)
+      go n ((seed * 1103515245 + 12345) % 2147483648) (String.ofList cs :: acc)
+  go count 7 []
+
+/-- The file `Dotenv.line` writes of `vars`, one a line. -/
+def written (vars : Vars) : String :=
+  "\n".intercalate (vars.map fun (n, v) => Dotenv.line n v) ++ "\n"
+
+def bareReader : Reader (String × Option Nat × Secret × Option String) := do
+  let host ← get "APP_HOST" "127.0.0.1" (doc := "The address to listen on.")
+  let n ← opt (α := Nat) "APP_N" (doc := "A count.\nOn two lines.")
+  let key ← secret "APP_KEY" (doc := "The key.")
+  let host2 ← opt "APP_HOST" (doc := "Asked again.")
+  return (host, n, key, host2)
+
+open Dotenv in
+def dotenvTests : List (String × Bool) :=
+  let file := "# a comment\n\n  export A=1\nB = two words  # trailing\nC='single # kept \\n'\n" ++
+    "D=\"dq \\\"q\\\" \\\\ \\n\" # c\nE=\nF=a#b\nG=$HOME\r\nH= #only a comment\n\tI\t=\t'x'\t\n"
+  let ex := exampleFile "app" (describe bareReader)
+  let uncomment (line : String) : String :=
+    if line.startsWith "# APP_" then (line.drop 2).toString else line
+  let filled := "\n".intercalate ((ex.splitOn "\n").map uncomment)
+  [ ("dotenv: the grammar's forms are read, each in order",
+      parsed file == .ok [("A", "1"), ("B", "two words"), ("C", "single # kept \\n"),
+        ("D", "dq \"q\" \\ \n"), ("E", ""), ("F", "a#b"), ("G", "$HOME"), ("H", ""), ("I", "x")]),
+    ("dotenv: export before a name is dropped, and export with = after it is a name",
+      parsed "export = 1" == .ok [("export", "1")] && parsed "export\tA = 1" == .ok [("A", "1")]),
+    ("dotenv: a file with no lines, or only a newline, sets nothing",
+      parsed "" == .ok [] && parsed "\n" == .ok [] && parsed "# only\r\n" == .ok []),
+    ("dotenv: each malformed line is refused with its number and why",
+      parsed "A=1\nnot an assignment\n" == .error (.line 2 .noAssignment)
+        && parsed "9A=1" == .error (.line 1 .badName)
+        && parsed "A-B=1" == .error (.line 1 .badName)
+        && parsed "A=\"open" == .error (.line 1 .unclosedQuote)
+        && parsed "A='open" == .error (.line 1 .unclosedQuote)
+        && parsed "A=\"\\t\"" == .error (.line 1 .badEscape)
+        && parsed "A=\"x\" y" == .error (.line 1 .afterQuote)
+        && parsed "A='x'y" == .error (.line 1 .afterQuote)
+        && parsed "export A" == .error (.line 1 .noAssignment)
+        && parsed "export=1\nexport_A=2" == .ok [("export", "1"), ("export_A", "2")]
+        && parsed "A=1\n\nA=2" == .error (.line 3 (.twice "A" 1))),
+    ("dotenv: a refused line's message shows the file and line, never its text",
+      match parsed "SECRET=\"sk_live_hunter2" with
+      | .error e => e.render ".env" == ".env:1: a quote is not closed on its line"
+          && !(e.render ".env").contains "hunter2"
+      | .ok _ => false),
+    ("dotenv: a file of the limit is read and one byte more is refused",
+      let limits : Limits := { fileBytes := 8 }
+      parsed "A=123456" limits == .ok [("A", "123456")]
+        && parsed "A=1234567" limits == .error (.tooLarge 8)),
+    ("dotenv: a line of the limit is read and one byte more is refused, with its number",
+      let limits : Limits := { lineBytes := 5 }
+      parsed "A=123\nB=é4" limits == .ok [("A", "123"), ("B", "é4")]
+        && parsed "A=123\nB=1234" limits == .error (.line 2 (.tooLong 5))
+        && parsed "A=123\nB=é45" limits == .error (.line 2 (.tooLong 5))),
+    ("dotenv: a byte-order mark before line 1 is dropped",
+      parse ("\uFEFFA=1\nB=2".toUTF8) == .ok [("A", "1"), ("B", "2")]),
+    ("dotenv: load counts each variable read from the file once, and names the file's others",
+      report [("A", none), ("B", some "p"), ("A", none), ("C", none), ("D", some "")]
+          [("A", "f"), ("B", "f"), ("D", "f"), ("E", "f"), ("F", "")]
+        == (1, ["E", "F"])),
+    ("dotenv: a file that is not UTF-8 is refused",
+      parse (ByteArray.mk #[65, 61, 0xff]) == .error .notUtf8),
+    ("dotenv: what line writes is read back, for awkward values and drawn ones",
+      let vars := (awkward ++ drawn 300).zipIdx.map fun (v, i) => (s!"V_{i}", v)
+      parsed (written vars) == .ok vars),
+    ("dotenv: line leaves plain values unquoted and quotes the rest",
+      line "A" "127.0.0.1" == "A=127.0.0.1" && line "A" "" == "A="
+        && line "A" "two words" == "A=\"two words\"" && line "A" "a\nb\"" == "A=\"a\\nb\\\"\""),
+    ("dotenv: a variable set in the process wins, even empty, else the file's is read",
+      let file : Vars := [("A", "file"), ("B", "file"), ("C", "file")]
+      let process : Vars := [("A", "process"), ("B", "")]
+      layered (process.lookup "A") file "A" == some "process"
+        && layered (process.lookup "B") file "B" == none
+        && layered (process.lookup "C") file "C" == some "file"
+        && layered (process.lookup "D") file "D" == none
+        && read bareReader (process ++ file) matches .error [{ name := "APP_KEY", why := .unset }]),
+    ("dotenv: the example lists each variable once, with its doc, marks and default",
+      ex == "# The variables app reads, printed by `app --env-example` from its\n" ++
+        "# `Environment.Reader`: regenerate it rather than edit it. Copy it to `.env`, which is not\n" ++
+        "# committed, and fill it in. A variable set in the process wins over `.env`.\n\n" ++
+        "# The address to listen on.\n# APP_HOST=127.0.0.1\n\n" ++
+        "# A count.\n# On two lines.\n# APP_N=\n\n" ++
+        "# The key.\n# Required. Secret: keep it out of the repository and logs.\nAPP_KEY=\n"),
+    ("dotenv: the example reads back as its required variables set empty, and filled in as the defaults",
+      parsed ex == .ok [("APP_KEY", "")]
+        && parsed filled == .ok [("APP_HOST", "127.0.0.1"), ("APP_N", ""), ("APP_KEY", "")]),
+    ("dotenv: the example of App.envReader reads back with nothing set",
+      parsed (exampleFile "lanes" (describe App.envReader)) == .ok []) ]
+
 /-- A name no environment sets. -/
 def unset : String := "LANES_TEST_UNSET_9f3c1a"
 
+/-- What `load` makes of `text` as its `.env`: the value, or the error's text. -/
+def loadWith {α : Type} (r : Reader α) (text : String) (limits : Dotenv.Limits := {}) :
+    IO (Except String α) := do
+  let path := (← IO.FS.createTempDir) / ".env"
+  IO.FS.writeFile path text
+  try return .ok (← load r "test" [] { path, limits })
+  catch e => return .error (toString e)
+  finally IO.FS.removeDirAll (path.parent.getD path)
+
 def live : IO (List (String × Bool)) := do
   let path ← IO.getEnv "PATH"
-  let loaded ← load (opt (α := String) "PATH")
+  let loaded ← load (opt (α := String) "PATH") "test" [] { path := s!"{unset}.env" }
   let failed ← try
-      discard <| load (do let _ ← need (α := Nat) unset; secret unset) "test"
+      discard <| load (do let _ ← need (α := Nat) unset; secret unset) "test" []
+        { path := s!"{unset}.env" }
       pure ""
     catch e => pure (toString e)
+  let both : Reader (Option String × Option String) := do
+    return (← opt "PATH", ← opt unset)
+  let layered ← loadWith both s!"PATH=from-file\n{unset}=from-file\n"
+  let broken ← loadWith both s!"{unset}=\"sk_live_hunter2\n"
+  let large ← loadWith both s!"{unset}=1234567" { fileBytes := 8 }
+  let fifo := (← IO.FS.createTempDir) / ".env"
+  let made ← IO.Process.output { cmd := "mkfifo", args := #[fifo.toString] }
+  let device ← try
+      discard <| load both "test" [] { path := if made.exitCode == 0 then fifo else "/dev/null" }
+      pure ""
+    catch e => pure (toString e)
+  IO.FS.removeDirAll (fifo.parent.getD fifo)
+  let atLimit ← loadWith both s!"{unset}=123456789012345678901234567"
+    { fileBytes := s!"{unset}=123456789012345678901234567".utf8ByteSize }
   let read ← vars ["PATH", unset]
   return [
     ("environment: load reads the process's environment", loaded == path),
     ("environment: vars reads the variables named that are set, as they are",
       read == (path.map ("PATH", ·)).toList),
+    ("environment: load reads .env where the process sets nothing, and the process wins",
+      layered == .ok (path, some "from-file")),
+    ("environment: a malformed .env stops load with its line, not its value",
+      match broken with
+      | .error e => e.endsWith ".env:1: a quote is not closed on its line" && !e.contains "hunter2"
+      | .ok _ => false),
+    ("environment: a .env of the limit is read and one byte more is refused before it is read",
+      (match large with | .error e => e.endsWith ".env: larger than 8 bytes" | .ok _ => false)
+        && atLimit == .ok (path, some "123456789012345678901234567")),
+    ("environment: a .env that is no regular file, a pipe or a device, is refused, not read",
+      device.endsWith ".env: not a regular file" || device.endsWith "/dev/null: not a regular file"),
     ("environment: load fails naming every problem, one a line",
       failed == s!"test: the environment is not valid:\n  {unset} is not set\n  {unset} is not set") ]
 

@@ -105,6 +105,37 @@ import Lanes.Proofs
 /-- info: 'Lanes.Environment.field_secret_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.field_secret_problems
 
+/-- info: 'Lanes.Environment.Rule.parseWith_holds' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.Rule.parseWith_holds
+
+/-- info: 'Lanes.Environment.field_rules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.field_rules
+
+/-- info: 'Lanes.Environment.get_rules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.get_rules
+
+/-- info: 'Lanes.Environment.need_rules' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.need_rules
+
+/-- info: 'Lanes.Environment.distinct_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.distinct_problems
+
+/-- info: 'Lanes.Environment.clashes_eq_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.clashes_eq_nil
+
+/-- info: 'Lanes.Environment.pairOrNeither_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.pairOrNeither_ok
+
+-- Lanes.Lib.Dotenv
+/-- info: 'Lanes.Environment.Dotenv.unescape_escape' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Environment.Dotenv.unescape_escape
+
+/-- info: 'Lanes.Environment.Dotenv.parseLine_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.Dotenv.parseLine_line
+
+/-- info: 'Lanes.Environment.Dotenv.get_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Environment.Dotenv.get_append
+
 /-- info: 'Lanes.Environment.key?_problems' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Environment.key?_problems
 

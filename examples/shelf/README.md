@@ -9,8 +9,8 @@ external calls (`HandlerM.call` for S3 `HEAD` and OAuth token exchange), served 
 cd examples/shelf
 lake build            # the application, proofs, and tests
 lake test             # model checks, ownership proof gate, Loopback, and live fake-OIDC/S3 tests
-SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -base64 32) \
-  AWS_SECRET_ACCESS_KEY=dev-s3 lake exe shelf --memory 8080
+cp .env.example .env  # then set the two keys to `openssl rand -base64 32` each, and AWS_SECRET_ACCESS_KEY
+lake exe shelf --memory 8080
 ```
 
 ## Over HTTP
@@ -31,18 +31,40 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 
 ## Environment
 
+Read once at start by `setup`, from the process's environment and `.env`, where the process wins
+(`docs/DEPLOY.md`); `.env.example` is what `lake exe shelf --env-example` prints.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SHELF_SESSION_KEY` | required | Signing key for session cookies and CSRF tokens: at least 32 bytes of text |
-| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text |
+| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text, not the same as `SHELF_SESSION_KEY` (`Environment.distinct`) |
 | `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
 | `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
 | `AWS_ACCESS_KEY_ID` | `dev` | S3 access key ID |
 | `AWS_SECRET_ACCESS_KEY` | required | S3 secret access key |
 | `LANES_ORIGIN` | `http://<host>:<port>` as served | Public origin: OAuth redirect URLs, same-origin checks, and `Secure` cookies when `https:` (`Setup.boot`, `App.publicOrigin`) |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
+
+## What a run needs
+
+- **A provider to sign in with.** Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or the
+  `GITHUB_` pair, for an OAuth app whose redirect URL is `<origin>/sign-in/<provider>/callback`
+  (`google` or `github`). With neither, the shelf starts and its page offers no way in.
+- **A bucket whose CORS rule takes the shelf's uploads.** `upload.js` posts the upload form to S3
+  with `fetch`, from the shelf's origin. Without a rule like this one, with your origin, the
+  browser refuses S3's answer and the page says `Failed to fetch`:
+
+  ```json
+  [{ "AllowedOrigins": ["https://shelf.example"], "AllowedMethods": ["POST"], "AllowedHeaders": ["*"] }]
+  ```
+
+  Downloads are links the browser follows, which need no rule.
+- **S3 over HTTPS.** The endpoint is `S3_HOST` on port 443, with the bucket in the host name; no
+  variable names another port, plain HTTP or the bucket in the path. The fake provider and the fake
+  S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`) run inside `lake test`
+  only.
 
 ## What is proved and checked
 

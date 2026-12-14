@@ -8,7 +8,7 @@ public import Lanes.Db.Migration
 public import Lanes.Data.Declare
 public import Lanes.Db.DbM
 public import Lanes.Lib.Encoding.Json.Classes
-public import Lanes.Lib.Encoding.Json.Parser
+public import Lanes.Lib.Encoding.Json.Text
 
 /-!
 # Jobs: work in a table, due at a time
@@ -199,12 +199,11 @@ instance {A B : Type} (p : Payload A) [p.Lawful] (q : Payload B) [q.Lawful] : (p
     | .inl a => by simp [sum, String.toList_append, String.ofList_toList, decode_encode]
     | .inr b => by simp [sum, String.toList_append, String.ofList_toList, decode_encode]⟩
 
-/-- The work as JSON text, `Json.compress` of its `toJson`, read with the text's length for the
-parser's limits. It is lawful where `W` is `PlainJson`, as a `lanes_data` type of such fields
-is (`Lanes/Db/JobsSound.lean`). -/
+/-- The work as JSON text (`Json.text`, `Json.ofText?`). It is lawful where `W` is `PlainJson`,
+as a `lanes_data` type of such fields is (`Lanes/Db/JobsSound.lean`). -/
 def json {W : Type} [ToJson W] [FromJson W] : Payload W where
-  encode w := (toJson w).compress
-  decode s := (Json.parse s s.length s.length).toOption.bind fun j => (fromJson? j).toOption
+  encode := Json.text
+  decode := Json.ofText?
 
 end Payload
 
