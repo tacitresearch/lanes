@@ -314,6 +314,66 @@ def twinTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && afterFix == found
         && clean.isEmpty)]
 
+/-- The rows `superseded` finds in `code`, by name, with their lines. -/
+def superseded (code : String) (proof : Bool := false) : List (Nat × String) :=
+  (Superseded.findings (stripLeanComments code) proof).map fun (line, row) => (line, row.name)
+
+/-- Each row of `Superseded.rows`: a hand-rolled form it finds, and a near miss it does not. -/
+def supersededCases : List (String × String × String) := [
+  ("mapError-nofun", "  let c ← liftQuery (readCount.mapError nofun)\n",
+    "  let c ← readCount\n  let d ← (q.mapError ShopError.db)\n"),
+  ("postgres-reset", "    let e ← Postgres.Database.once pg (Postgres.reset Db.schema names)\n",
+    "  Postgres.Testing.withReset \"app\" Db.schema migrations fun pg => do\n"),
+  ("sealed-cookie-read", "  (req.cookie? s.cookieName).bind (sessionBox.unbox? s.keys now_s)\n",
+    "  let c := req.cookie? s.cookieName\n  let v := apiBox.unbox? s.keys now_s token\n"),
+  ("fresh-bytes", "  | none => let made ← Hmac.Key.fresh; pure ⟨made.bytes, made.long⟩\n",
+    "  let pepper ← pepper.getDM Secret.Bytes.fresh\n  let p := ⟨made.bytes, h⟩\n"),
+  ("form-field", "  (Node.elementsAll f.children).find? (·.attr? \"name\" == some n)\n",
+    "  (p.formFor? route ()).bind (·.field? \"name\")\n  e.attr? \"class\" == some \"x\"\n"),
+  ("csrf-supplied", "  (req.header? (shelfAuth s).csrf.header.toLower).orElse fun _ => none\n",
+    "  (shelfAuth s).csrf.supplied? req = some tok\n  (shelfAuth s).csrf.header\n"),
+  ("count-all", "    m.countWhere (fun _ => true) = m.size := by\n",
+    "    m.countWhere (fun r => r.live) = 0 := by\n"),
+  ("cookie-header", "  [(\"cookie\", s!\"{name}={(box.box k 4 who).getD \"\"}\"), (\"origin\", o)]\n",
+    "  [(\"cookie\", Http.cookieHeader [(name, v)]), (\"accept\", s!\"{t}\")]\n"),
+  ("race-sleep", "  match ← Async.race (Async.sleep 5000) work with\n",
+    "  match ← Lanes.Async.within 5000 work with\n  let r ← Async.race a b\n  Async.sleep 10\n"),
+  ("wall-clock", "  let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch\n",
+    "  let now ← Lanes.Clock.wallMs\n"),
+  ("split-path", "  (link.splitOn \"/\").filter (· != \"\")\n",
+    "  Testing.segments link\n  (line.splitOn \",\")\n")]
+
+def supersededTests : List (String × Bool) :=
+  [("lint superseded: each row has a case, and every case is a row",
+      Superseded.rows.map (·.name) == supersededCases.map (·.1))]
+  ++ supersededCases.map (fun (name, fires, nearMiss) =>
+      (s!"lint superseded `{name}`: the hand-rolled form is found, and its near miss is not",
+        superseded fires == [(1, name)] && superseded nearMiss == []))
+  ++ [("lint superseded: a form in a comment or a string is not found, and one on a later line is at its line",
+        superseded "-- liftQuery (readCount.mapError nofun)\n/- x.mapError nofun -/\ndef s := \"x.mapError nofun\"\n" == []
+          && superseded "def a := 1\n\n  q.mapError nofun\n" == [(3, "mapError-nofun")]),
+      ("lint superseded: a proof may state what a lifted read is, and may not hand-roll a CSRF token",
+        superseded "  (q c).mapError nofun := rfl\n" (proof := true) == []
+          && superseded "  x.csrf.header.toLower\n" (proof := true) == [(1, "csrf-supplied")]),
+      ("lint superseded: a form is on one line",
+        superseded "  let c := req.cookie? n\n  box.unbox? k t\n" == []),
+      ("lint superseded: a finding names the helper",
+        (Superseded.rows.find? (·.name == "postgres-reset")).any fun r =>
+          r.message.startsWith "hand-rolled `postgres-reset`: use `Postgres.Testing.withReset")]
+
+def supersededLintTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "Lanes.lean" ""
+  write root "LanesCli/Layers.lean" ""
+  let form := "def f := liftQuery (readCount.mapError nofun)\n"
+  write root "Lanes/Db/Lift.lean" form
+  write root "examples/shop/Shop/Domain.lean" form
+  let inLanes := ((← lint root).findings.filter (·.rule == "superseded")).map (·.file.toString)
+  let downstream := root / "app"
+  write downstream "App/Domain.lean" form
+  let inApp := ((← lint downstream).findings.filter (·.rule == "superseded")).map (·.file.toString)
+  return [("lint superseded: in Lanes, examples are read and the library is not; a downstream project is read",
+    inLanes == ["examples/shop/Shop/Domain.lean"] && inApp == ["App/Domain.lean"])]
+
 def gateTests : List (String × Bool) :=
   let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
   let none_ := "/-- info: 'A.x' does not depend on any axioms -/"
@@ -852,6 +912,7 @@ def tests : IO (List (String × Bool)) := do
   let sixteenth ← LanesTests.Live.scratch "lint-14"
   let seventeenth ← LanesTests.Live.scratch "lint-15"
   let eighteenth ← LanesTests.Live.scratch "lint-16"
+  let nineteenth ← LanesTests.Live.scratch "lint-17"
   try
     write sixteenth "Lanes/Db/Pure.lean"
       ("public import Std.Async\npublic import Lanes.Web.IO.Client\n"
@@ -869,7 +930,7 @@ def tests : IO (List (String × Bool)) := do
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
       ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
       ++ (← mechanizedProseTests seventeenth) ++ (← srcDirTests eighteenth)
-      ++ (← blockTests) ++ liftTests
+      ++ (← blockTests) ++ liftTests ++ supersededTests ++ (← supersededLintTests nineteenth)
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",
         pureIoHits == [
@@ -892,7 +953,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth, nineteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

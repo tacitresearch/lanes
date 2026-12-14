@@ -7,6 +7,7 @@ import Std.Data.HashSet
 import LanesCli.Generated
 import LanesCli.Layers
 import LanesCli.Seams
+import LanesCli.Superseded
 import LanesCli.Toml
 import LanesCli.Twins
 
@@ -82,6 +83,10 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   guard on its left is checked (`eagerLifts`).
 - `bounded-check-search`: downstream application test files calling `Check.search` pass an explicit
   `states_max` bound.
+- `superseded`: application code (`examples/` in Lanes itself, every file of a downstream project)
+  hand-rolls none of the forms `LanesCli/Superseded.lean` lists; each finding names the helper
+  that replaces it. A library change that adds a helper replacing a hand-rolled form adds its row
+  there in the same change, with a test that fires and a near miss that does not.
 
 Comments and string literals are ignored where code is checked. `proved-runs` reads built modules via `lake exe lanesReach` (`LanesReach/Main.lean`).
 -/
@@ -1781,6 +1786,20 @@ def checkFileExtras (root file : System.FilePath) : IO (List Finding) := do
         "pass an explicit `states_max` option to `Check.search` in application tests so state-space blowups fail fast"⟩]
   return findings
 
+/-- `superseded`: in application code (`examples/` in Lanes itself, every file of a downstream
+project), each hand-rolled form of `Superseded.rows`, naming the helper to use. -/
+def checkSuperseded (root : System.FilePath) (files : Array System.FilePath) (lanesRepo : Bool) :
+    IO (List Finding) := do
+  let mut findings : List Finding := []
+  for file in files do
+    let relative := relativeTo root file
+    unless !lanesRepo || relative.startsWith "examples/" do continue
+    let code := stripLeanComments (← IO.FS.readFile file)
+    let proof := (System.FilePath.mk relative).components.any (· == "Proofs")
+    for (line, row) in Superseded.findings code proof do
+      findings := findings ++ [⟨relative, line, "superseded", row.message⟩]
+  return findings
+
 structure Options where
   /-- Rewrite the generated files instead of reporting them. -/
   fix : Bool := false
@@ -1826,6 +1845,7 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     findings := findings ++ found ++ extras
     unless catchAlls.isEmpty do seams := (path, catchAlls) :: seams
   findings := findings ++ checkSeams seams.reverse
+  findings := findings ++ (← checkSuperseded root files lanesRepo)
   if lanesRepo then
     findings := findings ++ (← checkTwins root files)
   findings := findings ++ (← checkLayers root files)
