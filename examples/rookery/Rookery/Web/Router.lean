@@ -47,10 +47,12 @@ lanes_data structure Change where
 
 def parseApiChange (r : Http.Request) (op : Change → Option Action) :
     Except Http.Response (Int64 × Action) :=
-  match r.json? >>= fun (c : Change) =>
-      if 0 ≤ c.seq then (op c).map (c.seq, ·) else none with
-  | some pair => .ok pair
-  | none => .error (Http.Response.jsonError "the body is not what this call takes" 400)
+  match r.decodeJson (α := Change) with
+  | .error e => .error (Http.Response.jsonError e.message e.status)
+  | .ok c =>
+    match if 0 ≤ c.seq then (op c).map (c.seq, ·) else none with
+    | some pair => .ok pair
+    | none => .error (Http.Response.jsonError "the body is not what this call takes" 400)
 
 /-! ## Answers: PRG with a flash notice for the browser, JSON for the API -/
 
@@ -204,10 +206,18 @@ def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
 
 abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser AppEnv α β access
 
+/-- The form token of a page open to anyone: its session's when one is let in; else, when the
+request carries a session cookie whose session ended or could not be read, the token bound to that
+cookie, which the router checks the next form against (`AuthScheme.extract`), so that a log-in
+from it passes; else none, and the forms are checked by their origin. -/
+def openCsrf {α β : Type} (r : BrowserIn α β .optional) : Option String :=
+  (r.me.map (·.csrfToken)).orElse fun _ =>
+    ((browserAuth r.env.config r.env.settings).extract r.request).map (·.csrfToken)
+
 def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response :=
   match r.me with
-  | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
+  | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (openCsrf r))
   | some me =>
     HandlerM.live r.request
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
@@ -254,8 +264,8 @@ def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
   | some name =>
     (← HandlerM.query (DbM.both (profileQuery r.env.config name.val r.params)
         (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun
-      | ((none, _), _) => return page (NoAccountPage r.captures who) 404
-      | ((some _, posts), row) =>
+      | ((false, _), _) => return page (NoAccountPage r.captures who) 404
+      | ((true, posts), row) =>
         let change : FollowChange := if row.isSome then .unfollow else .follow
         return page (ProfilePage r.captures posts who change ((olderCursor r.env.config posts).map fun c =>
           Routes.profile.linkWithParams r.captures (some c)))
@@ -275,19 +285,19 @@ def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
       return fragment (Feed posts)
 
 def browserSubRouter (config : Config) (s : Settings) :
-    Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
+    Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv (Cred := SessionCred) :=
   { name := "browser"
     prefixSegs := []
-    auth := browserAuth s
+    auth := browserAuth config s
     defaultPolicy := some (browserPolicy s)
     env := { config, settings := s }
     endpoints := [
       Endpoint.static "assets" assets,
       .read "home" Routes.home .optional home,
       .read "login-page" Routes.login .optional fun r =>
-        return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (r.me.map (·.csrfToken))),
-      .write "signup" Routes.signUp .optional fun r => signUp r (r.me.map (·.csrfToken)),
-      .write "login" Routes.logIn .optional fun r => logIn r (r.me.map (·.csrfToken)),
+        return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (openCsrf r)),
+      .write "signup" Routes.signUp .optional fun r => signUp r (openCsrf r),
+      .write "login" Routes.logIn .optional fun r => logIn r (openCsrf r),
       .write "logout" Routes.logOut .required logOut,
       .write "token" Routes.token .required newToken,
       .read "timeline" Routes.timeline .required timelineHandle,
@@ -326,8 +336,8 @@ def apiProfileHandle (r : BotIn Slug (Option TimelineCursor) .anon) :
   | none => return Http.Response.jsonError "no such account" 404
   | some name =>
     match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-    | .ok (none, _) => return Http.Response.jsonError "no such account" 404
-    | .ok (some _, posts) => return feedJson r.env.config posts
+    | .ok (false, _) => return Http.Response.jsonError "no such account" 404
+    | .ok (true, posts) => return feedJson r.env.config posts
     | .error e => return encodeApiError e
 
 def apiSubRouter (config : Config) (s : Settings) :
@@ -350,5 +360,6 @@ def apiSubRouter (config : Config) (s : Settings) :
 
 def router (config : Config) (s : Settings) : Router :=
   Http.Router.of [(browserSubRouter config s).mount, (apiSubRouter config s).mount]
+    (liveCheckSession := some (liveSessionQuery config))
 
 end Rookery.Web

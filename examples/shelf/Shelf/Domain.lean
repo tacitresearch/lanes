@@ -14,7 +14,7 @@ open Lanes Lanes.Db Lanes.Db.DbM
 
 /-- Why a write is refused, changing nothing. -/
 inductive ShelfError where
-  /-- The id drawn for an upload is one the member's uploads hold. -/
+  /-- The id drawn for an upload is one an upload of some member holds. -/
   | idTaken
   deriving DecidableEq, Repr, Hashable
 
@@ -55,10 +55,12 @@ def listed (config : Config) : QueryM ShelfDb Empty (List Upload) := do
   return ((← onShelf config).filter (·.size.isSome))
 
 /-- Begin an upload: refused with `full` past `maxFiles`; its id is drawn via `DbM.freshId`, and
-a `begin` given an id the member's uploads hold aborts. -/
+a `begin` given an id any upload holds, of whichever member, aborts: the id names the file in the
+store (`Settings.objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : ShelfTxn Begun := do
   if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full
   let id ← DbM.freshId
+  if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken
   if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then
     return .form id
   else

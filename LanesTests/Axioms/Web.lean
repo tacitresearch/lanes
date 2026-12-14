@@ -1300,6 +1300,12 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.guard_authz_checkDb' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.guard_authz_checkDb
 
+/-- info: 'Lanes.Http.guard_db_admits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guard_db_admits
+
+/-- info: 'Lanes.Http.AuthScheme.admittedBy_db' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.admittedBy_db
+
 -- Lanes.Web.Http.RouterSound
 /-- info: 'Lanes.Http.Router.prepareRequest_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.prepareRequest_get
@@ -1373,20 +1379,26 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.HandlerM.answer_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.answer_eq
 
-/-- info: 'Lanes.Http.HandlerM.answer_andThen_query' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_andThen_query
+/-- info: 'Lanes.Http.HandlerM.answerAfter_andThen_query' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_andThen_query
 
-/-- info: 'Lanes.Http.HandlerM.answer_andThen_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_andThen_cmd
+/-- info: 'Lanes.Http.HandlerM.answerAfter_andThen_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_andThen_cmd
 
-/-- info: 'Lanes.Http.HandlerM.answer_andThen_total' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_andThen_total
+/-- info: 'Lanes.Http.HandlerM.answerAfter_andThen_total' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_andThen_total
 
-/-- info: 'Lanes.Http.HandlerM.answer_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_live
+/-- info: 'Lanes.Http.HandlerM.answerAfter_andThen_call' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_andThen_call
 
-/-- info: 'Lanes.Http.HandlerM.answer_liveTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.HandlerM.answer_liveTotal
+/-- info: 'Lanes.Http.HandlerM.answerAfter_txn_ok_fault' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_txn_ok_fault
+
+/-- info: 'Lanes.Http.HandlerM.answerAfter_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_live
+
+/-- info: 'Lanes.Http.HandlerM.answerAfter_liveTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_liveTotal
 
 /-- info: 'Lanes.Http.HandlerM.instLawfulMonadOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.instLawfulMonadOf
@@ -1463,6 +1475,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.subRoutersDistinct_of_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.subRoutersDistinct_of_routesDisjoint
 
+/-- info: 'Lanes.Http.Router.repeatedSubRouters_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.repeatedSubRouters_ne_nil
+
 /-- info: 'Lanes.Http.SubRouter.mount_subRouter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.SubRouter.mount_subRouter
 
@@ -1515,8 +1530,8 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Loopback.read_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential
 
-/-- info: 'Lanes.Http.Loopback.AnswersPure.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Loopback.AnswersPure.runQuery_eq
+/-- info: 'Lanes.Http.Loopback.FaultsBy.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.FaultsBy.runQuery_eq
 
 /-- info: 'Lanes.Http.Router.route_endpoint_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.route_endpoint_mem

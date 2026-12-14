@@ -155,6 +155,36 @@ theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
     | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
     | compute _ => exact ih _ hp
 
+theorem NoWatch.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {e : Effects} {p : ReadRouteM.Of S E C A α} {k : Effects → α → ReadRouteM.Of S E C A β}
+    (hp : NoWatch p) (hk : ∀ e a, NoWatch (k e a)) : NoWatch (HandlerM.bindFrom e p k) := by
+  induction p generalizing e with
+  | done a => exact hk e a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ => exact hp
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
+theorem ReadQueriesAgree.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {e : Effects} {p : ReadRouteM.Of S E C A α}
+    {k : Effects → α → ReadRouteM.Of S E C A β}
+    (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
+    (hk : ∀ e a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (k e a)) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.bindFrom e p k) := by
+  induction p generalizing rng e with
+  | done a => exact hk e a rng
+  | query _ _ ih => exact ⟨hp.1, ih _ hp.2⟩
+  | watch _ _ ih => exact ⟨hp.1, fun v s => ih _ (hp.2 v s)⟩
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload op _ ih =>
+    cases op with
+    | randomBytes _ => exact fun b => ih b (hp b)
+    | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
+    | compute _ => exact ih _ hp
+
 /-! ### A read handler's program (`HandlerM`) -/
 
 theorem NoWatch.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w} (a : α) :
@@ -306,7 +336,7 @@ theorem NoWatch.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Ty
     (formatError : Request → Nat → String → Response) (request : Request)
     {m : ReadHandlerM.Of S E C A R} (h : NoWatch (HandlerM.run m)) :
     NoWatch (HandlerM.answer (Cmd := Cmd) formatError request m) :=
-  NoWatch.map _ h
+  NoWatch.bindFrom h fun _ _ => trivial
 
 /-- The endpoint's program for a read handler asks the handler's queries and no other. -/
 theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
@@ -315,7 +345,7 @@ theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Ty
     {rng : Nat} (formatError : Request → Nat → String → Response) (request : Request)
     {m : ReadHandlerM.Of S E C A R} (h : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.answer (Cmd := Cmd) formatError request m) :=
-  ReadQueriesAgree.map _ h
+  ReadQueriesAgree.bindFrom h fun _ _ _ => trivial
 
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
@@ -409,12 +439,12 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
         fun c => nomatch c)).2 := fun p hw ha =>
     runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _
       (NoWatch.handlerAnswer _ _ hw) (ReadQueriesAgree.handlerAnswer _ _ ha)
-  simp only [HandlerM.answer_eq, HandlerM.run_live]
-  dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_watch, answer]
+  simp only [HandlerM.answer_eq, HandlerM.run_live, HandlerM.bindFrom]
+  dsimp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer]
   rw [← hq, ← hcommits]
   cases lb₁.runQuery lb₁.moment lb₁.db q with
   | ok a =>
-    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
+    dsimp only [HandlerM.bindFrom, Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
     rw [← hmint]
     let tok := lb₁.mint page.target (Db.Version.ofCount lb₁.commits) []
     exact hp (HandlerM.mk ((HandlerM.run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)))
@@ -505,20 +535,60 @@ structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
   runCall : lb₁.runCall = lb₂.runCall
   mint : lb₁.mint = lb₂.mint
 
-/-- A store that answers each query on its database by the query's own semantics, as `Loopback`'s
-default `runQuery` does: it never fails and always answers. -/
-def AnswersPure {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) : Prop :=
-  ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
-    lb.runQuery m lb.db q = match q.runQuery m lb.db with | .ok a => .ok a | .error e => .aborted e
+/-- A fault a store may answer a read with in place of its outcome: the read did not take effect,
+or it was not answered. -/
+inductive ReadFault where
+  | failed (why : Db.Failure)
+  | unknown (why : String)
 
-/-- Two stores that answer by the queries' semantics answer a query alike when its semantics does
-on their databases. -/
-theorem AnswersPure.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
-    {lb₁ lb₂ : Loopback S E Cmd C A} (h₁ : lb₁.AnswersPure) (h₂ : lb₂.AnswersPure)
-    (m : Moment) (q : Db.QueryM S E β) (hq : q.runQuery m lb₁.db = q.runQuery m lb₂.db) :
+/-- What a store answers a read whose outcome by the query's semantics is `r`, faulting as `f`
+says. -/
+def ReadFault.answer {E β : Type} (f : Option ReadFault) (r : Except E β) : Db.Outcome E β :=
+  match f with
+  | some (.failed why) => .failed why
+  | some (.unknown why) => .unknown why
+  | none =>
+    match r with
+    | .ok a => .ok a
+    | .error e => .aborted e
+
+/-- When a store faults a read, by a rule of the moment, the query and the query's outcome by its
+semantics on the store's database; `none` answers that outcome. -/
+abbrev FaultRule (S E : Type) [Db.DbState S] : Type 1 :=
+  ∀ {β : Type}, Moment → Db.QueryM S E β → Except E β → Option ReadFault
+
+/-- The rule of a store that never faults, as `Loopback`'s default `runQuery`. -/
+def neverFaults {S E : Type} [Db.DbState S] : FaultRule S E := fun _ _ _ => none
+
+/-- A store that answers each read on its database by the query's semantics, faulting as `rule`
+says: it may fail or not answer a read, by any rule of the moment, the query and its outcome, but
+not by rows the query does not read, and it answers no read with another outcome. -/
+def FaultsBy {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    (rule : FaultRule S E) (lb : Loopback S E Cmd C A) : Prop :=
+  ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
+    lb.runQuery m lb.db q = ReadFault.answer (rule m q (q.runQuery m lb.db)) (q.runQuery m lb.db)
+
+/-- Two stores that fault by one rule answer a read alike when its semantics does on their
+databases. -/
+theorem FaultsBy.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
+    {rule : FaultRule S E} {lb₁ lb₂ : Loopback S E Cmd C A} (h₁ : lb₁.FaultsBy rule)
+    (h₂ : lb₂.FaultsBy rule) (m : Moment) (q : Db.QueryM S E β)
+    (hq : q.runQuery m lb₁.db = q.runQuery m lb₂.db) :
     lb₁.runQuery m lb₁.db q = lb₂.runQuery m lb₂.db q := by
   rw [h₁, h₂, hq]
+
+/-- A store that faults by a rule answers a read with a value only when the query's semantics
+does. -/
+theorem FaultsBy.ok {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
+    {rule : FaultRule S E} {lb : Loopback S E Cmd C A} (h : lb.FaultsBy rule) {m : Moment}
+    {q : Db.QueryM S E β} {a : β} (hq : lb.runQuery m lb.db q = .ok a) : q.runQuery m lb.db = .ok a := by
+  rw [h] at hq
+  unfold ReadFault.answer at hq
+  split at hq
+  · cases hq
+  · cases hq
+  · split at hq <;> cases hq
+    assumption
 
 section ReadConfidential
 
@@ -572,42 +642,61 @@ private theorem mapCmd_response_bind_answer {γ : Type} (n : Nat) (t : γ → Re
     exact congrArg (Db.Workflow.Of.offload op)
       (funext fun b => mapCmd_response_bind_answer n t f (k b))
 
-/-- What a read handler's program ends in, as its endpoint answers it: the handler's response, or
-the sub-router formatter's on a store fault. -/
-private def answered (fmt : Request → Nat → String → Response) (request : Request) :
+/-- What a read handler's program ends in, as its endpoint answers it after steps whose effects
+are `e`: the handler's response, or the sub-router formatter's on a store fault. -/
+private def answered (fmt : Request → Nat → String → Response) (request : Request) (e : Effects) :
     Except StoreFault Response → Response
   | .ok r => r
-  | .error fault => fmt request fault.status fault.message
+  | .error fault => fmt request (fault.after e).status (fault.after e).message
+
+/-- The response program of a read handler, as its endpoint answers it. -/
+private def answeredProgram (fmt : Request → Nat → String → Response) (request : Request)
+    (m : ReadHandlerM.Of S E C A Response) : ReadRouteM.Of S E C A Response :=
+  HandlerM.bindFrom .clean (HandlerM.run m) fun e r => .done (answered fmt request e r)
 
 private theorem answer_eq_map_answered (fmt : Request → Nat → String → Response)
     (request : Request) (m : ReadHandlerM.Of S E C A Response) :
     HandlerM.answer (Cmd := Cmd) fmt request m =
-      (HandlerM.run m).map fun x => RouteResult.response (answered fmt request x) := by
-  rw [HandlerM.answer_eq]
-  congr 1; funext x; cases x <;> rfl
+      (answeredProgram fmt request m).map fun x => RouteResult.response (id x) := by
+  rw [HandlerM.answer_eq, answeredProgram, HandlerM.map_bindFrom]
+  congr 1; funext e x; cases x <;> rfl
 
-/-- On a request that changes nothing, under a scheme that resolves without the database, the
-guard answers itself or runs the handler as whoever the request authenticates as. -/
+/-- On a request that changes nothing, the guard answers itself, runs the handler as whoever a
+scheme that resolves without the database authenticates the request as (or as no one), or, on a
+route that reads a credential, asks the scheme's query of the credential the request carries and
+then answers itself or runs the handler as whoever the query's answer admits
+(`guard_db_admits`). -/
 private theorem guard_read_shape {U Cred Env : Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy)
     (authz : U → Bool) (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
     (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
-    (hpure : scheme.resolve.isDb = false) (hget : ctx.request.method.isMutating = false) :
+    (hget : ctx.request.method.isMutating = false) :
     (∃ resp, guard scheme authMode policy authz formatErr ctx extracted run = .done (.response resp)) ∨
     (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
       guard scheme authMode policy authz formatErr ctx extracted run =
-        RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
-  have hcheck : (∃ resp, guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-        .done (.response resp)) ∨
-      (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
-        guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-          RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
-    unfold guard.checkAuth AuthScheme.resolvePure
-    cases hr : scheme.resolve with
-    | db _ => simp [hr, AuthResolver.isDb] at hpure
-    | pure toUser =>
-      simp only [hget, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) ∨
+    (∃ q raw k, scheme.resolve = .db q ∧ authMode ≠ .anon ∧ extracted = some raw ∧
+      guard scheme authMode policy authz formatErr ctx extracted run =
+        .query (q raw.user raw.source) k ∧
+      ∀ o, (∃ resp, k o = .done (.response resp)) ∨
+        (∃ auth, (∀ u, auth = some u → raw.resolved o = some u) ∧
+          k o = RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth))) := by
+  cases hr : scheme.resolve with
+  | db q =>
+    rcases guard_db_admits scheme authMode policy authz formatErr ctx extracted run hr with
+      h | h | ⟨raw, k, hanon, hraw, hg, hk⟩
+    · exact .inl h
+    · exact .inr (.inl ⟨none, (fun _ h => nomatch h), h⟩)
+    · exact .inr (.inr ⟨q, raw, k, rfl, hanon, hraw, hg, hk⟩)
+  | pure toUser =>
+    have hcheck : (∃ resp, guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
+          .done (.response resp)) ∨
+        (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
+          guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
+            RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
+      unfold guard.checkAuth AuthScheme.resolvePure
+      simp only [hget, Bool.and_false, hr]
       split
       · exact .inl ⟨_, rfl⟩
       · cases extracted.bind (·.narrow toUser) with
@@ -617,20 +706,32 @@ private theorem guard_read_shape {U Cred Env : Type}
           by_cases hz : authz u.user = true
           · exact .inr ⟨some u, fun _ h => h, by rw [hz]; rfl⟩
           · exact .inl ⟨_, by rw [Bool.not_eq_true] at hz; rw [hz]; rfl⟩
-  unfold guard
-  split
-  · split
-    · exact .inl ⟨_, rfl⟩
-    · exact hcheck
-  · exact hcheck
+    unfold guard
+    split
+    · split
+      · exact .inl ⟨_, rfl⟩
+      · exact hcheck.imp_right Or.inl
+    · exact hcheck.imp_right Or.inl
+
+private theorem RouteM.mapResponse_query {β : Type} (q : Db.QueryM S E β)
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) (f : Response → Response) :
+    RouteM.mapResponse f (Db.Workflow.Of.query q k) =
+      Db.Workflow.Of.query q fun o => RouteM.mapResponse f (k o) := rfl
+
+private theorem execProgram_query {β : Type} (lb : Loopback S E Cmd C A) (q : Db.QueryM S E β)
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    lb.execProgram (Db.Workflow.Of.query q k) = lb.execProgram (k (lb.runQuery lb.moment lb.db q)) :=
+  rfl
 
 /-- **Read confidentiality of a route (`Loopback.read_confidential`).** Two `Loopback` states
 serving `router` alike (`Alike`) answer a `GET` of a non-live `Endpoint.read` route of it alike,
-whatever else differs between their databases and their stores, failing or not, when for whoever
-the request authenticates as the route's handler asks no live query and each query it asks has
-the same outcome on both stores. The
-router is one a server starts on (`routesDisjoint`), with no rate limit, and the sub-router's
-scheme resolves without the database; the defaults prove these of a router that has them. -/
+whatever else differs between their databases and their stores, failing or not, when the
+sub-router's scheme, if it resolves the request's credential against the database, has its query
+answered alike by both stores, and, for whoever the request is let in as
+(`AuthScheme.admittedBy`, by the first store's answers), the route's handler asks no live
+query and each query it asks has the same outcome on both stores. The router is one a server
+starts on (`routesDisjoint`), with no rate limit; the defaults prove these of a router that has
+them, and the scheme's hypothesis of a scheme that resolves without the database. -/
 theorem read_confidential {U Env Cred α β : Type}
     {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
     {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
@@ -640,7 +741,8 @@ theorem read_confidential {U Env Cred α β : Type}
     (a : α) (req : Request) (hmethod : req.method = route.method)
     (hpath : req.path = (sub.under route).path.print a)
     (hhandle : ∀ (auth : Option (AuthenticatedAs U)) (b : β) (cap : access.Cap),
-      (∀ u, auth = some u → sub.auth.authenticate (arriving lb₁.now_ms req) = some u) →
+      (∀ u, auth = some u → sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q)
+        (arriving lb₁.now_ms req) = some u) →
       access.resolve auth = .ok cap →
       NoWatch (HandlerM.run (handle
         { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
@@ -650,7 +752,11 @@ theorem read_confidential {U Env Cred α β : Type}
         (HandlerM.run (handle
           { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
             captures := a, params := b, me := cap })))
-    (hget : route.method = .get := by rfl) (hpure : sub.auth.resolve.isDb = false := by rfl)
+    (hget : route.method = .get := by rfl)
+    (hscheme : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
+      sub.auth.extract (arriving lb₁.now_ms req) = some raw →
+      lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ _ h; cases h)
     (hdisj : router.routesDisjoint = true := by rfl)
     (hrate : router.rateLimit = none := by rfl)
     (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true := by rfl) :
@@ -662,21 +768,30 @@ theorem read_confidential {U Env Cred α β : Type}
     rw [send_eq_execProgram lb req (Router.subRoutersDistinct_of_routesDisjoint hdisj) hrate
       fun ep hep => Option.isNone_iff_eq_none.mp (List.all_eq_true.mp hsubRate ep hep), hn]
     rfl
+  have hmoment : lb₂.moment = lb₁.moment := by
+    simp only [moment, alike.now_ms, alike.rngCounter]
   rw [hsend lb₁ alike.router₁ rfl, hsend lb₂ alike.router₂ alike.now_ms.symm]
   obtain ⟨hpm, hpp, -, -⟩ := Router.prepareRequest_get
     { req with arrived_ms := if req.arrived_ms == 0 then lb₁.now_ms else req.arrived_ms }
     (hmethod.trans hget)
   change (arriving lb₁.now_ms req).method = _ at hpm
   change (arriving lb₁.now_ms req).path = _ at hpp
-  generalize arriving lb₁.now_ms req = preq at hhandle hpm hpp ⊢
+  generalize arriving lb₁.now_ms req = preq at hhandle hscheme hpm hpp ⊢
   rw [router.decide_read_link sub name route access handle policy hmethodOk a preq hdisj hmem
     (hpm.trans hget.symm) (hpp.trans hpath)]
   dsimp only
   have hmut : (sub.auth.context router.proxy preq sub.env).request.method.isMutating = false := by
     rw [show (sub.auth.context router.proxy preq sub.env).request.method = .get from hpm]; rfl
-  obtain ⟨resp, hg⟩ | ⟨auth, hauth, hg⟩ := guard_read_shape sub.auth access.authMode
-    ((policy.or sub.defaultPolicy).getD {}) access.authz sub.formatError
-    (sub.auth.context router.proxy preq sub.env) (sub.auth.extract preq) _ hpure hmut
+  have hpureAuth : ∀ u, sub.auth.resolvePure (sub.auth.extract preq) = some u →
+      sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q) preq = some u := by
+    intro u h
+    unfold AuthScheme.resolvePure at h
+    unfold AuthScheme.admittedBy AuthScheme.authenticate AuthScheme.resolvePure
+    split <;> simp_all
+  obtain ⟨resp, hg⟩ | ⟨auth, hauth, hg⟩ | ⟨q, raw, k, hq, hanon, hraw, hg, hk⟩ :=
+    guard_read_shape sub.auth access.readMode
+      ((policy.or sub.defaultPolicy).getD {}) access.authz sub.formatError
+      (sub.auth.context router.proxy preq sub.env) (sub.auth.extract preq) _ hmut
   · rw [hg]
     cases router.cors <;> rfl
   · rw [hg]
@@ -686,7 +801,7 @@ theorem read_confidential {U Env Cred α β : Type}
       cases route.query.parse preq.query with
       | error msg => cases router.cors <;> rfl
       | ok b =>
-        obtain ⟨hnw, hag⟩ := hhandle auth b cap hauth hres
+        obtain ⟨hnw, hag⟩ := hhandle auth b cap (fun u h => hpureAuth u (hauth u h)) hres
         dsimp only
         rw [answer_eq_map_answered]
         cases router.cors <;>
@@ -694,7 +809,43 @@ theorem read_confidential {U Env Cred α β : Type}
           repeat rw [mapResponse_mapCmd_response]
           rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
           exact runProgram_read_congr lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-            alike.runCall alike.mint _ (NoWatch.map _ hnw) (ReadQueriesAgree.map _ hag)
+            alike.runCall alike.mint _
+            (NoWatch.map _ (NoWatch.bindFrom hnw fun _ _ => trivial))
+            (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
+  · -- The scheme's query, answered alike by both stores; then the guard as it answers.
+    have hsame : lb₂.runQuery lb₂.moment lb₂.db (q raw.user raw.source) =
+        lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) := by
+      rw [hmoment]; exact (hscheme q raw hanon hq hraw).symm
+    have hwith : ∀ u, raw.resolved (lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source)) = some u →
+        sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q) preq = some u := by
+      intro u h
+      unfold AuthScheme.admittedBy
+      rw [hq, hraw]
+      exact h
+    rw [hg]
+    cases router.cors <;> dsimp only <;>
+      simp only [RouteM.mapResponse_query, execProgram_query, hsame] <;>
+      rcases hk (lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source)) with
+        ⟨resp, hd⟩ | ⟨auth, hauth, hrun⟩ <;>
+      first
+      | (rw [hd]; rfl)
+      | rw [hrun]
+        cases hres : access.resolve auth with
+        | error e => rfl
+        | ok cap =>
+          cases route.query.parse preq.query with
+          | error msg => rfl
+          | ok b =>
+            obtain ⟨hnw, hag⟩ := hhandle auth b cap (fun u h => hwith u (hauth u h)) hres
+            dsimp only
+            rw [answer_eq_map_answered]
+            dsimp only [RouteM.Of.mapResponse, execProgram]
+            repeat rw [mapResponse_mapCmd_response]
+            rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
+            exact runProgram_read_congr lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
+              alike.runCall alike.mint _
+              (NoWatch.map _ (NoWatch.bindFrom hnw fun _ _ => trivial))
+              (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
 
 end ReadConfidential
 

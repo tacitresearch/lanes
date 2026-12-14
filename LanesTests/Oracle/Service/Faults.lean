@@ -199,7 +199,7 @@ def oracle : Oracle where
   name := "faults"
   reference := "postgres"
   envVar := "LANES_POSTGRES"
-  live := run
+  live spec := postgres spec fun cfg => run cfg.host cfg.port
   replay := replay
 
 end LanesTests.Oracle.Service.Faults

@@ -95,7 +95,7 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   `Shop.pruneTasks`, and the pure `Shop.writes` (`App.Writes`). `Config.create` builds the
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
+- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.decodeJson`,
   and saying each outcome by one table (`Web.Said`), which the CLI prints too: `409` on
   `Idempotency-Key` payload mismatch and on a charge taken, and `422` for a job too large to
   queue, which an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw
@@ -134,7 +134,8 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   `Shop.charged_sql_always`, `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash ever
   deletes it, changes its `paid` status, or alters its amount (`Shop.writes_stepPreserves_paid`,
   `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`). Replaying `placeOrder` with the same key
-  and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
+  and payload, on the database its first commit left, is idempotent (`Shop.placeOrder_idempotent`;
+  a replay after other commits is not covered), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
   Each write command commits under stated preconditions, and stores what it says, leaving every

@@ -64,7 +64,7 @@ def setup : Reader Setup := do
            cost := costOf mem_kib
            config := { maxPerWindow := Int64.ofNat maxPerWindow, lockout_s } }
 
-def routerOptions (s : Web.Settings) (base : Http.RouterOptions := {}) :
+def routerOptions (config : Config) (s : Web.Settings) (base : Http.RouterOptions := {}) :
     Http.RouterOptions :=
   { base with
     live :=
@@ -73,6 +73,6 @@ def routerOptions (s : Web.Settings) (base : Http.RouterOptions := {}) :
         origin := base.live.origin.orElse fun _ => some s.origin
         cookieSecure := base.live.cookieSecure || s.secure
         sessionOf := fun req =>
-          ((Web.browserAuth s).authenticate req).bind (·.sessionKey?) } }
+          ((Web.browserAuth config s).extract req).bind (·.sessionKey?) } }
 
 end Rookery.Serve

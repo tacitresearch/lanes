@@ -1,4 +1,5 @@
 import Proofs.Domain
+import Proofs.Web
 
 /-!
 The axiom gate: each headline theorem depends only on Lean's three standard axioms.
@@ -39,3 +40,6 @@ The axiom gate: each headline theorem depends only on Lean's three standard axio
 
 /-- info: 'Shelf.claimOAuthState_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.claimOAuthState_once
+
+/-- info: 'Shelf.commands_as_caller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.commands_as_caller

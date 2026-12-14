@@ -74,26 +74,34 @@ theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
   db_wp
   exact fun h => absurd hfull h
 
-/-- **An upload begun is stored unseen, under a free id.** Below `maxFiles`, a `begin` either
-commits, answers the form of the id drawn, which no upload of the member had, and stores that
-upload with no size, leaving every other upload and the sign-in states as they were; or it
-aborts because the id drawn is taken. -/
+@[simp] private theorem idEq_eval (id : Int64) :
+    (uploads.col.id.eq id).eval = fun u : Upload => u.id == id := rfl
+
+/-- **An upload begun is stored unseen, under an id no upload holds.** Below `maxFiles`, a `begin`
+either commits, answers the form of the id drawn, which no upload of any member had, so that the
+file it names in the store (`Settings.objectKey`) is no other upload's, and stores that upload
+with no size, leaving every other upload and the sign-in states as they were; or it aborts
+because the id drawn is taken. -/
 theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
     (hroom : (shelfOf config db).length < config.maxFiles) :
     (begin config who).wpResult (fun a db' =>
-      ∃ id, a = .form id ∧ db.uploads.get (who, id) = none ∧
+      ∃ id, a = .form id ∧ (∀ k u, db.uploads.get k = some u → u.id ≠ id) ∧
         db'.uploads.get (who, id) = some { owner := who, id, size := none } ∧
         (∀ k, k ≠ (who, id) → db'.uploads.get k = db.uploads.get k) ∧
         db'.oauthStates = db.oauthStates)
       (fun e => e = .idTaken) m db := by
   unfold begin onShelf
-  db_wp [TableMap.insert]
+  db_wp [TableMap.insert, idEq_eval]
   refine ⟨fun h => absurd hroom (Nat.not_lt.mpr h), fun _ id => ?_⟩
-  by_cases hc : db.uploads.contains (who, id) = true
-  · simp [hc]
-  · have hnone : db.uploads.get (who, id) = none := by simpa [TableMap.contains] using hc
-    simp [hc, hnone]
-    exact fun k id' hk hki hid => absurd hid (hk hki)
+  by_cases hx : db.uploads.existsWhere (fun u => u.id == id) = true
+  · simp [hx]
+  · have hfree : ∀ k u, db.uploads.get k = some u → u.id ≠ id := fun k u hk hid =>
+      hx ((TableMap.existsWhere_iff _ _).mpr ⟨k, u, hk, by simp [hid]⟩)
+    by_cases hc : db.uploads.contains (who, id) = true
+    · simp [hx, hc]
+    · have hnone : db.uploads.get (who, id) = none := by simpa [TableMap.contains] using hc
+      simp [hx, hc]
+      exact ⟨fun a b => hfree (a, b), fun _ _ hk hw hi => absurd hi (hk hw)⟩
 
 /-- **An upload the store holds is listed with its size.** When the member began the upload, a
 `seen` with the size the store gave commits, answers `listed`, and stores that size on the
@@ -177,7 +185,7 @@ private theorem begin_preserves_keyed (config : Config) (who : Member) :
   intro m db hinv
   unfold begin onShelf
   db_wp
-  refine ⟨fun _ => hinv, fun _ id _ k u hget => ?_⟩
+  refine ⟨fun _ => hinv, fun _ id _ _ k u hget => ?_⟩
   simp only [TableMap.get_insert_snd] at hget
   by_cases hkeq : k = (who, id)
   · subst hkeq
