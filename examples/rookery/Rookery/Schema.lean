@@ -193,6 +193,15 @@ lanes_data structure Window where
   deriving DecidableEq, Repr, Hashable
   table windows key name
 
+/-- A visitor's failed log-ins in its window: the visitor (`Visitor.key`), when the window began,
+and the failures counted in it. -/
+lanes_data structure FailedLogIns where
+  visitor : String
+  start_s : Int64
+  count : Int64
+  deriving DecidableEq, Repr, Hashable
+  table failures key visitor
+
 /-- The library's sessions table, watched (`live`) so that a session logged out ends the live
 streams opened under it (`Router.liveCheckSession`). -/
 abbrev sessionsTable : TableCodec Int64 Auth.Rows.SessionRow :=
@@ -206,7 +215,7 @@ lanes_data schema RookeryDb where
   follows
   windows
   apiKeys : (IdempotencyKeys.Entry.tableCodec "api_keys")
-  failures : (Auth.Rows.Failures.tableCodec {})
+  failures
   sessions : sessionsTable
 
 end Rookery

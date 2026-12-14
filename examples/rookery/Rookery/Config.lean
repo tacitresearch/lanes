@@ -15,16 +15,21 @@ structure Config where
   maxAccounts : Nat := 1000
   /-- Sessions an account has open at most: a log-in past it closes the oldest. -/
   maxSessions : Nat := 4
-  /-- Wrong passwords in a row from one visitor that lock it out of logging in. It is an `Int64`
-  because the library's failures table counts in one (`Auth.Rows.Failures.Config.limit`). -/
+  /-- Failed log-ins from one visitor in a window of `lockout_s` that lock it out of logging in
+  for the rest of the window. It is an `Int64` because the failures table counts in one. -/
   maxFailures : Int64 := 5
+  /-- Visitors the failures table holds at most. A visitor it holds no row of is refused a
+  log-in while it is full, before its password is used, so that no guess goes uncounted; the
+  prune of windows run out (`pruneFailures`) makes room again. -/
+  maxVisitors : Nat := 10000
   /-- Posts an account may make in one window of `window_s`. -/
   maxPerWindow : Int64 := 10
   /-- Posts a page of a timeline or a profile shows. -/
   timelineMax : Nat := 50
   /-- How long a rate-limit window lasts. -/
   window_s : Nat := 60
-  /-- How long a visitor stays locked out after `maxFailures` wrong passwords. -/
+  /-- How long a visitor's window of failed log-ins lasts from its first failure: `maxFailures`
+  in it lock the visitor out until it ends. -/
   lockout_s : Nat := 300
   /-- How long a session lasts after it was last used. -/
   idle_s : Nat := 86400
@@ -38,10 +43,6 @@ structure Config where
   minPassword : Nat := 8
   /-- The largest request body a route reads. -/
   maxBody_bytes : Nat := 4096
-
-/-- The failures table's limits. -/
-def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
-  { limit := config.maxFailures, lockout_s := config.lockout_s }
 
 /-- The sessions table's limits. -/
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
@@ -94,7 +95,8 @@ def setup : Reader Setup := do
   let maxPerWindow ← get "ROOKERY_POSTS_PER_WINDOW" 10 (rules := [.within 1 (2 ^ 63 - 1)])
     (doc := "Posts an account may make in each minute.")
   let lockout_s ← get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])
-    (doc := "Seconds a visitor (a client address) may not log in after too many wrong passwords.")
+    (doc := "Seconds of a visitor's window of failed log-ins, from its first: five in it lock the \
+      visitor (a client address, an IPv6 one by its /64) out until it ends.")
   distinct [("ROOKERY_KEY", key.map (·.bytes)), ("ROOKERY_PEPPER", pepper.map (·.val))]
   return { env, key, pepper, cost, config := { maxPerWindow := Int64.ofNat maxPerWindow, lockout_s } }
 

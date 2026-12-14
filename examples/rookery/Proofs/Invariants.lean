@@ -15,8 +15,8 @@ variable (config : Config)
 /-- `Valid`, each part said of the rows `get` finds: the form the step proofs take apart. -/
 def Valid.Get (db : RookeryDb) : Prop :=
   ((∀ k w, db.windows.get k = some w → w.count.toInt ≤ config.maxPerWindow.toInt) ∧
-    (∀ u r, db.failures.get u = some r →
-      Auth.Attempts.Bounded config.maxFailures.toInt.toNat r.attempts)) ∧
+    (∀ u r, db.failures.get u = some r → r.count.toInt ≤ config.maxFailures.toInt) ∧
+    db.failures.size ≤ config.maxVisitors) ∧
   (∀ k p, db.posts.get k = some p → (db.members.get p.author).isSome = true) ∧
   (∀ k f, db.follows.get k = some f →
     (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true) ∧
@@ -25,9 +25,9 @@ def Valid.Get (db : RookeryDb) : Prop :=
 
 /-- `Valid` is `Valid.Get`: each `TableMap.Every` is a statement of every row `get` finds. -/
 theorem valid_iff_get (db : RookeryDb) : Valid config db ↔ Valid.Get config db := by
-  simp only [Valid, Bounded, WindowsWithin, FailuresBounded, PostsForeignKey, FollowsForeignKey,
-    MembersKeyed, SessionsKeyed, Valid.Get, TableMap.every_iff_get, TableMap.everyEntry_iff_get,
-    Auth.Attempts.Bounded]
+  simp only [Valid, Bounded, WindowsWithin, FailuresBounded, FailuresCapped, PostsForeignKey,
+    FollowsForeignKey, MembersKeyed, SessionsKeyed, Valid.Get, TableMap.every_iff_get,
+    TableMap.everyEntry_iff_get]
 
 /-- A window `Window.step` counts a post in is the account's own, and holds at most
 `maxPerWindow` posts. -/
@@ -46,6 +46,29 @@ theorem Window.step_some {config : Config} {n : Name} {at_s : Int64} {w? : Optio
     refine ⟨rfl, ?_⟩
     change (Int64.ofNat ((Window.now config at_s w?).2 + 1)).toInt ≤ config.maxPerWindow.toInt
     rw [Int64.toInt_ofNat_of_lt h63]; omega
+
+/-- A failed log-in `FailedLogIns.step` counts is the visitor's, and, counted only while the
+visitor is not locked out, keeps its window within `maxFailures`. -/
+theorem FailedLogIns.step_bounded {config : Config} {key : String} {at_s : Int64}
+    {r? : Option FailedLogIns} (hnot : FailedLogIns.locked config at_s r? = false) :
+    (FailedLogIns.step config key at_s r?).visitor = key ∧
+      (FailedLogIns.step config key at_s r?).count.toInt ≤ config.maxFailures.toInt := by
+  unfold FailedLogIns.locked at hnot
+  have hlt : (FailedLogIns.now config at_s r?).counted < config.maxFailures.toInt.toNat := by
+    simpa using hnot
+  have h63 : (FailedLogIns.now config at_s r?).counted + 1 < 2 ^ 63 := by
+    have := Int64.toInt_lt config.maxFailures; omega
+  refine ⟨rfl, ?_⟩
+  change (Int64.ofNat ((FailedLogIns.now config at_s r?).counted + 1)).toInt ≤ config.maxFailures.toInt
+  rw [Int64.toInt_ofNat_of_lt h63]; omega
+
+/-- An upsert under a key the table holds adds no row. -/
+theorem size_upsert_of_contains {K V : Type} [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
+    (h : m.contains k = true) (v : V) : (m.upsert k v).size ≤ m.size := by
+  have hlt := TableMap.size_delete_lt h
+  have : (m.upsert k v).size = (m.delete k).size + 1 := by
+    simp [TableMap.upsert, TableMap.size]
+  omega
 
 /-! ## Per-account isolation and inductive step predicate -/
 

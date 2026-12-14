@@ -40,7 +40,7 @@ theorem valid_ofApp {R D OE : Type} (settings : Web.Settings)
       (fun s => Valid settings.config s.db) :=
   Service.ofApp_invariant (writes settings.config) (Web.router settings) initDb requests observe
     scenario outside answers hinit
-    (.of_commands rfl rfl (cmd_preserves settings.config))
+    (writes_preserves settings.config)
 
 /-- What the check says of a password is about the hash it was given, and a hash it says to store
 is the password's Argon2id encoding. -/

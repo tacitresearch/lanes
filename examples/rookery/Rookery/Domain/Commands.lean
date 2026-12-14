@@ -43,8 +43,10 @@ def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
     | .web at_s session action => webActTxn config at_s n session action
     | .api at_s token seq action => apiTxn config at_s n token seq action
 
-/-- Everything rookery writes with: its commands, and no worker or prune task. -/
+/-- Everything rookery writes with: its commands, and the prune of failed log-ins whose window
+has run out (`pruneFailures`). -/
 def writes : App.Writes RookeryDb RookeryError Cmd where
   commands := cmdHandler config
+  prunes := [{ name := "prune.failures", retention_ms := config.lockout_s * 1000, run := pruneFailures }]
 
 end Rookery

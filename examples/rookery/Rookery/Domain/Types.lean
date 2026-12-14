@@ -60,26 +60,39 @@ def Checked.stored : Checked → Option PasswordHash
   | .wrong stored => stored
   | .right stored _ => some stored
 
-/-- Who is logging in, as the lockout counts them: the client's address as the router resolves
-it behind its trusted proxies (`Http.Ctx.client`), or none known, which every such visitor
-shares. A visitor is locked, not an account, so no one can lock a member out by guessing at
-their name, which every profile shows. -/
+/-- Who is logging in, as the lockout counts them. A visitor is locked, not an account, so no one
+can lock a member out by guessing at their name, which every profile shows. From the client's
+address as the router resolves it behind its trusted proxies (`Http.Ctx.client`): an IPv4
+address, or an IPv6 one by its `/64`, the least a host is given, so that a client cannot dodge
+the count by the addresses of its own network. With no address known, the name logged in as is
+counted, so that such visitors do not share one count and lock each other out. -/
 inductive Visitor where
-  | addr (ip : Ip.Addr)
-  | unknown
+  | v4 (addr : Fin (2 ^ 32))
+  | v6 (net : Fin (2 ^ 64))
+  | name (n : Name)
   deriving DecidableEq, Repr
 
-/-- The visitor's row in the failures table: its address as text, or `unknown`, which no address
-prints as. -/
+/-- The visitor at `addr`: an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is its IPv4 address. -/
+def Visitor.ofAddr : Ip.Addr → Visitor
+  | .v4 a => .v4 a
+  | .v6 a =>
+    if a.val / 2 ^ 32 = 0xffff then .v4 ⟨a.val % 2 ^ 32, Nat.mod_lt _ (by decide)⟩
+    else .v6 ⟨a.val / 2 ^ 64, Nat.div_lt_of_lt_mul (by simp)⟩
+
+/-- The visitor's row in the failures table: its address (`/64` after a network), or `@` and the
+name, which no address prints as. -/
 def Visitor.key : Visitor → String
-  | .addr ip => Ip.print ip
-  | .unknown => "unknown"
+  | .v4 a => Ip.print (.v4 a)
+  | .v6 net => Ip.print (.v6 ⟨net.val * 2 ^ 64, by have := net.isLt; omega⟩) ++ "/64"
+  | .name n => "@" ++ n.val
 
 /-- Why a log-in opened no session. -/
 inductive LogInRefusal where
   | wrong
-  /-- Too many wrong passwords in a row from this visitor: refused until the lock lifts. -/
+  /-- Too many failed log-ins from this visitor in its window: refused until the window ends. -/
   | locked
+  /-- The failures table holds `Config.maxVisitors` visitors, and none is this one. -/
+  | busy
   deriving DecidableEq, Repr, Hashable
 
 /-- A session a log-in opened: its number, when, and the account's kind. -/
@@ -178,8 +191,8 @@ def apiKeysCodec : IdempotencyKeys RookeryDb ActReply :=
 
 /-! ## The rate limit -/
 
-/-- Where an account's window stands, before a post: when it started, and the posts counted in
-it. -/
+/-- Where a window stands: when it started, and what is counted in it, the posts of an account's
+or the failed log-ins of a visitor's. -/
 structure Window.Now where
   start_s : Int64
   counted : Nat
@@ -199,5 +212,28 @@ def Window.step (config : Config) (n : Name) (at_s : Int64) (w? : Option Window)
   let c := Window.now config at_s w?
   if config.maxPerWindow.toInt.toNat ≤ c.counted then none
   else some { name := n, start_s := c.start_s, count := Int64.ofNat (c.counted + 1) }
+
+/-! ## The lockout -/
+
+/-- Where a visitor's window of failed log-ins stands at `at_s`: the stored one `r?` runs
+`Config.lockout_s` from its first failure; one that has run out, or none stored, is a new one
+from `at_s`, with none counted. -/
+def FailedLogIns.now (config : Config) (at_s : Int64) : Option FailedLogIns → Window.Now
+  | some r =>
+    if r.start_s.toInt + config.lockout_s ≤ at_s.toInt then { start_s := at_s, counted := 0 }
+    else { start_s := r.start_s, counted := r.count.toInt.toNat }
+  | none => { start_s := at_s, counted := 0 }
+
+/-- Whether the visitor is locked out at `at_s`: its window holds `Config.maxFailures` failures. -/
+def FailedLogIns.locked (config : Config) (at_s : Int64) (r? : Option FailedLogIns) : Bool :=
+  config.maxFailures.toInt.toNat ≤ (FailedLogIns.now config at_s r?).counted
+
+/-- The visitor `key`'s row once a failed log-in at `at_s` is counted in its window. The log-in
+transaction counts one only while the visitor is not locked out, and its proofs read the bound
+here. -/
+def FailedLogIns.step (config : Config) (key : String) (at_s : Int64) (r? : Option FailedLogIns) :
+    FailedLogIns :=
+  let w := FailedLogIns.now config at_s r?
+  { visitor := key, start_s := w.start_s, count := Int64.ofNat (w.counted + 1) }
 
 end Rookery

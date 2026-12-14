@@ -574,7 +574,7 @@ theorem home_shows (db : RookeryDb) (r : BrowserIn Unit (Option TimelineCursor) 
     ∀ posts, (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params).runQuery
         lb.moment db = .ok (.open posts) →
       (lb.runProgram (HandlerM.run (home r))).2.map (·.body) =
-        .ok (ownPage (HomePage (viewer r.csrf me) posts (some (lb.mint r.request.target (.ofCount lb.commits) []))
+        .ok (page (HomePage (viewer r.csrf me) posts (some (lb.mint r.request.target (.ofCount lb.commits) []))
           r.flash ((olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)))).body := by
   intro lb posts hq
   simp only [home, hme, lb, HandlerM.run_liveTotal, Loopback.runProgram_watch,

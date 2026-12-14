@@ -339,22 +339,39 @@ def passwords : List (String × Bool) :=
     ("argon2id: the check hashes a right password again at the deployment's cost",
       check settings salt salt_size "longenough" (some storedOther) == .right storedOther (some stored)) ]
 
-/-- Failed log-ins lock out the visitor that made them, by its address, until `lockout_s` after
-the lock, and no one else: a visitor guessing at a member's password does not lock the member
-out. -/
+/-- A request from the IPv4 address `10.0.0.<octet>`. -/
+def fromAddr (octet : Fin 256) (r : Http.Request) : Http.Request :=
+  { r with peerAddr := some (.v4 ⟨0x0a000000 + octet.val, by omega⟩) }
+
+/-- A log-in as `name` with `password`, from `10.0.0.<octet>` (none given: no address), at `ms`. -/
+def logInFrom (octet? : Option (Fin 256)) (password : String) (ms : Nat := 1500 * 1000)
+    (name := "ann") : Http.Request :=
+  let r := formPost Routes.logIn [("name", name), ("password", password)] (arrived_ms := ms)
+  (octet?.map (fromAddr · r)).getD r
+
+/-- Failed log-ins lock out the visitor that made them, by its address, until its window of
+`lockout_s` ends, and no one else: a visitor guessing at a member's password does not lock the
+member out, and a right password of its own resets nothing. -/
 def lockout : List (String × Bool) :=
   let at_ms : Nat := 1500 * 1000
-  let fromAddr (octet : Fin 256) (r : Http.Request) : Http.Request :=
-    { r with peerAddr := some (.v4 ⟨0x0a000000 + octet.val, by omega⟩) }
-  let logIn (password : String) (octet : Fin 256) (ms : Nat := at_ms) (name := "ann") :=
-    fromAddr octet (formPost Routes.logIn [("name", name), ("password", password)] (arrived_ms := ms))
-  (mkLoopback seededDb).session do
-    let wrong ← fetch (logIn "not it at all" 1)
-    let noAccount ← fetch (logIn "longenough" 1 (name := "zed"))
-    let locked ← fetch (logIn "longenough" 1)
-    let other ← fetch (logIn "longenough" 2)
-    let held ← fetch (logIn "longenough" 1 (at_ms + (config.lockout_s - 1) * 1000))
-    let lifted ← fetch (logIn "longenough" 1 (at_ms + config.lockout_s * 1000))
+  let windowEnd := at_ms + config.lockout_s * 1000
+  (mkLoopback withBob).session do
+    let wrong ← fetch (logInFrom (some 1) "not it at all")
+    let noAccount ← fetch (logInFrom (some 1) "longenough" (name := "zed"))
+    let locked ← fetch (logInFrom (some 1) "longenough")
+    let other ← fetch (logInFrom (some 2) "longenough")
+    let held ← fetch (logInFrom (some 1) "longenough" (windowEnd - 1000))
+    let lifted ← fetch (logInFrom (some 1) "longenough" windowEnd)
+    -- Between guesses at ann's password, a log-in to an account of the guesser's own.
+    let guess ← fetch (logInFrom (some 3) "not it at all")
+    let own ← fetch (logInFrom (some 3) "longenough" (name := "bob"))
+    let again ← fetch (logInFrom (some 3) "not it either")
+    let afterOwn ← fetch (logInFrom (some 3) "longenough")
+    -- With no address known, the name is counted: two failures at bob's lock out no one else.
+    let noAddr₁ ← fetch (logInFrom none "wrong" (name := "bob"))
+    let noAddr₂ ← fetch (logInFrom none "wrong" (name := "bob"))
+    let noAddrBob ← fetch (logInFrom none "longenough" (name := "bob"))
+    let noAddrAnn ← fetch (logInFrom none "longenough")
     return [
       ("loopback: a wrong password, and a name with no account, each count against the visitor",
         wrong.status == 422 && noAccount.status == 422),
@@ -363,8 +380,65 @@ def lockout : List (String × Bool) :=
           errorOf p Routes.logIn == some "Too many failed log-ins. Try again later."),
       ("loopback: another visitor logs the same member in while the first is locked out (303)",
         other.status == 303),
-      ("loopback: the lock holds one second before lockout_s after it, and lifts at lockout_s",
-        held.status == 429 && lifted.status == 303) ]
+      ("loopback: the lock holds one second before its window ends, and lifts at its end",
+        held.status == 429 && lifted.status == 303),
+      ("loopback: a log-in to the guesser's own account between guesses resets nothing: the next is locked out (429)",
+        guess.status == 422 && own.status == 303 && again.status == 422 && afterOwn.status == 429),
+      ("loopback: with no address known, failures count against the name logged in as, and lock out no other",
+        noAddr₁.status == 422 && noAddr₂.status == 422 && noAddrBob.status == 429
+          && noAddrAnn.status == 303) ]
+
+/-- The failures table holds at most `maxVisitors` visitors: one more with no row is refused before
+its password is used (`503`), one it holds is counted as before, and the prune of windows run out
+makes room. -/
+def visitorCap : List (String × Bool) :=
+  let two : Web.Settings := { settings with config := { config with maxVisitors := 2 } }
+  let at_ms : Nat := 1500 * 1000
+  let windowEnd := at_ms + config.lockout_s * 1000
+  let lb := mkLoopback seededDb (s := two)
+  lb.session do
+    let first ← fetch (logInFrom (some 1) "wrong")
+    let atBound ← fetch (logInFrom (some 2) "wrong")
+    let held ← peek (·.db.failures.size)
+    let pastBound ← fetch (logInFrom (some 3) "longenough")
+    let known ← fetch (logInFrom (some 1) "longenough")
+    let size ← peek (·.db.failures.size)
+    let prune (lb : Loopback RookeryDb RookeryError Cmd) :=
+      { lb with db := seed (pruneFailures (Int64.ofNat (windowEnd - config.lockout_s * 1000 + 1000))) lb.db
+                now_ms := windowEnd }
+    let pruned ← peek fun lb => (prune lb).db
+    let afterPrune ← peek fun lb => ((prune lb).send (logInFrom (some 3) "longenough" windowEnd)).2
+    return [
+      ("loopback: the failures table takes visitors up to maxVisitors", first.status == 422
+        && atBound.status == 422 && held == 2),
+      ("loopback: one visitor past maxVisitors is refused (503), its right password unused, why as the notice",
+        pastBound.status == 503 && page pastBound fun p =>
+          noticeOf p == some "Too many log-ins are failing just now. Try again later."),
+      ("loopback: a visitor the full table holds logs in, and the table holds no more",
+        known.status == 303 && size == 2),
+      ("loopback: the prune of windows run out empties the table, and the visitor past it logs in",
+        pruned.failures.size == 0 && afterPrune.status == 303) ]
+
+/-- A visitor is its IPv4 address, or its IPv6 address's `/64`; an IPv4-mapped address is its
+IPv4 address. -/
+def visitors : List (String × Bool) :=
+  let v6 (n : Nat) (h : n < 2 ^ 128 := by decide) := Visitor.ofAddr (.v6 ⟨n, h⟩)
+  [ ("visitor: two addresses of one IPv6 /64 are one visitor, and of two are two",
+      (v6 (0x20010db8000000000000000000000001)).key == (v6 0x20010db800000000ffffffffffffffff).key
+        && (v6 0x20010db8000000000000000000000001).key != (v6 0x20010db8000000010000000000000001).key
+        && (v6 0x20010db8000000000000000000000001).key == "2001:db8::/64"),
+    ("visitor: an IPv4-mapped IPv6 address is its IPv4 address",
+      (v6 0x00000000000000000000ffff0a000001).key == (Visitor.ofAddr (.v4 ⟨0x0a000001, by decide⟩)).key
+        && (v6 0x00000000000000000000ffff0a000001).key == "10.0.0.1") ]
+
+/-- No cache keeps a page, a profile to no one and one no account has included. -/
+def caching : List (String × Bool) :=
+  let lb := mkLoopback withBob
+  let anonymous := (lb.send (request Routes.profile bob none)).2
+  let missing := (lb.send (request Routes.profile ⟨"zed", rfl⟩ none)).2
+  [ ("loopback: a profile asked by no one, and one no account has (404), are kept by no cache",
+      anonymous.status == 200 && anonymous.header? "cache-control" == some "no-store"
+        && missing.status == 404 && missing.header? "cache-control" == some "no-store") ]
 
 /-- The sessions `ann` holds after three log-ins at seconds 1, 2 and 3, under ids 1, 2 and 3, with
 `maxSessions := 2`. -/
@@ -382,6 +456,7 @@ def sessionLimit : List (String × Bool) :=
 /-- The router's tests in `Loopback`, and the pure checks beside them. -/
 def tests : List (String × Bool) :=
   fixtures ++ migrations ++ posting ++ olderPages ++ expiry ++ signUpToApi ++ personToken
-    ++ refusals ++ profiles ++ loggingOut ++ passwords ++ lockout ++ sessionLimit
+    ++ refusals ++ profiles ++ loggingOut ++ passwords ++ lockout ++ visitorCap ++ visitors
+    ++ caching ++ sessionLimit
 
 end Rookery.Check.RouterTests

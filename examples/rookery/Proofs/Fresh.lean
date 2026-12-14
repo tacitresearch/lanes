@@ -206,8 +206,8 @@ sessions all began later (a clock set back) or in the same second under greater 
 theorem logIn_commits (at_s : Int64) (n : Name) (visitor : Visitor) (rehash : Option PasswordHash)
     (m : Moment) {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem)
     (hname : mem.name = n)
-    (hunlocked : ∀ r, db.failures.get visitor.key = some r →
-      Auth.Rows.Failures.isLocked config.failures r at_s = false)
+    (hunlocked : FailedLogIns.locked config at_s (db.failures.get visitor.key) = false)
+    (hroom : (db.failures.get visitor.key).isSome = true ∨ db.failures.size < config.maxVisitors)
     (hkeyed : SessionsKeyed db) :
     (logInTxn config at_s n visitor (.right mem.hash rehash)).wpTotalFresh
       (fun id d => d.sessions.get id = none)
@@ -222,22 +222,23 @@ theorem logIn_commits (at_s : Int64) (n : Name) (visitor : Visitor) (rehash : Op
             ∀ k, k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
           db'.members.get n = some { mem with hash := rehash.getD mem.hash } ∧
           (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
-          (∀ k, k ≠ visitor.key → db'.failures.get k = db.failures.get k) ∧
-          { db' with members := db.members, failures := db.failures, sessions := db.sessions } = db) m db := by
+          { db' with members := db.members, sessions := db.sessions } = db) m db := by
   subst hname
   have hkeyed := (TableMap.everyEntry_iff_get _ _).mp hkeyed
-  have hnot : Auth.Rows.Failures.isLocked config.failures (((db.failures.get visitor.key).map fun r =>
-      { r with user := visitor.key }).getD (Auth.Rows.AttemptsRow.of visitor.key {})) at_s = false := by
-    cases hg : db.failures.get visitor.key with
-    | none => rfl
-    | some r => exact hunlocked r hg
+  have hbusy : ((db.failures.get visitor.key).isNone &&
+      decide (config.maxVisitors ≤ db.failures.countWhere (WhereClause.true_ (t := RookeryDb.failuresCodec)).eval)) = false := by
+    have hc : db.failures.countWhere (WhereClause.true_ (t := RookeryDb.failuresCodec)).eval =
+        db.failures.size := TableMap.countWhere_true _
+    rw [hc]
+    rcases hroom with h | h
+    · cases hg : db.failures.get visitor.key <;> simp_all
+    · simp; omega
   unfold logInTxn memberWithTxn
   cases rehash <;>
-  db_wp [hmem, hnot, Checked.stored]
+  db_wp [hmem, hunlocked, hbusy, Checked.stored]
   all_goals
     simp only [Option.map_some, false_imp_iff, not_false_eq_true, true_imp_iff, true_and, and_true,
       not_true_eq_false]
-    split <;>
     refine DbM.wpTotalFresh_mono (openSessionTxn_commits config at_s _ m) (fun _ _ h => h)
       (fun sid db' ⟨hfree, closed, hclosed, hroom, hdb⟩ => ?_) <;>
     subst hdb <;>

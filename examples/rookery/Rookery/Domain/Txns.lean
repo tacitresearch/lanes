@@ -46,22 +46,32 @@ def memberWithTxn (n : Name) (stored : Option PasswordHash) :
 
 /-- Log `n` in from `visitor` with what the password check found: a session when it was right,
 the visitor is not locked out, and the hash it was checked against is still the stored one. A
-wrong password, or a name with no account, is counted against the visitor toward the lock. -/
+wrong password, or a name with no account, is counted against the visitor in its window
+(`FailedLogIns.step`); a right one counts nothing and clears nothing, so that a visitor cannot
+reset its count by logging in to an account of its own. A visitor with no row is refused while
+the table holds `maxVisitors` rows, before its password is used. -/
 def logInTxn (at_s : Int64) (n : Name) (visitor : Visitor) (checked : Checked) :
     TxnM RookeryDb RookeryError LogInResult := do
   let found ← memberWithTxn n checked.stored
-  if ← Auth.Rows.Failures.locked config.failures RookeryDb.failuresRef visitor.key at_s then
-    return .refused .locked
+  let (row, rows) ← DbM.liftQuery
+    (DbM.both (RookeryDb.failuresRef.get visitor.key) (RookeryDb.failuresRef.countWhere .true_))
+  if FailedLogIns.locked config at_s row then return .refused .locked
+  if row.isNone && config.maxVisitors ≤ rows then return .refused .busy
   match found, checked with
   | some m, .right _ rehash =>
-    Auth.Rows.Failures.succeeded config.failures RookeryDb.failuresRef visitor.key at_s
     if let some hash := rehash then
       RookeryDb.membersRef.replace_ { m with hash }
     let sid ← openSessionTxn config at_s n
     return .loggedIn { session := sid, at_s, kind := m.kind }
   | _, _ =>
-    let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef visitor.key at_s
+    RookeryDb.failuresRef.upsert_ (FailedLogIns.step config visitor.key at_s row)
     return .refused .wrong
+
+/-- Remove the failed log-ins of every window begun before `cutoff_ms`: with the cutoff
+`Config.lockout_s` before now, as `writes` prunes, each such window has run out and counts
+nothing (`FailedLogIns.now`), so the table holds the visitors of the windows running. -/
+def pruneFailures (cutoff_ms : Int64) : TxnM RookeryDb RookeryError Nat :=
+  RookeryDb.failuresRef.deleteWhereCount (failures.col.start_s.lt (cutoff_ms / 1000))
 
 /-- Whether session `sid` is `n`'s and open at `at_s`, its time of use written
 (`Sessions.accepts`). -/

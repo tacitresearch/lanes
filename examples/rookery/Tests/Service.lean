@@ -139,7 +139,7 @@ def failed :=
   Check.search (Service.model (fromSeeded twoWrong))
     (valid ++ [
       .sometimes "the visitor's failed log-ins are at the bound, and it is locked out" fun s =>
-        (s.db.failures.get Visitor.unknown.key).any fun r => r.locked && r.failures == 2 ])
+        (s.db.failures.get (Visitor.name ann).key).any (·.count == 2) ])
     { states_max := 500000 } Service.Label.kind
 
 /-- A model check's result, named. -/
@@ -156,9 +156,9 @@ def results : List Testing.Result :=
 
 /-! ## The counterexample search (`Find.Db`) -/
 
-/-- The limits the search runs at: one post a window, one failed log-in. -/
+/-- The limits the search runs at: one post a window, one failed log-in, one visitor. -/
 def findConfig : Config :=
-  { config with maxPerWindow := 1, maxFailures := 1 }
+  { config with maxPerWindow := 1, maxFailures := 1, maxVisitors := 1 }
 
 /-- The commands the search asks: how each is shown, its kind, and its transaction. -/
 def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
@@ -166,8 +166,8 @@ def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
     let c : Cmd β := ⟨name, op⟩
     (shown, CmdKind.cmdKind c, discard ((cmdHandler findConfig).run c))
   [ ask "ann signs up" ann (.signUp stored .person), ask "bob signs up, a bot" bob (.signUp stored .bot),
-    ask "ann logs in" ann (.logIn 0 .unknown (.right stored none)),
-    ask "ann logs in, wrong" ann (.logIn 0 .unknown (.wrong (some stored))),
+    ask "ann logs in" ann (.logIn 0 (.name ann) (.right stored none)),
+    ask "ann logs in, wrong" ann (.logIn 0 (.name ann) (.wrong (some stored))),
     ask "ann logs out" ann (.logOut 0 ⟨1⟩), ask "ann takes a token" ann (.newToken 0 ⟨1⟩),
     ask "bob takes a token" bob (.newToken 0 ⟨2⟩),
     ask "ann posts hi" ann (.web 0 ⟨1⟩ (.post hi)), ask "ann deletes 1" ann (.web 0 ⟨1⟩ (.delete ⟨1, by decide⟩)),
@@ -197,9 +197,10 @@ def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
       ((ann, bob), { follower := ann, followee := bob }) ]
   let winRows : List (Name × Window) :=
     [ (ann, { name := ann, start_s := 0, count := 1 }) ]
-  let failRows : List (String × Auth.Rows.AttemptsRow) :=
-    [ ("unknown", { user := "unknown", failures := 0, locked := false, lockedAt_s := 0 }),
-      ("unknown", { user := "unknown", failures := 1, locked := true, lockedAt_s := 0 }) ]
+  let failRows : List (String × FailedLogIns) :=
+    [ ("@ann", { visitor := "@ann", start_s := 0, count := 0 }),
+      ("@ann", { visitor := "@ann", start_s := 0, count := 1 }),
+      ("@bob", { visitor := "@bob", start_s := 0, count := 1 }) ]
   let sessRows : List (Int64 × Auth.Rows.SessionRow) :=
     [ (1, { id := 1, user := "ann", started_s := 0, used_s := 0 }),
       (2, { id := 2, user := "bob", started_s := 0, used_s := 0 }) ]

@@ -18,6 +18,7 @@ Commands (the top-level write transactions):
 - `Rookery.logInTxn`: commits by `Rookery.logIn_commits`
 - `Rookery.logOutTxn`: commits by `Rookery.logOut_commits`
 - `Rookery.newTokenTxn`: commits by `Rookery.newToken_commits`, `Rookery.newToken_person`
+- `Rookery.pruneFailures`: commits by `Rookery.pruneFailures_takes`
 - `Rookery.signUpTxn`: commits by `Rookery.signUp_commits`
 - `Rookery.webActTxn`: commits by `Rookery.webAct_post_commits`, `Rookery.webAct_follow_commits`, `Rookery.webAct_delete_commits`, `Rookery.webAct_unfollow_commits`
 
@@ -89,16 +90,47 @@ Commands (the top-level write transactions):
         Except.ok (r, db', i') →
       Option.map (fun x ↦ x.hash) (db.members.get n) = checked.stored
   ```
-- `Rookery.logIn_locked`: **A visitor locked out is refused.** A log-in from a visitor whose failures row is locked at `at_s` that commits answers `.refused .locked` and writes nothing, whatever the password and the account: the lock is the visitor's, not the account's.
+- `Rookery.logIn_locked`: **A visitor locked out is refused.** A log-in from a visitor whose window holds `maxFailures` failures at `at_s` (`FailedLogIns.locked`) that commits answers `.refused .locked` and writes nothing, whatever the password and the account: the lock is the visitor's, not the account's.
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (visitor : Rookery.Visitor)
-    (checked : Rookery.Checked) (m : Lanes.Moment) {db : Rookery.RookeryDb}
-    {r : Lanes.Auth.Rows.AttemptsRow},
-    db.failures.get visitor.key = some r →
-      Lanes.Auth.Rows.Failures.isLocked config.failures r at_s = true →
-        Lanes.Db.DbM.wp (Rookery.logInTxn config at_s n visitor checked)
-          (fun res db' ↦ res = Rookery.LogInResult.refused Rookery.LogInRefusal.locked ∧ db' = db) m
-          db
+    (checked : Rookery.Checked) (m : Lanes.Moment) {db : Rookery.RookeryDb},
+    Rookery.FailedLogIns.locked config at_s (db.failures.get visitor.key) = true →
+      Lanes.Db.DbM.wp (Rookery.logInTxn config at_s n visitor checked)
+        (fun res db' ↦ res = Rookery.LogInResult.refused Rookery.LogInRefusal.locked ∧ db' = db) m db
+  ```
+- `Rookery.logIn_right_keeps_failures`: **A right password counts nothing and clears nothing.** A log-in whose password was right that commits a session leaves every row of the failures table as it was, so that a visitor who logs in to an account of its own between guesses at another's keeps its count.
+  ```lean
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (visitor : Rookery.Visitor)
+    (stored : Rookery.PasswordHash) (rehash : Option Rookery.PasswordHash) (m : Lanes.Moment)
+    {db : Rookery.RookeryDb},
+    Rookery.Valid config db →
+      Lanes.Db.DbM.wp (Rookery.logInTxn config at_s n visitor (Rookery.Checked.right stored rehash))
+        (fun res db' ↦
+          (match res with
+              | Rookery.LogInResult.loggedIn opened => true
+              | x => false) =
+              true →
+            ∀ (k : Rookery.RookeryDb.failuresCodec.KeyType), db'.failures.get k = db.failures.get k)
+        m db
+  ```
+- `Rookery.pruneFailures_preserves`: The prune of failed log-ins keeps `Valid`: it only takes rows off.
+  ```lean
+  ∀ (config : Rookery.Config) (cutoff_ms : Int64),
+    Lanes.Db.DbM.Preserves (Rookery.pruneFailures cutoff_ms) (Rookery.Valid config)
+  ```
+- `Rookery.pruneFailures_takes`: **The prune takes off exactly the windows begun before its cutoff**: a visitor's row stays when its window began at the cutoff's second or after, and every other table is as it was.
+  ```lean
+  ∀ (cutoff_ms : Int64) {m : Lanes.Moment} {db : Rookery.RookeryDb},
+    Lanes.Db.DbM.wpTotal (Rookery.pruneFailures cutoff_ms)
+      (fun x db' ↦
+        (∀ (k : Rookery.RookeryDb.failuresCodec.KeyType),
+            db'.failures.get k =
+              Option.filter (fun r ↦ !decide (r.start_s < cutoff_ms / 1000)) (db.failures.get k)) ∧
+          { members := db'.members, posts := db'.posts, follows := db'.follows,
+              windows := db'.windows, apiKeys := db'.apiKeys, failures := db.failures,
+              sessions := db'.sessions } =
+            db)
+      m db
   ```
 - `Rookery.logInAgainst_current`: **A stale check opens no session.** Whatever the log-in route commits once it has read the stored hash, as the endpoint runs it under any error formatter, it commits on a database where the member's hash is still the one read: the one the password was checked against.
   ```lean
@@ -304,7 +336,7 @@ Commands (the top-level write transactions):
           Except.map (fun x ↦ x.body)
               (lb.runProgram (Lanes.Http.HandlerM.run (Rookery.Web.home r))).snd =
             Except.ok
-              (Rookery.Web.ownPage
+              (Rookery.Web.page
                   (Rookery.Web.HomePage (Rookery.Web.viewer r.csrf me) posts
                     (some
                       (lb.mint Empty Empty r.request.target
@@ -338,48 +370,46 @@ Commands (the top-level write transactions):
     {mem : Rookery.Member},
     db.members.get n = some mem →
       mem.name = n →
-        (∀ (r : Rookery.RookeryDb.failuresCodec.RowType),
-            db.failures.get visitor.key = some r →
-              Lanes.Auth.Rows.Failures.isLocked config.failures r at_s = false) →
-          Rookery.SessionsKeyed db →
-            Lanes.Db.DbM.wpTotalFresh (fun id d ↦ d.sessions.get id = none)
-              (Rookery.logInTxn config at_s n visitor (Rookery.Checked.right mem.hash rehash))
-              (fun res db' ↦
-                ∃ sid,
-                  res =
-                      Rookery.LogInResult.loggedIn
-                        { session := sid, at_s := at_s, kind := mem.kind } ∧
-                    db.sessions.get sid.val = none ∧
-                      (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
-                          (r : Rookery.RookeryDb.sessionsCodec.RowType),
-                          db'.sessions.get k = some r →
-                            db.sessions.get k = some r ∨
-                              k = sid.val ∧
-                                r =
-                                  { id := sid.val, user := n.val, started_s := at_s,
-                                    used_s := at_s }) ∧
+        Rookery.FailedLogIns.locked config at_s (db.failures.get visitor.key) = false →
+          (db.failures.get visitor.key).isSome = true ∨ db.failures.size < config.maxVisitors →
+            Rookery.SessionsKeyed db →
+              Lanes.Db.DbM.wpTotalFresh (fun id d ↦ d.sessions.get id = none)
+                (Rookery.logInTxn config at_s n visitor (Rookery.Checked.right mem.hash rehash))
+                (fun res db' ↦
+                  ∃ sid,
+                    res =
+                        Rookery.LogInResult.loggedIn
+                          { session := sid, at_s := at_s, kind := mem.kind } ∧
+                      db.sessions.get sid.val = none ∧
                         (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
                             (r : Rookery.RookeryDb.sessionsCodec.RowType),
-                            db.sessions.get k = some r →
-                              r.user ≠ n.val → db'.sessions.get k = some r) ∧
-                          ((db.sessions.countWhere fun s ↦ s.user == n.val) < config.maxSessions →
-                              db'.sessions.get sid.val =
-                                  some
+                            db'.sessions.get k = some r →
+                              db.sessions.get k = some r ∨
+                                k = sid.val ∧
+                                  r =
                                     { id := sid.val, user := n.val, started_s := at_s,
-                                      used_s := at_s } ∧
-                                ∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
-                            db'.members.get n =
-                                some
-                                  { name := mem.name, hash := rehash.getD mem.hash, kind := mem.kind,
-                                    token := mem.token, lastSeq := mem.lastSeq } ∧
-                              (∀ (k : Rookery.Name), k ≠ n → db'.members.get k = db.members.get k) ∧
-                                (∀ (k : String),
-                                    k ≠ visitor.key → db'.failures.get k = db.failures.get k) ∧
+                                      used_s := at_s }) ∧
+                          (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
+                              (r : Rookery.RookeryDb.sessionsCodec.RowType),
+                              db.sessions.get k = some r →
+                                r.user ≠ n.val → db'.sessions.get k = some r) ∧
+                            ((db.sessions.countWhere fun s ↦ s.user == n.val) < config.maxSessions →
+                                db'.sessions.get sid.val =
+                                    some
+                                      { id := sid.val, user := n.val, started_s := at_s,
+                                        used_s := at_s } ∧
+                                  ∀ (k : Int64),
+                                    k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+                              db'.members.get n =
+                                  some
+                                    { name := mem.name, hash := rehash.getD mem.hash,
+                                      kind := mem.kind, token := mem.token, lastSeq := mem.lastSeq } ∧
+                                (∀ (k : Rookery.Name), k ≠ n → db'.members.get k = db.members.get k) ∧
                                   { members := db.members, posts := db'.posts, follows := db'.follows,
                                       windows := db'.windows, apiKeys := db'.apiKeys,
-                                      failures := db.failures, sessions := db.sessions } =
+                                      failures := db'.failures, sessions := db.sessions } =
                                     db)
-              m db
+                m db
   ```
 - `Rookery.logOut_commits`: **Logging out of an open session commits and closes it:** its row is gone, and every other session and table is as it was.
   ```lean
@@ -851,7 +881,9 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.Bounded`: The rate-limit and failed-log-in bounds.
   ```lean
-  fun config db ↦ Rookery.WindowsWithin config db ∧ Rookery.FailuresBounded config db
+  fun config db ↦
+    Rookery.WindowsWithin config db ∧
+      Rookery.FailuresBounded config db ∧ Rookery.FailuresCapped config db
   ```
 - `Rookery.PostsForeignKey`: Every post's author has an account.
   ```lean
@@ -873,16 +905,14 @@ Commands (the top-level write transactions):
   fun config db ↦
     Lanes.Db.TableMap.Every (fun w ↦ w.count.toInt ≤ config.maxPerWindow.toInt) db.windows
   ```
-- `Rookery.FailuresBounded`: No visitor holds more than `maxFailures` failed log-ins in a row, and reaching the limit locks it out.
+- `Rookery.FailuresBounded`: No visitor holds more than `maxFailures` failed log-ins in its window.
   ```lean
   fun config db ↦
-    Lanes.Db.TableMap.Every
-      (fun r ↦
-        (Lanes.Auth.Rows.AttemptsRow.attempts r).failures ≤ config.maxFailures.toInt.toNat ∧
-          ((Lanes.Auth.Rows.AttemptsRow.attempts r).failures = config.maxFailures.toInt.toNat →
-            0 < config.maxFailures.toInt.toNat →
-              (Lanes.Auth.Rows.AttemptsRow.attempts r).locked = true))
-      db.failures
+    Lanes.Db.TableMap.Every (fun r ↦ r.count.toInt ≤ config.maxFailures.toInt) db.failures
+  ```
+- `Rookery.FailuresCapped`: The failures table holds at most `maxVisitors` visitors.
+  ```lean
+  fun config db ↦ db.failures.size ≤ config.maxVisitors
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

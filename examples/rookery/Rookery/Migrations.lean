@@ -48,12 +48,12 @@ def apiKeysV1 : Db.Sql.Table :=
     key := 1
     indexes := [{ name := "by_created", columns := [3] }] }
 
-/-- Day-1 `login_attempts` (`Auth.Rows.Failures`). -/
-def loginAttemptsV1 : Db.Sql.Table :=
-  { name := "login_attempts"
+/-- Day-1 `failures`, each visitor's failed log-ins (`FailedLogIns`). -/
+def failuresV1 : Db.Sql.Table :=
+  { name := "failures"
     columns :=
-      [ { name := "account", ty := .text }, { name := "failures", ty := .int }
-      , { name := "locked", ty := .bool }, { name := "locked_at_s", ty := .int } ]
+      [ { name := "visitor", ty := .text }, { name := "start_s", ty := .int }
+      , { name := "count", ty := .int } ]
     key := 1 }
 
 /-- Day-1 `sessions` (`Auth.Rows.Sessions`). -/
@@ -68,7 +68,7 @@ def sessionsV1 : Db.Sql.Table :=
 /-- Append-only: a new migration goes after the last. -/
 def migrations : List Db.Migration :=
   [ Migration.ofOps "0001_initial"
-      ([membersV1, postsV1, followsV1, windowsV1, apiKeysV1, loginAttemptsV1, sessionsV1].map
+      ([membersV1, postsV1, followsV1, windowsV1, apiKeysV1, failuresV1, sessionsV1].map
         .createTable ++ [.createSequence]) ]
 
 end Rookery

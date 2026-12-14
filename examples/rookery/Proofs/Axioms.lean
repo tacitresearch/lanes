@@ -29,6 +29,15 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.logIn_locked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.logIn_locked
 
+/-- info: 'Rookery.logIn_right_keeps_failures' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.logIn_right_keeps_failures
+
+/-- info: 'Rookery.pruneFailures_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.pruneFailures_preserves
+
+/-- info: 'Rookery.pruneFailures_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.pruneFailures_takes
+
 /-- info: 'Rookery.logInAgainst_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.logInAgainst_current
 

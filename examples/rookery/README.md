@@ -13,13 +13,13 @@ lake build --wfail                                     # library, proofs (and th
 lake test                                              # loopback, Memory & SQLite, DbM model checks, Find.Db
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080                         # in-memory quick start
-ROOKERY_KEY=$(openssl rand -base64 32) ROOKERY_PEPPER=$(openssl rand -base64 32) \
-  DATABASE_URL=sqlite:rookery.db lake exe rookery 8080 # on SQLite
+[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+DATABASE_URL=sqlite:rookery.db lake exe rookery 8080   # on SQLite, with the secrets of .env
 ```
 
-On SQLite and PostgreSQL keep the two secrets (in `.env`, a filled-in copy of `.env.example`, or
-your deployment's secrets): a new key signs everyone out, and a new pepper makes every password
-wrong. PostgreSQL is named by the library's variables (`DATABASE_URL`, or `PGHOST`, `PGUSER`,
+On SQLite and PostgreSQL the two secrets are made once, into `.env` (gitignored), and kept: a new
+key signs everyone out, and a new pepper makes every password wrong. A deployment gives them as
+its secrets instead. PostgreSQL is named by the library's variables (`DATABASE_URL`, or `PGHOST`, `PGUSER`,
 `PGDATABASE`, …), as in `docs/DEPLOY.md`.
 
 At startup `rookery` runs its migrations and refuses to start if the database tables differ from
@@ -45,7 +45,7 @@ is unset, so one key is enough. These are rookery's own:
 | `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key; the same bytes as `ROOKERY_KEY` are refused (`Environment.distinct`). |
 | `ROOKERY_ARGON2_MEM_KIB` | `19456` | Argon2id memory for a password hash, in KiB (8 to `Argon2id.maxMem_kib`) |
 | `ROOKERY_POSTS_PER_WINDOW` | `10` | Posts an account may make in each minute: from 1 |
-| `ROOKERY_LOCKOUT_S` | `300` | Seconds a visitor may not log in after too many wrong passwords: at least 1 (`Environment.Rule.atLeast`). A visitor is a client address, as the router resolves it behind its trusted proxies (`Rookery.Visitor`), not an account: guessing at a member's password locks out the guesser, never the member, whose name every profile shows. A client with many addresses is locked at each separately (`TRUST.md`). |
+| `ROOKERY_LOCKOUT_S` | `300` | The window of a visitor's failed log-ins, from its first: five in it lock the visitor out until it ends. At least 1 (`Environment.Rule.atLeast`). A visitor is a client address, as the router resolves it behind its trusted proxies, an IPv6 one by its `/64`, or with none known the name logged in as (`Rookery.Visitor`), never an account: guessing at a member's password locks out the guesser, not the member, whose name every profile shows, and a right log-in counts and clears nothing. The table holds at most `Config.maxVisitors` (10000) visitors, its windows run out pruned; a visitor it has no room for is refused (`503`) before its password is used. |
 
 The secrets are text, not a file, and the port is the only argument: one after it is refused.
 
@@ -111,16 +111,16 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | Claim | Theorem |
 | --- | --- |
 | A command that commits changes only its account's rows in the six tables of accounts (including `sessions`), and of the failed log-ins only the row of the visitor a log-in comes from | `others_kept` |
-| Every command keeps `Valid` (windows and failed log-ins within bounds, posts and follows name members, keyed `members` and `sessions`), which the empty database holds | `cmd_preserves`, `first_keeps` |
+| Every command keeps `Valid` (windows and failed log-ins within bounds, at most `maxVisitors` visitors' failures, posts and follows name members, keyed `members` and `sessions`), which the empty database holds | `cmd_preserves`, `first_keeps` |
 | `Valid` in every state `Check.Service.model` reaches of requests through `Web.router` (including via `Check.Service.ofApp`); `Proofs/Checked.lean` ties it to each model check of `Tests/Service.lean`, whose start databases it proves `Valid` | `valid_served`, `valid_ofApp` |
-| `Valid` in every database the store holds running `writes` as SQL (`App.Writes.always`) | `valid_always` |
+| `Valid` in every database the store holds running `writes` (its commands and its prune) as SQL (`App.Writes.always`) | `valid_always` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
-| A log-in from a visitor whose lock holds is refused (`.locked`) and writes nothing, whatever the password and the account | `logIn_locked` |
+| A log-in from a visitor whose lock holds is refused (`.locked`) and writes nothing, whatever the password and the account; a right one leaves every failed log-in row as it was; the prune takes off exactly the windows begun before its cutoff, keeping `Valid` | `logIn_locked`, `logIn_right_keeps_failures`, `pruneFailures_takes`, `pruneFailures_preserves` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
 | Each command commits (`DbM.wpTotal`: for every clock and drawn id) under stated preconditions, with its result and the rows it writes, and no other table changed: a sign-up for a free name with room for it; logging out of, and a new API token under, an open session of the account's, which a person's account is refused (`.notBot`) | `signUp_commits`, `logOut_commits`, `newToken_commits`, `newToken_person` |
 | Under an open session, `webActTxn` stores a follow (another member, not yet followed, under the limit) and removes a post or a follow | `webAct_follow_commits`, `webAct_delete_commits`, `webAct_unfollow_commits` |
 | With the account's token and a `seq` above its last, not yet recorded, `apiTxn` commits the same three actions, moves `lastSeq` to `seq`, and records the reply under `keyOf n seq` | `api_follow_commits`, `api_delete_commits`, `api_unfollow_commits` |
-| On any database with `sessions` keyed, a right password from a visitor not locked out commits `.loggedIn` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with any rehash written, no session appearing but the new one and no other account's closed; the new session is proved stored only while the account holds fewer than `maxSessions`, and which sessions the log-in closes at the limit is not pinned down | `logIn_commits` |
+| On any database with `sessions` keyed, a right password from a visitor not locked out, with a row or room for one, commits `.loggedIn` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with any rehash written, no session appearing but the new one and no other account's closed; the new session is proved stored only while the account holds fewer than `maxSessions`, and which sessions the log-in closes at the limit is not pinned down | `logIn_commits` |
 | On any database where the account's window takes one more post (`Window.step`: a stored one, running or run out, or none), a post from the browser (under an open session) or the API (with the token and a new `seq`) commits `.posted id` for every drawn id none of the account's posts holds (`DbM.wpTotalFresh`), with the post and the window `Window.step` counts it in stored, and from the API `lastSeq` moved and the reply recorded | `webAct_post_commits`, `api_post_commits` |
 | Not proved: that the id the store draws is free. A drawn id that a stored session, or one of the account's posts, holds aborts `.retry .idCollision`, answered `503` with nothing stored; `TRUST.md` says what the store's sequence gives | |
 | An `apiChangeTxn` retried with its `(n, seq)` and action, on the database its first commit left, is answered as recorded and writes nothing (a retry after other commits is not covered, and after a later `seq` the retry is stale); another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
@@ -143,7 +143,8 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
   notices, refused forms (`422`) with why beside the field, live timeline pages and session
   expiry/idle, API bearer tokens (a replaced one refused), idempotency `seq`, keyset pagination,
   Argon2id rehash, a raised password policy locking no one out, the lockout of a visitor (and not
-  of another) to its time, CSRF, and `405`.
+  of another, nor reset by a log-in of its own) to its time, the visitors' table at and one past
+  its bound and after its prune, IPv6 `/64` and IPv4-mapped visitors, CSRF, and `405`.
 - `Tests/Live.lean`: live HTTP tests on `Site.serve` over Memory, SQLite (with `SIGKILL`
   restart), and PostgreSQL 16 (including v0.1 `/_lanes/live` SSE invalidation, cross-session
   watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, the lockout

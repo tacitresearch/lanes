@@ -196,6 +196,7 @@ def logIn : LogInResult → Said Opened
   | .loggedIn opened => .done opened 303 "Logged in."
   | .refused .wrong => .refused ⟨.invalid, .field .password, "Wrong name or password."⟩
   | .refused .locked => .refused ⟨.throttled, .field .name, "Too many failed log-ins. Try again later."⟩
+  | .refused .busy => .refused ⟨.full, .notice, "Too many log-ins are failing just now. Try again later."⟩
 
 /-- What rookery says of a log-out. -/
 def logOut : Unit → Said Unit
@@ -267,14 +268,14 @@ def olderCursor (config : Config) (posts : List Post) : Option TimelineCursor :=
 def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response :=
   match r.me with
-  | none => return ownPage (LoginPage (openCsrf r) r.flash)
+  | none => return page (LoginPage (openCsrf r) r.flash)
   | some me =>
     HandlerM.liveTotal r.request
       (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params) fun
       | .open posts, live =>
         let older := (olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)
-        return ownPage (HomePage (viewer r.csrf me) posts (some live) r.flash older)
-      | .noSession, _ => return (ownPage (LoginPage .originOnly r.flash)).clearCookie (clearSession r.env)
+        return page (HomePage (viewer r.csrf me) posts (some live) r.flash older)
+      | .noSession, _ => return (page (LoginPage .originOnly r.flash)).clearCookie (clearSession r.env)
 
 /-- Which form of the log-in page a request submitted. -/
 inductive EntryForm where
@@ -285,7 +286,7 @@ inductive EntryForm where
 def refusedEntry (r : BrowserIn Unit Unit .optional) (form : EntryForm) (why : Refusal) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
   let (data, notice) := why.on (Form.Data.ofRequest r.request)
-  return ownPage (match form with
+  return page (match form with
     | .logIn => LoginPage (openCsrf r) notice (logIn := data)
     | .signUp => LoginPage (openCsrf r) notice (signUp := data)) why.why.browserStatus
 
@@ -294,7 +295,7 @@ the log-in page, else the form again with why. -/
 def signUp (r : BrowserIn Unit Unit .optional) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
   match Form.run (signUpForm r.env.config.minPassword) r.request with
-  | .error data => return ownPage (LoginPage (openCsrf r) (signUp := data)) 422
+  | .error data => return page (LoginPage (openCsrf r) (signUp := data)) 422
   | .ok (name, password, kind) => do
     let salt ← HandlerM.randomBytes 16
     let hash? ← HandlerM.compute fun () =>
@@ -315,12 +316,13 @@ def loggedIn (r : BrowserIn Unit Unit .optional) (name : Name)
     | some c => return (Response.redirectFor r.request Routes.home ()).setCookie c
     | none => HandlerM.fail .failed
 
-/-- Who a request logs in from, as the lockout counts them: its client's address as the router
-resolved it behind its trusted proxies. -/
-def visitor {α β : Type} {access : Access BrowserUser} (r : BrowserIn α β access) : Visitor :=
+/-- Who a request logs in as `name` from, as the lockout counts them: its client's address as the
+router resolved it behind its trusted proxies, or, with none known, the name. -/
+def visitor {α β : Type} {access : Access BrowserUser} (r : BrowserIn α β access) (name : Name) :
+    Visitor :=
   match r.client.clientIp with
-  | some ip => .addr ip
-  | none => .unknown
+  | some ip => .ofAddr ip
+  | none => .name name
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (r : BrowserIn Unit Unit .optional) (name : Name) (password : String)
@@ -328,13 +330,13 @@ def logInAgainst (r : BrowserIn Unit Unit .optional) (name : Name) (password : S
   let salt ← HandlerM.randomBytes 16
   let checked ← HandlerM.compute fun () =>
     check r.env salt.val salt.property password stored
-  loggedIn r name (← HandlerM.cmd ⟨name, .logIn r.now_s (visitor r) checked⟩)
+  loggedIn r name (← HandlerM.cmd ⟨name, .logIn r.now_s (visitor r name) checked⟩)
 
 /-- Log in. -/
 def logIn (r : BrowserIn Unit Unit .optional) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
   match Form.run logInForm r.request with
-  | .error data => return ownPage (LoginPage (openCsrf r) (logIn := data)) 422
+  | .error data => return page (LoginPage (openCsrf r) (logIn := data)) 422
   | .ok (name, password) => do
     logInAgainst r name password (← HandlerM.total (storedHashQuery name))
 
@@ -344,7 +346,7 @@ def refusedHome (r : BrowserIn Unit Unit .required) (refused : Form.Data) (statu
     (notice : Option String := none) : HandlerM RookeryDb RookeryError Cmd Http.Response := do
   let posts ← HandlerM.total (timelineQuery r.env.config r.me.user.name)
   let older := (olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)
-  return ownPage (HomePage (viewer r.csrf r.me) posts none notice older refused) status
+  return page (HomePage (viewer r.csrf r.me) posts none notice older refused) status
 
 /-- A refusal of a form of the home page's: the page again, with why. -/
 def refusedOnHome (r : BrowserIn Unit Unit .required) (why : Refusal) :
@@ -373,7 +375,7 @@ def newToken (r : BrowserIn Unit Unit .required) :
         match Flash.set r.env.keys r.env.flash r.arrived_s notice
             (Response.redirectFor r.request Routes.home ()) with
         | some to => return to
-        | none => return ownPage (NoticePage (some (viewer r.csrf r.me)) notice)
+        | none => return page (NoticePage (some (viewer r.csrf r.me)) notice)
       | none => HandlerM.fail .failed
 
 /-- Where a browser goes once its action is done. -/
@@ -404,7 +406,7 @@ def refusedAction (r : BrowserIn Unit Unit .required) (op : Action) (why : Refus
     | (.found posts, row) =>
       let change : FollowChange := if row.isSome then .unfollow else .follow
       let older := (olderCursor r.env.config posts).map (Routes.profile.linkWithParams whom <| some ·)
-      return ownPage (ProfilePage whom posts (some (viewer r.csrf r.me)) change older (some why.text))
+      return page (ProfilePage whom posts (some (viewer r.csrf r.me)) change older (some why.text))
         why.why.browserStatus
     | (.noAccount, _) => refusedOnHome r why
   | .home => refusedOnHome r why
@@ -423,18 +425,14 @@ unfollows them. -/
 def profile (r : BrowserIn Name (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   let who := r.me.map (viewer r.csrf)
-  -- A page of no one's, with no notice, is the same to everyone who asks.
-  let answer : Html → Nat → Http.Response := match who, r.flash with
-    | none, none => fun html status => page html status
-    | _, _ => fun html status => ownPage html status
   match ← HandlerM.total (DbM.both (profileQuery r.env.config r.captures r.params)
       (followsQuery (r.me.map (·.user.name)) r.captures)) with
-  | (.noAccount, _) => return answer (NoAccountPage r.captures who) 404
+  | (.noAccount, _) => return page (NoAccountPage r.captures who) 404
   | (.found posts, row) =>
     let change : FollowChange := if row.isSome then .unfollow else .follow
     let older := (olderCursor r.env.config posts).map
       (Routes.profile.linkWithParams r.captures <| some ·)
-    return answer (ProfilePage r.captures posts who change older r.flash) 200
+    return page (ProfilePage r.captures posts who change older r.flash)
 
 /-- The browser's pages and forms, each behind its session (`browserAuth`). -/
 def browserSubRouter (s : Settings) :
@@ -447,7 +445,7 @@ def browserSubRouter (s : Settings) :
       .static "assets" [stylesheet],
       .read "home" Routes.home .optional home,
       .read "login-page" Routes.login .optional fun r =>
-        return ownPage (LoginPage (openCsrf r) r.flash),
+        return page (LoginPage (openCsrf r) r.flash),
       .write "signup" Routes.signUp .optional signUp,
       .write "login" Routes.logIn .optional logIn,
       .write "logout" Routes.logOut .required logOut,

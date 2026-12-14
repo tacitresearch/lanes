@@ -263,14 +263,11 @@ def NoticePage (viewer : Option Viewer) (text : String) : Html :=
     <Sidebar viewer={viewer}/>,
     <main>{Notice (some text)}</main>]
 
-/-- A page as a response, the same to everyone who asks it; the router's policy adds the security
-headers. -/
+/-- A page as a response, which no cache keeps: a page shows what one browser may see (a member's
+name, a form token, a notice to it), or posts and accounts that change as members post, delete
+and sign up, which a page kept would show after they changed. The router's policy adds the other
+security headers. -/
 def page (html : Html) (status : Nat := 200) : Http.Response :=
-  Http.Response.html html.document status
-
-/-- A page of what one browser may see (a member's name, a form token, or a notice to it), which
-no cache keeps. -/
-def ownPage (html : Html) (status : Nat := 200) : Http.Response :=
-  (page html status).noStore
+  (Http.Response.html html.document status).noStore
 
 end Rookery.Web

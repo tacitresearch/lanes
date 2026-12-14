@@ -8,7 +8,8 @@ lake exe check find
 lake exe lanes dev
 lake exe lanes routes
 lake exe rookery --memory 8080
-ROOKERY_KEY=$(openssl rand -base64 32) ROOKERY_PEPPER=$(openssl rand -base64 32) DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
+[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
 lake exe rookery --env-example > .env.example

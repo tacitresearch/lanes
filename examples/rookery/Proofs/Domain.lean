@@ -14,7 +14,7 @@ variable (config : Config)
 
 /-- The empty database, which rookery starts from, is `Valid`. -/
 theorem first_keeps : Valid config RookeryDb.empty :=
-  ⟨⟨TableMap.every_empty _, TableMap.every_empty _⟩, TableMap.every_empty _,
+  ⟨⟨TableMap.every_empty _, TableMap.every_empty _, Nat.zero_le _⟩, TableMap.every_empty _,
     TableMap.every_empty _, nofun, nofun⟩
 
 /-- Every command keeps `Valid`. -/
@@ -42,25 +42,88 @@ theorem logIn_against (at_s : Int64) (n : Name) (visitor : Visitor) (checked : C
     unfold logInTxn memberWithTxn; db_wp; intro heq
     have hheq : (db.members.get n).map (·.hash) = checked.stored := by
       simpa [RookeryDb.membersRef_getMap] using heq
-    exact ⟨fun _ => hheq, fun _ => DbM.wp_mono (DbM.wp_true _ m db) fun _ _ _ => hheq⟩
+    exact ⟨fun _ => hheq, fun _ =>
+      ⟨fun _ => hheq, fun _ => DbM.wp_mono (DbM.wp_true _ m db) fun _ _ _ => hheq⟩⟩
   exact DbM.wp_sound _ _ _ _ hwp ids i r db' i' hrun
 
-/-- **A visitor locked out is refused.** A log-in from a visitor whose failures row is locked at
-`at_s` that commits answers `.refused .locked` and writes nothing, whatever the password and the
-account: the lock is the visitor's, not the account's. -/
+/-- **A visitor locked out is refused.** A log-in from a visitor whose window holds
+`maxFailures` failures at `at_s` (`FailedLogIns.locked`) that commits answers `.refused .locked`
+and writes nothing, whatever the password and the account: the lock is the visitor's, not the
+account's. -/
 theorem logIn_locked (at_s : Int64) (n : Name) (visitor : Visitor) (checked : Checked) (m : Moment)
-    {db : RookeryDb} {r : Auth.Rows.AttemptsRow} (hrow : db.failures.get visitor.key = some r)
-    (hlocked : Auth.Rows.Failures.isLocked config.failures r at_s = true) :
+    {db : RookeryDb} (hlocked : FailedLogIns.locked config at_s (db.failures.get visitor.key) = true) :
     (logInTxn config at_s n visitor checked).wp
       (fun res db' => res = .refused .locked ∧ db' = db) m db := by
   unfold logInTxn memberWithTxn
   db_wp
-  intro _
-  have : Auth.Rows.Failures.isLocked config.failures
-      (((db.failures.get visitor.key).map fun r => { r with user := visitor.key }).getD
-        (Auth.Rows.AttemptsRow.of visitor.key {})) at_s = true := by
-    simpa [hrow, Auth.Rows.Failures.isLocked] using hlocked
-  exact fun h => absurd this h
+  exact fun _ h => absurd hlocked h
+
+/-- **A right password counts nothing and clears nothing.** A log-in whose password was right
+that commits a session leaves every row of the failures table as it was, so that a visitor who
+logs in to an account of its own between guesses at another's keeps its count. -/
+theorem logIn_right_keeps_failures (at_s : Int64) (n : Name) (visitor : Visitor)
+    (stored : PasswordHash) (rehash : Option PasswordHash) (m : Moment) {db : RookeryDb}
+    (hvalid : Valid config db) :
+    (logInTxn config at_s n visitor (.right stored rehash)).wp
+      (fun res db' => (res matches .loggedIn _) = true → ∀ k, db'.failures.get k = db.failures.get k)
+      m db := by
+  have h := (valid_iff_get config db).mp hvalid
+  unfold logInTxn memberWithTxn
+  db_wp
+  intro _ _ _
+  have post : ∀ (a : LogInResult) d, StepOk config n none db d →
+      (match a with | .loggedIn _ => true | _ => false) = true →
+        ∀ k, d.failures.get k = db.failures.get k :=
+    fun _ _ hs _ k => hs.2.2.failures k nofun
+  cases hg : db.members.get n with
+  | none => db_wp; simp
+  | some mem =>
+    have hname : mem.name = n := h.2.2.2.1 n mem hg
+    cases rehash with
+    | none =>
+      exact DbM.wp_mono (wp_stepOk_bind (openSessionTxn_stepOk at_s n m h) fun _ _ h₂ => by
+        db_wp; exact stepOk_refl n h₂.1) post
+    | some hash =>
+      exact DbM.wp_mono (wp_stepOk_bind (by db_wp; exact members_replace_stepOk h { mem with hash } hname)
+        fun _ _ h₂ => wp_stepOk_bind (openSessionTxn_stepOk at_s n m h₂.1) fun _ _ h₃ => by
+          db_wp; exact stepOk_refl n h₃.1) post
+
+/-- The prune of failed log-ins keeps `Valid`: it only takes rows off. -/
+theorem pruneFailures_preserves (cutoff_ms : Int64) :
+    (pruneFailures cutoff_ms).Preserves (Valid config) := by
+  intro m db hv
+  have h := (valid_iff_get config db).mp hv
+  unfold pruneFailures
+  db_wp
+  refine (valid_iff_get config _).mpr ⟨⟨h.1.1, fun u r hr => h.1.2.1 u r (TableMap.get_deleteWhere_mem hr).1,
+    Nat.le_trans (List.length_filter_le _ _) h.1.2.2⟩, h.2⟩
+
+/-- **The prune takes off exactly the windows begun before its cutoff**: a visitor's row stays when
+its window began at the cutoff's second or after, and every other table is as it was. -/
+theorem pruneFailures_takes (cutoff_ms : Int64) {m : Moment} {db : RookeryDb} :
+    (pruneFailures cutoff_ms).wpTotal (fun _ db' =>
+      (∀ k, db'.failures.get k =
+        (db.failures.get k).filter fun r => !decide (r.start_s < cutoff_ms / 1000)) ∧
+      { db' with failures := db.failures } = db) m db := by
+  unfold pruneFailures
+  db_wp
+  intro k
+  rw [TableMap.get_deleteWhere_snd]
+  cases db.failures.get k with
+  | none => rfl
+  | some r =>
+    show (if decide (r.start_s < cutoff_ms / 1000) = true then none else some r) =
+      Option.filter (fun r => !decide (r.start_s < cutoff_ms / 1000)) (some r)
+    by_cases h : r.start_s < cutoff_ms / 1000 <;> simp [h, Option.filter]
+
+/-- Everything rookery writes with keeps `Valid`: its commands and its prune. -/
+theorem writes_preserves : (writes config).Preserves (Valid config) where
+  commands := cmd_preserves config
+  workers := fun _ h => nomatch h
+  prunes := fun p hp => by
+    simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hp
+    subst hp
+    exact fun cutoff => pruneFailures_preserves config cutoff
 
 /-- A sign-up that commits leaves each member row as it was or with the hash it was given. -/
 theorem signUp_hash (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) (ids : Nat → Int64)
@@ -115,6 +178,6 @@ rookery writes with (`writes`), with retries, aborts, commits not answered and c
 accounts, and `members` and `sessions` keyed by their rows. -/
 theorem valid_always : (writes config).Always (Valid config) :=
   App.Writes.always RookeryDb.stores_empty (first_keeps config)
-    (.of_commands rfl rfl (cmd_preserves config))
+    (writes_preserves config)
 
 end Rookery

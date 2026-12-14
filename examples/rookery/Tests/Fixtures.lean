@@ -67,7 +67,7 @@ def storedOther : PasswordHash :=
 /-- `n`, signed up with the password `"longenough"`, logged in at second 1000 under session
 `session`: each a command, so that the proofs show the database `Valid` (`Proofs/Checked.lean`). -/
 def withSession (n : Name) (kind : Kind) (session : Nat) (db : RookeryDb) : RookeryDb :=
-  seed ((cmdHandler config).run ⟨n, .logIn 1000 .unknown (.right stored none)⟩)
+  seed ((cmdHandler config).run ⟨n, .logIn 1000 (.name n) (.right stored none)⟩)
     (seed ((cmdHandler config).run ⟨n, .signUp stored kind⟩) db) (firstId := session)
 
 /-- Member `ann`, password `"longenough"`, with session 7 opened at second 1000. -/
