@@ -32,12 +32,21 @@ const (
 	selectSQL     = `SELECT "value" FROM "go_bench_counts" WHERE "id" = $1`
 	upsertSQL     = `INSERT INTO "go_bench_counts" ("id", "value") SELECT $1, $2 ON CONFLICT ("id") DO UPDATE SET "id" = EXCLUDED."id", "value" = EXCLUDED."value" RETURNING 1`
 	beginSQL      = "BEGIN ISOLATION LEVEL SERIALIZABLE"
+	beginReadSQL  = "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
 	incSQL        = `UPDATE "go_bench_counts" SET "value" = "value" + $2 WHERE "id" = $1 RETURNING "value", current_setting('transaction_isolation')`
 	serialization = "40001"
 	deadlock      = "40P01"
 )
 
 var errConflict = errors.New("conflict")
+
+// beginFor opens a read as READ ONLY, as Lanes' QueryM does.
+func beginFor(write bool) string {
+	if write {
+		return beginSQL
+	}
+	return beginReadSQL
+}
 
 func conflict(err error) bool {
 	var pg *pgconn.PgError
@@ -51,7 +60,7 @@ func attempt(ctx context.Context, pool *pgxpool.Pool, row int64, write bool) (va
 		return 0, err
 	}
 	defer conn.Release()
-	if _, err = conn.Exec(ctx, beginSQL); err != nil {
+	if _, err = conn.Exec(ctx, beginFor(write)); err != nil {
 		return 0, err
 	}
 	defer func() {
@@ -82,7 +91,7 @@ func attemptPipelined(ctx context.Context, pool *pgxpool.Pool, row int64, write 
 	}
 	defer conn.Release()
 	first := &pgx.Batch{}
-	first.Queue(beginSQL)
+	first.Queue(beginFor(write))
 	first.Queue(selectSQL, row).QueryRow(func(r pgx.Row) error {
 		if err := r.Scan(&value); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -117,7 +126,7 @@ func attemptBeginThen(ctx context.Context, pool *pgxpool.Pool, row int64, write 
 	}
 	defer conn.Release()
 	first := &pgx.Batch{}
-	first.Queue(beginSQL)
+	first.Queue(beginFor(write))
 	first.Queue(selectSQL, row).QueryRow(func(r pgx.Row) error {
 		if err := r.Scan(&value); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
