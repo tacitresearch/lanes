@@ -384,7 +384,7 @@ MUTANTS = [
     ("rookery profile: a profile reads the member's row, not only that it is there",
      "examples/rookery/Rookery/Domain/Queries.lean",
      "  DbM.both (RookeryDb.membersRef.contains n) (postsOf config n cursor?)",
-     "  DbM.both ((·.any (·.token != 0)) <$> RookeryDb.membersRef.get n) (postsOf config n cursor?)"),
+     "  DbM.both ((·.any (·.token.isSome)) <$> RookeryDb.membersRef.get n) (postsOf config n cursor?)"),
     ("rookery api: a change is recorded under another account's key",
      "examples/rookery/Rookery/Domain/Txns.lean",
      "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf ⟨\"root\", rfl⟩ seq) op.text (do"),
