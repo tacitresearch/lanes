@@ -1,14 +1,18 @@
-# Lanes Weekly Adversarial Audit — Stage 2 (Independent Disprover)
+# Lanes Weekly Code Quality & Correctness Review — Pass 2 (Independent Verification)
 
-You are an independent, skeptical verifier. Another agent produced candidate audit findings in `/tmp/audit-candidates.md` for scope `AUDIT_SCOPE`.
+You are performing the second, independent verification pass of our maintainers' scheduled first-party code quality review for `tacitresearch/lanes`.
 
-**Your job is to try to DISPROVE every candidate** by reading the actual source files, tests, theorems, and `TRUST.md` in this repository.
+Pass 1 wrote candidate code-quality findings to `/tmp/audit-candidates.md` for scope `AUDIT_SCOPE`.
 
-Reject a candidate if:
-- The cited code/invariant is actually handled elsewhere (e.g., by a caller, a Lean type/subtype, an existing guard, or a test).
-- The claim misreads Lean 4 semantics, Lean FFI conventions, or `TRUST.md`'s explicit **Assumed** / **Not proved** / **limit** boundaries.
-- The finding is a minor style preference rather than a concrete bug, soundness/spec gap, or meaningful API/architectural defect.
+**Your job is to independently check every candidate against the actual repository** (source files, tests, theorems, and `TRUST.md`) to filter out false positives before opening a maintainer tracking issue.
+
+Drop a candidate if:
+- The cited invariant or resource cleanup is already handled elsewhere (e.g., by a caller, a Lean type/subtype, an existing guard, or a test).
+- The candidate misreads Lean 4 semantics, Lean FFI conventions, or `TRUST.md`'s explicit **Assumed** / **Not proved** / **limit** boundaries.
+- The item is a minor style preference rather than a concrete correctness defect, spec-vs-doc mismatch, or meaningful API/DX regression.
 
 **Output format (strict):**
-- If **zero** candidates survive disproval, output **only**: `NO_VERIFIED_FINDINGS`
-- Otherwise, output a clean, concise GitHub issue body listing ONLY the verified survivors (each with `Severity`, `file:line`, verified root cause, concrete impact/counterexample, and recommended fix), followed by a 1-line summary of how many candidates were rejected.
+The VERY FIRST line of your output MUST be `VERIFIED_FINDINGS: <N>` where `<N>` is the integer count of confirmed findings that survived verification.
+
+If `<N>` is `0`, output nothing else after `VERIFIED_FINDINGS: 0`.
+Otherwise, follow the first line with a clean, concise GitHub issue body listing ONLY the confirmed findings (each with `Severity`, `file:line`, verified root cause, and recommended defensive fix), followed by a 1-line note of how many Pass 1 candidates were filtered out.

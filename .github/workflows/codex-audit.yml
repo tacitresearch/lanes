@@ -1,8 +1,9 @@
 name: Codex weekly audit
 
-# Weekly two-stage adversarial audit (Hunter -> Independent Disprover) using `openai/codex-action`.
-# Rotates across `native-c` (unproved C/FFI runtime), `trust-claims` (`TRUST.md` vs Lean theorems),
-# and `dx-debloat` (cross-PR API ergonomics and architectural drift), or runs a chosen scope by hand.
+# Weekly two-stage code quality & correctness review (Pass 1 -> Independent Verification)
+# using `openai/codex-action`. Rotates across `native-c` (C/FFI runtime correctness),
+# `trust-claims` (`TRUST.md` vs Lean theorems), and `dx-debloat` (cross-PR API ergonomics
+# and maintainability drift), or runs a chosen scope by hand.
 #
 # Uses the same `codex-review` GitHub Environment (`OPENAI_API_KEY`) as `codex-review.yml`, and
 # skips cleanly if the secret is not yet configured.
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Audit scope to run
+        description: Review scope to run
         type: choice
         options: [auto, native-c, trust-claims, dx-debloat]
         default: auto
@@ -40,7 +41,7 @@ jobs:
           INPUT_SCOPE: ${{ inputs.scope || 'auto' }}
         run: |
           if [ "$HAS_KEY" != "true" ]; then
-            echo "::notice::OPENAI_API_KEY is not configured in environment 'codex-review'; skipping Codex weekly audit."
+            echo "::notice::OPENAI_API_KEY is not configured in environment 'codex-review'; skipping Codex weekly review."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "scope=none" >> "$GITHUB_OUTPUT"
             exit 0
@@ -104,11 +105,18 @@ jobs:
           path: /tmp
       - id: has-candidates
         run: |
-          if grep -q "NO_CANDIDATES" /tmp/audit-candidates.md; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "NO_VERIFIED_FINDINGS" > /tmp/audit-verified.md
-          else
+          first_line=$(head -n 1 /tmp/audit-candidates.md | tr -d '\r')
+          if [[ "$first_line" =~ ^CANDIDATES:\ ([1-9][0-9]*)$ ]]; then
+            echo "Pass 1 produced ${BASH_REMATCH[1]} candidate(s)."
             echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$first_line" == "CANDIDATES: 0" ]]; then
+            echo "Pass 1 produced 0 candidates."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "VERIFIED_FINDINGS: 0" > /tmp/audit-verified.md
+          else
+            echo "::warning::Pass 1 output did not start with 'CANDIDATES: <N>' (got: ${first_line}); skipping Pass 2."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "VERIFIED_FINDINGS: 0" > /tmp/audit-verified.md
           fi
       - if: steps.has-candidates.outputs.run == 'true'
         uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
@@ -146,16 +154,22 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
-          if grep -q "NO_VERIFIED_FINDINGS" /tmp/audit-verified.md; then
+          first_line=$(head -n 1 /tmp/audit-verified.md | tr -d '\r')
+          if [[ "$first_line" == "VERIFIED_FINDINGS: 0" ]]; then
             echo "No verified findings for scope ${SCOPE}."
             exit 0
           fi
+          if [[ ! "$first_line" =~ ^VERIFIED_FINDINGS:\ ([1-9][0-9]*)$ ]]; then
+            echo "::warning::Pass 2 output did not start with 'VERIFIED_FINDINGS: <N>' (got: ${first_line}); not filing an issue."
+            exit 0
+          fi
+          count="${BASH_REMATCH[1]}"
           date_str=$(date -u +%Y-%m-%d)
-          title="Codex weekly audit (${SCOPE}, ${date_str})"
+          title="Codex weekly review (${SCOPE}, ${date_str})"
           {
-            echo "Automated two-stage adversarial audit (Hunter → Independent Disprover) for scope \`${SCOPE}\` on \`${SHA:0:12}\`."
+            echo "Automated two-stage code quality review (Pass 1 → Independent Verification) for scope \`${SCOPE}\` on \`${SHA:0:12}\` (${count} verified finding(s))."
             echo "Run: ${RUN_URL}"
             echo
-            cat /tmp/audit-verified.md
+            tail -n +2 /tmp/audit-verified.md
           } > /tmp/issue-body.md
           gh issue create -R "$REPO" --title "$title" --body-file /tmp/issue-body.md
