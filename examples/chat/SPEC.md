@@ -22,98 +22,132 @@ Commands (the top-level write transactions):
 ## 3. Routes
 - `Chat.Web.router` (`Chat/Web.lean`)
   - GET `/` (`home`): anonymous
-  - GET `/lines` (`lines`): anonymous
   - POST `/say` (`say`): anonymous, CSRF checked
   - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous
   - Auth scheme in `Chat.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Chat.preserves`: Every command keeps every stored line valid.
+- `Chat.cmd_preserves`: Every command keeps every stored line valid text under its own id, and the room within `config.kept` lines.
   ```lean
-  ∀ {R : Type} (cmd : Chat.Cmd R), Lanes.Db.DbM.Preserves (Chat.cmdHandler.run cmd) Chat.ValidDb
+  ∀ (config : Chat.Config),
+    Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Chat.cmdHandler config).run) (Chat.Valid config)
   ```
-- `Chat.say_visible`: **A line said is stored.** When `sayLine line` commits with `row`, the database it leaves holds `row` at `row.id`.
+- `Chat.say_above`: **A line said is stored above every other.** When `sayLine line` commits with `row`, the database it leaves holds `row` at its id, and every other line in it has a smaller id.
   ```lean
-  ∀ (line : Chat.Line) (m : Lanes.Moment) (ids : Nat → Int64) (i : Nat) {db db' : Chat.ChatDb}
-    {row : Chat.ChatLine} {i' : Nat},
-    Lanes.Db.DbM.run (Chat.sayLine line) m ids i db = Except.ok (row, db', i') →
-      db'.lines.get row.id = some row
+  ∀ (config : Chat.Config) (line : Chat.Line) (m : Lanes.Moment) (db : Chat.ChatDb),
+    Lanes.Db.DbM.wp (Chat.sayLine config line)
+      (fun r db' ↦
+        db'.lines.get r.id = some r ∧
+          ∀ (k : Chat.ChatDb.linesCodec.KeyType) (l : Chat.ChatDb.linesCodec.RowType),
+            db'.lines.get k = some l → k ≠ r.id → l.id.val.toInt < r.id.val.toInt)
+      m db
   ```
-- `Chat.say_commits`: **A line is said when its id is free.** When no stored line has the id `sayLine` picks, it commits, answers the row with that id and `line`'s text, stores it, and leaves every other line as it was.
+- `Chat.say_commits`: **A line is said while an id is left.** When the latest line is below the greatest `Int64`, or there is none, `sayLine line` commits and answers the line with the id after the latest's and `line`'s text.
   ```lean
-  ∀ (line : Chat.Line) {m : Lanes.Moment} {db : Chat.ChatDb},
-    db.lines.contains
-          (Chat.nextLineId
-            ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_ Chat.lines.col.id.desc
-                  1).eval
-              db)) =
-        false →
-      Lanes.Db.DbM.wpTotal (Chat.sayLine line)
-        (fun r db' ↦
-          r =
-              {
-                id :=
-                  Chat.nextLineId
-                    ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_
-                          Chat.lines.col.id.desc 1).eval
-                      db),
-                body := line.val } ∧
-            db'.lines.get r.id = some r ∧ ∀ (k : Int64), k ≠ r.id → db'.lines.get k = db.lines.get k)
-        m db
+  ∀ (config : Chat.Config) (line : Chat.Line) {m : Lanes.Moment} {db : Chat.ChatDb}
+    {id : Chat.LineId},
+    Chat.nextLineId
+          ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_ Chat.lines.col.id.desc 1).eval
+              db).head? =
+        some id →
+      Lanes.Db.DbM.wpTotal (Chat.sayLine config line) (fun r x ↦ r = { id := id, body := line.val }) m
+        db
   ```
-- `Chat.first_keeps`: The empty database, which the room starts from, has every line valid.
+- `Chat.first_keeps`: The empty database, which the room starts from, is `Valid`.
   ```lean
-  Chat.ValidDb Chat.ChatDb.empty
+  ∀ (config : Chat.Config), Chat.Valid config Chat.ChatDb.empty
   ```
-- `Chat.valid_always`: **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not answered and crashes, the tables hold a `ChatDb` whose lines are all valid.
+- `Chat.valid_always`: **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not answered and crashes, the tables hold a `ChatDb` whose lines are all valid text under their own ids, at most `config.kept` of them.
   ```lean
-  Chat.writes.Always Chat.ValidDb
+  ∀ (config : Chat.Config), (Chat.writes config).Always (Chat.Valid config)
   ```
-- `Chat.valid_served`: **Every stored line is valid, whatever is asked.** In every state `Check.Service.model` reaches of an application that starts on the empty room and whose every task is a request through `Web.router`: every line stored is at most `line_max` bytes, on one line, with no NUL byte. Every interleaving of the requests' steps is a run, with crashes, store calls failed or not answered that commit late or never, and moves of the clock.
+- `Chat.valid_served`: **Every stored line is valid, whatever is asked.** In every state `Check.Service.model` reaches of an application that starts on the empty room and whose every task is a request through `Web.router`: every line stored is valid text under its own id, at most `config.kept` of them. Every interleaving of the requests' steps is a run, with crashes, store calls failed or not answered that commit late or never, and moves of the clock.
   ```lean
-  ∀ {X R D OE : Type} [inst : BEq X] (origin : String)
+  ∀ {X R D OE : Type} [inst : BEq X] (config : Chat.Config) (origin : String)
     (app : Lanes.Check.Service.Setup X Chat.ChatDb Chat.ChatError Unit Unit R D OE),
     app.db = Chat.ChatDb.empty →
-      (∀ (x : X), ∃ observe request keys, app.task x = Chat.route origin observe request keys) →
+      (∀ (x : X),
+          ∃ observe request keys, app.task x = Chat.route config origin observe request keys) →
         autoParam (app.taskAt = none) Chat.valid_served._auto_1 →
-          (Lanes.Check.Service.model app).toSpec.Invariant fun s ↦ Chat.ValidDb s.db
+          (Lanes.Check.Service.model app).toSpec.Invariant fun s ↦ Chat.Valid config s.db
   ```
 - `Chat.valid_live`: **Every stored line is valid with the room's windows live.** In every state `Check.Service.Live.model` reaches of the room served with live routes, whose every task is a request through `Web.router`: every line stored is valid. Its runs are those of `valid_served` with the windows' fetches, their streams cut, instances started again and announcements lost.
   ```lean
-  ∀ {X R D OE : Type} [inst : BEq X] (origin : String)
+  ∀ {X R D OE : Type} [inst : BEq X] (config : Chat.Config) (origin : String)
     (lv : Lanes.Check.Service.Live.Served X Chat.ChatDb Chat.ChatError Unit Unit R D OE),
     lv.app.db = Chat.ChatDb.empty →
-      (∀ (x : X), ∃ observe request keys, lv.app.task x = Chat.route origin observe request keys) →
+      (∀ (x : X),
+          ∃ observe request keys, lv.app.task x = Chat.route config origin observe request keys) →
         autoParam (lv.app.taskAt = none) Chat.valid_live._auto_1 →
-          (Lanes.Check.Service.Live.model lv).toSpec.Invariant fun s ↦ Chat.ValidDb s.base.db
+          (Lanes.Check.Service.Live.model lv).toSpec.Invariant fun s ↦ Chat.Valid config s.base.db
   ```
-- `Chat.migration_0002_keeps`: **Day-2 migration preserves valid lines.** Adding `channel` defaulted to `"general"` keeps every existing valid line body intact and populates the new column. It speaks of the raw rows of `lines` before and after the migration only: it is not composed with `valid_always`, which starts from the empty database, so a database upgraded from Day 1 has no end-to-end theorem. Composing them (`App.Writes.invariant_sql_after_migration`) needs the Day-1 tables as a typed schema with their `App.Writes`, which chat no longer keeps.
+- `Chat.migration_0002_keeps`: **Migration `0002` keeps every line valid.** Adding `channel` keeps every stored line's text and puts each line in the `general` channel. It speaks of the raw rows of `lines` before and after the migration: the room keeps no Day-1 commands to run before it, so this is not composed with `valid_always`. Composed, with a Day-1 application, it is `App.Writes.invariant_sql_after_migration`, as `LanesTests/Migration.lean` does for a table of notes.
   ```lean
   Chat.migration0002.Keeps Chat.ValidV1Sql Chat.ValidV2Sql
   ```
-- `Chat.parse_ok`: **A line parsed is the text given, and not empty.** `Line.parse` answers a line only for a text that is not empty, and the line is that text.
+- `Chat.say_refused_full`: **A room with no id left refuses a line.** When the latest line has the greatest `Int64`, `sayLine` aborts with `full` and commits nothing: an id past it would wrap.
   ```lean
-  ∀ {text : String} {line : Chat.Line},
-    Chat.Line.parse text = Except.ok line → line.val = text ∧ text.isEmpty = false
+  ∀ (config : Chat.Config) (line : Chat.Line) {m : Lanes.Moment} {db : Chat.ChatDb}
+    {last : Chat.ChatLine} {rest : List Chat.ChatLine},
+    db.lines.scanInOrder Lanes.Db.WhereClause.true_.eval Chat.lines.col.id.desc.before 1 =
+        last :: rest →
+      last.id.val = Int64.maxValue →
+        Lanes.Db.DbM.wpResult (Chat.sayLine config line) (fun x x_1 ↦ False)
+          (fun x ↦ x = Chat.ChatError.full) m db
   ```
-- `Chat.nextLineId_above`: **The id picked is one above the latest line's.** Unless the latest line has the last id of `Int64`, the next id is its id plus one as integers: it does not wrap, and is not the latest's.
+- `Chat.parse_ok`: **A line parsed is the text given.**
   ```lean
-  ∀ (last : Chat.ChatLine) (rest : List Chat.ChatLine) {bound : Int64},
-    last.id < bound → (Chat.nextLineId (last :: rest)).toInt = last.id.toInt + 1
+  ∀ {text : String} {line : Chat.Line}, Chat.Line.parse text = Except.ok line → line.val = text
   ```
-- `Chat.router_routesDisjoint`: No two routes answer one request or share a name, and the sub-router's name is its own: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
+- `Chat.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
   ∀ (origin : String), Lanes.Http.Router.routesDisjoint (Chat.Web.router origin) = true
   ```
+- `Chat.Web.router_enforces_csrf`: **Every state-changing request needs the same origin**: whatever its path, a request of a mutating method that fails `sameOrigin origin` is answered without a query or a transaction.
+  ```lean
+  ∀ (origin : String) (req : Lanes.Http.Request),
+    req.method.isMutating = true →
+      req.sameOrigin origin = false →
+        Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Chat.Web.router origin) req) = true
+  ```
+- `Chat.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without a query or a transaction.
+  ```lean
+  ∀ (origin : String) (req : Lanes.Http.Request),
+    Lanes.Http.Router.allowedMethods (Chat.Web.router origin) req.path ≠ [] →
+      ¬req.method ∈ Lanes.Http.Router.allowedMethods (Chat.Web.router origin) req.path →
+        ∃ resp,
+          Lanes.Http.Router.decide (Chat.Web.router origin) req =
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+            resp.status = 405
+  ```
+- `Chat.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the lines `recentLines` reads from it, in the region `#lines` that watches the request's own route, and the form to say a line.
+  ```lean
+  ∀ (db : Chat.ChatDb) (request : Lanes.Http.Request),
+    have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+    ∃ ns,
+      Lanes.Db.DbM.runQuery Chat.recentLines lb.moment db = Except.ok ns ∧
+        Except.map (fun x ↦ x.body)
+            (lb.runProgram (Lanes.Http.HandlerM.run (Chat.Web.home request))).snd =
+          Except.ok
+            (Chat.Web.Page
+                  (Lanes.Live
+                    (lb.mint Empty Empty request.target
+                      (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) [])
+                    "lines" "ul" [] [Lanes.ToHtml.toHtml (Chat.Web.LinesView ns)])
+                  Chat.Web.SayForm).document.toUTF8
+  ```
 
 ## 5. The propositions those statements name
-- `Chat.ValidDb`: Every line stored is valid.
+- `Chat.Valid`: Every stored line is valid text under its own id, and the room holds at most `config.kept`.
   ```lean
-  fun db ↦ Lanes.Db.TableMap.Every (fun l ↦ Chat.ValidText l.body) db.lines
+  fun config db ↦
+    Lanes.Db.TableMap.Every (fun l ↦ Chat.ValidText l.body) db.lines ∧
+      Lanes.Db.TableMap.EveryEntry (fun id l ↦ l.id = id) db.lines ∧ db.lines.size ≤ config.kept.val
   ```
-- `Chat.ValidText`: A valid line text: at most `line_max` bytes, with no line break or NUL byte.
+- `Chat.ValidText`: A valid line text: not empty, at most `line_max` bytes, with no line break or NUL byte.
   ```lean
-  fun s ↦ s.utf8ByteSize ≤ Chat.line_max ∧ ¬'\n' ∈ s.toList ∧ ¬'\x00' ∈ s.toList
+  fun s ↦
+    s ≠ "" ∧ s.utf8ByteSize ≤ Chat.line_max ∧ s.contains '\n' = false ∧ s.contains '\x00' = false
   ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
@@ -129,7 +163,7 @@ Commands (the top-level write transactions):
       r ∈ db.rows "lines" →
         List.length r = 2 ∧ ∃ s, r[1]? = some (Lanes.Db.Sql.Value.text s) ∧ Chat.ValidText s
   ```
-- `Chat.ValidV2Sql`: Day-2 SQL rows in `lines`: three columns, valid body text, and `"general"` channel.
+- `Chat.ValidV2Sql`: Day-2 SQL rows in `lines`: three columns, valid body text, and the `general` channel.
   ```lean
   fun db ↦
     ∀ (r : Lanes.Db.Sql.Row),
