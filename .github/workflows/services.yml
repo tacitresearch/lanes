@@ -67,6 +67,7 @@ jobs:
         run: |
           lake build lanesTest lanesStopChild
           (cd examples/payments && lake build)
+          (cd examples/shelf && lake build)
           (cd examples/chat && lake build)
           (cd examples/counter && lake build)
       # scripts/with-postgres sets LANES_POSTGRES, LANES_POSTGRES_TLS and LANES_POSTGRES_CERTS.
@@ -76,6 +77,8 @@ jobs:
           LIVE: |
             lake test
             cd examples/payments
+            lake test
+            cd ../shelf
             lake test
             cd ../chat
             lake test
