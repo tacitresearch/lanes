@@ -1,6 +1,10 @@
+import Site.Config
 import Site.Web
 
-/-! Serving `Site.Web` on `Db.Choice.none` (`App.Writes.unit`) or exporting its static pages to disk (`--export <dir>`). -/
+/-! # Serving the site
+
+The `App.Config` the site is served with on `Db.Choice.none` (`App.Writes.unit`), and the export
+of its pages to disk (`--export <dir>`). -/
 
 namespace Site.Serve
 
@@ -26,8 +30,10 @@ def exportToDir (dir : System.FilePath) : IO UInt32 := do
       IO.FS.writeBinFile path bytes
     return 0
 
-def appConfig (keys : Auth.Keys) (env : Option App.EnvConfig := none) :
-    App.Config Unit String Db.NoCmd :=
-  { name := "site", writes := App.Writes.unit, router := Web.router keys, env }
+/-- The site as `App.run` serves it under `s`, its cookies sealed under `key`: pure, so the tests
+serve what `main` serves. -/
+def app (s : Setup) (key : Hmac.Key) : App.Config Unit Empty Db.NoCmd :=
+  { name := "site", writes := App.Writes.unit, env := some s.env
+    router := fun origin => Web.router { keys := .of key, origin } }
 
 end Site.Serve

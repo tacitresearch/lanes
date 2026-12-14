@@ -1,8 +1,13 @@
 import Site.Serve
 
-/-! `site [port]` or `site --export <dir>`. Runs with zero database (`Db.Choice.none`, no `--memory` or `DATABASE_URL`). -/
+/-!
+`site [port]` or `site --export <dir>`. Serves with no database (`Db.Choice.none`: no `--memory`
+and no `DATABASE_URL`), or writes the pages into `dir`. `site --env-example` prints the variables
+it reads.
+-/
 
-open Lanes Site in
+open Lanes Site
+
 def main : List String → IO UInt32
   -- An export signs nothing, so it reads no key and warns of none.
   | ["--export", dir] => Serve.exportToDir dir
@@ -10,10 +15,5 @@ def main : List String → IO UInt32
     IO.eprintln "usage: site --export <dir>"
     return 2
   | args => do
-    -- One reader, so that `site --env-example` lists every variable the site reads.
-    let (env, key) ← Environment.load (do
-      let env ← App.envReader .server
-      let key ← Environment.key? "SITE_COOKIE_KEY"
-        (doc := "Key of the preference cookies, at least 32 bytes of text; unset, one is made at each start.")
-      return (env, key)) "site" args
-    App.run (Serve.appConfig (.of (← App.keyOrFresh "site" "SITE_COOKIE_KEY" key)) (some env)) args
+    let s ← Environment.load setup "site" args
+    App.run (Serve.app s (← App.keyOrFresh "site" "SITE_COOKIE_KEY" s.cookieKey)) args

@@ -143,16 +143,22 @@ def validName (name : String) : Bool :=
 
 def files : List (String × String) :=
   [ ("lakefile.toml", include_str "templates/app/lakefile.toml.tmpl"),
+    ("{{Name}}/Config.lean", include_str "templates/app/Config.lean.tmpl"),
     ("{{Name}}/Schema.lean", include_str "templates/app/Schema.lean.tmpl"),
     ("{{Name}}/Migrations.lean", include_str "templates/app/Migrations.lean.tmpl"),
     ("{{Name}}/Domain.lean", include_str "templates/app/Domain.lean.tmpl"),
     ("{{Name}}/Web.lean", include_str "templates/app/Web.lean.tmpl"),
     ("{{Name}}/Model.lean", include_str "templates/app/Model.lean.tmpl"),
+    ("{{Name}}/Serve.lean", include_str "templates/app/Serve.lean.tmpl"),
     ("assets/style.css", include_str "templates/app/style.css.tmpl"),
     ("Proofs/Domain.lean", include_str "templates/app/Proofs.lean.tmpl"),
+    ("Proofs/Web.lean", include_str "templates/app/ProofsWeb.lean.tmpl"),
+    ("Proofs/Checked.lean", include_str "templates/app/Checked.lean.tmpl"),
     ("Proofs/Axioms.lean", include_str "templates/app/Axioms.lean.tmpl"),
     ("Tests/Main.lean", include_str "templates/app/Check.lean.tmpl"),
+    ("Tests/Service.lean", include_str "templates/app/Service.lean.tmpl"),
     ("Main.lean", include_str "templates/app/Main.lean.tmpl"),
+    ("README.md", include_str "templates/app/README.md.tmpl"),
     ("AGENTS.md", include_str "templates/app/AGENTS.md.tmpl"),
     ("TRUST.md", include_str "templates/app/TRUST.md.tmpl"),
     ("SPEC.md", include_str "templates/app/SPEC.md.tmpl"),
@@ -162,8 +168,13 @@ def files : List (String × String) :=
     (".env.example", include_str "templates/app/env.example.tmpl"),
     ("lean-toolchain", include_str "../lean-toolchain") ]
 
+/-- `my-app` becomes `MY_APP`: the prefix of the application's own environment variables. -/
+def envName (name : String) : String :=
+  String.map (fun c => if c == '-' then '_' else c.toUpper) name
+
 def fill (name : String) (source : Source) (text : String) : String :=
   text.replace "{{name}}" name |>.replace "{{Name}}" (moduleName name)
+    |>.replace "{{NAME}}" (envName name)
     |>.replace "{{lanes_source}}" source.toToml
 
 def run (name : String) (dir : System.FilePath) (source : Source) : IO UInt32 := do
