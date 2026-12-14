@@ -20,6 +20,9 @@ class RoutineChange(unittest.TestCase):
                       '.read "about" Routes.about .anon fun _ => about,',
                       '.write "bump" Routes.bump .anon fun r => bump r.request,'):
             self.assertIn(added, changed)
+        # The added views and handlers go above the router's docstring, which stays on it.
+        self.assertIn("-/\nabbrev Router :=\n", changed)
+        self.assertNotIn("-/\n/-- What the application is", changed)
         # `bump` answers as `increment` does, into the element htmx swaps.
         self.assertIn("Http.Response :=\n  increment request\n", changed)
 
