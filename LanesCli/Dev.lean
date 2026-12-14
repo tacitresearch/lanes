@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesCli.New
+import Std.Async.Process
 import Std.Async.Signal
 
 /-!
@@ -19,7 +20,9 @@ it does. The loop (`run`) only looks, sleeps, builds and starts.
   `Config.pollMs`, with no watcher of the system. A change is acted on once no other has come for
   `Config.quietMs`, or `Config.waitMs` after the first, whichever is sooner, so a burst of saves
   is one build and a file written without end still gets one.
-- **A build** first stops the running application, then runs `lake build <exe>`. When it fails,
+- **A build** first stops the running application, then runs `lake query <exe>`, which says where
+  the executable is (its `exeName`, the system's extension). Its own write of `lake-manifest.json`,
+  at the first build of an application, is no change to build again (`afterBuild`). When it fails,
   Lake's output is printed and nothing is served until the next change: an old build answering
   would look like the new one working. Stopping first also lets the build replace the binary on
   Windows, which cannot replace a file that runs.
@@ -30,7 +33,9 @@ it does. The loop (`run`) only looks, sleeps, builds and starts.
 - **The walk** enters no directory whose name starts with `.` and no link to a directory, and stops
   past `Config.filesMax` entries or `Config.depthMax` levels, saying which; nothing is served then.
 - **Stopping** sends the application SIGTERM, lets it drain for `Config.stopMs`, then kills it.
-  SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0.
+  SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0. Run by `lake exe`, which
+  passes no signal on, so does the exit of `lake` (`parentWatch`); run otherwise, it may outlive
+  what started it.
 -/
 
 namespace Lanes.Cli.Dev
@@ -76,16 +81,21 @@ def changes : Snapshot → Snapshot → List String
     else q :: changes ((p, t) :: old) new
 termination_by old new => old.length + new.length
 
-/-- The names of the executables a `lakefile.toml` declares (`[[lean_exe]]`), in order. -/
+/-- The names of the executables a `lakefile.toml` declares (`[[lean_exe]]`), in order: the
+targets `lake` builds, whatever their binaries are called (`exeName`). -/
 def exeNames (lakefile : String) : List String :=
-  let rec go (inExe : Bool) : List String → List String
-    | [] => []
-    | line :: rest =>
-      if line.startsWith "[" then go (line == "[[lean_exe]]") rest
-      else match inExe, New.packageName line with
-        | true, some name => name :: go false rest
-        | _, _ => go inExe rest
-  go false ((lakefile.splitOn "\n").map (·.trimAscii.toString))
+  (Toml.tables lakefile).filterMap fun (header, keys) =>
+    if header == "[[lean_exe]]" then keys.lookup "name" else none
+
+/-- The watched files after a build: as before it, so that a change made while it ran is built
+after, but for `lake-manifest.json`, which the build itself writes when it resolves the
+dependencies (the first build of an application `lanes new` made), as after it. -/
+def afterBuild (before after : Snapshot) : Snapshot :=
+  let manifest := "lake-manifest.json"
+  let rest := before.filter (·.1 != manifest)
+  match after.find? (·.1 == manifest) with
+  | some entry => (rest ++ [entry]).mergeSort (·.1 ≤ ·.1)
+  | none => rest
 
 /-- What the application is doing. -/
 inductive Phase where
@@ -230,7 +240,7 @@ def catchStop : IO (IO.Ref Bool) := do
 abbrev Child := IO.Process.Child {}
 
 /-- Stop a child: SIGTERM, `Config.stopMs` to exit, then kill. -/
-def stop (cfg : Config) (child : Child) : IO Unit := do
+def stop {io : IO.Process.StdioConfig} (cfg : Config) (child : IO.Process.Child io) : IO Unit := do
   if (← child.tryWait).isSome then return
   -- SIGTERM, or on Windows, where there is none, termination.
   child.kill (force := false)
@@ -246,7 +256,8 @@ def stop (cfg : Config) (child : Child) : IO Unit := do
 /-- Run a child until it exits, or until the stop flag is set, when it is stopped: its status, or
 `none` when stopped. A child that exits as the flag is set, as a build does at a Ctrl-C sent to
 the whole terminal, was stopped. -/
-def await (cfg : Config) (flag : IO.Ref Bool) (child : Child) : IO (Option UInt32) := do
+def await {io : IO.Process.StdioConfig} (cfg : Config) (flag : IO.Ref Bool)
+    (child : IO.Process.Child io) : IO (Option UInt32) := do
   repeat
     if let some code ← child.tryWait then
       return if ← flag.get then none else some code
@@ -256,26 +267,33 @@ def await (cfg : Config) (flag : IO.Ref Bool) (child : Child) : IO (Option UInt3
     IO.sleep 50
   return none
 
-/-- `lake build <exe>`, its output printed as it comes: whether it built, or `none` when stopped. -/
+/-- The executable a build made: the last line `lake query` writes, its output. -/
+def queried (stdout : String) : Option System.FilePath :=
+  ((stdout.splitOn "\n").map (·.trimAscii.toString)).reverse.find? (!·.isEmpty) |>.map .mk
+
+/-- `lake query <exe>`, its log printed as it comes: the executable it built, `some none` when the
+build failed, or `none` when stopped. Lake says where it put the executable (`exeName`, the
+system's extension), so it is not guessed. -/
 def build (cfg : Config) (flag : IO.Ref Bool) (root : System.FilePath) (exe : String) :
-    IO (Option Bool) := do
+    IO (Option (Option System.FilePath)) := do
   say s!"lanes dev: building {exe}"
-  let child ← IO.Process.spawn { cmd := "lake", args := #["build", exe], cwd := root }
+  -- The log goes to stderr, as it comes; stdout is the executable's path alone, a line, which
+  -- the pipe holds until `lake` has exited. A build stopped leaves it unread: the compilers
+  -- `lake` started may hold it open.
+  let child ← IO.Process.spawn
+    { cmd := "lake", args := #["query", exe], cwd := root, stdout := .piped }
   let some code ← await cfg flag child | return none
-  if code == 0 then return some true
+  if code == 0 then
+    if let some path := queried (← child.stdout.readToEnd) then return some (some path)
+    say (error := true) s!"lanes dev: `lake query {exe}` gave no executable; is `{exe}` a `[[lean_exe]]`?"
+    return some none
   say (error := true) s!"lanes dev: the build failed (exit {code}); fix it and save: nothing is served \
     until it builds"
-  return some false
+  return some none
 
-/-- Where `lake build <exe>` puts the executable, `ext` being the system's extension of one
-(`System.FilePath.exeExtension`: `exe` on Windows, none elsewhere). -/
-def binary (root : System.FilePath) (exe ext : String) : System.FilePath :=
-  root / ".lake" / "build" / "bin" / (if ext.isEmpty then exe else s!"{exe}.{ext}")
-
-def start (root : System.FilePath) (exe : String) (args : List String) : IO Child := do
+def start (root binary : System.FilePath) (exe : String) (args : List String) : IO Child := do
   let child ← IO.Process.spawn
-    { cmd := (binary root exe System.FilePath.exeExtension).toString, args := #["--memory"] ++ args.toArray,
-      cwd := root }
+    { cmd := binary.toString, args := #["--memory"] ++ args.toArray, cwd := root }
   say s!"lanes dev: started {" ".intercalate (exe :: "--memory" :: args)} (pid {child.pid})"
   return child
 
@@ -284,6 +302,7 @@ def loop (cfg : Config) (flag : IO.Ref Bool) (current : IO.Ref (Option Child))
     (root : System.FilePath) (exe : String) (args : List String) : IO UInt32 := do
   let walkStopped := fun (why : String) => s!"lanes dev: {why}; nothing is served"
   let mut files := []
+  let mut binary : Option System.FilePath := none
   let mut state : State := { phase := .waiting }
   let mut action := Action.build
   repeat
@@ -296,10 +315,15 @@ def loop (cfg : Config) (flag : IO.Ref Bool) (current : IO.Ref (Option Child))
       match ← snapshot cfg root with
       | .ok now => files := now
       | .error why => say (error := true) (walkStopped why); return 1
-      let some ok ← build cfg flag root exe | return 0
-      state := built ok
-      if ok then current.set (some (← start root exe args))
-    | .start => current.set (some (← start root exe args))
+      let some made ← build cfg flag root exe | return 0
+      match ← snapshot cfg root with
+      | .ok now => files := afterBuild files now
+      | .error why => say (error := true) (walkStopped why); return 1
+      binary := made
+      state := built made.isSome
+      if let some path := made then current.set (some (← start root path exe args))
+    | .start =>
+      if let some path := binary then current.set (some (← start root path exe args))
     | .exited code restart =>
       current.set none
       say (error := true) <| s!"lanes dev: the application exited ({code}); " ++ match restart with
@@ -324,17 +348,69 @@ def loop (cfg : Config) (flag : IO.Ref Bool) (current : IO.Ref (Option Child))
     action := action'
   return 0
 
+/-- Whether `lanes dev` stops at its parent's exit, as `parentWatch` decides at its start. -/
+inductive ParentWatch where
+  /-- Not watched: `lanes dev` was not started by `lake exe`, so it may outlive what started it,
+  as a command put in the background does. -/
+  | none
+  /-- `lake`, this process, ran it: it stops when its parent is another. -/
+  | watch (pid : UInt64)
+  /-- It was run by `lake exe` (`LAKE` is set) and its parent is already pid 1: `lake` exited
+  before it looked. -/
+  | gone
+  deriving DecidableEq, Repr
+
+/-- Whether to watch the parent, from whether `LAKE` is set (`lake exe` sets it, and so does
+`lake env`, whose shell is no `lake`), the parent's pid, and the name of its command, when `ps`
+said it. Only a parent that is `lake` is watched. -/
+def parentWatch (lakeEnv : Bool) (parent : UInt64) (command : Option String) : ParentWatch :=
+  let name := command.map fun c => ((c.trimAscii.toString.splitOn "/").getLast?.getD "")
+  if name == some "lake" || name == some "lake.exe" then .watch parent
+  else if lakeEnv && parent == 1 then .gone
+  else .none
+
+/-- The command of the process `pid`, as `ps` says it; `none` without `ps` (Windows). -/
+def commandOf (pid : UInt64) : IO (Option String) := do
+  let out ← try IO.Process.output { cmd := "ps", args := #["-o", "comm=", "-p", toString pid] }
+    catch _ => return none
+  return if out.exitCode == 0 then some out.stdout else none
+
+/-- Set `flag` at once for `.gone`, and for `.watch` once the parent is another, looked at every
+`Config.pollMs`: `lake exe lanes dev` does not pass a signal on, so a SIGTERM to `lake` would
+otherwise leave `lanes dev` and the application running. -/
+def watchParent (cfg : Config) (flag : IO.Ref Bool) : ParentWatch → IO Unit
+  | .none => pure ()
+  | .gone => do
+    flag.set true
+    try say (error := true) "lanes dev: `lake`, which ran it, already exited" catch _ => pure ()
+  | .watch parent => discard <| IO.asTask (prio := .dedicated) do
+    while !(← flag.get) do
+      IO.sleep cfg.pollMs.toUInt32
+      if (← Std.IO.Process.getParentId).toUInt64 != parent then
+        flag.set true
+        -- The parent may have held the other end of stderr; the stop does not wait on saying so.
+        try say (error := true) s!"lanes dev: `lake`, which ran it (pid {parent}), exited"
+        catch _ => pure ()
+
 /-- `lanes dev` in `root`, serving the executable `exe` with `args` after `--memory`. Whatever ends
-the loop, a signal or an error, the application is stopped before `lanes dev` exits. -/
-def run (cfg : Config) (root : System.FilePath) (exe : String) (args : List String) : IO UInt32 := do
+the loop, a signal, an error, or the exit of `lake` that ran it (`lakeEnv`: `LAKE` is set; see
+`parentWatch`), the application is stopped before `lanes dev` exits. -/
+def run (cfg : Config) (root : System.FilePath) (exe : String) (args : List String)
+    (lakeEnv : Bool) : IO UInt32 := do
   let flag ← catchStop
+  let parent := (← Std.IO.Process.getParentId).toUInt64
+  watchParent cfg flag (parentWatch lakeEnv parent (← commandOf parent))
   let current ← IO.mkRef none
-  let status ← try loop cfg flag current root exe args catch e => do
-    say (error := true) s!"lanes dev: {e}"
-    pure 1
-  if let some c ← current.get then
-    try stop cfg c catch e => say (error := true) s!"lanes dev: stopping the application: {e}"
-  say "lanes dev: stopped"
-  return status
+  let looped : IO UInt32 := do
+    try loop cfg flag current root exe args catch e => do
+      try say (error := true) s!"lanes dev: {e}" catch _ => pure ()
+      pure 1
+  -- However the loop ended, what waits on the flag (`watchParent`) ends and the application stops.
+  tryFinally looped do
+    flag.set true
+    if let some c ← current.get then
+      try stop cfg c catch e =>
+        try say (error := true) s!"lanes dev: stopping the application: {e}" catch _ => pure ()
+    try say "lanes dev: stopped" catch _ => pure ()
 
 end Lanes.Cli.Dev

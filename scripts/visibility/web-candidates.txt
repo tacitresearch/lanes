@@ -462,7 +462,6 @@ Lanes.Http.Live.Shell.popDueLeases
 Lanes.Http.Live.Shell.pull
 Lanes.Http.Live.Shell.pulled
 Lanes.Http.Live.Shell.revokeSession
-Lanes.Http.Live.Shell.route
 Lanes.Http.Live.Shell.sleepInterruptible
 Lanes.Http.Live.Shell.start
 Lanes.Http.Live.Shell.statelessSubOf

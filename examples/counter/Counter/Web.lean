@@ -3,7 +3,8 @@ import Counter.Domain
 
 /-!
 The HTTP edge of `counter`: typed `Router`, HTML views with a `<Form>` that htmx submits
-(`Hx.Head`, `Hx.script`), a live region (`live={...}`), and an embedded stylesheet, served directly on per-core loops via `Http.Site.serve`.
+(`Hx.Head`, `Hx.script`), a live region (`<Live>`) that refreshes from the page it is on, and an
+embedded stylesheet, served directly on per-core loops via `Http.Site.serve`.
 -/
 
 namespace Counter.Web
@@ -14,7 +15,6 @@ open scoped Lanes.Html
 namespace Routes
 
 def home : Http.Route Unit := .get .root
-def count : Http.Route Unit := .get (.seg "count")
 def increment : Http.Route Unit := .post (.seg "increment")
 
 end Routes
@@ -31,21 +31,19 @@ def CounterView (value : Int64) (error : Option String := none) : Html :=
     </Form>
   </>
 
-def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
+/-- The page around `region`, the element that shows the count. -/
+def Page (region : Html) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>"counter"</title>
       <link rel="stylesheet" href={stylesheet.url}/>
-      <script src="/_lanes/live.js" defer="defer"></script>
       <Hx.Head csrf={.originOnly}/>
     </head>
     <body>
       <h1>"counter"</h1>
-      <div id="counter" live={(Routes.count, live)}>
-        {body}
-      </div>
+      {region}
     </body>
   </html>
 
@@ -55,21 +53,16 @@ def incrementView : Except CounterError Count → Html × Nat
   | .error (.outOfBounds cur lim) =>
     (CounterView cur (some s!"The counter is at its limit ({lim})."), 422)
 
-/-- The count, read live, rendered by `render` with the token to watch it by. -/
-def serveCount (render : Html → Option Http.LiveToken → Http.Response) :
-    Http.ReadHandlerM CounterDb CounterError Http.Response :=
-  Http.HandlerM.liveTotal readCount (Routes.count.link ()) fun c tok? =>
-    return render (CounterView c.value) tok?
-
-def home : Http.ReadHandlerM CounterDb CounterError Http.Response :=
-  serveCount fun view tok? => .html (Page view tok?).document
-
-def count : Http.ReadHandlerM CounterDb CounterError Http.Response :=
-  serveCount fun view _ => .html view.render
+/-- The page, its count read live: when the count changes, `live.js` fetches this page again and
+shows the count it reads. -/
+def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Http.Response :=
+  Http.HandlerM.liveTotal request readCount fun c live =>
+    let view := CounterView c.value
+    return .html (Page <Live of={live} id="counter">{view}</Live>).document
 
 def increment (request : Http.Request) : Http.HandlerM CounterDb CounterError Cmd Http.Response := do
   let (view, status) := incrementView (← Http.HandlerM.cmd Cmd.increment)
-  return Http.Response.view request (Page ·) view status
+  return Http.Response.view request (fun v => Page <div id="counter">{v}</div>) view status
 
 abbrev Router :=
   Http.Router CounterDb CounterError Cmd
@@ -80,8 +73,7 @@ def subRouter (origin : String) : Http.SubRouter CounterDb CounterError Cmd wher
   name := "counter"
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon fun _ => home,
-    .read "count" Routes.count .anon fun _ => count,
+    .read "home" Routes.home .anon fun r => home r.request,
     .write "increment" Routes.increment .anon fun r => increment r.request,
     .static "assets" [stylesheet, Hx.script]
   ]

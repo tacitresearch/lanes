@@ -630,6 +630,15 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Route.link_target' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.link_target
 
+/-- info: 'Lanes.Http.Route.link_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Route.link_injective
+
+/-- info: 'Lanes.Http.Path.map_parse_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Path.map_parse_eq_some
+
+/-- info: 'Lanes.Http.RoutePath.print_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.RoutePath.print_injective
+
 /-- info: 'Lanes.Http.Route.decode_link_segments' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Route.decode_link_segments
 
