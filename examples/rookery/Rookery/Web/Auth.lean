@@ -4,7 +4,7 @@ import Rookery.Domain
 
 namespace Rookery.Web
 
-open Lanes Lanes.Http
+open Lanes Lanes.Db Lanes.Http
 
 structure Settings where
   keys : Auth.Keys
@@ -58,7 +58,9 @@ def apiProfile : Route Slug (Option TimelineCursor) :=
 
 end Routes
 
-def sessionCookie : String := "rookery_session"
+/-- The session cookie's name: `__Host-` when served over `https:`, so that a sibling subdomain
+cannot set it (`hostCookie`). -/
+def Settings.sessionCookie (s : Settings) : String := hostCookie "rookery_session" s.secure
 
 /-! ## Distinct browser and bot identities -/
 
@@ -95,7 +97,7 @@ def apiToken (s : Settings) (name : Name) (generation : Int64) (at_s : Nat) : St
   Auth.sign s.keys apiPurpose (at_s + s.apiToken_s) (numbered generation name)
 
 def cookie (s : Settings) (value : String) : Cookie :=
-  { name := sessionCookie, value, secure := s.secure, sameSite := .lax }
+  { name := s.sessionCookie, value, secure := s.secure, sameSite := .lax }
 
 def notLoggedIn : Http.Response :=
   (Http.Response.redirect (Routes.login.link ())).hxRedirect Routes.login ()
@@ -108,15 +110,35 @@ def sessionGone (s : Settings) : Http.Response :=
 def forbidden : Http.Response :=
   Http.Response.text "forbidden\n" 403
 
-def browserAuth (s : Settings) : AuthScheme RookeryDb BrowserUser RookeryError where
+/-- What a session cookie carries once its signature verifies: the member and the session it names,
+and when the request arrived, which the session's row is read at. -/
+structure SessionCred where
+  user : BrowserUser
+  at_s : Int64
+
+/-- The member a session cookie lets in: the session it names, while its row is open and live at
+`at_s` and holds the member (`Auth.Rows.Sessions.holder`). A session logged out, closed or expired
+lets no one in. -/
+def sessionUserQuery (config : Config) (c : SessionCred) :
+    QueryM RookeryDb RookeryError (Option BrowserUser) :=
+  (fun holder => if holder == some c.user.name.val then some c.user else none) <$>
+    Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.user.session c.at_s
+
+/-- The browser's sessions: a cookie whose signature verifies names a session, and the session's
+row decides whether it lets anyone in (`sessionUserQuery`), on every route, so that a session
+logged out is logged out everywhere. -/
+def browserAuth (config : Config) (s : Settings) :
+    AuthScheme RookeryDb BrowserUser RookeryError SessionCred where
   verify now_s req :=
-    (req.cookie? sessionCookie >>= Auth.verify s.keys sessionPurpose now_s >>= numbered?).map
+    (req.cookie? s.sessionCookie >>= Auth.verify s.keys sessionPurpose now_s >>= numbered?).map
       fun (sid, name) =>
-        { cred := { name, session := sid }, source := .cookie (numbered sid name) }
+        { cred := { user := { name, session := sid }, at_s := Int64.ofNat now_s }
+          source := .cookie (numbered sid name) }
+  resolve := .db fun c _ => sessionUserQuery config c
   keys := some s.keys
   origin := some s.origin
   flash := some s.flash
-  onUnauthenticated _ := notLoggedIn
+  onUnauthenticated _ := sessionGone s
   onForbidden _ := forbidden
 
 def apiAuthScheme (s : Settings) : AuthScheme RookeryDb BotUser RookeryError where

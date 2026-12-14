@@ -34,7 +34,7 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SHELF_SESSION_KEY` | required | Signing key for session cookies and CSRF tokens: at least 32 bytes of text |
-| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text |
+| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text, other than `SHELF_SESSION_KEY` (refused at start when equal) |
 | `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
 | `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
@@ -48,9 +48,10 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 
 - **Proved (`Proofs/Domain.lean`, `Proofs/Axioms.lean`):**
   - `Shelf.only_uploader_deletes` — no command changes an upload row of a member it is not made as (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
+  - `Shelf.commands_as_caller` — every command the shelf's own routes issue (all but the sign-in's) for a request signed in as a member is made as that member (`ShelfCmd.OnlyAs`): the member `only_uploader_deletes` speaks of is the caller, not one the request names.
   - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
   - `Shelf.keyed_always` — every reachable SQL state under `Shelf.writes` keeps every upload row indexed under `(owner, id)`.
-  - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which the member had no upload under, and answers that id's form, or aborts because the id is taken.
+  - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which no upload of any member held, so the file it names in the bucket (`files/<id>`) is no other upload's, and answers that id's form, or aborts because the id is taken.
   - `Shelf.seen_lists`, `Shelf.seen_unknown` — a `seen` stores the size the store gave on the member's upload and answers `listed`; for an id the member has no upload under it answers `notSeen` and writes nothing.
   - `Shelf.delete_removes`, `Shelf.delete_refused` — a `delete` removes the member's upload and answers `deleted`; for an id the member has no upload under it answers `refused` with every upload as it was.
   - `Shelf.list_seen` — every upload on the shelf a member sees (`Shelf.listed`) has a size.

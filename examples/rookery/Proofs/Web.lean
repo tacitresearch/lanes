@@ -30,7 +30,7 @@ theorem router_requires_auth (config : Config) (s : Web.Settings) (req : Http.Re
       (r = (Web.router config s).normalizeReq req ∨
         (req.method = .head ∧ r = { (Web.router config s).normalizeReq req with method := .get })) →
       ep.matchesReq r = true → ep.auth = .required)
-    (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
+    (hbrowser : (Web.browserAuth config s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
     ((Web.router config s).decide req).isDone = true := by
   refine Router.forall_protected_routes (Web.router config s) req fun ep hmem r hr hmatch =>
@@ -72,23 +72,23 @@ theorem router_protected_requires_auth (config : Config) (s : Web.Settings) (req
       (r = (Web.router config s).normalizeReq req ∨
         (req.method = .head ∧ r = { (Web.router config s).normalizeReq req with method := .get })) →
       ep.matchesReq r = true → ep.name ∈ protectedRoutes)
-    (hbrowser : (Web.browserAuth s).verify (req.arrived_ms / 1000) req = none)
+    (hbrowser : (Web.browserAuth config s).verify (req.arrived_ms / 1000) req = none)
     (hapi : (Web.apiAuthScheme s).verify (req.arrived_ms / 1000) req = none) :
     ((Web.router config s).decide req).isDone = true :=
   router_requires_auth config s req
     (fun ep hmem r hr hm => (router_protected config s ep hmem).mpr (hmatch ep hmem r hr hm))
     hbrowser hapi
 
-/-- Every mutating browser request (any non-`/api` route) failing `(Web.browserAuth s).checkCsrf` —
+/-- Every mutating browser request (any non-`/api` route) failing `(Web.browserAuth config s).checkCsrf`
+on the credential its cookie carries (`AuthScheme.extract`), before the session's row is read —
 `Request.sameOrigin` on anonymous `/signup` and `/login` (`anonCsrf = none`), and both
 `Request.sameOrigin` and per-session `Auth.checkForm` when authenticated — returns `.done`
 (zero DB/crypto/ext effects). -/
 theorem router_enforces_csrf (config : Config) (s : Web.Settings) (req : Http.Request)
     (hmut : req.method.isMutating = true)
     (hnotApi : Http.Endpoint.stripPrefix ["api"] req.path = none)
-    (hfail : (Web.browserAuth s).checkCsrf req ((Web.browserAuth s).authenticate req) = false) :
+    (hfail : (Web.browserAuth config s).checkCsrf req ((Web.browserAuth config s).extract req) = false) :
     ((Web.router config s).decide req).isDone = true := by
-  rw [AuthScheme.authenticate_eq_extract rfl] at hfail
   refine Router.forall_mutating_routes (Web.router config s) req hmut
     (forall_endpoint config s (fun e he hm => ?_) fun e _ hm => ?_) <;>
     rw [Router.normalizeReq_strict (Web.router config s) req] at hm ⊢
@@ -160,9 +160,97 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
 
 /-! ## Per-route read confidentiality
 
-Each route's theorem gives `Loopback.read_confidential` the rows the route's query reads. `GET /`
-and `GET /timeline/live` ask a live query, whose token carries the store's commit count, and have
-no theorem here. -/
+Each route's theorem gives `Loopback.read_confidential` the rows the route's query reads, and, on
+the browser's routes, the row of the session the request's cookie names, which the scheme reads
+before the route (`Web.sessionUserQuery`). The two stores may fail or not answer a read, by one
+rule of the moment, the query and its outcome (`Loopback.FaultsBy`). `GET /` and
+`GET /timeline/live` ask a live query, whose token carries the store's commit count, and have no
+theorem here. -/
+
+/-- The browser's scheme reads the row of the cookie's session alone. -/
+private theorem sessionUserQuery_runQuery_congr (config : Config) (c : Web.SessionCred) (m : Moment)
+    {db₁ db₂ : RookeryDb} (h : db₁.sessions.get c.user.session = db₂.sessions.get c.user.session) :
+    (Web.sessionUserQuery config c).runQuery m db₁ = (Web.sessionUserQuery config c).runQuery m db₂ := by
+  unfold Web.sessionUserQuery
+  rw [DbM.runQuery_map, DbM.runQuery_map,
+    Auth.Rows.Sessions.holder_runQuery_congr _ RookeryDb.sessionsRef _ _ m (by simpa using h)]
+
+/-- The browser's scheme lets in only the member and session the cookie names, and only while
+that session's row is open, live at the request's time and the member's. -/
+private theorem sessionUserQuery_ok (config : Config) (c : Web.SessionCred) {m : Moment}
+    {db : RookeryDb} {u : Web.BrowserUser}
+    (h : (Web.sessionUserQuery config c).runQuery m db = .ok (some u)) :
+    u = c.user ∧ ∃ r, db.sessions.get c.user.session = some r ∧ r.user = c.user.name.val ∧
+      Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true := by
+  unfold Web.sessionUserQuery Auth.Rows.Sessions.holder at h
+  rw [DbM.runQuery_map, DbM.runQuery_bind, TableRef.get_runQuery] at h
+  dsimp only at h
+  have hp : ∀ x : Option String,
+      (pure x : DbM .read RookeryDb RookeryError (Option String)).runQuery m db = .ok x :=
+    fun _ => rfl
+  cases hr : db.sessions.get c.user.session with
+  | none => simp [hr, hp, Except.map] at h
+  | some r =>
+    by_cases hlive : Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true
+    · by_cases hu : r.user = c.user.name.val
+      · simp [hr, hlive, hu, hp, Except.map] at h
+        exact ⟨h.symm, r, rfl, hu, hlive⟩
+      · simp [hr, hlive, hu, hp, Except.map] at h
+    · simp [hr, hlive, hp, Except.map] at h
+
+private theorem browserAuth_resolve (config : Config) (s : Web.Settings) :
+    (Web.browserAuth config s).resolve = .db fun c _ => Web.sessionUserQuery config c := rfl
+
+/-- Two stores that fault by one rule answer the browser's scheme alike on a request when their
+databases agree on the row of the session its cookie names. -/
+private theorem browser_scheme_alike (config : Config) (s : Web.Settings)
+    {lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd} {rule : Loopback.FaultRule RookeryDb RookeryError}
+    (faults₁ : lb₁.FaultsBy rule) (faults₂ : lb₂.FaultsBy rule) (req : Http.Request)
+    (hsession : ∀ raw : AuthenticatedAs Web.SessionCred, (Web.browserAuth config s).extract req = some raw →
+      lb₁.db.sessions.get raw.user.user.session = lb₂.db.sessions.get raw.user.user.session) :
+    ∀ q raw, (Web.browserAuth config s).resolve = .db q → (Web.browserAuth config s).extract req = some raw →
+      lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by
+  intro q raw hq hraw
+  rw [browserAuth_resolve, AuthResolver.db.injEq] at hq
+  subst hq
+  exact faults₁.runQuery_eq faults₂ _ _ (sessionUserQuery_runQuery_congr config _ _ (hsession raw hraw))
+
+/-- **A session logged out lets no one in (`Rookery.browser_session_open`).** Whoever the
+browser's scheme lets in on any route, by a store that may fail or not answer a read
+(`Loopback.FaultsBy`), is the member and the session the request's cookie names, and that session's
+row is stored, the member's, and live at the time the request arrived: a session logged out,
+closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those
+that only show more to one (`GET /u/<slug>`, `GET /login`). -/
+theorem browser_session_open (config : Config) (s : Web.Settings)
+    {lb : Loopback RookeryDb RookeryError Cmd} {rule : Loopback.FaultRule RookeryDb RookeryError}
+    (faults : lb.FaultsBy rule) (req : Http.Request) {me : AuthenticatedAs Web.BrowserUser}
+    (h : (Web.browserAuth config s).admittedBy (fun q => lb.runQuery lb.moment lb.db q) req =
+      some me) :
+    ∃ raw, (Web.browserAuth config s).extract req = some raw ∧ me.user = raw.user.user ∧
+      ∃ r, lb.db.sessions.get me.user.session = some r ∧ r.user = me.user.name.val ∧
+        Auth.Rows.Sessions.SessionRow.live config.sessions r (max raw.user.at_s r.used_s) = true := by
+  simp only [AuthScheme.admittedBy, browserAuth_resolve] at h
+  obtain ⟨raw, hraw, hres⟩ := Option.bind_eq_some_iff.mp h
+  refine ⟨raw, hraw, ?_⟩
+  unfold AuthenticatedAs.resolved at hres
+  split at hres
+  · rename_i u hok
+    cases hres
+    obtain ⟨rfl, hopen⟩ := sessionUserQuery_ok config raw.user (faults.ok hok)
+    exact ⟨rfl, hopen⟩
+  · cases hres
+
+/-- Whoever the browser's scheme lets in is the member and the session the request's cookie
+names. -/
+private theorem browser_admits (config : Config) (s : Web.Settings)
+    {lb : Loopback RookeryDb RookeryError Cmd} {rule : Loopback.FaultRule RookeryDb RookeryError}
+    (faults : lb.FaultsBy rule) (req : Http.Request) {me : AuthenticatedAs Web.BrowserUser}
+    (h : (Web.browserAuth config s).admittedBy (fun q => lb.runQuery lb.moment lb.db q) req =
+      some me) :
+    ∃ raw, (Web.browserAuth config s).extract req = some raw ∧ me.user = raw.user.user :=
+  let ⟨raw, hraw, huser, _⟩ := browser_session_open config s faults req h
+  ⟨raw, hraw, huser⟩
 
 private theorem postsOf_runQuery_congr (config : Config) (name : String)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
@@ -177,17 +265,6 @@ private theorem postsOf_runQuery_congr (config : Config) (name : String)
   refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
   rw [TableMap.filter_and, TableMap.filter_and, hposts]
 
-private theorem profileQuery_runQuery_congr (config : Config) (name : String)
-    (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
-    (hmem : db₁.members.get name = db₂.members.get name)
-    (hposts : db₁.posts.filter (·.author == name) = db₂.posts.filter (·.author == name)) :
-    (profileQuery config name cursor?).runQuery m db₁ =
-      (profileQuery config name cursor?).runQuery m db₂ := by
-  unfold profileQuery
-  rw [DbM.both_runQuery, DbM.both_runQuery,
-    TableRef.get_congr RookeryDb.membersRef name m hmem,
-    postsOf_runQuery_congr config name cursor? m hposts]
-
 private theorem followsQuery_runQuery_congr (viewer : Option String) (n : String) (m : Moment)
     {db₁ db₂ : RookeryDb} (h : ∀ v, viewer = some v → db₁.follows.get (v, n) = db₂.follows.get (v, n)) :
     (followsQuery viewer n).runQuery m db₁ = (followsQuery viewer n).runQuery m db₂ := by
@@ -200,48 +277,55 @@ private theorem followsQuery_runQuery_congr (viewer : Option String) (n : String
 
 /-- **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`,
-`nextCall`, `runCall`, and `mint` — even when `commits`, `nextId`, `sessions`, `failures`,
-`apiKeys`, `windows`, every other account's `members` and `posts`, and every follow row but the
-viewer's of `slug` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on `slug`'s member row,
-`slug`'s posts, and, for whoever the request's session cookie authenticates as
-(`Loopback.arriving`), whether they follow `slug`, `Loopback.send` produces the exact same
-`Http.Response`. -/
+`nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule
+(`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row (its hash,
+token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts,
+every other session, and every follow row but the viewer's of `slug` differ arbitrarily — if
+`lb₁.db` and `lb₂.db` agree on `slug`'s posts and, for the member and session the request's cookie
+names (`AuthScheme.extract`), on that session's row and whether the member follows `slug`,
+`Loopback.send` produces the exact same `Http.Response`. -/
 theorem profile_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.profile.method := by rfl)
     (hpath : req.path = Web.Routes.profile.path.print slug := by rfl)
     (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
-    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
-    (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
-      lb₁.db.members.get name.val = lb₂.db.members.get name.val)
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val))
-    (hfollow : ∀ (me : AuthenticatedAs Web.BrowserUser) (name : Name),
-      (Web.browserAuth s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
-      Name.ofString? slug.text = some name →
-      lb₁.db.follows.get (me.user.name.val, name.val) = lb₂.db.follows.get (me.user.name.val, name.val)) :
+    (hviewer : ∀ raw : AuthenticatedAs Web.SessionCred,
+      (Web.browserAuth config s).extract (Loopback.arriving lb₁.now_ms req) = some raw →
+      lb₁.db.sessions.get raw.user.user.session = lb₂.db.sessions.get raw.user.user.session ∧
+      ∀ name : Name, Name.ofString? slug.text = some name →
+        lb₁.db.follows.get (raw.user.user.name.val, name.val) =
+          lb₂.db.follows.get (raw.user.user.name.val, name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile" Web.Routes.profile .optional Web.profileHandle) ∈
       (Web.router config s).endpoints :=
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
-  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun auth cursor? _ hauth hres => ?_
+  refine Loopback.read_confidential alike hmem slug req hmethod hpath
+    (fun auth cursor? _ hauth hres => ?_)
+    (hscheme := browser_scheme_alike config s faults₁ faults₂ _ fun raw h => (hviewer raw h).1)
   cases hres
   dsimp only [Web.profileHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
+        rcases r with _ | ⟨_, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        rcases r with _ | ⟨⟨_, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
-    refine pure₁.runQuery_eq pure₂ _ _ ?_
+        rcases r with _ | ⟨_, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
+    refine faults₁.runQuery_eq faults₂ _ _ ?_
     rw [DbM.both_runQuery, DbM.both_runQuery,
-      profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn),
+      postsOf_runQuery_congr config name.val cursor? _ (hposts name hn),
       followsQuery_runQuery_congr _ _ _ fun v hv => ?_]
     obtain ⟨me, hme, rfl⟩ := Option.map_eq_some_iff.mp hv
-    exact hfollow me name (hauth me hme) hn
+    obtain ⟨raw, hraw, huser⟩ := browser_admits config s faults₁ _ (hauth me hme)
+    rw [huser]
+    exact (hviewer raw hraw).2 name hn
 
 /-! ## Read confidentiality of the timeline, the `/api` reads and a profile's posts -/
 
@@ -307,39 +391,47 @@ private theorem apiTimelineQuery_runQuery_congr (config : Config) (n : String) (
 
 /-- **Read confidentiality on `GET /timeline` (`Rookery.timeline_confidential`).** Across any two
 `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`, `nextCall`,
-`runCall` and `mint`, whatever else differs — `members`, `windows`, `failures`, `apiKeys`, every
+`runCall` and `mint`, whose stores may fail or not answer a read by one rule
+(`Loopback.FaultsBy`), whatever else differs — `members`, `windows`, `failures`, `apiKeys`, every
 other session, every other account's follow rows and the posts of accounts the reader does not
-follow — `Loopback.send` produces the exact same `Http.Response` if, for whoever the request's
-session cookie authenticates as (`Loopback.arriving`), the databases agree on that session's row and on the
-reader's timeline (`SameTimeline`). A request that authenticates as nobody is answered alike with
+follow — `Loopback.send` produces the exact same `Http.Response` if, for the member and session the
+request's cookie names (`AuthScheme.extract`), the databases agree on that session's row and on
+the reader's timeline (`SameTimeline`). A request whose cookie names no one is answered alike with
 no hypothesis on the databases. -/
 theorem timeline_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
     (hmethod : req.method = Web.Routes.timeline.method := by rfl)
     (hpath : req.path = Web.Routes.timeline.path.print () := by rfl)
     (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
-    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
-    (hsee : ∀ me : AuthenticatedAs Web.BrowserUser,
-      (Web.browserAuth s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
-      lb₁.db.sessions.get me.user.session = lb₂.db.sessions.get me.user.session ∧
-        SameTimeline me.user.name.val lb₁.db lb₂.db) :
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
+    (hsee : ∀ raw : AuthenticatedAs Web.SessionCred,
+      (Web.browserAuth config s).extract (Loopback.arriving lb₁.now_ms req) = some raw →
+      lb₁.db.sessions.get raw.user.user.session = lb₂.db.sessions.get raw.user.user.session ∧
+        SameTimeline raw.user.user.name.val lb₁.db lb₂.db) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "timeline" Web.Routes.timeline .required Web.timelineHandle) ∈
       (Web.router config s).endpoints :=
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
-  refine Loopback.read_confidential alike hmem () req hmethod hpath fun auth cursor? me hauth hres => ?_
+  refine Loopback.read_confidential alike hmem () req hmethod hpath
+    (fun auth cursor? me hauth hres => ?_)
+    (hscheme := browser_scheme_alike config s faults₁ faults₂ _ fun raw h => (hsee raw h).1)
   cases auth with
   | none => cases hres
   | some me' =>
     cases hres
-    obtain ⟨hsession, hsame⟩ := hsee me (hauth me rfl)
+    obtain ⟨raw, hraw, huser⟩ := browser_admits config s faults₁ _ (hauth me rfl)
+    obtain ⟨hsession, hsame⟩ := hsee raw hraw
     dsimp only [Web.timelineHandle, AuthScheme.context_env, Web.browserSubRouter]
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
         cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_)
         fun r _ => by cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
-    exact pure₁.runQuery_eq pure₂ _ _ (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
+    rw [huser]
+    exact faults₁.runQuery_eq faults₂ _ _
+      (watchTimelineQuery_runQuery_congr config _ _ _ cursor? _ hsession hsame)
 
 /-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** As
 `timeline_confidential`, for a bot: the two responses are the same if, for whoever the request's
@@ -350,7 +442,9 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
     (hmethod : req.method = Web.Routes.apiTimeline.method := by rfl)
     (hpath : req.path = ((Web.apiSubRouter config s).under Web.Routes.apiTimeline).path.print () := by rfl)
     (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
-    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
     (hsee : ∀ me : AuthenticatedAs Web.BotUser,
       (Web.apiAuthScheme s).authenticate (Loopback.arriving lb₁.now_ms req) = some me →
       lb₁.db.members.get me.user.name.val = lb₂.db.members.get me.user.name.val ∧
@@ -371,20 +465,22 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
         cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
-    exact pure₁.runQuery_eq pure₂ _ _ (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
+    exact faults₁.runQuery_eq faults₂ _ _
+      (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
-`profile_confidential`, for the JSON API: if the two databases agree on `slug`'s member row and
-`slug`'s posts, `Loopback.send` produces the exact same `Http.Response`, whatever else differs. -/
+`profile_confidential`, for the JSON API: if the two databases agree on `slug`'s posts,
+`Loopback.send` produces the exact same `Http.Response`, whatever else differs, every `members`
+row included. -/
 theorem api_profile_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.apiProfile.method := by rfl)
     (hpath : req.path = ((Web.apiSubRouter config s).under Web.Routes.apiProfile).path.print slug := by rfl)
     (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
-    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
-    (hmember : ∀ name : Name, Name.ofString? slug.text = some name →
-      lb₁.db.members.get name.val = lb₂.db.members.get name.val)
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
@@ -398,29 +494,37 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        rcases r with _ | ⟨_, _⟩ <;> trivial,
+        cases r <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        rcases r with _ | ⟨_, _⟩ <;> trivial⟩
-    exact pure₁.runQuery_eq pure₂ _ _ (profileQuery_runQuery_congr config name.val cursor? _ (hmember name hn) (hposts name hn))
+        cases r <;> trivial⟩
+    exact faults₁.runQuery_eq faults₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 /-- **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The
-fragment of `slug`'s posts depends on those posts alone: if the two databases agree on them,
-`Loopback.send` produces the exact same `Http.Response`, whatever else differs. -/
+fragment of `slug`'s posts depends on those posts alone, and on the row of the session the
+request's cookie names, which the browser's scheme reads on every route: if the two databases agree
+on them, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, their
+stores faulting by one rule (`Loopback.FaultsBy`). -/
 theorem profile_posts_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
     (slug : Slug) (req : Http.Request)
     (hmethod : req.method = Web.Routes.profilePosts.method := by rfl)
     (hpath : req.path = Web.Routes.profilePosts.path.print slug := by rfl)
     (alike : Loopback.Alike (Web.router config s) lb₁ lb₂ := by constructor <;> rfl)
-    (pure₁ : lb₁.AnswersPure := by intro _ _ _; rfl) (pure₂ : lb₂.AnswersPure := by intro _ _ _; rfl)
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
-      lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
+      lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val))
+    (hsession : ∀ raw : AuthenticatedAs Web.SessionCred,
+      (Web.browserAuth config s).extract (Loopback.arriving lb₁.now_ms req) = some raw →
+      lb₁.db.sessions.get raw.user.user.session = lb₂.db.sessions.get raw.user.user.session) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile-posts" Web.Routes.profilePosts .anon Web.profilePostsHandle) ∈
       (Web.router config s).endpoints :=
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
-  refine Loopback.read_confidential alike hmem slug req hmethod hpath fun _ cursor? _ _ _ => ?_
+  refine Loopback.read_confidential alike hmem slug req hmethod hpath
+    (fun _ cursor? _ _ _ => ?_) (hscheme := browser_scheme_alike config s faults₁ faults₂ _ hsession)
   dsimp only [Web.profilePostsHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩
@@ -429,6 +533,6 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
         cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
         cases r <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
-    exact pure₁.runQuery_eq pure₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
+    exact faults₁.runQuery_eq faults₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 end Rookery

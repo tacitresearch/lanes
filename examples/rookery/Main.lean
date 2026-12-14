@@ -40,5 +40,5 @@ def main (args : List String) : IO UInt32 := do
   App.run
     { base with
       router := fun origin => Web.router s.config (mkSettings origin)
-      options := fun ctx base => Serve.routerOptions (mkSettings ctx.origin) base }
+      options := fun ctx base => Serve.routerOptions s.config (mkSettings ctx.origin) base }
     args

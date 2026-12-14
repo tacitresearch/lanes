@@ -47,12 +47,18 @@ def client? (p : OAuth.Provider) (var : String) : Environment.Reader (Option Con
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
 def setup : Environment.Reader Setup := do
+  let env ← App.envReader
+  let sessionKey ← key "SHELF_SESSION_KEY"
+    (doc := "Signing key for session cookies and CSRF tokens: at least 32 bytes of text.")
+  let oauthKey ← key "SHELF_OAUTH_KEY"
+    (doc := "Signing key for OAuth callback state cookies: at least 32 bytes of text, not \
+      SHELF_SESSION_KEY.")
+  -- A key that could not be read is all zero bytes, which no variable's text holds: that one is
+  -- already reported, and is not the same key as the other.
+  check (sessionKey.bytes.data != oauthKey.bytes.data || oauthKey.bytes.data.all (· == 0))
+    "SHELF_OAUTH_KEY" "the same as SHELF_SESSION_KEY: each needs its own secret"
   return {
-    env := (← App.envReader)
-    sessionKey := (← key "SHELF_SESSION_KEY"
-      (doc := "Signing key for session cookies and CSRF tokens: at least 32 bytes of text."))
-    oauthKey := (← key "SHELF_OAUTH_KEY"
-      (doc := "Signing key for OAuth callback state cookies: at least 32 bytes of text."))
+    env, sessionKey, oauthKey
     bucket := {
       name := (← get "S3_BUCKET" "shelf" (doc := "S3 bucket name for uploaded files."))
       region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))

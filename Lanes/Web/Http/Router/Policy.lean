@@ -322,6 +322,14 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
         | none => false
     originOk && anonOk
 
+/-- Whom a scheme resolved against the database lets in for the raw credential `raw` when its query
+answered `o`: the user answered, with `raw`'s source and form token; no one on any other answer.
+`guard` admits the same user (`guard.afterDbCheck`). -/
+def AuthenticatedAs.resolved {E Cred U : Type} (raw : AuthenticatedAs Cred) :
+    Db.Outcome E (Option U) → Option (AuthenticatedAs U)
+  | .ok (some u) => some { user := u, source := raw.source, csrfToken := raw.csrfToken }
+  | _ => none
+
 /-- Credential-to-user resolution step run by `AuthScheme`: either pure (`Cred → Option U`)
 or a read-only database query (`Cred → Auth.Source → QueryM S E (Option U)`). -/
 inductive AuthResolver (S E Cred U : Type) [DbState S] where
@@ -392,6 +400,16 @@ def resolvePure {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S 
 def authenticate {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S U E Cred)
     (req : Request) : Option (AuthenticatedAs U) :=
   scheme.resolvePure (scheme.extract req)
+
+/-- Whom `scheme` lets in on `req` when the store answers its read-only queries by `answer`: as
+`authenticate` for a scheme that resolves without the database; for one resolved against it, the
+user its query answers for the credential `req` carries (`AuthenticatedAs.resolved`). -/
+def admittedBy {S : Type} [DbState S] {U E Cred : Type} (scheme : AuthScheme S U E Cred)
+    (answer : ∀ {β : Type}, QueryM S E β → Db.Outcome E β) (req : Request) :
+    Option (AuthenticatedAs U) :=
+  match scheme.resolve with
+  | .pure _ => scheme.authenticate req
+  | .db q => (scheme.extract req).bind fun raw => raw.resolved (answer (q raw.user raw.source))
 
 /-- Whether pre-DB credential verification succeeds on `extracted`: for `.pure toUser`,
 `extracted.bind (·.narrow toUser)` is `some`; for `.db _`, `extracted` is `some`. -/

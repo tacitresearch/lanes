@@ -31,10 +31,10 @@ from the store chosen (`Serve.Setup.secrets`), after a missing store is reported
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ROOKERY_KEY` | required on SQLite and PostgreSQL | Signing key for sessions, API tokens and forms: at least 32 bytes of text. Changing it signs everyone out. With `--memory` and none set, a key is made at each start and a line on stderr says so. |
-| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key. |
+| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key; one equal to `ROOKERY_KEY` is refused at start. |
 | `ROOKERY_ARGON2_MEM_KIB` | `19456` | Argon2id memory for a password hash, in KiB (8 to `Argon2id.maxMem_kib`) |
 | `ROOKERY_POSTS_PER_WINDOW` | `10` | Posts an account may make in each minute |
-| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords |
+| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords: at least `60` (`Serve.lockout_min_s`); a smaller value, `0` included, is refused at start |
 | `ROOKERY_ORIGIN` | `LANES_ORIGIN`, else `http://<host>:<port>` | The origin pages are served from |
 
 The secrets are text, not a file, and the port is the only argument: one after it is refused.
@@ -94,13 +94,14 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | On any database with `sessions` keyed, a right password at an unlocked account commits `.loggedIn` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with any rehash written, no session appearing but the new one and no other account's closed; the new session is proved stored only while the account holds fewer than `maxSessions`, and which sessions the log-in closes at the limit is not pinned down | `logIn_commits` |
 | On any database where the account is under its rate limit in the window `windowAt` reads (a stored one, running or run out, or none), a post from the browser (under an open session) or the API (with the token and a new `seq`) commits `.posted id` for every drawn id none of the account's posts holds (`DbM.wpTotalFresh`), with the post and the window counting it (`windowAfter`) stored, and from the API `lastSeq` moved and the reply recorded | `webAct_post_commits`, `api_post_commits` |
 | Not proved: that the id the store draws is free. A drawn id that a stored session, or one of the account's posts, holds aborts `.idCollision`, answered `503` with nothing stored; `TRUST.md` says what the store's sequence gives | |
-| An `apiChangeTxn` retried with its `(n, seq)` and action is answered as recorded and writes nothing; another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
+| An `apiChangeTxn` retried with its `(n, seq)` and action, on the database its first commit left, is answered as recorded and writes nothing (a retry after other commits is not covered); another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
 | The router requires a logged-in user on exactly the endpoints `protectedRoutes` names (a check computed from the router), and a request not logged in that only those match is answered before the database or the password work | `router_protected`, `router_protected_requires_auth`, `router_requires_auth` |
 | A browser `POST` failing CSRF — cross-origin (`Request.sameOrigin`) on anonymous `/signup` and `/login`, or cross-origin or missing its per-session form token (`Auth.checkForm`) when logged in — is answered before the database or the password work | `router_enforces_csrf` |
 | Every write command `.txn c` reachable in `((Web.router config s).decide req)` for a `/api` request authenticated as `a` (`Web.apiAuthScheme`) acts strictly as `a.user.name` (`RouteM.CommandsHold`) | `api_commands_as_caller` |
-| `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on `slug`'s member row, `slug`'s posts and whether the viewer follows `slug` — even when `commits`, `sessions`, `failures`, `apiKeys`, `windows`, every other follow row, and other accounts' `members` and `posts` differ — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
-| `GET /u/<slug>/posts` and `GET /api/u/<slug>` read confidentiality, as for `GET /u/<slug>`: the same `Http.Response` across two states agreeing on `slug`'s posts (and, for the API, `slug`'s member row) | `profile_posts_confidential`, `api_profile_confidential` |
-| `GET /timeline` and `GET /api/timeline` read confidentiality: the same `Http.Response` across two states that agree, for whoever the request authenticates as, on that session's row (the API: that member's row), on the reader's follow rows and on the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order) — whatever every other account's rows hold. The live reads (`GET /`, `GET /timeline/live`) have no such theorem | `timeline_confidential`, `api_timeline_confidential` |
+| `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on `slug`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `slug` — even when `commits`, every `members` row (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
+| `GET /u/<slug>/posts` and `GET /api/u/<slug>` read confidentiality, as for `GET /u/<slug>`: the same `Http.Response` across two states agreeing on `slug`'s posts (and, for the browser's route, the row of the session the cookie names, which every browser route reads) | `profile_posts_confidential`, `api_profile_confidential` |
+| `GET /timeline` and `GET /api/timeline` read confidentiality: the same `Http.Response` across two states that agree, for the session the request's cookie names (the API: the member its token names), on that session's row (the API: that member's row), on the reader's follow rows and on the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order) — whatever every other account's rows hold, the stores faulting by one rule. The live reads (`GET /`, `GET /timeline/live`) have no such theorem | `timeline_confidential`, `api_timeline_confidential` |
+| Whoever the browser's sessions let in, on any route, is the member and session the cookie names, and that session's row is stored, the member's, and live when the request arrived: a session logged out lets no kept cookie in, on `GET /u/<slug>` and `GET /login` as on the routes that need a log-in | `browser_session_open` |
 
 ## What is checked
 
@@ -114,5 +115,5 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
   `seq`, keyset pagination, Argon2id rehash, CSRF, and `405`.
 - `Tests/Live.lean`: live HTTP tests on `Site.serve` over Memory, SQLite (with `SIGKILL`
   restart), and PostgreSQL 16 (including v0.1 `/_lanes/live` SSE invalidation, cross-session
-  watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, and 5-failure
-  lockout + expiry).
+  watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, 5-failure
+  lockout, and a session logged out refused on a profile).

@@ -189,10 +189,19 @@ def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
 
 abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser AppEnv α β access
 
+/-- A page of a route open to anyone: when no one is let in but the request carries a session
+cookie, its session ended (logged out, closed or expired) or the cookie was never good, and the
+cookie is cleared, so that the browser's next form is checked as anyone's, not against the ended
+session's form token. -/
+def openPage {α β : Type} (r : BrowserIn α β .optional) (resp : Http.Response) : Http.Response :=
+  match r.me, r.request.cookie? r.env.settings.sessionCookie with
+  | none, some _ => resp.clearCookie (cookie r.env.settings "")
+  | _, _ => resp
+
 def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response :=
   match r.me with
-  | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
+  | none => return openPage r (page (LoginPage (r.flash.map fun m => <span>{m}</span>)))
   | some me =>
     HandlerM.live
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
@@ -239,12 +248,13 @@ def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   let who : Option Viewer := r.me.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
   match Name.ofString? r.captures.text with
-  | none => return page (ProfilePage r.captures [] who) 404
+  | none => return openPage r (page (ProfilePage r.captures [] who) 404)
   | some name =>
-    (← HandlerM.query (DbM.both (profileQuery r.env.config name.val r.params)
-        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun ((_, posts), row) =>
+    (← HandlerM.query (DbM.both (postsOf r.env.config name.val r.params)
+        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun (posts, row) =>
       let change : FollowChange := if row.isSome then .unfollow else .follow
-      return page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts))
+      return openPage r
+        (page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts)))
 
 def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
@@ -268,17 +278,17 @@ def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
       return fragment (Feed posts)
 
 def browserSubRouter (config : Config) (s : Settings) :
-    Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv :=
+    Http.SubRouter RookeryDb RookeryError Cmd BrowserUser AppEnv (Cred := SessionCred) :=
   { name := "browser"
     prefixSegs := []
-    auth := browserAuth s
+    auth := browserAuth config s
     defaultPolicy := some (browserPolicy s)
     env := { config, settings := s }
     endpoints := [
       Endpoint.static "assets" assets,
       .read "home" Routes.home .optional home,
       .read "login-page" Routes.login .optional fun r =>
-        return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (r.me.map (·.csrfToken))),
+        return openPage r (page (LoginPage (r.flash.map fun m => <span>{m}</span>) (r.me.map (·.csrfToken)))),
       .write "signup" Routes.signUp .optional fun r => signUp r (r.me.map (·.csrfToken)),
       .write "login" Routes.logIn .optional fun r => logIn r (r.me.map (·.csrfToken)),
       .write "logout" Routes.logOut .required logOut,
@@ -319,8 +329,8 @@ def apiProfileHandle (r : BotIn Slug (Option TimelineCursor) .anon) :
   match Name.ofString? r.captures.text with
   | none => return Http.Response.jsonError "no such account" 404
   | some name =>
-    match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-    | .ok (_, posts) => return feedJson r.env.config posts
+    match ← HandlerM.query (postsOf r.env.config name.val r.params) with
+    | .ok posts => return feedJson r.env.config posts
     | .error e => return encodeApiError e
 
 def apiSubRouter (config : Config) (s : Settings) :

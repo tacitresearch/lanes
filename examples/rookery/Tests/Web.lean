@@ -40,12 +40,12 @@ def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookies : Li
 /-- A browser's page of `route`, as the session `cookie` signs it in, if any. -/
 def getPage {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Option String)
     (more : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  request route a b ((cookie.map ((sessionCookie, ·))).toList ++ more) (arrived_ms := arrived_ms)
+  request route a b ((cookie.map ((settings.sessionCookie, ·))).toList ++ more) (arrived_ms := arrived_ms)
 
 /-- A browser's form posted to `route`, encoded as a browser encodes it. -/
 def webPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String)
     (extraHeaders : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  request route () () (cookie.map ((sessionCookie, ·))).toList
+  request route () () (cookie.map ((settings.sessionCookie, ·))).toList
     (("content-type", "application/x-www-form-urlencoded") :: extraHeaders)
     (Http.encodeForm fields) arrived_ms
 
@@ -118,7 +118,7 @@ def tests : List (String × Bool) :=
     (request Routes.login () () [(settings.flash.cookie, signUpFlash)])
   let (lbS3, logInResp) := lbS2.send
     (webPost Routes.logIn [("name", "bob"), ("password", "bob password")] none)
-  let bobCk := (Lanes.Testing.setCookie (some logInResp) sessionCookie).getD ""
+  let bobCk := (Lanes.Testing.setCookie (some logInResp) settings.sessionCookie).getD ""
   let bobSid := match lbS3.db.sessions.entries.head? with | some (k, _) => k | none => 0
   let bobCsrf := Auth.formToken settings.keys (numbered bobSid bob)
   let (lbS4, tokResp) := lbS3.send
@@ -168,6 +168,22 @@ def tests : List (String × Bool) :=
   let bobSlug : Slug := ⟨"bob", by decide⟩
   let (_, notFollowing) := lbBob.send (getPage Routes.profile bobSlug none annCk)
   let (_, following) := lbFollowed.send (getPage Routes.profile bobSlug none annCk)
+  -- `maxFailures` wrong passwords lock the account; the right one is refused until `lockout_s` ends
+  let wrong := webPost Routes.logIn [("name", "ann"), ("password", "wrong one")] none
+  let right := webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none
+  let lbLock := ((mkLoopback seededDb (now_ms := 1500 * 1000)).send wrong).1.send wrong |>.1
+  let (_, whileLocked) := lbLock.send right
+  let (_, lockLast) := (lbLock.atTime ((1500 + Rookery.Check.config.lockout_s) * 1000 - 1)).send right
+  let (_, lockLifted) := (lbLock.atTime ((1500 + Rookery.Check.config.lockout_s) * 1000)).send right
+  -- A session logged out lets no one in on any route, with the cookie kept
+  let (lbOut, loggedOut) := lbBob.send (webPost Routes.logOut [("csrf", csrf)] annCk)
+  let (_, profileOut) := lbOut.send (getPage Routes.profile bobSlug none annCk)
+  let (_, loginOut) := lbOut.send (getPage Routes.login () () annCk)
+  -- The page clears the ended session's cookie, so the next log-in is checked as anyone's
+  let (_, logInAgain) := lbOut.send
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none)
+  let (_, logInStale) := lbOut.send
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] annCk)
   [ ("migrations: pinned Migration.ofSchema compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
       migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
         && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
@@ -229,6 +245,20 @@ def tests : List (String × Bool) :=
         && !contains notFollowing.body ">Unfollow<"
         && following.status == 200 && contains following.body ">Unfollow<"
         && !contains following.body ">Follow<"),
+    ("loopback: after log-out the kept cookie lets no one in: the profile has no Follow and no form token",
+      loggedOut.status == 303 && lbOut.db.sessions.get 7 == none
+        && notFollowing.status == 200 && contains notFollowing.body s!"value=\"{csrf}\""
+        && profileOut.status == 200 && !contains profileOut.body ">Follow<"
+        && !contains profileOut.body csrf
+        && loginOut.status == 200 && !contains loginOut.body csrf
+        && (Lanes.Testing.setCookie (some loginOut) settings.sessionCookie) == some ""
+        && (Lanes.Testing.setCookie (some profileOut) settings.sessionCookie) == some ""
+        && logInAgain.status == 303 && logInStale.status == 403),
+    ("loopback: wrong passwords up to maxFailures lock the account (429) until lockout_s has passed",
+      whileLocked.status == 429 && lockLast.status == 429 && lockLifted.status == 303),
+    ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
+      { settings with secure := true }.sessionCookie == "__Host-rookery_session"
+        && settings.sessionCookie == "rookery_session"),
     ("aborts: only a stale hash and a taken id are transient (answered as a store failure); each other has its own status",
       [RookeryError.staleHash, .idCollision].all (·.transient)
         && ([RookeryError.badToken, .staleSeq, .reusedSeq, .nameTaken, .accountsFull, .locked].map

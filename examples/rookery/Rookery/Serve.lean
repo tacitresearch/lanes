@@ -49,6 +49,16 @@ def postsOfText (text : String) : Except String Int64 :=
   | some n => if n < 2 ^ 63 then .ok (Int64.ofNat n) else .error "not below 2^63"
   | none => .error "not a whole number"
 
+/-- The fewest seconds a lockout may last: a lockout shorter than this would barely slow a guesser,
+and one of `0` would switch it off. -/
+def lockout_min_s : Nat := 60
+
+/-- Seconds an account is locked: a whole number, at least `lockout_min_s`. -/
+def lockoutOfText (text : String) : Except String Nat :=
+  match text.toNat? with
+  | some n => if lockout_min_s ≤ n then .ok n else .error s!"below {lockout_min_s}"
+  | none => .error "not a whole number"
+
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
 def setup : Reader Setup := do
@@ -59,18 +69,23 @@ def setup : Reader Setup := do
   let pepper ← secretBytes? "ROOKERY_PEPPER" (doc := "Secret mixed into every password hash: at \
     least 32 bytes of text, required on SQLite and PostgreSQL. Changing it invalidates every \
     password, so it is not the signing key and is never rotated with it.")
+  check (match key, pepper with
+      | some key, some pepper => key.bytes.data != pepper.val.data
+      | _, _ => true)
+    "ROOKERY_PEPPER" "the same as ROOKERY_KEY: each needs its own secret"
   let cost ← field { name := "ROOKERY_ARGON2_MEM_KIB", default := some "19456"
                      doc := "Argon2id memory for a password hash, in KiB." } costOfText
   let maxPerWindow ← field { name := "ROOKERY_POSTS_PER_WINDOW", default := some "10"
                              doc := "Posts an account may make in each minute." } postsOfText
-  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300
-    (doc := "Seconds an account is locked after too many wrong passwords.")
+  let lockout_s ← field { name := "ROOKERY_LOCKOUT_S", default := some "300"
+                          doc := s!"Seconds an account is locked after too many wrong passwords, \
+                            at least {lockout_min_s}." } lockoutOfText
   return { env := { base with origin := origin.orElse fun _ => base.origin }
            key, pepper
            cost := cost.getD { ops := 2, mem_kib := 19456 }
-           config := { maxPerWindow := maxPerWindow.getD 10, lockout_s } }
+           config := { maxPerWindow := maxPerWindow.getD 10, lockout_s := lockout_s.getD 300 } }
 
-def routerOptions (s : Web.Settings) (base : Http.RouterOptions := {}) :
+def routerOptions (config : Config) (s : Web.Settings) (base : Http.RouterOptions := {}) :
     Http.RouterOptions :=
   { base with
     live :=
@@ -79,6 +94,6 @@ def routerOptions (s : Web.Settings) (base : Http.RouterOptions := {}) :
         origin := base.live.origin.orElse fun _ => some s.origin
         cookieSecure := base.live.cookieSecure || s.secure
         sessionOf := fun req =>
-          ((Web.browserAuth s).authenticate req).bind (·.sessionKey?) } }
+          ((Web.browserAuth config s).extract req).bind (·.sessionKey?) } }
 
 end Rookery.Serve

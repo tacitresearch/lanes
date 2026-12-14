@@ -20,7 +20,7 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 | Store-less site, AEAD cookie session state (`Auth.box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
 | `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
 | JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
-| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `chat`, `payments`, `rookery` |
+| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL (chat's `Chat.migration_0002_keeps` speaks of the migrated rows only, not composed with its headline through `App.Writes.invariant_sql_after_migration`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Writes.always` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |

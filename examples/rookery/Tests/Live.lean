@@ -204,7 +204,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let srv ← App.start (writes config) (Web.router config settings)
     (mem.store RookeryDb RookeryError liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
-    (Serve.routerOptions settings
+    (Serve.routerOptions config settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })
   let (memOk, memDiag) ← try
       let b ← browser srv.port
@@ -303,6 +303,16 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
           | .error _ => false)
         && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "7")])).toOption.isNone
         && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "4294967304")])).toOption.isNone),
+    ("setup: a lockout below a minute is refused, and 0 does not switch it off",
+      (match setupOf (given ++ [("ROOKERY_LOCKOUT_S", "0")]) with
+        | .error ps => ps.map (·.name) == ["ROOKERY_LOCKOUT_S"]
+        | .ok _ => false)
+        && (setupOf (given ++ [("ROOKERY_LOCKOUT_S", "59")])).toOption.isNone),
+    ("setup: a pepper equal to the key is refused, and the secret is not shown",
+      match setupOf [given[0]!, ("ROOKERY_PEPPER", given[0]!.2)] with
+        | .error ps => ps.map (·.name) == ["ROOKERY_PEPPER"]
+            && ps.all fun p => !contains p.render given[0]!.2
+        | .ok _ => false),
     (if memOk then "live (memory): PRG + flash + timeline over Site.serve"
      else s!"live (memory): {memDiag}", memOk),
     ("live (sqlite): signup, PRG post, SIGKILL restart preserves data and session",
@@ -373,8 +383,10 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   if let some c ← ann.cookie sessionCookie then kept.keep { name := sessionCookie, value := c }
   let annHome ← ann.get []
   let annCsrf := (field annHome "csrf").getD ""
+  let profileIn ← kept.once .get ["u", "bob"] [] [] []
   let loggedOut ← ann.once .post ["logout"] [("csrf", annCsrf)] [] []
   let afterLogOut ← kept.once .get ["timeline"] [] [] []
+  let profileOut ← kept.once .get ["u", "bob"] [] [] []
   stop server
   -- Killed with SIGKILL, restarted at a higher Argon2id cost: everything persists in PostgreSQL.
   let firstHash ← storedHash pg "ann"
@@ -387,14 +399,13 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let taken ← (← browser port).post ["signup"] [("name", "ann"), ("password", "another one")]
   let retriedAgain ← api port .post "/api/post" token (change 1 "beep")
   stop again
-  -- Lockout of 2 seconds: 5 wrong passwords lock, right password refused (429), then lifts.
-  let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := 2)
-    | return [("live: rookery starts with a short lock", false)]
+  -- The shortest lockout it takes: 5 wrong passwords lock, the right password is refused (429).
+  -- That the lock lifts after its time is a run of the router in `Loopback` (`Tests/Web.lean`).
+  let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := Serve.lockout_min_s)
+    | return [("live: rookery starts with the shortest lockout", false)]
   let guess ← browser port
   for _ in [0:5] do discard <| guess.post ["login"] [("name", "ann"), ("password", "wrong guess")]
   let whileLocked ← guess.post ["login"] [("name", "ann"), ("password", "ann password")]
-  Async.sleep 2100
-  let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
     ("live: rookery is served on per-core loops via Site.serve",
@@ -428,6 +439,9 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: bob's timeline has the posts left, newest first", ids beforeKill == newestFirst known [b, c, d]),
     ("live: after logging out the cookie opens nothing",
       status loggedOut == 303 && hxRedirect afterLogOut == some "/login"),
+    ("live: a session logged out is logged out on every route: the profile a kept cookie asks for is the one anyone sees",
+      (field profileIn "csrf").isSome && status profileOut == 200 && (field profileOut "csrf").isNone
+        && !contains (text profileOut) "Log out"),
     ("live: after SIGKILL and a restart, posts, follows and sessions persist",
       ids bobAgain == newestFirst known [b, c, d] && annAgain && shows taken "That name is taken"),
     ("live: a session closed before the restart stays closed",
@@ -437,7 +451,6 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: password is checked against stored hash and rehashed at new Argon2id cost",
       firstHash.any (contains · "m=1000,") && secondHash.any (contains · "m=2000,")),
     ("live: five wrong passwords lock the account (429), right password refused while locked",
-      status whileLocked == 429),
-    ("live: the lock lifts after its time", afterLock) ]
+      status whileLocked == 429) ]
 
 end Rookery.Live

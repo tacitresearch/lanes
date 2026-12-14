@@ -87,8 +87,9 @@ theorem first_keeps :
   simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl | rfl <;> decide
 
-/-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` returns the
-recorded answer without mutating the database. -/
+/-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` on the database the
+first commit left (`db'`) returns the recorded answer without mutating it. Only that immediate
+replay is covered: a replay after other commits, even with the key's row unchanged, is not. -/
 theorem placeOrder_idempotent (key : String) (order : OrderId) (amount : Amount)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
