@@ -985,8 +985,9 @@ end Lanes.Http
 
 namespace Lanes
 
-/-- A live region: `<Live of={live} id="counter">…</Live>` in a template, where `live` is the
-handle `HandlerM.live` gave the page. It is the one way to mark an element live.
+/-- A live region: `<Live of={live} id={counterId}>…</Live>` in a template, where `live` is the
+handle `HandlerM.live` gave the page and `counterId` its `Html.Id`. It is the one way to mark an
+element live.
 
 - It renders the element `tag` (a `div` unless given) with `id` around the children, marked with
   the page's route and, when the query ran, its token and version, so `live.js` watches the page
@@ -996,12 +997,12 @@ handle `HandlerM.live` gave the page. It is the one way to mark an element live.
   are the same route and the same query, since they are the same handler.
 - It places the `<script>` that loads `live.js` after the element; a page with several regions
   loads it once.
-- Other attributes are spliced, as on a tag: `{Hx.target "#out"}`. A spliced `id` or
+- Other attributes are spliced, as on a tag: `{Hx.target (.id outId)}`. A spliced `id` or
   `data-lanes-*` attribute is dropped: the element has one id, and its marks are the handle's. -/
-def Live (of : Http.LiveToken) (id : String) (tag : String := "div") (attrs : List Html.Attr := [])
+def Live (of : Http.LiveToken) (id : Html.Id) (tag : String := "div") (attrs : List Html.Attr := [])
     (children : List Html := []) : Html :=
   let marks : List Html.Attr :=
-    [⟨"id", some id⟩, ⟨"data-lanes-live", some of.route⟩]
+    [⟨"id", some id.name⟩, ⟨"data-lanes-live", some of.route⟩]
       ++ (of.token.map fun t => (⟨"data-lanes-token", some t⟩ : Html.Attr)).toList
       ++ (of.versionHeader.map fun v => (⟨"data-lanes-version", some v⟩ : Html.Attr)).toList
   .fragment [

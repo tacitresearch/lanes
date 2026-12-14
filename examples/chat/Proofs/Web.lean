@@ -42,14 +42,14 @@ theorem router_405_on_wrong_method (origin : String) (req : Request)
 
 /-- **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on
 any database, the page's handler for any request ends in a response, not a store fault, and its
-body is the page with the lines `recentLines` reads from it, in the region `#lines` that watches
+body is the page with the lines `recentLines` reads from it, in the region `linesId` that watches
 the request's own route, and the form to say a line. -/
 theorem home_shows (db : ChatDb) (request : Request) :
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router ChatDb ChatError Db.NoCmd)
       (fun c => nomatch c) db
     ∃ ns, recentLines.runQuery lb.moment db = .ok ns ∧
       (lb.runProgram (HandlerM.run (home request))).2.map (·.body) =
-        .ok (Page <Live of={lb.mint request.target (.ofCount lb.commits) []} id="lines" tag="ul">
+        .ok (Page <Live of={lb.mint request.target (.ofCount lb.commits) []} id={linesId} tag="ul">
           {LinesView ns}</Live> SayForm).document.toUTF8 := by
   intro lb
   cases hc : recentLines.runQuery lb.moment db with

@@ -34,9 +34,21 @@ def lineForm : Form.Parser Line :=
   Form.parseRaw "line" (fun text => (Line.parse text).mapError LineError.message)
     (LineError.message .empty)
 
+/-- The list of lines: the page's live region, and the page a refused submit is answered on. -/
+def linesId : Html.Id := .lit "lines"
+
+/-- The form to say a line, which htmx swaps a refused submit's form into. -/
+def sayId : Html.Id := .lit "say"
+
+/-- The form's field. -/
+def fieldId : Html.Id := .lit "line"
+
+/-- The line with the id `id`: `line-<id>`. -/
+def lineId (id : LineId) : Html.Id := (Html.Id.lit "line").index id.val.toInt
+
 /-- The lines, oldest first, each an item keyed by its id. -/
 def LinesView (ns : List ChatLine) : Html :=
-  Html.fragment (ns.map fun n => <li id={s!"line-{n.id.val.toInt}"}>{n.body}</li>)
+  Html.fragment (ns.map fun n => <li id={lineId n.id}>{n.body}</li>)
 
 /-- The text a refused submit is given back in its field. An `<input>` drops the line breaks of
 its value, so a text with one is not given back: sent again, it would say what was not written. -/
@@ -52,8 +64,8 @@ def ChatError.message : ChatError → String
 there is one, and why the room did not say it (`refused`) when it did not. htmx submits it and
 swaps a refused submit's form in. -/
 def SayForm (data : Form.Data := .ofFields []) (refused : Option ChatError := none) : Html :=
-  <Form route={Routes.say} csrf={.originOnly} id="say" htmx {Hx.target "#say"} {Hx.swap .outerHTML}>
-    <input id="line" name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
+  <Form route={Routes.say} csrf={.originOnly} id={sayId} htmx {Hx.target (.id sayId)} {Hx.swap .outerHTML}>
+    <input id={fieldId} name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
     {Form.fieldError ((refused.map fun e => data.addError "line" (ChatError.message e)).getD data) "line"}
     <button type="submit">"Say"</button>
   </Form>
@@ -79,7 +91,7 @@ def Page (lines : Html) (form : Html) : Html :=
 and shows the lines it reads. -/
 def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
   HandlerM.liveTotal request recentLines fun ns live =>
-    return .html (Page <Live of={live} id="lines" tag="ul">{LinesView ns}</Live> SayForm).document
+    return .html (Page <Live of={live} id={linesId} tag="ul">{LinesView ns}</Live> SayForm).document
 
 /-- The form `form`, answered at `status` with why its line is not said: alone to htmx, which
 swaps it in, and on the page to a browser without htmx (no script, or htmx not loaded yet), a page
@@ -89,7 +101,7 @@ def refuse (request : Request) (form : Html) (status : Nat) :
   -- `Response.view` gives htmx the form alone; asking first skips reading lines it would not show.
   if request.isHtmx then return Response.view request id form status
   let ns ← HandlerM.total recentLines
-  return Response.view request (Page <ul id="lines">{LinesView ns}</ul>) form status
+  return Response.view request (Page <ul id={linesId}>{LinesView ns}</ul>) form status
 
 /-- What a say answers, by its outcome. A line said goes, without htmx, to the live page (`303`),
 so reloading it does not say the line again; to htmx it is an empty form, and `<Live>` shows the

@@ -31,11 +31,14 @@ lanes_data schema FixtureDb where
 def allItems : QueryM FixtureDb Empty (List Item) :=
   FixtureDb.itemsRef.scanWhere .true_ items.col.id.asc 100
 
+/-- The page's live region. -/
+def itemsId : Html.Id := .lit "items"
+
 /-- `GET /`: a page whose live region shows the items, which loads `live.js`. -/
 def home (request : Request) : ReadHandlerM FixtureDb String Response :=
   HandlerM.liveTotal request allItems fun xs live =>
     return .html (<html lang="en"><head><meta charset="utf-8"/><title>"fixture"</title></head>
-      <body><Live of={live} id="items" tag="ul">{Html.fragment (xs.map fun x => <li>{x.body}</li>)}</Live></body>
+      <body><Live of={live} id={itemsId} tag="ul">{Html.fragment (xs.map fun x => <li>{x.body}</li>)}</Live></body>
       </html>).document
 
 /-- `GET /items`: a fragment of two items. -/

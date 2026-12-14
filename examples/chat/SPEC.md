@@ -120,7 +120,7 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `Chat.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the lines `recentLines` reads from it, in the region `#lines` that watches the request's own route, and the form to say a line.
+- `Chat.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the lines `recentLines` reads from it, in the region `linesId` that watches the request's own route, and the form to say a line.
   ```lean
   ∀ (db : Chat.ChatDb) (request : Lanes.Http.Request),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
@@ -133,7 +133,7 @@ Commands (the top-level write transactions):
                   (Lanes.Live
                     (lb.mint Empty Empty request.target
                       (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) [])
-                    "lines" "ul" [] [Lanes.ToHtml.toHtml (Chat.Web.LinesView ns)])
+                    Chat.Web.linesId "ul" [] [Lanes.ToHtml.toHtml (Chat.Web.LinesView ns)])
                   Chat.Web.SayForm).document.toUTF8
   ```
 

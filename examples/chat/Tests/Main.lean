@@ -14,7 +14,7 @@ counterexample search (`Tests/Service.lean`). `lake exe check find` runs the sea
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
-open Lanes.Testing (text shows)
+open Lanes.Testing (text shows page)
 
 open Chat.ServiceTests (config testOrigin)
 
@@ -43,8 +43,20 @@ def htmxPost (fields : List (String × String)) : Http.Request :=
 /-- `GET /`, the page. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
 
+/-- The id `n`, which must be above zero. -/
+def lid (n : Int64) (h : 0 < n := by decide) : LineId := ⟨n, h⟩
+
 /-- The line with the id `n`, which must be above zero. -/
 def lineAt (n : Int64) (body : String) (h : 0 < n := by decide) : ChatLine := { id := ⟨n, h⟩, body }
+
+/-- The lines a page, or a piece of one, shows, in its order: each line's id and text. -/
+def linesOf (r : Http.Response) (lines : List (Html.Id × String)) : Bool :=
+  page r fun p =>
+    (p.elements "li").map (fun e => (e.attr? "id", e.text)) == lines.map fun (i, t) => (some i.name, t)
+
+/-- Whether a page, or a piece of one, shows the line `line`. -/
+def showsLine (r : Http.Response) (line : String) : Bool :=
+  page r fun p => (p.elements "li").any (·.text == line)
 
 open Http.Loopback (fetch peek) in
 def front : List (String × Bool) :=
@@ -72,30 +84,40 @@ def front : List (String × Bool) :=
     let rendered := (LinesView [lineAt 1 "a", lineAt 2 "<b>"]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
           (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
-        ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
-          home0.status == 200 && shows (text home0) "<ul id=\"lines\" data-lanes-live=\"/\" data-lanes-version="
-            && shows (text home0) "</ul><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+        ("chat: GET / server-renders its lines in a live region on the page itself, loads live.js, and sends default security headers",
+          home0.status == 200
+            && page home0 (fun p =>
+              (p.byId Web.linesId).any (fun ul => ul.tag == "ul"
+                && ul.attr? "data-lanes-live" == some (Web.Routes.home.link ())
+                && (ul.attr? "data-lanes-version").isSome)
+              && (p.elements "script").any (·.attr? "src" == some Http.Live.scriptAsset.url))
             && home0.header? "x-content-type-options" == some "nosniff"),
         ("chat: GET /style.css serves the stylesheet the page links, and the page loads the htmx it serves",
-          css.status == 200 && shows (text home0) "href=\"/style.css\"" && shows (text css) "#lines"
-            && htmxJs.status == 200 && shows (text home0) "src=\"/_lanes/htmx.js\""
-            && shows (text home0) "hx-post=\"/say\""),
+          css.status == 200 && shows (text css) "#lines" && htmxJs.status == 200
+            && page home0 (fun p =>
+              (p.elements "link").any (·.attr? "href" == some Web.stylesheet.url)
+                && (p.elements "script").any (·.attr? "src" == some Hx.script.url)
+                && (p.formFor? Web.Routes.say ()).any (·.has (Hx.request Web.Routes.say ()))
+                && p.missingTargets.isEmpty)),
         ("chat: POST /say from a form redirects (303) to the page, which shows the line at once",
-          formOk.status == 303 && formOk.header? "location" == some "/"
-            && shows (text afterForm) "<li id=\"line-1\">hi</li>"),
+          formOk.status == 303 && formOk.header? "location" == some (Web.Routes.home.link ())
+            && linesOf afterForm [(Web.lineId (lid 1), "hi")]),
         ("chat: POST /say from htmx answers an empty form (200), and the page shows the line at once",
           htmxOk.status == 200 && htmxOk.header? "hx-redirect" == none
-            && shows (text htmxOk) "<form" && shows (text htmxOk) "value=\"\"" && !shows (text htmxOk) "<html"
-            && shows (text afterHtmx) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
+            && page htmxOk (fun p => (p.elements "html").isEmpty
+              && (p.byId Web.fieldId).any (·.attr? "value" == some ""))
+            && linesOf afterHtmx [(Web.lineId (lid 1), "hi"), (Web.lineId (lid 2), "hello")]),
         ("chat: a refused line answers the form 422 with the error beside the field, alone to htmx and on the page otherwise",
-          emptyBad.status == 422 && shows (text emptyBad) "<form" && !shows (text emptyBad) "<html"
-            && shows (text emptyBad) "a line must not be empty"
-            && missingFormField.status == 422 && shows (text missingFormField) "<html"
-            && shows (text missingFormField) "a line must not be empty"
+          emptyBad.status == 422 && shows (text emptyBad) "a line must not be empty"
+            && page emptyBad (fun p => (p.byId Web.sayId).isSome && (p.elements "html").isEmpty)
+            && missingFormField.status == 422 && shows (text missingFormField) "a line must not be empty"
+            && page missingFormField (fun p =>
+              (p.elements "html").length == 1 && (p.byId Web.linesId).isSome && p.missingTargets.isEmpty)
             && longBad.status == 422 && shows (text longBad) s!"a line is at most {line_max} bytes"
             && multiBad.status == 422 && shows (text multiBad) "a line must be on one line"),
         ("chat: a refused text with a line break is not given back in the field, which would drop it",
-          shows (text multiBad) "value=\"\"" && !shows (text multiBad) "a\nb"),
+          page multiBad (·.byId Web.fieldId |>.any (·.attr? "value" == some ""))
+            && !shows (text multiBad) "a\nb"),
         ("chat: a line refused to htmx reads nothing: it is answered 422 with its error while the store fails reads",
           htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
         ("chat: a cross-origin POST is 403, GET /say 405, and an unknown path 404",
@@ -106,7 +128,9 @@ def front : List (String × Bool) :=
             && (kept.lines.get ⟨2, by decide⟩).isSome
             && ((kept.lines.get ⟨3, by decide⟩).map (·.body)) == some "one more"),
         ("chat: LinesView renders keyed <li> items and escapes HTML",
-          rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
+          page rendered (fun p => (p.elements "li").map (fun e => (e.attr? "id", e.text))
+            == [(some (Web.lineId (lid 1)).name, "a"), (some (Web.lineId (lid 2)).name, "<b>")])
+            && !shows rendered "<b>") ]
 
 /-- A room whose latest line has the greatest `Int64`: no id is left for another. -/
 def lastRoom : ChatDb :=
@@ -119,8 +143,10 @@ def noIdLeft : List (String × Bool) :=
     let htmx ← fetch (htmxPost [("line", "past the last")])
     let stored ← peek fun lb => lb.db.lines.size
     return [("chat: a room with no id left answers the form 422 with why, on the page or alone to htmx, and stores nothing",
-      plain.status == 422 && shows (text plain) "<html" && shows (text plain) "the room has no id left for a line"
-        && htmx.status == 422 && !shows (text htmx) "<html" && shows (text htmx) "the room has no id left for a line"
+      plain.status == 422 && page plain (fun p => (p.elements "html").length == 1 && (p.byId Web.linesId).isSome)
+        && shows (text plain) "the room has no id left for a line"
+        && htmx.status == 422 && page htmx (fun p => (p.elements "html").isEmpty && (p.byId Web.sayId).isSome)
+        && shows (text htmx) "the room has no id left for a line"
         && stored == 1)]
 
 def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two bytes or more of it".toUTF8⟩
@@ -165,7 +191,7 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
         said.set true
         discard <| say a s)
   let told := events.any (·.event == some "changed")
-  let shown := shows (text (← Http.Client.fetch b getHome)) s
+  let shown := showsLine (← Http.Client.fetch b getHome) s
   return (told, shown)
 
 def servedInMemory : IO (List (String × Bool)) := do
@@ -177,10 +203,10 @@ def servedInMemory : IO (List (String × Bool)) := do
   let port := server.port
   let home0 ← Http.Client.fetch port getHome
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
-    && shows (text home0) "data-lanes-token=\""
+    && page home0 (·.byId Web.linesId |>.any (·.attr? "data-lanes-token" |>.isSome))
   let refused ← Http.Client.fetch port (formPost [])
   let refusedStill := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isNone
-    && shows (text refused) "<ul id=\"lines\">" && !shows (text refused) "data-lanes-live"
+    && page refused (·.byId Web.linesId |>.any (·.attr? "data-lanes-live" |>.isNone))
   let r ← say port "hi"
   let home1 ← Http.Client.fetch port getHome
   let (told, shown) ← tellsAcross port port "again"
@@ -190,7 +216,7 @@ def servedInMemory : IO (List (String × Bool)) := do
     ("chat: GET / hydrates the live watch token on initial SSR", hydrated),
     ("chat: a refused line's page, to a browser without htmx, which runs no script, shows the lines and is not live", refusedStill),
     ("chat: a line said over HTTP is immediately visible on the page",
-      r.status == 303 && shows (text home1) "<li id=\"line-1\">hi</li>"),
+      r.status == 303 && showsLine home1 "hi"),
     ("chat: a line said is told on the page's live route, which then shows it", told && shown)]
 
 /-- The room served on SQLite, then started again on the same file: it pushes live updates, and
@@ -221,7 +247,7 @@ def onSqlite : IO (List (String × Bool)) := do
     return [
       ("chat: served on SQLite via Migration.sqliteFiles pushes live updates and persists across restart",
         ps2.isEmpty && r.status == 303 && told && shown
-          && shows (text kept) ">hi-sqlite</li>" && shows (text kept) ">live-sqlite</li>")]
+          && showsLine kept "hi-sqlite" && showsLine kept "live-sqlite")]
   finally
     IO.FS.removeDirAll dir
 
@@ -247,7 +273,7 @@ def onPostgres : IO (List (String × Bool)) :=
       | some (a, stopA), some (b, stopB) =>
         let r ← tellsAcross a b "hi-from-instance-a"
         let immediate ← say a "second-line"
-        let seenOnB := shows (text (← Http.Client.fetch b getHome)) "second-line"
+        let seenOnB := showsLine (← Http.Client.fetch b getHome) "second-line"
         pure (r.1 && r.2 && immediate.status == 303 && seenOnB, [stopA, stopB])
       | a?, b? =>
         pure (false, (a?.map (·.2)).toList ++ (b?.map (·.2)).toList)
