@@ -89,22 +89,21 @@ theorem router_webhook_signed (config : Config) (req : Request) :
   obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
   refine SubRouter.mountEndpoint_commandsHold_ctx _ e _ hrun fun _ fn auth' _ _ _ hm => ?_
   simp only [subRouter, List.mem_cons, List.not_mem_nil, or_false] at he
-  rcases he with rfl | rfl | rfl
-  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
-    dsimp only
-    split
-    · exact HandlerM.commandsHold_pure _
-    · exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd trivial)
-        fun _ => HandlerM.commandsHold_pure _
-  · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
-  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
-    dsimp only
-    split
-    · next w hw =>
-      exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
-        fun _ => HandlerM.commandsHold_pure _
-    · exact HandlerM.commandsHold_pure _
-    · exact HandlerM.commandsHold_pure _
+  -- Each endpoint: a read issues nothing, and each branch of a write issues a command its own
+  -- request carries, a webhook only when its event was signed.
+  repeat' rcases he with rfl | he
+  all_goals first
+    | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+    | refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
+      try dsimp only
+      repeat' split
+      all_goals first
+        | exact HandlerM.commandsHold_pure _
+        | (rename_i w hw
+           exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
+             fun _ => HandlerM.commandsHold_pure _)
+        | exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd trivial)
+            fun _ => HandlerM.commandsHold_pure _
 
 /-- **An order's status is what is stored**: the router serves `GET /orders/<order>` by the
 endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in
