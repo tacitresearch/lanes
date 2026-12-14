@@ -86,6 +86,18 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
+- `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back to the page its form names.
+  ```lean
+  ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
+    {prefs : Site.Web.SessionPrefs} {token : String},
+    Site.Web.prefsBox.box s.keys exp prefs = some token →
+      now_s < exp →
+        req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
+          Site.Web.theme s now_s req =
+            Site.Web.writePrefsCookie s now_s { theme := prefs.theme.toggle }
+              (Site.Web.Here.redirect req
+                ((Lanes.Form.run Site.Web.backForm req).toOption.getD Site.Web.Here.home))
+  ```
 
 ## 5. The propositions those statements name
 - None.

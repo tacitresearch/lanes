@@ -42,7 +42,7 @@ structure Settings where
   origin : String
 
 /-- Whether browsers reach the site over HTTPS, so that its cookie is `Secure` and `__Host-`. -/
-def Settings.secure (s : Settings) : Bool := s.origin.startsWith "https://"
+def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
 /-- The preference cookie's tokens: `SessionPrefs`, sealed for the site's own purpose. -/
 def prefsBox : Auth.Box SessionPrefs := ⟨{ name := "site-prefs" }⟩

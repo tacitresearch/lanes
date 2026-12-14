@@ -44,36 +44,6 @@ theorem router_405_on_wrong_method (s : Settings) (req : Request)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
   simp [router, Cors.applyOpt]
 
-private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit Empty)
-    (policy : RoutePolicy) (ctx : Ctx Unit) (r : Response) :
-    (finalizeResponse scheme policy ctx r).status = r.status ∧
-      (finalizeResponse scheme policy ctx r).body = r.body := by
-  let Pres (r' : Response) : Prop := r'.status = r.status ∧ r'.body = r.body
-  have hif : ∀ {c : Bool} {a b : Response}, Pres a → Pres b → Pres (if c then a else b) := by
-    intro c _ _ ha hb; cases c <;> assumption
-  have hclr : ∀ (cfg : Flash.Config) {r₀ : Response}, Pres r₀ → Pres (Flash.clear cfg r₀) := by
-    intro cfg r₀ h
-    unfold Flash.clear Response.clearCookie Response.setCookie
-    exact hif h h
-  have h0 : Pres r := ⟨rfl, rfl⟩
-  let r1 := if (r.header? "x-content-type-options").isNone then r.noSniff else r
-  have hr1 : Pres r1 := hif h0 h0
-  let r2 := if (r1.header? "referrer-policy").isNone then r1.sameOriginReferrer else r1
-  have hr2 : Pres r2 := hif hr1 hr1
-  let r3 := if (r2.header? "content-security-policy").isNone then r2.noFraming else r2
-  have hr3 : Pres r3 := hif hr2 hr2
-  have hresp :
-      Pres (if policy.securityHeaders &&
-          (r.header? "content-type").any (·.toLower.startsWith "text/html") then r3 else r) :=
-    hif hr3 h0
-  unfold finalizeResponse
-  dsimp only
-  cases ctx.flash <;> cases scheme.flash <;> dsimp only
-  · exact hresp
-  · exact hresp
-  · exact hresp
-  · exact hif (hclr _ hresp) hresp
-
 /-- Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200`
 and renders `HomePage` for those preferences. -/
 theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
@@ -126,5 +96,24 @@ theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
     (lb.execProgram ((lb.router.route req₀).program)).2.body = (HomePage prefs .server).document.toUTF8
   rw [heff]
   exact finalizeResponse_status_body _ _ _ _
+
+/-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
+`prefs`. -/
+theorem readPrefs_sealed (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
+    {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
+    (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
+    readPrefs s now_s req = prefs := by
+  unfold readPrefs
+  rw [hcookie, Option.bind_some, prefsBox.unbox?_box s.keys hlive hbox, Option.getD_some]
+
+/-- **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for
+`prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back
+to the page its form names. -/
+theorem theme_toggles (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
+    {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
+    (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
+    theme s now_s req = writePrefsCookie s now_s { theme := prefs.theme.toggle }
+      (((Form.run backForm req).toOption.getD .home).redirect req) := by
+  simp only [theme, readPrefs_sealed s hbox hlive hcookie]
 
 end Site.Web

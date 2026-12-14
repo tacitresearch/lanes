@@ -461,12 +461,6 @@ TESTED = {
     "counter increment: the page answered at the limit to a browser without htmx is not a page":
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
-    "site theme: the theme is not switched":
-        "the site has no store and no command: a theorem of `POST /theme` is a run of the "
-        "router in `Http.Loopback`, as long again as `home_renders` until the library has the "
-        "lemmas of such a run (#1189)",
-    "site theme: the cookie is not written":
-        "as the mutant before: the cookie is set by a handler only a run of the router reaches",
     "site theme: the preferences are never sealed":
         "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
         "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",

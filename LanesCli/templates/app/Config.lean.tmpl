@@ -31,9 +31,11 @@ structure Setup where
   config : Config
 
 open Environment in
-/-- The reader of `Setup`: `{{name}} --env-example` prints the variables it reads. -/
+/-- The reader of `Setup`: `{{name}} --env-example` prints the variables it reads. The application
+has a store whose table `/_lanes/live` watches, so it reads `DATABASE_URL` and `LANES_LIVE_KEY`
+(`App.Uses.live`); `App.run` refuses to start when that is not what its `App.Config` uses. -/
 def setup : Reader Setup := do
-  let env ← App.envReader
+  let env ← App.envReader .live
   let limit ← get "{{NAME}}_LIMIT" (1000 : Limit)
     (doc := "The most the count reaches: an increment at it is refused.")
   return { env, config := { limit } }

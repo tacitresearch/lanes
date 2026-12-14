@@ -40,8 +40,10 @@ beside the process's environment, where the process wins.
   `App.run (Serve.app …)`.
 - `Proofs/Web.lean`: `Site.Web.router_routesDisjoint` and `Site.Web.exportRouter_routesDisjoint`
   (no two routes answer one request), `Site.Web.router_enforces_csrf` (a write from another
-  origin runs no handler), `Site.Web.router_405_on_wrong_method`, and `Site.Web.home_renders`
-  (`GET /` with a cookie the site sealed renders the home page in that theme).
+  origin runs no handler), `Site.Web.router_405_on_wrong_method`, `Site.Web.home_renders`
+  (`GET /` with a cookie the site sealed renders the home page in that theme), and
+  `Site.Web.theme_toggles` (the theme handler answers the cookie of the other theme on the
+  redirect back to the form's page).
 - `Tests/Main.lean`: the router in `Http.Loopback.ofUnit`, the site served by `App.run` with no
   arguments, and `--export`: each file it writes has the bytes `exportRouter` serves at its
   path, and each page is the server's without its theme form.

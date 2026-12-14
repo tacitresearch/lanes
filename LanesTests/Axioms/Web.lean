@@ -636,6 +636,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Path.map_parse_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Path.map_parse_eq_some
 
+/-- info: 'Lanes.Http.Path.refine_parse_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Path.refine_parse_eq_some
+
+/-- info: 'Lanes.Http.Path.refine_parse_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Path.refine_parse_eq_none
+
 /-- info: 'Lanes.Http.RoutePath.print_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.RoutePath.print_injective
 

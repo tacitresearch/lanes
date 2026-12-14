@@ -93,7 +93,7 @@ def loopbackTests : List (String × Bool) :=
 def liveTests : IO (List (String × Bool)) := do
   let env : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000
-      database := none, liveKey := none }
+      database := none, liveKey := none, uses := .server }
   let app := Serve.app { env, cookieKey := some testKey } testKey
   let served ← IO.mkRef none
   let exit ← App.run

@@ -35,9 +35,6 @@ def liveOptions (announcements : Db.Announcements)
   { live := { keys := [⟨0, Hmac.Key.of sharedLiveKey⟩], recheck_ms := 600000 }
     announcements := some announcements, metrics }
 
-/-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
-def liveTables : List String := ({{Name}}Db.schema.filter (·.live)).map (·.name)
-
 /-- `GET /`, the page, its count in its live region. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
 
@@ -130,7 +127,7 @@ def parity : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (migrations := migrations) (liveBase := some 0)
   let .ok () ← mem.declareSchema {{Name}}Db.schema
     | return [("{{name}}: parity schema declared", false)]
-  let running ← serve (mem.store {{Name}}Db {{Name}}Error liveTables)
+  let running ← serve (mem.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
   let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run {{Name}}Db.empty
   let apart ← try Testing.parity lb running.port parityRequests finally Lanes.block running.stop
   return [("{{name}}: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
@@ -144,7 +141,7 @@ def inMemory : IO (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new (counts := some calls) (migrations := migrations)
   let .ok () ← mem.declareSchema {{Name}}Db.schema
     | return [("{{name}}: memory schema declared", false)]
-  let running ← serve (mem.store {{Name}}Db {{Name}}Error liveTables)
+  let running ← serve (mem.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
     (liveOptions { listen := mem.listen } calls.metrics)
   let port := running.port
   let (tab1Home, r1, tab2Events, r2, r3, counted, metrics) ← try
@@ -166,7 +163,7 @@ def inMemory : IO (List (String × Bool)) := do
   let fresh ← Db.Memory.Database.new (migrations := migrations)
   let .ok () ← fresh.declareSchema {{Name}}Db.schema
     | return [("{{name}}: fresh memory schema declared", false)]
-  let restarted ← serve (fresh.store {{Name}}Db {{Name}}Error liveTables)
+  let restarted ← serve (fresh.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
   let lost ← try Http.Client.fetch restarted.port getHome finally Lanes.block restarted.stop
   return [
     ("{{name}}: memory server increments to 2 and aborts the third with 422",
@@ -195,7 +192,7 @@ def onSqlite : IO (List (String × Bool)) := do
     unless ps1.isEmpty do
       sq1.close
       return [(s!"{{name}}: sqlite prepareSchema: {ps1}", false)]
-    let srv1 ← serve (sq1.store {{Name}}Db {{Name}}Error liveTables)
+    let srv1 ← serve (sq1.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
     let (r1, r2, r3, counted) ← try
       pure (← Http.Client.fetch srv1.port postIncrement, ← Http.Client.fetch srv1.port postIncrement,
         ← Http.Client.fetch srv1.port postIncrement, ← Http.Client.fetch srv1.port getHome)
@@ -204,7 +201,7 @@ def onSqlite : IO (List (String × Bool)) := do
       sq1.close
     let sq2 ← Sqlite.Database.open path (Db.Migration.sqliteFiles migrations)
     let ps2 ← (sq2.prepareSchema {{Name}}Db.schema).block
-    let srv2 ← serve (sq2.store {{Name}}Db {{Name}}Error liveTables)
+    let srv2 ← serve (sq2.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
     let kept ← try Http.Client.fetch srv2.port getHome finally
       Lanes.block srv2.stop
       sq2.close
@@ -230,16 +227,17 @@ def onPostgres : IO (List (String × Bool)) :=
     let dbA ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
         counts := some countsA, live := { poll_ms := 30 } }
-    let prepared ← (dbA.prepareSchema {{Name}}Db.schema liveTables).block
+    let prepared ← (dbA.prepareSchema {{Name}}Db.schema {{Name}}Db.schema.liveTables).block
     unless prepared.isEmpty do
       Lanes.block dbA.close
       return [(s!"{{name}}: postgres prepareSchema: {prepared}", false)]
     let dbB ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
         live := { poll_ms := 30 } }
-    let srvA ← serve (dbA.store {{Name}}Db {{Name}}Error liveTables)
+    let srvA ← serve (dbA.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
       (liveOptions { listen := dbA.listen } countsA.metrics)
-    let srvB ← serve (dbB.store {{Name}}Db {{Name}}Error liveTables) (liveOptions { listen := dbB.listen })
+    let srvB ← serve (dbB.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
+      (liveOptions { listen := dbB.listen })
     let (liveOk, inc2, inc3, afterB, metricsText) ←
       try
         let rCountA ← Http.Client.fetch srvA.port getHome
@@ -264,7 +262,7 @@ def onPostgres : IO (List (String × Bool)) :=
         Lanes.block dbB.close
     -- A new instance reads the count the others left in PostgreSQL.
     let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-    let srvC ← serve (dbC.store {{Name}}Db {{Name}}Error liveTables)
+    let srvC ← serve (dbC.store {{Name}}Db {{Name}}Error {{Name}}Db.schema.liveTables)
     let kept ←
       try Http.Client.fetch srvC.port getHome
       finally
@@ -288,7 +286,7 @@ but memory and answers an increment. -/
 def served : IO (List (String × Bool)) := do
   let env : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
-      database := none, liveKey := none }
+      database := none, liveKey := none, uses := .live }
   let answer ← IO.mkRef none
   let exit ← App.run
     { Serve.app { env, config } with

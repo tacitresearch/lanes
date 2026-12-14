@@ -52,6 +52,26 @@ there, since the structure would not build, but two captures of one type, such a
 ids, are not protected. Once the route is right, a caller cannot swap them: a link and a handler
 use the field names.
 
+## A capture that refines
+
+A capture of a refined type, such as an id that is never negative, is the capture narrowed by
+its parse: `Path.refine of? val` reads a `β` where `of?` accepts the capture. A capture it refuses
+matches no route, so the request is answered `404` as an unknown path is, and the handler takes
+the refined value with no `none` arm (`examples/payments`):
+
+```lean
+abbrev OrderId := { i : Int64 // 0 ≤ i }
+
+def orderStatus : Route OrderId Unit :=
+  .get ("orders" /> Path.int64.refine OrderId.of? (·.val) OrderId.of?_val
+    fun _ _ => OrderId.val_of?)
+```
+
+`of?` and `val` must agree both ways: `of? (val b) = some b`, so a link reads back as its value,
+and `of? a = some b → val b = a`, so a value has one URL (`Http.Path.refine_parse_eq_some`).
+`Path.map` is the case where every capture is a `β`; `Path.refine` is for a capture that may not
+be one.
+
 ## Query parameters and mounting
 
 `(Route.get p).params q` adds query parameters (`Query.optInt64 "after"`, `Query.both`,
