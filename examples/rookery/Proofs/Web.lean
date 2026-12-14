@@ -3,7 +3,7 @@ import Lanes.Proofs
 
 /-! # Rookery's router: its guards before the database (a session, a token, CSRF), the API commanding as its caller alone, and what each read reads -/
 
-namespace Rookery
+namespace Rookery.Web
 
 open Lanes Lanes.Db Lanes.Http
 
@@ -46,7 +46,7 @@ theorem router_requires_auth (s : Web.Settings) (req : Http.Request)
     | exact AuthScheme.verifyOk_of_verify_none _ hbrowser
     | exact AuthScheme.verifyOk_of_verify_none _ hapi
 
-/-- **No route shadowing in Rookery (`Rookery.router_routesDisjoint`)**: no two endpoints across
+/-- **No route shadowing in Rookery (`Rookery.Web.router_routesDisjoint`)**: no two endpoints across
 Rookery's browser and `/api` sub-routers share a name or match the same HTTP method and URL path. -/
 theorem router_routesDisjoint (s : Web.Settings) :
     (Web.router s).routesDisjoint = true := rfl
@@ -66,7 +66,7 @@ private theorem browserAuth_cookie (s : Web.Settings) {req : Http.Request}
   exact ⟨_, rfl⟩
 
 /-- **Every state-changing form needs its origin and its session's token
-(`Rookery.router_enforces_csrf`).** A request of a mutating method to any of the browser's routes
+(`Rookery.Web.router_enforces_csrf`).** A request of a mutating method to any of the browser's routes
 (none under `/api`) is answered before the database, the password work or any outside call when
 it is not of the page's origin (`Request.sameOrigin`), or when its cookie names a session and the
 form token it supplies is not that session's (`Auth.checkForm`), or it supplies none. No route is
@@ -101,7 +101,7 @@ theorem router_enforces_csrf (s : Web.Settings) (req : Http.Request)
   · have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
     simp [Web.apiSubRouter, hnotApi] at hpre
 
-/-! ## Principal → command write authorization (`Rookery.api_commands_as_caller`) -/
+/-! ## Principal → command write authorization (`Rookery.Web.api_commands_as_caller`) -/
 
 private theorem apiChange_commandsHold {β : Type} [FromJson β] (what : String)
     (change : β → Seq × Action) (r : Web.BotIn Unit Unit .required) :
@@ -121,7 +121,7 @@ private theorem apiChange_commandsHold {β : Type} [FromJson β] (what : String)
         · exact HandlerM.commandsHold_fail _
         · exact HandlerM.commandsHold_pure _
 
-/-- **A bot commands as itself alone (`Rookery.api_commands_as_caller`).** Each endpoint of the
+/-- **A bot commands as itself alone (`Rookery.Web.api_commands_as_caller`).** Each endpoint of the
 API, run as the bot `a` its scheme lets in, issues every command as `a`: a read issues none, and
 each change names the bot that made it, never one named in its body. Whom the scheme lets in is
 the member its token names (`api_admits_token_member`). -/
@@ -157,7 +157,7 @@ theorem botUserQuery_ok (c : Web.BotClaim) {m : Moment} {db : RookeryDb} {u : We
       exact ⟨h.symm, mem, rfl, hok⟩
     · simp [hm, hp, Except.map, RookeryDb.membersRef_getMap, Option.filter, hok] at h
 
-/-- **A replaced token lets no one in (`Rookery.api_admits_token_member`).** Whoever the API's
+/-- **A replaced token lets no one in (`Rookery.Web.api_admits_token_member`).** Whoever the API's
 scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`),
 is the member and generation the request's token names, and that generation is the member's
 current token: a token made before the newest lets no bot in. -/
@@ -255,7 +255,7 @@ private theorem browser_extract_at (s : Web.Settings) {req : Http.Request}
   obtain ⟨c, _, rfl⟩ := hv
   rfl
 
-/-- **A session logged out lets no one in (`Rookery.browser_session_open`).** Whoever the
+/-- **A session logged out lets no one in (`Rookery.Web.browser_session_open`).** Whoever the
 browser's scheme lets in on any route, by a store that may fail or not answer a read
 (`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time
 the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out,
@@ -332,7 +332,7 @@ private theorem followsQuery_runQuery_congr (viewer : Option Name) (n : Name) (m
     exact DbM.bind_runQuery_congr (TableRef.get_congr RookeryDb.followsRef (v, n) m (h v rfl))
       fun _ _ => rfl
 
-/-- **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).**
+/-- **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.Web.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`,
 `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule
 (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash,
@@ -416,7 +416,7 @@ private theorem timelineQuery_runQuery_congr (config : Config) (n : Name)
     refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
     rw [TableMap.filter_and, TableMap.filter_and, hposts]
 
-/-- **What a member's timeline reads (`Rookery.timeline_confidential`).** The query the home
+/-- **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home
 page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases
 that agree on that session's row and on the member's timeline (`SameTimeline`): their follow rows,
 and the posts of whom they follow and their own. Whatever else differs — `members`, `windows`,
@@ -452,7 +452,7 @@ private theorem api_scheme_alike (s : Web.Settings)
     DbM.runQuery_bind, TableRef.get_runQuery, RookeryDb.membersRef_getMap, hmember raw hraw]
   rfl
 
-/-- **Read confidentiality on `GET /api/timeline` (`Rookery.api_timeline_confidential`).** Across
+/-- **Read confidentiality on `GET /api/timeline` (`Rookery.Web.api_timeline_confidential`).** Across
 any two `Loopback` states serving `Web.router s` alike (`Loopback.Alike`), whose stores may fail or
 not answer a read by one rule (`Loopback.FaultsBy`), whatever else differs, `Loopback.send` answers
 alike if, for the member the request's token names (`AuthScheme.extract`), the databases agree on
@@ -491,7 +491,7 @@ theorem api_timeline_confidential (s : Web.Settings)
     rw [DbM.runQuery_mapError, DbM.runQuery_mapError,
       timelineQuery_runQuery_congr s.config _ cursor? _ (hsee raw hraw).2]
 
-/-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
+/-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.Web.api_profile_confidential`).** As
 `profile_confidential`, for the JSON API: if the two databases agree on whether `slug` has an
 account and on `slug`'s posts, `Loopback.send` answers alike, whatever else differs, every
 `members` row included. -/
@@ -522,4 +522,34 @@ theorem api_profile_confidential (s : Web.Settings)
   rw [DbM.runQuery_mapError, DbM.runQuery_mapError,
     profileQuery_runQuery_congr s.config whom cursor? _ haccount hposts]
 
-end Rookery
+/-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
+request whose path some route serves, but by none of the request's method, is answered `405` at
+once, without a query or a transaction. -/
+theorem router_405_on_wrong_method (s : Web.Settings) (req : Request)
+    (hserved : (router s).allowedMethods req.path ≠ [])
+    (hnot : req.method ∉ (router s).allowedMethods req.path) :
+    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 := by
+  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
+    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
+    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
+  simp [router, Cors.applyOpt]
+
+/-- **A member's home page shows their timeline, live**: run in `Loopback` on any database, the
+home page of a request a session let in, when `watchTimelineQuery` answers that session's
+timeline `posts`, is `HomePage` of exactly those posts, in a region that watches the request's own
+route, with the link to older posts `olderCursor` makes of them. -/
+theorem home_shows (db : RookeryDb) (r : BrowserIn Unit (Option TimelineCursor) .optional)
+    (me : AuthenticatedAs BrowserUser) (hme : r.me = some me) :
+    let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router RookeryDb RookeryError Db.NoCmd)
+      (fun c => nomatch c) db
+    ∀ posts, (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params).runQuery
+        lb.moment db = .ok (some posts) →
+      (lb.runProgram (HandlerM.run (home r))).2.map (·.body) =
+        .ok (page (HomePage (viewer me) posts (some (lb.mint r.request.target (.ofCount lb.commits) []))
+          r.flash ((olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)))).body := by
+  intro lb posts hq
+  simp only [home, hme, lb, HandlerM.run_liveTotal, Loopback.runProgram_watch,
+    Loopback.answer, Loopback.ofSchema, Db.DbM.runQuery_mapError] at hq ⊢
+  simp [hq, Except.mapError, Loopback.evalOffload, Except.map]
+
+end Rookery.Web
