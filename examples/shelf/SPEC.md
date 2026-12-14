@@ -39,10 +39,11 @@ Commands (the top-level write transactions):
 ## 4. Gated theorems (statements, without proofs)
 - `Shelf.commands_isolated`: **A command changes only its own member's uploads.** Any `DbM` transaction of a command leaves every upload of a member it is not made as (`ShelfCmd.MadeAs`) as it was; the sign-in's, made as no one, leaves every upload as it was.
   ```lean
-  ∀ (config : Shelf.Config) {R : Type} (cmd : Shelf.ShelfCmd R) (m : Lanes.Moment) (ids : Nat → Int64)
-    (i : Nat) {db db' : Shelf.ShelfDb} {a : R} {i' : Nat},
+  ∀ (config : Shelf.Config) {R : Type} (cmd : Shelf.ShelfCmd R) (m : Lanes.Moment)
+    (ids : Nat → Int64) (i : Nat) {db db' : Shelf.ShelfDb} {a : R} {i' : Nat},
     Lanes.Db.DbM.run ((Shelf.cmdHandler config).run cmd) m ids i db = Except.ok (a, db', i') →
-      ∀ (k : Shelf.Member × Shelf.FileId), ¬cmd.MadeAs k.fst → db'.uploads.get k = db.uploads.get k
+      ∀ (k : Shelf.Member × Shelf.FileId),
+        ¬cmd.MadeAs k.fst → db'.uploads.get k = db.uploads.get k
   ```
 - `Shelf.Web.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.Web.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of, is the caller, never a member named by the request.
   ```lean
@@ -71,7 +72,8 @@ Commands (the top-level write transactions):
   ```lean
   ∀ {X R D OE : Type} [inst : BEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
     (signIn : Lanes.OAuth.SignIn.Config)
-    (app : Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
+    (app :
+      Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
     app.db = Shelf.ShelfDb.empty →
       (∀ (x : X),
           (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
@@ -86,8 +88,8 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (maxFiles : Shelf.MaxFiles) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     maxFiles.val ≤ db.uploads.size →
-      Lanes.Db.DbM.wpTotal (Shelf.begin maxFiles who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m
-        db
+      Lanes.Db.DbM.wpTotal (Shelf.begin maxFiles who)
+        (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
   ```
 - `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
@@ -97,7 +99,8 @@ Commands (the top-level write transactions):
         (fun a db' ↦
           ∃ id,
             a = Shelf.Begun.form id ∧
-              (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
+              (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType)
+                  (u : Shelf.ShelfDb.uploadsCodec.RowType),
                   db.uploads.get k = some u → u.id ≠ id) ∧
                 db'.uploads.get (who, id) =
                     some
@@ -137,8 +140,8 @@ Commands (the top-level write transactions):
   ∀ (who : Shelf.Member) (file : Shelf.FileId) (head : Shelf.Head) {m : Lanes.Moment}
     {db : Shelf.ShelfDb},
     db.uploads.get (who, file) = none →
-      Lanes.Db.DbM.wpTotal (Shelf.seen who file head) (fun a db' ↦ a = Shelf.Seen.notSeen ∧ db' = db)
-        m db
+      Lanes.Db.DbM.wpTotal (Shelf.seen who file head)
+        (fun a db' ↦ a = Shelf.Seen.notSeen ∧ db' = db) m db
   ```
 - `Shelf.delete_removes`: **A member's upload is taken off the shelf.** A `delete` of an upload the member has commits, answers `deleted`, and removes it, leaving every other upload and the sign-in states as they were.
   ```lean
@@ -232,7 +235,8 @@ Commands (the top-level write transactions):
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed me.user) lb.moment db = Except.ok files ∧
-        (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
+        (lb.runProgram
+              (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
           Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s names me files at_s)).noStore
   ```
 - `Shelf.prunePending_preserves`: **The prune keeps an id one member's, and the shelf at most `maxFiles` uploads**: it only takes uploads off.
@@ -254,8 +258,8 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.pendingPrune_spares`: **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`). Every such run up to an upload's form's expiry and the grace after it (`Config.upload_s`, `Config.prune_grace_s`) leaves the upload as it was, whichever prune it is: an upload begun before its form expired has the grace to reach the store and be listed.
   ```lean
-  ∀ (config : Shelf.Config) {k : Shelf.Member × Shelf.FileId} {u : Shelf.Upload} {db : Shelf.ShelfDb}
-    (m : Lanes.Moment) (begun_ms now_ms : Nat),
+  ∀ (config : Shelf.Config) {k : Shelf.Member × Shelf.FileId} {u : Shelf.Upload}
+    {db : Shelf.ShelfDb} (m : Lanes.Moment) (begun_ms now_ms : Nat),
     db.uploads.get k = some u →
       u.begun_ms = Int64.ofNat begun_ms →
         begun_ms < 2 ^ 63 →
@@ -283,17 +287,20 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.Web.signedIn_refuses`: **An identity that is not a member gets no session**: signing in as one that `admits` does not admit (with `SHELF_MEMBERS` unset, anyone: `admits_nil`) answers `notMember`, which sets no cookie.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity) (arrived_s : Nat),
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity)
+    (arrived_s : Nat),
     Shelf.admits config.members who = false →
       Shelf.Web.signedIn config s who arrived_s = Shelf.Web.notMember ∧
         (Shelf.Web.notMember.headers.all fun h ↦ h.fst != "set-cookie") = true
   ```
 - `Shelf.Web.signedIn_admits`: **A member's sign-in seals the member in the session's cookie**: signing in as an identity `admits` admits sets the session's cookie (`Settings.session`) that seals its member, good for `Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie).
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity) (arrived_s : Nat),
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity)
+    (arrived_s : Nat),
     Shelf.admits config.members who = true →
       ∀ {cookie : Lanes.Http.Cookie},
-        s.session.make s.keys arrived_s config.session_s.val (Shelf.Web.memberOf who) = some cookie →
+        s.session.make s.keys arrived_s config.session_s.val (Shelf.Web.memberOf who) =
+            some cookie →
           Shelf.Web.signedIn config s who arrived_s =
             (Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie cookie
   ```
@@ -301,14 +308,15 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config) (state : String) (expires_ms expires_ms' : Int64) (m m' : Lanes.Moment)
     (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shelf.ShelfDb},
-    Lanes.Db.DbM.run ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms))
-          m ids i db =
+    Lanes.Db.DbM.run
+          ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms)) m
+          ids i db =
         Except.ok (true, db', i') →
       db.oauthStates.contains state = false ∧
         db'.oauthStates.get state = some { state := state, expires_ms := expires_ms } ∧
           Lanes.Db.DbM.run
-              ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms')) m'
-              ids' i₂ db' =
+              ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms'))
+              m' ids' i₂ db' =
             Except.ok (false, db', i₂)
   ```
 - `Shelf.domain_needs_attestation`: **A domain entry trusts only the domain's own accounts**: it admits an address only at that domain, and only from an account its provider says the domain administers (`hostedDomain`), so a personal account that kept a verified work address is not admitted, nor is any account of a provider that attests no domain.

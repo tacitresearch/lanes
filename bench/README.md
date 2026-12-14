@@ -44,9 +44,8 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - `go-db-read-pipe`, `go-db-write-pipe`: `-exec` with fewer round trips.
 - `go-db-read-begin`, `go-db-write-begin`: `go-db-*` with `BEGIN` sent with the first statement.
   These match Lanes' driver round trips and prepared statements (2 round trips a read and 3 a
-  write), except that `go/db/main.go` runs `BEGIN ISOLATION LEVEL SERIALIZABLE` (read-write) for
-  both reads and writes, whereas `lanes-db-read` uses read-only `QueryM` and runs
-  `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. `pg_stat_statements` does not count a `BEGIN`
+  write). Both run reads as `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY` and writes as
+  `BEGIN ISOLATION LEVEL SERIALIZABLE`. `pg_stat_statements` does not count a `BEGIN`
   that pgx runs as a prepared statement in a batch, so these rows show 2.00 and 3.00 statements
   and no attempts; the transaction is open and serializable all the same.
 
@@ -72,8 +71,8 @@ What the Lanes servers are given:
 - `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it from the
   environment.
 - The database application uses `QueryM` for `.read` (`LanesDb.lean`), so `lanes-db-read` and
-  `lanes-db-read-live` run `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY` (whereas `go/db/main.go`
-  uses read-write `SERIALIZABLE` transactions for both reads and writes). It has no `counts` and
+  `lanes-db-read-live` run `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`, as `go/db/main.go`
+  does for its reads. It has no `counts` and
   no access log.
 - `lanes*` run whatever `Lanes.Http.serve` is on the commit
   measured.
@@ -192,6 +191,34 @@ jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no res
 
 The warm machine is a c7a.16xlarge (64 vCPUs); unless noted otherwise (as in the 2-vCPU devbox
 runs below), each result is three runs of 10 s after a 1 s warm-up, medians.
+
+### v0.1 on 32 cores, with Go's reads `READ ONLY`
+
+c7a.16xlarge (AMD EPYC 9R14, 64 vCPUs), idle, 2026-12-14, run 49307028914 (commit
+`7a9cb0fb861c`, `main` and Go's reads begun `READ ONLY`). The server is pinned to CPUs 0 to 31,
+the load generator to 32 to 47 and PostgreSQL 16.15 to 48 to 63. Go 1.24.0. Three runs of 10 s,
+medians, `POOL` 64, `WAITING` 8,192. No run was disturbed.
+
+Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
+
+| server | requests a second | server CPU µs/req | PostgreSQL CPU µs/req | peak RSS MB |
+| --- | --- | ---: | ---: | ---: |
+| `go` | 136,821 / 414,423 / 639,015 | 51.2 | | 36 |
+| `std` | 6,960 / 7,059 / 6,833 | 2,384.7 | | 51 |
+| `std-unlimited` | 6,910 / 7,014 / 6,707 | 2,408.3 | | 49 |
+| `lanes-par` | 752,286 / 1,202,323 / 1,194,777 | 26.5 | | 61 |
+| `lanes-handler` | 428,540 / 500,905 / 496,639 | 63.8 | | 68 |
+| `go-db-read-begin` | 116,241 / 156,430 / 186,805 | 162.6 | 48.8 | 37 |
+| `lanes-db-read` | 220,474 / 249,754 / 246,938 | 125.4 | 53.2 | 74 |
+| `go-db-write-begin` | 31,989 / 32,632 / 32,277 | 223.1 | 125.3 | 39 |
+| `lanes-db-write` | 31,354 / 32,515 / 31,904 | 168.2 | 133.7 | 74 |
+
+- Read-only reads raised `go-db-read-begin` from 141,420 to 156,430 a second at 256 connections.
+- `lanes-handler` and `lanes-par` hold their rate from 256 to 1,024 connections with the
+  server's 32 cores busy (31.9 and 32.0 cores). `go` uses 21.2 cores at 256 and 26.2 at 1,024,
+  and passes `lanes-handler` at 1,024.
+- `std`'s limit of 100 requests a connection costs nothing measurable: `std-unlimited` serves
+  the same rate with no reconnects.
 
 ### v0.1 on 32 cores, before and after the deadline heap stopped copying
 
