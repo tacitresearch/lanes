@@ -47,6 +47,25 @@ Read once at start by `setup`, from the process's environment and `.env`, where 
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
 
+## What a run needs
+
+- **A provider to sign in with.** Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or the
+  `GITHUB_` pair, for an OAuth app whose redirect URL is `<origin>/sign-in/<provider>/callback`
+  (`google` or `github`). With neither, the shelf starts and its page offers no way in.
+- **A bucket whose CORS rule takes the shelf's uploads.** `upload.js` posts the upload form to S3
+  with `fetch`, from the shelf's origin. Without a rule like this one, with your origin, the
+  browser refuses S3's answer and the page says `Failed to fetch`:
+
+  ```json
+  [{ "AllowedOrigins": ["https://shelf.example"], "AllowedMethods": ["POST"], "AllowedHeaders": ["*"] }]
+  ```
+
+  Downloads are links the browser follows, which need no rule.
+- **S3 over HTTPS.** The endpoint is `S3_HOST` on port 443, with the bucket in the host name; no
+  variable names another port, plain HTTP or the bucket in the path. The fake provider and the fake
+  S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`) run inside `lake test`
+  only.
+
 ## What is proved and checked
 
 - **Proved (`Proofs/Domain.lean`, `Proofs/Axioms.lean`):**
