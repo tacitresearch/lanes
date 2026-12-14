@@ -110,8 +110,9 @@ def liveTests : IO (List (String × Bool)) := do
             && themed.status == 303 && home1.status == 200 && inTheme home1 .dark
             && css.status == 200 && ready.status == 200))
         finally Lanes.block srv.stop } []
+  let servedOk ← served.get
   return [("site live: App.run starts on Db.Choice.none with no arguments, and its theme cookie works",
-    exit == 0 && (← served.get) == some true)]
+    exit == 0 && servedOk == some true)]
 
 /-- `--export` writes each file of `Web.exportTargets` into a new directory, with the bytes
 `exportRouter` serves at its path, and refuses a directory that is not empty. -/
