@@ -198,8 +198,7 @@ def formTests : List (String × Bool) :=
             hx-params=\"not token,_method\" data-lanes-csrf-field=\"token\">\
             <input type=\"hidden\" name=\"token\" value=\"tok\">\
             <input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
-        && occurrences ((String.fromUTF8? Hx.script.body).getD "") "getAttribute('data-lanes-csrf-field')" == 1
-        && occurrences ((String.fromUTF8? Hx.script.body).getD "") "namedItem('csrf')" == 0),
+        && occurrences ((String.fromUTF8? Hx.script.body).getD "") "getAttribute('data-lanes-csrf-field') || 'csrf'" == 1),
     ("csrf, Form: a sub-router's own header name is rendered for Hx.script beside the field, and the default one is not",
       (Form Routes.save (csrf := .token "tok") (csrfHeader := "X-XSRF-Token")).render
           == "<form method=\"post\" action=\"/save\" data-lanes-csrf-field=\"csrf\" \
@@ -260,7 +259,7 @@ def pageTests : List (String × Bool) :=
         && occurrences js "htmx.config.allowEval = false;" == 1
         && occurrences js "htmx.config.responseHandling.unshift({ code: '422', swap: true });" == 1
         && occurrences js "htmx.config.allowScriptTags = false;" == 1
-        && occurrences js "var name = form && form.getAttribute('data-lanes-csrf-field');" == 1
+        && occurrences js "var name = form && (form.getAttribute('data-lanes-csrf-field') || 'csrf');" == 1
         && occurrences js "var field = name && form.elements.namedItem(name);" == 1
         && occurrences js "var token = meta ? meta.content : field && field.value;" == 1
         && occurrences js "var header = meta ? meta.getAttribute('data-header') : form && form.getAttribute('data-lanes-csrf-header');" == 1

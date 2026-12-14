@@ -75,8 +75,8 @@ def seededDb : RookeryDb :=
   seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000)
     (seed (signUpTxn Rookery.Check.config "ann" stored false))
 
-def liveAt (at_ms : Nat) (cookie : String := cookieOf ann 7) : Http.Request :=
-  getPage Routes.timelineLive () none (some cookie) (arrived_ms := at_ms)
+def timelineAt (at_ms : Nat) (cookie : String := cookieOf ann 7) : Http.Request :=
+  getPage Routes.timeline () none (some cookie) (arrived_ms := at_ms)
 
 /-- A bot's change numbered `seq`. -/
 def change (seq : Int64) (text : Option Body := none) (id : Option Int64 := none) : Json :=
@@ -96,19 +96,21 @@ def tests : List (String × Bool) :=
   let (_, homeNoFlash) := lb4.send (getPage Routes.home () none annCk)
   let (_, htmxPosted) := lb4.send
     (webPost Routes.post [("body", "htmx post"), ("csrf", csrf)] annCk [("hx-request", "true")])
-  -- Timeline and live timeline routes: read-only, leave DB untouched
+  -- The timeline route and the home page read and leave the DB untouched; a page of older posts
+  -- is live on itself, its cursor kept.
   let (lbTl, tlResp) := lb4.send (getPage Routes.timeline () none annCk)
-  let (lbLive, liveResp) := lb4.send (liveAt (1500 * 1000))
-  -- Expiry & idle checks on live timeline
+  let (lbOlder, olderHome) := lb4.send
+    (getPage Routes.home () (some { posted_s := 1500, id := 9 }) annCk)
+  -- Expiry & idle checks on the timeline
   let shortSettings : Settings := { settings with session_s := 100 }
   let shortCk := sessionToken shortSettings ann 7 1000
   let lbShort := mkLoopback seededDb (now_ms := 1050 * 1000) (s := shortSettings)
   let expires_s := 1000 + shortSettings.session_s
-  let (_, liveBeforeExp) := lbShort.send (liveAt ((expires_s - 1) * 1000 + 999) shortCk)
-  let (_, liveAtExp) := lbShort.send (liveAt (expires_s * 1000) shortCk)
+  let (_, liveBeforeExp) := lbShort.send (timelineAt ((expires_s - 1) * 1000 + 999) shortCk)
+  let (_, liveAtExp) := lbShort.send (timelineAt (expires_s * 1000) shortCk)
   let ends_s := 1000 + Rookery.Check.config.idle_s
-  let (_, liveBeforeIdle) := lb0.send (liveAt ((ends_s - 1) * 1000))
-  let (_, liveAtIdle) := lb0.send (liveAt (ends_s * 1000))
+  let (_, liveBeforeIdle) := lb0.send (timelineAt ((ends_s - 1) * 1000))
+  let (_, liveAtIdle) := lb0.send (timelineAt (ends_s * 1000))
   -- End-to-end browser signup + PRG flash + login + token + API idempotency + keyset pagination
   let lbFresh := mkLoopback RookeryDb.empty (now_ms := 2000 * 1000)
   let (lbS1, signUpResp) := lbFresh.send
@@ -177,7 +179,7 @@ def tests : List (String × Bool) :=
         && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
         && (Db.Migration.sqliteFiles migrations).map (·.1) == ["0001_initial"]),
     ("loopback: GET / full-SSRs timeline with live region and security headers; static CSS has ETag",
-      homeLoggedIn.status == 200 && contains homeLoggedIn.body "data-lanes-live=\"/timeline/live\""
+      homeLoggedIn.status == 200 && contains homeLoggedIn.body "<div id=\"timeline\" data-lanes-live=\"/\""
         && homeLoggedIn.header? "x-content-type-options" == some "nosniff"
         && css.status == 200 && (css.header? "etag").isSome),
     ("loopback: browser POST /post uses PRG 303 redirect + Flash cookie, rendered once then cleared",
@@ -189,14 +191,14 @@ def tests : List (String × Bool) :=
         && !contains homeNoFlash.body "class=\"flash\""),
     ("loopback: HTMX POST /post still returns an HTML fragment",
       htmxPosted.status == 200 && contains htmxPosted.body "Posted #"),
-    ("loopback: GET /timeline and GET /timeline/live are read-only and leave the DB untouched",
+    ("loopback: GET /timeline and a page of older posts are read-only, and the page's timeline is live on that page, its cursor kept",
       tlResp.status == 200 && lbTl.commits == lb4.commits
         && contains tlResp.body "hello" && lbTl.db == lb4.db
-        && liveResp.status == 200 && lbLive.commits == lb4.commits
-        && contains liveResp.body "hello" && lbLive.db == lb4.db),
-    ("loopback: live timeline refuses at token expiry (303) and accepts 1 ms before",
+        && olderHome.status == 200 && lbOlder.commits == lb4.commits && lbOlder.db == lb4.db
+        && contains olderHome.body "data-lanes-live=\"/?before_s=1500&amp;before_id=9\""),
+    ("loopback: the timeline refuses at token expiry (303) and accepts 1 ms before",
       liveBeforeExp.status == 200 && liveAtExp.status == 303),
-    ("loopback: live timeline refuses past session idle lifetime (303) and accepts before",
+    ("loopback: the timeline refuses past session idle lifetime (303) and accepts before",
       liveBeforeIdle.status == 200 && liveAtIdle.status == 303),
     ("loopback: PRG signup + flash + login + token + API post/retry/reused/stale + keyset pagination",
       signUpResp.status == 303 && contains loginWithFlash.body "Signed up. Log in."

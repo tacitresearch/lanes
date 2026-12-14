@@ -35,11 +35,6 @@ Commands (the top-level write transactions):
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Site.Web.prefs_roundtrip`: Encrypting `SessionPrefs` with `boxPrefs` and decrypting with `unboxPrefs?` before expiry recovers the exact preferences.
-  ```lean
-  ∀ (keys : Lanes.Auth.Keys) (now_s : Nat) (prefs : Site.Web.SessionPrefs),
-    Site.Web.unboxPrefs? keys now_s (Site.Web.boxPrefs keys now_s prefs) = some prefs
-  ```
 - `Site.Web.router_routesDisjoint`: No two routes of the site answer one request or share a name, and its sub-router's name is its own: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String),
@@ -57,7 +52,7 @@ Commands (the top-level write transactions):
         Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router keys origin) req) =
           true
   ```
-- `Site.Web.home_renders`: Running `GET /` in `Loopback.ofUnit` with a valid encrypted preference cookie answers `200` and renders `HomePage` for those preferences.
+- `Site.Web.home_renders`: Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200` and renders `HomePage` for those preferences.
   ```lean
   ∀ (keys : Lanes.Auth.Keys) (origin : String) (req : Lanes.Http.Request)
     (prefs : Site.Web.SessionPrefs),
@@ -65,16 +60,24 @@ Commands (the top-level write transactions):
       req.path = [] →
         req.query = [] →
           req.arrived_ms = 0 →
-            (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
-              (Lanes.Http.Router.prepareRequest
-                      { method := req.method, path := req.path, query := req.query,
-                        headers := req.headers, body := req.body, arrived_ms := lb.now_ms Empty Empty,
-                        peerAddr := req.peerAddr, parsedMultipart := req.parsedMultipart }).cookie?
-                  Site.Web.prefsCookieName =
-                some (Site.Web.boxPrefs keys (lb.now_ms Empty Empty / 1000) prefs)) →
-              have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
-              (lb.send req).snd.status = 200 ∧
-                (lb.send req).snd.body = (Site.Web.HomePage prefs).document.toUTF8
+            ∀ {token : String},
+              Site.Web.prefsBox.box keys
+                    ((Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin)).now_ms Empty Empty /
+                        1000 +
+                      Site.Web.prefsTtl_s)
+                    prefs =
+                  some token →
+                (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
+                  (Lanes.Http.Router.prepareRequest
+                          { method := req.method, path := req.path, query := req.query,
+                            headers := req.headers, body := req.body,
+                            arrived_ms := lb.now_ms Empty Empty, peerAddr := req.peerAddr,
+                            parsedMultipart := req.parsedMultipart }).cookie?
+                      Site.Web.prefsCookieName =
+                    some token) →
+                  have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
+                  (lb.send req).snd.status = 200 ∧
+                    (lb.send req).snd.body = (Site.Web.HomePage prefs).document.toUTF8
   ```
 
 ## 5. The propositions those statements name

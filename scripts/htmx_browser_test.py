@@ -13,7 +13,8 @@
 5. An htmx `DELETE` form as `Form` renders it, on a page with no meta tag: the request's URL has
    neither hidden field, and its token is in the header, read from the field the form's
    `data-lanes-csrf-field` names: `csrf`, or another name (`Form`'s `csrfField`), in the header
-   `data-lanes-csrf-header` names when it names one (`Form`'s `csrfHeader`).
+   `data-lanes-csrf-header` names when it names one (`Form`'s `csrfHeader`); in a hand-written
+   form that names no field, an `Hx.request` button's request carries the form's `csrf` field.
 
 Usage:
     python3 scripts/htmx_browser_test.py [path/to/counter-binary]
@@ -22,6 +23,7 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -39,6 +41,7 @@ def start_counter(binary):
     proc = subprocess.Popen(
         [binary, "--memory", str(pick_free_port())],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+        cwd=tempfile.mkdtemp(),  # no `.env` but the test's
     )
     deadline = time.monotonic() + 15.0
     line = ""
@@ -149,9 +152,14 @@ def main():
                     + ' hx-params="not token,_method" hx-swap="none">'
                     + '<input type="hidden" name="token" value="token-of-another-field">'
                     + '<input type="hidden" name="_method" value="DELETE">'
-                    + '<button type="submit">Remove</button></form>');
+                    + '<button type="submit">Remove</button></form>'
+                    + '<form id="by-hand" method="post" action="/increment">'
+                    + '<input type="hidden" name="csrf" value="token-of-a-form-by-hand">'
+                    + '<button type="button" hx-delete="/increment" hx-params="not csrf" hx-swap="none">'
+                    + 'Remove</button></form>');
                   htmx.process(document.getElementById('remove'));
                   htmx.process(document.getElementById('remove-token'));
+                  htmx.process(document.getElementById('by-hand'));
                 }""")
                 with page.expect_response(lambda r: r.request.method == "DELETE"):
                     page.click("#remove button")
@@ -169,6 +177,12 @@ def main():
                 named = deletes[1].all_headers()
                 check(named.get("x-xsrf-token") == "token-of-another-field" and "x-csrf-token" not in named,
                       f"the token of the field the form names in the header it names: {named}")
+                with page.expect_response(lambda r: r.request.method == "DELETE"):
+                    page.click("#by-hand button")
+                check(len(deletes) == 3, f"three DELETEs, got {len(deletes)}")
+                byHand = deletes[2].all_headers()
+                check(byHand.get("x-csrf-token") == "token-of-a-form-by-hand",
+                      f"the csrf field of a form that names none in the header: {byHand}")
                 check(page.evaluate("window.__sameDocument === true"), "the page was not loaded again")
                 # The browser logs the 422, and the 405 `counter` answers a DELETE; nothing else is an error.
                 unexpected = [e for e in errors if "422" not in e and "405" not in e]

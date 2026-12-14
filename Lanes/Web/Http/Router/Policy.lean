@@ -853,22 +853,24 @@ theorem commandsHold_call (request : C) (deadline_ms : Nat) :
     RouteM.CommandsHold Allowed (run (call request deadline_ms : HandlerM.Of S E Cmd C A _)) :=
   fun _ => trivial
 
-theorem commandsHold_live {β : Type} (q : QueryM S E β) (topic : String)
-    {k : Except E β → Option LiveToken → HandlerM.Of S E Cmd C A Response}
-    (hk : ∀ r tok, RouteM.CommandsHold Allowed (run (k r tok))) :
-    RouteM.CommandsHold Allowed (run (live q topic k)) := fun o => by
+theorem commandsHold_live {β : Type} (request : Request) (q : QueryM S E β)
+    {Allowed : ∀ {R : Type}, Db.NoCmd R → Prop}
+    {k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response}
+    (hk : ∀ r, RouteM.CommandsHold Allowed (run (k r))) :
+    RouteM.CommandsHold Allowed (run (live request q k)) := fun o => by
   cases o with
-  | ok a => exact fun tok => RouteM.CommandsHold.map _ (hk _ _)
-  | aborted e => exact hk _ _
+  | ok a => exact fun tok => RouteM.CommandsHold.map _ (hk _)
+  | aborted e => exact hk _
   | failed _ | unknown _ => trivial
 
-theorem commandsHold_liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
-    {k : β → Option LiveToken → HandlerM.Of S E Cmd C A Response}
+theorem commandsHold_liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
+    {Allowed : ∀ {R : Type}, Db.NoCmd R → Prop}
+    {k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response}
     (hk : ∀ a tok, RouteM.CommandsHold Allowed (run (k a tok))) :
-    RouteM.CommandsHold Allowed (run (liveTotal q topic k)) :=
-  commandsHold_live _ topic fun
-    | .ok a, tok => hk a tok
-    | .error _, _ => trivial
+    RouteM.CommandsHold Allowed (run (liveTotal request q k)) :=
+  commandsHold_live request _ fun
+    | .ok (a, tok) => hk a tok
+    | .error _ => trivial
 
 /-- The program an endpoint runs for a handler issues the handler's commands and no other. -/
 theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]

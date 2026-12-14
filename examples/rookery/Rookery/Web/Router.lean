@@ -62,7 +62,9 @@ def prgNotice (ctx : Ctx AppEnv) (target : String) (msg : String)
   if ctx.request.isHtmx then
     fragment (if isError then Error msg else <span>{msg}</span>)
   else
-    Flash.set s.keys s.flash ctx.arrived_s msg (Http.Response.redirect target)
+    -- A notice too long for its cookie is shown in the page answered, not carried by a redirect.
+    (Flash.set s.keys s.flash ctx.arrived_s msg (Http.Response.redirect target)).getD
+      (fragment (if isError then Error msg else <span>{msg}</span>))
 
 def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .posted id => prgNotice ctx (Routes.home.link ()) s!"Posted #{id.toInt}."
@@ -141,8 +143,8 @@ def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
     Except RookeryError Unit → HandlerM RookeryDb RookeryError Cmd Http.Response
   | .ok () =>
     let s := ctx.env.settings
-    return Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in."
-      (Http.Response.redirect (Routes.login.link ()))
+    let to := Http.Response.redirect (Routes.login.link ())
+    return (Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in." to).getD to
   | .error .nameTaken => return page (LoginPage (some (Error "That name is taken.")) csrf) 409
   | .error .accountsFull =>
     return page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
@@ -196,11 +198,11 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
   match r.me with
   | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
   | some me =>
-    HandlerM.live
+    HandlerM.live r.request
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
-      (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer fun
-      | some posts => return page (HomePage me.csrfToken me.user.name posts r.flash tok?)
-      | none =>
+      fun res => res |> orAnswer fun
+      | (some posts, live) => return page (HomePage me.csrfToken me.user.name posts live r.flash)
+      | (none, _) =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
           (cookie r.env.settings "")
 
@@ -209,8 +211,8 @@ def logOut (r : BrowserIn Unit Unit .required) :
   let s := r.env.settings
   (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAnswer fun
     | true =>
-      return Flash.set s.keys s.flash r.arrived_s "Logged out."
-        ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
+      let to := (Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s "")
+      return (Flash.set s.keys s.flash r.arrived_s "Logged out." to).getD to
     | false => return sessionGone s
 
 def newToken (r : BrowserIn Unit Unit .required) :
@@ -254,13 +256,6 @@ def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
     orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
 
-def timelineLive (r : BrowserIn Unit (Option TimelineCursor) .required) :
-    ReadHandlerM RookeryDb RookeryError Http.Response :=
-  HandlerM.live
-    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-    (Routes.timelineLive.link ())
-    fun res _ => res |> orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
-
 def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match Name.ofString? r.captures.text with
@@ -286,7 +281,6 @@ def browserSubRouter (config : Config) (s : Settings) :
       .write "logout" Routes.logOut .required logOut,
       .write "token" Routes.token .required newToken,
       .read "timeline" Routes.timeline .required timelineHandle,
-      .read "timeline-live" Routes.timelineLive .required timelineLive,
       .write "post" Routes.post .required (act bodyForm),
       .write "delete" Routes.delete .required (act deleteForm),
       .write "follow" Routes.follow .required (act (nameForm .follow)),

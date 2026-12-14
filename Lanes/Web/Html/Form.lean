@@ -422,8 +422,10 @@ template. It is the one way to write a form that targets a route.
   URL, so an htmx `DELETE` form also has `hx-params`, which keeps the token and `_method` fields
   out of htmx's request; `Hx.script` sends the token in a header, read from the field that the
   form's `data-lanes-csrf-field` names (`csrfField`), which a form with a token renders, so an
-  `Hx.request` element in a form without `htmx` sends it too; the header is `csrfHeader`, the
-  sub-router's `AuthScheme.csrfHeader` when that is not the default (`data-lanes-csrf-header`). -/
+  `Hx.request` element in a form without `htmx` sends it too. The header is `csrfHeader`
+  (`data-lanes-csrf-header` when it is not the default). The caller passes the sub-router's
+  `AuthScheme.csrfField` and `csrfHeader`: nothing derives or checks them, and a name that does not
+  match the sub-router's is refused `403` there. -/
 def Form {α β : Type} (route : Route α β) (path : α := by exact ())
     (csrf : Form.Csrf.For route := by
       first

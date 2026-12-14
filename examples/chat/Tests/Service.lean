@@ -13,7 +13,7 @@ open Lanes Lanes.Db Lanes.Check Chat
 inductive Ask where
   | say (text : String)
   | lines
-  /-- A window's fetch of the lines it shows live. -/
+  /-- A window's fetch of the page whose lines it shows live. -/
   | watch (window : Nat)
   deriving DecidableEq, Hashable, Repr
 
@@ -28,7 +28,8 @@ def formHeaders : List (String × String) :=
 
 def Ask.request : Ask → Http.Request
   | .say text => Web.Routes.say.request () () formHeaders (Http.encodeForm [("line", text)]).toUTF8
-  | .lines | .watch _ => Web.Routes.lines.request () none
+  | .lines => Web.Routes.lines.request () none
+  | .watch _ => Web.Routes.home.request () ()
 
 def twoLines : String := "a\nb"
 def tooLong : String := String.ofList (List.replicate (line_max + 1) 'x')

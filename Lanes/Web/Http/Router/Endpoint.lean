@@ -188,7 +188,10 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
       | .error e => .done (.response e.response)
       | .ok _ =>
         let r : In U Env α β access := { ctx with captures := a, params := b, me := cap }
-        ((HandlerM.run (onConnect r)).mapCmd (fun c => nomatch c)).map fun
+        -- A fault is answered as of the request, as `HandlerM.answerAfter` answers one: after a
+        -- step that took effect (an outside call), `504`.
+        HandlerM.bindFrom .clean ((HandlerM.run (onConnect r)).mapCmd (fun c => nomatch c)) fun e x =>
+          .done <| match x with
           | .ok (.reject resp) => .response resp
           | .ok (.accept init initialSend protocol) =>
             .ws {
@@ -199,7 +202,7 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
               config
               onMessage := onMessage r
               watch := watch.map fun w => w r }
-          | .error fault => .response (fault.response formatErr ctx.request)
+          | .error fault => .response ((fault.after e).response formatErr ctx.request)
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))
   fitsPattern req hm := route.fits_match? req (by simpa using hm)

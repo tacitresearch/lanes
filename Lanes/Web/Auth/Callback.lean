@@ -306,8 +306,10 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
           | none => return Http.Response.text "not found\n" 404
           | some (p, c) => do
             let seed ← Http.HandlerM.randomBytes 32
-            let (url, ticket) := OAuth.begin cfg.settings cfg.key p c r.request.arrived_ms seed.val
-            return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket,
+            match OAuth.begin cfg.settings cfg.key p c r.request.arrived_ms seed.val with
+            | some (url, ticket) =>
+              return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket
+            | none => return Http.Response.text "sign-in cookie too large\n" 500,
       Http.Endpoint.writeGet s!"{name}.callback"
         (callbackRoute []) .anon (policy := policy)
         fun r => do
