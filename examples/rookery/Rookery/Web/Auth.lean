@@ -55,9 +55,11 @@ def delete : Route Unit := .post (.seg "delete")
 def follow : Route Unit := .post (.seg "follow")
 /-- Stop following a member. -/
 def unfollow : Route Unit := .post (.seg "unfollow")
-/-- A member's profile and posts, a page at a time. -/
-def profile : Route Slug (Option TimelineCursor) :=
-  (Route.get ("u" /> .slug)).params cursorQuery
+/-- A member's profile and posts, a page at a time: `/u/<name>`. A segment that is no name
+matches no route, so it is answered `404` before a handler runs. -/
+def profile : Route Name (Option TimelineCursor) :=
+  (Route.get ("u" /> Path.slug.refine Name.ofSlug? Name.slug Name.ofSlug?_slug
+    Name.slug_of_ofSlug?)).params cursorQuery
 /-- A bot's timeline, a page at a time: the API's alone. -/
 def timeline : Route Unit (Option TimelineCursor) :=
   (Route.get (.seg "timeline")).params cursorQuery
@@ -174,7 +176,7 @@ def browserAuth (s : Settings) :
 earlier one, on every route of the API. -/
 def botUserQuery (c : BotClaim) : QueryM RookeryDb Empty (Option BotUser) :=
   (·.map fun _ => { name := c.name, generation := c.generation }) <$>
-    bearerQuery c.name.val c.generation
+    bearerQuery c.name c.generation
 
 /-- The bots' tokens: a bearer token that opens names a member and a generation, and the member's
 row decides whether it is still their token (`botUserQuery`). -/
@@ -193,13 +195,13 @@ a wrong password. That says nothing a stranger cannot learn already: every accou
 profile, and `GET /u/<name>` answers `404` for a name no one has. An application whose names are
 private would check a fixed hash here, so that both take as long. -/
 def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (password : String)
-    (stored : Option String) : Checked :=
-  match stored, stored >>= Auth.Stored.read? with
-  | some hash, some st =>
-    match s.password.verify password st with
+    (stored : Option PasswordHash) : Checked :=
+  match stored with
+  | none => .wrong none
+  | some hash =>
+    match s.password.verify password ((Auth.Stored.read? hash.val).get hash.property) with
     | .wrong => .wrong stored
     | .ok => .right hash none
-    | .rehash => .right hash ((s.password.hash salt h password).map Auth.Phc.encode)
-  | _, _ => .wrong stored
+    | .rehash => .right hash ((s.password.hash salt h password).map PasswordHash.ofPhc)
 
 end Rookery.Web

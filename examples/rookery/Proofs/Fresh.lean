@@ -15,75 +15,66 @@ that no stored row of its kind holds, with the result and rows stated. A drawn i
 holds aborts `.idCollision`, so `DbM.wpTotal`, which is for every id, holds of none of these on a
 database with such rows; that the store draws no such id is assumed, not proved (`TRUST.md`). -/
 
-/-- The rate-limit window a post by `n` at `at_s` counts in, as `postTxn` reads it: its start and
-the posts counted so far. A window that has run out, or none stored, starts a new one at `at_s`. -/
-def windowAt (at_s : Int64) (n : String) (db : RookeryDb) : Int64 × Nat :=
-  let w := (db.windows.get n).getD { name := n, start_s := at_s, count := 0 }
-  if w.start_s.toInt + config.window_s ≤ at_s.toInt then (at_s, 0) else (w.start_s, w.count.toInt.toNat)
-
-/-- `n`'s rate-limit window once a post at `at_s` is counted in it. -/
-def windowAfter (at_s : Int64) (n : String) (db : RookeryDb) : Window :=
-  { name := n, start_s := (windowAt config at_s n db).1,
-    count := Int64.ofNat ((windowAt config at_s n db).2 + 1) }
-
-/-- A member under the rate limit who posts under an id none of `n`'s posts holds stores the post
-and counts it in the window. -/
-private theorem postTxn_commits (at_s : Int64) (n body : String) (m : Moment) {db : RookeryDb}
-    (hme : (db.members.get n).isSome = true)
-    (hunder : (windowAt config at_s n db).2 < config.maxPerWindow.toInt.toNat) :
+/-- A member whose window takes one more post (`Window.step`), who posts under an id none of
+`n`'s posts holds, stores the post and the window counting it. -/
+private theorem postTxn_commits (at_s : Int64) (n : Name) (body : Body) (m : Moment) {db : RookeryDb}
+    {w : Window} (hme : (db.members.get n).isSome = true)
+    (hstep : Window.step config n at_s (db.windows.get n) = some w) :
     (postTxn config at_s n body).wpTotalFresh (fun id d => d.posts.get (n, id) = none)
       (fun reply db' => ∃ id, reply = .posted id ∧ db.posts.get (n, id) = none ∧ db' =
         { db with posts := db.posts.upsert (n, id) { author := n, id, body, posted_s := at_s },
-                  windows := db.windows.upsert n (windowAfter config at_s n db) }) m db := by
+                  windows := db.windows.upsert n w }) m db := by
   obtain ⟨me, hme⟩ := Option.isSome_iff_exists.mp hme
+  have hwn : w.name = n := (Window.step_some hstep).1
   unfold postTxn
-  db_wp [hme]
-  refine ⟨(fun hc => nomatch hc), fun _ => ⟨fun hc => absurd hc (Nat.not_le.mpr hunder),
-    fun _ id hfree => ?_⟩⟩
-  simp only [TableMap.insert_of_get_none hfree, not_true_eq_false,
+  db_wp [hme, hstep]
+  refine ⟨fun hc => by simp at hc, fun _ id hfree => ?_⟩
+  simp only [TableMap.insert_of_get_none hfree, hwn, not_true_eq_false,
     false_imp_iff, and_true, true_imp_iff]
   exact ⟨id, rfl, hfree, rfl⟩
 
 /-- **A signed-in member's post under the rate limit is stored under their account.** On any
-database where `n` has an open session and fewer than `maxPerWindow` posts counted in the window
-`windowAt` reads, the action commits `.posted id` for every drawn id none of `n`'s posts holds
-(`DbM.wpTotalFresh`), with the post under `(n, id)` and the window counting it (`windowAfter`); only
-those two rows and the session's time of last use change. -/
-theorem webAct_post_commits (at_s : Int64) (n : String) (sid : Int64) (body : Body) (m : Moment)
-    {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) (hme : (db.members.get n).isSome = true)
-    (hunder : (windowAt config at_s n db).2 < config.maxPerWindow.toInt.toNat) :
+database where `n` has an open session and a window that takes one more post (`Window.step`
+counts it in `w`), the action commits `.posted id` for every drawn id none of `n`'s posts holds
+(`DbM.wpTotalFresh`), with the post under `(n, id)` and the window `w`; only those two rows and the
+session's time of last use change. -/
+theorem webAct_post_commits (at_s : Int64) (n : Name) (sid : Int64) (body : Body) (m : Moment)
+    {db : RookeryDb} {w : Window} (hopen : SessionOpen config at_s n sid db)
+    (hme : (db.members.get n).isSome = true)
+    (hstep : Window.step config n at_s (db.windows.get n) = some w) :
     (webActTxn config at_s n sid (.post body)).wpTotalFresh (fun id d => d.posts.get (n, id) = none)
       (fun reply db' => ∃ id,
-        reply = some (.posted id) ∧
+        reply = .open (.posted id) ∧
         db.posts.get (n, id) = none ∧
-        db'.posts.get (n, id) = some { author := n, id, body := body.val, posted_s := at_s } ∧
+        db'.posts.get (n, id) = some { author := n, id, body, posted_s := at_s } ∧
         (∀ k, k ≠ (n, id) → db'.posts.get k = db.posts.get k) ∧
-        db'.windows.get n = some (windowAfter config at_s n db) ∧
+        db'.windows.get n = some w ∧
         (∀ k, k ≠ n → db'.windows.get k = db.windows.get k) ∧
         (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
         { db' with posts := db.posts, windows := db.windows, sessions := db.sessions } = db) m db := by
-  refine webActTxn_open_under config _ at_s n sid _ m hopen _ fun s hs => ?_
-  refine DbM.wpTotalFresh_mono (postTxn_commits config at_s n body.val m (db := { db with sessions := s })
-    hme hunder) (fun _ _ h => h) fun a db' ⟨id, ha, hfree, hdb⟩ => ⟨id, ?_⟩
+  refine withSession_open_under config _ at_s n sid _ m hopen _ fun s hs => ?_
+  refine DbM.wpTotalFresh_mono (postTxn_commits config at_s n body m (db := { db with sessions := s })
+    hme hstep) (fun _ _ h => h) fun a db' ⟨id, ha, hfree, hdb⟩ => ⟨id, ?_⟩
   subst ha hdb
-  simp +contextual [hs, hfree, windowAfter, windowAt]
+  simp +contextual [Subtype.ext_iff, hs, hfree]
 
-/-- **A bot's post under the rate limit is stored and recorded.** On any database where `n` holds
-the token, `seq` is new and fewer than `maxPerWindow` posts are counted in the window `windowAt`
-reads, the call commits `.posted id` for every drawn id none of `n`'s posts holds
-(`DbM.wpTotalFresh`), with the post under `(n, id)`, the window counting it (`windowAfter`),
-`lastSeq` at `seq` and the reply recorded under `keyOf n seq`. -/
-theorem api_post_commits (at_s : Int64) (n : String) (seq : Int64) (body : Body) (m : Moment)
-    {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
-    (hunder : (windowAt config at_s n db).2 < config.maxPerWindow.toInt.toNat) :
-    (apiTxn config at_s n mem.token seq (.post body)).wpTotalFresh
+/-- **A bot's post under the rate limit is stored and recorded.** On any database where `token`
+is `n`'s current token, `seq` is new and `n`'s window takes one more post (`Window.step` counts it
+in `w`), the call commits `.posted id` for every drawn id none of `n`'s posts holds
+(`DbM.wpTotalFresh`), with the post under `(n, id)`, the window `w`, `lastSeq` at `seq` and the
+reply recorded under `keyOf n seq`. -/
+theorem api_post_commits (at_s : Int64) (n : Name) (token seq : Int64) (body : Body) (m : Moment)
+    {db : RookeryDb} {mem : Member} {w : Window} (hmem : db.members.get n = some mem)
+    (hname : mem.name = n) (htoken : mem.token = some token) (hseq : mem.lastSeq < seq)
+    (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (hstep : Window.step config n at_s (db.windows.get n) = some w) :
+    (apiTxn config at_s n token seq (.post body)).wpTotalFresh
       (fun id d => d.posts.get (n, id) = none) (fun reply db' => ∃ id,
-        reply = .posted id ∧
+        reply = .replied (.posted id) ∧
         db.posts.get (n, id) = none ∧
-        db'.posts.get (n, id) = some { author := n, id, body := body.val, posted_s := at_s } ∧
+        db'.posts.get (n, id) = some { author := n, id, body, posted_s := at_s } ∧
         (∀ k, k ≠ (n, id) → db'.posts.get k = db.posts.get k) ∧
-        db'.windows.get n = some (windowAfter config at_s n db) ∧
+        db'.windows.get n = some w ∧
         (∀ k, k ≠ n → db'.windows.get k = db.windows.get k) ∧
         db'.members.get n = some { mem with lastSeq := seq } ∧
         (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
@@ -93,11 +84,11 @@ theorem api_post_commits (at_s : Int64) (n : String) (seq : Int64) (body : Body)
         (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
         { db' with members := db.members, posts := db.posts, windows := db.windows,
                    apiKeys := db.apiKeys } = db) m db := by
-  refine apiTxn_fresh_under config _ at_s n seq _ m hmem hname htoken hseq hkey _ ?_
-  refine DbM.wpTotalFresh_mono (postTxn_commits config at_s n body.val m (by simp [hmem]) hunder)
+  refine apiTxn_fresh_under config _ at_s n token seq _ m hmem hname htoken hseq hkey _ ?_
+  refine DbM.wpTotalFresh_mono (postTxn_commits config at_s n body m (by simp [hmem]) hstep)
     (fun _ _ h => h) fun a db' ⟨id, ha, hfree, hdb⟩ => ?_
   subst ha hdb
-  exact ⟨rfl, id, by simp +contextual [hmem, hfree]⟩
+  exact ⟨rfl, id, by simp +contextual [Subtype.ext_iff, hmem, hfree]⟩
 
 /-- The sessions table once each of `ss` is closed. -/
 private def closeAll (ss : List Auth.Rows.SessionRow) (t : TableMap Int64 Auth.Rows.SessionRow) :
@@ -133,15 +124,15 @@ private theorem closeAll_commits (fresh : Int64 → RookeryDb → Prop) (ss : Li
 /-- Opening a session on any database, under an id no stored session holds: the session is stored
 under it and then the sessions `closed` are closed. Each of those is one of `n`'s, and there is
 none when `n` held fewer than `maxSessions`. -/
-private theorem openSessionTxn_commits (at_s : Int64) (n : String) (m : Moment) {db : RookeryDb} :
+private theorem openSessionTxn_commits (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} :
     (openSessionTxn config at_s n).wpTotalFresh (fun id d => d.sessions.get id = none)
       (fun sid db' => db.sessions.get sid = none ∧
         ∃ closed : List Auth.Rows.SessionRow,
-          (∀ s ∈ closed, s.user = n ∧ ∃ k, (db.sessions.upsert sid
-            { id := sid, user := n, started_s := at_s, used_s := at_s }).get k = some s) ∧
-          (db.sessions.countWhere (fun s => s.user == n) < config.maxSessions → closed = []) ∧
+          (∀ s ∈ closed, s.user = n.val ∧ ∃ k, (db.sessions.upsert sid
+            { id := sid, user := n.val, started_s := at_s, used_s := at_s }).get k = some s) ∧
+          (db.sessions.countWhere (fun s => s.user == n.val) < config.maxSessions → closed = []) ∧
           db' = { db with sessions := closeAll closed (db.sessions.upsert sid
-            { id := sid, user := n, started_s := at_s, used_s := at_s }) }) m db := by
+            { id := sid, user := n.val, started_s := at_s, used_s := at_s }) }) m db := by
   unfold openSessionTxn Auth.Rows.Sessions.ofUser
   db_wp
   intro id hnone
@@ -151,10 +142,10 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : String) (m : Moment) 
   · obtain ⟨hk, huser⟩ := TableMap.mem_scanInOrder (List.mem_mergeSort.mp (List.mem_of_mem_take hs))
     exact ⟨beq_iff_eq.mp huser, hk⟩
   · have hcount := TableMap.countWhere_upsert_le db.sessions id
-      { id, user := n, started_s := at_s, used_s := at_s } (fun s => s.user == n)
+      { id, user := n.val, started_s := at_s, used_s := at_s } (fun s => s.user == n.val)
     rw [TableMap.countWhere_eq_length_filter] at hcount
-    have hlen : ∀ limit, ((db.sessions.upsert id { id, user := n, started_s := at_s, used_s := at_s }).scanInOrder
-        (fun s => s.user == n) (OrderBy.pk (t := RookeryDb.sessionsRef.codec)).before limit).length ≤
+    have hlen : ∀ limit, ((db.sessions.upsert id { id, user := n.val, started_s := at_s, used_s := at_s }).scanInOrder
+        (fun s => s.user == n.val) (OrderBy.pk (t := RookeryDb.sessionsRef.codec)).before limit).length ≤
         config.maxSessions := fun limit => by
       rw [TableMap.length_scanInOrder, TableMap.countWhere_eq_length_filter]
       split at hcount <;> omega
@@ -163,7 +154,8 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : String) (m : Moment) 
 /-- What `openSessionTxn_commits` leaves of the sessions: none but the stored ones and
 the new one, every other account's, and with room for the new one all of them. -/
 private theorem sessions_after_open {n : String} {sid : Int64} {row : Auth.Rows.SessionRow}
-    {db : RookeryDb} {closed : List Auth.Rows.SessionRow} {limit : Nat} (hkeyed : SessionsKeyed db)
+    {db : RookeryDb} {closed : List Auth.Rows.SessionRow} {limit : Nat}
+    (hkeyed : ∀ k s, db.sessions.get k = some s → s.id = k)
     (hrow : row.id = sid ∧ row.user = n) (hfree : db.sessions.get sid = none)
     (hclosed : ∀ s ∈ closed, s.user = n ∧ ∃ k, (db.sessions.upsert sid row).get k = some s)
     (hroom : db.sessions.countWhere (fun s => s.user == n) < limit → closed = []) :
@@ -210,28 +202,29 @@ appears but the new one, and no other account's is closed. While `n` holds fewer
 closes sessions of `n`'s, oldest by start and then id, and which is **not pinned down**: nothing
 here says the new session is not among them, as it is when `maxSessions = 0` or when `n`'s other
 sessions all began later (a clock set back) or in the same second under greater ids. -/
-theorem logIn_commits (at_s : Int64) (n : String) (rehash : Option String) (m : Moment)
+theorem logIn_commits (at_s : Int64) (n : Name) (rehash : Option PasswordHash) (m : Moment)
     {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (hunlocked : ∀ r, db.failures.get n = some r → Auth.Rows.Failures.isLocked config.failures r at_s = false)
+    (hunlocked : ∀ r, db.failures.get n.val = some r → Auth.Rows.Failures.isLocked config.failures r at_s = false)
     (hkeyed : SessionsKeyed db) :
     (logInTxn config at_s n (.right mem.hash rehash)).wpTotalFresh (fun id d => d.sessions.get id = none)
       (fun res db' =>
         ∃ sid, res = .loggedIn sid at_s ∧
           db.sessions.get sid = none ∧
           (∀ k r, db'.sessions.get k = some r → db.sessions.get k = some r ∨
-            (k = sid ∧ r = { id := sid, user := n, started_s := at_s, used_s := at_s })) ∧
-          (∀ k r, db.sessions.get k = some r → r.user ≠ n → db'.sessions.get k = some r) ∧
-          (db.sessions.countWhere (fun s => s.user == n) < config.maxSessions →
-            db'.sessions.get sid = some { id := sid, user := n, started_s := at_s, used_s := at_s } ∧
+            (k = sid ∧ r = { id := sid, user := n.val, started_s := at_s, used_s := at_s })) ∧
+          (∀ k r, db.sessions.get k = some r → r.user ≠ n.val → db'.sessions.get k = some r) ∧
+          (db.sessions.countWhere (fun s => s.user == n.val) < config.maxSessions →
+            db'.sessions.get sid = some { id := sid, user := n.val, started_s := at_s, used_s := at_s } ∧
             ∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
           db'.members.get n = some { mem with hash := rehash.getD mem.hash } ∧
           (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
-          (∀ k, k ≠ n → db'.failures.get k = db.failures.get k) ∧
+          (∀ k, k ≠ n.val → db'.failures.get k = db.failures.get k) ∧
           { db' with members := db.members, failures := db.failures, sessions := db.sessions } = db) m db := by
   subst hname
-  have hnot : Auth.Rows.Failures.isLocked config.failures (((db.failures.get mem.name).map fun r =>
-      { r with user := mem.name }).getD (Auth.Rows.AttemptsRow.of mem.name {})) at_s = false := by
-    cases hg : db.failures.get mem.name with
+  have hkeyed := (TableMap.everyEntry_iff_get _ _).mp hkeyed
+  have hnot : Auth.Rows.Failures.isLocked config.failures (((db.failures.get mem.name.val).map fun r =>
+      { r with user := mem.name.val }).getD (Auth.Rows.AttemptsRow.of mem.name.val {})) at_s = false := by
+    cases hg : db.failures.get mem.name.val with
     | none => rfl
     | some r => exact hunlocked r hg
   unfold logInTxn memberWithTxn
@@ -244,9 +237,9 @@ theorem logIn_commits (at_s : Int64) (n : String) (rehash : Option String) (m : 
     refine DbM.wpTotalFresh_mono (openSessionTxn_commits config at_s _ m) (fun _ _ h => h)
       (fun sid db' ⟨hfree, closed, hclosed, hroom, hdb⟩ => ?_) <;>
     subst hdb <;>
-    obtain ⟨h1, h2, h3⟩ := sessions_after_open (db := db) (n := mem.name) (limit := config.maxSessions)
-      (row := { id := sid, user := mem.name, started_s := at_s, used_s := at_s })
+    obtain ⟨h1, h2, h3⟩ := sessions_after_open (db := db) (n := mem.name.val) (limit := config.maxSessions)
+      (row := { id := sid, user := mem.name.val, started_s := at_s, used_s := at_s })
       hkeyed ⟨rfl, rfl⟩ hfree hclosed hroom <;>
-    exact ⟨sid, rfl, hfree, h1, h2, h3, by simp +contextual [hmem]⟩
+    exact ⟨sid, rfl, hfree, h1, h2, h3, by simp +contextual [Subtype.ext_iff, hmem]⟩
 
 end Rookery
