@@ -13,7 +13,7 @@ def shown_max : Nat := 50
 
 /-- Why the room does not say a line. -/
 inductive ChatError where
-  /-- Every id is taken: the latest line has the greatest `Int64`, and an id past it would wrap
+  /-- No id is left: the latest line has the greatest `Int64`, and the id after it would wrap
   around to a negative one. -/
   | full
   deriving DecidableEq, Repr
