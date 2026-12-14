@@ -59,7 +59,7 @@ theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
     (begin config who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
   unfold begin count
   db_wp
-  exact fun h => absurd (by simpa [TableMap.countWhere_true] using hfull) h
+  exact fun h => absurd (by simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using hfull) h
 
 /-- **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a
 `begin` either commits, answers the form of the id drawn, which no upload of any member had, so
@@ -78,7 +78,7 @@ theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb
   unfold begin count
   db_wp
   refine ⟨fun h => absurd hroom
-      (Nat.not_lt.mpr (by simpa [TableMap.countWhere_true] using h)),
+      (Nat.not_lt.mpr (by simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using h)),
     fun _ id => ?_⟩
   by_cases hx : db.uploads.existsWhere (uploads.col.id.eq ⟨id⟩).eval = true
   · simp [hx]
@@ -260,7 +260,7 @@ theorem cmd_preserves (config : Config) :
         { owner := who, id := ⟨id⟩, state := .pending, begun_ms := Int64.ofNat m.now_ms } (fun _ => true)
       simp only [TableMap.countWhere_true, ↓reduceIte] at hup
       have hlt : db.uploads.size < config.maxFiles := by
-        simpa [TableMap.countWhere_true] using Nat.lt_of_not_le hroom
+        simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using Nat.lt_of_not_le hroom
       exact Nat.le_trans hup hlt
   case seen who file head =>
     cases head with

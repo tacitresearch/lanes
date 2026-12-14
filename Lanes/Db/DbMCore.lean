@@ -165,7 +165,9 @@ def not {K V : Type} {t : TableCodec K V} (a : WhereClause t) : WhereClause t wh
 
 section Eval
 variable {K V : Type} {t : TableCodec K V} (a b : WhereClause t) (v : V)
-@[simp] theorem true__eval : (true_ : WhereClause t).eval = fun _ => true := rfl
+@[simp] theorem true__eval : (true_ : WhereClause t).eval v = true := rfl
+/-- `true_` as a predicate: every row passes. -/
+theorem true__eval_fun : (true_ : WhereClause t).eval = fun _ => true := rfl
 @[simp] theorem and_eval : (a.and b).eval v = (a.eval v && b.eval v) := rfl
 @[simp] theorem or_eval : (a.or b).eval v = (a.eval v || b.eval v) := rfl
 @[simp] theorem not_eval : a.not.eval v = !(a.eval v) := rfl
