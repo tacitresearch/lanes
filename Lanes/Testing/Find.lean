@@ -207,6 +207,10 @@ def Search.resultAt (s : Search) (b : Bounds) : Testing.Result :=
 /-- The search at its own bounds, as a result of `lake test`. -/
 def Search.result (s : Search) : Testing.Result := (s.run s.bounds).result s.name
 
+/-- The searches at their own bounds, as a step of `Testing.run`: each runs at its turn. -/
+def _root_.Lanes.Testing.Step.searches (searches : List Search) : Testing.Step :=
+  ⟨searches.mapM fun s => return s.result⟩
+
 /-- What `find` was asked: the searches by name (all when none is named), and bounds in place of
 theirs. -/
 structure Asked where

@@ -77,8 +77,8 @@ open Http.Loopback (fetch peek) in
 /-- The room over `Http.Loopback`, in a room that keeps two lines: the page and its assets, a line
 said by a form and by htmx, the lines refused and why, the refusals of the router, and a line said
 past the two the room keeps. -/
-def front : List (String × Bool) :=
-  (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run ChatDb.empty).session do
+def front : IO (List (String × Bool)) :=
+  return (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run ChatDb.empty).session do
     let home0 ← fetch getHome
     let css ← fetch Web.stylesheet.request
     let htmxJs ← fetch Hx.script.request
@@ -171,8 +171,8 @@ def lastRoom : ChatDb :=
 open Http.Loopback (fetch peek) in
 /-- The room over `Http.Loopback` with no id left: a line said by a form and by htmx is refused
 with why, and nothing is stored. -/
-def noIdLeft : List (String × Bool) :=
-  (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run lastRoom).session do
+def noIdLeft : IO (List (String × Bool)) :=
+  return (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run lastRoom).session do
     let plain ← fetch (formPost [("line", "past the last")])
     let htmx ← fetch (htmxPost [("line", "past the last")])
     let stored ← peek fun lb => lb.db.lines.size
@@ -325,12 +325,13 @@ def served : IO (List (String × Bool)) := do
       answers.any (·.1.status == 303)),
     ("chat: Serve.app, as main runs it, shows the line said", answers.any (showsLine ·.2 "served")) ]
 
+/-- The proofs built, then the tests, then the model checks and the searches (D7), each when its
+turn comes. -/
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args Chat.ServiceTests.searches then return ← find
-  Lanes.Testing.report args
-    ([← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms"]]
-      ++ Lanes.Testing.Result.tests (front ++ noIdLeft ++ (← servedInMemory) ++ (← onSqlite)
-        ++ (← onPostgres) ++ (← served))
-      ++ [Chat.ServiceTests.modelCheck, Chat.ServiceTests.refused]
-      ++ Chat.ServiceTests.liveResults
-      ++ Chat.ServiceTests.searches.map (·.result))
+  Lanes.Testing.run args
+    [ .build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms"],
+      .tests [front, noIdLeft, servedInMemory, onSqlite, onPostgres, served],
+      .checks [Chat.ServiceTests.modelCheck, Chat.ServiceTests.refused],
+      .results Chat.ServiceTests.liveResults,
+      .searches Chat.ServiceTests.searches ]

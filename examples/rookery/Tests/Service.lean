@@ -58,14 +58,20 @@ def claims (crashes : Nat) : List (Check.Property St) :=
 def logIns (faults : Service.Faults) : Service.Closed Http.Request RookeryDb RookeryError Nat :=
   service twoSessions start (3000 * 1000) [logIn, logIn] faults [salt]
 
-/-- The model check of `logIns`, against `claims` and `extra`. -/
-def check (faults : Service.Faults := {}) (extra : List (Check.Property St) := []) :=
-  Check.search (Service.model (logIns faults))
-    (claims faults.crashes ++ extra) { states_max := 500000 } Service.Label.kind
+/-- The model check of `setup` against `properties`, as the result `name`. -/
+def checked (name : String) (setup : Service.Closed Http.Request RookeryDb RookeryError Nat)
+    (properties : List (Check.Property St)) : IO Testing.Result := do
+  let r := Check.search (Service.model setup) properties { states_max := 500000 } Service.Label.kind
+  return .check name r (r.render (fun _ => "") reprStr)
+
+/-- The model check of `logIns`, against `claims` and `extra`, as the result `name`. -/
+def check (name : String) (faults : Service.Faults := {}) (extra : List (Check.Property St) := []) :
+    IO Testing.Result :=
+  checked name (logIns faults) (claims faults.crashes ++ extra)
 
 /-- Two log-ins at once, with no fault. -/
-def interleaved :=
-  check {}
+def interleaved : IO Testing.Result :=
+  check "rookery's log-in route, two at once: a stale check opens no session" {}
     [ .sometimes "a log-in checked against a hash stored again since is refused, and opens no session"
         fun s => idle s && answered s 303 == 1 && answered s 503 == 1 && sessions s == 1,
       .sometimes "a log-in that reads the hash after it was stored again is let in" fun s =>
@@ -77,8 +83,9 @@ def interleaved :=
 def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
 /-- Two log-ins at once, with `faults`. -/
-def faulty :=
-  check faults
+def faulty : IO Testing.Result :=
+  check "rookery's log-in route, two at once, with a crash, a failed and an unanswered store call"
+    faults
     [ .sometimes "a log-in not answered opens its session late" fun s =>
         idle s && answered s 504 == 1 && sessions s == 2,
       .sometimes "a log-in crashes after its session is open" fun s =>
@@ -106,13 +113,12 @@ def threePosts : List Http.Request :=
     asAnn Routes.post [("body", "three")] now_ms]
 
 /-- Three posts at once, at a window of two. -/
-def posts :=
-  Check.search (Service.model (fromSeeded threePosts))
-    (valid ++ [
+def posts : IO Testing.Result :=
+  checked "rookery's post route, three at once at a window of two, with faults: Valid"
+    (fromSeeded threePosts) (valid ++ [
       .sometimes "the window is full, and a third post was refused" fun s =>
         idle s && answered s 303 == 2 && answered s 429 == 1 && s.db.posts.entries.length == 2
           && (s.db.windows.get ann).map (·.count) == some 2 ])
-    { states_max := 500000 } Service.Label.kind
 
 /-- Bob's sign-up beside ann's follow of him. -/
 def signUpAndFollow : List Http.Request :=
@@ -120,14 +126,13 @@ def signUpAndFollow : List Http.Request :=
     asAnn Routes.follow [("name", "bob")] now_ms]
 
 /-- A sign-up beside a follow of the account. -/
-def follow :=
-  Check.search (Service.model (fromSeeded signUpAndFollow))
-    (valid ++ [
+def follow : IO Testing.Result :=
+  checked "rookery's sign-up beside a follow of the account, with faults: Valid"
+    (fromSeeded signUpAndFollow) (valid ++ [
       .sometimes "ann follows bob, signed up beside her" fun s =>
         (s.db.follows.get (ann, bob)).isSome,
       .sometimes "a follow before the sign-up finds no account" fun s =>
         idle s && (s.db.members.get bob).isSome && s.db.follows.entries.isEmpty ])
-    { states_max := 500000 } Service.Label.kind
 
 /-- Two failed log-ins at once, from one visitor. -/
 def twoWrong : List Http.Request :=
@@ -135,24 +140,14 @@ def twoWrong : List Http.Request :=
     anonymous Routes.logIn [("name", "ann"), ("password", "nor this one")]]
 
 /-- Two failed log-ins at a bound of two. -/
-def failed :=
-  Check.search (Service.model (fromSeeded twoWrong))
-    (valid ++ [
+def failed : IO Testing.Result :=
+  checked "rookery's log-in route, two failed at a bound of two, with faults: Valid"
+    (fromSeeded twoWrong) (valid ++ [
       .sometimes "the visitor's failed log-ins are at the bound, and it is locked out" fun s =>
         (s.db.failures.get (Visitor.name ann).key).any (·.count == 2) ])
-    { states_max := 500000 } Service.Label.kind
 
-/-- A model check's result, named. -/
-def checked {L : Type} [Repr L] (name : String) (r : Check.Report St L) : Testing.Result :=
-  .check name r (r.render (fun _ => "") reprStr)
-
-/-- The model checks' results. -/
-def results : List Testing.Result :=
-  [ checked "rookery's log-in route, two at once: a stale check opens no session" interleaved,
-    checked "rookery's log-in route, two at once, with a crash, a failed and an unanswered store call" faulty,
-    checked "rookery's post route, three at once at a window of two, with faults: Valid" posts,
-    checked "rookery's sign-up beside a follow of the account, with faults: Valid" follow,
-    checked "rookery's log-in route, two failed at a bound of two, with faults: Valid" failed ]
+/-- The model checks. -/
+def modelChecks : List (IO Testing.Result) := [interleaved, faulty, posts, follow, failed]
 
 /-! ## The counterexample search (`Find.Db`) -/
 

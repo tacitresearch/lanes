@@ -12,14 +12,14 @@ namespace Counter
 
 open Lanes
 
-/-- How high the count goes: below `2 ^ 63`, so a count under the limit has a next one that an
-`Int64` column holds, and an increment never wraps. -/
-abbrev Limit := Fin (2 ^ 63)
+/-- How high the count goes: an `Int64`, as the count is, so that the two compare directly and a
+count below the limit has a next one that does not wrap. -/
+abbrev Limit := Int64
 
 /-- A limit is read as a whole number below `2 ^ 63`; any other text is refused at start. -/
 instance : Environment.Value Limit :=
-  .refine (fun s => s.toNat?.bind fun n => if h : n < 2 ^ 63 then some ⟨n, h⟩ else none)
-    (toString ·.val) "a whole number below 2^63"
+  .refine (fun s => s.toNat?.bind fun n => if n < 2 ^ 63 then some (.ofNat n) else none)
+    toString "a whole number below 2^63"
 
 /-- What the domain is configured with. -/
 structure Config where

@@ -103,18 +103,19 @@ def search (app : Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty
     { states_max := 250000 } Check.Service.Label.kind
 
 /-- The model check of `checked`. -/
-def modelCheck : Testing.Result :=
+def modelCheck : IO Testing.Result := do
   let report := search checked
-  .check "shelf in the service model: an id is one member's, the shelf holds at most maxFiles \
+  return .check "shelf in the service model: an id is one member's, the shelf holds at most maxFiles \
     uploads, and no request of another member's deletes a file, with a prune, a crash and a call \
     not answered" report (report.render (fun _ => "") reprStr)
 
 /-- The model check of `checked` with `buggy` for its commands: it must fail. -/
-def seededCaught : Bool :=
+def seededCaught : IO (List (String × Bool)) := do
   let routes : Service.Routes ShelfDb ShelfError ShelfCmd Unit Head ShelfCall ShelfReply :=
     { routes config with cmd := fun c => buggy.run c }
-  !(search { checked with task := fun
+  let report := search { checked with task := fun
     | .request r => routes.decide (router config settings noSignIn) (·.status) r
-    | t => checked.task t }).passed
+    | t => checked.task t }
+  return [("shelf: the model check catches a delete that takes off whoever asks", !report.passed)]
 
 end Shelf.Tests

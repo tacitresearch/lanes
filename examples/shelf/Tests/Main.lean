@@ -47,8 +47,8 @@ def uploadOf {ρ : Type} [Body ρ] (r : ρ) : Option (String × List (String × 
   return ((f.attr? "action").getD "", fields)
 
 open Http.Loopback (fetch peek) in
-def loopback : List (String × Bool) :=
-  (shelf (some (.stored ⟨12, by decide⟩))).session do
+def loopback : IO (List (String × Bool)) :=
+  return (shelf (some (.stored ⟨12, by decide⟩))).session do
     let signedOut ← fetch (Routes.home.request () ())
     let css ← fetch stylesheet.request
     let js ← fetch uploadScript.request
@@ -132,8 +132,8 @@ def bootAt (origin : String) (s : Setup) : Bool :=
     && signIn.providers.all (·.2.redirect == origin ++ Routes.callback.link ⟨"google", by decide⟩)
     && signIn.secure == Http.Origin.isSecure origin
 
-def setupTests : List (String × Bool) :=
-  match Environment.read setup (vars [("SHELF_MAX_FILES", "7")]) with
+def setupTests : IO (List (String × Bool)) :=
+  return match Environment.read setup (vars [("SHELF_MAX_FILES", "7")]) with
   | .error _ => [("shelf: setup reads its environment", false)]
   | .ok s =>
   [ ("shelf: the origin names the sign-in's redirects, the settings and the cookies' Secure",
@@ -273,9 +273,10 @@ def live : IO (List (String × Bool)) := do
 end Shelf.Tests
 
 open Lanes.Testing Shelf.Tests in
-def main (args : List String) : IO UInt32 := do
-  let proofs ← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"]
-  let liveResults ← live
-  report args <|
-    [proofs] ++ Result.tests (loopback ++ setupTests ++ liveResults) ++ [modelCheck] ++
-    Result.tests [("shelf: the model check catches a delete that takes off whoever asks", seededCaught)]
+/-- The proofs built, then the tests, then the model checks (D7), each when its turn comes. -/
+def main (args : List String) : IO UInt32 :=
+  Lanes.Testing.run args
+    [ .build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"],
+      .tests [loopback, setupTests, live],
+      .checks [modelCheck],
+      .tests [seededCaught] ]

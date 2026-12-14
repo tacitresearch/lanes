@@ -29,7 +29,7 @@ Commands (the top-level write transactions):
 ## 4. Gated theorems (statements, without proofs)
 - `Counter.within_always`: **The count never passes the limit.** Every raw database the store reaches, running as SQL any transaction the application writes (`writes`) with retries, aborts, commits not answered and crashes, stores a `CounterDb` with every count within the limit.
   ```lean
-  ∀ (config : Counter.Config), (Counter.writes config).Always (Counter.Within config)
+  ∀ (config : Counter.Config), (Counter.writes config).Always (Counter.Within config.limit)
   ```
 - `Counter.within_served`: **No request through the router takes the count past the limit.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`) and that runs no task on a timer (`taskAt = none`): under every interleaving of their steps, with crashes and store calls failed or not answered that commit late or never.
   ```lean
@@ -38,45 +38,40 @@ Commands (the top-level write transactions):
     app.db = Counter.CounterDb.empty →
       (∀ (x : X), ∃ observe request, app.task x = Counter.route config origin observe request) →
         autoParam (app.taskAt = none) Counter.within_served._auto_1 →
-          (Lanes.Check.Service.model app).toSpec.Invariant fun s ↦ Counter.Within config s.db
+          (Lanes.Check.Service.model app).toSpec.Invariant fun s ↦ Counter.Within config.limit s.db
   ```
 - `Counter.cmd_preserves`: Every command keeps every count within the limit.
   ```lean
   ∀ (config : Counter.Config),
-    Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Counter.cmdHandler config).run) (Counter.Within config)
+    Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Counter.cmdHandler config).run)
+      (Counter.Within config.limit)
   ```
 - `Counter.first_keeps`: The empty database, which the application starts from, has every count within the limit.
   ```lean
-  ∀ (config : Counter.Config), Counter.Within config Counter.CounterDb.empty
+  ∀ (limit : Counter.Limit), Counter.Within limit Counter.CounterDb.empty
   ```
 - `Counter.increment_adds_one`: **An increment below the limit adds one.** It commits, answers the count of `mainKey` plus one, stores that answer under `mainKey`, and leaves every other row as it was.
   ```lean
-  ∀ (config : Counter.Config) {m : Lanes.Moment} {db : Counter.CounterDb},
-    ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value.toInt <
-        ↑↑config.limit →
-      Lanes.Db.DbM.wpTotal (Counter.increment config)
+  ∀ (limit : Counter.Limit) {m : Lanes.Moment} {db : Counter.CounterDb},
+    (Option.map (fun x ↦ x.value) (db.counts.get Counter.mainKey)).getD 0 < limit →
+      Lanes.Db.DbM.wpTotal (Counter.increment limit)
         (fun r db' ↦
           r =
               { name := Counter.mainKey,
-                value :=
-                  ((db.counts.get Counter.mainKey).getD
-                        { name := Counter.mainKey, value := 0 }).value +
-                    1 } ∧
+                value := (Option.map (fun x ↦ x.value) (db.counts.get Counter.mainKey)).getD 0 + 1 } ∧
             db'.counts.get Counter.mainKey = some r ∧
               ∀ (k : String), k ≠ Counter.mainKey → db'.counts.get k = db.counts.get k)
         m db
   ```
 - `Counter.increment_refused_at_limit`: **An increment at the limit is refused**: it aborts with `atLimit`, the count it read and the limit, and so commits nothing.
   ```lean
-  ∀ (config : Counter.Config) {m : Lanes.Moment} {db : Counter.CounterDb},
-    ↑↑config.limit ≤
-        ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value.toInt →
-      Lanes.Db.DbM.wpResult (Counter.increment config) (fun x x_1 ↦ False)
+  ∀ (limit : Counter.Limit) {m : Lanes.Moment} {db : Counter.CounterDb},
+    limit ≤ (Option.map (fun x ↦ x.value) (db.counts.get Counter.mainKey)).getD 0 →
+      Lanes.Db.DbM.wpResult (Counter.increment limit) (fun x x_1 ↦ False)
         (fun x ↦
           x =
             Counter.CounterError.atLimit
-              ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
-              config.limit)
+              ((Option.map (fun x ↦ x.value) (db.counts.get Counter.mainKey)).getD 0) limit)
         m db
   ```
 - `Counter.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
@@ -127,8 +122,7 @@ Commands (the top-level write transactions):
   ```
 - `Counter.Within`: Every count in `CounterDb` is from zero to the limit.
   ```lean
-  fun config db ↦
-    Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value.toInt ∧ c.value.toInt ≤ ↑↑config.limit) db.counts
+  fun limit db ↦ Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value ∧ c.value ≤ limit) db.counts
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

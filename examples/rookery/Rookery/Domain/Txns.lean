@@ -23,7 +23,7 @@ def signUpTxn (n : Name) (hash : PasswordHash) (kind : Kind) : TxnM RookeryDb Ro
 
 /-- Whether session `a` is no newer than `b`: by when it started, then by number. -/
 def older (a b : Auth.Rows.SessionRow) : Bool :=
-  a.started_s.toInt < b.started_s.toInt || (a.started_s == b.started_s && a.id.toInt ≤ b.id.toInt)
+  a.started_s < b.started_s || (a.started_s == b.started_s && a.id ≤ b.id)
 
 /-- Open a session for `n` at `at_s` under a drawn id. Past `maxSessions`, the account's oldest
 sessions are closed, so that a member logging in on one more device never finds every session

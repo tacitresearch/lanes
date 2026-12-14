@@ -41,7 +41,7 @@ the room holds `config.kept`, and answer the row stored. Aborts with `full` when
 def sayLine (config : Config) (line : Line) : TxnM ChatDb ChatError ChatLine := do
   let latest ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1
   let some id := nextLineId latest.head? | DbM.abort .full
-  if config.kept.val ≤ (← ChatDb.linesRef.countWhere .true_) then
+  if config.kept ≤ (← ChatDb.linesRef.countWhere .true_) then
     if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then
       ChatDb.linesRef.delete_ oldest.id
   let row : ChatLine := { id, body := line.val }
@@ -66,7 +66,7 @@ def writes (config : Config) : App.Writes ChatDb ChatError Cmd where
 /-- Every stored line is valid text under its own id, and the room holds at most `config.kept`. -/
 def Valid (config : Config) (db : ChatDb) : Prop :=
   db.lines.Every (fun l => ValidText l.body) ∧ db.lines.EveryEntry (fun id l => l.id = id)
-    ∧ db.lines.size ≤ config.kept.val
+    ∧ db.lines.size ≤ config.kept
   deriving Decidable
 
 /-- `Valid`, named for the checks. -/

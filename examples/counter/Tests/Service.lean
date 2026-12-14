@@ -27,13 +27,11 @@ def checked : Service.Closed Http.Request CounterDb CounterError Nat :=
 instance : DecidableEq State := Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 
-set_option compiler.extract_closed false in
-/-- The model check of `checked` against `properties`. A function, so that it runs when `main`
-calls it, after the build and the tests, not as the program starts. -/
-def modelCheck (_ : Unit) : Testing.Result :=
+/-- The model check of `checked` against `properties`. -/
+def modelCheck : IO Testing.Result := do
   let report := Check.search (Service.model checked) (properties config) { states_max := 250000 }
     Service.Label.kind
-  .check "counter in the service model: no request takes the count past the limit, with a crash \
+  return .check "counter in the service model: no request takes the count past the limit, with a crash \
     and calls to the store failed and not answered" report (report.render (fun _ => "") reprStr)
 
 /-- Databases of up to two counts, under `mainKey` and another name, each from below zero to
@@ -48,7 +46,7 @@ leaves one it does not (`lake exe check find` runs it alone). -/
 def searches : List Find.Search :=
   let problem : Find.Db.Problem CounterDb Unit Count CounterError := {
     handler := fun _ () => (cmdHandler config).run .increment
-    invariants := [within config]
+    invariants := [within config.limit]
     dbs := candidateDbs
     requests := [()]
     kinds := ["increment"]

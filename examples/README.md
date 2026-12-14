@@ -11,7 +11,8 @@ lake test                               # Loopback, Find.Db, Check.search, Memor
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live PostgreSQL suites, none skipped (-- --json for JSON)
 ```
 
-`Lanes.Testing.report` exits `1` on failure and `2` if a model check hits a search bound.
+`Lanes.Testing.run` runs the build, the tests and the checks in that order, and exits `1` on
+failure and `2` if a model check hits a search bound.
 
 Each example ships `.env.example`, the variables it reads as `lake exe <app> --env-example` prints
 them from its own `Environment.Reader`. Copy it to `.env` (gitignored) and fill it in: the binary
