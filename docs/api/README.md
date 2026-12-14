@@ -7,8 +7,9 @@ link to its source, built with [doc-gen4](https://github.com/leanprover/doc-gen4
 a helper, search them.
 
 They are published at <https://tacitresearch.github.io/lanes/>, rebuilt on each push to main
-(`.github/workflows/docs.yml`). The `Lanes` page, `Lanes.html`, indexes the areas, and a
-module's page is its name as a path: `Lanes.Db.DbM` is `Lanes/Db/DbM.html`.
+(`.github/workflows/docs.yml`). The `Lanes` page indexes the areas, and a module's page is its
+name with dots as slashes: `Lanes.Db.DbM` is at
+<https://tacitresearch.github.io/lanes/Lanes/Db/DbM.html>.
 
 This directory is a Lake package of its own, so the library and its manifest do not depend on
 doc-gen4. It requires Lanes from this clone and doc-gen4 at the tag of the toolchain in
