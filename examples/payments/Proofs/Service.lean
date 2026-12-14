@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Charged
 import Shop.Model.Service
 
@@ -17,9 +13,9 @@ def IsRequest {β : Type} (t : TxnM ShopDb ShopError β) : Prop :=
 
 /-- Whatever the request, its task commits only the shop's router commands (`Cmd`) and calls
 nothing outside. -/
-theorem route_noCalls {R : Type} (config : Config) (settings : Web.Settings)
+theorem route_noCalls {R : Type} (config : Config)
     (observe : Http.Response → R) (request : Http.Request) :
-    Service.NoCalls (fun {_} t => IsRequest t) (route config settings observe request) :=
+    Service.NoCalls (fun {_} t => IsRequest t) (route config observe request) :=
   routes.task_noCalls observe _
 
 /-- **An order is charged at most once.** In every state `Check.Service.model` reaches of the
@@ -47,19 +43,19 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
       (fun limit => workerHandler_preserves config (.claim limit))
       (fun job verdict answer => workerHandler_preserves config (.finish job verdict answer))
-      (onChargeFinished_keeps config) onChargeAnswered_keeps) s hs
+      (fun _ => Queue.Keeps.pure _ ()) onChargeAnswered_keeps) s hs
   by_cases hsome : ∃ slot ∈ s.outside.slots, slot.request.order = order
   · obtain ⟨slot₀, hmem₀, horder₀⟩ := hsome
     have hgood₀ := hholds.2.1 (slot₀.key, slot₀.request) (List.mem_map.mpr ⟨slot₀, hmem₀, rfl⟩)
     obtain ⟨run₀, hkey₀, hhas₀⟩ := hgood₀
     refine hholds.at_most_once (·.order == order) run₀ ?_
     rintro ⟨key, work⟩ ⟨run, rfl, hhas⟩ hp
-    have hwork : work.order = order := by simpa using hp
+    have hwork : work.order = order := Subtype.ext (by simpa using hp)
     obtain ⟨raw, j, hget, hdec, hid, hw, hruns⟩ := (has_iff hK run work).mp hhas
     obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, hw₀, hruns₀⟩ := (has_iff hK run₀ slot₀.request).mp hhas₀
-    have hjob : run.job = order := by
+    have hjob : run.job = order.val := by
       rw [← hwork, ← hw]; exact ((hK _ raw hget).2 j hdec).2.2.symm
-    have hjob₀ : run₀.job = order := by
+    have hjob₀ : run₀.job = order.val := by
       rw [← horder₀, ← hw₀]; exact ((hK _ raw₀ hget₀).2 j₀ hdec₀).2.2.symm
     rw [hjob] at hget
     rw [hjob₀, hget, Option.some.injEq] at hget₀
@@ -70,7 +66,7 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     congr 1
     exact Jobs.Run.ext (hjob.trans hjob₀.symm) (hruns.symm.trans hruns₀)
   · have hnone : s.outside.slots.filter (·.request.order == order) = [] :=
-      List.filter_eq_nil_iff.mpr fun slot hmem hp => hsome ⟨slot, hmem, by simpa using hp⟩
-    simp [hnone]
+      List.filter_eq_nil_iff.mpr fun slot hmem hp => hsome ⟨slot, hmem, Subtype.ext (by simpa using hp)⟩
+    rw [hnone]; exact Nat.zero_le _
 
 end Shop

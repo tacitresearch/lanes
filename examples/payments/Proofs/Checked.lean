@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Expiry
 import Proofs.Service
 import Tests.Expiry
@@ -16,10 +12,10 @@ open Lanes Lanes.Check Shop Shop.Tests
 
 /-- The theorem `Shop.charged_at_most_once` is of these runs: the requests are tasks of the
 router's. -/
-example (f : Faults) :
+example (f : Scenario) :
     (Service.model (app f)).toSpec.Invariant fun s =>
       ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 :=
-  charged_at_most_once config front (fun ask => route_noCalls config settings _ ask.request)
+  charged_at_most_once config front (fun ask => route_noCalls config _ ask.request)
 
 end Shop.ServiceTests
 
@@ -29,7 +25,7 @@ open Lanes Shop Shop.Expiry
 
 /-- The theorem `Shop.Expiry.charged_at_most_once` is of these runs, and of every other offer of
 steps. -/
-example (orders : List Int64) :
+example (orders : List OrderId) :
     (machine config.send skew_max (offer skew_max orders)).toSpec.Invariant fun s =>
       ∀ order, (payments s order).length ≤ 1 :=
   Expiry.charged_at_most_once config skew_max (by decide) _

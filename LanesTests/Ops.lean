@@ -88,6 +88,11 @@ def tests : List (String × Bool) :=
     { connections := 2, inflight := 1, ready := true })
   [ ("ops: the start line says the loops",
       Ops.startNotice 4 == "lanes: serving on 4 loops"),
+    ("ops: the request of an ops path is the one the server answers it at",
+      let c : OpsConfig := { readinessPath := some "/readyz" }
+      (Ops.get "/readyz").path == ["readyz"] && Ops.pathText (Ops.get "/readyz").path == "/readyz"
+        && (Ops.get "readyz/").path == ["readyz"]
+        && c.readinessPath == some (Ops.pathText (Ops.get "/readyz").path)),
     ("metrics: a page is rendered in the text format, escaped, as checked by hand",
       Metrics.render sample == sampleText),
     ("metrics: a valid name is left as it is and an invalid one made valid",

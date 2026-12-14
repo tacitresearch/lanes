@@ -40,5 +40,8 @@ def main (args : List String) : IO UInt32 := do
   App.run
     { base with
       router := fun origin => Web.router s.config (mkSettings origin)
-      options := fun ctx base => Serve.routerOptions s.config (mkSettings ctx.origin) base }
+      -- Its options are the live updates' alone, which a worker-only replica (no origin) has not.
+      options := fun ctx base => match ctx.origin with
+        | some origin => Serve.routerOptions s.config (mkSettings origin) base
+        | none => base }
     args
