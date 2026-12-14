@@ -13,6 +13,12 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 
 `Lanes.Testing.report` exits `1` on failure and `2` if a model check hits a search bound.
 
+Each example ships `.env.example`, the variables it reads as `lake exe <app> --env-example` prints
+them from its own `Environment.Reader`. Copy it to `.env` (gitignored) and fill it in: the binary
+reads `.env` beside the process's environment, and a variable the process sets wins
+(`docs/DEPLOY.md`). `lake exe lanesReach --app examples/<name>` fails with `stale-env-example`
+when the committed file is not what the built binary prints.
+
 ## Feature index
 
 | Feature | Where to see it |
@@ -58,5 +64,5 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
   `Check.search`, `Check.live`, and `Check.dstWithRole` reports to `Testing.Result.{check,live,dst}`.
 - **Prove rendered responses & read confidentiality:** Express handler output in `Http.Loopback`
   as a function of `QueryM` reads using `Lanes/Web/Http/Router/LoopbackSound.lean`
-  (`Counter.Web.count_shows` in `examples/counter/Proofs/Domain.lean`;
+  (`Counter.Web.home_shows` in `examples/counter/Proofs/Domain.lean`;
   `Rookery.profile_confidential` in `examples/rookery`).

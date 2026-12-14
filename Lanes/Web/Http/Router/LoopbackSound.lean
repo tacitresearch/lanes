@@ -359,7 +359,7 @@ theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v
   | offload op k ih =>
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_offload]
     cases op with
-    | liveToken topic v spans =>
+    | liveToken route v spans =>
       dsimp only [evalOffload]
       rw [← hmint]
       exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hnowatch _) (hagree _)
@@ -388,18 +388,18 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
     (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
     (hcommits : lb₁.commits = lb₂.commits)
-    (q : Db.QueryM S E β) (topic : String)
-    (k : Except E β → Option LiveToken → ReadHandlerM.Of S E C A Response)
+    (page : Request) (q : Db.QueryM S E β)
+    (k : Except E (β × LiveToken) → ReadHandlerM.Of S E C A Response)
     (hq : lb₁.runQuery lb₁.moment lb₁.db q = lb₂.runQuery lb₂.moment lb₂.db q)
-    (hnowatch : ∀ r tok, NoWatch (HandlerM.run (k r tok)))
-    (hagree : ∀ r tok, ReadQueriesAgree lb₁.now_ms
+    (hnowatch : ∀ r, NoWatch (HandlerM.run (k r)))
+    (hagree : ∀ r, ReadQueriesAgree lb₁.now_ms
       (fun m q' => lb₁.runQuery m lb₁.db q')
-      (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (HandlerM.run (k r tok)))
+      (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (HandlerM.run (k r)))
     (formatError : Request → Nat → String → Response) (request : Request) :
     (lb₁.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request
-      (HandlerM.live q topic k)).mapCmd fun c => nomatch c)).2 =
+      (HandlerM.live page q k)).mapCmd fun c => nomatch c)).2 =
       (lb₂.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request
-        (HandlerM.live q topic k)).mapCmd fun c => nomatch c)).2 := by
+        (HandlerM.live page q k)).mapCmd fun c => nomatch c)).2 := by
   have hp : ∀ p : ReadHandlerM.Of S E C A Response, NoWatch (HandlerM.run p) →
       ReadQueriesAgree lb₁.now_ms (fun m q' => lb₁.runQuery m lb₁.db q')
         (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (HandlerM.run p) →
@@ -416,10 +416,10 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
   | ok a =>
     dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
     rw [← hmint]
-    let tok := lb₁.mint topic (Db.Version.ofCount lb₁.commits) []
-    exact hp (HandlerM.mk ((HandlerM.run (k (.ok a) (some tok))).map (Except.map tok.applyHeaders)))
-      (NoWatch.map _ (hnowatch _ _)) (ReadQueriesAgree.map _ (hagree _ _))
-  | aborted e => exact hp (k (.error e) none) (hnowatch _ _) (hagree _ _)
+    let tok := lb₁.mint page.target (Db.Version.ofCount lb₁.commits) []
+    exact hp (HandlerM.mk ((HandlerM.run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)))
+      (NoWatch.map _ (hnowatch _)) (ReadQueriesAgree.map _ (hagree _))
+  | aborted e => exact hp (k (.error e)) (hnowatch _) (hagree _)
   | failed _ => rfl
   | unknown _ => rfl
 

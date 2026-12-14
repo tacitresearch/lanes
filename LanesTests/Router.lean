@@ -48,7 +48,6 @@ def cssAsset : Static.Asset := Static.Asset.ofText ["static", "app.css"] "body{c
 
 namespace Routes
 def home : Route Unit Unit := .get .root
-def itemsLive : Route Unit Unit := .get ("items" /> .seg "live")
 def create : Route Unit Unit := .post (.seg "items")
 def apiCreate : Route Unit Unit := .post ("api" /> .seg "items")
 def userPosts : Route Slug Unit := .get ("u" /> .slug </ "posts")
@@ -157,25 +156,16 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
   endpoints := [
     Endpoint.static "css" [cssAsset],
     Endpoint.read "home" Routes.home .anon fun r =>
-      HandlerM.live listQuery (Routes.itemsLive.link ()) fun res tok? =>
-      match res with
-      | .ok ns =>
-        let tok := tok?.bind (·.token)
-        let ver := tok?.bind (·.versionHeader)
+      HandlerM.live r.request listQuery fun
+      | .ok (ns, live) =>
         let content : Html :=
           <div>
             {match r.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
-            <ul {Hx.liveRegion Routes.itemsLive () tok ver}>
+            <Live of={live} id="items" tag="ul">
               {ns.map fun n => <li id={s!"n-{n.id.toInt}"}>{n.author}": "{n.body}</li>}
-            </ul>
+            </Live>
           </div>
         return Response.view r.request (Page "Home") content
-      | .error e => return Response.text e 500,
-    Endpoint.read "items-live" Routes.itemsLive .anon fun _ =>
-      HandlerM.live listQuery (Routes.itemsLive.link ()) fun res _ =>
-      match res with
-      | .ok ns =>
-        return Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
       | .error e => return Response.text e 500,
     Endpoint.write "create" Routes.create .required (policy := some { body_max := some 256 })
       fun r =>
@@ -603,14 +593,13 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
       let _ ← HandlerM.cmd (.addTagged "t" "first")
       let _ ← HandlerM.cmd (.addTagged "t" "second")
       return Response.text "both" 201,
-    .read "h-live" (.get (.seg "h-live")) .anon fun _ =>
-      HandlerM.live (NotesDb.notesRef.countWhere .true_) "/h-live" fun res tok? =>
-        match res with
-        | .ok n => return Response.text s!"live:{n}:{tok?.isSome}"
-        | .error e => return Response.text s!"{e}:{tok?.isSome}" 422,
-    .read "h-live-total" (.get (.seg "h-live-total")) .anon fun _ =>
-      HandlerM.liveTotal (NotesDb.notesRef.countWhere .true_) "/h-live-total" fun n tok? =>
-        return Response.text s!"live-total:{n}:{tok?.isSome}",
+    .read "h-live" (.get (.seg "h-live")) .anon fun r =>
+      HandlerM.live r.request (NotesDb.notesRef.countWhere .true_) fun
+        | .ok (n, live) => return Response.text s!"live:{n}:{live.versionHeader.isSome}:{live.route}"
+        | .error e => return Response.text s!"{e}" 422,
+    .read "h-live-total" (.get (.seg "h-live-total")) .anon fun r =>
+      HandlerM.liveTotal r.request (NotesDb.notesRef.countWhere .true_) fun n live =>
+        return Response.text s!"live-total:{n}:{live.versionHeader.isSome}",
     .write "h-tagged" (.post (.seg "h-tagged")) .anon (policy := RoutePolicy.api) fun r => do
       match ← HandlerM.cmd (.addTagged "t" (r.request.text?.getD "")) with
       | .ok note => return Response.text s!"saved:{note.body}:{r.params}:{r.captures}" 201
@@ -659,10 +648,10 @@ def handlerTests : List (String × Bool) :=
     ("handler: a live query's answer carries its token's headers, an abort has no token, and a fault is the endpoint's to answer",
       let live : Request := { method := .get, path := ["h-live"] }
       let tok := lb.mint "/h-live" (Version.ofCount lb.commits) []
-      is (sent lb live) 200 "live:0:true"
+      is (sent lb live) 200 "live:0:true:/h-live"
         && (sent lb live).headers.length > (sent lb count).headers.length
-        && (sent lb live) == tok.applyHeaders (Response.text "live:0:true")
-        && is (sent queryAborts live) 422 "refused:false"
+        && (sent lb live) == tok.applyHeaders (Response.text "live:0:true:/h-live")
+        && is (sent queryAborts live) 422 "refused"
         && (sent queryAborts live).headers.length == (sent lb count).headers.length
         && is (sent queryFails live) 503 "fmt:temporary error: the step that failed changed nothing; try again"
         && is (sent queryUnknown live) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
@@ -1394,13 +1383,11 @@ where
         middleware := fun _ resp => resp.withHeader "x-sub" "app"
         endpoints := [
           .read "profile" rAppProfile .required (policy := some { csrf := false }) fun r =>
-            HandlerM.live
-              (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.length) "profile"
-              fun res tok? =>
-              match res, tok? with
-              | .ok n, some tok =>
-                return Response.text s!"user={r.me.user.1}:n={n}:v={tok.version}" 200
-              | _, _ => return Response.text "err" 500,
+            HandlerM.live r.request
+              (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.length)
+              fun
+              | .ok (n, tok) => return Response.text s!"user={r.me.user.1}:n={n}:v={tok.version}" 200
+              | .error _ => return Response.text "err" 500,
           .read "admin" rAppAdmin (.role fun (u, isAdm) => if isAdm then some u else none)
             (policy := some { csrf := false })
             fun r => return Response.text s!"admin={r.me.user}" 200,
@@ -1685,7 +1672,12 @@ where
           let (_, dUnk) := { lbDom with db := .unknown }.send { method := .get, path := ["dom", "unk"] }
           -- Route directly accepted by Form and Hx.* helpers
           let trForm := (Form rDel 42 (csrf := .originOnly) (htmx := true)).render
-          let trHx := (<div {Hx.request rRead () ++ Hx.liveRegion rPage () (some "tok") (some "1")}></div>).render
+          let trHx := (<div {Hx.request rRead ()}></div>).render
+          let handle : LiveToken :=
+            { route := "/page?q=a%20b", version := 1, token := some "tok", versionHeader := some "1" }
+          let spliced : List Html.Attr :=
+            [⟨"id", some "other"⟩, ⟨"DATA-LANES-LIVE", some "/other"⟩, ⟨"class", some "c"⟩]
+          let trLive := (<Live of={handle} id="r" {spliced}>"x"</Live>).render
           let trRedir := (Response.empty 200).hxRedirect rRead ()
           rCount.status == 200 && bodyText rCount == "count=0"
             && rOverDel.status == 200 && bodyText rOverDel == "deleted=42"
@@ -1696,7 +1688,8 @@ where
             && dAbort.status == 409 && bodyText dAbort == "domain:409"
             && dFail.status == 503 && dUnk.status == 504
             && trForm.contains "hx-delete=\"/notes/42\""
-            && trHx.contains "hx-get=\"/notes\"" && trHx.contains "data-lanes-live=\"/page\""
+            && trHx.contains "hx-get=\"/notes\""
+            && trLive == "<div id=\"r\" data-lanes-live=\"/page?q=a%20b\" data-lanes-token=\"tok\" data-lanes-version=\"1\" class=\"c\">x</div><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
             && trRedir.header? "hx-redirect" == some "/notes"
         polyAndParityOk),
       ("static: .wasm/.pdf/.mp4/.avif MIME types, Range 206/416, Last-Modified/If-Modified-Since 304, and Accept-Encoding negotiation",
@@ -2013,18 +2006,25 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
                  call := performRouterCall edgeHits none }))
     { port := 0, cores := 1 }
   let port := server.port
-  let homeResp ← Client.fetch port { method := .get, path := [] }
+  let homeResp ← Client.fetch port { method := .get, path := [], query := [("page", "2")] }
   let homeBody := bodyText homeResp
   let homeToken := (homeResp.header? Live.tokenHeader).getD ""
   let homeLive := !homeToken.isEmpty
     && (homeResp.header? "lanes-version").isSome
-    && homeBody.contains "data-lanes-live=\"/items/live\""
+    && homeBody.contains "data-lanes-live=\"/?page=2\""
     && homeBody.contains "data-lanes-token=\""
     && homeBody.contains "data-lanes-version=\""
-  let fragResp ← Client.fetch port {
-    method := .get, path := ["items", "live"]
+    && homeBody.contains "<script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+  -- The region refreshes the page it is on, its query string kept: fetched again there under its
+  -- token, it need not be watched again; the page without its query string is another route.
+  let againResp ← Client.fetch port {
+    method := .get, path := [], query := [("page", "2")]
     headers := [(Live.watchingHeader, homeToken)] }
-  let noRewatch := fragResp.status == 200 && fragResp.header? "lanes-rewatch" == some "0"
+  let otherResp ← Client.fetch port {
+    method := .get, path := []
+    headers := [(Live.watchingHeader, homeToken)] }
+  let noRewatch := againResp.status == 200 && againResp.header? "lanes-rewatch" == some "0"
+    && otherResp.status == 200 && otherResp.header? "lanes-rewatch" == some "1"
   let scriptResp ← Client.fetch port { method := .get, path := Live.scriptPath }
   let scriptBody := bodyText scriptResp
   let scriptOk := scriptResp.status == 200
@@ -2127,9 +2127,9 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   return [
     ("router live: a server does not start on two sub-routers of one name, and names it",
       twiceStart.contains "two sub-routers of one name in router: main" && !twiceStart.contains "main, main"),
-    ("router live: full-SSR liveQuery returns hydrated HTML with live token/version headers and attrs",
+    ("router live: a page with a live region has its token and version in headers and on the region, and the script after it",
       homeResp.status == 200 && homeLive),
-    ("router live: SSR watchRoute matches fragment URL and avoids rewatch (lanes-rewatch: 0)",
+    ("router live: a live region refreshes its own page, query string kept: fetched again there it is not watched again, and elsewhere it is",
       noRewatch),
     ("router live: /_lanes/live.js serves morphing, htmx.process, and SSR hydration",
       scriptOk),

@@ -11,10 +11,14 @@ cd examples/payments
 lake build            # the application, the proofs and the tests
 lake test             # the model check and the shop over HTTP in memory; with
                       # LANES_POSTGRES=host:port, the shop served on it with a fake Stripe too
-STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop 8080
-STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop --worker-only 8081
-STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli status 1
+cp .env.example .env  # then set STRIPE_SECRET_KEY=sk_test_… and STRIPE_WEBHOOK_SECRET=whsec_…
+lake exe shop 8080
+lake exe shop --worker-only 8081
+lake exe shop cli status 1
 ```
+
+Each reads `.env` beside the process's environment, where a variable the process sets wins
+(`docs/DEPLOY.md`). `.env.example` is what `lake exe shop --env-example` prints.
 
 `../../scripts/with-postgres lake test` makes a PostgreSQL for the run.
 
@@ -42,7 +46,8 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_WEBHOOK_SECRET=whsec_… lake exe shop cli 
 
 ## The environment
 
-`shop` reads these once, at the start, and refuses to start with a list of every one that is
+`shop` reads these once, at the start, from the process's environment and `.env`
+(`.env.example` lists them), and refuses to start with a list of every one that is
 not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`, `PGPORT`,
 `PGUSER`, `PGPASSWORD`, `PGDATABASE`); `DATABASE_URL=sqlite:PATH` keeps the shop in SQLite, and
 `--memory` in memory, lost when it stops.

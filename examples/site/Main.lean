@@ -10,6 +10,10 @@ def main : List String → IO UInt32
     IO.eprintln "usage: site --export <dir>"
     return 2
   | args => do
-    let key ← App.keyOrFresh "site" "SITE_COOKIE_KEY" (← Environment.load (Environment.key? "SITE_COOKIE_KEY"
-      (doc := "Key of the preference cookies, at least 32 bytes of text; unset, one is made at each start.")) "site")
-    App.run (Serve.appConfig (.of key)) args
+    -- One reader, so that `site --env-example` lists every variable the site reads.
+    let (env, key) ← Environment.load (do
+      let env ← App.envReader
+      let key ← Environment.key? "SITE_COOKIE_KEY"
+        (doc := "Key of the preference cookies, at least 32 bytes of text; unset, one is made at each start.")
+      return (env, key)) "site" args
+    App.run (Serve.appConfig (.of (← App.keyOrFresh "site" "SITE_COOKIE_KEY" key)) (some env)) args

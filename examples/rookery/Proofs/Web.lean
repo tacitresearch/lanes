@@ -52,9 +52,9 @@ theorem router_routesDisjoint (config : Config) (s : Web.Settings) :
     (Web.router config s).routesDisjoint = true := rfl
 
 /-- The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the
-timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls. -/
+timeline, posting, deleting, following, unfollowing, and their `/api` calls. -/
 def protectedRoutes : List String :=
-  ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow", "unfollow",
+  ["logout", "token", "timeline", "post", "delete", "follow", "unfollow",
     "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"]
 
 /-- Rookery's router requires a logged-in user on exactly the endpoints `protectedRoutes` names:
@@ -163,9 +163,8 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
 Each route's theorem gives `Loopback.read_confidential` the rows the route's query reads, and, on
 the browser's routes that read a credential, the row of the session the request's cookie names,
 which the scheme reads before the route (`Web.sessionUserQuery`). The two stores may fail or not answer a read, by one
-rule of the moment, the query and its outcome (`Loopback.FaultsBy`). `GET /` and
-`GET /timeline/live` ask a live query, whose token carries the store's commit count, and have no
-theorem here. -/
+rule of the moment, the query and its outcome (`Loopback.FaultsBy`). `GET /` asks a live query,
+whose token carries the store's commit count, and has no theorem here. -/
 
 /-- The browser's scheme reads the row of the cookie's session alone. -/
 private theorem sessionUserQuery_runQuery_congr (config : Config) (c : Web.SessionCred) (m : Moment)

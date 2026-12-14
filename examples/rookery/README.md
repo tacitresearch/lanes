@@ -13,7 +13,7 @@ lake build --wfail                                     # library, proofs, tests,
 lake test                                              # DbM model checks, Find.Db, loopback, Memory & SQLite
 ../../scripts/with-postgres env LANES_REQUIRE=postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080                         # in-memory quick start
-export ROOKERY_KEY=$(openssl rand -base64 32) ROOKERY_PEPPER=$(openssl rand -base64 32)  # keep both
+cp .env.example .env    # then set ROOKERY_KEY and ROOKERY_PEPPER to `openssl rand -base64 32` each, and keep both
 DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080
 ```
@@ -23,8 +23,9 @@ database tables differ from `RookeryDb.schema`.
 
 ## Environment
 
-Read once at start by `Serve.setup` (an `Environment.Reader`), with the variables of `App.run`
-(`docs/DEPLOY.md`). A value that does not parse is reported and `rookery` does not start; every
+Read once at start by `Serve.setup` (an `Environment.Reader`), with the variables of `App.run`,
+from the process's environment and `.env`, where the process wins (`docs/DEPLOY.md`);
+`.env.example` is what `lake exe rookery --env-example` prints. A value that does not parse is reported and `rookery` does not start; every
 problem is listed at once, and no key is shown. Whether the two secrets are required is decided
 from the store chosen (`Serve.Setup.secrets`), after a missing store is reported.
 
@@ -100,7 +101,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | Every write command `.txn c` reachable in `((Web.router config s).decide req)` for a `/api` request authenticated as `a` (`Web.apiAuthScheme`) acts strictly as `a.user.name` (`RouteM.CommandsHold`) | `api_commands_as_caller` |
 | `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on `slug`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `slug` — even when `commits`, every `members` row (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
 | `GET /u/<slug>/posts` and `GET /api/u/<slug>` read confidentiality, as for `GET /u/<slug>`: the same `Http.Response` across two states agreeing on `slug`'s posts (the anonymous routes read no session) | `profile_posts_confidential`, `api_profile_confidential` |
-| `GET /timeline` and `GET /api/timeline` read confidentiality: the same `Http.Response` across two states that agree, for the session the request's cookie names (the API: the member its token names), on that session's row (the API: that member's row), on the reader's follow rows and on the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order) — whatever every other account's rows hold, the stores faulting by one rule. The live reads (`GET /`, `GET /timeline/live`) have no such theorem | `timeline_confidential`, `api_timeline_confidential` |
+| `GET /timeline` and `GET /api/timeline` read confidentiality: the same `Http.Response` across two states that agree, for the session the request's cookie names (the API: the member its token names), on that session's row (the API: that member's row), on the reader's follow rows and on the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order) — whatever every other account's rows hold, the stores faulting by one rule. The live read (`GET /`) has no such theorem | `timeline_confidential`, `api_timeline_confidential` |
 | Whoever the browser's sessions let in, on any route, is the member and session the cookie names, and that session's row is stored, the member's, and live when the request arrived: a session logged out lets no kept cookie in, on `GET /u/<slug>` and `GET /login` as on the routes that need a log-in. Its live streams are ended and a new subscription refused (`Web.liveSessionQuery` as the router's `liveCheckSession`; tested, not proved). A store that fails the session read answers a page that needs no log-in as to no one | `browser_session_open` |
 
 ## What is checked

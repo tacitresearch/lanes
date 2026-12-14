@@ -22,7 +22,6 @@ Commands (the top-level write transactions):
 ## 3. Routes
 - `Counter.Web.router` (`Counter/Web.lean`)
   - GET `/` (`home`): anonymous
-  - GET `/count` (`count`): anonymous
   - POST `/increment` (`increment`): anonymous, CSRF checked
   - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous
   - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
@@ -105,17 +104,21 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `Counter.Web.count_shows`: **`GET /count` shows what is stored**: run in `Loopback` on any database, the live fragment's handler ends in a response, not a store fault, and its body is the view of the count `readCount` reads from it.
+- `Counter.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `#counter` that watches the request's own route.
   ```lean
-  ∀ (db : Counter.CounterDb),
+  ∀ (db : Counter.CounterDb) (request : Lanes.Http.Request),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ c,
       Lanes.Db.DbM.runQuery Counter.readCount lb.moment db = Except.ok c ∧
         Except.map (fun x ↦ x.body)
-            (lb.runProgram
-                (Lanes.Http.HandlerM.run
-                  (Counter.Web.serveCount fun view x ↦ Lanes.Http.Response.html view.render))).snd =
-          Except.ok (Counter.Web.CounterView c.value).render.toUTF8
+            (lb.runProgram (Lanes.Http.HandlerM.run (Counter.Web.home request))).snd =
+          Except.ok
+            (Counter.Web.Page
+                  (Lanes.Live
+                    (lb.mint Empty Empty request.target
+                      (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) [])
+                    "counter" "div" []
+                    [Lanes.ToHtml.toHtml (Counter.Web.CounterView c.value)])).document.toUTF8
   ```
 
 ## 5. The propositions those statements name

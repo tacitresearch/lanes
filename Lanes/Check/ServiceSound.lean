@@ -610,7 +610,7 @@ theorem Routes.fold_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
   | offload op _ ih =>
     intro ds
     cases op with
-    | liveToken topic v spans => exact ih _ (hp (rt.mint topic v spans)) ds
+    | liveToken route v spans => exact ih _ (hp (rt.mint route v spans)) ds
     | randomBytes n =>
       exact ih (Routes.drawNext n ds).1 (hp (Routes.drawNext n ds).1) (Routes.drawNext n ds).2
     | compute f => exact ih (f ()) hp ds

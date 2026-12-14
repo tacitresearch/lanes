@@ -53,7 +53,7 @@ def setup : Environment.Reader Setup := do
   return { env, stripe, webhookSecret, name := name.getD appName, currency, method, customer }
 
 def main (args : List String) : IO UInt32 := do
-  let s ← Environment.load setup appName.val
+  let s ← Environment.load setup appName.val args
   let config : Config :=
     { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
   let cfg := Serve.appConfig config s.stripe { webhookSecret := s.webhookSecret }
