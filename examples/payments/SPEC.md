@@ -508,8 +508,8 @@ Commands (the top-level write transactions):
   ```lean
   fun config req x x_1 ↦
     match x, x_1 with
-    | .(Shop.Placed), Shop.Cmd.place key order amount => True
     | .(Shop.Settled), Shop.Cmd.webhook w => Shop.Web.Signed config req
+    | x, x_2 => True
   ```
 - `Shop.AllKeyed`: Every row of `ShopDb.charges` is stored under its own id, and every job that decodes from one is under its order's key, runs once, and has the row's id, its order's.
   ```lean
