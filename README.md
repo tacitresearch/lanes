@@ -141,20 +141,25 @@ proofs in a simple form:
 | **Crashes and recovery** | Crash-only processes: durable state lives in the database, and every boot is cold |
 | **Calls to outside services** | Effects commit as outbox rows in the same transaction, sent later by lease-fenced workers against explicit service models |
 
-Because every check runs on the **same pure definitions**, agents work up a ladder from fastest to
-strongest:
+## The verification ladder
 
-1. **Types & `Http.Loopback` tests (ms):** Compile-time links (`Http.Route.link`), read-only `GET`,
-   and socket-free HTTP/cookie/CSRF/HTML tests (`Http.Loopback.session`, `Testing.page`).
+Every check runs on the **same pure production definitions**. Rungs 2 and 3 run them against a
+model of the store and its faults, not against the IO runtime or a real database:
+
+1. **Types & `Http.Loopback` tests (ms):** Compile-time internal links (`Http.Route.link`),
+   read-only `GET`s, and socket-free HTTP, cookie, CSRF, and HTML tests via `Http.Loopback.session`,
+   `Testing.page`, and `Testing.Browser` (building requests from typed routes with
+   `Http.Route.request`, `Http.Route.formRequest`, `Testing.Browser.send`, and
+   `Testing.Browser.submit`).
 2. **Property search & DST (ms–s):** `Find.Db`, `Find.Migration`, and `Check.dstWithRole` fuzz
-   databases, migrations, and seeded fault schedules (store errors, late `COMMIT`s, restarts,
-   crashes) with trace shrinking.
-3. **Model checking (s):** `Check.search` and `Check.live` explore concurrent request/worker
-   interleavings and fair lasso liveness (`LeadsTo`) directly from your `App.Writes` and
-   `Http.Router`.
+   databases, migrations, and seeded fault schedules (store errors, late `COMMIT`s, process
+   restarts, PostgreSQL crashes) with trace shrinking.
+3. **Model checking (s):** `Check.search`, `Check.live`, and `Check.Service.ofApp` explore
+   concurrent request/worker interleavings and check fair lasso liveness (`LeadsTo`, outbox
+   completion, live catch-up) directly from your `App.Writes` and `Http.Router`.
 4. **Lean 4 kernel proofs (unbounded):** `Lanes.Proofs` (`db_wp`, `*Sound`) proves invariants,
-   per-account isolation, read confidentiality, migration safety, and at-most-once effects over all
-   inputs and histories.
+   monotonicity, migration preservation, tenant isolation, at-most-once effects, and read
+   confidentiality over all inputs and histories.
 
 ---
 
@@ -203,19 +208,21 @@ A property of a deployed app is only as strong as its weakest link (`TRUST.md`):
 
 ---
 
-## Examples
+## Shapes & examples
 
-Every package in `examples/` is standalone (`lake build --wfail && lake test`, or
-`LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`):
+Storage, HTTP interface, external services, and process mode are orthogonal; every application has
+the same slots (`docs/APP_LAYOUT.md`). Every package in `examples/` is standalone
+(`lake build --wfail && lake test`, or `LANES_REQUIRE=postgres ../../scripts/with-postgres lake test`):
 
-| Shape | What it demonstrates | Example |
+| Shape | What you build & verify | Example |
 | :--- | :--- | :--- |
-| **Store-less / static site** | Zero DB (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD cookies, `--export` parity | `examples/site` |
-| **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db`, `Check.Service`, kernel proofs | `examples/counter` |
-| **Multi-replica live SSR** | Read-your-writes `TxnM`, bounded table, stateless `/_lanes/live` SSE + HTMX, catch-up check | `examples/chat` |
-| **Outbox, workers, & CLI** | Lease-fenced workers, idempotency keys, `--worker-only`, `App.withStore`, at-most-once Stripe | `examples/payments` |
-| **Social app + JSON API** | Mounted browser & bearer `Http.SubRouter`s, Argon2id, CSRF, write isolation & confidentiality | `examples/rookery` |
-| **OAuth/OIDC + S3 uploads** | `OAuth.subRouter`, presigned POST/GET, `HandlerM.call` S3 `HEAD`, per-owner delete proof | `examples/shelf` |
+| **Store-less, session-cookie, or static site** | Zero DB (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
+| **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db` search, `Check.Service` model check, kernel invariant proof | `examples/counter` |
+| **Multi-replica live SSR app** | Read-your-writes `TxnM`, bounded table, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
+| **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
+| **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
+| **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `HandlerM.call` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
+| **Cloud & infra integrations** | Opt-in `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` with proved S3 presigned/multipart, OAuth state, and wire codecs | `Lanes/Services/README.md` |
 
 ---
 
