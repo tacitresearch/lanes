@@ -36,7 +36,7 @@ reaches the limit, an increment at the limit is refused, and a request from anot
 refused, so that the search is seen to reach each. -/
 def properties (config : Config) : List (Check.Property State) :=
   [ (within config.limit).always (·.db),
-    .sometimes "the count reaches the limit" fun s => countOf s.db == config.limit,
+    .sometimes "the count reaches the limit" fun s => ((s.db.counts.get mainKey).map (·.value)).getD 0 == config.limit,
     .sometimes "an increment at the limit is refused" fun s => s.results.any (·.2 == 422),
     .sometimes "a request from another origin is refused" fun s => s.results.any (·.2 == 403) ]
 

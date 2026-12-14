@@ -63,24 +63,22 @@ theorem within_served {X R D OE : Type} [BEq X] (config : Config) (origin : Stri
 /-- **An increment below the limit adds one.** It commits, answers the count of `mainKey` plus
 one, stores that answer under `mainKey`, and leaves every other row as it was. -/
 theorem increment_adds_one (limit : Limit) {m : Moment} {db : CounterDb}
-    (hlt : countOf db < limit) :
+    (hlt : ((db.counts.get mainKey).map (·.value)).getD 0 < limit) :
     (increment limit).wpTotal (fun r db' =>
-      r = { name := mainKey, value := countOf db + 1 } ∧
+      r = { name := mainKey, value := ((db.counts.get mainKey).map (·.value)).getD 0 + 1 } ∧
       db'.counts.get mainKey = some r ∧
       ∀ k, k ≠ mainKey → db'.counts.get k = db.counts.get k) m db := by
   unfold increment readCount
-  unfold countOf at hlt ⊢
   db_wp
   simp_all
 
 /-- **An increment at the limit is refused**: it aborts with `atLimit`, the count it read and the
 limit, and so commits nothing. -/
 theorem increment_refused_at_limit (limit : Limit) {m : Moment} {db : CounterDb}
-    (hge : limit ≤ countOf db) :
+    (hge : limit ≤ ((db.counts.get mainKey).map (·.value)).getD 0) :
     (increment limit).wpResult (fun _ _ => False)
-      (· = .atLimit (countOf db) limit) m db := by
+      (· = .atLimit (((db.counts.get mainKey).map (·.value)).getD 0) limit) m db := by
   unfold increment readCount
-  unfold countOf at hge ⊢
   db_wp
   simp [Int64.not_lt.mpr hge]
 
