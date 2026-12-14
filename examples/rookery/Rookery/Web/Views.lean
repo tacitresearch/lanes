@@ -1,6 +1,6 @@
 import Rookery.Web.Auth
 
-/-! # HTML views and stylesheet for rookery (`Form`, `Hx.liveRegion`, `Flash` notices) -/
+/-! # HTML views and stylesheet for rookery (`Form`, a `Live` region, `Flash` notices) -/
 
 namespace Rookery.Web
 
@@ -20,7 +20,6 @@ def Layout (title : String) (children : List Html) : Html :=
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>{title ++ " · rookery"}</title>
       <link rel="stylesheet" href={Routes.style.link ()}/>
-      <script src="/_lanes/live.js" defer="defer"></script>
     </head>
     <body>{children}</body>
   </html>
@@ -112,9 +111,10 @@ def Sidebar (viewer : Option Viewer) : Html :=
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
 
-def HomePage (csrf : String) (name : Name) (posts : List Post)
-    (notice : Option String := none)
-    (live : Option LiveToken := none) : Html :=
+/-- The home page: its timeline is a region live on the page itself, so a page of older posts
+(`?before_s=…&before_id=…`) stays that page when it refreshes. -/
+def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken)
+    (notice : Option String := none) : Html :=
   Layout "Home" [
     <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
@@ -123,9 +123,9 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
         <button type="submit">"Post"</button>
       </Form>
-      <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
+      <Live of={live} id="timeline">
         {Feed posts (some { csrf, name := name.val })}
-      </div>
+      </Live>
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>

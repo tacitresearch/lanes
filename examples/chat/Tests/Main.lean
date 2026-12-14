@@ -60,9 +60,9 @@ def front : List (String × Bool) :=
     let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
           (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
-        ("chat: GET / server-renders with live region, live.js, and default security headers",
-          home0.status == 200 && shows (text home0) "data-lanes-live=\"/lines\""
-            && shows (text home0) "/_lanes/live.js"
+        ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
+          home0.status == 200 && shows (text home0) "<ul id=\"lines\" data-lanes-live=\"/\" data-lanes-version="
+            && shows (text home0) "</ul><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
             && home0.header? "x-content-type-options" == some "nosniff"
             && lines0.status == 200),
         ("chat: GET /style.css serves the stylesheet the page links, and the page loads the htmx it serves",
@@ -113,10 +113,10 @@ def parseSubHandle (r : Http.Response) : String :=
   | some (.subscribed h _ _ _) => h
   | _ => ""
 
-/-- On `a`'s port a line is said once a stream on `b`'s port watches the route: whether the stream
-was told it changed, and whether `b` immediately shows the line after. -/
+/-- On `a`'s port a line is said once a stream on `b`'s port watches the page: whether the stream
+was told it changed, and whether `b`'s page immediately shows the line after. -/
 def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
-  let first ← Http.Client.fetch b getLines
+  let first ← Http.Client.fetch b getHome
   let token := (first.header? Http.Live.tokenHeader).getD ""
   let subRes ← postLiveSub b (.create [{ id := 0, token }])
   let setCookie := (subRes.header? "set-cookie").getD ""
@@ -134,7 +134,7 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
         said.set true
         discard <| say a s)
   let told := events.any (·.event == some "changed")
-  let shown := shows (text (← Http.Client.fetch b getLines)) s
+  let shown := shows (text (← Http.Client.fetch b getHome)) s
   return (told, shown)
 
 def servedInMemory : IO (List (String × Bool)) := do
@@ -149,8 +149,8 @@ def servedInMemory : IO (List (String × Bool)) := do
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
     && shows (text home0) "data-lanes-token=\""
   let refused ← Http.Client.fetch port (formPost [])
-  let refusedLive := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isSome
-    && shows (text refused) "data-lanes-token=\""
+  let refusedStill := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isNone
+    && shows (text refused) "<ul id=\"lines\">" && !shows (text refused) "data-lanes-live"
   let r ← say port "hi"
   let linesNow ← Http.Client.fetch port getLines
   let firstId :=
@@ -164,7 +164,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   db.close
   return [
     ("chat: GET / hydrates the live watch token on initial SSR", hydrated),
-    ("chat: a refused line's page, to a browser without htmx, is read live as GET / is", refusedLive),
+    ("chat: a refused line's page, to a browser without htmx, which runs no script, shows the lines and is not live", refusedStill),
     ("chat: a line said over HTTP is immediately visible on /lines and /",
       r.status == 303 && shows (text linesNow) ">hi</li>" && shows (text home1) ">hi</li>"),
     ("chat: a line said is told on the page's live route, which then shows it", told && shown),
@@ -237,7 +237,7 @@ def onPostgres : IO (List (String × Bool)) :=
         pure (false, (a?.map (·.2)).toList ++ (b?.map (·.2)).toList)
     for s in stops do Lanes.block s
     return [("chat: on two instances of one PostgreSQL, a line said on one is immediately visible and "
-      ++ "pushed to the other's live route", result)]
+      ++ "pushed to the other's live page", result)]
 
 def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args

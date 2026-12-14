@@ -21,15 +21,15 @@ def testOrigin : String := "http://127.0.0.1"
 
 def sharedLiveKey : ByteArray := "counter-shared-live-key-thirty-two-bytes!".toUTF8
 
-/-- `GET /`, the page. -/
+/-- `GET /`, the page, its count in its live region. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
-
-/-- `GET /count`, the live fragment. -/
-def getCount : Http.Request := Web.Routes.count.request () ()
 
 /-- `POST /increment` from `origin`, the page's own unless given, with `headers`. -/
 def postIncrement (headers : List (String × String) := []) (origin := testOrigin) : Http.Request :=
   Web.Routes.increment.request () () (("origin", origin) :: headers)
+
+/-- `GET /metrics`, the operator's counters: not a route of the application's router. -/
+def getMetrics : Http.Request := { method := .get, path := ["metrics"] }
 
 /-! ## Typed counterexample search (`Find.Db`) -/
 
@@ -83,13 +83,13 @@ def loopback : List (String × Bool) :=
     let wrongMethod ← fetch { postIncrement (origin := origin) with method := .delete }
     let r2 ← fetch (postIncrement (origin := origin))
     let r3 ← fetch (postIncrement (origin := origin))
-    let frag ← fetch getCount
+    let after ← fetch { getHome with query := [("tab", "2")] }
     let htmx ← fetch Hx.script.request
     let missing ← fetch { method := .get, path := ["missing"] }
-    return [ ("counter: GET / renders Count: 0, live region, and default security headers",
+    return [ ("counter: GET / renders Count: 0 in a live region on the page itself, the script after it, and default security headers",
         home.status == 200 && shows (text home) "Count: 0"
-          && shows (text home) "data-lanes-live=\"/count\""
-          && shows (text home) "/_lanes/live.js"
+          && shows (text home) "<div id=\"counter\" data-lanes-live=\"/\" data-lanes-version="
+          && shows (text home) "</div><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
           && home.header? "x-content-type-options" == some "nosniff"
           && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
       ("counter: cross-site or originless POST /increment is refused with 403",
@@ -104,15 +104,13 @@ def loopback : List (String × Bool) :=
       ("counter: POST /increment renders htmx fragment and full page on form posts",
         r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
           && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),
-      ("counter: third increment aborts cleanly with 422 and GET /count stays at 2",
+      ("counter: third increment aborts cleanly with 422, and the page, its query string kept in its live region, stays at 2",
         r3.status == 422 && shows (text r3) "at its limit"
-          && frag.status == 200 && shows (text frag) "Count: 2"),
+          && after.status == 200 && shows (text after) "Count: 2"
+          && shows (text after) "data-lanes-live=\"/?tab=2\""),
       ("counter: unknown route returns 404", missing.status == 404) ]
 
 /-! ## Live HTTP helpers -/
-
-/-- `GET /metrics`, the operator's counters: not a route of the application's router. -/
-def getMetrics : Http.Request := { method := .get, path := ["metrics"] }
 
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response :=
   Http.Client.fetch port {
@@ -174,7 +172,7 @@ def inMemory : IO (List (String × Bool)) := do
   let r1 ← r1Ref.get
   let r2 ← Http.Client.fetch port postIncrement
   let r3 ← Http.Client.fetch port postIncrement
-  let counted ← Http.Client.fetch port getCount
+  let counted ← Http.Client.fetch port getHome
   let metrics ← Http.Client.fetch port getMetrics
   Lanes.block running.stop
   let liveSurvivesSwap :=
@@ -192,7 +190,7 @@ def inMemory : IO (List (String × Bool)) := do
   discard <| freshMem.declareSchema CounterDb.schema
   let fresh ← App.start (writes config) (Web.router testOrigin)
       (freshMem.store CounterDb CounterError liveTables) server
-  let lost ← Http.Client.fetch fresh.port getCount
+  let lost ← Http.Client.fetch fresh.port getHome
   Lanes.block fresh.stop
   -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
   let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
@@ -257,7 +255,7 @@ def inMemory : IO (List (String × Bool)) := do
       liveSurvivesSwap),
     ("counter: memory /metrics counts store calls",
       shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
-        && shows (text metrics) "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
+        && shows (text metrics) "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 2\n"),
     ("counter: memory refuses a table differing from the declared schema", refused),
     ("counter: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
@@ -270,7 +268,7 @@ def parityRequests : List Http.Request := [
   { postIncrement with method := .delete },
   postIncrement,
   postIncrement,
-  getCount,
+  { getHome with query := [("tab", "2")] },
   getHome,
   { method := .get, path := ["missing"] } ]
 
@@ -305,14 +303,14 @@ def onSqlite : IO (List (String × Bool)) := do
     let r1 ← Http.Client.fetch srv1.port postIncrement
     let r2 ← Http.Client.fetch srv1.port postIncrement
     let r3 ← Http.Client.fetch srv1.port postIncrement
-    let counted ← Http.Client.fetch srv1.port getCount
+    let counted ← Http.Client.fetch srv1.port getHome
     Lanes.block srv1.stop
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema CounterDb.schema).block
     let srv2 ← App.start (writes config) (Web.router testOrigin)
         (sq2.store CounterDb CounterError liveTables) server
-    let kept ← Http.Client.fetch srv2.port getCount
+    let kept ← Http.Client.fetch srv2.port getHome
     Lanes.block srv2.stop
     sq2.close
     cleanup
@@ -361,7 +359,7 @@ def onPostgres : IO (List (String × Bool)) :=
     let (liveOk, inc2, inc3, afterB, metricsText) ←
       try
         IO.sleep 300
-        let rCountA ← Http.Client.fetch srvA.port getCount
+        let rCountA ← Http.Client.fetch srvA.port getHome
         let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
         let subRes ← postLiveSub srvA.port (.create [{ id := 0, token := watchTok }])
         let setCookie := (subRes.header? "set-cookie").getD ""
@@ -380,7 +378,7 @@ def onPostgres : IO (List (String × Bool)) :=
               if e.event == some "watching" && !(← wrote.get) then
                 wrote.set true
                 discard <| Http.Client.fetch srvA.port postIncrement)
-        let afterB ← Http.Client.fetch srvB.port getCount
+        let afterB ← Http.Client.fetch srvB.port getHome
         let inc2 ← Http.Client.fetch srvA.port postIncrement
         let inc3 ← Http.Client.fetch srvA.port postIncrement
         let metrics ← Http.Client.fetch srvA.port getMetrics
@@ -403,7 +401,7 @@ def onPostgres : IO (List (String × Bool)) :=
     let srvC ← App.start (writes config) (Web.router testOrigin)
         (dbC.store CounterDb CounterError liveTables) serverCfg
     let kept ←
-      try Http.Client.fetch srvC.port getCount
+      try Http.Client.fetch srvC.port getHome
       finally
         Lanes.block srvC.stop
         Lanes.block dbC.close
@@ -416,7 +414,7 @@ def onPostgres : IO (List (String × Bool)) :=
         inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
       ("counter: /metrics counts PostgreSQL store calls",
         shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
-          && shows metricsText "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
+          && shows metricsText "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 1\n"),
       ("counter: PostgreSQL refuses to start on a table differing from CounterDb.schema",
         !driftErrs.isEmpty),
       ("counter: restart preserves Count: 2 on PostgreSQL",

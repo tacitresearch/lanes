@@ -533,9 +533,9 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
           | .error e => return Response.text s!"aborted:{e}" 422,
       Endpoint.read "live" (.get ("live" /> .int64)) .anon (policy := some { csrf := false, securityHeaders := false })
         fun r =>
-          HandlerM.live (getNote r.captures) s!"/live/{r.captures.toInt}" fun
-            | .ok v, _ => return Response.text (v.map (·.2) |>.getD "none")
-            | .error e, _ => return Response.text e 400,
+          HandlerM.live r.request (getNote r.captures) fun
+            | .ok (v, _) => return Response.text (v.map (·.2) |>.getD "none")
+            | .error e => return Response.text e 400,
       Endpoint.read "slow" (.get (.seg "slow")) .anon (policy := some { csrf := false, securityHeaders := false })
         fun _ => do
           let lockedQ : QueryM Schema String Unit :=

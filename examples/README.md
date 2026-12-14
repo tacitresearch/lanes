@@ -68,5 +68,5 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
   (`scripts/routine_change.py`).
 - **Prove rendered responses & read confidentiality:** Express handler output in `Http.Loopback`
   as a function of `QueryM` reads using `Lanes/Web/Http/Router/LoopbackSound.lean`
-  (`Counter.Web.count_shows` in `examples/counter/Proofs/Domain.lean`;
+  (`Counter.Web.home_shows` in `examples/counter/Proofs/Domain.lean`;
   `Rookery.profile_confidential` in `examples/rookery`).
