@@ -175,6 +175,9 @@ def tests : List (String × Bool) :=
         && [[], [bearer "s3cre"], [bearer "s3cret!"], [bearer ""], [("authorization", "s3cret")],
             [("authorization", "Basic s3cret")], [("authorization", "Bearer s3cret x")]].all
           (metricsFrom { metricsAccess := .token "s3cret" } elsewhere · == some .hidden)),
+    ("http: Request.bearer? refuses two Authorization headers, a valid one first included",
+      ({ method := .get, path := [], headers := [bearer "t", bearer "u"] } : Request).bearer?.isNone
+        && ({ method := .get, path := [], headers := [bearer "t", ("Authorization", "Basic x")] } : Request).bearer?.isNone),
     ("http: Request.bearer? reads the token after a Bearer scheme in any case, and nothing else",
       ({ method := .get, path := [], headers := [bearer "t0k.en"] } : Request).bearer? == some "t0k.en"
         && ({ method := .get, path := [], headers := [("authorization", "BEARER t")] } : Request).bearer? == some "t"

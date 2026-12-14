@@ -155,6 +155,36 @@ theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
     | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
     | compute _ => exact ih _ hp
 
+theorem NoWatch.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {e : Effects} {p : ReadRouteM.Of S E C A α} {k : Effects → α → ReadRouteM.Of S E C A β}
+    (hp : NoWatch p) (hk : ∀ e a, NoWatch (k e a)) : NoWatch (HandlerM.bindFrom e p k) := by
+  induction p generalizing e with
+  | done a => exact hk e a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ => exact hp
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
+theorem ReadQueriesAgree.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {e : Effects} {p : ReadRouteM.Of S E C A α}
+    {k : Effects → α → ReadRouteM.Of S E C A β}
+    (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
+    (hk : ∀ e a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (k e a)) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.bindFrom e p k) := by
+  induction p generalizing rng e with
+  | done a => exact hk e a rng
+  | query _ _ ih => exact ⟨hp.1, ih _ hp.2⟩
+  | watch _ _ ih => exact ⟨hp.1, fun v s => ih _ (hp.2 v s)⟩
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload op _ ih =>
+    cases op with
+    | randomBytes _ => exact fun b => ih b (hp b)
+    | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
+    | compute _ => exact ih _ hp
+
 /-! ### A read handler's program (`HandlerM`) -/
 
 theorem NoWatch.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w} (a : α) :
@@ -306,7 +336,7 @@ theorem NoWatch.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Ty
     (formatError : Request → Nat → String → Response) (request : Request)
     {m : ReadHandlerM.Of S E C A R} (h : NoWatch (HandlerM.run m)) :
     NoWatch (HandlerM.answer (Cmd := Cmd) formatError request m) :=
-  NoWatch.map _ h
+  NoWatch.bindFrom h fun _ _ => trivial
 
 /-- The endpoint's program for a read handler asks the handler's queries and no other. -/
 theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
@@ -315,7 +345,7 @@ theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Ty
     {rng : Nat} (formatError : Request → Nat → String → Response) (request : Request)
     {m : ReadHandlerM.Of S E C A R} (h : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.answer (Cmd := Cmd) formatError request m) :=
-  ReadQueriesAgree.map _ h
+  ReadQueriesAgree.bindFrom h fun _ _ _ => trivial
 
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
@@ -409,12 +439,12 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
         fun c => nomatch c)).2 := fun p hw ha =>
     runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _
       (NoWatch.handlerAnswer _ _ hw) (ReadQueriesAgree.handlerAnswer _ _ ha)
-  simp only [HandlerM.answer_eq, HandlerM.run_live]
-  dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_watch, answer]
+  simp only [HandlerM.answer_eq, HandlerM.run_live, HandlerM.bindFrom]
+  dsimp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer]
   rw [← hq, ← hcommits]
   cases lb₁.runQuery lb₁.moment lb₁.db q with
   | ok a =>
-    dsimp only [Db.Workflow.Of.map, Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
+    dsimp only [HandlerM.bindFrom, Db.Workflow.Of.mapCmd, runProgram_offload, evalOffload]
     rw [← hmint]
     let tok := lb₁.mint page.target (Db.Version.ofCount lb₁.commits) []
     exact hp (HandlerM.mk ((HandlerM.run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)))
@@ -612,19 +642,24 @@ private theorem mapCmd_response_bind_answer {γ : Type} (n : Nat) (t : γ → Re
     exact congrArg (Db.Workflow.Of.offload op)
       (funext fun b => mapCmd_response_bind_answer n t f (k b))
 
-/-- What a read handler's program ends in, as its endpoint answers it: the handler's response, or
-the sub-router formatter's on a store fault. -/
-private def answered (fmt : Request → Nat → String → Response) (request : Request) :
+/-- What a read handler's program ends in, as its endpoint answers it after steps whose effects
+are `e`: the handler's response, or the sub-router formatter's on a store fault. -/
+private def answered (fmt : Request → Nat → String → Response) (request : Request) (e : Effects) :
     Except StoreFault Response → Response
   | .ok r => r
-  | .error fault => fmt request fault.status fault.message
+  | .error fault => fmt request (fault.after e).status (fault.after e).message
+
+/-- The response program of a read handler, as its endpoint answers it. -/
+private def answeredProgram (fmt : Request → Nat → String → Response) (request : Request)
+    (m : ReadHandlerM.Of S E C A Response) : ReadRouteM.Of S E C A Response :=
+  HandlerM.bindFrom .clean (HandlerM.run m) fun e r => .done (answered fmt request e r)
 
 private theorem answer_eq_map_answered (fmt : Request → Nat → String → Response)
     (request : Request) (m : ReadHandlerM.Of S E C A Response) :
     HandlerM.answer (Cmd := Cmd) fmt request m =
-      (HandlerM.run m).map fun x => RouteResult.response (answered fmt request x) := by
-  rw [HandlerM.answer_eq]
-  congr 1; funext x; cases x <;> rfl
+      (answeredProgram fmt request m).map fun x => RouteResult.response (id x) := by
+  rw [HandlerM.answer_eq, answeredProgram, HandlerM.map_bindFrom]
+  congr 1; funext e x; cases x <;> rfl
 
 /-- On a request that changes nothing, the guard answers itself, runs the handler as whoever a
 scheme that resolves without the database authenticates the request as (or as no one), or, on a
@@ -774,7 +809,9 @@ theorem read_confidential {U Env Cred α β : Type}
           repeat rw [mapResponse_mapCmd_response]
           rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
           exact runProgram_read_congr lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-            alike.runCall alike.mint _ (NoWatch.map _ hnw) (ReadQueriesAgree.map _ hag)
+            alike.runCall alike.mint _
+            (NoWatch.map _ (NoWatch.bindFrom hnw fun _ _ => trivial))
+            (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
   · -- The scheme's query, answered alike by both stores; then the guard as it answers.
     have hsame : lb₂.runQuery lb₂.moment lb₂.db (q raw.user raw.source) =
         lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) := by
@@ -806,7 +843,9 @@ theorem read_confidential {U Env Cred α β : Type}
             repeat rw [mapResponse_mapCmd_response]
             rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
             exact runProgram_read_congr lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-              alike.runCall alike.mint _ (NoWatch.map _ hnw) (ReadQueriesAgree.map _ hag)
+              alike.runCall alike.mint _
+              (NoWatch.map _ (NoWatch.bindFrom hnw fun _ _ => trivial))
+              (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
 
 end ReadConfidential
 

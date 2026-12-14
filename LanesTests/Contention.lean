@@ -99,8 +99,8 @@ def onMemory (r : Run) : IO Measured := do
 
 /-- `r` on a fresh table of the server `LANES_POSTGRES` names, if it names one. -/
 def onPostgres (r : Run) : IO (Option Measured) := do
-  let some (host, port) ← LanesTests.PostgresLive.server | return none
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let some base ← LanesTests.PostgresLive.server | return none
+  let cfg := base
   let errors ← (Postgres.Database.once cfg do
     for sql in [s!"DROP TABLE IF EXISTS {Sql.quote queue.name}", s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"] do
       discard <| Script.statement { sql }

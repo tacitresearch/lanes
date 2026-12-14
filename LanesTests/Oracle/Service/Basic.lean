@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Services.Postgres.Testing
 
 /-!
 Service oracles (`oracles/README.md`): our client runs against a real or reference
@@ -21,11 +22,12 @@ structure Oracle where
   name : String
   /-- The folder under `oracles/` of the reference, which holds the record. -/
   reference : String
-  /-- The variable that names the service, as `host:port`; empty for a reference linked into
-  the program, which needs none (SQLite). -/
+  /-- The variable that names the service; empty for a reference linked into the program, which
+  needs none (SQLite). -/
   envVar : String
-  /-- Runs against the service: the checks, and the record. -/
-  live : String → UInt16 → IO (List (String × Bool) × List Json)
+  /-- Runs against the service the variable's value names (`hostPort`, `postgres`): the checks,
+  and the record. -/
+  live : String → IO (List (String × Bool) × List Json)
   /-- The checks of a record read back. -/
   replay : List Json → List (String × Bool)
 
@@ -45,11 +47,21 @@ def Oracle.replayFile (o : Oracle) (root : System.FilePath := ".") : IO (List (S
   | .ok lines => return o.replay lines
   | .error e => return [(s!"{o.name}: the record {o.path} reads: {e}", false)]
 
-def endpoint? (envVar : String) : IO (Option (String × UInt16)) := do
-  let some spec ← IO.getEnv envVar | return none
-  match spec.splitOn ":" with
-  | [host, port] => return port.toNat?.map fun p => (host, p.toUInt16)
-  | _ => return none
+/-- Run `k` against the service `spec` names as `host:port` or `[address]:port`, its port in
+`1..65535`, read as `Postgres.Testing.hostPort?` reads it; a check that fails when it names none. -/
+def hostPort (envVar spec : String) (k : String → UInt16 → IO (List (String × Bool) × List Json)) :
+    IO (List (String × Bool) × List Json) :=
+  match Lanes.Postgres.Testing.hostPort? spec with
+  | some (host, port) => k host port
+  | none => return ([(s!"{envVar} does not name the service as host:port or [address]:port", false)], [])
+
+/-- Run `k` against the PostgreSQL `spec` names, read by `Postgres.Testing.config`, the one reader
+of `LANES_POSTGRES`: its whole configuration; a check that fails when it reads none. -/
+def postgres (spec : String) (k : Lanes.Postgres.Client.Config → IO (List (String × Bool) × List Json)) :
+    IO (List (String × Bool) × List Json) := do
+  match ← Lanes.Postgres.Testing.config spec with
+  | .ok cfg => k cfg
+  | .error why => return ([(s!"LANES_POSTGRES: {why}", false)], [])
 
 /-- Runs each oracle whose service is named, writes its record with `record`, and prints the
 checks; an oracle whose service is not named fails. -/
@@ -64,12 +76,12 @@ def main (command : String) (root : System.FilePath) (oracles : List Oracle) (ar
   let chosen := if names.isEmpty then oracles else oracles.filter (names.contains ·.name)
   let mut failed := 0
   for o in chosen do
-    match ← if o.envVar.isEmpty then pure (some ("", 0)) else endpoint? o.envVar with
+    match ← if o.envVar.isEmpty then pure (some "") else IO.getEnv o.envVar with
     | none =>
-      IO.println s!"FAIL {o.name}: {o.envVar} does not name the service as host:port"
+      IO.println s!"FAIL {o.name}: {o.envVar} is not set"
       failed := failed + 1
-    | some (host, port) =>
-      let (checks, lines) ← o.live host port
+    | some spec =>
+      let (checks, lines) ← o.live spec
       for (name, ok) in checks do IO.println s!"{if ok then "ok  " else "FAIL"} {name}"
       failed := failed + checks.countP (!·.2)
       if record && checks.all (·.2) then
