@@ -92,11 +92,14 @@ MUTANTS = [
     ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
      "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
     ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",
-     "    return if request.isHtmx then Response.view request id SayForm",
-     "    return if false then Response.view request id SayForm"),
+     "    return if request.isHtmx then Response.view request alone SayForm",
+     "    return if false then Response.view request alone SayForm"),
     ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
-     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422",
-     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 500"),
+     "  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError \"line\" e.message)) 422",
+     "  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError \"line\" e.message)) 500"),
+    ("chat web: a room with no id left is answered without why", "examples/chat/Chat/Web.lean",
+     "  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError \"line\" e.message)) 422",
+     "  | .error _ => refuse request (SayForm (.ofRequest request)) 422"),
     ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
      "  | .error data => refuse request (SayForm data) 422",
      "  | .error data => refuse request (SayForm data) 200"),
@@ -551,11 +554,17 @@ MUTANTS = [
      "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }",
      "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme }"),
     ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
-     "  writePrefsCookie s now_s next (back.redirect request)",
-     "  (fun _ r => r) (writePrefsCookie s now_s next) (back.redirect request)"),
+     "  | some cookie => back.setCookie cookie",
+     "  | some _ => back"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  match prefsBox.box s.keys (now_s + prefsTtl_s) prefs with",
-     "  match (none : Option String) with"),
+     "  (prefsBox.box s.keys (now_s + prefsTtl_s) prefs).map fun value =>",
+     "  (none : Option String).map fun value =>"),
+    ("site theme: the cookie is set under a name the site does not read", "examples/site/Site/Web.lean",
+     "    { name := prefsCookieName s.secure, value, maxAge_s := some prefsTtl_s, secure := s.secure }",
+     "    { name := \"prefs\", value, maxAge_s := some prefsTtl_s, secure := s.secure }"),
+    ("site home: the home page is not in the reader's theme", "examples/site/Site/Web.lean",
+     "  | .home => .html (HomePage prefs host).document",
+     "  | .home => .html (HomePage {} host).document"),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
      "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
      "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
@@ -569,6 +578,9 @@ MUTANTS = [
     ("site router: two routes answer one request", "examples/site/Site/Web.lean",
      "    .static \"assets\" [stylesheet]\n  ]",
      "    .static \"assets\" [stylesheet],\n    .read \"again\" Routes.about .anon fun _ => return .text \"\"\n  ]"),
+    ("site export: two routes answer one request", "examples/site/Site/Web.lean",
+     "pages .files (fun _ _ => {}) ++ [.static \"assets\" [stylesheet]] } :",
+     "pages .files (fun _ _ => {}) ++ [.static \"assets\" [stylesheet], .static \"again\" [stylesheet]] } :"),
 ]
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
@@ -579,6 +591,9 @@ TESTED = {
     "chat web: a room with no id left is answered as a server fault":
         "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
         "says a line in a room whose latest id is `Int64.maxValue` and asks for `422` and why",
+    "chat web: a room with no id left is answered without why":
+        "which error a form shows is a view's markup, which no theorem states: the Loopback test "
+        "asks the answer to a full room for why beside the field",
     "chat web: a refused line is answered as said":
         "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
         "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",
@@ -622,9 +637,6 @@ TESTED = {
     "counter increment: the page answered at the limit to a browser without htmx is not a page":
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
-    "site theme: the preferences are never sealed":
-        "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
-        "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",
 }
 
 LIMIT_S = dict(build=1800, test=600)

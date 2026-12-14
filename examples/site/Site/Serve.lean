@@ -30,10 +30,16 @@ def exportToDir (dir : System.FilePath) : IO UInt32 := do
       IO.FS.writeBinFile path bytes
     return 0
 
-/-- The site as `App.run` serves it under `s`, its cookies sealed under `key`: pure, so the tests
-serve what `main` serves. -/
-def app (s : Setup) (key : Hmac.Key) : App.Config Unit Empty Db.NoCmd :=
+/-- The key `app` falls back to (`App.keyOrFresh`): `SITE_COOKIE_KEY` when it is set, and otherwise
+one made at this start, said on stderr, since a reader's theme is then forgotten at a restart and
+differs between replicas. -/
+def freshKey (s : Setup) : IO Hmac.Key :=
+  App.keyOrFresh "site" "SITE_COOKIE_KEY" s.cookieKey
+
+/-- The site as `App.run` serves it under `s`: its cookies sealed under `SITE_COOKIE_KEY`, or under
+`fresh` when that is unset. Pure, so the tests serve what `main` serves. -/
+def app (s : Setup) (fresh : Hmac.Key) : App.Config Unit Empty Db.NoCmd :=
   { name := "site", writes := App.Writes.unit, env := some s.env
-    router := fun origin => Web.router { keys := .of key, origin } }
+    router := fun origin => Web.router { keys := .of (s.cookieKey.getD fresh), origin } }
 
 end Site.Serve
