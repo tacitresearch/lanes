@@ -69,8 +69,8 @@ EXTENSIONS = [
      "  | increment : Cmd Count\n",
      "  | increment : Cmd Count\n  | lanesExtension : Cmd Unit\n"),
     ("counter command's transaction", "examples/counter/Counter/Domain.lean",
-     "    | .increment => increment config\n",
-     "    | .increment => increment config\n    | .lanesExtension => Pure.pure ()\n"),
+     "    | .increment => increment config.limit\n",
+     "    | .increment => increment config.limit\n    | .lanesExtension => Pure.pure ()\n"),
     ("counter sub-router counter", "examples/counter/Counter/Web.lean",
      '    .static "assets" [stylesheet, Hx.script]\n  ]',
      '    .static "assets" [stylesheet, Hx.script],\n    ' + READ + ',\n' + WRITE("Cmd.lanesExtension")
