@@ -119,12 +119,16 @@ def TimelineFeed (posts : List Post) (viewer : Viewer) (older : Option String) :
     {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
   </>
 
-/-- The home timeline: its first page, live, or the older page from `cursor`, which is not (its
-live region would fetch the first). `older` links the page after this one; on the first page it is
-inside the live region, so it moves with the posts shown. -/
+/-- Which page of the home timeline is shown: the first, live, with the token to watch it by when
+the read gave one; or an older one, which is not live, since its region would fetch the first. -/
+inductive TimelinePage where
+  | live (token : Option LiveToken)
+  | older
+
+/-- The home timeline, its page as `shown` says. `older` links the page after this one; on the
+first page it is inside the live region, so it moves with the posts shown. -/
 def HomePage (csrf : String) (name : Name) (posts : List Post)
-    (notice : Option String := none)
-    (live : Option LiveToken := none) (cursor : Option TimelineCursor := none)
+    (notice : Option String := none) (shown : TimelinePage := .live none)
     (older : Option String := none) : Html :=
   Layout "Home" [
     <Sidebar viewer={some { csrf, name := name.val }}/>,
@@ -134,12 +138,12 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
         <button type="submit">"Post"</button>
       </Form>
-      {match cursor with
-       | none =>
+      {match shown with
+       | .live live =>
          <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
            {TimelineFeed posts { csrf, name := name.val } older}
          </div>
-       | some _ => TimelineFeed posts { csrf, name := name.val } older}
+       | .older => TimelineFeed posts { csrf, name := name.val } older}
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>

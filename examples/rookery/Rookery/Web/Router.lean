@@ -102,7 +102,9 @@ def feedJson (config : Config) (posts : List Post) : Http.Response :=
 def olderHome (config : Config) (posts : List Post) : Option String :=
   (olderCursor config posts).map fun c => Routes.home.linkWithParams () (some c)
 
-/-- A page of the timeline as its live region shows it, or the log-in page when its session ended. -/
+/-- A page of the timeline as its live region shows it, or the log-in page when its session ended.
+It also answers `GET /timeline`, whose older link goes to the home page's next page (`olderHome`), a
+whole page, not to the fragment. -/
 def renderTimelineFragment (config : Config) (s : Settings) (viewer : Viewer) :
     Option (List Post) → Http.Response
   | some posts => fragment (TimelineFeed posts viewer (olderHome config posts))
@@ -205,10 +207,10 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
   match r.me with
   | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
   | some me =>
-    let shown (tok? : Option LiveToken) : Option (List Post) →
+    let shown (which : TimelinePage) : Option (List Post) →
         ReadHandlerM RookeryDb RookeryError Http.Response
       | some posts =>
-        return page (HomePage me.csrfToken me.user.name posts r.flash tok? r.params
+        return page (HomePage me.csrfToken me.user.name posts r.flash which
           (olderHome r.env.config posts))
       | none =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
@@ -216,8 +218,8 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     let timeline := watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params
     match r.params with
     -- The first page is live; an older one is read once, since its region would fetch the first.
-    | none => HandlerM.live timeline (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer (shown tok?)
-    | some _ => do orAnswer (shown none) (← HandlerM.query timeline)
+    | none => HandlerM.live timeline (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer (shown (.live tok?))
+    | some _ => do orAnswer (shown .older) (← HandlerM.query timeline)
 
 def logOut (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
