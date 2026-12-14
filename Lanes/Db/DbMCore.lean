@@ -358,6 +358,18 @@ def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Opt
     | none => rfl
     | some a => exact scalar_toValue_beq_null a
 
+/-- `col IS NULL` on a column of a type stored as `Option α` is (`ColumnValue.ofOption to …`):
+the rows whose value `to` makes `none`. -/
+def isNullBy {K V α β : Type} {t : TableCodec K V} [Scalar α] (col : Column t β) (to : β → Option α)
+    (henc : col.encode = fun b => ColumnValue.toValue (to b) := by rfl) : WhereClause t where
+  sql := .atom col.index .isNull
+  eval v := (to (col.get v)).isNone
+  sound v := by
+    simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
+    cases to (col.get v) with
+    | none => rfl
+    | some a => exact scalar_toValue_beq_null a
+
 /-- `col IS NOT NULL` on an `Option α` column. -/
 def isNotNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
     (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where

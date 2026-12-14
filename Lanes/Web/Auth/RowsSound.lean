@@ -397,6 +397,19 @@ theorem wp_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthSt
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
+theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).wpTotal post m db ↔
+      post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
+  TableRef.wpTotal_deleteWhereCount _ _ _ _ _
+
 /-- A row of failed log-ins is stored under its user. -/
 @[simp, db_wp_simps] theorem Failures.keyOf_tableCodec (cfg : Failures.Config) (r : AttemptsRow) :
     (Failures.tableCodec cfg).keyOf r = r.user := rfl
@@ -455,7 +468,7 @@ attribute [db_wp_simps]
   Sessions.wp_create Sessions.wp_close Sessions.wp_holder Sessions.wp_ofUser
   Failures.wpTotal_readRow Failures.wpTotal_locked Failures.wpTotal_failed Failures.wpTotal_succeeded
   Failures.wpTotal_unlock Sessions.wpTotal_create Sessions.wpTotal_close
-  OAuthStates.wp_claim OAuthStates.wp_pruneBefore
+  OAuthStates.wp_claim OAuthStates.wp_pruneBefore OAuthStates.wpTotal_pruneBefore
 
 /-- Any `claim` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
 unchanged. -/

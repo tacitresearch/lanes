@@ -25,6 +25,7 @@ Commands (the top-level write transactions):
 ## 3. Routes
 - `Shelf.Web.router` (`Shelf/Web.lean`)
   - GET `/` (`home`): login optional
+  - GET `/files/:int64` (`upload`): login required
   - POST `/files` (`begin`): login required, CSRF checked
   - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked
   - POST `/files/:int64/delete` (`delete`): login required, CSRF checked
@@ -172,19 +173,19 @@ Commands (the top-level write transactions):
           db' = db)
       m db
   ```
-- `Shelf.claimOAuthState_once`: **A sign-in state is claimed once.** Claiming a state that is stored commits, answers `false`, and leaves the database as it was; claiming one that is not answers `true` and stores it, leaving the uploads as they were.
+- `Shelf.claimOAuthState_once`: **A sign-in state is claimed once.** The shelf's claim is the library's (`Auth.Rows.OAuthStates.claim_once`) on its own table: one that answers `true` found the state unclaimed and stores it, and any claim of it after that answers `false` and changes nothing.
   ```lean
-  ∀ (config : Shelf.Config) (state : String) (expires_ms : Int64) {m : Lanes.Moment}
-    {db : Shelf.ShelfDb},
-    Lanes.Db.DbM.wpTotal
-      ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms))
-      (fun ok db' ↦
-        if db.oauthStates.contains state = true then ok = false ∧ db' = db
-        else
-          ok = true ∧
-            db'.oauthStates.get state = some { state := state, expires_ms := expires_ms } ∧
-              db'.uploads = db.uploads)
-      m db
+  ∀ (config : Shelf.Config) (state : String) (expires_ms expires_ms' : Int64) (m m' : Lanes.Moment)
+    (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shelf.ShelfDb},
+    Lanes.Db.DbM.run ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms))
+          m ids i db =
+        Except.ok (true, db', i') →
+      db.oauthStates.contains state = false ∧
+        db'.oauthStates.get state = some { state := state, expires_ms := expires_ms } ∧
+          Lanes.Db.DbM.run
+              ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms')) m'
+              ids' i₂ db' =
+            Except.ok (false, db', i₂)
   ```
 - `Shelf.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and each sub-router's name is its own** (the sign-in's included): what a server checks before it starts, proved.
   ```lean
@@ -233,7 +234,7 @@ Commands (the top-level write transactions):
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed me.user) lb.moment db = Except.ok files ∧
         (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
-          Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s names me files at_s))
+          Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s names me files at_s)).noStore
   ```
 - `Shelf.prunePending_preserves`: **The prune keeps an id one member's, and the shelf at most `maxFiles` uploads**: it only takes uploads off.
   ```lean
@@ -252,13 +253,52 @@ Commands (the top-level write transactions):
           db'.oauthStates = db.oauthStates)
       m db
   ```
-- `Shelf.pendingPrune_spares`: **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`), and `prunePending` takes off a pending upload begun before the cutoff (`prunePending_takes`). Every run of `prune.uploads` up to an upload's form's expiry and the grace after it (`Config.prune_grace_s`) has a cutoff that is not past the time the upload was begun, so it keeps the upload: an upload begun before its form expired has the grace to reach the store and be listed.
+- `Shelf.pendingPrune_spares`: **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`). Every such run up to an upload's form's expiry and the grace after it (`Config.upload_s`, `Config.prune_grace_s`) leaves the upload as it was, whichever prune it is: an upload begun before its form expired has the grace to reach the store and be listed.
   ```lean
-  ∀ (config : Shelf.Config) (begun_ms now_ms : Nat),
-    now_ms ≤ begun_ms + (config.upload_s.val + config.prune_grace_s) * 1000 →
-      ∀ (p : Lanes.Db.PruneTask Shelf.ShelfDb Shelf.ShelfError),
-        p ∈ (Shelf.writes config).prunes →
-          p.name = "prune.uploads" → now_ms - p.retention_ms ≤ begun_ms
+  ∀ (config : Shelf.Config) {k : Shelf.Member × Shelf.FileId} {u : Shelf.Upload} {db : Shelf.ShelfDb}
+    (m : Lanes.Moment) (begun_ms now_ms : Nat),
+    db.uploads.get k = some u →
+      u.begun_ms = Int64.ofNat begun_ms →
+        begun_ms < 2 ^ 63 →
+          now_ms ≤ begun_ms + (config.upload_s.val + config.prune_grace_s.val) * 1000 →
+            ∀ (p : Lanes.Db.PruneTask Shelf.ShelfDb Shelf.ShelfError),
+              p ∈ (Shelf.writes config).prunes →
+                Lanes.Db.DbM.wpTotal (p.run (Int64.ofNat (now_ms - p.retention_ms)))
+                  (fun x db' ↦ db'.uploads.get k = db.uploads.get k) m db
+  ```
+- `Shelf.admits_iff`: **Who is a member**: an identity whose provider verified its email address, which an entry of `members` admits (`Admit.admits`), and no other.
+  ```lean
+  ∀ (members : List Shelf.Admit) (who : Lanes.OAuth.Identity),
+    Shelf.admits members who = true ↔
+      who.emailVerified = true ∧
+        ∃ email, who.email = some email ∧ ∃ a, a ∈ members ∧ a.admits email = true
+  ```
+- `Shelf.admits_nil`: **With no entry, no one is a member**: the shelf `setup` reads with `SHELF_MEMBERS` unset lets no one in.
+  ```lean
+  ∀ (who : Lanes.OAuth.Identity), Shelf.admits [] who = false
+  ```
+- `Shelf.Web.memberOf_inj`: **One member is one identity**: two identities are one member only when both their issuers and their subjects are equal, so one provider's user never signs in as another's of the same subject.
+  ```lean
+  ∀ (a b : Lanes.OAuth.Identity),
+    Shelf.Web.memberOf a = Shelf.Web.memberOf b ↔ a.issuer = b.issuer ∧ a.subject = b.subject
+  ```
+- `Shelf.Web.signedIn_refuses`: **An identity that is not a member gets no session**: signing in as one that `admits` does not admit (with `SHELF_MEMBERS` unset, anyone: `admits_nil`) answers `notMember`, which sets no cookie.
+  ```lean
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity) (arrived_s : Nat),
+    Shelf.admits config.members who = false →
+      Shelf.Web.signedIn config s who arrived_s = Shelf.Web.notMember ∧
+        (Shelf.Web.notMember.headers.all fun h ↦ h.fst != "set-cookie") = true
+  ```
+- `Shelf.Web.signedIn_admits`: **A member's sign-in seals the member in the session's cookie**: signing in as an identity `admits` admits sets the cookie `sessionBox` seals its member in, good for `Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie).
+  ```lean
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity) (arrived_s : Nat),
+    Shelf.admits config.members who = true →
+      ∀ {token : String},
+        Shelf.Web.sessionBox.box s.keys (arrived_s + config.session_s.val) (Shelf.Web.memberOf who) =
+            some token →
+          Shelf.Web.signedIn config s who arrived_s =
+            (Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie
+              (Shelf.Web.cookie s token)
   ```
 
 ## 5. The propositions those statements name

@@ -1,4 +1,4 @@
-import Proofs.Domain
+import Proofs.Checked
 import Proofs.Web
 
 /-!
@@ -74,3 +74,18 @@ or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shelf.pendingPrune_spares' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.pendingPrune_spares
+
+/-- info: 'Shelf.admits_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.admits_iff
+
+/-- info: 'Shelf.admits_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.admits_nil
+
+/-- info: 'Shelf.Web.memberOf_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.memberOf_inj
+
+/-- info: 'Shelf.Web.signedIn_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.signedIn_refuses
+
+/-- info: 'Shelf.Web.signedIn_admits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.signedIn_admits

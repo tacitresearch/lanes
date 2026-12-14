@@ -34,9 +34,12 @@ def noForm {ρ α β : Type} [Body ρ] (r : ρ) (route : Route α β) (a : α) :
 def fileEntry (p : Page) (file : FileId) : Option Element :=
   p.all.find? fun e => (e.tag == "a" || e.tag == "span") && e.text == s!"File {file.val}"
 
-/-- Whether the page `r` lists `file`, and whether it does not; `false` when it is no page. -/
-def lists {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool := Testing.page r fun p => (fileEntry p file).isSome
-def listsNot {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool := Testing.page r fun p => (fileEntry p file).isNone
+/-- Whether the page `r` lists `file`; `false` when it is no page. -/
+def lists {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool :=
+  Testing.page r fun p => (fileEntry p file).isSome
+/-- Whether the page `r` does not list `file`; `false` when it is no page. -/
+def listsNot {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool :=
+  Testing.page r fun p => (fileEntry p file).isNone
 
 /-- What the upload page `r` posts the file to: the upload form's action and hidden fields. -/
 def uploadOf {ρ : Type} [Body ρ] (r : ρ) : Option (String × List (String × String)) := do
@@ -46,7 +49,15 @@ def uploadOf {ρ : Type} [Body ρ] (r : ρ) : Option (String × List (String × 
     return (← i.attr? "name", (i.attr? "value").getD "")
   return ((f.attr? "action").getD "", fields)
 
+/-- Whether `r` sets the session's cookie to nothing that lasts: empty, and `Max-Age=0`. -/
+def clearsSession (r : Response) : Bool :=
+  Testing.setCookie (some r) settings.cookieName == some ""
+    && r.headers.any fun (n, v) => n == "set-cookie" && v.startsWith (settings.cookieName ++ "=")
+      && (Browser.Cookie.parse "shelf.test" false 0 v).any (·.2)
+
 open Http.Loopback (fetch peek) in
+/-- Every route's answers in `Loopback`, with sealed session cookies and the store's answers
+stubbed. -/
 def loopback : List (String × Bool) :=
   (shelf (some (.stored ⟨12, by decide⟩))).session do
     let signedOut ← fetch (Routes.home.request () ())
@@ -56,13 +67,17 @@ def loopback : List (String × Bool) :=
     let forged ← fetch (Routes.begin.formRequest () () [("csrf", "forged")] (as alice))
     let crossSite ← fetch (post Routes.begin () () alice "https://evil.example")
     let began ← fetch (post Routes.begin () () alice)
+    let uploadPage ← fetch (Routes.upload.request file1 () (as alice))
+    let notBobsUpload ← fetch (Routes.upload.request file1 () (as bob))
     let pendingPage ← fetch (Routes.home.request () () (as alice))
     let pendingToBob ← fetch (Routes.home.request () () (as bob))
     let full ← fetch (post Routes.begin () () bob)
     let unknown ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () alice)).2
     let missing ← peek fun lb => ({ lb with runCall := store (some .missing) }.send (post Routes.uploaded file1 () alice)).2
-    let notBegun ← fetch (post Routes.uploaded file1 () bob)
+    -- With no store to answer, an id bob has no upload under is refused before any `HEAD`.
+    let notBegun ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () bob)).2
     let listed ← fetch (post Routes.uploaded file1 () alice)
+    let storedUpload ← fetch (Routes.upload.request file1 () (as alice))
     let alicePage ← fetch (Routes.home.request () () (as alice))
     let bobPage ← fetch (Routes.home.request () () (as bob))
     let notTheirs ← fetch (post Routes.delete file1 () bob)
@@ -72,50 +87,63 @@ def loopback : List (String × Bool) :=
     let gone ← fetch (Routes.home.request () () (as alice))
     let signedOutAgain ← fetch (post Routes.signOut () () alice)
     return [
-      ("shelf: signed out, GET / links each provider's sign-in, and the stylesheet and the deferred script it loads are served",
-        signedOut.status == 200 && css.status == 200 && js.status == 200 && shows (text js) "dataset.then"
-          && Testing.page signedOut fun p =>
-            (p.elements "a").any (·.attr? "href" == some (Routes.signIn.link ⟨"id", by decide⟩))
-              && (p.elements "link").any (·.attr? "href" == some stylesheet.url)
-              && (p.elements "script").any fun e =>
-                e.attr? "src" == some uploadScript.url && (e.attr? "defer").isSome),
+      ("shelf: signed out, GET / links each provider's sign-in",
+        signedOut.status == 200 && Testing.page signedOut fun p =>
+          (p.elements "a").any (·.attr? "href" == some (Routes.signIn.link ⟨"id", by decide⟩))),
+      ("shelf: every page loads the stylesheet, which is served",
+        css.status == 200 && Testing.page signedOut fun p =>
+          (p.elements "link").any (·.attr? "href" == some stylesheet.url)),
+      ("shelf: every page loads the upload script, deferred, which is served",
+        js.status == 200 && shows (text js) "dataset.then" && Testing.page signedOut fun p =>
+          (p.elements "script").any fun e => e.attr? "src" == some uploadScript.url && (e.attr? "defer").isSome),
       ("shelf: a write signed out is sent home (303)",
         anonBegin.status == 303 && anonBegin.header? "location" == some (Routes.home.link ())),
-      ("shelf: a write with a forged token, or from another site, is refused (403)",
-        forged.status == 403 && crossSite.status == 403),
-      ("shelf: POST /files answers the form that posts the file to the store, under files/<id>, and the form that lists it",
-        began.status == 200 && (uploadOf began).any (·.2.contains ("key", (objectKey file1).val))
-          && Testing.page began fun p =>
-            ((p.byId uploadId).any fun f => f.attr? "data-then" == some uploadedId.name
-              && f.attr? "data-status" == some statusId.name)
-            && (p.byId uploadedId).any fun f => f.submits == some (.post, Routes.uploaded.link file1)),
-      ("shelf: an upload begun is on its member's page, not yet uploaded, with its Delete button, and on no other's",
-        shows (text pendingPage) "not uploaded yet" && hasForm pendingPage Routes.delete file1
-          && listsNot pendingToBob file1),
+      ("shelf: a write with a forged token is refused (403), with a page that says so",
+        forged.status == 403 && shows (text forged) "Refused"),
+      ("shelf: a write from another site is refused (403)", crossSite.status == 403),
+      ("shelf: POST /files sends the member to the upload's page (303)",
+        began.status == 303 && began.header? "location" == some (Routes.upload.link file1)),
+      ("shelf: the upload's page has the form that posts the file to the store, under files/<id>",
+        uploadPage.status == 200 && (uploadOf uploadPage).any (·.2.contains ("key", (objectKey file1).val))),
+      ("shelf: the upload form names the status line and the form that lists the file, for upload.js",
+        Testing.page uploadPage fun p => (p.byId uploadId).any fun f =>
+          f.attr? "data-then" == some uploadedId.name && f.attr? "data-status" == some statusId.name),
+      ("shelf: the upload's page has the form that lists the file",
+        Testing.page uploadPage fun p =>
+          (p.byId uploadedId).any fun f => f.submits == some (.post, Routes.uploaded.link file1)),
+      ("shelf: another member's upload has no page for them (404)", notBobsUpload.status == 404),
+      ("shelf: an upload begun is on its member's page, not yet uploaded",
+        shows (text pendingPage) "not uploaded yet"),
+      ("shelf: an upload begun has its Delete button on its member's page",
+        hasForm pendingPage Routes.delete file1),
+      ("shelf: an upload begun is on no other member's page", listsNot pendingToBob file1),
       ("shelf: a full shelf takes no upload (409)", full.status == 409),
       ("shelf: when the store gives no answer, whether it holds the file is not known (504)",
         unknown.status == 504 && shows (text unknown) "Not known"),
       ("shelf: a file the store does not hold is not listed (409)", missing.status == 409),
-      ("shelf: an upload another member began is not theirs to list (409)", notBegun.status == 409),
-      ("shelf: a file the store holds is listed (303), and every member sees it with its size",
-        listed.status == 303 && lists bobPage file1 && shows (text bobPage) "12 bytes"),
-      ("shelf: only its uploader's page has the file's Delete button",
-        hasForm alicePage Routes.delete file1 && noForm bobPage Routes.delete file1),
+      ("shelf: an upload another member began is not theirs to list (409), with no call",
+        notBegun.status == 409),
+      ("shelf: a file the store holds is listed (303)", listed.status == 303),
+      ("shelf: every member sees a listed file, with its size",
+        lists bobPage file1 && shows (text bobPage) "12 bytes"),
+      ("shelf: a listed file has no upload page (404)", storedUpload.status == 404),
+      ("shelf: its uploader's page has the file's Delete button", hasForm alicePage Routes.delete file1),
+      ("shelf: another member's page has no Delete button for it", noForm bobPage Routes.delete file1),
       ("shelf: another member's delete is refused (403)", notTheirs.status == 403),
-      ("shelf: GET on a POST route is 405, and an id that is no number is 404",
-        wrongMethod.status == 405 && noId.status == 404),
-      ("shelf: its uploader deletes it (303), and it is gone",
-        deleted.status == 303 && noForm gone Routes.delete file1 && listsNot gone file1),
-      ("shelf: signing out sends home and clears the session's cookie",
-        signedOutAgain.status == 303
-          && signedOutAgain.headers.any fun (n, v) => n == "set-cookie"
-            && v.startsWith s!"{settings.cookieName}=;" && (v.splitOn "Max-Age=0").length == 2) ]
+      ("shelf: GET on a POST route is 405", wrongMethod.status == 405),
+      ("shelf: an id that is no number is 404", noId.status == 404),
+      ("shelf: its uploader deletes it (303)", deleted.status == 303),
+      ("shelf: a deleted file is gone from the page", noForm gone Routes.delete file1 && listsNot gone file1),
+      ("shelf: signing out sends home (303)", signedOutAgain.status == 303),
+      ("shelf: signing out clears the session's cookie", clearsSession signedOutAgain) ]
 
 /-! ## What `main` reads and builds -/
 
+/-- A full environment `setup` reads, `extra` first so that it wins. -/
 def vars (extra : Environment.Vars := []) : Environment.Vars :=
   extra ++ [ ("SHELF_SESSION_KEY", "shelf-test-session-key, thirty-two bytes or more"),
     ("SHELF_OAUTH_KEY", "shelf-test-oauth-key, thirty-two bytes or more of it"),
+    ("S3_BUCKET", "shelf-test"), ("AWS_ACCESS_KEY_ID", "AKIDTEST"),
     ("AWS_SECRET_ACCESS_KEY", "secret"),
     ("GOOGLE_CLIENT_ID", "id"), ("GOOGLE_CLIENT_SECRET", "secret") ]
 
@@ -132,38 +160,64 @@ def bootAt (origin : String) (s : Setup) : Bool :=
     && signIn.providers.all (·.2.redirect == origin ++ Routes.callback.link ⟨"google", by decide⟩)
     && signIn.secure == Http.Origin.isSecure origin
 
+/-- An identity a provider verified, with `email`. -/
+def identity (email : String) (verified : Bool := true) : OAuth.Identity :=
+  { issuer := "https://issuer.test", subject := email, email := some email, emailVerified := verified }
+
+/-- What `setup` reads, and who `admits` lets in. -/
 def setupTests : List (String × Bool) :=
-  match Environment.read setup (vars [("SHELF_MAX_FILES", "7")]) with
+  match Environment.read setup (vars [("SHELF_MAX_FILES", "7"),
+      ("SHELF_MEMBERS", "Ann@Example.com, @Team.example")]) with
   | .error _ => [("shelf: setup reads its environment", false)]
   | .ok s =>
   [ ("shelf: the origin names the sign-in's redirects, the settings and the cookies' Secure",
       bootAt "http://127.0.0.1:9000" s && bootAt "https://shelf.example" s),
-    ("shelf: SHELF_MAX_FILES is the one Config's, and one out of 1 to the scan's limit is refused",
-      s.config.maxFiles.val == 7
-        && problems (vars [("SHELF_MAX_FILES", "0")])
-          == [s!"SHELF_MAX_FILES=\"0\": not a whole number from 1 to {Db.Sql.Scan.limit_max}"]
-        && problems (vars [("SHELF_MAX_FILES", toString (Db.Sql.Scan.limit_max + 1))])
-          == [s!"SHELF_MAX_FILES=\"{Db.Sql.Scan.limit_max + 1}\": not a whole number from 1 to {Db.Sql.Scan.limit_max}"]),
+    ("shelf: SHELF_MAX_FILES is the one Config's", s.config.maxFiles.val == 7),
+    ("shelf: a SHELF_MAX_FILES of 0 is refused",
+      problems (vars [("SHELF_MAX_FILES", "0")])
+        == [s!"SHELF_MAX_FILES=\"0\": not a whole number from 1 to {Db.Sql.Scan.limit_max}"]),
+    ("shelf: a SHELF_MAX_FILES past the scan's limit is refused",
+      problems (vars [("SHELF_MAX_FILES", toString (Db.Sql.Scan.limit_max + 1))])
+        == [s!"SHELF_MAX_FILES=\"{Db.Sql.Scan.limit_max + 1}\": not a whole number from 1 to {Db.Sql.Scan.limit_max}"]),
+    ("shelf: SHELF_MEMBERS is read as addresses and domains, in lower case",
+      s.config.members == [.address "ann@example.com", .domain "team.example"]),
+    ("shelf: an entry of SHELF_MEMBERS that is no address or domain is refused",
+      problems (vars [("SHELF_MEMBERS", "ann")])
+        == ["SHELF_MEMBERS=\"ann\": not an email address, or @ and a domain"]),
+    ("shelf: SHELF_MEMBERS unset is no member",
+      (Environment.read setup (vars)).toOption.any (·.config.members.isEmpty)),
+    ("shelf: a listed address is a member, in any case",
+      admits s.config.members (identity "ANN@example.com")),
+    ("shelf: another address at the listed address's domain is not",
+      !admits s.config.members (identity "bob@example.com")),
+    ("shelf: any address at a listed domain is a member", admits s.config.members (identity "eve@team.example")),
+    ("shelf: an address at a subdomain of a listed domain is not",
+      !admits s.config.members (identity "eve@sub.team.example")),
+    ("shelf: an address the provider did not verify is not a member",
+      !admits s.config.members (identity "ann@example.com" (verified := false))),
+    ("shelf: S3_BUCKET and AWS_ACCESS_KEY_ID are required",
+      problems ((vars).filter fun (n, _) => n != "S3_BUCKET" && n != "AWS_ACCESS_KEY_ID")
+        == ["S3_BUCKET is not set", "AWS_ACCESS_KEY_ID is not set"]),
     ("shelf: a session key shorter than 32 bytes is refused without being shown",
       problems (vars [("SHELF_SESSION_KEY", "dev-session")])
         == ["SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"]),
-    ("shelf: a client id without its secret, or a secret without its id, is refused, naming the one unset",
-      problems (vars [("GITHUB_CLIENT_ID", "id")]) == ["GITHUB_CLIENT_SECRET: set with GITHUB_CLIENT_ID, or neither"]
-        && problems (vars [("GITHUB_CLIENT_SECRET", "secret")]) == ["GITHUB_CLIENT_ID: set with GITHUB_CLIENT_SECRET, or neither"]),
+    ("shelf: a client id without its secret is refused, naming the secret",
+      problems (vars [("GITHUB_CLIENT_ID", "id")]) == ["GITHUB_CLIENT_SECRET: set with GITHUB_CLIENT_ID, or neither"]),
+    ("shelf: a client secret without its id is refused, naming the id",
+      problems (vars [("GITHUB_CLIENT_SECRET", "secret")]) == ["GITHUB_CLIENT_ID: set with GITHUB_CLIENT_SECRET, or neither"]),
     ("shelf: with neither key set, each is named unset and no clash is said",
-      problems [("AWS_SECRET_ACCESS_KEY", "secret")] == ["SHELF_SESSION_KEY is not set", "SHELF_OAUTH_KEY is not set"]),
+      problems ((vars).filter fun (n, _) => n != "SHELF_SESSION_KEY" && n != "SHELF_OAUTH_KEY")
+        == ["SHELF_SESSION_KEY is not set", "SHELF_OAUTH_KEY is not set"]),
     ("shelf: an OAuth key the same as the session key is refused without either being shown",
       problems (vars [("SHELF_OAUTH_KEY", "shelf-test-session-key, thirty-two bytes or more")])
         == ["SHELF_OAUTH_KEY: the same as SHELF_SESSION_KEY: they must differ"]),
-    ("shelf: one subject at two issuers is two members",
-      memberOf { issuer := "https://a.example", subject := "x" }
-          != memberOf { issuer := "https://b.example", subject := "x" }
-        && memberOf { issuer := "a b", subject := "c" } != memberOf { issuer := "a", subject := "b c" }),
+    ("shelf: the tests' members each have a session token", (session? alice).isSome && (session? bob).isSome),
     ("shelf: the migrations make ShelfDb.schema",
       migrationsDeclare migrations ShelfDb.schema) ]
 
 /-! ## Served, against the fake OIDC provider and the fake S3 -/
 
+/-- A user of the fake provider, `<subject>@example.com`, which the tests' `config` admits. -/
 def googleUser (subject : String) : Testing.OAuth.User := { subject }
 
 /-- The id an upload page's listing form names. -/
@@ -178,9 +232,9 @@ def submit {α β : Type} (b : Browser) (page : Option Response) (route : Route 
     Async (Option Response) :=
   b.send route a q [("csrf", (field page "csrf").getD "")]
 
-/-- The whole flow on `store`, named `on`: two members sign in, one uploads a file and another
-fetches it, a file over the policy's size is not listed, and after a restart its uploader
-deletes the file. -/
+/-- The whole flow on `store`, named `on`: two members sign in and one who is not is refused, one
+uploads a file and another fetches it, a file over the policy's size is not listed, and after a
+restart its uploader deletes the file. Browsers follow the shelf's redirects, as a person's do. -/
 def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fake)
     (creds : SigV4.Credentials) (provider : Testing.OAuth.Fake) :
     Async (List (String × Bool)) := do
@@ -194,56 +248,68 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     (opts := ({ call := performCall { testSetup with bucket := s3.bucket, creds } started } :
       Http.RouterOptions ShelfCall ShelfReply))
   let server ← start
-  let a ← Browser.new server.port testOrigin
-  let b ← Browser.new server.port testOrigin
+  let a ← Browser.new server.port testOrigin (redirects := 2)
+  let b ← Browser.new server.port testOrigin (redirects := 2)
+  let e ← Browser.new server.port testOrigin (redirects := 2)
   let _ ← Testing.OAuth.signIn a provider "id" (googleUser "alice")
   let _ ← Testing.OAuth.signIn b provider "id" (googleUser "bob")
-  let shelfPage ← a.get (Routes.home.path.print ())
+  let outsider ← Testing.OAuth.signIn e provider "id"
+    { subject := "eve", email := some "eve@elsewhere.example" }
+  let outsiderSession ← e.cookie settings.cookieName
+  let shelfPage ← a.send Routes.home () ()
   let uploadPage ← submit a shelfPage Routes.begin () ()
+  let some file := fileOf uploadPage
+    | return [(s!"shelf {on}: POST /files leads to the upload's page", false)]
   let (action, fields) := (uploadOf uploadPage).getD ("", [])
   let posted ← Testing.S3.postForm action fields "twelve bytes".toUTF8
-  let file := (fileOf uploadPage).getD ⟨-1⟩
   let listed ← submit a uploadPage Routes.uploaded file ()
-  let seenByBob ← b.get (Routes.home.path.print ())
+  let seenByBob ← b.send Routes.home () ()
   let link := ((parse (text seenByBob)).bind (fileEntry · file)).bind (·.attr? "href")
   let fetched ← Testing.S3.follow (link.getD "") .get
+  -- The clock before the big upload is begun, so `begun_ms` is at or after it.
+  let beforeBig_ms ← Clock.wallMs
   let big ← submit a shelfPage Routes.begin () ()
+  let some bigFile := fileOf big
+    | return [(s!"shelf {on}: a second POST /files leads to its upload's page", false)]
   let (bigAction, bigFields) := (uploadOf big).getD ("", [])
   let tooLarge ← Testing.S3.postForm bigAction bigFields (ByteArray.mk (Array.replicate 2048 0))
-  let bigFile := (fileOf big).getD ⟨-1⟩
   let bigChecked ← submit a big Routes.uploaded bigFile ()
-  let beforePrune ← a.get (Routes.home.path.print ())
+  let beforePrune ← a.send Routes.home () ()
   -- The prunes of `writes` as the server runs them at `now_ms` (`cutoff = now_ms - retention`).
   let pruneAt (now_ms : Nat) : Async Unit := do
     for p in (writes config).prunes do
       discard <| store.txn p.name (← Moment.read) (p.run (Int64.ofNat (now_ms - p.retention_ms)))
-  let begun_ms ← Clock.wallMs
-  -- Within the form's life and the grace after it: the upload may still reach the store.
-  pruneAt (begun_ms + pendingRetention_ms config - 1000)
-  let inGrace ← a.get (Routes.home.path.print ())
-  -- Past them.
-  pruneAt (begun_ms + pendingRetention_ms config + 1000)
-  let afterPrune ← a.get (Routes.home.path.print ())
+  -- Within the form's life and the grace after it: the cutoff is before the upload was begun.
+  pruneAt (beforeBig_ms + pendingRetention_ms config - 1000)
+  let inGrace ← a.send Routes.home () ()
+  -- Past them: the cutoff is after it was begun.
+  pruneAt ((← Clock.wallMs) + pendingRetention_ms config + 1000)
+  let afterPrune ← a.send Routes.home () ()
   server.stop
   let again ← start
   let a := a.at again.port
-  let afterRestart ← a.get (Routes.home.path.print ())
-  let deleted ← submit a afterRestart Routes.delete file ()
-  let gone ← a.get (Routes.home.path.print ())
+  let afterRestart ← a.send Routes.home () ()
+  let gone ← submit a afterRestart Routes.delete file ()
   again.stop
   return [
-    (s!"shelf {on}: signed in by the provider, the store takes the file the form posts", status posted == 204),
-    (s!"shelf {on}: the store holds it, so it is listed, and another member's link gets its bytes",
-      status listed == 303 && lists seenByBob file && shows seenByBob "12 bytes"
-        && (fetched.map (·.body) == some "twelve bytes".toUTF8)),
-    (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
-      Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
-    (s!"shelf {on}: the pruner of `writes` keeps a pending upload through its form's life and the grace after it, then takes it off; the stored file stays",
-      lists beforePrune bigFile && lists inGrace bigFile && listsNot afterPrune bigFile
-        && lists afterPrune file),
-    (s!"shelf {on}: the shelf is in the store: after a restart its uploader deletes the file",
-      lists afterRestart file && hasForm afterRestart Routes.delete file && status deleted == 303
-        && noForm gone Routes.delete file && listsNot gone file) ]
+    (s!"shelf {on}: an identity that is no member is refused (403)", status outsider == 403),
+    (s!"shelf {on}: an identity that is no member gets no session's cookie", outsiderSession.isNone),
+    (s!"shelf {on}: a member signed in by the provider gets the upload's page", status uploadPage == 200),
+    (s!"shelf {on}: the store takes the file the form posts", status posted == 204),
+    (s!"shelf {on}: the store holds it, so it is listed", lists listed file && shows listed "12 bytes"),
+    (s!"shelf {on}: another member sees it", lists seenByBob file),
+    (s!"shelf {on}: another member's link gets its bytes", fetched.map (·.body) == some "twelve bytes".toUTF8),
+    (s!"shelf {on}: the store refuses a file over the policy's size", Testing.S3.code tooLarge == "EntityTooLarge"),
+    (s!"shelf {on}: a file the store refused is not listed (409)", status bigChecked == 409),
+    (s!"shelf {on}: a pending upload is on its member's page", lists beforePrune bigFile),
+    (s!"shelf {on}: the pruner of `writes` keeps a pending upload through its form's life and the grace after it",
+      lists inGrace bigFile),
+    (s!"shelf {on}: the pruner of `writes` takes a pending upload off past them", listsNot afterPrune bigFile),
+    (s!"shelf {on}: the pruner of `writes` keeps a stored file", lists afterPrune file),
+    (s!"shelf {on}: the shelf is in the store: after a restart its uploader's page has the file's Delete button",
+      hasForm afterRestart Routes.delete file),
+    (s!"shelf {on}: its uploader deletes the file, and it is gone",
+      status gone == 200 && noForm gone Routes.delete file && listsNot gone file) ]
 
 /-- The flow on the store in memory, and on PostgreSQL when `LANES_POSTGRES` names one, its
 tables made by `migrations`. -/

@@ -1,22 +1,24 @@
 # shelf
 
-A file shelf for a team. Members sign in with Google or GitHub (`OAuth.subRouter`), upload
-files straight to S3 from the browser (`S3.Post.form`), and download them by links S3 signs
-(`S3.presign`). Every member sees every file the store holds; only its uploader can delete it.
+A file shelf for a team. Members sign in with Google or GitHub (`OAuth.subRouter`), and only
+the addresses `SHELF_MEMBERS` lists are members (`admits`). They upload files straight to S3 from
+the browser (`S3.Post.form`), and download them by links S3 signs (`S3.presign`). Every member sees every file the store holds; only its uploader can delete it.
 The shelf asks S3 whether it holds a file (`HandlerM.call`, a `HEAD`) before listing it. The
 router checks every write's session, its CSRF token and its origin.
 
 ```bash
 cd examples/shelf
-lake build --wfail    # the application, its proofs, and its tests
+lake build --wfail    # the application and its proofs
 lake test             # the proofs built, Loopback and served tests, then the model check
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
-cp .env.example .env  # then set the two keys to `openssl rand -base64 32` each, and AWS_SECRET_ACCESS_KEY
-lake exe shelf --memory 8080
+SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -base64 32) \
+  S3_BUCKET=shelf AWS_ACCESS_KEY_ID=dev AWS_SECRET_ACCESS_KEY=dev lake exe shelf --memory 8080
 ```
 
-The last line needs no outside service: the shelf starts on the store in memory, and its page
-offers a sign-in for each provider configured (none until you set one, below).
+The last line needs no outside service: the shelf starts on the store in memory, says that no one
+can sign in until `SHELF_MEMBERS` is set, and its page offers a sign-in for each provider
+configured (none until you set one, below). For a run that keeps its settings, copy `.env.example`
+to `.env` and fill it in.
 
 ## Over HTTP
 
@@ -25,27 +27,31 @@ offers a sign-in for each provider configured (none until you set one, below).
   yet in the store; a Delete button on each of the member's own, a button that begins an upload,
   and one that signs out.
 - `POST /files`: begins an upload (`ShelfCmd.begin`), pending until the store holds its file, and
-  answers a page with the form that posts the file to S3 under `files/<id>`, within the size
-  range of `Config.length`. A full shelf (`SHELF_MAX_FILES` uploads, pending ones included)
+  sends the member to its page (`303`). A full shelf (`SHELF_MAX_FILES` uploads, pending ones included)
   answers `409` until a member deletes a file or a pending upload expires: once its form has
   (`Config.upload_s`) and an hour's grace after it (`Config.prune_grace_s`), for an upload still on
   its way, a pruner takes it off (`prunePending`). One member's pending uploads can fill the shelf
   until then (#1203). Lowering `SHELF_MAX_FILES` hides no file, but a shelf already over the new
   bound refuses uploads until enough files are gone.
+- `GET /files/<id>`: the page of the member's pending upload, with the form that posts the file to
+  S3 under `files/<id>`, within the size range of `Config.length`, good for `Config.upload_s` from
+  when the upload was begun. Any other id, a stored upload's or another member's, is `404`.
 - `POST /files/<id>/uploaded`: `upload.js` posts it once S3 took the file. The shelf asks S3 for
   the file (`HEAD`) and lists it with the size S3 gave (`ShelfCmd.seen`, `303` to `/`). It answers
-  `409` when S3 does not hold the file or the member began no such upload, and `504` when S3 gave
-  no answer, since S3 may hold it.
+  `409` when S3 does not hold the file, or, without asking S3, when the member began no such
+  upload, and `504` when S3 gave no answer, since S3 may hold it.
 - `POST /files/<id>/delete`: takes the member's own file off the shelf (`ShelfCmd.delete`, `303`);
   another member's is `403`.
 - `POST /sign-out`: clears the session's cookie.
 - `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback`: the sign-in, which claims its
-  one-time state in the database and sets the session's cookie, the member sealed in it
-  (`sessionBox`) for a week.
+  one-time state in the database and, for a member, sets the session's cookie, the member sealed
+  in it (`sessionBox`) for a week. An identity that is not a member is answered `403`, with no
+  cookie (`signedIn`).
 - `GET /style.css` and `GET /upload.js`.
 
 A write with no session is sent to `/` (`303`); one with a wrong CSRF token or from another
-origin is `403`.
+origin is `403`. Refusals, the sign-in's included, and store faults are HTML pages; the router's
+other errors (`400`, `413`) are in the format the client accepts.
 
 ## Environment
 
@@ -59,10 +65,11 @@ where the process wins (`docs/DEPLOY.md`). The library's own variables (`LANES_O
 | `SHELF_SESSION_KEY` | required | Key session cookies and form tokens are sealed with: at least 32 bytes of text |
 | `SHELF_OAUTH_KEY` | required | Key the sign-in's state cookies are signed with: at least 32 bytes, not `SHELF_SESSION_KEY` |
 | `SHELF_MAX_FILES` | `100` | Uploads on the shelf at once, begun or stored: from 1 to 10000 |
-| `S3_BUCKET` | `shelf` | The bucket uploads go to |
+| `SHELF_MEMBERS` | none | Who may sign in, separated by commas: `name@example.com` for one verified address, `@example.com` for every verified address at that domain (not its subdomains), letters in any case |
+| `S3_BUCKET` | required | The bucket uploads go to |
 | `S3_REGION` | `us-east-1` | Its region, for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | Its endpoint's host |
-| `AWS_ACCESS_KEY_ID` | `dev` | The access key forms, links and `HEAD`s are signed with |
+| `AWS_ACCESS_KEY_ID` | required | The access key forms, links and `HEAD`s are signed with |
 | `AWS_SECRET_ACCESS_KEY` | required | Its secret |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Sign-in with Google; one without the other is refused at start |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Sign-in with GitHub; one without the other is refused at start |
@@ -72,6 +79,10 @@ cookies are `Secure` and `__Host-` when it is `https:`.
 
 ## What a run needs
 
+- **Its members.** `SHELF_MEMBERS` lists who may sign in, by the email address their provider
+  verified. Unset, the shelf starts, says on stderr that no one can sign in, and refuses every
+  sign-in. Membership is checked when a member signs in: taking an address off the list keeps
+  out its next sign-in, not a session already open (see below).
 - **A provider to sign in with.** Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or the
   `GITHUB_` pair, for an OAuth app whose redirect URL is `<origin>/sign-in/<provider>/callback`
   (`google` or `github`). With neither, the shelf starts and its page offers no way in.
@@ -93,8 +104,8 @@ cookies are `Secure` and `__Host-` when it is `https:`.
   (`Config.link_s`), and removing the object is a bucket lifecycle rule's job, or an outbox's the
   shelf does not have.
 - **Sessions end by signing out or after a week** (#1198). A session is a sealed cookie, not a row:
-  signing out clears it in that browser, and nothing revokes a copy taken from it before its week is
-  up.
+  signing out clears it in that browser, and nothing revokes a copy taken from it, or the session
+  of an address taken off `SHELF_MEMBERS`, before its week is up.
 
 ## Upgrading
 
@@ -109,6 +120,14 @@ shelf` breaks each of the shelf's own with a mutant of the code it is about; the
 route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty start `Shelf.first_keeps` have
 none.
 
+- **Members** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
+  - `Shelf.admits_iff`: a member is an identity whose provider verified its email address, which an
+    entry of `SHELF_MEMBERS` admits, and no other; `Shelf.admits_nil`: with no entry, no one is.
+  - `Shelf.Web.signedIn_refuses`: signing in as an identity that is not a member answers a page
+    that sets no cookie, so it gets no session; `Shelf.Web.signedIn_admits`: a member's sign-in
+    sets the cookie that seals the member.
+  - `Shelf.Web.memberOf_inj`: two identities are one member only when both their issuers and their
+    subjects are equal.
 - **Isolation** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
   - `Shelf.commands_isolated`: no command changes an upload of a member it is not made as
     (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
@@ -122,8 +141,8 @@ none.
   keeps it. `Shelf.shelfInv_served`: so does every state of the model check's requests through
   `Web.router` and prunes, with crashes, failed and unanswered store calls, and any answer of S3.
   `Shelf.prunePending_takes`: the prune takes off exactly the pending uploads begun before its
-  cutoff. `Shelf.pendingPrune_spares`: no run of it before an upload's form expires and the grace
-  after it takes the upload off. `Bounded` is of the `maxFiles` the database has always run with.
+  cutoff. `Shelf.pendingPrune_spares`: no prune of `writes` run before an upload's form expires
+  and the grace after it changes the upload. `Bounded` is of the `maxFiles` the database has always run with.
 - **What each command does** (`Proofs/Domain.lean`):
   - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
     nothing; below `maxFiles` it stores the upload pending under an id no upload held and answers
@@ -135,7 +154,8 @@ none.
     id the member has no upload under it answers `refused` with every upload as it was.
   - `Shelf.listed_stored`: every file the page lists is one S3 said it holds, or the member's
     own.
-  - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once.
+  - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once: the shelf's claim is the
+    library's (`Auth.Rows.OAuthStates.claim_once`).
 - **The router** (`Proofs/Web.lean`):
   - `Shelf.Web.router_routesDisjoint`: no two routes answer one request.
   - `Shelf.Web.router_enforces_csrf`: a write from another origin, or with a session and no form
@@ -147,5 +167,5 @@ none.
   upload, listing and delete, and another member's delete, through `Web.router` (`Shelf/Model.lean`),
   and finds that no request of the other member's deletes the file; it catches a seeded delete
   that takes the file off whoever asks. Pure `Loopback` tests cover every route's answers, and a
-  served test runs the whole flow against the test kit's fake OIDC provider and fake S3, in
+  served test runs the whole flow, an identity that is not a member refused, against the test kit's fake OIDC provider and fake S3, in
   memory and on PostgreSQL, the prunes of `writes` included.

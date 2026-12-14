@@ -56,6 +56,34 @@ abbrev Key := {k : String // 0 < k.utf8ByteSize ∧ k.utf8ByteSize ≤ 1024}
 def Key.of? (s : String) : Option Key :=
   if h : 0 < s.utf8ByteSize ∧ s.utf8ByteSize ≤ 1024 then some ⟨s, h⟩ else none
 
+/-- A string's bytes are at most four for each of its characters. -/
+private theorem utf8ByteSize_ofList_le (cs : List Char) :
+    (String.ofList cs).utf8ByteSize ≤ 4 * cs.length := by
+  induction cs with
+  | nil => simp
+  | cons c cs ih =>
+    rw [show c :: cs = [c] ++ cs from rfl, String.ofList_append, String.utf8ByteSize_append,
+      ← String.singleton_eq_ofList, String.utf8ByteSize_singleton]
+    have := Char.utf8Size_le_four c
+    simp only [List.length_cons, List.nil_append, List.cons_append] at ih ⊢
+    omega
+
+/-- The key `pre` followed by the decimal digits of `n`, for a prefix short enough that every
+number's fits (a `UInt64` has at most 20 digits): one key for each number, with no `Option` to
+match, as an application naming its objects by ids needs. -/
+def Key.numbered (pre : String) (n : UInt64)
+    (h : 0 < pre.utf8ByteSize ∧ pre.utf8ByteSize + 80 ≤ 1024 := by decide) : Key :=
+  ⟨pre ++ n.toNat.repr, by
+    have hlen : n.toNat.repr.length ≤ 20 :=
+      (Nat.length_repr_le_iff (by decide)).mpr (Nat.lt_trans (UInt64.toNat_lt _) (by decide))
+    have hsize := utf8ByteSize_ofList_le n.toNat.repr.toList
+    rw [String.ofList_toList, String.length_toList] at hsize
+    simp only [String.utf8ByteSize_append]
+    omega⟩
+
+@[simp] theorem Key.val_numbered (pre : String) (n : UInt64) (h) :
+    (Key.numbered pre n h).val = pre ++ n.toNat.repr := rfl
+
 /-- Bytes of an object, counted from zero. -/
 inductive Range where
   | span (first last : Nat) (ordered : first ≤ last)

@@ -57,7 +57,8 @@ its directory, as `examples/counter` does, has no Lanes in the build context.
   read as `localhost`) and rejects browser `POST`s from the public origin with `403`. The origin is
   `App.publicOrigin server env args`, a pure function of the server's bounds, the environment and
   the arguments: a `main` that needs it before `App.run` (OAuth redirect URLs, a cookie's `Secure`)
-  calls it with the same three values, as `examples/shelf` does. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
+  calls it with the same three values, as `examples/shelf` does when it starts its sign-in, with
+  the one `ServerConfig` its `App.Config` names. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
   `--worker-only` containers do not use browser CSRF checks.
 
 ## Configuration, from the environment
