@@ -94,7 +94,7 @@ lanes_data structure Count where
 def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Http.Response :=
   Http.HandlerM.liveTotal request readCount fun c live =>
     let view := CounterView c.value
-    return .html (Page <Live of={live} id="counter">{view}</Live>).document
+    return .html (Page <Live of={live} id={countId}>{view}</Live>).document
 
 .read "home" Routes.home .anon fun r => home r.request
 
@@ -117,7 +117,7 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 - `k` is handed `Except E (β × LiveToken)`: the rows with the page's handle (the route to fetch
   again, which is `request.target`, the request's own path and query string, and the token and
   version to watch it by), or the application's abort, which has no handle. `liveTotal`'s `k`
-  takes the rows and the handle. The page marks its region with the handle, `<Live of={live} id="…">…</Live>`, the one
+  takes the rows and the handle. The page marks its region with the handle, `<Live of={live} id={regionId}>…</Live>` (an `Html.Id`, `docs/FORMS.md`), the one
   way to write the attribute. See "A live region" below.
 - On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to
   `db.prepareSchema AppDb.schema liveTables` and `db.store AppDb AppError liveTables` so writes
@@ -140,7 +140,7 @@ it is the page fetched again, by the same handler and the same query.
 
 ```lean
 Http.HandlerM.liveTotal request readCount fun c live =>
-  return .html (Page <Live of={live} id="counter">{CounterView c.value}</Live>).document
+  return .html (Page <Live of={live} id={countId}>{CounterView c.value}</Live>).document
 ```
 
 - **One route.** The handle's route is `request.target`, so the token's route, the URL the
@@ -285,6 +285,11 @@ route (subsequent reconnects still refetch).
 These rules are model-checked in `LanesTests/LiveWatch.lean`, unit-tested in Node
 (`scripts/test_live_js.py`), and verified end-to-end across two PostgreSQL-backed Lanes instances
 in real Chromium (`scripts/live_browser_test.py`).
+
+An application's tests subscribe as `live.js` does with `Testing.Live.subscribe` (the tokens of
+the routes a page watches, from the page's origin), and read the stream, on the same server or
+another sharing the live key, with `Testing.Live.Sub.events`, or with `Testing.Live.Sub.watch`,
+which runs a write once the stream is watching and reads until it says `changed`.
 
 ## Timing
 
