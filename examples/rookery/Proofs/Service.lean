@@ -88,7 +88,7 @@ private theorem signUpForm_password {minPassword : Nat} {req : Http.Request}
           obtain ⟨b, hb⟩ := Form.checkbox_run_fst "bot"
             (if minPassword ≤ p.length then Form.Data.ofRequest req
               else (Form.Data.ofRequest req).addError "password" (Web.passwordRule minPassword))
-          simp only [hf, hb] at hsome
+          simp only [hf] at hsome
           simp_all
 
 /-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the
@@ -120,11 +120,7 @@ theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
     | none =>
       simp [hh]
     | some phc =>
-      simp only [hh, Option.map_some, Http.HandlerM.run_cmd_eq,
-        Http.HandlerM.bindFrom_txn, Http.HandlerM.bindFrom_offload, Http.HandlerM.bindFrom_done,
-        Db.Workflow.Of.txn_bind, Db.Workflow.Of.offload_bind, Db.Workflow.Of.done_bind,
-        Service.Routes.foldGo_txn,
-        Service.NoCalls.txn_iff]
+      simp only [hh, Option.map_some, Http.HandlerM.bindFrom_offload, Db.Workflow.Of.done_bind]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => ?_⟩
       · refine (signUp_hash cx.env.config name (PasswordHash.ofPhc phc) _ m ids i i' hrun k row hget).imp_right ?_
         exact fun hrow => ⟨password, phc, signUpForm_password hp, hh, hrow⟩
@@ -148,7 +144,7 @@ theorem logInAgainst_current {R : Type} (draws : List ByteArray)
           (Web.logInAgainst cx name password stored))) := by
   let salt := (Service.Routes.drawNext 16 draws).1
   simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.bindFrom_txn,
-    Http.HandlerM.bindFrom_offload, Http.HandlerM.bindFrom_done,
+    Http.HandlerM.bindFrom_offload,
     Http.HandlerM.run_bind, Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute,
     Http.HandlerM.run_cmd_eq, Db.Workflow.Of.txn_bind, Db.Workflow.Of.offload_bind,
     Db.Workflow.Of.done_bind, Service.Routes.task_eq,

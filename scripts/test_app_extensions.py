@@ -75,13 +75,15 @@ class Listed(unittest.TestCase):
                 problems.append(f"not named after {app}: {name}")
             if rel.split("/")[2] in ("Proofs", "Tests"):
                 problems.append(f"extends a proof or a test: {name}")
-            if "lanes-extension" not in new and "lanesExtension" not in new:
-                problems.append(f"adds nothing named as an extension: {name}")
             path = root / rel
             count = path.read_text().count(old) if path.is_file() else 0
             if count != 1:
                 problems.append(f"expected 1 match in {rel}, found {count}: {name} "
                                 f"(update its entry in scripts/app_extensions.py)")
+        for app in {app_extensions.app_of(e[1]) for e in app_extensions.EXTENSIONS}:
+            if not any("lanes-extension" in new for _, rel, _, new in app_extensions.EXTENSIONS
+                       if app_extensions.app_of(rel) == app):
+                problems.append(f"no endpoint added to {app}")
         self.assertEqual(problems, [])
 
     def test_every_application_with_proofs_is_extended(self):

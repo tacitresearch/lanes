@@ -182,8 +182,15 @@ theorem api_commands_as_token (s : Web.Settings) (cfg : TrustedProxyConfig) (req
         | none => cases hcap
         | some a => exact (Access.resolve_required _ cap).mp hcap
       obtain ⟨raw, hex, hu⟩ := (hres _ cap rfl hauth).names apiAuth_names
-      exact apiChange_commandsHold _ { toCtx := ctx, captures := _, params := _, me := cap }
-        fun _ _ _ => ⟨raw, hex, by simp [hu], by simp [Op.token?, hu]⟩
+      first
+        | exact apiChange_commandsHold _ { toCtx := ctx, captures := _, params := _, me := cap }
+            fun _ _ _ => ⟨raw, hex, by simp [hu], by simp [Op.token?, hu]⟩
+        -- Any other write commands as the token's member, naming no generation.
+        | repeat (first
+            | exact HandlerM.commandsHold_pure _
+            | exact HandlerM.commandsHold_cmd ⟨raw, hex, by simp [hu], by simp [Op.token?]⟩
+            | apply HandlerM.commandsHold_bind
+            | intro _)
 
 /-- **A replaced token lets no one in (`Rookery.Web.api_admits_token_member`).** Whoever the API's
 scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`),

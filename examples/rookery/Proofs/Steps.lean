@@ -446,12 +446,14 @@ private theorem apiTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : N
 theorem cmd_stepOk {β : Type} (c : Cmd β) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     ((cmdHandler config).run c).wp (fun _ db' => StepOk config c.name c.op.visitor? db db') m db := by
   obtain ⟨n, op⟩ := c
-  cases op with
-  | signUp hash kind => exact signUpTxn_stepOk n hash kind m h
-  | logIn at_s visitor checked => exact logInTxn_stepOk at_s n visitor checked m h
-  | logOut at_s sid => exact logOutTxn_stepOk at_s n sid m h
-  | newToken at_s sid => exact newTokenTxn_stepOk at_s n sid m h
-  | web at_s sid action => exact webActTxn_stepOk at_s n sid action m h
-  | api at_s token seq action => exact apiTxn_stepOk at_s n token seq action m h
+  cases op
+  case signUp hash kind => exact signUpTxn_stepOk n hash kind m h
+  case logIn at_s visitor checked => exact logInTxn_stepOk at_s n visitor checked m h
+  case logOut at_s sid => exact logOutTxn_stepOk at_s n sid m h
+  case newToken at_s sid => exact newTokenTxn_stepOk at_s n sid m h
+  case web at_s sid action => exact webActTxn_stepOk at_s n sid action m h
+  case api at_s token seq action => exact apiTxn_stepOk at_s n token seq action m h
+  -- A command that reads and writes nothing keeps every account as it found it.
+  all_goals unfold cmdHandler; db_wp; exact stepOk_refl n h
 
 end Rookery

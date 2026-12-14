@@ -118,12 +118,21 @@ EXTENSIONS = [
      "    | .lanesExtension => Pure.pure ()\n"),
     ("shelf sub-router shelf", "examples/shelf/Shelf/Web.lean",
      '      .static "assets" [stylesheet, uploadScript]\n    ]',
-     '      .static "assets" [stylesheet, uploadScript],\n      ' + READ + ',\n  '
-     + WRITE("ShelfCmd.lanesExtension") + '\n    ]'),
+     '      .static "assets" [stylesheet, uploadScript],\n      ' + READ + ',\n'
+     '      .write "lanes-extension-write" (.post (.seg "lanes-extension-write")) .required fun _ => do\n'
+     '        let _ ← Http.HandlerM.cmd ShelfCmd.lanesExtension\n'
+     '        return Http.Response.text "" 200\n    ]'),
     ("shelf sub-router sign-in", "examples/shelf/Shelf/Web.lean",
-     "(signInSub config s signIn).mount]",
-     "(let sub := signInSub config s signIn\n"
-     "    { sub with endpoints := List.append sub.endpoints [\n      " + READ + "] }).mount]"),
+     "    Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=\n"
+     "  (OAuth.subRouter signIn Routes.signInAt",
+     "    Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=\n"
+     "  let sub := (OAuth.subRouter signIn Routes.signInAt"),
+    ("shelf sub-router sign-in's endpoint", "examples/shelf/Shelf/Web.lean",
+     "      | .answer (.head _) | .unknown => .unknown\n\n/-- The shelf's router",
+     "      | .answer (.head _) | .unknown => .unknown\n"
+     "  { sub with endpoints := List.append sub.endpoints [\n"
+     "      .read \"sign-in-lanes-extension-read\" (.get (\"lanes-extension\" /> .seg \"read\")) .anon fun _ =>\n"
+     "        return Http.Response.text \"\" 200] }\n\n/-- The shelf's router"),
 
     # examples/rookery: two sub-routers (the browser's and the API's) and the commands `Op`.
     ("rookery command", "examples/rookery/Rookery/Domain/Commands.lean",

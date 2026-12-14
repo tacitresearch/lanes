@@ -158,7 +158,7 @@ theorem home_shows (config : Config) (s : Settings) (names : Http.CsrfNames) (db
   | error e => exact nomatch e
   | ok files =>
     refine ⟨files, rfl, ?_⟩
-    simp only [lb, home, Loopback.ofSchema_db] at hq ⊢
+    simp only [lb, home] at hq ⊢
     simp [HandlerM.run_total, Loopback.runProgram_query, hq, Except.mapError]
 
 /-! ## Members and their sessions -/
