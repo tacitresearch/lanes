@@ -16,7 +16,7 @@ When you need a declaration beyond these patterns:
 2. Edit `MyApp/Domain.lean` (pure `QueryM`, `TxnM`, `Cmd`, `cmdHandler`, `writes`, invariants).
 3. Edit `MyApp/Web.lean` (typed `Route`, views, handlers, `subRouter`).
 4. Run `lake test` (fast: `Tests/` imports no proofs, so tests run while proofs are in progress).
-5. Update `Proofs/` (`cmd_preserves`, commit theorems, `Proofs/Axioms.lean`).
+5. Update `Proofs/` (`cmd_preserves`, commit theorems, router/migration proofs, `Proofs/Axioms.lean`).
 6. Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .`.
 7. When routes, commands, or theorems changed, run
    `lake exe lanesReach --app . --receipt --write` and review the `SPEC.md` diff.
@@ -130,7 +130,31 @@ Common `TableRef` operations (`Lanes.Db.DbM`):
 
 ---
 
-## 3. Add a route, view, form, and live region
+## 3. Filter, order, and paginate queries
+
+Use `Column` combinators (`Column.eq`, `Column.lt`, `Column.anyOf`, `OrderBy`, `KeysetCursor`)
+instead of scanning a table and filtering in Lean:
+
+```lean
+def postOrder : OrderBy posts :=
+  posts.col.posted_s.desc ++ posts.col.id.desc
+
+def postsOf (author : String) (cursor? : Option (Int64 × Int64) := none) :
+    QueryM AppDb Empty (List Post) :=
+  let keyset := cursor?.map fun (s, id) =>
+    KeysetCursor.of2 posts.col.posted_s s posts.col.id id .desc
+  AppDb.postsRef.scanKeyset (posts.col.author.eq author) postOrder keyset 20
+
+def profileQuery (name : String) : QueryM AppDb Empty (Bool × List Post) :=
+  DbM.both (AppDb.membersRef.contains name) (postsOf name)
+```
+
+- `Column.anyOf` accepts up to `Scan.in_max` (512) values (`Lanes.Db.Query`).
+- `scanWhere` takes a `WhereClause`, an `OrderBy` (or `.pk`), and a row limit.
+
+---
+
+## 4. Add routes, views, forms, live regions, and JSON APIs
 
 In `MyApp/Web.lean`:
 
@@ -145,6 +169,8 @@ open scoped Lanes.Html
 namespace Routes
 def home : Http.Route Unit := .get .root
 def increment : Http.Route Unit := .post (.seg "increment")
+def profile : Http.Route String (Option Int64) :=
+  (Http.Route.get ("u" /> Http.Path.slug)).params (Http.Query.optInt64 "before_id")
 end Routes
 
 /-- Declare element IDs once as `Html.Id`; literal `id="..."` does not compile. -/
@@ -185,22 +211,109 @@ def subRouter (origin : String) : Http.SubRouter AppDb AppError Cmd where
     .write "increment" Routes.increment .anon fun r => increment r.request,
     .static "assets" [Hx.script]
   ]
-
-def router (origin : String) : Http.Router AppDb AppError Cmd :=
-  Http.Router.of [(subRouter origin).mount]
-
-end MyApp.Web
 ```
 
-- Every endpoint declares its `Http.Access` explicitly: `.anon`, `.required`, or `.optional`.
+For a JSON API sub-router mounted under `/api` (see `examples/rookery/Rookery/Web/Router.lean`):
+
+```lean
+def apiSubRouter (s : Settings) :
+    Http.SubRouter AppDb AppError Cmd BotUser Settings (Cred := BotClaim) where
+  name := "api"
+  prefixSegs := ["api"]
+  auth := apiAuth s
+  defaultPolicy := some (Http.RoutePolicy.api (body_max := some 16384))
+  formatError := fun _ st msg => Http.Response.jsonError msg st
+  env := s
+  endpoints := [
+    .read "api-profile" Routes.profile .anon fun r => do
+      let (found, posts) ← Http.HandlerM.total (profileQuery r.captures)
+      if found then return Http.Response.ofJson posts
+      else return Http.Response.jsonError "not found" 404
+  ]
+
+def router (s : Settings) : Http.Router AppDb AppError Cmd :=
+  Http.Router.of [(subRouter s.origin).mount, (apiSubRouter s).mount]
+```
+
+- Every endpoint declares `Http.Access` explicitly: `.anon`, `.required`, or `.optional`.
 - `.read` takes a `ReadHandlerM` — its type rules out issuing any `Cmd`.
+- Handlers receive one record (`r.captures`, `r.params`, `r.me`, `r.env`, `r.csrf`, `r.request`).
 - Store faults (`503`/`504`), `405 Method Not Allowed`, CSRF refusals (`403`), and security
   headers are handled by the router; do not re-implement them in handlers.
-- For sealed session or preference cookies, use `Http.SealedCookie` (`Lanes.Web.Http.SealedCookie`).
 
 ---
 
-## 4. Test with `Loopback.session` and `Testing.page`
+## 5. Authenticate sessions and bearer tokens
+
+Seal session cookies with `Http.SealedCookie` (`Auth.Box`) and resolve them against a DB row via
+`AuthScheme` (`Lanes.Web.Auth.Rows`, `examples/rookery/Rookery/Web/Auth.lean`):
+
+```lean
+lanes_data structure SessionClaim where
+  session : String
+  name : String
+  deriving ToJson, FromJson
+
+def sessionBox : Auth.Box SessionClaim := ⟨{ name := "app-session" }⟩
+
+def sessionCookie (secure : Bool) : Http.SealedCookie SessionClaim :=
+  { box := sessionBox, name := "app_session", secure, lifetime := .browserSession }
+
+def browserAuth (s : Settings) :
+    Http.AuthScheme AppDb SessionClaim AppError (SessionClaim × Int64) where
+  verify now_s req :=
+    ((sessionCookie s.secure).read s.keys now_s req).map fun c =>
+      { cred := (c, Int64.ofNat now_s), source := .cookie (Json.text c) }
+  resolve := .db fun (c, at_s) _ =>
+    (fun h => if h == some c.name then some c else none) <$>
+      Auth.Rows.Sessions.holder s.sessions AppDb.sessionsRef c.session at_s
+  keys := some s.keys
+  origin := some s.origin
+  onUnauthenticated req := (Http.Response.redirectFor req Routes.login ()).setCookie
+    (sessionCookie s.secure).clear
+```
+
+- On `.required` routes, `r.me.user` is already verified and resolved; pass `csrf={.token t r.csrf}`
+  to `<Form>` for session-bound CSRF tokens (see `docs/FORMS.md`).
+- For bearer API tokens, read `req.bearer? >>= apiBox.unbox? s.keys now_s` with `source := .header`
+  and answer `401` in `onUnauthenticated`.
+- Hash passwords with `Auth.Password` (Argon2id, `Lanes.Web.Auth.Password`); for OAuth/OIDC
+  sign-in, mount `OAuth.subRouter` (`examples/shelf`).
+
+---
+
+## 6. Add a transactional outbox worker
+
+Commit a job row in the same `TxnM` as domain data, then declare a pure `App.Worker` in
+`App.Writes` (`Lanes.Db.Jobs`, `examples/payments/Shop/Jobs.lean`):
+
+```lean
+def classify : ServiceAnswer → Jobs.Verdict
+  | .ok _ => .ok
+  | .retryable msg => .retry msg
+  | .fatal msg => .fatal msg
+
+def chargeWorker (config : Config) : App.Worker AppDb AppError where
+  W := Charge
+  A := ServiceAnswer
+  queue := charges          -- `Jobs.Queue` over a `jobs table` in `Schema.lean`
+  lease := { jobs := config.jobs, attempt_ms := config.attempt_ms
+             attempt_lt_lease := config.attempt_lt_lease, classify }
+  onAnswer := onChargeAnswered   -- lease-fenced `TxnM` run when an attempt finishes
+  poll_ms := config.poll_ms
+
+def writes (config : Config) : App.Writes AppDb AppError Cmd where
+  commands := cmdHandler config
+  workers := [chargeWorker config]
+  prunes := pruneTasks config
+```
+
+Pair each pure worker with its IO call in `Serve.lean` (`App.Config`); `App.Config` checks the
+pairing against `writes` by `rfl`.
+
+---
+
+## 7. Test with `Loopback.session` and `Testing.page`
 
 In `Tests/Main.lean`:
 
@@ -241,7 +354,7 @@ def checkRouter : IO (List (String × Bool)) := do
 
 ---
 
-## 5. Prove invariants and command commits with `db_wp`
+## 8. Prove invariants, commits, routers, and migrations
 
 In `Proofs/Domain.lean`:
 
@@ -280,6 +393,34 @@ theorem increment_adds_one (limit : Int64) {m : Moment} {db : AppDb}
   simp_all
 
 end MyApp
+```
+
+In `Proofs/Web.lean` (no endpoint is named, so adding a route never breaks these proofs):
+
+```lean
+theorem router_routesDisjoint (origin : String) : (router origin).routesDisjoint = true := rfl
+
+theorem router_enforces_csrf (origin : String) (req : Http.Request)
+    (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
+    ((router origin).decide req).isDone = true := by
+  refine Http.Router.forall_mutating_routes _ req hmut (Http.Router.forall_mem_of fun sub hsub ep hep hm => ?_)
+  simp only [List.mem_singleton] at hsub; subst hsub
+  rw [Http.Router.normalizeReq_strict (router origin) req] at hm ⊢
+  exact .inr (Http.SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+    (by simp [subRouter, Http.AuthScheme.checkCsrf, Http.AuthScheme.extract, Http.defaultCheckCsrf, hbad]))
+```
+
+For protected routes (`.required`), use `Http.Router.forall_protected_routes` (see
+`examples/rookery/Proofs/Web.lean`). For a row-changing migration, prove `Migration.Keeps` using
+`Migration.rows_addColumn` (see `examples/chat/Proofs/Domain.lean`):
+
+```lean
+theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
+  intro db hb r hr
+  rw [show "lines" = linesV1.name from rfl, migration0002, Migration.rows_addColumn] at hr
+  obtain ⟨r0, h0, rfl⟩ := List.mem_map.mp hr
+  -- show the transformed row satisfies `ValidV2Sql` from `hb r0 h0`
+  sorry
 ```
 
 - Gate headline theorems in `Proofs/Axioms.lean` with `#print axioms ...` (no `sorry`, no custom
