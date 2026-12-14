@@ -2,7 +2,7 @@ import Shop.Migrations
 import Shop.Web
 
 /-!
-How the shop runs: its `App.Config` made from what the environment set (`ofSetup`, pure), its
+How the shop runs: its `App.Config` made from what the environment set (`app`, pure), its
 charge worker bound to Stripe (`workers`), and its one-shot commands (`cli`). `App.run` serves
 it, as a worker-only replica too (`--worker-only`). This file decides nothing: `stripePerform`
 reads the clock and performs what `Config.send` says.
@@ -76,31 +76,16 @@ def cli (out : String → IO Unit := IO.println) (client : App.StoreHandle ShopD
         *> pure 2
   | _ => out "usage: shop cli (status <order> | place <key> <order> <amount>)" *> pure 2
 
-/-- The shop's `Config` from what the environment set, with the worker's tuning at its
-defaults. -/
-def config (s : Setup) : Config :=
-  { name := s.name, currency := s.currency, method := s.method, customer := s.customer
-    webhookSecret := s.webhookSecret }
-
-/-- The binary of the shop with `config`, charging the account `stripe`: its schema and
-migrations, `writes` with the charge worker bound to Stripe, its router, and its CLI. -/
-def appConfig (config : Config) (stripe : Stripe.Account)
-    (stores : List (App.LinkedStore ShopDb ShopError) := []) (env : Option App.EnvConfig := none)
-    (out : String → IO Unit := IO.println) : App.Config ShopDb ShopError Cmd :=
+/-- `shop` as `App.run` serves it under `s`, with no database driver: `Main` adds them. Its
+charge worker calls the Stripe account `s.stripe`, and `shop cli` prints its answers to
+standard output. -/
+def app (s : Setup) : App.Config ShopDb ShopError Cmd :=
   { name := appName.val
-    schema := ShopDb.schema
     migrations
-    writes := Shop.writes config
-    workers := workers config stripe
-    router := fun _ => Web.router config
-    stores
-    env
-    cli := some (cli out) }
-
-/-- The binary `main` runs, from what the environment set: `appConfig` of `config s`, linking
-`stores`. -/
-def ofSetup (s : Setup) (stores : List (App.LinkedStore ShopDb ShopError)) :
-    App.Config ShopDb ShopError Cmd :=
-  appConfig (config s) s.stripe stores (some s.env)
+    writes := Shop.writes s.config
+    workers := workers s.config s.stripe
+    router := fun _ => Web.router s.config
+    env := some s.env
+    cli := some (cli IO.println) }
 
 end Shop.Serve

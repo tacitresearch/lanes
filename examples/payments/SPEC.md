@@ -48,20 +48,7 @@ Commands (the top-level write transactions):
           ∀ (order : Shop.OrderId),
             (List.filter (fun x ↦ x.request.order == order) s.outside.slots).length ≤ 1
   ```
-- `Shop.charged_preserves`: **Every order is charged**, in every database a transaction of the shop leaves.
-  ```lean
-  ∀ (config : Shop.Config) {R : Type} (txn : (Shop.writes config).Txn R) (m : Lanes.Moment)
-    (db : Shop.ShopDb),
-    Shop.ShopInv db →
-      Lanes.Db.DbM.wp ((Shop.writes config).alphabet.run txn) (fun x db' ↦ Shop.Charged db') m db
-  ```
-- `Shop.charged_store_always`: `ShopInv` holds in every database the store reaches across every sequence of the shop's transactions: commands, the workers', and the pruner's.
-  ```lean
-  ∀ (config : Shop.Config),
-    (Lanes.Db.DbM.Semantics.spec (Shop.writes config).alphabet Shop.ShopDb.empty).Invariant fun w ↦
-      Shop.ShopInv w.db
-  ```
-- `Shop.charged_sql_always`: Every raw database the store reaches, running every transaction of the shop as SQL, stores a `ShopDb` satisfying `ShopInv`.
+- `Shop.shopInv_always`: **Every order is charged.** Every raw database the store reaches, running as SQL any transaction the shop writes (`writes`: its commands, its charge worker's and its pruner's) with retries, aborts, commits not answered and crashes, stores a `ShopDb` satisfying `ShopInv`.
   ```lean
   ∀ (config : Shop.Config), (Shop.writes config).Always Shop.ShopInv
   ```
@@ -69,6 +56,10 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shop.Config) (t : Lanes.Db.PruneTask Shop.ShopDb Shop.ShopError),
     t ∈ Shop.pruneTasks config → t.Preserves Shop.ShopInv
+  ```
+- `Shop.cmd_preserves`: Every router command preserves `ShopInv`.
+  ```lean
+  Lanes.Db.DbM.CmdPreserves (fun {R} ↦ Shop.cmdHandler.run) Shop.ShopInv
   ```
 - `Shop.writes_preserves`: Each component of `Shop.writes` keeps `ShopInv`: the router's commands, the charge worker, and the prune task.
   ```lean
@@ -273,7 +264,7 @@ Commands (the top-level write transactions):
     Lanes.Db.Lease.Records (Shop.stripe maxDeliveries) fun a ↦
       decide (config.lease.classify a = Lanes.Db.Jobs.Verdict.ok)
   ```
-- `Shop.shopInv_ofApp`: **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_ofApp`)**: HTTP requests through `Web.router`, the `Shop.writes` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv` under arbitrary interleavings, crashes, store failures, and late `COMMIT`s.
+- `Shop.shopInv_served`: **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_served`)**: HTTP requests through `Web.router`, the `Shop.writes` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv` under arbitrary interleavings, crashes, store failures, and late `COMMIT`s.
   ```lean
   ∀ {R D OE : Type} (config : Shop.Config) (initDb : Shop.ShopDb) (requests : List Lanes.Http.Request)
     (observe : Lanes.Http.Response → R)
@@ -282,7 +273,7 @@ Commands (the top-level write transactions):
       autoParam
         (Lanes.Model.Rpc.Server D (Lanes.Check.Service.AppCall (Shop.writes config) Empty)
           (Lanes.Check.Service.AppReply (Shop.writes config) Empty) OE)
-        Shop.shopInv_ofApp._auto_1)
+        Shop.shopInv_served._auto_1)
     (answers :
       optParam (D → Nat → List (Lanes.Check.Service.AppReply (Shop.writes config) Empty)) fun x x_1 ↦
         []),
@@ -448,24 +439,21 @@ Commands (the top-level write transactions):
     Lanes.Http.RouteM.CommandsHold (fun {β} ↦ Shop.Web.SignedHooks config req)
       (Lanes.Http.Router.decide (Shop.Web.router config) req)
   ```
+- `Shop.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without a query or a transaction.
+  ```lean
+  ∀ (config : Shop.Config) (req : Lanes.Http.Request),
+    Lanes.Http.Router.allowedMethods (Shop.Web.router config) req.path ≠ [] →
+      ¬req.method ∈ Lanes.Http.Router.allowedMethods (Shop.Web.router config) req.path →
+        ∃ resp,
+          Lanes.Http.Router.decide (Shop.Web.router config) req =
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+            resp.status = 405
+  ```
 
 ## 5. The propositions those statements name
 - `Shop.IsRequest`: The transaction is a router command of the shop's (`Cmd`: an order placed or a webhook).
   ```lean
   fun {β} t ↦ ∃ cmd, t = Shop.cmdHandler.run cmd
-  ```
-- `Shop.ShopInv`: Combined database invariant: every charge row is keyed by its own order id and runs once, every placed order has its corresponding charge row, and every order row is keyed by its own id.
-  ```lean
-  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
-  ```
-- `Shop.Charged`: Every order in `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id.
-  ```lean
-  fun db ↦
-    ∀ (id : Shop.ShopDb.ordersCodec.KeyType) (o : Shop.ShopDb.ordersCodec.RowType),
-      db.orders.get id = some o →
-        ∃ r j,
-          db.charges.get id.val = some r ∧
-            Shop.charges.decodeJobRow r = some j ∧ j.id = id.val ∧ j.work.order = id
   ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
@@ -473,6 +461,10 @@ Commands (the top-level write transactions):
     (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
+  ```
+- `Shop.ShopInv`: Combined database invariant: every charge row is keyed by its own order id and runs once, every placed order has its corresponding charge row, and every order row is keyed by its own id.
+  ```lean
+  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
   ```
 - `Shop.PaidMonotonic`: Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or alters its `amount`.
   ```lean
@@ -517,6 +509,15 @@ Commands (the top-level write transactions):
         r.id = id ∧
           ∀ (j : Lanes.Db.Jobs.Job Shop.Charge),
             Shop.charges.decodeJobRow r = some j → Shop.Keyed j ∧ j.id = id ∧ j.work.order.val = id
+  ```
+- `Shop.Charged`: Every order in `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id.
+  ```lean
+  fun db ↦
+    ∀ (id : Shop.ShopDb.ordersCodec.KeyType) (o : Shop.ShopDb.ordersCodec.RowType),
+      db.orders.get id = some o →
+        ∃ r j,
+          db.charges.get id.val = some r ∧
+            Shop.charges.decodeJobRow r = some j ∧ j.id = id.val ∧ j.work.order = id
   ```
 - `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id`.
   ```lean

@@ -13,6 +13,18 @@ what a server checks before it starts, proved, so a route or a sub-router copied
 already there does not build. -/
 theorem router_routesDisjoint (config : Config) : (router config).routesDisjoint = true := rfl
 
+/-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
+request whose path some route serves, but by none of the request's method, is answered `405` at
+once, without a query or a transaction. -/
+theorem router_405_on_wrong_method (config : Config) (req : Request)
+    (hserved : (router config).allowedMethods req.path ≠ [])
+    (hnot : req.method ∉ (router config).allowedMethods req.path) :
+    ∃ resp, (router config).decide req = .done (.response resp) ∧ resp.status = 405 := by
+  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
+    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
+    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
+  simp [router, Cors.applyOpt]
+
 /-- Whether Stripe signed `req`: its `Stripe-Signature` names a time within `tolerance_s` of
 when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body
 with the endpoint's secret. -/

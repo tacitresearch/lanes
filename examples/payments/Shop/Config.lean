@@ -1,9 +1,12 @@
 import Lanes
 
 /-!
-What the shop is started with, read once from the environment (`setup`): the Stripe account it
-charges, its webhook's secret, its name there, and what every order is charged in and to.
-`Shop.Serve.ofSetup` turns a `Setup` into the binary's `App.Config`.
+# Shop configuration
+
+What `shop` reads once at start (`Setup`, by `setup`): the variables every Lanes binary reads
+(`App.envReader`) and its own: the Stripe account it charges, its webhook's secret, its name
+there, and what every order is charged in and to. `Shop.Serve.app` turns a `Setup` into the
+binary's `App.Config`.
 -/
 
 namespace Shop
@@ -33,6 +36,9 @@ structure Account where
   scheme : Http.Client.Scheme := .https
   deriving DecidableEq, Repr
 
+/-- How long Stripe keeps an idempotency key. A repeat after it is a payment of its own. -/
+def keyLifetime_ms : Nat := 24 * 3600 * 1000
+
 end Stripe
 
 /-- A currency as Stripe names it: a three-letter ISO code in lower case (`usd`). -/
@@ -49,18 +55,43 @@ instance : Environment.Value Currency :=
 `STRIPE_NAME` gives another. -/
 def appName : Stripe.Name := ⟨"shop", by decide⟩
 
-/-- What the shop is started with: the library's settings (`App.envReader`) and its own. -/
-structure Setup where
-  env : App.EnvConfig
-  stripe : Stripe.Account
+/-- What the shop's domain is configured with: how its charge worker works the outbox, what each
+order is charged in and to, and its webhook's secret. -/
+structure Config where
+  /-- How the outbox of charges is worked: attempts, lease and backoff. -/
+  jobs : Db.Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
+  /-- How long an attempt waits for Stripe: under the lease, so that it has ended before another
+  worker may claim its charge. -/
+  attempt_ms : Nat := 10000
+  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
+  /-- How long the charge worker waits between rounds that find nothing due. -/
+  poll_ms : Nat := 1000
+  /-- How long after an order was placed its charge is still sent: under the 24 hours Stripe
+  keeps an idempotency key. -/
+  key_ms : Fin Stripe.keyLifetime_ms := ⟨12 * 3600 * 1000, by decide⟩
+  /-- What the shop is called at its Stripe account: before a charge's id in its idempotency
+  key, and in the metadata of its payments. Two databases that charge one account take two
+  names. -/
+  name : Stripe.Name := appName
+  /-- The currency of every order. -/
+  currency : Currency := ⟨"usd", by decide⟩
+  /-- The payment method every order is charged to, where a shop that keeps its customers'
+  methods would name each order's. -/
+  method : String := "pm_card_visa"
+  /-- The customer the method is saved to. -/
+  customer : Option String := none
   /-- The secret of the webhook's endpoint at Stripe, `whsec_…`. -/
   webhookSecret : Secret
-  name : Stripe.Name
-  currency : Currency
-  /-- The payment method every order is charged to. -/
-  method : String
-  /-- The customer `method` is saved to. -/
-  customer : Option String
+  /-- How far from the time it arrives a webhook may have been signed, either way: Stripe's
+  libraries take five minutes. -/
+  tolerance_s : Nat := 300
+
+/-- What the shop reads from its environment at start: the library's settings (`App.envReader`),
+its domain's `Config`, and the Stripe account its charge worker calls. -/
+structure Setup where
+  env : App.EnvConfig
+  config : Config
+  stripe : Stripe.Account
 
 open Environment in
 /-- The shop's variables, each checked once at start: `shop` refuses to start with a list of
@@ -91,6 +122,6 @@ def setup : Environment.Reader Setup := do
   let stripe : Stripe.Account := match at_ with
     | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
     | none => { secret := key }
-  return { env, stripe, webhookSecret, name, currency, method, customer }
+  return { env, stripe, config := { name, currency, method, customer, webhookSecret } }
 
 end Shop

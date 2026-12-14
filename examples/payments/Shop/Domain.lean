@@ -3,7 +3,7 @@ import Shop.Schema
 /-!
 # A shop that charges each order once
 
-The shop's configuration (`Config`), and its pure transactions on `ShopDb`:
+The shop's pure transactions on `ShopDb`:
 - **Placing an order** (`placeOrder`) runs under the customer's idempotency key
   (`IdempotencyKeys.once`): it adds the order and enqueues its charge in one transaction, and the
   key used again for another order or amount aborts (`ShopError.keyPayloadMismatch`).
@@ -18,37 +18,6 @@ The shop's configuration (`Config`), and its pure transactions on `ShopDb`:
 namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
-
-/-- How the shop runs, made once at start (`Shop.Serve.config`): how its charge worker works the
-outbox, what each order is charged in and to, and its webhook's secret. -/
-structure Config where
-  /-- How the outbox of charges is worked: attempts, lease and backoff. -/
-  jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
-  /-- How long an attempt waits for Stripe: under the lease, so that it has ended before another
-  worker may claim its charge. -/
-  attempt_ms : Nat := 10000
-  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
-  /-- How long the charge worker waits between rounds that find nothing due. -/
-  poll_ms : Nat := 1000
-  /-- How long after an order was placed its charge is still sent: under the 24 hours Stripe
-  keeps an idempotency key. -/
-  key_ms : Fin Stripe.keyLifetime_ms := ⟨12 * 3600 * 1000, by decide⟩
-  /-- What the shop is called at its Stripe account: before a charge's id in its idempotency
-  key, and in the metadata of its payments. Two databases that charge one account take two
-  names. -/
-  name : Stripe.Name := appName
-  /-- The currency of every order. -/
-  currency : Currency := ⟨"usd", by decide⟩
-  /-- The payment method every order is charged to, where a shop that keeps its customers'
-  methods would name each order's. -/
-  method : String := "pm_card_visa"
-  /-- The customer the method is saved to. -/
-  customer : Option String := none
-  /-- The secret of the webhook's endpoint at Stripe, `whsec_…`. -/
-  webhookSecret : Secret
-  /-- How far from the time it arrives a webhook may have been signed, either way: Stripe's
-  libraries take five minutes. -/
-  tolerance_s : Nat := 300
 
 /-- The charge payload as the outbox stores it: JSON. -/
 def chargePayload : Payload Charge := Payload.json

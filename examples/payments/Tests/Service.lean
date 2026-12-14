@@ -33,7 +33,7 @@ instance : DecidableEq Start := inferInstance
 instance : DecidableEq Result := inferInstance
 instance : DecidableEq Held := inferInstance
 
-abbrev St := Service.State Start ShopDb Stripe.Answer Result Held
+abbrev St := Shop.State Ask Nat
 
 instance : DecidableEq St := Service.instDecidableEqState
 instance : BEq St := instBEqOfDecidableEq
@@ -60,55 +60,30 @@ def app (f : Scenario) :=
         (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]))
     f.service (tasks_max := 8)
 
-/-- The orders stored. -/
-def orders (s : St) : List Order := s.db.orders.entries.map (·.2)
-/-- The jobs of the outbox of charges. -/
-def jobs (s : St) : List (Job Charge) := Lease.jobs charges s.db
-/-- The payments the service made. -/
-def resources (s : St) := s.outside.inner.inner.resources
-/-- The state as the lease's invariants read it. -/
-def view (s : St) : Lease.View Charge (Stripe.ModelAnswer Stripe.IntentId) :=
-  Lease.World.view charges s
-
-/-- Whether `order` is paid. -/
-def paid (s : St) (order : OrderId := ⟨0, by decide⟩) : Bool :=
-  (orders s).any fun o => o.id == order && o.status == Status.paid
-
-/-- What holds in every state. -/
-def claims : List (Check.Property St) :=
-  Lease.invariants view ++
-  [ .always "no order is charged twice" fun s =>
-      (orders s).all fun o => (s.outside.slots.filter (·.request.order == o.id)).length ≤ 1,
-    .always "every order has its charge job" fun s =>
-      (orders s).all fun o => (jobs s).any fun j => j.id == o.id.val && j.work.order == o.id,
-    .always "an order paid has a payment that succeeded" fun s =>
-      (orders s).all fun o => o.status != Status.paid || (resources s).any fun t =>
-        t.params.order == o.id && t.state == .succeeded ]
-
 /-- What some run reaches, in scenario `f`. -/
 def witnesses (f : Scenario) : List (Check.Property St) :=
-  [ .sometimes "an order is paid" (paid ·),
+  [ .sometimes "an order is paid" (State.paid ·),
     .sometimes "the charge is done, and its payment saved on the order" fun s =>
-      (jobs s).any (·.status == .done) && (orders s).any (·.intent.isSome) ]
+      (State.jobs s).any (·.status == .done) && (State.orders s).any (·.intent.isSome) ]
   ++ (if f.service.crashes > 0 || f.service.callUnknowns > 0 then
     [.sometimes "a second attempt calls under the first one's key, and no second payment is made"
-      fun s => s.nextCall == 2 && s.outside.slots.length == 1 && (resources s).length == 1]
+      fun s => s.nextCall == 2 && s.outside.slots.length == 1 && (State.resources s).length == 1]
   else [])
   ++ (if f.service.storeUnknowns > 0 then
     [.sometimes "a call to the store is not answered, and commits late" fun s =>
-      s.faults.storeUnknowns == 0 && s.lost.isEmpty && paid s]
+      s.faults.storeUnknowns == 0 && s.lost.isEmpty && State.paid s]
   else [])
   ++ (if f.refusals.isEmpty then [] else
     [.sometimes "a charge is failed by a rejection" fun s =>
-      (jobs s).any fun j => j.status == .failed && j.note == "401 "])
+      (State.jobs s).any fun j => j.status == .failed && j.note == "401 "])
   ++ (if f.places.length > 1 then
     [.sometimes "an order placed twice under its key is answered placed twice, with one charge job"
-      fun s => (s.results.filter (·.2 == .inl 200)).length == 2 && (jobs s).length == 1]
+      fun s => (s.results.filter (·.2 == .inl 200)).length == 2 && (State.jobs s).length == 1]
   else [])
 
 /-- The exhaustive search of scenario `f`. -/
 def check (f : Scenario) :=
-  Check.search (Service.model (app f)) (claims ++ witnesses f) { states_max := f.states_max } Service.Label.kind
+  Check.search (Service.model (app f)) (properties ++ witnesses f) { states_max := f.states_max } Service.Label.kind
 
 /-- A crash, and an attempt not answered. -/
 def crashing : Scenario :=
@@ -152,7 +127,7 @@ def dst (runs : Nat) : Lanes.Testing.Result :=
       refusals := [.rejected 401 "", .rejected 429 ""]
       statuses := [.succeeded, .requiresPaymentMethod]
       places := [.place "k" ⟨0, by decide⟩ ⟨5, by decide⟩, .place "l" ⟨1, by decide⟩ ⟨7, by decide⟩] }
-  let report := Check.dstWithRole (Service.model (app f)) (claims ++ [.sometimes "an order is paid" (paid ·)])
+  let report := Check.dstWithRole (Service.model (app f)) (properties ++ [.sometimes "an order is paid" (State.paid ·)])
     Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
   .dst s!"payments (simulated): {f.name}" report (report.render (fun _ => "") reprStr)
 

@@ -85,8 +85,8 @@ others of `App.envReader`).
 
 ## How it works
 
-- `Shop/Config.lean`: what the shop is started with (`Setup`) and its reader (`setup`), with the
-  types it reads: `Stripe.Account`, `Stripe.Name` and `Currency`.
+- `Shop/Config.lean`: what the shop is started with (`Setup`) and its reader (`setup`): the
+  domain's `Config`, and the types it reads, `Stripe.Account`, `Stripe.Name` and `Currency`.
 - `Shop/Services/Stripe.lean`: the Stripe client. The request that makes a PaymentIntent under a
   key, how Stripe's answer reads (`Stripe.interpret`), and how a webhook is verified
   (`Stripe.verified`) against the raw body and the time the server stamped on the request.
@@ -94,7 +94,7 @@ others of `App.envReader`).
   `Amount` the rows, the commands, the routes and the replies hold, so that a negative id or an
   amount of nothing cannot reach a command, nor an id and an amount swapped.
   `Shop/Migrations.lean`: the pinned day-1 migration, its tables written out.
-- `Shop/Domain.lean`: the shop's `Config`; placing an order under `IdempotencyKeys.once`, which
+- `Shop/Domain.lean`: placing an order under `IdempotencyKeys.once`, which
   adds it and enqueues its charge in one transaction; settling an order from a webhook; reading
   its status, which cannot fail; and the commands (`Cmd`, `cmdHandler`) and the pruner's task.
 - `Shop/Jobs.lean`: the charge worker. Whether an attempt is sent and under which key
@@ -104,10 +104,10 @@ others of `App.envReader`).
 - `Shop/Web.lean`: the routes, and `Web.Said`, the one table every answer is said by, over HTTP
   and on the CLI. A request that is no order (`PlaceProblem`) and a webhook (`Hook`: an event, one
   ignored, or unsigned) are each a type of their own, read once at the edge.
-- `Shop/Serve.lean`: the `App.Config` made from a `Setup` (`Serve.ofSetup`, pure), the charge
+- `Shop/Serve.lean`: the `App.Config` made from a `Setup` (`Serve.app`, pure), the charge
   worker bound to Stripe (`Serve.workers`), and the CLI (`Serve.cli`). It decides nothing:
   `stripePerform` reads the clock and performs what `Config.send` says.
-- `Main.lean`: `App.run (Serve.ofSetup (← Environment.load setup …) stores) args`, linking
+- `Main.lean`: `App.run { Serve.app (← Environment.load setup …) with stores } args`, linking
   PostgreSQL and SQLite.
 - `Shop/Model/{Stripe,Expiry,Service}.lean`: the payment service's lifecycle, the worker beside a
   Stripe whose keys expire, and the shop as `Check.Service.model` runs it; the proofs and the
@@ -133,11 +133,10 @@ proof, or a test it lists, stops it.
   workers, the store's faults and expiring keys together.
 - Proved: every order is placed with the charge of its id or not at all, whichever of the shop's
   transactions commit: commands, the charge worker's, and the pruner's, which deletes placed keys
-  and never a charge row (`Shop.writes_preserves`, `Shop.pruneTasks_preserve`,
-  `Shop.charged_preserves`, `Shop.charged_store_always`, `Shop.charged_sql_always`,
-  `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash deletes it,
-  changes its `paid` status, or alters its amount (`Shop.writes_stepPreserves_paid`,
-  `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`).
+  and never a charge row (`Shop.cmd_preserves`, `Shop.writes_preserves`,
+  `Shop.pruneTasks_preserve`, `Shop.shopInv_always`, `Shop.shopInv_served`). Once an order is
+  `paid`, no SQL commit or database crash deletes it, changes its `paid` status, or alters its
+  amount (`Shop.writes_stepPreserves_paid`, `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`).
 - Proved: replaying `placeOrder` with the same key and payload, on the database its first commit
   left, is idempotent (`Shop.placeOrder_idempotent`; a replay after other commits is not covered),
   and reusing a key with a different payload aborts with `ShopError.keyPayloadMismatch`
@@ -153,7 +152,8 @@ proof, or a test it lists, stops it.
 - Proved: a webhook command is issued only for a request Stripe signed, its signature the HMAC of
   the body with the endpoint's secret at a time within five minutes of its arrival
   (`Shop.Web.router_webhook_signed`); no two routes answer one request
-  (`Shop.Web.router_routesDisjoint`). A webhook about the payment the shop made for a charge names
+  (`Shop.Web.router_routesDisjoint`), and a method a path does not allow is answered `405`
+  (`Shop.Web.router_405_on_wrong_method`). A webhook about the payment the shop made for a charge names
   that charge, another shop's says nothing, and a webhook changes only an order of its payment's
   amount (`Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`).
 - Proved: beside tasks that commit only an order placed or a webhook, no two attempts in flight

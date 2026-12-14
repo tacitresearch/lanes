@@ -429,10 +429,6 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
-    "payments verified: a signature newer than the tolerance is refused":
-        "the gate proves what `verified` accepts is signed, not that every signed request is "
-        "accepted: that is a run of `signatures?` over the header Stripe writes, text the "
-        "kernel does not split, so the webhook tests at and one past the bound see it",
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",

@@ -106,9 +106,6 @@ def keyPayload : Db.Jobs.Payload (Name × Db.Jobs.Run) :=
 /-- The idempotency key of `run` of a job of an outbox of the application `name`. -/
 def jobKey (name : Name) (run : Db.Jobs.Run) : String := keyPayload.encode (name, run)
 
-/-- How long Stripe keeps an idempotency key. A repeat after it is a payment of its own. -/
-def keyLifetime_ms : Nat := 24 * 3600 * 1000
-
 /-- Whether a job whose work was made at `made_ms` is sent at `now_ms`: within `key_ms` of its
 making, so that its key, first sent no earlier, is one Stripe still keeps. -/
 def sendable (key_ms : Fin keyLifetime_ms) (made_ms now_ms : Nat) : Bool :=

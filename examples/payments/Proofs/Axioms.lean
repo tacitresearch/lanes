@@ -12,17 +12,16 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.charged_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.charged_at_most_once
 
-/-- info: 'Shop.charged_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.charged_preserves
 
-/-- info: 'Shop.charged_store_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.charged_store_always
 
-/-- info: 'Shop.charged_sql_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.charged_sql_always
+/-- info: 'Shop.shopInv_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.shopInv_always
 
 /-- info: 'Shop.pruneTasks_preserve' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.pruneTasks_preserve
+
+/-- info: 'Shop.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.cmd_preserves
 
 /-- info: 'Shop.writes_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.writes_preserves
@@ -92,8 +91,8 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.stripe_records' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.stripe_records
 
-/-- info: 'Shop.shopInv_ofApp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.shopInv_ofApp
+/-- info: 'Shop.shopInv_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.shopInv_served
 
 /-- info: 'Shop.onChargeAnswered_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.onChargeAnswered_saves
@@ -132,3 +131,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.Web.router_webhook_signed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Web.router_webhook_signed
+
+/-- info: 'Shop.Web.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Web.router_405_on_wrong_method

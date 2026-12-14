@@ -215,7 +215,7 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
         (fun hp => absurd hp hnotpaid)
 
 /-- **Every router or CLI command of the shop keeps its invariant, every charge, and paid orders.** -/
-private theorem cmdHandler_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
+private theorem cmd_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
     (db : ShopDb) (hInv : ShopInv db) :
     (cmdHandler.run cmd).wp (fun _ db' => StepPost db db') m db := by
   cases cmd with
@@ -309,15 +309,15 @@ theorem workerHandler_stepPreserves_paid (config : Config) :
     DbM.wp_mono (workerHandler_preserves_all config cmd m db hInv) fun _ _ h => h.2.2
 
 /-- Every router command preserves `ShopInv`. -/
-theorem cmdHandler_preserves : DbM.CmdPreserves cmdHandler.run ShopInv :=
+theorem cmd_preserves : DbM.CmdPreserves cmdHandler.run ShopInv :=
   fun cmd m db hInv =>
-    DbM.wp_mono (cmdHandler_preserves_all cmd m db hInv) fun _ _ h => h.1
+    DbM.wp_mono (cmd_preserves_all cmd m db hInv) fun _ _ h => h.1
 
 /-- Every router command preserves `PaidMonotonic` from `ShopInv`. -/
 theorem cmdHandler_stepPreserves_paid :
     DbM.CmdStepPreserves cmdHandler.run ShopInv PaidMonotonic :=
   fun cmd m db hInv =>
-    DbM.wp_mono (cmdHandler_preserves_all cmd m db hInv) fun _ _ h => h.2.2
+    DbM.wp_mono (cmd_preserves_all cmd m db hInv) fun _ _ h => h.2.2
 
 theorem shopInv_empty : ShopInv ShopDb.empty :=
   ⟨fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
@@ -343,7 +343,7 @@ table. -/
 theorem cmdHandler_safe {R : Type} (cmd : Cmd R) :
     Lease.Safe ShopInv charges (cmdHandler.run cmd) := by
   intro m ids i db a db' i' hInv _ hrun
-  obtain ⟨hInv', hH, _⟩ := DbM.wp_sound _ _ m db (cmdHandler_preserves_all cmd m db hInv)
+  obtain ⟨hInv', hH, _⟩ := DbM.wp_sound _ _ m db (cmd_preserves_all cmd m db hInv)
     ids i a db' i' hrun
   exact ⟨hInv', idWell_of_allKeyed hInv'.1, fun run w h =>
     (has_iff hInv'.1 run w).mpr (hH run w ((has_iff hInv.1 run w).mp h))⟩

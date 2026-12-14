@@ -28,9 +28,10 @@ open Lanes Lanes.Db Lanes.Db.Jobs Shop Shop.Tests
 
 open Lanes.Http Shop.Testing.Stripe
 
-/-- Whether `r` is what the shop's table says `s` is: its status and its body. -/
-def says (r : Response) (s : Web.Said) : Bool :=
-  r.status == s.response.status && r.body == s.response.body
+/-- Whether `r` is what the shop's table says `s` is, with `status`: its body is the table's, and
+its status both the table's and the one the API documents, so that a table changed is caught. -/
+def says (r : Response) (s : Web.Said) (status : Nat := 200) : Bool :=
+  r.status == status && r.status == s.response.status && r.body == s.response.body
 
 /-- The payment the shop's `config` asks Stripe to make for `order` of `amount`, as the fake
 holds it. -/
@@ -83,26 +84,26 @@ def webTests : List (String × Bool) :=
     return [
       ("payments web: an order is placed under its key", says placed (.ok .placed)),
       ("payments web: the same order again under its key is answered placed again", says again (.ok .placed)),
-      ("payments web: the order again under another key is refused", says other (Web.Said.placed .refused)),
+      ("payments web: the order again under another key is refused", says other (Web.Said.placed .refused) 409),
       ("payments web: a key used again for another amount is refused",
-        says mismatch (Web.Said.error (.keyPayloadMismatch ⟨"k1", by decide⟩))),
-      ("payments web: an order without a key is refused, saying so", says keyless (Web.Said.problem .noKey)),
+        says mismatch (Web.Said.error (.keyPayloadMismatch ⟨"k1", by decide⟩)) 409),
+      ("payments web: an order without a key is refused, saying so", says keyless (Web.Said.problem .noKey) 400),
       ("payments web: a key with a space is refused, saying so",
-        says spaced (Web.Said.problem (.badKey .notVisible))),
-      ("payments web: an order of nothing is refused as a bad body", says free (Web.Said.problem (.badBody .malformed))),
-      ("payments web: an order of a negative id is refused as a bad body", says negOrder (Web.Said.problem (.badBody .malformed))),
+        says spaced (Web.Said.problem (.badKey .notVisible)) 400),
+      ("payments web: an order of nothing is refused as a bad body", says free (Web.Said.problem (.badBody .malformed)) 400),
+      ("payments web: an order of a negative id is refused as a bad body", says negOrder (Web.Said.problem (.badBody .malformed)) 400),
       ("payments web: an order of a negative amount is refused as a bad body",
-        says negAmount (Web.Said.problem (.badBody .malformed))),
+        says negAmount (Web.Said.problem (.badBody .malformed)) 400),
       ("payments web: an order whose body is not declared JSON is refused 415",
-        says plain (Web.Said.problem (.badBody .unsupportedMediaType))),
+        says plain (Web.Said.problem (.badBody .unsupportedMediaType)) 415),
       ("payments web: an order placed reads placed", says before (.ok .placed)),
-      ("payments web: an order not placed is not found", says missing (Web.Said.status none)),
-      ("payments web: a negative id is no order", says negMissing (Web.Said.status none)),
-      ("payments web: a webhook signed with another secret is refused", says forged Web.Said.unsigned),
+      ("payments web: an order not placed is not found", says missing (Web.Said.status none) 404),
+      ("payments web: a negative id is no order", says negMissing (Web.Said.status none) 404),
+      ("payments web: a webhook signed with another secret is refused", says forged Web.Said.unsigned 400),
       ("payments web: a webhook signed more than five minutes before it arrived is refused",
-        says late Web.Said.unsigned),
+        says late Web.Said.unsigned 400),
       ("payments web: a webhook signed more than five minutes after it arrived is refused",
-        says future Web.Said.unsigned),
+        says future Web.Said.unsigned 400),
       ("payments web: another shop's payment for an order of the same number is acknowledged and ignored",
         says theirs (.ok .ignored)),
       ("payments web: no refused webhook, nor one of another shop or amount, pays the order",
@@ -115,7 +116,7 @@ def webTests : List (String × Bool) :=
       ("payments web: an event about a payment that is no order's is acknowledged and ignored",
         says stranger (.ok .ignored)),
       ("payments web: a webhook whose signature does not cover its body is refused",
-        says swapped Web.Said.unsigned) ]
+        says swapped Web.Said.unsigned 400) ]
 
 /-- How the worker reads Stripe's answers (`classify`), on answers as Stripe writes them. -/
 def classifyTests : List (String × Bool) :=
@@ -164,8 +165,8 @@ def setupOf (extra : Environment.Vars := []) : Except (List String) Setup :=
 def setupTests : List (String × Bool) :=
   [ ("payments setup: with only the secrets set, the shop charges in usd at Stripe's API as shop",
       match setupOf with
-      | .ok s => s.currency.val == "usd" && s.name == appName && s.stripe.host == "api.stripe.com"
-          && (Serve.config s).webhookSecret.reveal == "whsec_secret"
+      | .ok s => s.config.currency.val == "usd" && s.config.name == appName
+          && s.stripe.host == "api.stripe.com" && s.config.webhookSecret.reveal == "whsec_secret"
       | .error _ => false),
     ("payments setup: STRIPE_URL names where the client calls",
       match setupOf [("STRIPE_URL", "http://127.0.0.1:12111")] with
@@ -359,7 +360,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     ("payments on postgres: an order placed twice under its key is answered placed twice",
       says placed (.ok .placed) && says again (.ok .placed)),
     ("payments on postgres: a key used again for another amount is refused",
-      says mismatch (Web.Said.error (.keyPayloadMismatch ⟨"k1", by decide⟩))),
+      says mismatch (Web.Said.error (.keyPayloadMismatch ⟨"k1", by decide⟩)) 409),
     ("payments on postgres: an order placed twice under its key is charged once",
       charged1 && intents.head?.bind orderOf == some one),
     ("payments on postgres: Stripe's id is saved on the order before any webhook arrives", saved),
@@ -427,9 +428,10 @@ def opsTests : IO (List (String × Bool)) := do
     try
       let lines ← IO.mkRef ([] : List String)
       -- Two charges a round, as the service model's one-a-round config does not exercise.
-      let cfg := Serve.appConfig { config with jobs := { config.jobs with batch_max := 2 }, poll_ms := 20 }
-        stripe.account (stores := [Sqlite.App.store]) (env := some env)
-        (out := fun s => lines.modify (· ++ [s]))
+      let cfg := { Serve.app { env, stripe := stripe.account
+                               config := { config with jobs := { config.jobs with batch_max := 2 }
+                                                       poll_ms := 20 } } with
+        stores := [Sqlite.App.store], cli := some (Serve.cli fun s => lines.modify (· ++ [s])) }
       let runOut (args : List String) : IO (UInt32 × List String) := do
         lines.set []
         let code ← App.run cfg args
