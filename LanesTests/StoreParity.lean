@@ -571,8 +571,8 @@ def live : IO (List (String × Bool)) := do
   match ← LanesTests.PostgresLive.server with
   | none =>
     return base ++ (← Lanes.Testing.skip "store parity postgres" .postgres)
-  | some (host, port) =>
-    let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  | some pg =>
+    let cfg := pg
     let seq : Lanes.Postgres.Sql.Sequence := { name := "parity_items_ids", block := 64 }
     let mig : String × String :=
       ("0001_parity_items.sql",

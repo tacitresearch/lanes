@@ -94,18 +94,18 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
       | error _ => trivial
       | ok _ =>
         let r : In U Env α β access := { ctx with captures := a, params := b, me := cap }
-        have hread : ∀ p : ReadRouteM.Of S E C A (Except StoreFault (WsConnect σ)),
+        have hread : ∀ (e : Effects) (p : ReadRouteM.Of S E C A (Except StoreFault (WsConnect σ))),
             RouteM.ResultCommandsHold Allowed
-              ((p.mapCmd (fun c => nomatch c)).map fun
+              (HandlerM.bindFrom e (p.mapCmd (fun c => nomatch c)) fun e x => .done <| match x with
                 | .ok (.reject resp) => RouteResult.response resp
                 | .ok (.accept init initialSend protocol) =>
                   RouteResult.ws {
                     State := σ, init, initialSend, protocol, config
                     onMessage := onMessage r
                     watch := watch.map fun w => w r }
-                | .error fault => .response (fault.response fmt ctx.request)) := by
-          intro p
-          induction p with
+                | .error fault => .response ((fault.after e).response fmt ctx.request)) := by
+          intro e p
+          induction p generalizing e with
           | done res =>
             cases res with
             | error _ => trivial
@@ -113,11 +113,11 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
               cases c with
               | reject resp => trivial
               | accept init initialSend protocol => exact fun s msg => hmsg r s msg
-          | query _ _ ih => exact fun o => ih o
-          | watch _ _ ih => exact fun o => ih o
+          | query _ _ ih => exact fun o => ih o _
+          | watch _ _ ih => exact fun o => ih o _
           | txn c _ => nomatch c
-          | call _ _ _ ih => exact fun r => ih r
-          | offload _ _ ih => exact fun x => ih x
-        exact hread (HandlerM.run (onConnect r))
+          | call _ _ _ ih => exact fun r => ih r _
+          | offload _ _ ih => exact fun x => ih x _
+        exact hread .clean (HandlerM.run (onConnect r))
 
 end Lanes.Http
