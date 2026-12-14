@@ -78,8 +78,8 @@ def showLines : Option Int64 → ReadHandlerM ChatDb ChatError Response
   | none => do return .html (LinesView (← HandlerM.total recentLines)).render
 
 /-- Say the form's line and go to the page, or answer the form with why the line is refused
-(`422`, which htmx swaps in): alone to htmx, and on the page to a browser without it, which runs
-no script, so the page it is answered is not live. -/
+(`422`, which htmx swaps in): alone to htmx, and on the page to a browser without htmx (no script,
+or htmx not loaded yet), a page that is not live. A line said goes to the live page (`303`). -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
   match Form.run lineForm request with
   | .error data =>

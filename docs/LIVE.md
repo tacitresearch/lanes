@@ -138,9 +138,13 @@ Http.HandlerM.liveTotal request readCount fun c live =>
 - **One route.** The handle's route is `request.target`, so the token's route, the URL the
   client fetches and the handler that answers it cannot disagree: there is no second route to
   name, and no fragment endpoint to keep in step with the page.
-- **A `GET` of this router.** `HandlerM.live` is a step of a read handler (`ReadHandlerM`), and a
-  read serves `GET` and `HEAD` only (`Endpoint.read`), so the route is one the client can fetch.
-  A page answered to a form posted without htmx is not live: that browser runs no script.
+- **A `GET` of this router.** `HandlerM.live` is a step of a read handler (`ReadHandlerM`, with no
+  commands), and a read serves `GET` and `HEAD` only (`Endpoint.read`), so there the route is one
+  the client can fetch. A write handler of an application with commands cannot call it; one of an
+  application with none has the same type, and must not, since the target of a `POST` is no page.
+- **A form posted without htmx** (no script, or htmx not loaded yet) is answered by a write, so
+  what it is answered is not live. Answer it with a redirect to the page where it can be: `chat`'s
+  line said is `303` to `/`. Its refused line, answered `422` with the form's errors, is not live.
 - **The query string is kept.** A page of older posts (`/?before_s=…&before_id=…`) refreshes
   as that page, not as the first.
 - **The script is placed with the region.** `<Live>` renders the element, then
@@ -248,22 +252,27 @@ route (subsequent reconnects still refetch).
   overwriting the DOM.
 - An element with `data-lanes-live="<url>"` (emitted by `<Live>`) is watched automatically
   on page load, with `data-lanes-token` and `data-lanes-version` for SSR hydration. Binding again
-  (`lanesLive.bind`) skips an element already watched, and a page that loads the script more than
-  once runs it once. Several regions of one page share its route and one fetch of it, each
-  morphed from its own `id`. A `MutationObserver` automatically unwatches elements removed from
-  the DOM.
+  (`lanesLive.bind`) skips an element already watched, a page that loads the script more than
+  once runs it once (a later copy binds the regions that came since), and a region htmx swaps in
+  is bound on `htmx:load`. Several regions of one page share its route and one fetch of it, each
+  morphed from its own `id`; one bound later, to a route whose token was lost or refused, brings
+  its own token and is watched again. A `MutationObserver` unwatches elements removed from the
+  DOM; one moved (removed and added back) stays watched.
 - **HTMX composition (`lanes:changed`):** Before refetching a changed `data-lanes-live` element,
   `live.js` dispatches a bubbling, cancelable `lanes:changed` `CustomEvent` (`detail: { path, id }`).
   Elements declaring `hx-trigger="lanes:changed"` or `data-lanes-event-only` (or calling
-  `event.preventDefault()`) skip `live.js`'s built-in fetch so HTMX handles the swap directly.
+  `event.preventDefault()`) are left to HTMX and not rendered by `live.js`; each element decides
+  for itself, and the route is fetched when any other element of it takes the built-in render.
   The route of a `<Live>` region is its whole page, so such an element also needs
   `hx-select="#<id>"` for htmx to take the region out of it.
 - Otherwise, for `text/html` responses (written and escaped by the server), `live.js` finds the
   element of the region's `id` in the page it fetched and morphs its children into the region in
   place (`lanesLive.morph`, preserving focused inputs, open `<details>`/`<dialog>`, and elements
   keyed by `id`), calls `window.htmx.process(el)` when present, and dispatches a bubbling
-  `lanes:updated` `CustomEvent`. A page that no longer has the region (its session ended, say) is
-  another page now: it triggers `lanes:expired` and is loaded in full unless canceled.
+  `lanes:updated` `CustomEvent`. A whole page (`<!doctype` or `<html`) that no longer has the
+  region (its session ended, say) is another page now: it triggers `lanes:expired` and is loaded
+  in full unless canceled. A response that is not a whole page is a fragment, which the element
+  takes whole.
 
 These rules are model-checked in `LanesTests/LiveWatch.lean`, unit-tested in Node
 (`scripts/test_live_js.py`), and verified end-to-end across two PostgreSQL-backed Lanes instances

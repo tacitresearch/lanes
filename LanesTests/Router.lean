@@ -1675,7 +1675,9 @@ where
           let trHx := (<div {Hx.request rRead ()}></div>).render
           let handle : LiveToken :=
             { route := "/page?q=a%20b", version := 1, token := some "tok", versionHeader := some "1" }
-          let trLive := (<Live of={handle} id="r">"x"</Live>).render
+          let spliced : List Html.Attr :=
+            [⟨"id", some "other"⟩, ⟨"DATA-LANES-LIVE", some "/other"⟩, ⟨"class", some "c"⟩]
+          let trLive := (<Live of={handle} id="r" {spliced}>"x"</Live>).render
           let trRedir := (Response.empty 200).hxRedirect rRead ()
           rCount.status == 200 && bodyText rCount == "count=0"
             && rOverDel.status == 200 && bodyText rOverDel == "deleted=42"
@@ -1687,7 +1689,7 @@ where
             && dFail.status == 503 && dUnk.status == 504
             && trForm.contains "hx-delete=\"/notes/42\""
             && trHx.contains "hx-get=\"/notes\""
-            && trLive == "<div id=\"r\" data-lanes-live=\"/page?q=a%20b\" data-lanes-token=\"tok\" data-lanes-version=\"1\">x</div><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+            && trLive == "<div id=\"r\" data-lanes-live=\"/page?q=a%20b\" data-lanes-token=\"tok\" data-lanes-version=\"1\" class=\"c\">x</div><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
             && trRedir.header? "hx-redirect" == some "/notes"
         polyAndParityOk),
       ("static: .wasm/.pdf/.mp4/.avif MIME types, Range 206/416, Last-Modified/If-Modified-Since 304, and Accept-Encoding negotiation",

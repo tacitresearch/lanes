@@ -520,8 +520,10 @@ def cmd {R : Type} (c : Cmd R) : HandlerM.Of S E Cmd C A (Except E R) :=
 /-- Run a live query for the page `request` asks for, and go on with its rows and the page's
 handle (`LiveToken`: the route the page is fetched again at, which is `request.target`, and the
 token to watch it by), or the application's abort, which has no handle. The answer carries the token's headers
-(`LiveToken.applyHeaders`). It is a read handler's step: a read serves `GET` and `HEAD` only
-(`Endpoint.read`), so the route is one the client can fetch again. -/
+(`LiveToken.applyHeaders`). It is a read handler's step (`ReadHandlerM`, with no commands): a read
+serves `GET` and `HEAD` only (`Endpoint.read`), so there the route is one the client can fetch
+again. A write handler of an application with commands cannot call it. One of an application with
+none has the same type and can, and must not: the target of a `POST` is no page to fetch again. -/
 def live {β : Type} (request : Request) (q : QueryM S E β)
     (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
     HandlerM.Of S E Db.NoCmd C A Response :=
@@ -825,7 +827,8 @@ handle `HandlerM.live` gave the page. It is the one way to mark an element live.
   are the same route and the same query, since they are the same handler.
 - It places the `<script>` that loads `live.js` after the element; a page with several regions
   loads it once.
-- Other attributes are spliced, as on a tag: `{Hx.target "#out"}`. -/
+- Other attributes are spliced, as on a tag: `{Hx.target "#out"}`. A spliced `id` or
+  `data-lanes-*` attribute is dropped: the element has one id, and its marks are the handle's. -/
 def Live (of : Http.LiveToken) (id : String) (tag : String := "div") (attrs : List Html.Attr := [])
     (children : List Html := []) : Html :=
   let marks : List Html.Attr :=
@@ -833,7 +836,8 @@ def Live (of : Http.LiveToken) (id : String) (tag : String := "div") (attrs : Li
       ++ (of.token.map fun t => (⟨"data-lanes-token", some t⟩ : Html.Attr)).toList
       ++ (of.versionHeader.map fun v => (⟨"data-lanes-version", some v⟩ : Html.Attr)).toList
   .fragment [
-    .element tag (marks ++ attrs) children,
+    .element tag (marks ++ attrs.filter fun a =>
+        a.name.toLower != "id" && !a.name.toLower.startsWith "data-lanes-") children,
     .element "script"
       [⟨"src", some ("/" ++ "/".intercalate Http.Live.scriptPath)⟩, ⟨"defer", some "defer"⟩] []]
 

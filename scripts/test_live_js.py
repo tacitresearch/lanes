@@ -886,6 +886,54 @@ async function runAll() {
     assert.ok(plainEl.dispatched.some(e => e.type === 'lanes:updated'), 'plain element emits lanes:updated after morph');
   }
 
+  // 17. Elements of one route decide for themselves: one whose lanes:changed is canceled does not
+  // keep the route from being fetched for another, and is not rendered itself.
+  {
+    const fetched = [];
+    const shown = makeEl({ lanesLive: '/page', lanesToken: 'tp', lanesVersion: '1:2:' });
+    const byHtmx = makeEl({ lanesLive: '/page', lanesToken: 'tp', lanesVersion: '1:2:' });
+    byHtmx.addEventListener('lanes:changed', ev => ev.preventDefault());
+    const env = makeEnv(async url => {
+      fetched.push(url);
+      return mkRes('<p>fresh</p>', {
+        headers: { 'content-type': 'text/html', 'lanes-version': '1:3:', 'lanes-live': 'tp', 'lanes-rewatch': '0' }
+      });
+    });
+    env.lanesLive.bind({ querySelectorAll: () => [shown, byHtmx] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.deepStrictEqual(fetched, [], 'two hydrated elements of one route fetch nothing');
+    env.sources[0].emit('changed', '0');
+    await env.flushMicrotasks();
+    assert.deepStrictEqual(fetched, ['/page'], 'a canceled event on one element does not stop the other');
+    assert.strictEqual(shown.innerHTML, '<p>fresh</p>');
+    assert.strictEqual(byHtmx.innerHTML, '', 'the element left to HTMX is not rendered');
+  }
+
+  // 18. A route whose watch was refused takes the token of an element bound to it later, and
+  // watches again under it.
+  {
+    const env = makeEnv(async () => mkRes('<p>x</p>', { headers: { 'content-type': 'text/html' } }), {
+      subImpl: async (payload, dflt) => {
+        if (payload.op === 'create' && (payload.watches || []).some(w => w.token === 'old')) {
+          return mkRes(JSON.stringify({ ok: true, op: 'subscribed', handle: 'sub_r', count: 0, refused: [0] }));
+        }
+        return dflt(payload);
+      },
+    });
+    const first = makeEl({ lanesLive: '/r', lanesToken: 'old', lanesVersion: '1:2:' });
+    env.lanesLive.bind({ querySelectorAll: () => [first] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    const later = makeEl({ lanesLive: '/r', lanesToken: 'new', lanesVersion: '1:3:' });
+    env.lanesLive.bind({ querySelectorAll: () => [later] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    await env.advance(1000);
+    const sent = env.subPosts.flatMap(p => (p.watches || []).map(w => w.token));
+    assert.ok(sent.includes('new'), `the later element's token is watched: ${JSON.stringify(env.subPosts)}`);
+  }
+
   console.log('ALL_OK');
 }
 
