@@ -134,8 +134,50 @@ public import Lanes.Web.LiveState
 public import Lanes.Web.ServerConfig
 
 /-!
-The lean production Lanes API (`LanesLib` + `LanesDb` + `LanesWeb`): everything a serving binary
-needs, with zero model-checker (`Lanes.Check`), specification/outside model (`Lanes.Model`,
-`Lanes.Outside`), soundness/proof (`Lanes.Proof`, `Lanes.Proofs`), or test-kit
-(`Lanes.Testing`) code. Services (`Lanes.Services.<Name>`) are imported opt-in.
+# Lanes
+
+The production API, `import Lanes` (`LanesLib` + `LanesDb` + `LanesWeb`): everything a serving
+binary needs, with zero model-checker (`Lanes.Check`), specification/outside model (`Lanes.Model`,
+`Lanes.Outside`), soundness/proof (`Lanes.Proof`, `Lanes.Proofs`), or test-kit (`Lanes.Testing`)
+code. Services (`Lanes.Services.<Name>`) are imported opt-in.
+
+These pages are published at <https://tacitresearch.github.io/lanes/>, rebuilt from `main`.
+**Before writing a helper, search the API docs**: the search box finds a declaration by name, and
+each module listed below opens with what it gives, when to use it, and what it replaces. A helper the library
+has is proved or tested once; a copy in an application is neither.
+
+## Where to look
+
+- Row types, enums, JSON and tables: `lanes_data` (`Lanes.Data.Declare`, `docs/SCHEMA.md`),
+  `Lanes.Db.Columns`, `Lanes.Lib.Encoding.Json`.
+- Queries and transactions (`DbM`, `QueryM`, `TxnM`, lifts, `both`, `freshId`):
+  `Lanes.Db.DbMCore`; a table's reads and writes (`TableRef.get`, `scanWhere`, `upsert`, ...):
+  `Lanes.Db.DbM`.
+- Migrations: `Lanes.Db.Migration`. Acting once per request (`Idempotency-Key`):
+  `Lanes.Db.Idempotency`. Work after a commit (outbox, schedules, workers): `Lanes.Db.Jobs`,
+  `Lanes.Db.AppWrites` (`App.Writes`, `App.Worker`).
+- Routes and links: `Lanes.Web.Http.Route` (`docs/ROUTES.md`). The router, endpoints, sub-routers
+  and their policies: `Lanes.Web.Http.Router`, `Lanes.Web.Http.Router.Endpoint`,
+  `Lanes.Web.Http.Router.Policy`.
+- Handlers and live pages (`HandlerM`, `HandlerM.live`, `<Live>`):
+  `Lanes.Web.Http.Router.RouteM` (`docs/LIVE.md`).
+- Views: `Lanes.Web.Html.Syntax`, `Lanes.Web.Html.Basic`; htmx answers (`Response.view`,
+  `Response.redirectFor`): `Lanes.Web.Html.Htmx`. Forms and their CSRF field:
+  `Lanes.Web.Html.Form` (`docs/FORMS.md`).
+- Cookies: `Lanes.Web.Http.Cookie`; a cookie carrying a sealed value (a session, a preference):
+  `Lanes.Web.Http.SealedCookie`; flash messages: `Lanes.Web.Http.Flash`; signed and sealed
+  tokens (`Auth.Box`): `Lanes.Web.Auth.Token`; sessions and failed log-ins as rows:
+  `Lanes.Web.Auth.Rows`; password hashes: `Lanes.Web.Auth.Password`; sign-in with OAuth or
+  OpenID Connect: `Lanes.Web.Auth.OAuth`, `Lanes.Web.Auth.Callback`.
+- Settings from the environment: `Lanes.Lib.Environment`, `Lanes.Runtime.IO.Environment`,
+  `Lanes.Lib.Dotenv`; secrets: `Lanes.Data.Secret`. Running the binary (`App.Config`,
+  `App.run`): `Lanes.Web.IO.App`.
+- Calls to other services: `Lanes.Web.Http.Client`, `Lanes.Web.IO.Client`; time:
+  `Lanes.Lib.Time.Civil`, `Lanes.Lib.Time.Format`.
+- The router with no socket, for tests and proofs (`import Lanes`):
+  `Lanes.Web.Http.Router.Loopback`. Tests, `import Lanes.Testing`: `Lanes.Testing`, whose
+  `Lanes.Testing.Http` runs requests on a `Loopback` in order (`Loopback.session`). The
+  PostgreSQL a test runs against: `Lanes.Services.Postgres.Testing`.
+- Proofs, `import Lanes.Proofs`: the `db_wp` tactic (`Lanes.Db.DbMSound`) and its simp set
+  (`Lanes.Proof.DbSimp`), and the soundness theorems of each module, in its `…Sound` module.
 -/

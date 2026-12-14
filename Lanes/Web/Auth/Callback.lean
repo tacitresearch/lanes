@@ -11,6 +11,9 @@ public import Lanes.Web.Http.Router
 A sign-in's callback, decided: at each answer of the outside, the refusal or what is asked next,
 and the pure `OAuth.subRouter` mounting sign-in and callback endpoints. `Lanes/Web/IO/SignIn.lean`
 performs the outbound HTTP exchange.
+
+Use `OAuth.subRouter` in a router for sign-in with another service: it serves `GET
+<prefix>/<provider>` and its callback. Instead of: endpoints of the application's own for either.
 -/
 
 @[expose] public section

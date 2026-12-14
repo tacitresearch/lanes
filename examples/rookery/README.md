@@ -7,6 +7,9 @@ are rate-limited. It is Lanes's flagship application: a stateless web applicatio
 (`lanes_data schema`, typed `DbM` queries and `SERIALIZABLE` transactions, `Router` with
 mounted browser and API sub-routers, on-loop `Site.serve`).
 
+Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+application uses: search them before writing a helper.
+
 ```bash
 cd examples/rookery
 lake build --wfail                                     # library, proofs (and the model checks they are of), binary

@@ -379,7 +379,7 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 425 lines\
-`Lanes/Web/IO/App.lean`, 419 lines
+`Lanes/Web/IO/App.lean`, 436 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
@@ -547,7 +547,7 @@ Assumed of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 415 lines
+`Lanes/Web/IO/Client.lean`, 419 lines
 
 - **Assumed:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -605,7 +605,7 @@ Assumed of every C file (`native/`):
 ### Wall clock and randomness
 
 `Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
-`Lanes/Lib/Crypto/Random.lean`, 57 lines
+`Lanes/Lib/Crypto/Random.lean`, 58 lines
 
 - **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
   when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
@@ -625,7 +625,7 @@ Assumed of every C file (`native/`):
 
 ### Reading the environment
 
-`Lanes/Runtime/IO/Environment.lean`, 103 lines
+`Lanes/Runtime/IO/Environment.lean`, 106 lines
 
 - **Assumed:** `IO.getEnv` gives the value the process was started with. Nothing sets a
   variable while it reads. `IO.FS.Handle.read` gives the `.env` file's bytes; a file that grows
@@ -889,7 +889,7 @@ the store `main` chooses.
 
 ### The template macro
 
-`Lanes/Web/Html/Syntax.lean`, 241 lines
+`Lanes/Web/Html/Syntax.lean`, 244 lines
 
 - **Assumed:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.

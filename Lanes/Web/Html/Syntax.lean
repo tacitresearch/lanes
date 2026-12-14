@@ -33,6 +33,9 @@ at the template line, and hover and go-to-definition work inside templates.
 - A tag name follows its `<` with no space. With a space, `a < b` is a comparison as usual.
 - `<script>` and `<style>` take no children: browsers do not decode escaped text inside them, so
   inline code would arrive broken. Load scripts and styles with `src` and `<link>`.
+
+Use it for every view: a function into `Html` written as a template, with `<Form>`, `<Live>` and an
+application's own components. Instead of: HTML built as a `String`, or a template file outside Lean.
 -/
 
 public section

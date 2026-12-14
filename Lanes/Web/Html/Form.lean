@@ -10,6 +10,27 @@ public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 
 /-!
+# Forms: the `<Form>` component and `Form.run`
+
+Use it for every HTML form and every form a handler reads:
+
+- render it with `<Form route={…} csrf={…}>`, which takes its method and action from the typed
+  route and must say how its submit passes the sub-router's CSRF check (`Form.Csrf`: `.token t
+  r.csrf` under a cookie session, `.originOnly` without one), and adds the `_method` field for
+  `PUT`, `PATCH` and `DELETE`;
+- read the fields with a `Form.Parser` (`Form.required`, `Form.nat`, `Form.int64`,
+  `Form.parse field f`, `Form.checkbox`, `Form.check`) run by `Form.run`, which gives the typed
+  value or every field's error at once, with what was submitted (`Form.Data`);
+- answer an invalid submit `422` with the form rendered again, each error beside its field
+  (`Form.fieldError`, `Form.Data.value`);
+- give a page htmx with `Hx.Head` in its `<head>` and `Hx.script` among its assets
+  (`docs/FORMS.md`).
+
+Instead of: a `<form>` with its action and method written by hand, a hidden CSRF field of your
+own, reading `request.form` field by field, or stopping at the first invalid field.
+
+## The parts
+
 Typed HTML forms and pure field validation (Ecto-changeset style, matching `Environment.Reader`).
 `Form.run` parses a request's form fields, collects every field-level error without stopping at the
 first, and preserves submitted values in `Form.Data` so a view can re-render the form with inline
@@ -312,7 +333,8 @@ def runData {α : Type} (p : Parser α) (data : Data) : Except Data α :=
   | (some a, final) => if final.valid then .ok a else .error final
   | (none, final) => .error final
 
-/-- Run `p` on `request`'s form fields. -/
+/-- Run `p` on `request`'s form fields. Use it instead of reading `request.form` field by field, or
+stopping at the first invalid field. -/
 def run {α : Type} (p : Parser α) (request : Request) : Except Data α :=
   runData p (Data.ofRequest request)
 
@@ -343,7 +365,8 @@ def overrideMethod (req : Request) (field : String := "_method") : Method :=
     | some "DELETE" => .delete
     | _ => req.method
 
-/-- Render an inline field error `<span class="error">…</span>`, or `Html.empty` when none. -/
+/-- Render an inline field error `<span class="error">…</span>`, or `Html.empty` when none. Use it
+instead of rendering a field's error by hand. -/
 def fieldError (d : Data) (field : String) : Html :=
   match d.error? field with
   | some msg => .element "span" [⟨"class", some "error"⟩, ⟨"role", some "alert"⟩] [.text msg]

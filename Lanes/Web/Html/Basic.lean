@@ -11,6 +11,10 @@ module
 and reasoned about. Text can only enter a page through `Html.text`, which is escaped when the
 page is rendered. `String` and `Html` are different types, so unescaped text cannot be spliced
 into markup by accident.
+
+Use it for views (written with `Lanes.Web.Html.Syntax`), element ids (`Html.Id`, declared once and
+used by name), and `Html.render`/`Html.document` where a page becomes text; `Response.view` does
+that for a handler. Instead of: markup in a `String`, or an id written as text in two places.
 -/
 
 @[expose] public section

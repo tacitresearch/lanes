@@ -4,6 +4,9 @@ A form that targets a route is the component `Form` (`Lanes/Web/Html/Form.lean`)
 route, so its method and action cannot disagree with the router, and for a route that is not `GET`
 it must say how its submit passes the sub-router's CSRF check: leaving `csrf` out does not compile.
 
+The API: [`Lanes.Web.Html.Form`](https://tacitresearch.github.io/lanes/Lanes/Web/Html/Form.html) and
+[`Lanes.Web.Html.Htmx`](https://tacitresearch.github.io/lanes/Lanes/Web/Html/Htmx.html).
+
 ```lean
 <Form route={Routes.say} csrf={.token r.me.csrfToken r.csrf} id={sayId}>
   <input name="line"/>

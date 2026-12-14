@@ -13,6 +13,10 @@ Soundness proofs and verification toolkit for `DbM`: partial/total/typed-outcome
 preconditions (`wp`, `wpTotal`, `wpTotalFresh`, `wpResult`, `commits`), `StepPreserves`, read-congruence lemmas,
 `QueryM.preserves_all`, extensible `db_wp` / `db_frame` tactics, and the whole-program SQL simulation
 theorem for every `DbM` term (`DbM.refused`, `DbM.runViaSql_eq_run`).
+
+Use `db_wp` with `wp`, `wpTotal` or `wpResult` to prove what a transaction does, and the theorem
+that the SQL a `DbM` runs agrees with its semantics (`DbM.runViaSql_eq_run`) to carry it to the
+store. Instead of: unfolding `DbM.run` or `bind` in a proof.
 -/
 
 @[expose] public section

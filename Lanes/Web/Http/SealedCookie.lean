@@ -16,6 +16,9 @@ passes `Auth.box_max` bytes, which no browser keeps: the caller answers without 
 that clears it. `SealedCookie.read_make` (`Lanes/Web/Http/SealedCookieSound.lean`) proves a cookie
 made reads back as its value until it expires, and `SealedCookie.read_make_expired` that it is
 refused from then on.
+
+Use it for any cookie whose value the client must not read or forge. Instead of: a `Cookie` built by
+hand around `Auth.Box`, or a value in a cookie in plain text.
 -/
 
 @[expose] public section
@@ -63,12 +66,14 @@ variable [ToJson α] [FromJson α]
 
 /-- The cookie carrying `a`, sealed at `at_s` under `keys` and bound to `scope` until
 `at_s + ttl_s`; `none` when its token would pass `Auth.box_max` bytes, which a browser would not
-keep, so the caller chooses what to answer without it. -/
+keep, so the caller chooses what to answer without it. Use it instead of a `Cookie` built by hand
+around `Box.box`, with its name, flags and `Max-Age` chosen in each application. -/
 def make (c : SealedCookie α) (keys : Auth.Keys) (at_s ttl_s : Nat) (a : α) (scope : String := "") :
     Option Cookie :=
   (c.box.box keys (at_s + ttl_s) a scope).map c.withValue
 
-/-- The value `request`'s cookie carries, if it opens under `keys` for `scope` at `now_s`. -/
+/-- The value `request`'s cookie carries, if it opens under `keys` for `scope` at `now_s`. Use it
+instead of `Request.cookie?` and `Box.unbox?` written out. -/
 def read (c : SealedCookie α) (keys : Auth.Keys) (now_s : Nat) (request : Request)
     (scope : String := "") : Option α :=
   (request.cookie? c.cookieName).bind (c.box.unbox? keys now_s · scope)

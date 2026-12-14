@@ -16,6 +16,10 @@ that no key a deployment configures is short enough to be guessed. `Key.of?` che
 run time, `Key.of` takes the proof (`by decide` for a literal), and `Key.fresh`
 (`Lanes/Lib/Crypto/Random.lean`) draws one; `Secret.Bytes.fresh` draws secret bytes that are
 no key, such as a pepper.
+
+Use it for every password, key or token an application holds: read one with `Environment.secret` or
+`Environment.key`, and reveal it only where it is used. Instead of: a `String` that a `Repr`, a log
+line or an error message could print.
 -/
 
 @[expose] public section

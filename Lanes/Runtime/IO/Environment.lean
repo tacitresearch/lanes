@@ -13,6 +13,9 @@ for is read with `IO.getEnv`, and from the file when the process does not set it
 (`Dotenv.layered`, which is reading the process's variables before the file's,
 `Dotenv.get_append`), through the same `Reader.runIn` as the model. Read once, at start, and
 passed on.
+
+Use `Environment.load setup "<app>" args` once at the start of `main` (`Lanes.Lib.Environment`).
+Instead of: `IO.getEnv` where a value is needed, or a `.env` parser of the application's own.
 -/
 
 @[expose] public section

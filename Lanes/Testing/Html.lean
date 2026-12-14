@@ -198,7 +198,8 @@ def Element.selected (sel : Element) : List String :=
 controls (HTML, "constructing the entry list"). That is each named control that is not disabled:
 an `input`, but a button or a file, and a checkbox or radio only when checked (`on` without a
 `value`); a `textarea`'s text; and a `select`'s chosen options (`Element.selected`). Its CSRF
-token and its method override are hidden inputs among them. -/
+token and its method override are hidden inputs among them. Use it instead of reading hidden fields
+out of the page's text. -/
 def Element.formData (e : Element) : List (String × String) :=
   (Node.elementsAll e.children).flatMap fun c =>
     match c.attr? "name", (c.attr? "disabled").isSome with

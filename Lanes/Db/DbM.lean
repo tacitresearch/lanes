@@ -8,6 +8,23 @@ public import Lanes.Db.DbMCore
 public import Lanes.Db.TableRefSql
 
 /-!
+# A table's rows, read and written: `TableRef` steps
+
+The steps a `QueryM` or `TxnM` (`Lanes.Db.DbMCore`) takes on one table, through the `TableRef`
+that `lanes_data schema` generates for it (`<S>.<f>Ref`, `docs/SCHEMA.md`):
+
+- by key: `get`, `getMany`, `contains`; `insert` (a new key), `upsert`, `replace`
+  (a row under the key), `patch` (some columns, as a `SetClause` from `Column.setCol`), `modify`
+  (any function of the row), `delete`, and their `_` forms that drop the answer and `Returning`
+  forms that give the row;
+- by a filter (`WhereClause`, from `Column.eq`, `Column.lt` and the rest): `scanWhere` with an
+  `OrderBy` and a limit, `scanKeyset` for the page after a `KeysetCursor`, `countWhere`,
+  `existsWhere`, `sumWhere`, `minWhere`, `maxWhere`, `avgWhere`, `updateWhere`, `deleteWhere`.
+
+Use them instead of SQL text or a scan filtered in Lean: each compiles to SQL whose answer is
+proved to be what the step means on typed rows, and `modify` reads and writes the row in the
+transaction, with no read-then-write race.
+
 `TableRef` operations as `DbM` steps. Each carries the proof that its SQL agrees with its
 `TableMap` semantics (`ReadOp.sound`, `WriteOp.sound`), so a transaction built from them needs
 no proof of its own to run as SQL (`DbM.runViaSql_eq_run` in `Lanes/Db/DbMSound.lean`).

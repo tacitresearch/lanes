@@ -17,6 +17,13 @@ connection, for a fake of another service; and reading what came back, a page's 
 a cookie it sets, the text between two markers with HTML's escapes undone; and what `Loopback`
 and a server answer to the same requests. A page's elements and forms are read with
 `Testing.page` (`Page.byId`, `Page.formFor?`, `Page.elements`), not by scanning its text.
+
+Use `Loopback.session` with `Loopback.fetch` and `Loopback.peek` for requests in order on a
+router with no socket, `Http.Client.fetch port request` and `Http.Client.events` for a server a
+test started, `Testing.parity` to check that both answer alike, `Testing.setCookie` for a cookie a
+response sets, `Testing.shows` for the text a person reads, and `Testing.listen` for a fake of
+another service on a free port. Instead of: `lb0 … lbN` threaded through `Loopback.send` by
+hand, a `set-cookie` header split on `;`, or a port written into a test.
 -/
 
 @[expose] public section
@@ -100,7 +107,8 @@ def between {α : Type} [Body α] (r : α) (start stop : String) : Option String
 def field {α : Type} [Body α] (r : α) (name : String) : Option String :=
   between r s!"name=\"{name}\" value=\"" "\""
 
-/-- The value a `set-cookie` of the response gives `name`. -/
+/-- The value a `set-cookie` of the response gives `name`. Use it instead of splitting a
+`set-cookie` header on `;`. -/
 def setCookie (r : Option Response) (name : String) : Option String := do
   let header ← ((← r).headers.filter (·.1 == "set-cookie")).find? (·.2.startsWith (name ++ "="))
   return ((header.2.drop (name.length + 1)).takeWhile (· != ';')).toString
@@ -186,7 +194,8 @@ def _root_.Lanes.Http.Loopback.peek {S E : Type} [Db.DbState S] {Cmd : Type → 
     {α : Type} (f : Loopback S E Cmd C A → α) : Loopback.Session S E Cmd C A α :=
   fun lb => (f lb, lb)
 
-/-- **Run a session on `lb`**: what its steps make of their answers. -/
+/-- **Run a session on `lb`**: what its steps make of their answers. Use it instead of naming each
+state `lb0 … lbN` and passing it to `Loopback.send` by hand. -/
 def _root_.Lanes.Http.Loopback.session {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     {C A : Type} {α : Type} (lb : Loopback S E Cmd C A) (steps : Loopback.Session S E Cmd C A α) :
     α :=
@@ -219,7 +228,8 @@ end
 given with its index and both responses. The connection adds `X-Content-Type-Options` to every
 response (`Conn.nosniff`), so it is not kept by default. `Loopback` numbers live versions from
 zero: a store in memory compared with it is made with `liveBase := some 0`
-(`Db.Memory.Database.new`), else `lanes-version` and the pages' `data-lanes-version` differ. -/
+(`Db.Memory.Database.new`), else `lanes-version` and the pages' `data-lanes-version` differ. Use it
+instead of checking the served instance's answers one request at a time. -/
 def parity {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
     (lb : Loopback S E Cmd C A) (port : UInt16) (requests : List Request)
     (kept : List String := ["content-type", "location", "allow", "lanes-version",

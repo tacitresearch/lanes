@@ -6,7 +6,21 @@ module
 
 public import Lanes.Web.Http.Router.Endpoint
 
-/-! Pure deterministic `Loopback`: route programs folded (`Db.Workflow.Of.fold`) over fakes, with zero sockets. -/
+/-!
+# `Loopback`: the router run with no socket
+
+Pure deterministic `Loopback`: route programs folded (`Db.Workflow.Of.fold`) over fakes, with zero
+sockets. It runs the router the server serves, with its policies, CSRF checks, rate limits and
+handlers, over typed state, so a test of a front end takes milliseconds and a proof can state
+what a request answers (`Loopback.send_eq_execProgram`).
+
+Use it for a router's tests: `Loopback.ofSchema router (cmdHandler config).run <S>.empty` (or
+`Loopback.ofUnit` for a router with no store), then the requests in order in a
+`Loopback.session` with `Loopback.fetch` and `Loopback.peek` (`Lanes.Testing`), each request
+made from its typed route (`Route.request`, `Route.formRequest`). `Testing.parity` checks that a
+served instance answers the same requests alike. Instead of: threading `lb0 … lbN` through
+`Loopback.send` by hand, a server started for what a pure run shows, or a mock of the store.
+-/
 
 @[expose] public section
 

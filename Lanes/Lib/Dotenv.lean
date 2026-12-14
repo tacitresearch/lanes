@@ -39,6 +39,10 @@ interpolated: `$` and `${…}` are kept as they are written.
 
 A line that is none of these fails with its number, and nothing of its text, so a secret in a
 broken line is never shown (`Error.render`).
+
+Use it through `Environment.load`, which reads `.env` beside the process's environment, and `<app>
+--env-example`, which prints `.env.example` from the application's reader. Instead of: a
+`.env.example` written by hand, which drifts from what the program reads.
 -/
 
 @[expose] public section

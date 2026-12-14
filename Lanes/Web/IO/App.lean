@@ -9,7 +9,23 @@ public import Lanes.Db.IO.Prune
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
 
-/-! Starting a server or CLI binary: environment settings, the linked store, sealed `App.StoreHandle` (`App.withStore`), and `App.run` (serving store-backed, worker-only and CLI shapes (`Args.parse`), and store-less `Db.Choice.none`, through one path). -/
+/-!
+# Running an application: `App.Config`, `App.run`
+
+Use it for an application's `main`: read the settings once (`Environment.load setup`, with the
+variables every binary reads from `App.envReader`), build an `App.Config` in a pure function (the
+template's `Serve.app`, so the tests serve what `main` serves: its name, `migrations`, `writes`,
+router, and the drivers `main` links in `stores`), and hand it to `App.run`, which opens the store
+`DATABASE_URL` or `--memory` selects, applies the migrations, checks the schema, and serves the
+router, the workers and the health routes until it is signalled to stop. A `cli` in the config gives
+the binary one-shot commands on the same store (`App.withStore`). `App.start` serves a router and
+its `App.Writes` on a store a test already holds. Instead of: a `main` that opens the database,
+parses the port, or starts the server loop itself, or a variable of the application's own for its
+origin, port or database.
+
+`App.run` serves every shape through one path: store-backed, worker-only, store-less
+(`Db.Choice.none`) and CLI (`Args.parse`).
+-/
 
 public section
 
@@ -52,7 +68,8 @@ structure EnvConfig where
 `LANES_DRAIN_MS`, then `Uses.reads uses` (`DATABASE_URL`, `LANES_LIVE_KEY`; one not read is
 `none`). `App.run` reads it with its `App.Config`'s `Config.uses`; a `main` that reads its own
 variables beside it names its `Uses`, and `App.run` refuses to start when that is not its config's
-(`Config.checkEnv`). -/
+(`Config.checkEnv`). Use it instead of variables of the application's own for its host, origin or
+database. -/
 def envReader (uses : Uses) : Environment.Reader EnvConfig := do
   return {
     host := ← Environment.get "LANES_HOST" "127.0.0.1" (doc := "Listen address (0.0.0.0 behind a load balancer).")
