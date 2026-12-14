@@ -1,44 +1,47 @@
 # site
 
-A store-less web application (`App.Writes.unit`, `Db.Choice.none`) with typed HTML routes,
-AEAD-encrypted session-cookie preferences (a `lanes_data` value sealed with `Auth.Box`), a
-content-hashed static stylesheet (`Http.Endpoint.static`), and build-time static site export
-(`--export <dir>`).
+A blog with no database. Its posts are values in the program, its pages are served by a Lanes
+router on `Db.Choice.none` (`App.Writes.unit`: no `--memory` and no `DATABASE_URL`), and the same
+pages are written to disk by `--export <dir>` for a static host. The theme a reader picks is kept
+in an encrypted cookie: a `lanes_data` value sealed with `Auth.Box`, a `__Host-` cookie over HTTPS.
 
 ```bash
 cd examples/site
-lake build                    # library, proofs, and executable
-lake test                     # proofs, Loopback.ofUnit, live Choice.none server, and export parity
-lake exe site 8080            # serves immediately with no --memory and no DATABASE_URL
-lake exe site --export dist   # writes static HTML pages, 404.html and the CSS asset into a new or empty dist
+lake build                    # the site, its proofs and its executable
+lake test                     # proofs, the router in Loopback, the served site, and the export
+lake exe site 8080            # serves at once, with no database
+lake exe site --export dist   # writes each page, 404.html and the stylesheet into a new or empty dist
 ```
 
-`.env.example` lists the variables `site` reads (`lake exe site --env-example`); copied to `.env`,
-it is read beside the process's environment, where the process wins (`docs/DEPLOY.md`).
+## Settings
+
+`site` reads the variables every Lanes binary reads (`LANES_ORIGIN`, `LANES_HOST` and the rest,
+`docs/DEPLOY.md`) and one of its own:
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `SITE_COOKIE_KEY` | a key made at each start | The key preference cookies are sealed under: at least 32 bytes of text. Unset, a reader's theme is forgotten at each restart and differs between replicas, and `site` says so on stderr. |
+
+`lake exe site --env-example` prints them all (`.env.example`); a copy filled in as `.env` is read
+beside the process's environment, where the process wins.
 
 ## Modules
 
-- `Site/Web.lean` — `SessionPrefs`, a `lanes_data` structure sealed in its cookie with
-  `Site.Web.prefsBox` (`Auth.Box`), whose round trip is the library's (`Auth.Box.unbox?_box`),
-  the `Http.Static.Asset` stylesheet, the pages (`Site.Web.pages`) mounted in `Site.Web.router` and in
-  `Site.Web.exportRouter`, the static host's router (no theme form, default preferences), and
-  `Site.Web.exportFiles`, which takes each page's bytes, and the unknown post's page for
-  `404.html`, from `exportRouter` through `Http.Loopback`.
-- `Site/Serve.lean` — `Site.Serve.appConfig` (`App.Writes.unit`) and `Site.Serve.exportToDir`, which
-  refuses a directory that is not empty, so no page of an earlier export is left in it.
-- `Main.lean` — `--export <dir>` runs `Site.Serve.exportToDir`; otherwise it reads `App.envReader`
-  and the optional `SITE_COOKIE_KEY` (`Environment.key?`: at least 32 bytes of text) with one
-  reader and runs `App.run`. Unset, it
-  signs with a key made at this start and says so on stderr: preference cookies end at restart
-  and differ between replicas.
-- `Proofs/Domain.lean` & `Proofs/Axioms.lean` — `Site.Web.router_enforces_csrf`,
-  `Site.Web.home_renders`, and `Site.Web.exportRouter_routesDisjoint`.
-- `Tests/Main.lean` — pure `Http.Loopback.ofUnit` tests, live `App.run` on `Db.Choice.none` with
-  `[]` args, and `--export`: each file it writes, `404.html` included, has the bytes
-  `exportRouter` serves at its path, and each page is the one `Site.Web.router` serves there
-  without its theme form and footer.
-
-`SPEC.md` lists the store in memory, live routes and the jobs worker in its section 6 though the
-site has no database: `App.run` links them for every application, and the receipt reads what
-`main` links, not what a run takes. Two of them do run here: a store-less app still takes
-`--memory`, and `App.run` starts the live machine at every start.
+- `Site/Config.lean`: `Site.Setup` and its reader, `Site.setup`.
+- `Site/Web.lean`: the posts, `Site.Web.Here` (each page by its route: its link, its redirect and
+  its response), the theme cookie (`Site.Web.prefsBox`, `Site.Web.readPrefs`,
+  `Site.Web.writePrefsCookie`), the pages (`Site.Web.pages`) mounted in `Site.Web.router` and in
+  `Site.Web.exportRouter` (the static host's: no theme form, default preferences), and
+  `Site.Web.exportFiles`, the bytes `exportRouter` serves at each of `Site.Web.exportTargets`.
+- `Site/Serve.lean`: `Site.Serve.app`, the `App.Config` a `Setup` gives, and
+  `Site.Serve.exportToDir`, which refuses a directory that is not empty, so no page of an earlier
+  export is left in it.
+- `Main.lean`: `--export <dir>` runs `exportToDir`; otherwise `Environment.load Site.setup`, then
+  `App.run (Serve.app …)`.
+- `Proofs/Web.lean`: `Site.Web.router_routesDisjoint` and `Site.Web.exportRouter_routesDisjoint`
+  (no two routes answer one request), `Site.Web.router_enforces_csrf` (a write from another
+  origin runs no handler), `Site.Web.router_405_on_wrong_method`, and `Site.Web.home_renders`
+  (`GET /` with a cookie the site sealed renders the home page in that theme).
+- `Tests/Main.lean`: the router in `Http.Loopback.ofUnit`, the site served by `App.run` with no
+  arguments, and `--export`: each file it writes has the bytes `exportRouter` serves at its
+  path, and each page is the server's without its theme form.

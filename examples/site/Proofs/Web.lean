@@ -1,37 +1,50 @@
 import Lanes.Proofs
 import Site.Web
 
-/-! Theorems for `Site.Web`: same-origin CSRF enforcement, and `Loopback.ofUnit` rendering of the preference an encrypted cookie carries (`Auth.Box.unbox?_box`). -/
+/-! The theorems of the site's routers and pages: what any request to `Web.router` is answered,
+whatever its route, and the page that shows the preference an encrypted cookie carries
+(`Auth.Box.unbox?_box`). -/
 
 namespace Site.Web
 
 open Lanes Lanes.Http
 
-/-- No two routes of the site answer one request or share a name, and its sub-router's name is
-its own: what a server checks before it starts, proved, so a route or a sub-router copied under a
-name already there does not build. -/
-theorem router_routesDisjoint (keys : Auth.Keys) (origin : String) :
-    (router keys origin).routesDisjoint = true := rfl
+/-- **No two routes answer one request or share a name, and the sub-router's name is its own**:
+what a server checks before it starts, proved, so a route or a sub-router copied under a name
+already there does not build. -/
+theorem router_routesDisjoint (s : Settings) : (router s).routesDisjoint = true := rfl
 
 /-- The static host's router passes the same check, so `--export` does not fail for two of its
 routes answering one path. -/
 theorem exportRouter_routesDisjoint : exportRouter.routesDisjoint = true := rfl
 
-/-- Every state-changing request failing `sameOrigin origin` is answered immediately without
-invoking any handler. -/
-theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request)
-    (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
-    ((router keys origin).decide req).isDone = true := by
+/-- **Every state-changing request needs the same origin**: whatever its path, a request of a
+mutating method that fails `sameOrigin s.origin` is answered without running a handler. -/
+theorem router_enforces_csrf (s : Settings) (req : Request)
+    (hmut : req.method.isMutating = true) (hbad : req.sameOrigin s.origin = false) :
+    ((router s).decide req).isDone = true := by
   -- No route is named: each endpoint a mutating method reaches checks CSRF, a fact of the
   -- sub-router computed by `rfl` (`SubRouter.mutatingChecksCsrf`), so a route added changes no proof.
   refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
   simp only [List.mem_singleton] at hsub
   subst hsub
-  rw [Router.normalizeReq_strict (router keys origin) req] at hm ⊢
+  rw [Router.normalizeReq_strict (router s) req] at hm ⊢
   exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
     (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
 
-private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit String)
+/-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
+request whose path some route serves, but by none of the request's method, is answered `405` at
+once, without running a handler. -/
+theorem router_405_on_wrong_method (s : Settings) (req : Request)
+    (hserved : (router s).allowedMethods req.path ≠ [])
+    (hnot : req.method ∉ (router s).allowedMethods req.path) :
+    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 := by
+  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
+    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
+    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
+  simp [router, Cors.applyOpt]
+
+private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit Empty)
     (policy : RoutePolicy) (ctx : Ctx Unit) (r : Response) :
     (finalizeResponse scheme policy ctx r).status = r.status ∧
       (finalizeResponse scheme policy ctx r).body = r.body := by
@@ -63,20 +76,20 @@ private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit Stri
 
 /-- Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200`
 and renders `HomePage` for those preferences. -/
-theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs : SessionPrefs)
+theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
     (hm : req.method = .get) (hp : req.path = []) (hq : req.query = []) (ha : req.arrived_ms = 0)
     {token : String}
-    (hbox : prefsBox.box keys ((Loopback.ofUnit (router keys origin)).now_ms / 1000 + prefsTtl_s)
+    (hbox : prefsBox.box s.keys ((Loopback.ofUnit (router s)).now_ms / 1000 + prefsTtl_s)
       prefs = some token)
     (hcookie :
-      let lb := Loopback.ofUnit (router keys origin)
-      (Router.prepareRequest { req with arrived_ms := lb.now_ms }).cookie? prefsCookieName =
+      let lb := Loopback.ofUnit (router s)
+      (Router.prepareRequest { req with arrived_ms := lb.now_ms }).cookie? (prefsCookieName s.secure) =
         some token) :
-    let lb := Loopback.ofUnit (router keys origin)
+    let lb := Loopback.ofUnit (router s)
     (lb.send req).2.status = 200 ∧
-      (lb.send req).2.body = (HomePage prefs).document.toUTF8 := by
+      (lb.send req).2.body = (HomePage prefs .server).document.toUTF8 := by
   dsimp only at hcookie ⊢
-  let lb := Loopback.ofUnit (router keys origin)
+  let lb := Loopback.ofUnit (router s)
   let base : Request := { req with arrived_ms := lb.now_ms }
   have hbase :
       { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms } = base := by
@@ -84,10 +97,10 @@ theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs
   have hget := Router.prepareRequest_get base hm
   unfold Loopback.send
   rw [show lb.router.subRoutersDistinct = true from
-    Router.subRoutersDistinct_of_routesDisjoint (router_routesDisjoint keys origin)]
+    Router.subRoutersDistinct_of_routesDisjoint (router_routesDisjoint s)]
   dsimp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [hbase]
-  have hrate : (Loopback.ofUnit (C := Empty) (A := Empty) (router keys origin)).router.rateLimit = none := rfl
+  have hrate : (Loopback.ofUnit (C := Empty) (A := Empty) (router s)).router.rateLimit = none := rfl
   simp only [hrate, Router.prepareRequest_lowercaseHeaders]
   generalize Router.prepareRequest base = req' at hget hcookie ⊢
   rcases req' with ⟨m, p, q, hdrs, body, arr, peer, mp⟩
@@ -97,20 +110,20 @@ theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs
   let req₀ : Request :=
     { method := .get, path := [], query := [], headers := hdrs, body, arrived_ms := lb.now_ms,
       peerAddr := peer, parsedMultipart := mp }
-  have hread : readPrefs keys (lb.now_ms / 1000) req₀ = prefs := by
+  have hread : readPrefs s (lb.now_ms / 1000) req₀ = prefs := by
     have hlt : lb.now_ms / 1000 < lb.now_ms / 1000 + prefsTtl_s := by unfold prefsTtl_s; omega
     unfold readPrefs
-    rw [hcookie, Option.bind_some, prefsBox.unbox?_box keys hlt hbox, Option.getD_some]
+    rw [hcookie, Option.bind_some, prefsBox.unbox?_box s.keys hlt hbox, Option.getD_some]
   have heff :
       (lb.execProgram ((lb.router.route req₀).program)).2 =
-        finalizeResponse ({ origin := some origin } : AuthScheme Unit Unit String)
+        finalizeResponse ({ origin := some s.origin } : AuthScheme Unit Unit Empty)
           {}
-          (({ origin := some origin } : AuthScheme Unit Unit String).context {} req₀ ())
-          (.html (HomePage prefs).document) := by
+          (({ origin := some s.origin } : AuthScheme Unit Unit Empty).context {} req₀ ())
+          (.html (HomePage prefs .server).document) := by
     rw [← hread]
     rfl
   change (lb.execProgram ((lb.router.route req₀).program)).2.status = 200 ∧
-    (lb.execProgram ((lb.router.route req₀).program)).2.body = (HomePage prefs).document.toUTF8
+    (lb.execProgram ((lb.router.route req₀).program)).2.body = (HomePage prefs .server).document.toUTF8
   rw [heff]
   exact finalizeResponse_status_body _ _ _ _
 

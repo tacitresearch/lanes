@@ -414,17 +414,26 @@ MUTANTS = [
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
-     "      let next : SessionPrefs := { theme := cur.theme.toggle }",
-     "      let next : SessionPrefs := { theme := cur.theme }"),
+     "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }",
+     "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme }"),
     ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
-     "      return writePrefsCookie keys origin r.arrived_s next\n",
-     "      return (fun _ r => r) (writePrefsCookie keys origin r.arrived_s next)\n"),
+     "  writePrefsCookie s now_s next (back.redirect request)",
+     "  (fun _ r => r) (writePrefsCookie s now_s next) (back.redirect request)"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  match prefsBox.box keys (now_s + prefsTtl_s) prefs with",
+     "  match prefsBox.box s.keys (now_s + prefsTtl_s) prefs with",
      "  match (none : Option String) with"),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
-     "  ((req.cookie? prefsCookieName).bind (prefsBox.unbox? keys now_s)).getD {}",
-     "  ((req.cookie? prefsCookieName).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+     "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
+     "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+    ("site router: a post from another origin is let through", "examples/site/Site/Web.lean",
+     "  auth := { origin := some s.origin }", "  auth := {}"),
+    ("site router: a wrong method is answered 404", "examples/site/Site/Web.lean",
+     "  Http.Router.of [(subRouter s).mount]",
+     "  { Http.Router.of [(subRouter s).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("site router: two routes answer one request", "examples/site/Site/Web.lean",
+     "    .static \"assets\" [stylesheet]\n  ]",
+     "    .static \"assets\" [stylesheet],\n    .read \"again\" Routes.about .anon fun _ => return .text \"\"\n  ]"),
 ]
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
@@ -438,7 +447,8 @@ TESTED = {
         "the order is a merge sort of a scan, with no lemma about either",
     "site theme: the theme is not switched":
         "the site has no store and no command: a theorem of `POST /theme` is a run of the "
-        "router in `Http.Loopback`, as long again as `home_renders`",
+        "router in `Http.Loopback`, as long again as `home_renders` until the library has the "
+        "lemmas of such a run (#1189)",
     "site theme: the cookie is not written":
         "as the mutant before: the cookie is set by a handler only a run of the router reaches",
     "site theme: the preferences are never sealed":
