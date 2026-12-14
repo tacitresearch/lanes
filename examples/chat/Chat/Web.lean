@@ -94,7 +94,7 @@ def said (request : Request) : Except ChatError ChatLine → HandlerM ChatDb Cha
     return if request.isHtmx then Response.view request id SayForm
       else Response.redirectFor request Routes.home ()
   | .error .full =>
-    refuse request ((Form.Data.ofRequest request).addError "line" "the room has no id left for a line") 500
+    refuse request ((Form.Data.ofRequest request).addError "line" "the room has no id left for a line") 507
 
 /-- Say the form's line, or answer the form with why it is refused (`422`). -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
