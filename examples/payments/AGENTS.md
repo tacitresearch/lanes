@@ -5,6 +5,7 @@ lake build --wfail
 lake test
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
 lake test -- --large
+export STRIPE_SECRET_KEY=sk_test_placeholder STRIPE_WEBHOOK_SECRET=whsec_placeholder   # or fill in .env
 lake exe shop --memory 8080
 DATABASE_URL=sqlite:shop.db lake exe shop 8080
 DATABASE_URL=sqlite:shop.db lake exe shop --worker-only 8081

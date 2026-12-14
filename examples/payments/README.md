@@ -19,9 +19,10 @@ DATABASE_URL=sqlite:shop.db lake exe shop cli place k1 1 500
 DATABASE_URL=sqlite:shop.db lake exe shop cli status 1
 ```
 
-These run on a SQLite file and nothing else. With the placeholder key Stripe refuses each charge
-(`401`), which fails it at once and leaves its order placed; with a test key of your account
-(`sk_test_…`) the charges are made in Stripe's test mode. `lake exe shop --memory 8080` keeps the
+These keep the shop in a SQLite file. Its worker sends each charge to Stripe's API: with the
+placeholder key Stripe refuses it (`401`), which fails the charge at once and leaves its order
+placed; with a test key of your account (`sk_test_…`) the charges are made in Stripe's test mode,
+and `STRIPE_URL` can point them at stripe-mock instead. `lake exe shop --memory 8080` keeps the
 shop in memory instead, for one process. Each also reads `.env` (`cp .env.example .env`, then fill
 it in), where a variable the process sets wins (`docs/DEPLOY.md`).
 
