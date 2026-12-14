@@ -34,10 +34,12 @@ def requests {α β : Type} (r : Route α β) (as : List α) (bs : List β)
     bodies.map fun body => r.request a b h body
 
 /-- The form post of the route with path values `a` and query values `b`: `fields` encoded as
-`application/x-www-form-urlencoded`, with that content type, before `headers`. -/
+`application/x-www-form-urlencoded`, with `headers`, and that content type unless `headers`
+give one. -/
 def formRequest {α β : Type} (r : Route α β) (a : α) (b : β) (fields : List (String × String))
     (headers : List (String × String) := []) : Request :=
-  r.request a b (("content-type", "application/x-www-form-urlencoded") :: headers)
+  let typed := (headerValue? headers "content-type").isSome
+  r.request a b ((if typed then [] else [("content-type", "application/x-www-form-urlencoded")]) ++ headers)
     (encodeForm fields).toUTF8
 
 theorem mem_requests {α β : Type} {r : Route α β} {as : List α} {bs : List β}

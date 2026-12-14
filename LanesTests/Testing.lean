@@ -336,6 +336,9 @@ def routeTests : List (String × Bool) :=
         && r.header? "content-type" == some "application/x-www-form-urlencoded"
         && r.header? "origin" == some "http://a.example"
         && parseForm ((String.fromUTF8? r.body).getD "") == [("body", "a b&c")]),
+    ("kit route: a form request keeps the content type its headers give, and adds none",
+      ((edit.formRequest 7 () [] [("Content-Type", "text/plain")]).headers.filter
+        (·.1.toLower == "content-type")) == [("Content-Type", "text/plain")]),
     ("kit route: a request from htmx says so, and one not from htmx does not",
       r.fromHtmx.isHtmx && !r.isHtmx && r.fromHtmx.body == r.body) ]
 
@@ -350,6 +353,7 @@ def migrationTests : List (String × Bool) :=
         && !migrationsDeclare [notesFirst] NotesV2Db.schema
         && !migrationsDeclare [notesFirst, .ofOps "0002_other.sql" [.createTable { notesV1 with name := "other" }]]
           (NotesV1Db.schema ++ NotesV1Db.schema)
+        && !migrationsDeclare [notesFirst] (NotesV1Db.schema ++ NotesV1Db.schema)
         && !migrationsDeclare [notesFirst, addStars] NotesV1Db.schema) ]
 
 def subscribed (handle : String) (cookie : List (String × String)) : Response :=
@@ -360,6 +364,9 @@ def liveTests : List (String × Bool) :=
   let made := Live.Sub.answered [("session", "s")] (subscribed "h1" [(Http.Live.subCookieName, "one")])
   let again := made.bind fun sub => Live.Sub.answered sub.cookies (subscribed "h1" [(Http.Live.subCookieName, "two")])
   let unset := again.bind fun sub => Live.Sub.answered sub.cookies (subscribed "h1" [])
+  let emptied := again.bind fun sub => Live.Sub.answered sub.cookies (subscribed "h1" [(Http.Live.subCookieName, "")])
+  let expired := again.bind fun sub => Live.Sub.answered sub.cookies
+    { (subscribed "h1" []) with headers := [("set-cookie", s!"{Http.Live.subCookieName}=two; Max-Age=0")] }
   let req := Live.request "http://a.example" (.create (Live.watches ["t0", "t1"])) [("session", "s")]
   [ ("kit live: a subscription request is a POST from the origin, with its cookies and its watches numbered",
       req.method == .post && req.path == Http.Live.streamPath
@@ -372,6 +379,8 @@ def liveTests : List (String × Bool) :=
         && made.map (·.cookies) == some [("session", "s"), (Http.Live.subCookieName, "one")]
         && again.map (·.cookies) == some [("session", "s"), (Http.Live.subCookieName, "two")]
         && unset.map (·.cookies) == again.map (·.cookies)),
+    ("kit live: a live cookie the server clears, emptied or expired, is dropped",
+      emptied.map (·.cookies) == some [("session", "s")] && expired.map (·.cookies) == some [("session", "s")]),
     ("kit live: an answer that subscribes nothing is no subscription",
       (Live.Sub.answered [] ((Live.SubResponse.err "full" "conns_max").toHttpResponse 503)).isNone
         && (Live.Sub.answered [] (Response.text "not json" 200)).isNone

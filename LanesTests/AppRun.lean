@@ -22,7 +22,7 @@ open Lanes Lanes.Db Lanes.Testing
 lanes_data structure Item where
   id : Int64
   deriving DecidableEq, Repr, Hashable
-  table items "lanes_app_items" key id
+  live table items "lanes_app_items" key id
 
 lanes_data schema ItemDb where
   items : items
@@ -96,10 +96,11 @@ def runReady (cfg : App.Config ItemDb String ItemCmd) (args : List String) : IO 
   let code ← App.run
     { cfg with
       waitForStop := some fun running => do
-        let r ← Http.Client.fetch running.port { method := .get, path := ["readyz"] }
-        let added ← Http.Client.fetch running.port { method := .get, path := ["add"] }
-        ready.set (r.status == 200 && added.status == 200 && Testing.text added == "added")
-        Lanes.block running.stop }
+        try
+          let r ← Http.Client.fetch running.port { method := .get, path := ["readyz"] }
+          let added ← Http.Client.fetch running.port { method := .get, path := ["add"] }
+          ready.set (r.status == 200 && added.status == 200 && Testing.text added == "added")
+        finally Lanes.block running.stop }
     args
   return (code, ← ready.get)
 
@@ -126,17 +127,26 @@ def onPostgres : IO (List (String × Bool)) :=
     let files := Db.Migration.postgresFiles migrations
     let reset ← (Postgres.Database.once pg (Postgres.reset ItemDb.schema (files.map (·.1)))).block
     unless reset.isEmpty do return [(s!"app on postgres: reset: {reset}", false)]
-    let prepare (schema : Db.Sql.Schema) : IO (List String) := do
+    -- Gone, so that both instances below race to make the table of live changes too.
+    discard <| (Postgres.Database.once pg do
+      discard <| Postgres.Script.statement { sql := "DROP TABLE IF EXISTS lanes_announced" }
+      return ([] : List String)).block
+    let prepare (schema : Db.Sql.Schema) (liveTables : List String := []) : IO (List String) := do
       let db ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := files }
-      try (db.prepareSchema schema).block
+      try (db.prepareSchema schema liveTables).block
       finally Lanes.block db.close
-    let starts ← [0, 1].mapM fun _ => IO.asTask (prepare ItemDb.schema)
+    let liveTables := (ItemDb.schema.filter (·.live)).map (·.name)
+    let starts ← [0, 1].mapM fun _ => IO.asTask (prepare ItemDb.schema liveTables)
     let prepared ← starts.mapM fun t => (IO.wait t : IO _)
+    let announced ← (Postgres.Database.once pg do
+      let r ← Postgres.Script.statement { sql := "SELECT 1 FROM lanes_announced LIMIT 1" }
+      return (if (Postgres.Sql.rowsOf r).isSome then [] else ["no lanes_announced"])).block
     let wider := { items.table with columns := items.table.columns ++ [{ name := "extra", ty := .int }] }
     let drift ← prepare [wider]
     return [
-      ("app on postgres: two instances starting at once both run the migrations and start",
-        prepared.all fun | .ok [] => true | _ => false),
+      ("app on postgres: two instances of a live table starting at once both run the migrations, make the table of live changes and start",
+        liveTables == [items.table.name] && announced.isEmpty
+          && prepared.all fun | .ok [] => true | _ => false),
       ("app on postgres: a table that differs from the declared schema is refused at startup",
         !drift.isEmpty) ]
 

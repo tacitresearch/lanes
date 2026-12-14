@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Testing.Http
+public import Lanes.Testing.Browser
 public import Lanes.Web.Http.LiveWire
 
 /-!
@@ -28,6 +28,11 @@ def request (origin : String) (req : Http.Live.SubRequest) (cookies : List (Stri
       ++ (if cookies.isEmpty then [] else [("cookie", cookieHeader cookies)])
     body := req.toJson.compress.toUTF8 }
 
+/-- `request` sent to the server at `port`: what it answered, whatever that is. -/
+def post (port : UInt16) (origin : String) (req : Http.Live.SubRequest)
+    (cookies : List (String × String) := []) : IO Response :=
+  Client.fetch port (request origin req cookies)
+
 /-- What the server answered a `POST /_lanes/live`; `none` when the body is not one. -/
 def answer? (r : Response) : Option Http.Live.SubResponse :=
   (String.fromUTF8? r.body).bind fun s => (Json.parse s >>= Http.Live.SubResponse.ofJson?).toOption
@@ -40,17 +45,22 @@ structure Sub where
   /-- The server's last answer about it, for a test of its headers. -/
   response : Response
 
+/-- The cookies after `r`: a `__lanes_live` cookie `r` sets replaces the one in `cookies`, one it
+clears (an empty value, or `Max-Age` of `0` or less) drops it, and it is kept when `r` sets none. -/
+def liveCookies (cookies : List (String × String)) (r : Response) : List (String × String) :=
+  let set := ((r.headers.filter (·.1 == "set-cookie")).filterMap (readSetCookie ·.2)).find?
+    (·.1 == Http.Live.subCookieName)
+  match set with
+  | some (name, value, attrs) =>
+    let cleared := value.isEmpty || ((cookieAttr attrs "Max-Age").bind (·.toInt?)).any (· ≤ 0)
+    cookies.filter (·.1 != name) ++ (if cleared then [] else [(name, value)])
+  | none => cookies
+
 /-- The subscription the server's answer `r` makes, its requests made with `cookies`: `none`
-unless `r` is a `200` saying it is subscribed. A `__lanes_live` cookie `r` sets replaces the one
-in `cookies`, which is kept when `r` sets none. -/
+unless `r` is a `200` saying it is subscribed. Its cookies are `liveCookies cookies r`. -/
 def Sub.answered (cookies : List (String × String)) (r : Response) : Option Sub :=
   match r.status, answer? r with
-  | 200, some (.subscribed handle _ _ _) =>
-    match setCookie (some r) Http.Live.subCookieName with
-    | some value =>
-      let kept := cookies.filter (·.1 != Http.Live.subCookieName)
-      some { handle, cookies := kept ++ [(Http.Live.subCookieName, value)], response := r }
-    | none => some { handle, cookies, response := r }
+  | 200, some (.subscribed handle _ _ _) => some { handle, cookies := liveCookies cookies r, response := r }
   | _, _ => none
 
 /-- The watches of `tokens`, numbered from `0` in order. -/
@@ -61,12 +71,12 @@ def watches (tokens : List String) : List Http.Live.SubWatch :=
 of, from `origin` with `cookies`. -/
 def subscribe (port : UInt16) (origin : String) (tokens : List String)
     (cookies : List (String × String) := []) : IO (Option Sub) := do
-  return Sub.answered cookies (← Client.fetch port (request origin (.create (watches tokens)) cookies))
+  return Sub.answered cookies (← post port origin (.create (watches tokens)) cookies)
 
 /-- Adds watches to `sub`, or replaces those of the same `id`, on the server at `port`. -/
 def Sub.upsert (sub : Sub) (port : UInt16) (origin : String) (ws : List Http.Live.SubWatch) :
     IO (Option Sub) := do
-  return Sub.answered sub.cookies (← Client.fetch port (request origin (.upsert sub.handle ws) sub.cookies))
+  return Sub.answered sub.cookies (← post port origin (.upsert sub.handle ws) sub.cookies)
 
 /-- The stream of `sub` on the server at `port`, read until `enough` holds of its events or
 `timeout_ms` passes; `onEvent` sees each event as it arrives. -/
