@@ -104,7 +104,7 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `Counter.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `#counter` that watches the request's own route.
+- `Counter.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `Web.countId` that watches the request's own route.
   ```lean
   ∀ (db : Counter.CounterDb) (request : Lanes.Http.Request),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
@@ -117,7 +117,7 @@ Commands (the top-level write transactions):
                   (Lanes.Live
                     (lb.mint Empty Empty request.target
                       (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) [])
-                    "counter" "div" []
+                    Counter.Web.countId "div" []
                     [Lanes.ToHtml.toHtml (Counter.Web.CounterView c.value)])).document.toUTF8
   ```
 
