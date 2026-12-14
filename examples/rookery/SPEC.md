@@ -253,7 +253,7 @@ Commands (the top-level write transactions):
                 initDb requests observe scenario outside answers)).toSpec.Invariant
         fun s ↦ Rookery.Valid config s.db
   ```
-- `Rookery.api_commands_as_caller`: **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).** For any `/api` request `req` authenticated as `a` under `Web.apiAuthScheme s`, every database write command `.txn c` reachable in `((Web.router config s).decide req)` acts strictly as `a.user.name`.
+- `Rookery.api_commands_as_caller`: **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).** For any `/api` request `req` authenticated as `a` under `Web.apiAuthScheme s`, every database write command `.txn c` reachable in `((Web.router config s).decide req)`, past every answer a store may give a read (`RouteM.Answers`), acts strictly as `a.user.name`.
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
     (Lanes.Http.Endpoint.stripPrefix ["api"] req.path).isSome = true →

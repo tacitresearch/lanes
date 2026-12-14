@@ -39,7 +39,8 @@ private theorem handlers_as_caller (s : Settings) (config : Config) (a : Authent
 
 /-- **Every command the shelf's own routes issue is made as the member signed in.** For any request
 outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command
-`Shelf.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a
+`Shelf.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), is made
+as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a
 `begin`, `seen` or `delete` is made as, which `only_uploader_deletes` and `begin_stores` speak of,
 is the caller, never a member named by the request. -/
 theorem commands_as_caller (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config)

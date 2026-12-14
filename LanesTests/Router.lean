@@ -493,7 +493,7 @@ private def noteZero : QueryM NotesDb String (Option Note) := NotesDb.notesRef.g
 
 /-- **`CommandsHold` still sees past a read**: a route that reads note `0` and then adds a note for
 `"mallory"` does not hold `OwnedBy none`, since the read's answer on the empty database is one a
-store may give (`RouteM.Answers`). -/
+store may give (`RouteM.Answers`), whatever `DbState` the schema has. -/
 theorem commandsHold_past_read_refuses :
     ¬ RouteM.CommandsHold (S := NotesDb) (E := String) (C := Empty) (A := Empty) (α := Unit)
       (OwnedBy none)
@@ -501,16 +501,16 @@ theorem commandsHold_past_read_refuses :
         .txn (OwnedCmd.addNote "mallory" "hi") fun (_ : Db.Outcome String Note) => .done ()) := by
   intro h
   have hans : RouteM.Answers noteZero (.ok none) :=
-    ⟨_, {}, NotesDb.empty, NotesDb.stores_empty, rfl⟩
+    ⟨{}, NotesDb.empty, rfl⟩
   exact nomatch (h _ hans).1
 
 /-! ### Commands as whom a query-resolved scheme admits (`AuthScheme.Resolves.names`) -/
 
 /-- A scheme resolved by the database: the `x-session` header names a sign-in row, and the scheme
-admits the user that row is stored under. -/
+admits the credential's user while that row is there. -/
 private def sessionAuth : AuthScheme NotesDb String where
   verify _ req := (req.header? "x-session").map fun s => { cred := s, source := .header }
-  resolve := .db fun s _ => (·.map (·.state)) <$> NotesDb.oauthStatesRef.get s
+  resolve := .db fun s _ => (·.map fun _ => s) <$> NotesDb.oauthStatesRef.get s
 
 private def sessionSub : SubRouter NotesDb String OwnedCmd String :=
   { ownedSub with name := "sessions", auth := sessionAuth }
@@ -518,11 +518,10 @@ private def sessionSub : SubRouter NotesDb String OwnedCmd String :=
 private def sessionRouter : Router NotesDb String OwnedCmd :=
   Router.of [sessionSub.mount]
 
-/-- `sessionAuth`'s query answers, on a stored state, only the user its credential names: the
-row it reads is stored under that credential (`TableRef.keyed_of_stores`). -/
-private theorem sessionAuth_names (c : String) (_src : Auth.Source) (raw : Db.Sql.State) (m : Moment)
-    (db : NotesDb) (u : String) (hs : DbState.Stores raw db)
-    (h : ((·.map (·.state)) <$> NotesDb.oauthStatesRef.get (E := String) c).runQuery m db =
+/-- `sessionAuth`'s query answers, on every state, only the user its credential names. -/
+private theorem sessionAuth_names (c : String) (_src : Auth.Source) (m : Moment) (db : NotesDb)
+    (u : String)
+    (h : ((·.map fun _ => c) <$> NotesDb.oauthStatesRef.get (E := String) c).runQuery m db =
       .ok (some u)) : c = u := by
   rw [DbM.runQuery_map, TableRef.get_runQuery] at h
   cases hg : (NotesDb.oauthStatesRef.getMap db).get c with
@@ -531,12 +530,11 @@ private theorem sessionAuth_names (c : String) (_src : Auth.Source) (raw : Db.Sq
     simp [hg', Except.map] at h
   | some row =>
     simp only [Except.map, Except.ok.injEq, hg, Option.map_some, Option.some.injEq] at h
-    rw [← h]
-    exact ((NotesDb.oauthStatesRef.keyed_of_stores hs).get hg).symm
+    exact h
 
 /-- **Commands run as whom the session names, under a scheme resolved by the database.** Every
-command `sessionRouter` runs for `req` is the caller's own: `OwnedBy` the user that the session the
-request carries is stored under. -/
+command `sessionRouter` runs for `req`, past every answer a store may give a read, is the caller's
+own: `OwnedBy` the user the request's session names. -/
 theorem sessionRouter_commands_as_session (req : Request) :
     RouteM.CommandsHold (OwnedBy ((sessionAuth.extract req).map (·.user)))
       (sessionRouter.decide req) := by

@@ -144,7 +144,7 @@ Commands (the top-level write transactions):
               db'.uploads = db.uploads)
       m db
   ```
-- `Shelf.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `only_uploader_deletes` and `begin_stores` speak of, is the caller, never a member named by the request.
+- `Shelf.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `only_uploader_deletes` and `begin_stores` speak of, is the caller, never a member named by the request.
   ```lean
   ∀ (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config) (config : Shelf.Config)
     (req : Lanes.Http.Request),

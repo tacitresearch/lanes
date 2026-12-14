@@ -834,14 +834,20 @@ namespace RouteM
 
 universe w
 
-/-- An answer a store may give the read `q`: what `q` reads at some moment from a state the
-database stores (`DbState.Stores`), or a fault. `CommandsHold` follows a route past a read only on
-these, so a fact of every stored state, such as a table keeping each row under its own key
-(`TableRef.keyed_of_stores`), holds of what a read answers. -/
+/-- An answer a store may give the read `q`: what `q` reads at some moment from some state, or a
+fault. `CommandsHold` follows a route past a read only on these: an answer no state gives is not
+one a store answering by `q`'s semantics gives. No `DbState.Stores` is assumed, so it is never
+vacuous (`commandsHold_past_read_refuses` in `LanesTests/Router.lean`). -/
 def Answers {S E β : Type} [DbState S] (q : QueryM S E β) : Db.Outcome E β → Prop
-  | .ok a => ∃ raw m db, DbState.Stores raw db ∧ q.runQuery m db = .ok a
-  | .aborted e => ∃ raw m db, DbState.Stores raw db ∧ q.runQuery m db = .error e
+  | .ok a => ∃ m db, q.runQuery m db = .ok a
+  | .aborted e => ∃ m db, q.runQuery m db = .error e
   | .failed _ | .unknown _ => True
+
+@[simp] theorem answers_ok {S E β : Type} [DbState S] (q : QueryM S E β) (a : β) :
+    Answers q (.ok a) ↔ ∃ m db, q.runQuery m db = .ok a := Iff.rfl
+
+@[simp] theorem answers_aborted {S E β : Type} [DbState S] (q : QueryM S E β) (e : E) :
+    Answers q (.aborted e) ↔ ∃ m db, q.runQuery m db = .error e := Iff.rfl
 
 /-- An answer a store may give the watch of `q`: `Answers` of its value, at any version. -/
 def WatchAnswers {S E β : Type} [DbState S] (q : QueryM S E β) :
@@ -1092,9 +1098,9 @@ theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
 
 end HandlerM
 
-/-- What `run` is called on by `guard` against a scheme resolved by the database query `q`: the
-user `q` answers, asked of the credential the request carries, on a state the database stores
-(`RouteM.Answers`), with that credential's source and form token. -/
+/-- What `run` is called on by `guard` against a scheme resolved by the database query `q`: a user
+`q` answers, asked of the credential the request carries (`RouteM.Answers`), with that
+credential's source and form token. -/
 def AuthScheme.Resolves {S E : Type} [DbState S] {U Cred : Type}
     (q : Cred → Auth.Source → QueryM S E (Option U)) (extracted : Option (AuthenticatedAs Cred))
     (a : AuthenticatedAs U) : Prop :=
@@ -1102,16 +1108,16 @@ def AuthScheme.Resolves {S E : Type} [DbState S] {U Cred : Type}
     RouteM.Answers (q raw.user raw.source) (.ok (some a.user))
 
 /-- **Whom a query-resolved scheme admits is whom its credential names**, when the query answers,
-on every stored state, only a user the credential names (`Names`): the one obligation an
-application proves of its resolve query, for a theorem that commands run as the caller. -/
+on every state, only a user the credential names (`Names`): the one obligation an application
+proves of its resolve query, for a theorem that commands run as the caller. A query that looks the
+credential up by key checks the row it reads is the credential's. -/
 theorem AuthScheme.Resolves.names {S E : Type} [DbState S] {U Cred : Type}
     {q : Cred → Auth.Source → QueryM S E (Option U)} {extracted : Option (AuthenticatedAs Cred)}
     {a : AuthenticatedAs U} (h : AuthScheme.Resolves q extracted a) {Names : Cred → U → Prop}
-    (hq : ∀ c src (raw : Db.Sql.State) m (db : S) u, DbState.Stores raw db →
-      (q c src).runQuery m db = .ok (some u) → Names c u) :
+    (hq : ∀ c src m (db : S) u, (q c src).runQuery m db = .ok (some u) → Names c u) :
     ∃ raw, extracted = some raw ∧ Names raw.user a.user := by
-  obtain ⟨raw, hex, -, -, rawDb, m, db, hs, hrun⟩ := h
-  exact ⟨raw, hex, hq _ _ rawDb m db _ hs hrun⟩
+  obtain ⟨raw, hex, -, -, m, db, hrun⟩ := h
+  exact ⟨raw, hex, hq _ _ m db _ hrun⟩
 
 /-- **Whom `AuthScheme.admittedBy` names, by answers a store may give, the scheme `Resolves`**: the
 two say one thing, one by a store's answers and one by what `guard` runs a route as. -/
@@ -1134,7 +1140,7 @@ theorem AuthScheme.resolves_of_admittedBy {S E : Type} [DbState S] {U Cred : Typ
 /-- `guard` preserves `RouteM.CommandsHold`: when `scheme.resolve.isDb = false`, `run` is only
 called on `scheme.resolvePure extracted` passing `authz` (or `none` when `authMode = .any`); when
 `scheme.resolve = .db q`, `run` is called on `some a'` with `authz a'.user = true` and `a'.user`
-what `q` answers for the extracted credential on a stored state (`AuthScheme.Resolves`), or on
+what `q` answers for the extracted credential (`AuthScheme.Resolves`), or on
 `none`. A theorem that commands run as the caller then needs of `q` only that it answers the user
 the credential names. -/
 theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}

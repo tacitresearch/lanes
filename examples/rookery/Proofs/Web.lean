@@ -128,7 +128,8 @@ private theorem api_handlers_as_caller (config : Config) (s : Web.Settings)
 
 /-- **Principal → command write authorization on `/api` (`Rookery.api_commands_as_caller`).**
 For any `/api` request `req` authenticated as `a` under `Web.apiAuthScheme s`, every database write
-command `.txn c` reachable in `((Web.router config s).decide req)` acts strictly as `a.user.name`. -/
+command `.txn c` reachable in `((Web.router config s).decide req)`, past every answer a store may
+give a read (`RouteM.Answers`), acts strictly as `a.user.name`. -/
 theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.Request)
     (hapi : (Http.Endpoint.stripPrefix ["api"] req.path).isSome = true)
     {a : AuthenticatedAs Web.BotUser}
