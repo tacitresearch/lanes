@@ -102,9 +102,9 @@ def feedJson (config : Config) (posts : List Post) : Http.Response :=
 def olderHome (config : Config) (posts : List Post) : Option String :=
   (olderCursor config posts).map fun c => Routes.home.linkWithParams () (some c)
 
-/-- A page of the timeline as its live region shows it, or the log-in page when its session ended.
-It also answers `GET /timeline`, whose older link goes to the home page's next page (`olderHome`), a
-whole page, not to the fragment. -/
+/-- A page of the timeline as `GET /timeline` answers it, or the log-in page when its session
+ended. Its older link goes to the home page's next page (`olderHome`), a whole page, not to the
+fragment. -/
 def renderTimelineFragment (config : Config) (s : Settings) (viewer : Viewer) :
     Option (List Post) → Http.Response
   | some posts => fragment (TimelineFeed posts viewer (olderHome config posts))
@@ -207,19 +207,14 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
   match r.me with
   | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
   | some me =>
-    let shown (which : TimelinePage) : Option (List Post) →
-        ReadHandlerM RookeryDb RookeryError Http.Response
-      | some posts =>
-        return page (HomePage me.csrfToken me.user.name posts r.flash which
-          (olderHome r.env.config posts))
-      | none =>
+    HandlerM.live r.request
+      (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
+      fun res => res |> orAnswer fun
+      | (some posts, live) =>
+        return page (HomePage me.csrfToken me.user.name posts live r.flash (olderHome r.env.config posts))
+      | (none, _) =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
           (cookie r.env.settings "")
-    let timeline := watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params
-    match r.params with
-    -- The first page is live; an older one is read once, since its region would fetch the first.
-    | none => HandlerM.live timeline (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer (shown (.live tok?))
-    | some _ => do orAnswer (shown .older) (← HandlerM.query timeline)
 
 def logOut (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
@@ -269,13 +264,6 @@ def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
     orAnswer fun res => return renderTimelineFragment r.env.config r.env.settings (viewer r.me) res
 
-def timelineLive (r : BrowserIn Unit (Option TimelineCursor) .required) :
-    ReadHandlerM RookeryDb RookeryError Http.Response :=
-  HandlerM.live
-    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-    (Routes.timelineLive.link ())
-    fun res _ => res |> orAnswer fun res => return renderTimelineFragment r.env.config r.env.settings (viewer r.me) res
-
 def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match Name.ofString? r.captures.text with
@@ -301,7 +289,6 @@ def browserSubRouter (config : Config) (s : Settings) :
       .write "logout" Routes.logOut .required logOut,
       .write "token" Routes.token .required newToken,
       .read "timeline" Routes.timeline .required timelineHandle,
-      .read "timeline-live" Routes.timelineLive .required timelineLive,
       .write "post" Routes.post .required (act bodyForm),
       .write "delete" Routes.delete .required (act deleteForm),
       .write "follow" Routes.follow .required (act (nameForm .follow)),

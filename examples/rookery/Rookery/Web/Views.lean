@@ -1,6 +1,6 @@
 import Rookery.Web.Auth
 
-/-! # HTML views and stylesheet for rookery (`Form`, `Hx.liveRegion`, `Flash` notices) -/
+/-! # HTML views and stylesheet for rookery (`Form`, a `Live` region, `Flash` notices) -/
 
 namespace Rookery.Web
 
@@ -20,7 +20,6 @@ def Layout (title : String) (children : List Html) : Html :=
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>{title ++ " · rookery"}</title>
       <link rel="stylesheet" href={Routes.style.link ()}/>
-      <script src="/_lanes/live.js" defer="defer"></script>
     </head>
     <body>{children}</body>
   </html>
@@ -119,17 +118,11 @@ def TimelineFeed (posts : List Post) (viewer : Viewer) (older : Option String) :
     {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
   </>
 
-/-- Which page of the home timeline is shown: the first, live, with the token to watch it by when
-the read gave one; or an older one, which is not live, since its region would fetch the first. -/
-inductive TimelinePage where
-  | live (token : Option LiveToken)
-  | older
-
-/-- The home timeline, its page as `shown` says. `older` links the page after this one; on the
-first page it is inside the live region, so it moves with the posts shown. -/
-def HomePage (csrf : String) (name : Name) (posts : List Post)
-    (notice : Option String := none) (shown : TimelinePage := .live none)
-    (older : Option String := none) : Html :=
+/-- The home page: its timeline is a region live on the page itself, so a page of older posts
+(`?before_s=…&before_id=…`) stays that page when it refreshes. `older` links the page after this
+one, inside the region, so it moves with the posts shown. -/
+def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken)
+    (notice : Option String := none) (older : Option String := none) : Html :=
   Layout "Home" [
     <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
@@ -138,12 +131,9 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
         <button type="submit">"Post"</button>
       </Form>
-      {match shown with
-       | .live live =>
-         <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
-           {TimelineFeed posts { csrf, name := name.val } older}
-         </div>
-       | .older => TimelineFeed posts { csrf, name := name.val } older}
+      <Live of={live} id="timeline">
+        {TimelineFeed posts { csrf, name := name.val } older}
+      </Live>
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>

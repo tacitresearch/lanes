@@ -74,8 +74,20 @@ def argTests : List (String × Bool) :=
         && isErr (parseArgs ["--bogus"]) "--bogus"
         && isErr (parseArgs ["bogus"]) "bogus") ]
 
+/-- Each module the Lanes package's lakefile names as a library's or an executable's root, or
+whose submodules a library globs: each is Lanes' by `lanesModule`, which `lanes new` reserves. -/
+def lanesRoots (lakefile : String) : List String :=
+  let modules := ["roots :=", "root :=", "globs :=", ".one ", ".submodules ", ".andSubmodules "]
+  (lakefile.splitOn "\n").flatMap fun line =>
+    let t := line.trimAscii.toString
+    if !modules.any (t.startsWith ·) then [] else
+    ((t.splitOn "`").drop 1).filterMap fun part =>
+      let name := (part.takeWhile fun c => c.isAlphanum || c == '.').toString
+      if name.isEmpty then none else (name.splitOn ".").head?
+
 def tests : IO (List (String × Bool)) := do
   let source := Source.path "../.."
+  let roots := lanesRoots (← IO.FS.readFile "lakefile.lean")
   let written ← files.mapM fun (path, contents) => do
     let target := System.FilePath.mk "examples/counter" / fill "counter" source path
     let found ← try some <$> IO.FS.readFile target catch _ => pure none
@@ -85,6 +97,9 @@ def tests : IO (List (String × Bool)) := do
   let unreleased := requires (pinned none "0123abc" false)
   let untagged := requires (pinned none "0123abc" true)
   return written ++ argTests ++ [
+    ("lanes new: every module the Lanes package declares is one `lanesModule` reserves",
+      roots.contains "LanesCli" && roots.contains "LanesReach" && roots.contains "LanesTests"
+        && roots.all lanesModule),
     ("lanes new: an app made at a release requires its tag",
       released.endsWith "name = \"lanes\"\n# Lanes v0.2.0, the release this app was made from.\n\
         # To move to another version, change `rev` and run `lake update lanes`.\n\
@@ -112,6 +127,16 @@ def tests : IO (List (String × Bool)) := do
         && !validName "std" && !validName "init" && !validName "lean" && !validName "lake"
         && !validName "type" && !validName "prop" && !validName "sort" && !validName "migrations"
         && !validName "bad-" && !validName "bad_" && !validName "bad--app"),
+    ("lanes new: an application may not take a name the template's lakefile gives, or a module of Lanes",
+      templateNames == ["Proofs", "Tests", "assets", "Main", "check", "Tests"]
+        && ["check", "assets", "proofs", "tests", "lanes-cli", "lanes-reach", "lanes-tests", "lanes_web"].all
+          (!validName ·)
+        && validName "checker" && validName "lanesville" && validName "my-lanes"),
+    ("lanes new: an application may not be named so that lint would skip its files",
+      ["my-proofs", "testing", "check", "semantics", "examples", "test"].all (!validName ·)
+        && ["my-proofs", "testing", "check", "semantics", "examples", "test"].all
+          (lintSkips ∘ moduleName)
+        && !lintSkips "Counter" && !lintSkips "LanesReach"),
     ("lanes new: an application may not be named after a slot, whose files would all be in it",
       ["config", "schema", "migrations", "services", "domain", "jobs", "web", "model", "serve"].all
         (!validName ·) && validName "models" && validName "webapp") ]

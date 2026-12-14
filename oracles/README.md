@@ -70,6 +70,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`LanesTests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`LanesTests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Verify.lean` | `LanesTests/Signature.lean` | A binding: OpenSSL's check against `Rsa.verifyReference` and keys `openssl` made |
+| `Lanes/Lib/Dotenv.lean` | | No standard: the common subset of dotenv files, its grammar stated in the module. Compared by hand with python-dotenv 1.0.1 (`interpolate=False`) on the grammar case of `LanesTests/Environment.lean`: it reads each line alike but `H= #only a comment`, as `#only a comment`, where a `#` after a space begins a comment here. Known also: it reads `\t` in double quotes as a tab, which is refused here, and skips a line it cannot read, where the file is refused here |
 | `Lanes/Lib/Encoding/Base32.lean` | `oracles/go/base32` | Known: Go skips `\r` and `\n`, does not check the unused bits of the last character, reads nothing after a last group's padding, and reads a last group of one, three or six characters without padding as no bytes; proved to read back as written (`Base32.decode_eq_some_iff`) |
 | `Lanes/Lib/Encoding/Base64.lean` | `oracles/go/base64` | |
 | `Lanes/Lib/Encoding/Csv.lean` | `oracles/go/csv` | Known: Go reads CRLF inside a quoted field as LF, where we keep the field as written |

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lean
 import LanesCli.Lint
 import LanesCli.Routes
+import LanesCli.Toml
 import LanesReach.Graph
 
 /-!
@@ -136,6 +137,24 @@ def staleHint (dir : String) (committed : Option String) (generated : String) : 
       let side := fun (mark : String) (line : Option String) =>
         s!"\n  {mark} {line.getD "(no line)"}"
       s!"line {n} is not the receipt's{side "-" old}{side "+" new}\n  {fix}"
+
+/-- The executable of a `lakefile.toml` whose root is `Main`: the application's binary, read by
+the one lakefile reader (`Toml.tables`). -/
+def mainExe (lakefile : String) : Option String :=
+  (Toml.tables lakefile).findSome? fun (header, keys) =>
+    if header == "[[lean_exe]]" && keys.lookup "root" == some "Main" then keys.lookup "name" else none
+
+/-- What to say when an application's `.env.example` is not what its binary `exe` prints with
+`--env-example`: the first line that differs, and the fix. `none` when it is. -/
+def envExampleHint (exe : String) (committed : Option String) (generated : String) : Option String :=
+  let fix := s!"run `lake exe {exe} --env-example > .env.example` in it and commit it"
+  match committed with
+  | none => some s!"there is no `.env.example`, and `main` reads its environment: {fix}"
+  | some text =>
+    (firstDifference text generated).map fun (n, old, new) =>
+      let side := fun (mark : String) (line : Option String) =>
+        s!"\n  {mark} {line.getD "(no line)"}"
+      s!"line {n} is not what `{exe} --env-example` prints{side "-" old}{side "+" new}\n  {fix}"
 
 private def modulePath (m : Name) : String :=
   Layers.pathOf (m.toString (escape := false))

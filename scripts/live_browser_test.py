@@ -21,6 +21,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.error
@@ -50,6 +51,7 @@ def start_chat(binary, port=0):
         stderr=subprocess.PIPE,
         text=True,
         env=env,
+        cwd=tempfile.mkdtemp(),  # no `.env` but the test's
     )
     deadline = time.monotonic() + 15.0
     line = ""
@@ -130,7 +132,7 @@ def main():
         page_errors = []
         live_js_status = None
         live_js_set_cookie = None
-        lines_rewatch_headers = []
+        page_rewatch_headers = []
 
         with sync_playwright() as p:
             browser = launch_browser(p)
@@ -150,8 +152,9 @@ def main():
                     if resp.url.endswith("/_lanes/live.js"):
                         live_js_status = resp.status
                         live_js_set_cookie = resp.headers.get("set-cookie")
-                    elif resp.url.endswith("/lines"):
-                        lines_rewatch_headers.append(resp.headers.get("lanes-rewatch"))
+                    elif resp.url == url and resp.request.resource_type == "fetch":
+                        # live.js fetches the page again: its region refreshes from the page it is on.
+                        page_rewatch_headers.append(resp.headers.get("lanes-rewatch"))
 
                 page.on("response", on_response)
 
@@ -182,8 +185,8 @@ def main():
                 assert page.evaluate("() => document.activeElement && document.activeElement.id") == "line", \
                     "input lost focus during live morph"
                 assert page.input_value("#line") == "draft-in-progress", "input value lost during live morph"
-                assert lines_rewatch_headers and lines_rewatch_headers[0] == "0", \
-                    f"expected lanes-rewatch: 0 on first SSR-hydrated refresh, got {lines_rewatch_headers!r}"
+                assert page_rewatch_headers and page_rewatch_headers[0] == "0", \
+                    f"expected lanes-rewatch: 0 on first SSR-hydrated refresh of the page, got {page_rewatch_headers!r}"
 
                 # 3. Second POST /say renders monotonically in order, preserving existing keyed DOM node identity.
                 page.evaluate("() => { window.__firstLi = document.querySelector('#lines li'); }")
@@ -250,28 +253,85 @@ def main():
                     "fetchRoute morphed a 404 error response into the target element"
                 page.evaluate("() => { window.lanesLive.unwatch('/does-not-exist-404'); document.getElementById('guard-404').remove(); }")
 
+                # 4b. Regions as they come and go.
+                def lines():
+                    return page.evaluate(
+                        "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)")
+
+                def said_shows(text):
+                    post_say(port, text)
+                    page.wait_for_function(
+                        "t => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent).includes(t)",
+                        arg=text, timeout=10000)
+
+                # A hand-written element with an id on a fragment route takes the fragment whole, and
+                # does not reload the page.
+                page.evaluate("""() => {
+                  const d = document.createElement('div');
+                  d.id = 'frag';
+                  d.setAttribute('data-lanes-live', '/lines');
+                  document.body.appendChild(d);
+                  window.lanesLive.bind(document.body);
+                }""")
+                page.wait_for_function("() => document.querySelectorAll('#frag li').length === 2", timeout=10000)
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "a fragment reloaded the page"
+                page.evaluate("() => { window.lanesLive.unwatch('/lines'); document.getElementById('frag').remove(); }")
+
+                # The region moved in the page (removed and added back) stays watched.
+                page.evaluate("""() => {
+                  const ul = document.getElementById('lines');
+                  const parent = ul.parentNode, next = ul.nextSibling;
+                  ul.remove();
+                  parent.insertBefore(ul, next);
+                }""")
+                said_shows("after-move")
+
+                # A region htmx swaps in, with no token, is bound (`htmx:load`) and fills from its page.
+                page.evaluate("""() => htmx.swap('#lines', '<ul id="lines" data-lanes-live="/"></ul>',
+                  { swapStyle: 'outerHTML' })""")
+                page.wait_for_function("() => document.querySelectorAll('#lines li').length === 3", timeout=10000)
+                said_shows("after-swap")
+
+                # An element of the page's route whose lanes:changed is canceled (left to htmx) does not
+                # keep the region from refreshing, and is not rendered itself.
+                page.evaluate("""() => {
+                  const d = document.createElement('div');
+                  d.id = 'by-htmx';
+                  d.setAttribute('data-lanes-live', '/');
+                  d.setAttribute('data-lanes-event-only', '');
+                  d.textContent = 'untouched';
+                  d.addEventListener('lanes:changed', e => e.preventDefault());
+                  document.body.appendChild(d);
+                  window.lanesLive.bind(document.body);
+                }""")
+                said_shows("after-canceled")
+                assert page.text_content("#by-htmx") == "untouched", "an element left to htmx was rendered"
+                assert lines() == ["hello-from-browser-test-1", "hello-from-browser-test-2", "after-move",
+                                   "after-swap", "after-canceled"], f"unexpected lines: {lines()!r}"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "a region reloaded the page"
+                page.evaluate("() => document.getElementById('by-htmx').remove()")
+
                 # 5. Restart server on the same port with the same live key and verify reconnect + resync.
                 stop_chat(proc)
                 proc = None
                 proc, restarted_port = start_chat(binary, port=port)
                 assert restarted_port == port, f"expected restart on port {port}, got {restarted_port}"
 
-                # Three commits on the fresh memory store bring its commit version past the pre-restart
-                # version (2), satisfying live.js's monotonic version check on resync.
-                post_say(port, "after-restart-1")
-                post_say(port, "after-restart-2")
-                post_say(port, "after-restart-3")
+                # Six commits on the fresh memory store bring its commit version past the pre-restart
+                # version (5), satisfying live.js's monotonic version check on resync.
+                restarted = [f"after-restart-{i}" for i in range(1, 7)]
+                for text in restarted:
+                    post_say(port, text)
 
                 page.wait_for_function(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
-                    ".includes('after-restart-3')",
+                    ".includes('after-restart-6')",
                     timeout=15000,
                 )
                 items = page.evaluate(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
                 )
-                assert items == ["after-restart-1", "after-restart-2", "after-restart-3"], \
-                    f"unexpected items after reconnect: {items!r}"
+                assert items == restarted, f"unexpected items after reconnect: {items!r}"
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "page reloaded during reconnect"
 
@@ -308,7 +368,7 @@ def main():
     finally:
         stop_chat(proc)
 
-    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, reconnect resync, htmx form)")
+    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, fragment, moved/swapped/canceled regions, reconnect resync, htmx form)")
 
 
 if __name__ == "__main__":

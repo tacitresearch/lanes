@@ -17,12 +17,14 @@ public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Gate
+public import Lanes.Web.Http.LiveWire
 public import Lanes.Web.Http.Negotiate
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.WebSocketSession
+public import Lanes.Web.Http.Wire
 
 /-! Route programs (`RouteM`, `ReadRouteM`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), pull streams, store faults (`StoreFault`), and the handler's program (`HandlerM`, `ReadHandlerM`), whose store faults the endpoint answers. -/
 
@@ -68,9 +70,12 @@ end StoreFault
 
 /-! ## Live tokens and pull streams -/
 
-/-- Live subscription token minted for a route's live query (`OffloadOp.liveToken`). -/
+/-- What a live query gives the page that shows it: the route the page is fetched again at, and
+the token and version to watch it by (`OffloadOp.liveToken`). The route is the request's own
+(`Request.target`, its query string kept), so a live region refreshes the page it is on. The page
+marks the region with it (`Lanes.Live`). -/
 structure LiveToken where
-  topic : String
+  route : String
   version : Nat
   token : Option String := none
   versionHeader : Option String := none
@@ -89,16 +94,6 @@ def LiveToken.applyHeaders (tok : LiveToken) (resp : Response) : Response :=
   match tok.versionHeader with
   | some v => if (r.header? "lanes-version").isSome then r else r.withHeader "lanes-version" v
   | none => r
-
-/-- Allows `<div id="counter" live={(Routes.count, tok?)}>` in HTML templates. -/
-instance {β : Type} : ToAttr (Route Unit β × Option LiveToken) where
-  toAttr _ pair :=
-    Hx.liveRegion pair.1 () (pair.2.bind (·.token)) (pair.2.bind (·.versionHeader))
-
-/-- Allows `<div id="room" live={(Routes.room, roomId, tok?)}>` in HTML templates. -/
-instance {α β : Type} : ToAttr (Route α β × α × Option LiveToken) where
-  toAttr _ triple :=
-    Hx.liveRegion triple.1 triple.2.1 (triple.2.2.bind (·.token)) (triple.2.2.bind (·.versionHeader))
 
 /-- One step of a pull-based stream producer (`O(1)` RAM streaming). Supports pure chunk
 generators, CPU-bound `compute` steps off the core, and modelled outside `call`s (e.g. S3 chunks,
@@ -176,7 +171,7 @@ end StreamSource
 - `compute f`: evaluates a pure CPU-bound function `f ()` off the core on the bounded offload pool
   (answering `500`/`503`/`504` at the gate via `Serving.Lost` if refused, timed out, or failed). -/
 inductive OffloadOp : Type → Type 1 where
-  | liveToken (topic : String) (version : Version) (spans : List Span) : OffloadOp LiveToken
+  | liveToken (route : String) (version : Version) (spans : List Span) : OffloadOp LiveToken
   | randomBytes (n : Nat) : OffloadOp { b : ByteArray // b.size = n }
   | compute {β : Type} (f : Unit → β) : OffloadOp β
 
@@ -397,16 +392,6 @@ abbrev Of.mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (Ro
 def runQuery {β : Type} (q : QueryM S E β) : RouteM.Of S E Cmd C A (Db.Outcome E β) :=
   .query q .done
 
-/-- Run `q` as a live query: its outcome, with the token minted from the version and spans it
-read (`OffloadOp.liveToken`) when it ran. -/
-def runLiveQuery {β : Type} (q : QueryM S E β) (topic : String) :
-    RouteM.Of S E Cmd C A (Db.Outcome E β × Option LiveToken) :=
-  .watch q fun
-    | .ok (a, v, spans) => .offload (.liveToken topic v spans) fun tok => .done (.ok a, some tok)
-    | .aborted e => .done (.aborted e, none)
-    | .failed why => .done (.failed why, none)
-    | .unknown why => .done (.unknown why, none)
-
 def runCmd {R : Type} (c : Cmd R) : RouteM.Of S E Cmd C A (Db.Outcome E R) :=
   .txn c .done
 
@@ -432,8 +417,8 @@ end RouteM
 /-- A handler's program: a `RouteM.Of` that may end in a `StoreFault`, which the endpoint answers.
 Its helpers hand back values, so a handler is `let rows ← HandlerM.total q; return page rows`,
 and `HandlerM.randomBytes`, `compute` and `call` are the `RouteM` steps of those names in a
-handler. Any other `RouteM` step lifts into it with no fault (`monadLift`): `RouteM.runQuery`,
-`runCmd` or `runLiveQuery` where a route answers a store fault itself. `return` in its `do` block ends the handler early with a response. It is `ExceptT StoreFault`
+handler. Any other `RouteM` step lifts into it with no fault (`monadLift`): `RouteM.runQuery` or
+`runCmd` where a route answers a store fault itself. `return` in its `do` block ends the handler early with a response. It is `ExceptT StoreFault`
 over `RouteM.Of`, written out because a handler may end in a `RouteResult`, which is of a higher
 universe than `StoreFault`. -/
 def HandlerM.Of (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
@@ -532,29 +517,34 @@ def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A β :=
 def cmd {R : Type} (c : Cmd R) : HandlerM.Of S E Cmd C A (Except E R) :=
   mk (.txn c fun o => .done (ofOutcome o))
 
-/-- Run a live query and go on with its rows, or the application's abort, and the token to watch
-them by; the answer carries the token's headers (`LiveToken.applyHeaders`). -/
-def live {β : Type} (q : QueryM S E β) (topic : String)
-    (k : Except E β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
-    HandlerM.Of S E Cmd C A Response :=
+/-- Run a live query for the page `request` asks for, and go on with its rows and the page's
+handle (`LiveToken`: the route the page is fetched again at, which is `request.target`, and the
+token to watch it by), or the application's abort, which has no handle. The answer carries the token's headers
+(`LiveToken.applyHeaders`). It is a read handler's step (`ReadHandlerM`, with no commands): a read
+serves `GET` and `HEAD` only (`Endpoint.read`), so there the route is one the client can fetch
+again. A write handler of an application with commands cannot call it. One of an application with
+none has the same type and can, and must not: the target of a `POST` is no page to fetch again. -/
+def live {β : Type} (request : Request) (q : QueryM S E β)
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
+    HandlerM.Of S E Db.NoCmd C A Response :=
   mk (.watch q fun
     | .ok (a, v, spans) =>
-      .offload (.liveToken topic v spans) fun tok =>
-        (run (k (.ok a) (some tok))).map (Except.map tok.applyHeaders)
-    | .aborted e => run (k (.error e) none)
+      .offload (.liveToken request.target v spans) fun tok =>
+        (run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)
+    | .aborted e => run (k (.error e))
     | .failed _ => .done (.error .failed)
     | .unknown _ => .done (.error .unknown))
 
-/-- Run a live query that cannot abort and go on with its rows and the token to watch them by,
-with no abort to match. It is `live` on the query read at the application's error type. -/
-def liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
-    (k : β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
-    HandlerM.Of S E Cmd C A Response :=
-  live (q.mapError Empty.elim) topic fun
-    | .ok a, tok => k a tok
+/-- Run a live query that cannot abort and go on with its rows and the page's handle, with no
+abort to match. It is `live` on the query read at the application's error type. -/
+def liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
+    (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    HandlerM.Of S E Db.NoCmd C A Response :=
+  live request (q.mapError Empty.elim) fun
+    | .ok (a, tok) => k a tok
     -- No run of `q.mapError Empty.elim` aborts (`DbM.runQuery_mapError`). Failing closed here
     -- keeps the match total without an arm a handler could reach.
-    | .error _, _ => fail .failed
+    | .error _ => fail .failed
 
 /-- The program an endpoint runs for a handler: the handler's, with a fault answered by
 `formatError`. A read handler's program (`Cmd' = Db.NoCmd`) ends in a result of the router's
@@ -631,22 +621,22 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
       | .failed _ => .done (.error .failed)
       | .unknown _ => .done (.error .unknown) := rfl
 
-@[simp] theorem run_live {β : Type} (q : QueryM S E β) (topic : String)
-    (k : Except E β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
-    run (live q topic k) = .watch q fun
+@[simp] theorem run_live {β : Type} (request : Request) (q : QueryM S E β)
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
+    run (live request q k) = .watch q fun
       | .ok (a, v, spans) =>
-        .offload (.liveToken topic v spans) fun tok =>
-          (run (k (.ok a) (some tok))).map (Except.map tok.applyHeaders)
-      | .aborted e => run (k (.error e) none)
+        .offload (.liveToken request.target v spans) fun tok =>
+          (run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)
+      | .aborted e => run (k (.error e))
       | .failed _ => .done (.error .failed)
       | .unknown _ => .done (.error .unknown) := rfl
 
-@[simp] theorem run_liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
-    (k : β → Option LiveToken → HandlerM.Of S E Cmd C A Response) :
-    run (liveTotal q topic k) = .watch (q.mapError Empty.elim) fun
+@[simp] theorem run_liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
+    (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    run (liveTotal request q k) = .watch (q.mapError Empty.elim) fun
       | .ok (a, v, spans) =>
-        .offload (.liveToken topic v spans) fun tok =>
-          (run (k a (some tok))).map (Except.map tok.applyHeaders)
+        .offload (.liveToken request.target v spans) fun tok =>
+          (run (k a tok)).map (Except.map tok.applyHeaders)
       | .aborted _ => .done (.error .failed)
       | .failed _ => .done (.error .failed)
       | .unknown _ => .done (.error .unknown) := rfl
@@ -767,16 +757,16 @@ included. -/
 
 /-- A live query's rows go on to the handler with their token, whose headers the answer carries;
 a fault is the formatter's answer, without them. -/
-@[simp] theorem answer_live.{v'} {Cmd' : Type → Type v'} {β : Type}
-    (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S E β)
-    (topic : String) (k : Except E β → Option LiveToken → HandlerM.Of S E Cmd' C A Response) :
-    answer (Cmd := Cmd) formatError request (live q topic k) = .watch q fun
+@[simp] theorem answer_live {β : Type}
+    (formatError : Request → Nat → String → Response) (request page : Request) (q : QueryM S E β)
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
+    answer (Cmd := Cmd) formatError request (live page q k) = .watch q fun
       | .ok (a, v, spans) =>
-        .offload (.liveToken topic v spans) fun tok =>
-          (run (k (.ok a) (some tok))).map fun
+        .offload (.liveToken page.target v spans) fun tok =>
+          (run (k (.ok (a, tok)))).map fun
             | .ok r => .response (tok.applyHeaders r)
             | .error fault => .response (formatError request fault.status fault.message)
-      | .aborted e => answer formatError request (k (.error e) none)
+      | .aborted e => answer formatError request (k (.error e))
       | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
   simp only [answer_eq, run_live, Db.Workflow.Of.map]
@@ -790,16 +780,16 @@ a fault is the formatter's answer, without them. -/
   · rfl
   · rfl
 
-/-- A live query that cannot abort hands its rows on with their token, whose headers the answer
-carries; a fault is the formatter's answer, without them. -/
-@[simp] theorem answer_liveTotal.{v'} {Cmd' : Type → Type v'} {β : Type}
-    (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S Empty β)
-    (topic : String) (k : β → Option LiveToken → HandlerM.Of S E Cmd' C A Response) :
-    answer (Cmd := Cmd) formatError request (liveTotal q topic k) =
+/-- A live query that cannot abort hands its rows on with the page's handle, whose token's headers
+the answer carries; a fault is the formatter's answer, without them. -/
+@[simp] theorem answer_liveTotal {β : Type}
+    (formatError : Request → Nat → String → Response) (request page : Request)
+    (q : QueryM S Empty β) (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    answer (Cmd := Cmd) formatError request (liveTotal page q k) =
       .watch (q.mapError Empty.elim) fun
       | .ok (a, v, spans) =>
-        .offload (.liveToken topic v spans) fun tok =>
-          (run (k a (some tok))).map fun
+        .offload (.liveToken page.target v spans) fun tok =>
+          (run (k a tok)).map fun
             | .ok r => .response (tok.applyHeaders r)
             | .error fault => .response (formatError request fault.status fault.message)
       | .aborted _ => .done (.response (formatError request 503 StoreFault.failed.message))
@@ -823,3 +813,32 @@ instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
 end HandlerM
 
 end Lanes.Http
+
+namespace Lanes
+
+/-- A live region: `<Live of={live} id="counter">…</Live>` in a template, where `live` is the
+handle `HandlerM.live` gave the page. It is the one way to mark an element live.
+
+- It renders the element `tag` (a `div` unless given) with `id` around the children, marked with
+  the page's route and, when the query ran, its token and version, so `live.js` watches the page
+  with no first fetch.
+- When told the page may have changed, `live.js` fetches the page again and morphs the children
+  of the element of this `id` in the page it gets into this one. The region and what refreshes it
+  are the same route and the same query, since they are the same handler.
+- It places the `<script>` that loads `live.js` after the element; a page with several regions
+  loads it once.
+- Other attributes are spliced, as on a tag: `{Hx.target "#out"}`. A spliced `id` or
+  `data-lanes-*` attribute is dropped: the element has one id, and its marks are the handle's. -/
+def Live (of : Http.LiveToken) (id : String) (tag : String := "div") (attrs : List Html.Attr := [])
+    (children : List Html := []) : Html :=
+  let marks : List Html.Attr :=
+    [⟨"id", some id⟩, ⟨"data-lanes-live", some of.route⟩]
+      ++ (of.token.map fun t => (⟨"data-lanes-token", some t⟩ : Html.Attr)).toList
+      ++ (of.versionHeader.map fun v => (⟨"data-lanes-version", some v⟩ : Html.Attr)).toList
+  .fragment [
+    .element tag (marks ++ attrs.filter fun a =>
+        a.name.toLower != "id" && !a.name.toLower.startsWith "data-lanes-") children,
+    .element "script"
+      [⟨"src", some ("/" ++ "/".intercalate Http.Live.scriptPath)⟩, ⟨"defer", some "defer"⟩] []]
+
+end Lanes
