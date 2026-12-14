@@ -9,7 +9,7 @@ public import Lanes.Db.IO.Prune
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
 
-/-! Starting a server or CLI binary: environment settings, the linked store, sealed `App.StoreHandle` (`App.withStore`), and `App.run` (serving store-backed, worker-only, and store-less `Db.Choice.none` shapes through one path). -/
+/-! Starting a server or CLI binary: environment settings, the linked store, sealed `App.StoreHandle` (`App.withStore`), and `App.run` (serving store-backed, worker-only (`workerOnlyFlag`), CLI (`Config.cli`) and store-less `Db.Choice.none` shapes through one path). -/
 
 public section
 
@@ -194,6 +194,16 @@ structure OptionsContext where
   choice : Db.Choice
   origin : String
 
+/-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
+exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Writes`, so every
+write preserves `App.Writes.invariant_sql` by type. -/
+structure StoreHandle (S E : Type) [Db.DbState S] (Cmd : Type → Type) where
+  choice : Db.Choice
+  /-- Command-line arguments remaining after `--memory` flag extraction. -/
+  args : List String
+  query : {β : Type} → Db.QueryM S E β → (kind : String := "cli.query") → IO (Db.Outcome E β)
+  command : {R : Type} → Cmd R → IO (Db.Outcome E R)
+
 /-- Everything `App.run` and `App.withStore` configure a binary with. -/
 structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKind Cmd]
     (C : Type := Empty) (A : Type := Empty) where
@@ -222,22 +232,16 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
   /-- Run once listening, in place of waiting for a signal to stop. -/
   waitForStop : Option (Running → IO Unit) := none
+  /-- The binary's one-shot commands: `App.run` runs `cli` on a sealed store handle
+  (`App.withStore`) when the first argument is `cli`, with the arguments after it, and exits with
+  what it returns. With none, `cli` is no command and the arguments are the server's. -/
+  cli : Option (StoreHandle S E Cmd → IO UInt32) := none
 
 /-- The store `App.run cfg args` serves under `env`, or why it does not start, before anything is
 opened: for a `main` whose settings depend on whether the store keeps what it holds. -/
 def Config.choice {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (env : EnvConfig) (args : List String) : IO (Except String Db.Choice) :=
   return (← choose cfg.schema cfg.migrations args ((env.database.map (·.reveal)).getD "") cfg.stores).map (·.1)
-
-/-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
-exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Writes`, so every
-write preserves `App.Writes.invariant_sql` by type. -/
-structure StoreHandle (S E : Type) [Db.DbState S] (Cmd : Type → Type) where
-  choice : Db.Choice
-  /-- Command-line arguments remaining after `--memory` flag extraction. -/
-  args : List String
-  query : {β : Type} → Db.QueryM S E β → (kind : String := "cli.query") → IO (Db.Outcome E β)
-  command : {R : Type} → Cmd R → IO (Db.Outcome E R)
 
 /-- Open `cfg`'s selected store (`--memory`, `sqlite:PATH`, PostgreSQL, or `Choice.none`), run
 `cfg.migrations`, verify `cfg.schema`, and execute `body` with a sealed `App.StoreHandle S E Cmd`,
@@ -260,15 +264,26 @@ def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind C
         Lanes.block (store.txn (cfg.kind c) (← Moment.read) (cfg.writes.commands.run c)) }
     body handle
 
-/-- Open the selected store (`Db.Choice.none`, `--memory`, `sqlite:PATH`, or PostgreSQL), run
-`cfg.migrations`, verify `cfg.schema`, and run `start` on it with the router `cfg.router` makes for
-the public origin (`publicOrigin`), until signaled to stop. The arguments are read before the
+/-- The argument that starts a binary as a worker-only replica: its workers, pruners and ops
+endpoints, and no route of `App.Config.router`. -/
+def workerOnlyFlag : String := "--worker-only"
+
+/-- Run the binary `args` start. With `cli` first and a `cfg.cli`, run that on the store
+(`withStore`) with the arguments after it. Otherwise open the selected store (`Db.Choice.none`,
+`--memory`, `sqlite:PATH`, or PostgreSQL), run `cfg.migrations`, verify `cfg.schema`, and run
+`start` on it with the router `cfg.router` makes for the public origin (`publicOrigin`), or with no
+route under `--worker-only` (`workerOnlyFlag`), until signaled to stop. The arguments are read before the
 store is opened (`listening`: a port that is none ends with `2` and nothing opened). Live
 signing keys (`Live.startKey`: on PostgreSQL with `liveTables` watched, `LANES_LIVE_KEY` is
 required, and one shorter than 32 bytes is refused wherever it is set), `/readyz`/`/healthz`/`/metrics`,
 and the listening announcement. -/
 def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
+  if let ("cli" :: rest, some body) := (args, cfg.cli) then return ← withStore cfg rest body
+  -- A worker-only replica serves the ops endpoints and runs the workers and pruners, with no
+  -- public route: the same `writes`, deployed without ingress (`docs/DEPLOY.md`).
+  let workerOnly := args.contains workerOnlyFlag
+  let args := args.filter (· != workerOnlyFlag)
   let env ← match cfg.env with
     | some e => pure e
     | none => Environment.load envReader cfg.name args
@@ -293,7 +308,8 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
       | .fresh => pure [⟨0, ← Hmac.Key.fresh⟩]
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
     let opts : RouterOptions C A := { base with live := { base.live with keys } }
-    let running ← start cfg.writes (cfg.router origin) store server opts cfg.kind cfg.workers cfg.workers_eq
+    let router := if workerOnly then Http.Router.of [] else cfg.router origin
+    let running ← start cfg.writes router store server opts cfg.kind cfg.workers cfg.workers_eq
     IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
     (← IO.getStdout).flush
     match cfg.waitForStop with

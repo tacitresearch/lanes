@@ -1,63 +1,115 @@
 import Shop.Jobs
 
 /-!
-The shop over HTTP, in pure functions (`Http.Router`):
+The shop over HTTP, a JSON API (`Http.Router`):
 - `POST /orders`, a JSON body `{"order": …, "amount": …}` under the customer's `Idempotency-Key`,
-  places an order (`409` on order conflict or `Idempotency-Key` payload mismatch).
-- `GET /orders/<order>` reads its status as JSON.
+  places an order.
+- `GET /orders/<order>` reads its status.
 - `POST /stripe/webhook` takes an event of Stripe's: refused unless Stripe signed it with the
-  endpoint's secret no more than `tolerance_s` before `ctx.arrived_s` (`Stripe.verified`), and
-  acknowledged with nothing done when it is not about a payment this shop made (`Config.hook?`).
+  endpoint's secret (`Stripe.verified`), and acknowledged with nothing done when it is not about
+  a payment this shop made (`Config.hook?`).
+
+Every answer is said by one table, `Said`, which the CLI prints too.
 -/
 
 namespace Shop.Web
 
 open Lanes Lanes.Http Lanes.Db Lanes.Db.Jobs
 
-structure Settings where
-  /-- The secret of the webhook's endpoint at Stripe, `whsec_…`. -/
-  webhookSecret : Secret
-  tolerance_s : Nat := 300
-
 namespace Routes
 
+/-- `POST /orders`: place an order. -/
 def placeOrder : Route Unit Unit := .post (.seg "orders")
+/-- `GET /orders/<order>`: an order's status. -/
 def orderStatus : Route Int64 Unit := .get ("orders" /> .int64)
+/-- `POST /stripe/webhook`: an event of Stripe's, the endpoint registered at the account. -/
 def stripeWebhook : Route Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
 
-/-- Typed JSON body for `POST /orders`. -/
+/-- The JSON body of `POST /orders`. -/
 lanes_data structure PlaceOrderBody where
   order : OrderId
   amount : Amount
   deriving DecidableEq, Repr, ToJson, FromJson
 
-/-- Typed JSON body for order status and acknowledgement responses. -/
+/-- What the shop answers when a request is done or read: the API's whole vocabulary. -/
+lanes_data inductive Reply where
+  /-- An order placed, or placed already under the same key. -/
+  | placed
+  /-- An order paid. -/
+  | paid
+  /-- An order whose payment was declined, and not paid since. -/
+  | declined
+  /-- A webhook acted on. -/
+  | noted
+  /-- A webhook about a payment that is no order of this shop's. -/
+  | ignored
+  deriving DecidableEq, Repr, TagName, ToJson, FromJson
+
+/-- An order's status as the API says it. -/
+def Reply.ofStatus : Status → Reply
+  | .placed => .placed
+  | .paid => .paid
+  | .declined => .declined
+
+/-- The JSON body of an answer that is done or read: `{"status": "placed"}`. -/
 lanes_data structure StatusBody where
-  status : String
+  status : Reply
   deriving DecidableEq, Repr, ToJson, FromJson
 
 /-- What the shop says of an outcome, over HTTP and on the CLI alike: the one table of its
-messages. -/
+answers. -/
 inductive Said where
-  /-- Done, or read: `200` and `{"status": text}`; the CLI exits `0`. -/
-  | ok (text : String)
-  /-- Not done: `status` and an `ErrorBody` (`Response.jsonError`); the CLI exits `1`. -/
+  /-- Done, or read: `200` and a `StatusBody`; the CLI prints the reply and exits `0`. -/
+  | ok (reply : Reply)
+  /-- Not done: `status` and an `ErrorBody` (`Response.jsonError`); the CLI prints `text` and
+  exits `1`. -/
   | refused (status : Nat) (text : String)
+  deriving DecidableEq, Repr
+
+/-- Why `POST /orders` is no order to place, before anything is run. -/
+inductive PlaceProblem where
+  | noKey
+  | badKey (why : IdempotencyKeys.KeyError)
+  | badBody
+  deriving DecidableEq, Repr
+
+/-- What a request to `POST /stripe/webhook` is. -/
+inductive Hook where
+  /-- Signed, and about a payment this shop made. -/
+  | event (w : Webhook)
+  /-- Signed, and about no payment of this shop's, or an event the shop does not act on. -/
+  | ignored
+  /-- Not signed with the endpoint's secret, or signed too long before or after it arrived. -/
+  | unsigned
   deriving DecidableEq, Repr
 
 namespace Said
 
+/-- What placing an order answers. -/
 def placed : Placed → Said
-  | .placed => .ok "placed"
+  | .placed => .ok .placed
   | .refused => .refused 409 "this order was placed under another key"
 
+/-- What reading an order answers: its status, or `404`. -/
 def status : Option Status → Said
-  | some s => .ok (TagName.tagName s)
+  | some s => .ok (.ofStatus s)
   | none => .refused 404 "no such order"
 
-def noted : Unit → Said := fun () => .ok "noted"
+/-- What a webhook acted on answers. -/
+def noted : Unit → Said
+  | () => .ok .noted
+
+/-- What a request to `POST /orders` that is no order answers: `400`, saying which part is
+wrong. -/
+def problem : PlaceProblem → Said
+  | .noKey => .refused 400 "an Idempotency-Key header is required"
+  | .badKey why => .refused 400 why.message
+  | .badBody => .refused 400 "the body is not JSON of an order not negative and an amount above zero"
+
+/-- What a webhook Stripe did not sign answers. -/
+def unsigned : Said := .refused 400 "the signature does not verify"
 
 /-- A typed domain abort: `.keyPayloadMismatch` and `.chargeTaken` are `409`, `.jobTooLarge` is
 `422`, each the same on every retry. An order's charge is three numbers, so no request is
@@ -67,40 +119,45 @@ def error : ShopError → Said
   | .chargeTaken _ => .refused 409 "this order's charge is already taken"
   | .jobTooLarge => .refused 422 "the job is too large to queue"
 
-/-- A store call's answer, said by `say`, or its domain abort. A store fault never reaches it:
-the endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with
-the sub-router's `formatError`, and the CLI says so itself. -/
+/-- A command's answer, said by `say`, or its domain abort. A store fault never reaches it: the
+endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with the
+sub-router's `formatError`, and the CLI says so itself. -/
 def outcome {α : Type} (say : α → Said) : Except ShopError α → Said
   | .ok a => say a
   | .error e => error e
 
+/-- The HTTP response of what is said. -/
 def response : Said → Response
-  | .ok text => Response.ofJson (StatusBody.mk text)
+  | .ok reply => Response.ofJson (StatusBody.mk reply)
   | .refused status text => Response.jsonError text status
 
 end Said
 
-private def placeMsg : String :=
-  "an Idempotency-Key, and a JSON body of an order not negative and an amount above zero"
-
-def placeParams (r : Request) : Except Response (String × OrderId × Amount) := do
-  let key ← (r.header? "idempotency-key").elim (.error (Response.jsonError placeMsg 400)) .ok
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (Response.jsonError placeMsg 400)) .ok
+/-- The key and the order of `POST /orders`, read once, or what is wrong with them. -/
+def placeParams (r : Request) : Except PlaceProblem (IdempotencyKeys.Key × OrderId × Amount) := do
+  let raw ← (r.header? "idempotency-key").elim (.error .noKey) .ok
+  let key ← (IdempotencyKeys.Key.parse raw).mapError .badKey
+  let body ← (r.json? (α := PlaceOrderBody)).elim (.error .badBody) .ok
   return (key, body.order, body.amount)
 
-def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
-  let signature := (ctx.request.header? "stripe-signature").getD ""
-  if Stripe.verified s.webhookSecret s.tolerance_s ctx.arrived_s signature ctx.request.body then
-    match (Stripe.event? ctx.request.body).bind config.hook? with
-    | some w => .ok w
-    | none => .error (Response.ofJson (StatusBody.mk "ignored"))
-  else .error (Response.jsonError "the signature does not verify" 400)
+/-- What a request to the webhook is: verified against the raw body and the time the server
+stamped on the request, then read as an event about a payment of this shop's. -/
+def webhookEvent (config : Config) (request : Request) : Hook :=
+  let signature := (request.header? "stripe-signature").getD ""
+  if Stripe.verified config.webhookSecret config.tolerance_s (request.arrived_ms / 1000) signature
+      request.body then
+    match ((request.json? (α := Json)).bind Stripe.event?).bind config.hook? with
+    | some w => .event w
+    | none => .ignored
+  else .unsigned
 
+/-- The shop's router, as its sub-router and its proofs name it. -/
 abbrev Router :=
   Http.Router ShopDb ShopError Cmd
 
-def subRouter (config : Config) (s : Settings) :
-    Http.SubRouter ShopDb ShopError Cmd where
+/-- The shop's routes: one group, anonymous, a JSON API with no CSRF check (`RoutePolicy.api`),
+since no browser posts to it. -/
+def subRouter (config : Config) : Http.SubRouter ShopDb ShopError Cmd where
   name := "shop"
   -- Every error of this API is JSON, a store fault's included. An order placed again under its
   -- Idempotency-Key (`POST /orders`, `Routes.placeOrder`) is placed at most once, so that is how
@@ -112,21 +169,23 @@ def subRouter (config : Config) (s : Settings) :
   endpoints := [
     .write "placeOrder" Routes.placeOrder .anon (policy := RoutePolicy.api) fun r => do
       match placeParams r.request with
-      | .error resp => return resp
+      | .error p => return (Said.problem p).response
       | .ok (key, order, amount) =>
-        return (Said.outcome Said.placed (← Http.HandlerM.cmd (Cmd.place key order amount))).response,
+        return (Said.outcome Said.placed (← Http.HandlerM.cmd (.place key order amount))).response,
     .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r => do
+      -- A negative id is no order's: a capture refined to `OrderId` waits on the library.
       match OrderId.of? r.captures with
       | none => return (Said.status none).response
-      | some order => return (Said.outcome Said.status (← Http.HandlerM.query (statusQuery order))).response,
+      | some order => return (Said.status (← Http.HandlerM.total (statusQuery order))).response,
     .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
-      match webhookEvent config s r with
-      | .error resp => return resp
-      | .ok w =>
-        return (Said.outcome Said.noted (← Http.HandlerM.cmd (Cmd.webhook w))).response
+      match webhookEvent config r.request with
+      | .event w => return (Said.outcome Said.noted (← Http.HandlerM.cmd (.webhook w))).response
+      | .ignored => return (Said.ok .ignored).response
+      | .unsigned => return Said.unsigned.response
   ]
 
-def router (config : Config) (s : Settings) : Router :=
-  Http.Router.of [(subRouter config s).mount]
+/-- The shop's router: its one sub-router, mounted. -/
+def router (config : Config) : Router :=
+  Http.Router.of [(subRouter config).mount]
 
 end Shop.Web

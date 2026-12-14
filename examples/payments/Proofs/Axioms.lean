@@ -1,10 +1,7 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Domain
 import Proofs.Expiry
 import Proofs.Leases
+import Proofs.Web
 import Proofs.Writes
 
 /-!
@@ -72,8 +69,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.placeOrder_payload_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.placeOrder_payload_mismatch
 
-/-- info: 'Shop.onChargeFinished_atomic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_atomic
 
 /-- info: 'Shop.charges_oneLease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.charges_oneLease
@@ -87,8 +82,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.request_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.request_keeps
 
-/-- info: 'Shop.onChargeFinished_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_leases
 
 /-- info: 'Shop.onChargeAnswered_fenced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.onChargeAnswered_fenced
@@ -105,8 +98,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.onChargeAnswered_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.onChargeAnswered_saves
 
-/-- info: 'Shop.onChargeFinished_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_saves
 
 /-- info: 'Shop.webhookTxn_pays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.webhookTxn_pays
@@ -132,11 +123,12 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.Expiry.kept_of_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Expiry.kept_of_sent
 
-/-- info: 'Shop.onChargeFinished_keeps_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_keeps_id
 
 /-- info: 'Shop.placeOrder_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.placeOrder_refuses
 
-/-- info: 'Shop.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.router_routesDisjoint
+/-- info: 'Shop.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Web.router_routesDisjoint
+
+/-- info: 'Shop.Web.router_webhook_signed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Web.router_webhook_signed

@@ -403,6 +403,17 @@ def header? (r : Response) (name : String) : Option String := headerValue? r.hea
     (ofJson v status).header? "content-type" = some "application/json" := by
   simp [ofJson, json, ofText, header?, headerValue?]
 
+/-- The response body, an outside service's answer, as UTF-8 JSON within the depth and digit
+bounds `Request.json?` reads a request by, decoded by `FromJson` (`α := Json` keeps the tree).
+`none` on invalid UTF-8, malformed or oversized JSON, or a value of another shape. Whatever the
+`Content-Type`: a service's error answers are JSON under several. -/
+def json? {α : Type} [FromJson α] (r : Response) (maxDepth : Nat := 128) (maxDigits : Nat := 1000) :
+    Option α :=
+  (String.fromUTF8? r.body).bind fun s =>
+    match Json.parse s maxDepth maxDigits with
+    | .ok j => (fromJson? j).toOption
+    | .error _ => none
+
 end Response
 
 end Lanes.Http

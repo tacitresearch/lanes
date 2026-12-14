@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Lanes.Proofs
 import Shop.Jobs
 import Proofs.Stripe
@@ -50,7 +46,7 @@ private theorem stepPost_trans {a b c : ShopDb}
     (hab : StepPost a b) (hbc : StepPost b c) : StepPost a c :=
   ⟨hbc.1, fun r w h => hbc.2.1 r w (hab.2.1 r w h), paidMonotonic_trans hab.2.2 hbc.2.2⟩
 
-private theorem replace_orders_stepPost {db : ShopDb} {k : Int64} {o o' : Order} {m : Moment}
+private theorem replace_orders_stepPost {db : ShopDb} {k : OrderId} {o o' : Order} {m : Moment}
     (hInv : ShopInv db) (hget : db.orders.get k = some o) (hid : o'.id = k)
     (hpaid : o.status = .paid → o'.status = .paid ∧ o'.amount = o.amount) :
     (ShopDb.ordersRef.replace_ (E := ShopError) o').wp (fun _ db' => StepPost db db') m db := by
@@ -86,27 +82,6 @@ private theorem replace_orders_stepPost {db : ShopDb} {k : Int64} {o o' : Order}
       rw [TableMap.get_update_snd]
       simp [beq_eq_false_iff_ne.mpr hkeq, hg]
 
-private theorem onChargeFinished_preserves_all (config : Config) (e : Ending Charge)
-    (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
-    (onChargeFinished config e).wp (fun _ db' => StepPost db db') m db := by
-  cases e with
-  | failed _ | cancelled _ | unreadable _ =>
-    unfold onChargeFinished
-    db_wp
-    exact stepPost_refl hInv
-  | done j =>
-    unfold onChargeFinished
-    dsimp only
-    rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
-    cases hget : db.orders.get j.work.order with
-    | none =>
-      dsimp only; db_wp; exact stepPost_refl hInv
-    | some o =>
-      dsimp only
-      split
-      · exact replace_orders_stepPost hInv hget (hInv.2.2 j.work.order o hget) (fun hp => ⟨hp, rfl⟩)
-      · db_wp; exact stepPost_refl hInv
-
 private theorem onChargeAnswered_preserves_all (j : Job Charge) (a : Stripe.Answer) (v : Verdict)
     (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
     (onChargeAnswered j a v).wp (fun _ db' => StepPost db db') m db := by
@@ -133,11 +108,14 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
   obtain ⟨hK, hC, hO⟩ := hInv
   unfold addOrder
   db_wp
-  cases hget : db.orders.get order.val with
-  | some _ => db_wp; exact stepPost_refl ⟨hK, hC, hO⟩
+  cases hget : db.orders.get order with
+  | some _ =>
+    simp only [TableMap.insert_of_get_some hget, Bool.false_eq_true, false_implies,
+      not_false_eq_true, true_implies, true_and]
+    exact stepPost_refl ⟨hK, hC, hO⟩
   | none =>
-    db_wp [TableMap.insert_of_get_none hget, true_implies,
-      not_true_eq_false, false_implies]
+    simp only [TableMap.insert_of_get_none hget, true_implies, not_true_eq_false, false_implies,
+      and_true]
     refine charges.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
     intro jNew rNew _ hcon
     db_wp [charges_ref]
@@ -159,16 +137,17 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
         exact hK id r hg
     · intro id o hg
       rw [TableMap.get_upsert] at hg
-      by_cases heq : id = order.val
+      by_cases heq : id = order
       · subst heq
         exact ⟨rNew, jNew, by simp [rNew], charges.decodeJobRow_encodeJobRow jNew, rfl, rfl⟩
       · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hg
+        have hne : id.val ≠ order.val := fun h => heq (Subtype.ext h)
         obtain ⟨r₀, j₀, hcg, hdec, hid, hord⟩ := hC id o hg
         refine ⟨r₀, j₀, ?_, hdec, hid, hord⟩
-        rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr heq, hcg]
+        rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hne, hcg]
     · intro id o hg
       rw [TableMap.get_upsert] at hg
-      by_cases heq : id = order.val
+      by_cases heq : id = order
       · subst heq
         simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hg; subst hg
         rfl
@@ -179,16 +158,16 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
       refine ⟨r₀, j₀, ?_, hdec, hid, hwork, hruns⟩
       rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hne, hcg]
     · intro id o hg hp
-      have hne : id ≠ order.val := fun h => by rw [h, hget] at hg; cases hg
+      have hne : id ≠ order := fun h => by rw [h, hget] at hg; cases hg
       refine ⟨o, ?_, hp, rfl⟩
       rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hne, hg]
 
-private theorem placeOrder_preserves_all (key : String) (order : OrderId) (amount : Amount)
+private theorem placeOrder_preserves_all (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount)
     (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
     (placeOrder key order amount).wp (fun _ db' => StepPost db db') m db := by
   unfold placeOrder
   rw [DbM.bind_eq, DbM.wp_bind]
-  refine placed.wp_once key (placeHash order amount) _ (ShopError.keyPayloadMismatch key) _ m db
+  refine placed.wp_once key.val (placeHash order amount) _ (ShopError.keyPayloadMismatch key) _ m db
     (fun _ _ _ _ _ => by simp only [DbM.pure_eq, DbM.wp_pure]; exact stepPost_refl hInv) ?_
   intro _
   rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs]
@@ -197,8 +176,8 @@ private theorem placeOrder_preserves_all (key : String) (order : OrderId) (amoun
   simp only [placed_ref, DbM.pure_eq, DbM.wp_pure]
   exact hpost
 
-private theorem settle_some {o o' : Order} {amount : Amount} {status : Payments.Status}
-    {intentId : Option String} (h : settle o amount status intentId = some o') :
+private theorem settle_some {o o' : Order} {amount : Amount} {status : Stripe.Status}
+    {intent : Stripe.IntentId} (h : settle o amount status intent = some o') :
     o'.id = o.id ∧ o.status ≠ .paid := by
   unfold settle at h
   split at h
@@ -217,14 +196,14 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
     (webhookTxn w).wp (fun _ db' => StepPost db db') m db := by
   unfold webhookTxn
   rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, ShopDb.ordersRef_getMap]
-  cases hget : db.orders.get w.params.order with
+  cases hget : db.orders.get w.charge.order with
   | none =>
     dsimp only
     rw [DbM.pure_eq, DbM.wp_pure]
     exact stepPost_refl hInv
   | some o =>
     dsimp only
-    cases hset : settle o w.params.amount w.state (some w.id) with
+    cases hset : settle o w.charge.amount w.status w.intent with
     | none =>
       dsimp only
       rw [DbM.pure_eq, DbM.wp_pure]
@@ -304,20 +283,19 @@ charge, and paid orders.** -/
 private theorem workerHandler_preserves_all (config : Config) {R : Type}
     (cmd : Lease.Cmd Charge Stripe.Answer R) (m : Moment)
     (db : ShopDb) (hInv : ShopInv db) :
-    ((Lease.cmdHandler charges config.jobs (onChargeFinished config) onChargeAnswered).run cmd).wp
+    ((Lease.cmdHandler charges config.jobs (chargeWorker config).onEnd onChargeAnswered).run cmd).wp
       (fun _ db' => StepPost db db') m db :=
-  Lease.wp_cmdHandler_reworked charges config.jobs (onChargeFinished config) onChargeAnswered cmd
+  Lease.wp_cmdHandler_reworked charges config.jobs (chargeWorker config).onEnd onChargeAnswered cmd
     m db (stepPost_refl hInv) (fun _ h => idWell_of_allKeyed h.1.1)
     (fun _ _ h hr => stepPost_trans h (reworked_stepPost h.1 hr))
-    (fun e db₁ h => DbM.wp_mono (onChargeFinished_preserves_all config e m db₁ h.1)
-      fun _ _ h' => stepPost_trans h h')
+    (fun _ _ h => by simp only [chargeWorker]; db_wp; exact h)
     (fun job a v db₁ h => DbM.wp_mono (onChargeAnswered_preserves_all job a v m db₁ h.1)
       fun _ _ h' => stepPost_trans h h')
 
 /-- Every worker command preserves `ShopInv`. -/
 theorem workerHandler_preserves (config : Config) :
     DbM.CmdPreserves
-      (Lease.cmdHandler charges config.jobs (onChargeFinished config) onChargeAnswered).run
+      (Lease.cmdHandler charges config.jobs (chargeWorker config).onEnd onChargeAnswered).run
       ShopInv :=
   fun cmd m db hInv =>
     DbM.wp_mono (workerHandler_preserves_all config cmd m db hInv) fun _ _ h => h.1
@@ -325,7 +303,7 @@ theorem workerHandler_preserves (config : Config) :
 /-- Every worker command preserves `PaidMonotonic` from `ShopInv`. -/
 theorem workerHandler_stepPreserves_paid (config : Config) :
     DbM.CmdStepPreserves
-      (Lease.cmdHandler charges config.jobs (onChargeFinished config) onChargeAnswered).run
+      (Lease.cmdHandler charges config.jobs (chargeWorker config).onEnd onChargeAnswered).run
       ShopInv PaidMonotonic :=
   fun cmd m db hInv =>
     DbM.wp_mono (workerHandler_preserves_all config cmd m db hInv) fun _ _ h => h.2.2
@@ -370,12 +348,6 @@ theorem cmdHandler_safe {R : Type} (cmd : Cmd R) :
   exact ⟨hInv', idWell_of_allKeyed hInv'.1, fun run w h =>
     (has_iff hInv'.1 run w).mpr (hH run w ((has_iff hInv.1 run w).mp h))⟩
 
-theorem onChargeFinished_charges (config : Config) (e : Ending Charge)
-    (m : Moment) (db : ShopDb) :
-    (onChargeFinished config e).wp (fun _ db' => db'.charges = db.charges) m db := by
-  cases e <;> unfold onChargeFinished <;> db_wp
-  split <;> db_wp
-
 theorem onChargeAnswered_charges (j : Job Charge) (a : Stripe.Answer) (v : Verdict)
     (m : Moment) (db : ShopDb) :
     (onChargeAnswered j a v).wp (fun _ db' => db'.charges = db.charges) m db := by
@@ -386,18 +358,9 @@ theorem onChargeAnswered_charges (j : Job Charge) (a : Stripe.Answer) (v : Verdi
 theorem grew_of_charges {db db' : ShopDb} (h : db'.charges = db.charges) : charges.Grew db db' :=
   .of_getMap (.refl db) h
 
-theorem onChargeFinished_grew (config : Config) (e : Ending Charge) (m : Moment) (db : ShopDb) :
-    (onChargeFinished config e).wp (fun _ db' => charges.Grew db db') m db :=
-  DbM.wp_mono (onChargeFinished_charges config e m db) fun _ _ h => grew_of_charges h
-
 theorem onChargeAnswered_grew (j : Job Charge) (a : Stripe.Answer) (v : Verdict) (m : Moment)
     (db : ShopDb) : (onChargeAnswered j a v).wp (fun _ db' => charges.Grew db db') m db :=
   DbM.wp_mono (onChargeAnswered_charges j a v m db) fun _ _ h => grew_of_charges h
-
-/-- Recording a charge finished leaves the charges table as it was. -/
-theorem onChargeFinished_keeps (config : Config) (e : Ending Charge) :
-    charges.Keeps (onChargeFinished config e) :=
-  .of_grew charges (onChargeFinished_grew config e)
 
 /-- Recording Stripe's answer on the order leaves the charges table as it was. -/
 theorem onChargeAnswered_keeps (j : Job Charge) (a : Stripe.Answer) (v : Verdict) :

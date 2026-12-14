@@ -1,18 +1,17 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
-import Lanes
+import Shop.Config
 
 /-!
-Example-local Stripe PaymentIntents client and webhook verifier for the `payments` example.
-Pure production code (`import Lanes` only — zero `Model`/`Outside`/`Proof` imports). The abstract
-payment lifecycle model is `Shop/Model/Stripe.lean`.
+The shop's Stripe client: the request that makes a PaymentIntent under an idempotency key, how
+Stripe's answer reads (`interpret`), and how a webhook is verified (`verified`) and read
+(`event?`). The payment lifecycle these follow is modelled in `Shop/Model/Stripe.lean`.
 -/
 
-open Lanes
+namespace Shop.Stripe
 
-namespace Shop.Payments
+open Lanes Lanes.Http
+
+/-- The id Stripe gives a PaymentIntent, `pi_…`. -/
+abbrev IntentId := String
 
 /-- Stripe's `status` of a PaymentIntent, without `requires_capture` (capture is not modelled:
 a payment is captured when it succeeds). -/
@@ -45,32 +44,12 @@ def wire : Status → String
   | .succeeded => "succeeded"
   | .canceled => "canceled"
 
+/-- The status Stripe's name `s` is, if it is one the shop knows. -/
 def ofWire? (s : String) : Option Status := (Enum.all (α := Status)).find? (wire · == s)
 
 end Status
 
-/-- A verified payment status report (webhook) carrying the payment id, status, and parameters. -/
-structure Webhook (R P : Type) where
-  id : R
-  state : Status
-  params : P
-  deriving DecidableEq, Repr, Hashable
-
-end Shop.Payments
-
-namespace Shop.Stripe
-
-open Lanes Lanes.Http Shop.Payments
-
 /-! ## The request -/
-
-/-- What an application is called at its Stripe account: at most 200 characters, none a colon.
-It comes before a job's id in an idempotency key, which Stripe keeps by the account, so two
-databases that charge one account take two names. -/
-abbrev Name := {s : String // s.length ≤ 200 ∧ ∀ c ∈ s.toList, c ≠ ':'}
-
-def Name.of? (s : String) : Option Name :=
-  if h : s.length ≤ 200 ∧ ∀ c ∈ s.toList, c ≠ ':' then some ⟨s, h⟩ else none
 
 /-- A PaymentIntent to make and confirm at once, with the customer absent. Stripe refuses more
 than 50 metadata keys, a key over 40 characters or with a square bracket, and a value over
@@ -78,7 +57,7 @@ than 50 metadata keys, a key over 40 characters or with a square bracket, and a 
 structure Create where
   /-- In the currency's smallest unit. -/
   amount : Nat
-  currency : String
+  currency : Currency
   /-- The payment method to charge: one saved to `customer`, or, in test mode, one of Stripe's
   test methods, as `pm_card_visa`. -/
   method : String
@@ -91,23 +70,17 @@ structure Create where
 /-- A payment confirmed by the server names no return URL, so it takes no method that
 redirects. With a customer it is off session: a card that asks for the customer is declined. -/
 def Create.fields (c : Create) : List (String × String) :=
-  [("amount", toString c.amount), ("currency", c.currency)]
+  [("amount", toString c.amount), ("currency", c.currency.val)]
     ++ c.metadata.map (fun (key, value) => ("metadata[" ++ key ++ "]", value))
     ++ [("payment_method", c.method), ("confirm", "true"),
       ("automatic_payment_methods[enabled]", "true"),
       ("automatic_payment_methods[allow_redirects]", "never")]
     ++ (c.customer.map fun customer => [("customer", customer), ("off_session", "true")]).getD []
 
-structure Account where
-  /-- The account's secret key, `sk_test_…` or `sk_live_…`. -/
-  secret : Secret
-  host : String := "api.stripe.com"
-  port : UInt16 := 443
-  scheme : Client.Scheme := .https
-  deriving DecidableEq, Repr
-
+/-- Where PaymentIntents are made: `POST /v1/payment_intents`. -/
 def path : List String := ["v1", "payment_intents"]
 
+/-- The header Stripe reads an idempotency key from. -/
 def keyHeader : String := "idempotency-key"
 
 /-- The request that makes the payment `c`, under the idempotency key `key`. -/
@@ -121,6 +94,7 @@ def call (a : Account) (key : String) (c : Create) : Client.Call :=
 
 /-! ## The key of a job -/
 
+/-- A name as a key writes it: its text, read back by `Name.of?`. -/
 def namePayload : Db.Jobs.Payload Name where
   encode name := name.val
   decode := Name.of?
@@ -142,12 +116,14 @@ def sendable (key_ms : Fin keyLifetime_ms) (made_ms now_ms : Nat) : Bool :=
 
 /-! ## The answer -/
 
+/-- The text of the field `name` of the object `j`, if it is text. -/
 def str? (j : Json) (name : String) : Option String := (j.getObjVal? name >>= Json.getStr?).toOption
 
-/-- `refused`, `rejected` and `uncertain` carry the status and the error's `code`, or its `type`
-when it has no code, or `""` when the answer is not an error of Stripe's. -/
+/-- What Stripe answered a request to make a payment. `refused`, `rejected` and `uncertain` carry
+the status and the error's `code`, or its `type` when it has no code, or `""` when the answer is
+not an error of Stripe's. -/
 inductive Answer where
-  | made (id : String) (status : Status)
+  | made (id : IntentId) (status : Status)
   /-- A repeat under a key refused, with no effect. -/
   | refused (status : Nat) (code : String)
   /-- A `4xx` of Stripe's: this request made no payment. An earlier one under its key may have. -/
@@ -162,11 +138,9 @@ def intent? (j : Json) : Option Answer :=
     (str? j "id").bind fun id => ((str? j "status").bind Status.ofWire?).map (.made id)
   else none
 
-def json? (r : Response) : Option Json := (String.fromUTF8? r.body).bind fun s => (Json.parse s).toOption
-
 /-- Stripe's error object, which has a `type`, with that type. -/
 def error? (r : Response) : Option (Json × String) :=
-  ((json? r).bind fun j => (j.getObjVal? "error").toOption).bind fun error =>
+  ((r.json? (α := Json)).bind fun j => (j.getObjVal? "error").toOption).bind fun error =>
     (str? error "type").map (error, ·)
 
 /-- What an error of Stripe's says: a repeat under a key refused, in a `402` a payment made and
@@ -179,8 +153,10 @@ def failure (status : Nat) (error : Json) (type : String) : Answer :=
   else if 400 ≤ status ∧ status < 500 then .rejected status code
   else .uncertain status code
 
+/-- What Stripe's response says of the payment: made, in a `200` that is a PaymentIntent or a
+`402` that carries one; else what its error says; else uncertain. -/
 def interpret (r : Response) : Answer :=
-  if r.status = 200 then ((json? r).bind intent?).getD (.uncertain 200 "")
+  if r.status = 200 then ((r.json? (α := Json)).bind intent?).getD (.uncertain 200 "")
   else
     match error? r with
     | some (error, type) => failure r.status error type
@@ -206,6 +182,7 @@ def signatures? (header : String) : Option (Nat × List String) :=
 /-- What Stripe signs: the time, a dot and the body as it was received. -/
 def signedBytes (t : Nat) (body : ByteArray) : ByteArray := (toString t ++ ".").toUTF8 ++ body
 
+/-- The `v1` signature of `body` at `t` with the endpoint's `secret`: HMAC-SHA256, in hex. -/
 def signature (secret : Secret) (t : Nat) (body : ByteArray) : String :=
   Bytes.hex (hmac secret.reveal.toUTF8 (signedBytes t body))
 
@@ -220,12 +197,15 @@ def verified (secret : Secret) (tolerance_s now_s : Nat) (header : String) (body
 
 /-- What a webhook says of a PaymentIntent. -/
 structure Event where
-  intent : String
+  intent : IntentId
   status : Status
+  /-- In the currency's smallest unit. -/
   amount : Nat
+  /-- What the shop wrote on the payment when it made it (`Config.create`). -/
   metadata : List (String × String)
   deriving DecidableEq, Repr, Hashable
 
+/-- The metadata of a PaymentIntent, if every value is text. -/
 def metadata? (j : Json) : Option (List (String × String)) :=
   match j.getObjVal? "metadata" with
   | .ok (.obj fields) => fields.toList.mapM fun (key, value) => value.getStr?.toOption.map (key, ·)
@@ -240,11 +220,10 @@ def typed? (j : Json) : Option (String × Event) :=
       return (← str? j "type", { intent := ← str? o "id", status, amount, metadata := ← metadata? o })
     else none
 
-/-- The event a webhook's body carries, if it is one the model has, about a PaymentIntent in
-the status the event names. A `payment_intent.created` is none: it is not that a payment
-failed, though its PaymentIntent is in `requires_payment_method` too. -/
-def event? (body : ByteArray) : Option Event :=
-  (((String.fromUTF8? body).bind fun s => (Json.parse s).toOption).bind typed?).bind fun (type, e) =>
-    if Status.event e.status = some type then some e else none
+/-- The event a webhook's JSON carries, if it is one the model has, about a PaymentIntent in the
+status the event names. A `payment_intent.created` is none: it is not that a payment failed,
+though its PaymentIntent is in `requires_payment_method` too. -/
+def event? (j : Json) : Option Event :=
+  (typed? j).bind fun (type, e) => if Status.event e.status = some type then some e else none
 
 end Shop.Stripe

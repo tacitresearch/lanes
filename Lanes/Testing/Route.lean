@@ -48,3 +48,11 @@ def request (asset : Asset) (headers : List (String × String) := []) : Request 
   { method := .get, path := asset.path, headers }
 
 end Lanes.Http.Static.Asset
+
+namespace Lanes.Http.Ops
+
+/-- The `GET` of the ops endpoint at `path`, as `Ops.Config` names it (`"/readyz"`): a request
+the server answers before any route (`Ops.route?`). -/
+def get (path : String) : Request := { method := .get, path := (path.splitOn "/").drop 1 }
+
+end Lanes.Http.Ops

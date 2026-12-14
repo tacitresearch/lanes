@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Charged
 import Shop.Web
 import Lanes.Check.ServiceSound
@@ -102,7 +98,7 @@ theorem paid_monotonic_sql (config : Config)
     (hmtr : (DbM.Semantics.sqlSpec (writes config).alphabet
       (Db.Sql.State.empty ShopDb.schema)).MTr raw ls raw')
     {db : ShopDb} (hR : DbState.Stores raw.db db) (hI : ShopInv db)
-    {id : Int64} {o : Order} (hget : db.orders.get id = some o) (hpaid : o.status = .paid) :
+    {id : OrderId} {o : Order} (hget : db.orders.get id = some o) (hpaid : o.status = .paid) :
     ∃ db' : ShopDb, DbState.Stores raw'.db db' ∧ ShopInv db' ∧
       ∃ o' : Order, db'.orders.get id = some o' ∧ o'.status = .paid ∧ o'.amount = o.amount := by
   obtain ⟨db', hR', hI', hmono⟩ :=
@@ -119,7 +115,7 @@ theorem paid_monotonic_sql (config : Config)
 /-- **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_ofApp`)**: HTTP requests through
 `Web.router`, the `Shop.writes` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv`
 under arbitrary interleavings, crashes, store failures, and late `COMMIT`s. -/
-theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
+theorem shopInv_ofApp {R D OE : Type} (config : Config)
     (initDb : ShopDb) (requests : List Http.Request) (observe : Http.Response → R)
     (scenario : Check.Service.Scenario ShopDb := {})
     (outside : Model.Rpc.Server D (Check.Service.AppCall (writes config) Empty)
@@ -127,9 +123,9 @@ theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings
       by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (Check.Service.AppReply (writes config) Empty) := fun _ _ => [])
     (hinit : ShopInv initDb) :
-    (Check.Service.model (Check.Service.ofApp (writes config) (Web.router config settings)
+    (Check.Service.model (Check.Service.ofApp (writes config) (Web.router config)
       initDb requests observe scenario outside answers)).toSpec.Invariant (fun s => ShopInv s.db) :=
-  Check.Service.ofApp_invariant (writes config) (Web.router config settings) initDb requests
+  Check.Service.ofApp_invariant (writes config) (Web.router config) initDb requests
     observe scenario outside answers hinit (writes_preserves config)
 
 end Shop

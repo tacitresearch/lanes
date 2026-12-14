@@ -1,0 +1,93 @@
+import Lanes.Proofs
+import Shop.Web
+
+/-! The shop's router: no two routes answer one request, and a webhook command is issued only for
+a request Stripe signed. -/
+
+namespace Shop.Web
+
+open Lanes Lanes.Db Lanes.Http
+
+/-- **No two routes answer one request or share a name, and the sub-router's name is its own**:
+what a server checks before it starts, proved, so a route or a sub-router copied under a name
+already there does not build. -/
+theorem router_routesDisjoint (config : Config) : (router config).routesDisjoint = true := rfl
+
+/-- Whether Stripe signed `req`: its `Stripe-Signature` names a time within `tolerance_s` of
+when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body
+with the endpoint's secret. -/
+def Signed (config : Config) (req : Request) : Prop :=
+  ∃ t signatures,
+    Stripe.signatures? ((req.header? "stripe-signature").getD "") = some (t, signatures) ∧
+    req.arrived_ms / 1000 ≤ t + config.tolerance_s ∧ t ≤ req.arrived_ms / 1000 + config.tolerance_s ∧
+    ∃ s ∈ signatures, s.toUTF8 = (Stripe.signature config.webhookSecret t req.body).toUTF8
+
+/-- What `Stripe.verified` accepts is signed: a time within the tolerance, and a signature that
+is the HMAC of the body at that time. -/
+theorem verified_signed {secret : Secret} {tolerance_s now_s : Nat} {header : String}
+    {body : ByteArray} (h : Stripe.verified secret tolerance_s now_s header body = true) :
+    ∃ t signatures, Stripe.signatures? header = some (t, signatures) ∧
+      now_s ≤ t + tolerance_s ∧ t ≤ now_s + tolerance_s ∧
+      ∃ s ∈ signatures, s.toUTF8 = (Stripe.signature secret t body).toUTF8 := by
+  unfold Stripe.verified at h
+  split at h
+  · next t signatures hsig =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, Bytes.same_iff] at h
+    obtain ⟨⟨hlo, hhi⟩, s, hs, heq⟩ := h
+    exact ⟨t, signatures, hsig, hlo, hhi, s, hs, heq.symm⟩
+  · cases h
+
+/-- The commands a request may issue: an order placed (its key guards it), and a webhook only
+when Stripe signed the request. -/
+def SignedHooks (config : Config) (req : Request) : {β : Type} → Cmd β → Prop
+  | _, .place .. => True
+  | _, .webhook _ => Signed config req
+
+/-- A webhook request read as an event was signed. -/
+theorem webhookEvent_signed {config : Config} {req : Request} {w : Webhook}
+    (h : webhookEvent config req = .event w) : Signed config req := by
+  by_cases hv : Stripe.verified config.webhookSecret config.tolerance_s (req.arrived_ms / 1000)
+    ((req.header? "stripe-signature").getD "") req.body = true
+  · exact verified_signed hv
+  · simp [webhookEvent, hv] at h
+
+/-- **A webhook is acted on only when Stripe signed it.** Whatever the request, every webhook
+command the router issues for it is of a request whose `Stripe-Signature` verifies with the
+endpoint's secret, signed within `tolerance_s` of when it arrived: a request not so signed is
+answered without changing an order. -/
+theorem router_webhook_signed (config : Config) (req : Request) :
+    RouteM.CommandsHold (SignedHooks config req) ((router config).decide req) := by
+  refine Router.commands_allowed _ req _ fun ep hmem eff hrun => ?_
+  rw [Router.normalizeReq_strict (router config) req] at hrun
+  -- A `HEAD` is tried as a `GET`: the same headers, body and time.
+  obtain ⟨r, hr, hrun⟩ : ∃ r : Request, (Signed config r → Signed config req) ∧
+      ep.run (router config).proxy r = some eff := by
+    rcases hrun with h | ⟨_, h⟩
+    · exact ⟨req, id, h⟩
+    · exact ⟨{ req with method := .get }, id, h⟩
+  revert hrun
+  refine Router.forall_mem_of (P := fun ep => ep.run _ r = some eff → _)
+    (fun sub hsub ep hep hrun => ?_) ep hmem
+  simp only [List.mem_singleton] at hsub
+  subst hsub
+  obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
+  refine SubRouter.mountEndpoint_commandsHold_ctx _ e _ hrun fun _ fn auth' _ _ hm => ?_
+  simp only [subRouter, List.mem_cons, List.not_mem_nil, or_false] at he
+  rcases he with rfl | rfl | rfl
+  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
+    dsimp only
+    split
+    · exact HandlerM.commandsHold_pure _
+    · exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd trivial)
+        fun _ => HandlerM.commandsHold_pure _
+  · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
+    dsimp only
+    split
+    · next w hw =>
+      exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
+        fun _ => HandlerM.commandsHold_pure _
+    · exact HandlerM.commandsHold_pure _
+    · exact HandlerM.commandsHold_pure _
+
+end Shop.Web
