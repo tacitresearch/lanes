@@ -13,7 +13,7 @@ lake build --wfail                                     # library, proofs (and th
 lake test                                              # loopback, Memory & SQLite, DbM model checks, Find.Db
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080                         # in-memory quick start
-[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
 DATABASE_URL=sqlite:rookery.db lake exe rookery 8080   # on SQLite, with the secrets of .env
 ```
 

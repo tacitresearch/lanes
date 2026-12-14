@@ -1,2 +1,6 @@
 /.lake
 /.env
+/dist
+*.db
+*.db-wal
+*.db-shm

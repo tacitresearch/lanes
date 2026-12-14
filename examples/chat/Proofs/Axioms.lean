@@ -1,3 +1,4 @@
+import Proofs.Checked
 import Proofs.Service
 import Proofs.Web
 

@@ -100,7 +100,7 @@ import LanesTests.TimerQueue
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
-"Build and checks", says how long they take). `lanesTest fast` runs all but the live tier, as
+"Build & Checks", says how long they take). `lanesTest fast` runs all but the live tier, as
 `lanesTest pure` and `lanesTest impure` do between them, and `lanesTest live` only the live
 tier, the one worth repeating. `--json` prints the results as JSON (`lake test -- --json`). The larger
 model checks are a separate binary, `lanesCheck`, because their results are computed when the

@@ -8,17 +8,17 @@ lake exe check find
 lake exe lanes dev
 lake exe lanes routes
 lake exe rookery --memory 8080
-[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
 DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
 lake exe rookery --env-example > .env.example
-python3 ../../scripts/app_mutants.py rookery
 ```
 
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
-finishing, and `app_mutants.py rookery` after changing a command, a guard or a theorem: each line
-it mutates is an exact source line, so a line edited needs its entry updated.
+finishing, and from the repository's root `python3 scripts/app_mutants.py rookery --jobs 4` after
+changing a command, a guard or a theorem: each line it mutates is an exact source line, so a line
+edited needs its entry updated.
 
 Each file has one place: limits and settings in `Rookery/Config.lean`, tables and their value
 types (`Name`, `Body`, `PasswordHash`, and the ids `PostId`, `Seq`, `SessionId`, `Generation`) in

@@ -24,9 +24,12 @@ when the committed file is not what the built binary prints.
 | Feature | Where to see it |
 | --- | --- |
 | Store-less site, AEAD cookie session state (`Auth.Box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
-| `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
+| `lanes_data schema`, startup catalog check | `counter`, `chat`, `shelf`, `payments`, `rookery` |
+| `live table` | `counter`, `chat`, `rookery` |
+| `Enum` (every value of a sum type, `Enum.all`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
-| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL (chat's `Chat.migration_0002_keeps` speaks of the migrated rows only, not composed with its headline through `App.Writes.invariant_sql_after_migration`) | `counter`, `chat`, `payments`, `rookery` |
+| Typed migrations: Day 1 pinned with `Db.Migration.ofOps` and literal tables, checked against the schema by `Testing.migrationsDeclare` | `counter`, `chat`, `shelf`, `payments`, `rookery` |
+| A Day-2 migration (`Migration.addColumn`, `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL (`Chat.migration_0002_keeps` speaks of the migrated rows only, not composed with its headline through `App.Writes.invariant_sql_after_migration`) | `chat` |
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Writes.always` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |
@@ -34,11 +37,11 @@ when the committed file is not what the built binary prints.
 | Idempotency keys across restarts with payload-mismatch rejection (`Lanes.Db.IdempotencyKeys.once`) | `payments`, `rookery` |
 | Lazy retry-memoized sequence row IDs (`DbM.freshId`, `Postgres.Sql.Sequence`) | `rookery` |
 | External service models (timeouts with `unknown` outcome, idempotency keys, webhooks; `Lanes/Outside/`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
-| Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `rookery` |
+| Mounted `Http.SubRouter`s, `Lanes.Html` SSR templates, progressive enhancement | `site`, `counter`, `chat`, `shelf`, `payments`, `rookery` |
 | Forms as the `Form` component (`csrf={.token t r.csrf}` under a session, `csrf={.originOnly}` without one) | `site`, `counter`, `chat`, `shelf`, `rookery` |
 | An htmx write (`<Form … htmx>`, `Hx.Head`, `Hx.script`; `scripts/htmx_browser_test.py`) | `counter`, `chat` |
-| A refused form answered `422` with its error beside the field (`Form.run`, `Form.fieldError`, `Response.view`) | `chat` |
-| Queries that cannot abort (`QueryM S Empty`, `HandlerM.total`, `HandlerM.liveTotal`) | `counter`, `chat` |
+| A refused form answered `422` with its error beside the field (`Form.run`, `Form.fieldError`, `Response.view`) | `chat`, `rookery` |
+| Queries that cannot abort (`QueryM S Empty`, `HandlerM.total`, `HandlerM.liveTotal`) | `counter`, `chat`, `shelf`, `payments`, `rookery` |
 | Row-backed sessions & login windows (`Auth.Rows`), Argon2id passwords, bearer API & rate limits | `rookery` |
 | OAuth 2.0 / OpenID Connect sign-in, S3 presigned POST/GET uploads, & in-route `HandlerM.call` | `shelf` |
 | WebSocket route (`Http.Endpoint.ws`: `onConnect`, `onMessage` through the same commands, `watch`; `docs/LIVE.md`) | no example: `feedRouter` in `LanesTests/WebSocket.lean` |
@@ -65,8 +68,9 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
 - **Test a front end as a session, by its routes:** `Http.Loopback.session` runs requests in order,
   each `Http.Loopback.fetch` on the state the ones before left, so a request added names its answer
   and renumbers nothing; make each request from its route (`Http.Route.request`,
-  `Http.Static.Asset.request`) so a renamed route keeps the tests right, and read answers with
-  `Testing.text`, `Testing.shows` and `Testing.between` (`examples/counter/Tests/Main.lean`).
+  `Http.Static.Asset.request`) so a renamed route keeps the tests right, and read a page by its
+  elements with `Testing.page` (`p.byId`, `p.formFor?`, `p.missingTargets`; `docs/FORMS.md`), and
+  the text a person reads with `Testing.shows` (`examples/counter/Tests/Main.lean`).
 - **Prove router facts without naming endpoints:** `SubRouter.csrf_of_mem_mount` for CSRF and
   `Router.methodNotAllowed_405` for `405`, whose premises are computed from the router
   (`Counter.Web.router_enforces_csrf`, `Counter.Web.router_405_on_wrong_method`), so adding a route
