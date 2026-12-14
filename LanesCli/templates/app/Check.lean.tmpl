@@ -170,7 +170,8 @@ def inMemory : IO (List (String × Bool)) := do
         headers := [("cookie", subCookie)] }
       (fun es => es.any (·.event == some "changed"))
       (timeout_ms := 5000) (onEvent := fun e => do
-        if e.event == some "watching" && !(← wrote.get) then
+        let already ← wrote.get
+        if e.event == some "watching" && !already then
           wrote.set true
           let r ← Http.Client.fetch port (postIncrement [("hx-request", "true")])
           r1Ref.set r)
@@ -237,6 +238,8 @@ def inMemory : IO (List (String × Bool)) := do
   finally
     for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
       if ← System.FilePath.pathExists p then IO.FS.removeFile p
+  let memOk ← appRunMemOk.get
+  let sqOk ← appRunSqOk.get
   return [
     ("{{name}}: App.publicOrigin is the environment's, else follows the port argument, and refuses port 0 and an argument after the port",
       originOf (baseEnv none) ["--memory", "9000"] == some testOrigin
@@ -251,7 +254,7 @@ def inMemory : IO (List (String × Bool)) := do
         && (App.publicOrigin App.serverConfig (baseEnv none) ["--memroy", "8080"]
           matches .error "invalid port '--memroy' (must be 0..65535)")),
     ("{{name}}: App.run serves --memory and sqlite:, and refuses missing store / bad port / an argument after the port",
-      memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
+      memExit == 0 && memOk && sqExit == 0 && sqOk
         && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2
         && appRunBadPortNoStore == 2),
     ("{{name}}: memory Site.serve increments to 2 and aborts third with 422",
@@ -381,7 +384,8 @@ def onPostgres : IO (List (String × Bool)) :=
               headers := [("cookie", cookiePair)] }
             (fun es => es.any (·.event == some "changed"))
             (timeout_ms := 5000) (onEvent := fun e => do
-              if e.event == some "watching" && !(← wrote.get) then
+              let already ← wrote.get
+              if e.event == some "watching" && !already then
                 wrote.set true
                 discard <| Http.Client.fetch srvA.port postIncrement)
         let afterB ← Http.Client.fetch srvB.port getHome
