@@ -1,115 +1,66 @@
+import Shelf.Migrations
 import Shelf.Web
 import Lanes.Services.Oidc
 
 /-!
-What `shelf` reads from its environment and builds from it at one public origin (`Setup`,
-`Setup.boot`), and the thin IO adapter for `Shelf`: performs S3 `HEAD` and OAuth token-exchange
-calls for `ShelfCall`.
+The shelf served: what `main` builds from its `Setup` at a public origin (`Setup.settings`,
+`Setup.signIn`), what it runs (`Serve.app`), and the calls its routes make, performed
+(`performCall`): the store's `HEAD` and the sign-in's token exchange.
 -/
 
 namespace Shelf
 
-open Lanes Lanes.Http
+open Lanes Lanes.Http Web
 
-/-- A provider the environment configures: its name as a path segment, and its client's id and
-secret. -/
-structure Configured where
-  provider : OAuth.Provider
-  name : Http.Slug
-  id : String
-  secret : Secret
+/-- The routes' settings at `origin`. -/
+def Setup.settings (s : Setup) (origin : String) : Settings :=
+  { keys := .of s.sessionKey, origin, bucket := s.bucket, creds := s.creds
+    providers := s.providers.map (·.name) }
 
-/-- What `shelf` reads from its environment at start. -/
-structure Setup where
-  env : App.EnvConfig
-  sessionKey : Hmac.Key
-  oauthKey : Hmac.Key
-  bucket : S3.Bucket
-  creds : SigV4.Credentials
-  providers : List Configured
+/-- The sign-in at `origin`: each provider redirects to its callback there, and the cookie that
+binds a sign-in to its browser is `Secure` when the origin is HTTPS. -/
+def Setup.signIn (s : Setup) (origin : String) : OAuth.SignIn.Config :=
+  { providers := s.providers.map fun p =>
+      (p.provider, { id := p.clientId, secret := p.secret
+                     redirect := origin ++ Routes.callback.link p.name })
+    key := s.oauthKey
+    secure := (s.settings origin).secure }
 
-open Environment in
-/-- The provider `p` when `<var>_CLIENT_ID` and `<var>_CLIENT_SECRET` are set, `none` when neither
-is. One without the other is a problem (`pairOrNeither`), and so is a provider whose name is no
-path segment, which no sign-in route could serve: a name in the code, not the environment. -/
-def client? (p : OAuth.Provider) (var : String) : Environment.Reader (Option Configured) := do
-  let id ← opt s!"{var}_CLIENT_ID" (doc := s!"Optional {p.name} OAuth client ID.")
-  let secret ← secret? s!"{var}_CLIENT_SECRET" (doc := s!"Optional {p.name} OAuth client secret.")
-  match ← pairOrNeither (s!"{var}_CLIENT_ID", id) (s!"{var}_CLIENT_SECRET", secret),
-      Http.Slug.ofString? p.name with
-  | some (id, secret), some name => return some { provider := p, name, id, secret }
-  | some _, none =>
-    check false s!"{var}_CLIENT_ID" s!"the provider's name {p.name} is no path segment"
-    return none
-  | none, _ => return none
-
-open Environment in
-/-- The reader of `Setup`: `describe setup` lists the variables. -/
-def setup : Environment.Reader Setup := do
-  let env ← App.envReader .store
-  let sessionKey ← key "SHELF_SESSION_KEY"
-    (doc := "Signing key for session cookies and CSRF tokens: at least 32 bytes of text.")
-  let oauthKey ← key "SHELF_OAUTH_KEY"
-    (doc := "Signing key for OAuth callback state cookies: at least 32 bytes of text.")
-  distinct [("SHELF_SESSION_KEY", some sessionKey.bytes), ("SHELF_OAUTH_KEY", some oauthKey.bytes)]
-  return {
-    env, sessionKey, oauthKey
-    bucket := {
-      name := (← get "S3_BUCKET" "shelf" (doc := "S3 bucket name for uploaded files."))
-      region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))
-      endpoint := { host := (← get "S3_HOST" "s3.us-east-1.amazonaws.com" (doc := "S3 endpoint host.")) } }
-    creds := {
-      accessKeyId := (← get "AWS_ACCESS_KEY_ID" "dev" (doc := "S3 access key ID."))
-      secretAccessKey := (← secret "AWS_SECRET_ACCESS_KEY" (doc := "S3 secret access key.")) }
-    providers := [← client? Oidc.Google.provider "GOOGLE", ← client? Oidc.GitHub.provider "GITHUB"].filterMap id }
-
-/-- The providers the environment configures, each redirecting to its callback at `origin`. -/
-def configuredProviders (origin : String) (s : Setup) : List (OAuth.Provider × OAuth.Client) :=
-  s.providers.map fun c =>
-    (c.provider, { id := c.id, secret := c.secret
-                   redirect := origin ++ (OAuth.callbackRoute Routes.signInAt).link c.name })
-
-/-- What `main` starts from: the sign-in and the settings of one public origin. -/
-structure Boot where
-  settings : Settings
-  signIn : OAuth.SignIn.Config
-
-/-- The settings and the sign-in of a `shelf` started with `args` as `server`: every part that
-names the origin (the providers' redirect URLs, the cookies' `Secure`, `Settings.origin`) has the
-one `App.publicOrigin` gives. `main` hands `App.run` this `server`, this `Setup.env` and these
-`args`, so `App.run` serves at that origin: a port set in `server` moves both. -/
-def Setup.boot (s : Setup) (server : Http.ServerConfig) (args : List String) : Except String Boot :=
-  match App.publicOrigin server s.env args with
-  | .error why => .error why
-  | .ok origin =>
-    let providers := configuredProviders origin s
-    .ok { settings :=
-            { keys := .of s.sessionKey
-              origin
-              bucket := s.bucket
-              creds := s.creds
-              providers := s.providers.map (·.name) }
-          signIn := { providers, key := s.oauthKey, secure := Http.Origin.isSecure origin } }
-
-/-- Whether the store holds `file`, and its size: `unknown` when the store gave no answer, or one
-that says neither. -/
-def head (s : Settings) (file : Int64) (deadline_ms : Nat) : IO (Rpc.Reply ShelfReply) := do
-  let some key := S3.Key.of? (s.objectKey file)
-    | return .answer (.headObject none)
-  let answer ← try (S3.exchange s.bucket s.creds (.head key) { timeout_ms := deadline_ms }).block
+/-- What the store answers when asked whether it holds `file`: its size, that it does not, or
+`unknown` when it gave no answer within `deadline_ms` (a thrown error is no answer) or one that
+says neither, such as a size no column holds. -/
+def head (s : Setup) (file : FileId) (deadline_ms : Nat) : IO (Rpc.Reply ShelfReply) := do
+  let answer ← try (S3.exchange s.bucket s.creds (.head (objectKey file)) { timeout_ms := deadline_ms }).block
     catch _ => pure none
   match answer with
-  | some (.found info) => return .answer (.headObject (some info.size))
-  | some .missing => return .answer (.headObject none)
+  | some (.found info) =>
+    if h : info.size < 2 ^ 63 then return .answer (.head (.stored ⟨info.size, h⟩))
+    else return .unknown
+  | some .missing => return .answer (.head .missing)
   | _ => return .unknown
 
-def performCall (s : Settings) (signIn : OAuth.SignIn)
+/-- Each call of the shelf's routes, performed once within `deadline_ms`. -/
+def performCall (s : Setup) (signIn : OAuth.SignIn)
     (req : ShelfCall) (deadline_ms : Nat) : IO (Rpc.Reply ShelfReply) := do
   match req with
-  | .headObject file => head s file deadline_ms
+  | .head file => head s file deadline_ms
   | .oauth c =>
     match ← signIn.performCall c deadline_ms with
     | .answer r => return .answer (.oauth r)
     | .unknown => return .unknown
+
+/-- The shelf as `App.run` serves it, its sign-in started (`signIn`), with no database driver
+(`Main` adds them): one `Config`, the setup's, for its writes and its router. The sign-in's
+routes and its calls are the started sign-in's, one config with its redirects; the router's
+other settings are at the origin `App.run` gives it, which `main` started the sign-in at
+(`App.publicOrigin` of the same server, environment and arguments). -/
+def Serve.app (s : Setup) (signIn : OAuth.SignIn) :
+    App.Config ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
+  { name := "shelf"
+    migrations
+    writes := writes s.config
+    router := fun origin => router s.config (s.settings origin) signIn.config
+    call := performCall s signIn
+    env := some s.env }
 
 end Shelf
