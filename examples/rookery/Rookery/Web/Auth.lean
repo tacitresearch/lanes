@@ -22,10 +22,6 @@ def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 /-- The flash notices' cookie, `Secure` when the origin is. -/
 def Settings.flash (s : Settings) : Flash.Config := { secure := s.secure }
 
-/-- The session cookie's name: `__Host-` when served over `https:`, so that a sibling subdomain
-cannot set it (`hostCookie`). -/
-def Settings.sessionCookie (s : Settings) : String := hostCookie "rookery_session" s.secure
-
 namespace Routes
 
 /-- Where a page of a feed starts, in the query string: `?before_s=…&before_id=…`, the
@@ -114,25 +110,20 @@ def sessionBox : Auth.Box SessionClaim := ⟨{ name := "rookery-session" }⟩
 /-- API tokens. -/
 def apiBox : Auth.Box BotClaim := ⟨{ name := "rookery-api" }⟩
 
-/-- The session cookie of `claim`, made at `at_s` and lasting as long as the session may
-(`Config.session_s`); `none` past `Auth.box_max`, which a claim of a number and a name of at most
-twenty letters never reaches. -/
-def sessionCookie (s : Settings) (claim : SessionClaim) (at_s : Nat) : Option Cookie :=
-  (sessionBox.box s.keys (at_s + s.config.session_s) claim).map fun value =>
-    { name := s.sessionCookie, value, secure := s.secure, sameSite := .lax }
+/-- The session cookie: `__Host-` when served over `https:`, so that a sibling subdomain cannot
+set it. One is made lasting as long as the session may (`Config.session_s`); a claim of a number
+and a name of at most twenty letters never passes `Auth.box_max`. -/
+def Settings.session (s : Settings) : SealedCookie SessionClaim :=
+  { box := sessionBox, name := "rookery_session", secure := s.secure }
 
 /-- The API token of `claim`, made at `at_s` (`Config.apiToken_s`). -/
 def apiToken (s : Settings) (claim : BotClaim) (at_s : Nat) : Option String :=
   apiBox.box s.keys (at_s + s.config.apiToken_s) claim
 
-/-- The cookie that clears the session cookie. -/
-def clearSession (s : Settings) : Cookie :=
-  { name := s.sessionCookie, value := "", secure := s.secure, sameSite := .lax }
-
 /-- The answer to a request whose session ended after its cookie was sealed: to the log-in page,
 with the cookie cleared. -/
 def sessionGone (r : Request) (s : Settings) : Http.Response :=
-  (Response.redirectFor r Routes.login ()).clearCookie (clearSession s)
+  (Response.redirectFor r Routes.login ()).setCookie s.session.clear
 
 /-- What a session cookie carries once it opens: the member and the session it names, and when
 the request arrived, which the session's row is read at. -/
@@ -166,7 +157,7 @@ logged out everywhere. -/
 def browserAuth (s : Settings) :
     AuthScheme RookeryDb BrowserUser RookeryError SessionCred where
   verify now_s req :=
-    (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>
+    (s.session.read s.keys now_s req).map fun c =>
       let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
       { cred := { user, at_s := Int64.ofNat now_s }, source := .cookie c.key }
   resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim

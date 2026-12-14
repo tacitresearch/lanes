@@ -228,10 +228,8 @@ def onSqlite : IO (List (String × Bool)) := do
     IO.FS.removeDirAll dir
 
 def onPostgres : IO (List (String × Bool)) :=
-  Postgres.Testing.withServer "chat on PostgreSQL" fun client => do
+  Postgres.Testing.withReset "chat on PostgreSQL" ChatDb.schema app.migrations fun client => do
     let pgMigrations := Db.Migration.postgresFiles app.migrations
-    let errors ← (Postgres.Database.once client (Postgres.reset ChatDb.schema (pgMigrations.map (·.1)))).block
-    unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
     let startInstance : IO (Option (UInt16 × Std.Async.Async Unit)) := do
       let db ← Postgres.Database.open
         { pool := ← Postgres.Pool.new client, migrations := pgMigrations

@@ -4,14 +4,13 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Auth.Token
-public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.SealedCookie
 
 /-!
 Encrypted-cookie flash messages for Post-Redirect-Get flows: one short-lived notice carried across
-a redirect without server-side session storage, sealed with `Auth.Box`. `Flash.decode_encode`
-(`Lanes/Web/Http/FlashSound.lean`) proves a flash set by the server reads back identically before
-expiry, and `Flash.decode_encode_expired` that it is refused afterwards.
+a redirect without server-side session storage, a `SealedCookie` of its text. That a notice set
+reads back identically before expiry, and is refused afterwards, is `SealedCookie.read_make` and
+`SealedCookie.read_make_expired` of `Flash.Config.sealed`.
 -/
 
 @[expose] public section
@@ -28,36 +27,26 @@ structure Config where
 /-- A flash notice's tokens: its text, sealed for its own purpose. -/
 def box : Auth.Box String := ⟨{ name := "lanes-flash" }⟩
 
-def cookieName (cfg : Config) : String :=
-  hostCookie cfg.cookie cfg.secure
+/-- The flash cookie, a `SealedCookie` of the notice's text. -/
+def Config.sealed (cfg : Config) : SealedCookie String :=
+  { box, name := cfg.cookie, secure := cfg.secure }
 
-/-- The token of a notice set at `at_s`; `none` when it would pass `Auth.box_max` bytes. -/
-def encode (keys : Auth.Keys) (cfg : Config) (at_s : Nat) (message : String)
-    (scope : String := "") : Option String :=
-  box.box keys (at_s + cfg.ttl_s) message scope
-
-def decode (keys : Auth.Keys) (now_s : Nat) (token : String) (scope : String := "") :
-    Option String :=
-  box.unbox? keys now_s token scope
-
-def cookie (cfg : Config) (value : String) : Cookie :=
-  { name := cookieName cfg, value, maxAge_s := some cfg.ttl_s, httpOnly := true,
-    secure := cfg.secure, sameSite := .lax }
+def cookieName (cfg : Config) : String := cfg.sealed.cookieName
 
 /-- `response` with an encrypted, authenticated flash notice; `none` when the notice's token would
 pass `Auth.box_max` bytes, which a browser would not keep (JSON escaping can make a message's
 token up to six times its length), so the caller chooses what to answer without it. -/
 def set (keys : Auth.Keys) (cfg : Config) (at_s : Nat) (message : String) (response : Response)
     (scope : String := "") : Option Response :=
-  (encode keys cfg at_s message scope).map (response.setCookie <| cookie cfg ·)
+  (cfg.sealed.make keys at_s cfg.ttl_s message scope).map response.setCookie
 
 /-- Clear any flash cookie on `response`. -/
 def clear (cfg : Config) (response : Response) : Response :=
-  response.clearCookie (cookie cfg "")
+  response.setCookie cfg.sealed.clear
 
 /-- Read and verify the flash notice carried by `request` at `now_s`. -/
 def read (keys : Auth.Keys) (cfg : Config) (now_s : Nat) (request : Request)
     (scope : String := "") : Option String :=
-  (request.cookie? (cookieName cfg)).bind (decode keys now_s · scope)
+  cfg.sealed.read keys now_s request scope
 
 end Lanes.Http.Flash

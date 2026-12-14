@@ -26,7 +26,7 @@ def flashOf (r : Http.Response) : Option String := setCookie (some r) settings.f
 /-- A page of `route` as ann's browser asks it, with the flash cookie `flash` when given. -/
 def annPage {α β : Type} (route : Route α β) (a : α) (b : β) (flash : Option String := none)
     (arrived_ms : Nat := 0) : Http.Request :=
-  let cookies := (settings.sessionCookie, cookieOf ann 7) ::
+  let cookies := (settings.session.cookieName, cookieOf ann 7) ::
     (flash.map fun f => (settings.flash.cookie, f)).toList
   { route.request a b [("origin", origin), ("cookie", Http.cookieHeader cookies)] with arrived_ms }
 
@@ -144,12 +144,12 @@ def signUpToApi : List (String × Bool) :=
     let short ← fetch (formPost Routes.signUp [("name", "cyd"), ("password", "short")])
     let taken ← fetch (formPost Routes.signUp [("name", "bob"), ("password", "bob password")])
     let loggedIn ← fetch (formPost Routes.logIn [("name", "bob"), ("password", "bob password")])
-    let bobCookie := setCookie (some loggedIn) settings.sessionCookie
+    let bobCookie := setCookie (some loggedIn) settings.session.cookieName
     let home ← fetch (request Routes.home () none bobCookie)
     let csrf := (formField home Routes.token "csrf").getD ""
     let made ← fetch (formPost Routes.token [("csrf", csrf)] bobCookie)
     let shown ← fetch { request Routes.home () none with headers := [("origin", origin), ("cookie",
-      Http.cookieHeader [(settings.sessionCookie, bobCookie.getD ""),
+      Http.cookieHeader [(settings.session.cookieName, bobCookie.getD ""),
         (settings.flash.cookie, (flashOf made).getD "")])] }
     let token := ((Lanes.Testing.between (some shown) "Authorization: Bearer " "<").getD "")
     let p1 ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
@@ -287,7 +287,7 @@ def profiles : List (String × Bool) :=
       ("loopback: a follow of no account is shown again (422), why beside the name, the name kept",
         followNobody.status == 422 && page followNobody fun p =>
           errorOf p Routes.follow == some "No such account."
-            && ((p.formFor? Routes.follow ()).bind (fieldIn · "name")) == some "zed"),
+            && ((p.formFor? Routes.follow ()).bind (·.field? "name")) == some "zed"),
       ("loopback: following oneself is refused (422) on one's own profile, why its notice",
         followSelf.status == 422 && page followSelf fun p =>
           noticeOf p == some "Your timeline has your own posts already.") ] ++ followLimit
@@ -295,7 +295,7 @@ def profiles : List (String × Bool) :=
 /-- A session logged out is logged out on every route, its cookie kept or not. -/
 def loggingOut : List (String × Bool) :=
   let lb := mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)
-  let formToken (p : Page) (route : Route Unit) := (p.formFor? route ()).bind (fieldIn · "csrf")
+  let formToken (p : Page) (route : Route Unit) := (p.formFor? route ()).bind (·.field? "csrf")
   lb.session do
     let loginIn ← fetch (annPage Routes.login () ())
     let out ← fetch (asAnn Routes.logOut [])
@@ -339,8 +339,8 @@ def passwords : List (String × Bool) :=
     ("loopback: a wrong password is shown again (422), why beside the log-in form's password",
       wrong.status == 422 && page wrong fun p => errorOf p Routes.logIn == some "Wrong name or password."),
     ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
-      { settings with origin := "https://rookery.example" }.sessionCookie == "__Host-rookery_session"
-        && settings.sessionCookie == "rookery_session"),
+      { settings with origin := "https://rookery.example" }.session.cookieName == "__Host-rookery_session"
+        && settings.session.cookieName == "rookery_session"),
     ("argon2id: the check verifies a right password", check settings salt salt_size "longenough" (some stored) == .right stored none),
     ("argon2id: the check refuses a wrong password",
       check settings salt salt_size "wrong one" (some stored) == .wrong (some stored)),

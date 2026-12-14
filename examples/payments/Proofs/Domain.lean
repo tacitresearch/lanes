@@ -83,52 +83,36 @@ theorem first_keeps :
   simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl | rfl <;> decide
 
-/-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` on the database the
-first commit left (`db'`) returns the recorded answer without mutating it. Only that immediate
-replay is covered: a replay after other commits, even with the key's row unchanged, is not. -/
+/-- **Replaying `placeOrder` is idempotent**: after `placeOrder` commits under an idempotency key,
+a replay under the same key and `(order, amount)` on the database it left commits the same
+answer and leaves that database as it was. Only that immediate replay is covered: a replay
+after other commits, even with the key's row unchanged, is not. -/
 theorem placeOrder_idempotent (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
-    (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
-    (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) := by
-  unfold placeOrder at h ⊢
-  rw [DbM.bind_eq, DbM.run_bind] at h ⊢
-  cases h1 : (placed.once key.val (placeHash order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (.keyPayloadMismatch key)).run m ids i db with
-  | error e => simp [h1] at h
-  | ok res =>
-    rcases res with ⟨added, db₁, i₁⟩
-    simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    have hrep := placed.once_replay key.val (placeHash order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (ShopError.keyPayloadMismatch key) (ShopError.keyPayloadMismatch key) m m' ids ids' i i₁ i₂ h1
-    simp [hrep, DbM.pure_eq, DbM.run]
+    (m m' : Moment) (db : ShopDb) :
+    (placeOrder key order amount).wp (fun r db' =>
+      (placeOrder key order amount).wpTotal (fun r' db'' => r' = r ∧ db'' = db') m' db') m db := by
+  unfold placeOrder
+  rw [DbM.bind_eq, DbM.wp_bind]
+  refine DbM.wp_mono (placed.wp_once_recorded _ _ _ _ m db) fun added db' hrec => ?_
+  rw [DbM.pure_eq, DbM.wp_pure, DbM.bind_eq, DbM.wpTotal_bind]
+  exact DbM.wpTotal_mono (placed.wpTotal_once_recorded hrec _ _ m') fun _ _ ⟨ha, hd⟩ => by
+    subst ha hd; exact ⟨rfl, rfl⟩
 
-/-- Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs
-aborts with `ShopError.keyPayloadMismatch key`. -/
-theorem placeOrder_payload_mismatch (key : IdempotencyKeys.Key) (order order' : OrderId) (amount amount' : Amount)
-    (hne : placeHash order' amount' ≠ placeHash order amount)
-    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
-    (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
-    (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) := by
-  unfold placeOrder at h ⊢
-  rw [DbM.bind_eq, DbM.run_bind] at h ⊢
-  cases h1 : (placed.once key.val (placeHash order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (.keyPayloadMismatch key)).run m ids i db with
-  | error e => simp [h1] at h
-  | ok res =>
-    rcases res with ⟨added, db₁, i₁⟩
-    simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    have hmis := placed.once_mismatch key.val
-      (placeHash order amount) (placeHash order' amount') hne
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order' amount')
-      (ShopError.keyPayloadMismatch key) (ShopError.keyPayloadMismatch key) m m' ids ids' i i₁ i₂ h1
-    simp [hmis]
+/-- **Reusing a key for another order is refused**: after `placeOrder` commits under an
+idempotency key, a `placeOrder` under that key of an `(order', amount')` whose `placeHash`
+differs aborts with `ShopError.keyPayloadMismatch key` on the database it left. -/
+theorem placeOrder_payload_mismatch (key : IdempotencyKeys.Key) (order order' : OrderId)
+    (amount amount' : Amount) (hne : placeHash order' amount' ≠ placeHash order amount)
+    (m m' : Moment) (db : ShopDb) :
+    (placeOrder key order amount).wp (fun _ db' =>
+      (placeOrder key order' amount').wpResult (fun _ _ => False)
+        (· = .keyPayloadMismatch key) m' db') m db := by
+  unfold placeOrder
+  rw [DbM.bind_eq, DbM.wp_bind]
+  refine DbM.wp_mono (placed.wp_once_recorded _ _ _ _ m db) fun _ db' hrec => ?_
+  rw [DbM.pure_eq, DbM.wp_pure, DbM.bind_eq, DbM.wpResult_bind]
+  exact DbM.wpResult_mono (placed.wpResult_once_mismatch hrec hne _ _ m') (fun _ _ h => h.elim)
+    fun _ h => h
 
 /-- Lease-fencing of `onChargeAnswered`: when `charges.finishWith` returns `false` (for example on
 a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying

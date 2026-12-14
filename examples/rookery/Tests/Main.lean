@@ -18,7 +18,7 @@ def liveEmbedded : IO (List (String × Bool)) := do
   finally IO.FS.removeDirAll dir
 
 def livePostgres : IO (List (String × Bool)) :=
-  Postgres.Testing.withServer "rookery on PostgreSQL" Rookery.Live.run
+  Postgres.Testing.withReset "rookery on PostgreSQL" RookeryDb.schema migrations Rookery.Live.run
 
 def findConfig : Config :=
   { config with maxPerWindow := 1, maxFailures := 1 }

@@ -69,16 +69,14 @@ def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject
 so a cookie neither shows nor names a member it was not made for. -/
 def sessionBox : Auth.Box Member := ⟨{ name := "shelf-session" }⟩
 
-/-- The session cookie's name: `__Host-` before it over HTTPS, so no subdomain sets it. -/
-def Settings.cookieName (s : Settings) : String := hostCookie "shelf-session" s.secure
-
-/-- The session's cookie carrying `value`, sent on the shelf's own navigations (`SameSite=Lax`). -/
-def cookie (s : Settings) (value : String) : Cookie :=
-  { name := s.cookieName, value, secure := s.secure, sameSite := .lax }
+/-- The session's cookie: `__Host-` over HTTPS, so no subdomain sets it, and sent on the shelf's
+own navigations (`SameSite=Lax`). -/
+def Settings.session (s : Settings) : Http.SealedCookie Member :=
+  { box := sessionBox, name := "shelf-session", secure := s.secure }
 
 /-- The member a request's session cookie seals, if it is good at `now_s`. -/
 def Settings.session? (s : Settings) (now_s : Nat) (req : Http.Request) : Option Member :=
-  (req.cookie? s.cookieName).bind (sessionBox.unbox? s.keys now_s)
+  s.session.read s.keys now_s req
 
 /-- The member of a request's session (`Settings.session?`). A request without one is signed out:
 a write is sent home (`onUnauthenticated`). The router checks each write's CSRF token against the
@@ -298,7 +296,7 @@ def shelfSub (config : Config) (s : Settings) :
         let said := Said.of .deleted (← Http.HandlerM.cmd (.delete r.me.user r.captures))
         return said.response config s r.csrf r.me r.request r.arrived_s,
       .write "signOut" Routes.signOut .required fun r =>
-        return (Http.Response.redirectFor r.request Routes.home ()).clearCookie (cookie s ""),
+        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,
       .static "assets" [stylesheet, uploadScript]
     ]
   }
@@ -311,8 +309,8 @@ def signInSub (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
     (claimState := ShelfCmd.claimOAuthState)
     (formatError := faultPage)
     (onSignedIn := fun _ who ctx => do
-      match sessionBox.box s.keys (ctx.arrived_s + config.session_s) (memberOf who) with
-      | some token => return (Http.Response.redirect (Routes.home.link ())).setCookie (cookie s token)
+      match s.session.make s.keys ctx.arrived_s config.session_s (memberOf who) with
+      | some cookie => return (Http.Response.redirect (Routes.home.link ())).setCookie cookie
       | none => return page (Message "Not signed in" "This identity is too long for a session.") 422)).mapCall
     (A' := ShelfReply) ShelfCall.oauth
     fun

@@ -236,7 +236,7 @@ MUTANTS = [
     ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
      "  keys := some s.keys\n", "  keys := none\n"),
     ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
-     "        return (Http.Response.redirectFor r.request Routes.home ()).clearCookie (cookie s \"\"),",
+     "        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,",
      "        return Http.Response.redirectFor r.request Routes.home (),"),
     ("shelf member: two providers' members of one subject are one", "examples/shelf/Shelf/Web.lean",
      "def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject",
@@ -462,7 +462,7 @@ MUTANTS = [
     ("rookery api: another action under a number used is answered as the first", "examples/rookery/Rookery/Domain/Txns.lean",
      "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
     ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
-     "    (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>",
+     "    (s.session.read s.keys now_s req).map fun c =>",
      "    ((none : Option SessionClaim)).map fun c =>"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
@@ -554,11 +554,11 @@ MUTANTS = [
      "  writePrefsCookie s now_s next (back.redirect request)",
      "  (fun _ r => r) (writePrefsCookie s now_s next) (back.redirect request)"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  match prefsBox.box s.keys (now_s + prefsTtl_s) prefs with",
-     "  match (none : Option String) with"),
+     "  match s.prefs.make s.keys now_s prefsTtl_s prefs with",
+     "  match (none : Option Http.Cookie) with"),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
-     "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
-     "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+     "  (s.prefs.read s.keys now_s req).getD {}",
+     "  ((none : Option SessionPrefs)).getD {}"),
     ("site router: a post from another origin is let through", "examples/site/Site/Web.lean",
      "  auth := { origin := some s.origin }",
      "  auth := { origin := some s.origin, customCheckCsrf := some fun _ _ => true }"),
@@ -623,7 +623,7 @@ TESTED = {
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
     "site theme: the preferences are never sealed":
-        "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
+        "that `Settings.prefs` makes a cookie is the size of `SessionPrefs`' JSON text, which the "
         "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",
 }
 

@@ -22,8 +22,8 @@ def settings : Web.Settings := { keys := .of testKey, origin := testOrigin }
 
 /-- The `cookie` header that sends back the preference cookie `r` set, if it set one. -/
 def prefsCookie (r : Http.Response) : Option (String × String) :=
-  (Testing.setCookie (some r) (Web.prefsCookieName false)).map fun token =>
-    ("cookie", s!"{Web.prefsCookieName false}={token}")
+  (Testing.setCookie (some r) settings.prefs.cookieName).map fun token =>
+    ("cookie", s!"{settings.prefs.cookieName}={token}")
 
 /-- `token` with its last character changed: a cookie the site did not seal. -/
 def tampered (token : String) : String :=

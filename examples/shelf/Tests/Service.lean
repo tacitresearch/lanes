@@ -47,7 +47,7 @@ def bob : Member := Member.of "https://issuer.test" "bob"
 /-- The headers of a request from the shelf's page by `who`, signed in: the session's cookie and
 the shelf's origin. -/
 def as (who : Member) (from_ : String := testOrigin) : List (String × String) :=
-  [("cookie", s!"{settings.cookieName}={(sessionBox.box keys 4_000_000_000 who).getD ""}"),
+  [("cookie", s!"{settings.session.cookieName}={(sessionBox.box keys 4_000_000_000 who).getD ""}"),
    ("origin", from_)]
 
 /-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s CSRF token. -/

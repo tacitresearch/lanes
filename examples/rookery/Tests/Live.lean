@@ -77,11 +77,9 @@ def signUp (b : Browser) (name password : String) (bot := false) : Async Bool :=
 def home (b : Browser) : Async String := do
   return text (← b.send Web.Routes.home () none)
 
-/-- A form of the home page posted to `route`, with the form token that page's form carries. -/
+/-- The home page's form of `route` submitted with `fields`, as a browser submits it. -/
 def send (b : Browser) (route : Route Unit) (fields : List (String × String)) : Async String := do
-  let page := Html.parse (← home b)
-  let csrf := (page.bind fun p => (p.formFor? route ()).bind (Rookery.Check.fieldIn · "csrf")).getD ""
-  return text (← b.send route () () (("csrf", csrf) :: fields))
+  return text (← b.submit (← b.send Web.Routes.home () none) route () () fields)
 
 /-- The home page, fetched as `live.js` fetches it again. -/
 def homePage (b : Browser) : IO Http.Response := do
@@ -310,11 +308,9 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
     ("live (sqlite): signup, PRG post, SIGKILL restart preserves data and session",
       s1 && shows p1Text "Posted #" && shows tl2 "persisted in sqlite") ]
 
-/-- Full live HTTP + PostgreSQL 16 test suite on `Site.serve`. -/
+/-- Full live HTTP + PostgreSQL 16 test suite on `Site.serve`, on a database cleared for it
+(`Postgres.Testing.withReset`). -/
 def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let migNames := (Db.Migration.postgresFiles migrations).map (·.1)
-  let errors ← Postgres.Database.once pg (Postgres.reset RookeryDb.schema migNames [{}])
-  unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← startPg pg | return [("live: rookery starts", false)]
   let ann ← browser port
   let bob ← browser port

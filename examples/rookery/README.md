@@ -80,7 +80,7 @@ than the last acted on is refused (`409`).
   `511`) and `timelineQuery` reads up to `maxFollowed` followed accounts so the viewer plus followed
   authors always fit `Column.anyOf`'s `512`-element `Scan.in_max` filter bound.
 - `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
-  `SubRouter`s. `browserSubRouter` has session cookies (`Auth.Box SessionClaim`), each session's
+  `SubRouter`s. `browserSubRouter` has session cookies (a `SealedCookie SessionClaim`), each session's
   row checked on every route; `Request.sameOrigin` on anonymous `/signup` and `/login`, plus the
   session's `Auth.checkForm` token when logged in; forms read by `Form.run`, a refused one shown
   again (`422`) on the page it was on (`Action.next`), with why beside its field or as the page's

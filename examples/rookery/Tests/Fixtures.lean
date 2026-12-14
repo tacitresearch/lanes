@@ -73,7 +73,7 @@ def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
 /-- The session cookie's value for `name`'s session `session`, sealed at `at_s`. -/
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) (s : Web.Settings := settings)
     (kind : Kind := .person) : String :=
-  ((Web.sessionCookie s { session, name, kind } at_s).map (·.value)).getD ""
+  ((s.session.make s.keys at_s s.config.session_s { session, name, kind }).map (·.value)).getD ""
 
 /-- The form token of `name`'s session `session`. -/
 def csrfOf (name : Name) (session : Int64) (kind : Kind := .person) : String :=
@@ -84,14 +84,14 @@ cookie `cookie` when given. -/
 def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Option String := none)
     (headers : List (String × String) := []) (body : String := "") (arrived_ms : Nat := 0)
     (sentFrom : String := origin) : Http.Request :=
-  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
+  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.session.cookieName, c)])]).getD []
   { route.request a b (("origin", sentFrom) :: cookies ++ headers) body.toUTF8 with arrived_ms }
 
 /-- A form posted to `route` as a browser encodes it, from the origin `sentFrom`. -/
 def formPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String := none)
     (headers : List (String × String) := []) (arrived_ms : Nat := 0) (sentFrom : String := origin) :
     Http.Request :=
-  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
+  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.session.cookieName, c)])]).getD []
   { route.formRequest () () fields (("origin", sentFrom) :: cookies ++ headers) with arrived_ms }
 
 /-- A bot's call of `route` under `/api`, with `token` and the JSON body `body`. -/
@@ -122,14 +122,9 @@ open Lanes.Testing.Html in
 def errorIn (form : Element) : Option String :=
   ((Node.elementsAll form.children).find? (·.attr? "class" == some "error")).map (·.text)
 
-open Lanes.Testing.Html in
-/-- The value of the field `name` of a form. -/
-def fieldIn (form : Element) (name : String) : Option String :=
-  ((Node.elementsAll form.children).find? (·.attr? "name" == some name)).bind (·.attr? "value")
-
 /-- The field `name` of the form of `r`'s page that submits to `route`. -/
 def formField (r : Http.Response) (route : Route Unit) (name : String) : Option String :=
   (Lanes.Testing.Html.parse (Lanes.Testing.text r)).bind fun p =>
-    (p.formFor? route ()).bind (fieldIn · name)
+    (p.formFor? route ()).bind (·.field? name)
 
 end Rookery.Check

@@ -374,7 +374,8 @@ def live : Async (List (String × Bool)) := do
     | ["set"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=1; Path=/")] }
     | ["clear"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=; Path=/; Max-Age=0")] }
     | ["notes", "7", "edit"] => return { answer with body := ("edit " ++ text (some answer)).toUTF8 }
-    | ["form"] => return json "<input name=\"csrf\" value=\"t&amp;1\">"
+    | ["form"] => return Response.html ("<form method=\"post\" action=\"/show\">"
+        ++ "<input type=\"hidden\" name=\"csrf\" value=\"t&amp;1\"><input name=\"note\" value=\"n\"></form>")
     | ["go"] => return { Response.redirect "/show" 302 with
         headers := [("location", "/show"), ("set-cookie", "r=1; Path=/")] }
     | ["see"] => return Response.redirect "http://site.test/show"
@@ -394,7 +395,8 @@ def live : Async (List (String × Bool)) := do
   b.forget "s"
   let forgotten ← (b.at port).get ["show"]
   let form ← b.get ["form"]
-  let submitted ← b.submit form ["show"] [("x", "y")]
+  let submitted ← b.submit form (.post (.seg "show") : Route Unit) () () [("x", "y")]
+  let noForm ← b.submit form (.post (.seg "other") : Route Unit) () ()
   let unfollowed ← b.get ["go"]
   let now ← IO.mkRef 0
   let f := { ← Browser.new port "http://site.test" (redirects := 3) with clock := now.get }
@@ -434,9 +436,9 @@ def live : Async (List (String × Bool)) := do
         && text cleared == "false none none "),
     ("kit browser: a typed route is sent as its method and path, a form only when it posts",
       text sent == "edit true none http://site.test a=b%20c" && text gotten == "false none none "),
-    ("kit browser: a cookie forgotten is not sent, and a form goes with the token its page carries",
+    ("kit browser: a cookie forgotten is not sent, a form goes with the hidden fields its page gives it, and a form the page lacks is not sent",
       text forgotten == "false none none "
-        && text submitted == "true none http://site.test csrf=t%261&x=y") ]
+        && text submitted == "true none http://site.test csrf=t%261&x=y" && noForm.isNone) ]
 
 
 end LanesTests.Testing

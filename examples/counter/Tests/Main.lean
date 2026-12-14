@@ -237,11 +237,8 @@ def twoInstances (srvA srvB : Http.Running) :
 count kept across a restart. Each database and server is closed by the `finally` of the `try` it
 is opened in front of. -/
 def onPostgres : IO (List (String × Bool)) :=
-  Postgres.Testing.withServer "counter on PostgreSQL" fun pg => do
+  Postgres.Testing.withReset "counter on PostgreSQL" CounterDb.schema migrations fun pg => do
     let postgresMigrations := Db.Migration.postgresFiles migrations
-    let resetErrs ← (Postgres.Database.once pg (Postgres.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
-    unless resetErrs.isEmpty do
-      return [(s!"counter: postgres reset failed: {resetErrs}", false)]
     let countsA ← Db.Counts.new
     let dbA ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations

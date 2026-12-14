@@ -30,7 +30,7 @@ theorem router_enforces_csrf (s : Settings) (req : Request)
   subst hsub
   rw [Router.normalizeReq_strict (router s) req] at hm ⊢
   exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
+    (AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
 
 /-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
 request whose path some route serves, but by none of the request's method, is answered `405` at
@@ -44,17 +44,25 @@ theorem router_405_on_wrong_method (s : Settings) (req : Request)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
   simp [router, Cors.applyOpt]
 
+/-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
+`prefs`. -/
+theorem readPrefs_sealed (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
+    {cookie : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some cookie)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some cookie.value) :
+    readPrefs s now_s req = prefs := by
+  simp only [readPrefs, s.prefs.read_make hlive hmake hcookie, Option.getD_some]
+
 /-- Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200`
 and renders `HomePage` for those preferences. -/
 theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
     (hm : req.method = .get) (hp : req.path = []) (hq : req.query = []) (ha : req.arrived_ms = 0)
-    {token : String}
-    (hbox : prefsBox.box s.keys ((Loopback.ofUnit (router s)).now_ms / 1000 + prefsTtl_s)
-      prefs = some token)
+    {cookie : Cookie}
+    (hmake : s.prefs.make s.keys ((Loopback.ofUnit (router s)).now_ms / 1000) prefsTtl_s prefs =
+      some cookie)
     (hcookie :
       let lb := Loopback.ofUnit (router s)
-      (Router.prepareRequest { req with arrived_ms := lb.now_ms }).cookie? (prefsCookieName s.secure) =
-        some token) :
+      (Router.prepareRequest { req with arrived_ms := lb.now_ms }).cookie? s.prefs.cookieName =
+        some cookie.value) :
     let lb := Loopback.ofUnit (router s)
     (lb.send req).2.status = 200 ∧
       (lb.send req).2.body = (HomePage prefs .server).document.toUTF8 := by
@@ -80,10 +88,8 @@ theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
   let req₀ : Request :=
     { method := .get, path := [], query := [], headers := hdrs, body, arrived_ms := lb.now_ms,
       peerAddr := peer, parsedMultipart := mp }
-  have hread : readPrefs s (lb.now_ms / 1000) req₀ = prefs := by
-    have hlt : lb.now_ms / 1000 < lb.now_ms / 1000 + prefsTtl_s := by unfold prefsTtl_s; omega
-    unfold readPrefs
-    rw [hcookie, Option.bind_some, prefsBox.unbox?_box s.keys hlt hbox, Option.getD_some]
+  have hread : readPrefs s (lb.now_ms / 1000) req₀ = prefs :=
+    readPrefs_sealed s hmake (Nat.lt_add_of_pos_right (by decide)) hcookie
   have heff :
       (lb.execProgram ((lb.router.route req₀).program)).2 =
         finalizeResponse ({ origin := some s.origin } : AuthScheme Unit Unit Empty)
@@ -97,23 +103,14 @@ theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
   rw [heff]
   exact finalizeResponse_status_body _ _ _ _
 
-/-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
-`prefs`. -/
-theorem readPrefs_sealed (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
-    {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
-    (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
-    readPrefs s now_s req = prefs := by
-  unfold readPrefs
-  rw [hcookie, Option.bind_some, prefsBox.unbox?_box s.keys hlive hbox, Option.getD_some]
-
 /-- **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for
 `prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back
 to the page its form names. -/
-theorem theme_toggles (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
-    {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
-    (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
+theorem theme_toggles (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
+    {cookie : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some cookie)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some cookie.value) :
     theme s now_s req = writePrefsCookie s now_s { theme := prefs.theme.toggle }
       (((Form.run backForm req).toOption.getD .home).redirect req) := by
-  simp only [theme, readPrefs_sealed s hbox hlive hcookie]
+  simp only [theme, readPrefs_sealed s hmake hlive hcookie]
 
 end Site.Web

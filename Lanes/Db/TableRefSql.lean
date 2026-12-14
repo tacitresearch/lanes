@@ -298,7 +298,8 @@ private theorem richScan_before_antisymm (s : Sql.Scan) (a b : Row)
   rw [Sql.Scan.compareBy_eq_compareSpecs, Ordering.then_eq_eq] at heq
   exact (compareRows_eq_iff _ _).mp heq.2
 
-private theorem orderBy_before_total {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b : V) :
+/-- A scan's order puts one of any two rows first. -/
+theorem OrderBy.before_total {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b : V) :
     (o.before a b || o.before b a) = true := by
   let s : Sql.Scan := { table := t.table, orderBy := o.specs }
   have h1 := o.before_eq_richScan s rfl rfl a b
@@ -306,7 +307,8 @@ private theorem orderBy_before_total {K V : Type} {t : TableCodec K V} (o : Orde
   rw [← h1, ← h2]
   exact richScan_before_total s (t.toRow a) (t.toRow b)
 
-private theorem orderBy_before_trans {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b c : V) :
+/-- A scan's order is transitive. -/
+theorem OrderBy.before_trans {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b c : V) :
     o.before a b = true → o.before b c = true → o.before a c = true := by
   let s : Sql.Scan := { table := t.table, orderBy := o.specs }
   have h1 := o.before_eq_richScan s rfl rfl a b
@@ -314,6 +316,44 @@ private theorem orderBy_before_trans {K V : Type} {t : TableCodec K V} (o : Orde
   have h3 := o.before_eq_richScan s rfl rfl a c
   rw [← h1, ← h2, ← h3]
   exact richScan_before_trans s (t.toRow a) (t.toRow b) (t.toRow c)
+
+/-- Integers compare as their values: one is not after another exactly when it is at most it. -/
+@[simp] theorem Sql.Value.compare_int_ne_gt (x y : Int64) :
+    Sql.Value.compare (.int x) (.int y) ≠ .gt ↔ x.toInt ≤ y.toInt := by
+  simp only [Sql.Value.compare, ne_eq, Int.compare_eq_gt, Int.not_lt]
+
+/-- Integers compare as their values: one is not before another exactly when it is at least it. -/
+@[simp] theorem Sql.Value.compare_int_ne_lt (x y : Int64) :
+    Sql.Value.compare (.int x) (.int y) ≠ .lt ↔ y.toInt ≤ x.toInt := by
+  simp only [Sql.Value.compare, ne_eq, Int.compare_eq_lt, Int.not_lt]
+
+namespace Column
+variable {K V β : Type} {t : TableCodec K V} (col : Column t β)
+
+/-- A row an `ORDER BY col ASC` scan puts before another has a value of `col` not after the
+other's. -/
+theorem asc_before {a b : V} (h : col.asc.before a b = true) :
+    Sql.Value.compare (col.encode (col.get a)) (col.encode (col.get b)) ≠ .gt := by
+  intro hgt
+  simp [OrderBy.before, Column.asc, hgt] at h
+
+/-- A row an `ORDER BY col DESC` scan puts before another has a value of `col` not before the
+other's. -/
+theorem desc_before {a b : V} (h : col.desc.before a b = true) :
+    Sql.Value.compare (col.encode (col.get a)) (col.encode (col.get b)) ≠ .lt := by
+  intro hlt
+  simp [OrderBy.before, Column.desc, hlt, flipOrder] at h
+
+end Column
+
+/-- **The first row a scan returns comes before every row its filter passes**, in its order:
+`ORDER BY … LIMIT 1` returns the least row. -/
+theorem OrderBy.scanInOrder_head {K V : Type} [BEq K] [LawfulBEq K] {t : TableCodec K V}
+    (o : OrderBy t) {m : TableMap K V} {p : V → Bool} {limit : Nat} {x : V} {rest : List V}
+    (hscan : m.scanInOrder p o.before limit = x :: rest) {k : K} {v : V}
+    (hget : m.get k = some v) (hp : p v = true) : o.before x v = true :=
+  TableMap.scanInOrder_head_before (fun a b c => OrderBy.before_trans o a b c)
+    (OrderBy.before_total o) hscan hget hp
 
 private theorem orderBy_before_antisymm {K V : Type} {t : TableCodec K V} (o : OrderBy t) (a b : V)
     (h1 : o.before a b = true) (h2 : o.before b a = true) :
@@ -395,8 +435,8 @@ private theorem mergeSort_richScan_map_toRow {K V : Type} {t : TableCodec K V}
     List.pairwise_mergeSort (le := s.before) (fun a b c h1 h2 => richScan_before_trans s a b c h1 h2)
       (fun a b => by simpa using richScan_before_total s a b) rs
   have hs_vs : (vs.mergeSort o.before).Pairwise (fun a b => o.before a b = true) :=
-    List.pairwise_mergeSort (le := o.before) (fun a b c h1 h2 => orderBy_before_trans o a b c h1 h2)
-      (fun a b => by simpa using orderBy_before_total o a b) vs
+    List.pairwise_mergeSort (le := o.before) (fun a b c h1 h2 => OrderBy.before_trans o a b c h1 h2)
+      (fun a b => by simpa using OrderBy.before_total o a b) vs
   have hs₂ : ((vs.mergeSort o.before).map t.toRow).Pairwise (fun a b => s.before a b = true) :=
     List.pairwise_map.mpr (hs_vs.imp fun h => by rw [o.before_eq_richScan s ht ho]; exact h)
   exact eq_of_sorted_perm (richScan_before_antisymm s) hperm' hnd' hs₁ hs₂
@@ -1996,7 +2036,7 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     have hsort_eq : vs.mergeSort (OrderBy.pk (t := t.codec)).before =
         ((t.getMap s).updateWhere w.eval sets.apply).1.mergeSort
           (OrderBy.pk (t := t.codec)).before :=
-      mergeSort_perm_eq (orderBy_before_total _) (orderBy_before_trans _)
+      mergeSort_perm_eq (OrderBy.before_total _) (OrderBy.before_trans _)
         (orderBy_before_antisymm _) hvs_perm ((hvs_perm.map _).nodup_iff.mpr hnd_upd)
     refine ⟨.rows updated, raw.setRows t.name nextRows,
       ((t.getMap s).updateWhere w.eval sets.apply).2, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -2185,7 +2225,7 @@ theorem deleteWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     exact (keys_nodup_toRow hr).sublist (hsub.map _)
   have hsort_eq : vs.mergeSort (OrderBy.pk (t := t.codec)).before =
       ((t.getMap s).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before :=
-    mergeSort_perm_eq (orderBy_before_total _) (orderBy_before_trans _)
+    mergeSort_perm_eq (OrderBy.before_total _) (OrderBy.before_trans _)
       (orderBy_before_antisymm _) hvs_perm ((hvs_perm.map _).nodup_iff.mpr hnd_rem)
   refine ⟨.rows removed, raw.setRows t.name kept, ((t.getMap s).deleteWhere w.eval).2,
     ?_, ?_, ?_, ?_, ?_, ?_⟩

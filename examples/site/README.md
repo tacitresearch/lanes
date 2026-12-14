@@ -3,7 +3,7 @@
 A blog with no database. Its posts are values in the program, its pages are served by a Lanes
 router on `Db.Choice.none` (`App.Writes.unit`: no `--memory` and no `DATABASE_URL`), and the same
 pages are written to disk by `--export <dir>` for a static host. The theme a reader picks is kept
-in an encrypted cookie: a `lanes_data` value sealed with `Auth.Box`, a `__Host-` cookie over HTTPS.
+in an encrypted cookie: a `lanes_data` value in a `SealedCookie`, a `__Host-` cookie over HTTPS.
 
 ```bash
 cd examples/site
@@ -29,7 +29,7 @@ beside the process's environment, where the process wins.
 
 - `Site/Config.lean`: `Site.Setup` and its reader, `Site.setup`.
 - `Site/Web.lean`: the posts, `Site.Web.Here` (each page by its route: its link, its redirect and
-  its response), the theme cookie (`Site.Web.prefsBox`, `Site.Web.readPrefs`,
+  its response), the theme cookie (`Site.Web.Settings.prefs`, `Site.Web.readPrefs`,
   `Site.Web.writePrefsCookie`), the pages (`Site.Web.pages`) mounted in `Site.Web.router` and in
   `Site.Web.exportRouter` (the static host's: no theme form, default preferences), and
   `Site.Web.exportFiles`, the bytes `exportRouter` serves at each of `Site.Web.exportTargets`.

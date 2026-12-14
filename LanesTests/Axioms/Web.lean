@@ -1006,12 +1006,21 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Streaming.Heads.mem_enter_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter_of
 
--- Lanes.Web.Http.FlashSound
-/-- info: 'Lanes.Http.Flash.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Flash.decode_encode
+-- Lanes.Web.Http.SealedCookieSound
+/-- info: 'Lanes.Http.SealedCookie.make_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SealedCookie.make_eq_some
 
-/-- info: 'Lanes.Http.Flash.decode_encode_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Flash.decode_encode_expired
+/-- info: 'Lanes.Http.SealedCookie.make_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SealedCookie.make_eq_none
+
+/-- info: 'Lanes.Http.SealedCookie.make_attributes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SealedCookie.make_attributes
+
+/-- info: 'Lanes.Http.SealedCookie.read_make' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SealedCookie.read_make
+
+/-- info: 'Lanes.Http.SealedCookie.read_make_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SealedCookie.read_make_expired
 
 -- Lanes.Web.Http.Static
 /-- info: 'Lanes.Http.Static.serve_non_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1064,6 +1073,24 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.checkCsrf_none_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.checkCsrf_none_origin
+
+/-- info: 'Lanes.Http.defaultCheckCsrf_cross_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.defaultCheckCsrf_cross_origin
+
+/-- info: 'Lanes.Http.defaultCheckCsrf_cookie_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.defaultCheckCsrf_cookie_token
+
+/-- info: 'Lanes.Http.AuthScheme.checkCsrf_cross_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.checkCsrf_cross_origin
+
+/-- info: 'Lanes.Http.AuthScheme.checkCsrf_cookie_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.checkCsrf_cookie_token
+
+/-- info: 'Lanes.Http.AuthScheme.extract_of_verify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.extract_of_verify
+
+/-- info: 'Lanes.Http.AuthScheme.extract_viaCookie' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.extract_viaCookie
 
 /-- info: 'Lanes.Http.checkCsrf_bearer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.checkCsrf_bearer

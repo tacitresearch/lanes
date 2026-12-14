@@ -175,6 +175,18 @@ def Element.submits (e : Element) (methodField : String := "_method") :
     | _ => none
   return (method, action)
 
+/-- The value of the field `name` of a form, as written in it. -/
+def Element.field? (e : Element) (name : String) : Option String :=
+  ((Node.elementsAll e.children).find? (·.attr? "name" == some name)).bind (·.attr? "value")
+
+/-- What a form sends that no one fills in: its hidden fields, by name and value, in its order,
+its CSRF token and its method override among them. -/
+def Element.hiddenFields (e : Element) : List (String × String) :=
+  (Node.elementsAll e.children).filterMap fun i =>
+    if i.tag.toLower == "input" && ((i.attr? "type").map (·.toLower)) == some "hidden" then
+      (i.attr? "name").map fun name => (name, (i.attr? "value").getD "")
+    else none
+
 /-- The form that submits to `route` with `a`, by its method and its path; `methodField` is the
 `Form`'s, when it is not the default. -/
 def Page.formFor? {α β : Type} (p : Page) (route : Http.Route α β) (a : α)

@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Testing.Http
+public import Lanes.Testing.Html
 public import Lanes.Web.Http.Route
 public import Lanes.Lib.Time.Format
 
@@ -253,9 +253,17 @@ def Browser.send {α β : Type} (b : Browser) (r : Route α β) (a : α) (q : β
     Async (Option Response) :=
   b.call r.method (r.path.print a) form (r.query.print q) headers
 
-/-- Posts a form with the hidden `token` field the page carries, as its form would. -/
-def Browser.submit (b : Browser) (page : Option Response) (path : List String)
-    (form : List (String × String) := []) (token : String := "csrf") : Async (Option Response) :=
-  b.post path ((token, (field page token).getD "") :: form)
+/-- Submits the form of `page` that sends to `route` at `a` (`Html.Page.formFor?`), as a browser
+does: with the hidden fields the form carries, its CSRF token and its method override among them,
+then `fields`; a `GET` form in the query, any other as a `POST`. `none` when the page has no such
+form, so a test of a form the page lost fails. -/
+def Browser.submit {α β : Type} (b : Browser) (page : Option Response) (route : Route α β) (a : α)
+    (q : β) (fields : List (String × String) := []) (headers : List (String × String) := []) :
+    Async (Option Response) := do
+  let some form := (Html.parse (text page)).bind (·.formFor? route a) | return none
+  let sent := form.hiddenFields ++ fields
+  if route.method == .get then
+    b.call .get (route.path.print a) (query := route.query.print q ++ sent) (headers := headers)
+  else b.call .post (route.path.print a) sent (route.query.print q) headers
 
 end Lanes.Testing

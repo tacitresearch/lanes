@@ -207,7 +207,7 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
       | some posts, live =>
         let older := (olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)
         return page (HomePage (viewer r.csrf me) posts (some live) r.flash older)
-      | none, _ => return (page (LoginPage .originOnly r.flash)).clearCookie (clearSession r.env)
+      | none, _ => return (page (LoginPage .originOnly r.flash)).setCookie r.env.session.clear
 
 /-- Which form of the log-in page a request submitted. -/
 inductive EntryForm where
@@ -248,7 +248,7 @@ def loggedIn (r : BrowserIn Unit Unit .optional) (name : Name) :
     Except RookeryError LogInResult → HandlerM RookeryDb RookeryError Cmd Http.Response :=
   orAbort (refusedEntry r .logIn) fun
     | .loggedIn session at_s kind =>
-      match sessionCookie r.env { session, name, kind } at_s.toInt.toNat with
+      match r.env.session.make r.env.keys at_s.toInt.toNat r.env.config.session_s { session, name, kind } with
       | some c => return (Response.redirectFor r.request Routes.home ()).setCookie c
       | none => HandlerM.fail .failed
     | refused => match LogInResult.refusal refused with
@@ -283,7 +283,7 @@ def logOut (r : BrowserIn Unit Unit .required) :
   (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAbort (errorPage r.csrf r.me) fun
     | .open () =>
       return withFlash r "Logged out."
-        ((Response.redirectFor r.request Routes.login ()).clearCookie (clearSession r.env))
+        ((Response.redirectFor r.request Routes.login ()).setCookie r.env.session.clear)
     | .noSession => return sessionGone r.request r.env
 
 /-- Make a new API token, shown once as the next page's notice. -/

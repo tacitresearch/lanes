@@ -109,7 +109,7 @@ def loopback : List (String × Bool) :=
       ("shelf: signing out sends home and clears the session's cookie",
         signedOutAgain.status == 303
           && signedOutAgain.headers.any fun (n, v) => n == "set-cookie"
-            && v.startsWith s!"{settings.cookieName}=;" && (v.splitOn "Max-Age=0").length == 2) ]
+            && v.startsWith s!"{settings.session.cookieName}=;" && (v.splitOn "Max-Age=0").length == 2) ]
 
 /-! ## What `main` reads and builds -/
 
@@ -172,12 +172,6 @@ def fileOf (r : Option Response) : Option FileId := do
   let (file, _) ← Routes.uploaded.match? { method := .post, path := segments (← f.attr? "action") }
   return file
 
-/-- The form of `page` that submits to `route` at `a`, sent with the session's CSRF token the
-page carries, as a browser submits it. -/
-def submit {α β : Type} (b : Browser) (page : Option Response) (route : Route α β) (a : α) (q : β) :
-    Async (Option Response) :=
-  b.send route a q [("csrf", (field page "csrf").getD "")]
-
 /-- The whole flow on `store`, named `on`: two members sign in, one uploads a file and another
 fetches it, a file over the policy's size is not listed, and after a restart its uploader
 deletes the file. -/
@@ -199,19 +193,19 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let _ ← Testing.OAuth.signIn a provider "id" (googleUser "alice")
   let _ ← Testing.OAuth.signIn b provider "id" (googleUser "bob")
   let shelfPage ← a.get (Routes.home.path.print ())
-  let uploadPage ← submit a shelfPage Routes.begin () ()
+  let uploadPage ← a.submit shelfPage Routes.begin () ()
   let (action, fields) := (uploadOf uploadPage).getD ("", [])
   let posted ← Testing.S3.postForm action fields "twelve bytes".toUTF8
   let file := (fileOf uploadPage).getD ⟨-1⟩
-  let listed ← submit a uploadPage Routes.uploaded file ()
+  let listed ← a.submit uploadPage Routes.uploaded file ()
   let seenByBob ← b.get (Routes.home.path.print ())
   let link := ((parse (text seenByBob)).bind (fileEntry · file)).bind (·.attr? "href")
   let fetched ← Testing.S3.follow (link.getD "") .get
-  let big ← submit a shelfPage Routes.begin () ()
+  let big ← a.submit shelfPage Routes.begin () ()
   let (bigAction, bigFields) := (uploadOf big).getD ("", [])
   let tooLarge ← Testing.S3.postForm bigAction bigFields (ByteArray.mk (Array.replicate 2048 0))
   let bigFile := (fileOf big).getD ⟨-1⟩
-  let bigChecked ← submit a big Routes.uploaded bigFile ()
+  let bigChecked ← a.submit big Routes.uploaded bigFile ()
   let beforePrune ← a.get (Routes.home.path.print ())
   -- The prunes of `writes` as the server runs them at `now_ms` (`cutoff = now_ms - retention`).
   let pruneAt (now_ms : Nat) : Async Unit := do
@@ -228,7 +222,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let again ← start
   let a := a.at again.port
   let afterRestart ← a.get (Routes.home.path.print ())
-  let deleted ← submit a afterRestart Routes.delete file ()
+  let deleted ← a.submit afterRestart Routes.delete file ()
   let gone ← a.get (Routes.home.path.print ())
   again.stop
   return [
@@ -257,10 +251,8 @@ def live : IO (List (String × Bool)) := do
     let rows ← Db.Memory.Database.new (migrations := migrations)
     let declared ← rows.declareSchema ShelfDb.schema
     let inMemory ← (flow "in memory" (rows.store ShelfDb ShelfError) s3 creds provider).block
-    let onPostgres ← Postgres.Testing.withServer "shelf on postgres" fun pg => Lanes.block do
-      let errors ← Postgres.Database.once pg
-        (Postgres.reset ShelfDb.schema (migrations.map (·.name)) [{}])
-      unless errors.isEmpty do return [(s!"shelf on postgres: the tables are dropped: {errors}", false)]
+    let onPostgres ← Postgres.Testing.withReset "shelf on postgres" ShelfDb.schema migrations
+        fun pg => Lanes.block do
       let db ← Postgres.Database.open
         { pool := ← Postgres.Pool.new pg, migrations := Db.Migration.postgresFiles migrations
           source := some { sequence := {} } }

@@ -758,9 +758,37 @@ theorem defaultCheckCsrf_anon_missing_cookie (keys : Option Auth.Keys) (origin :
   | none => simp
   | some keys =>
     simp only
-    cases hsup : (req.header? csrf.header.toLower).orElse (fun _ => req.field? csrf.field) with
+    cases hsup : csrf.supplied? req with
     | none => simp
     | some tok => simp [AnonCsrf.verify, hnoCookie]
+
+/-- **A request not of the origin fails the default CSRF check**, whoever it is made as, unless
+its credential came in a header (an API token, which a browser does not send of itself). -/
+theorem defaultCheckCsrf_cross_origin (keys : Option Auth.Keys) {o : String}
+    (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames) {req : Request}
+    {auth : Option (AuthenticatedAs U)} (hbad : req.sameOrigin o = false)
+    (hnotBearer : auth.all (·.viaCookie) = true) :
+    defaultCheckCsrf keys (some o) anonCsrf csrf req auth = false := by
+  cases auth with
+  | none => simp [defaultCheckCsrf, hbad]
+  | some a =>
+    simp only [Option.all_some, AuthenticatedAs.viaCookie] at hnotBearer
+    cases hs : a.source with
+    | header => simp [hs, Auth.Source.isCookie] at hnotBearer
+    | cookie _ => simp [defaultCheckCsrf, hs, hbad]
+
+/-- **A session's request without its session's form token fails the default CSRF check**: a
+credential from the cookie of session `key` needs a supplied token (`CsrfNames.supplied?`) that
+`Auth.checkForm` accepts for `key`, whatever the request's origin. -/
+theorem defaultCheckCsrf_cookie_token {keys : Auth.Keys} (origin : Option String)
+    (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames) {req : Request}
+    {a : AuthenticatedAs U} {key : String} (hsrc : a.source = .cookie key)
+    (htok : ∀ tok, csrf.supplied? req = some tok → Auth.checkForm keys key tok = false) :
+    defaultCheckCsrf (some keys) origin anonCsrf csrf req (some a) = false := by
+  simp only [defaultCheckCsrf, hsrc]
+  cases ht : csrf.supplied? req with
+  | none => simp
+  | some tok => simp [htok tok ht]
 
 section Scheme
 
@@ -820,6 +848,39 @@ theorem checkCsrf_anon_missing_cookie (hc : scheme.customCheckCsrf = none) {cfg 
     scheme.checkCsrf req none = false := by
   rw [scheme.checkCsrf_eq_default req hc, hcfg]
   exact defaultCheckCsrf_anon_missing_cookie _ _ _ _ _ hnoCookie
+
+/-- What a scheme extracts from a request is what its `verify` read, from where it read it. -/
+theorem AuthScheme.extract_of_verify {v : Auth.Verified Cred}
+    (h : scheme.verify (req.arrived_ms / 1000) req = some v) :
+    ∃ a, scheme.extract req = some a ∧ a.user = v.cred ∧ a.source = v.source := by
+  simp [AuthScheme.extract, h]
+
+/-- A scheme whose `verify` reads credentials only from cookies extracts none from a header. -/
+theorem AuthScheme.extract_viaCookie
+    (hcookie : ∀ now_s r v, scheme.verify now_s r = some v → v.source.isCookie = true) :
+    (scheme.extract req).all (·.viaCookie) = true := by
+  cases h : scheme.verify (req.arrived_ms / 1000) req with
+  | none => simp [AuthScheme.extract, h]
+  | some v => simpa [AuthScheme.extract, h, AuthenticatedAs.viaCookie] using hcookie _ _ v h
+
+/-- **A request not of the scheme's origin fails its CSRF check** (`defaultCheckCsrf_cross_origin`),
+for a scheme with the default check and `origin`, unless its credential came in a header. -/
+theorem AuthScheme.checkCsrf_cross_origin (hc : scheme.customCheckCsrf = none) {o : String}
+    (horigin : scheme.origin = some o) (hbad : req.sameOrigin o = false)
+    {auth : Option (AuthenticatedAs Cred)} (hnotBearer : auth.all (·.viaCookie) = true) :
+    scheme.checkCsrf req auth = false := by
+  rw [scheme.checkCsrf_eq_default req hc, horigin]
+  exact defaultCheckCsrf_cross_origin _ _ _ hbad hnotBearer
+
+/-- **A session's request without its session's form token fails the scheme's CSRF check**
+(`defaultCheckCsrf_cookie_token`), for a scheme with the default check and signing `keys`. -/
+theorem AuthScheme.checkCsrf_cookie_token (hc : scheme.customCheckCsrf = none) {keys : Auth.Keys}
+    (hkeys : scheme.keys = some keys) {a : AuthenticatedAs Cred} {key : String}
+    (hsrc : a.source = .cookie key)
+    (htok : ∀ tok, scheme.csrf.supplied? req = some tok → Auth.checkForm keys key tok = false) :
+    scheme.checkCsrf req (some a) = false := by
+  rw [scheme.checkCsrf_eq_default req hc, hkeys]
+  exact defaultCheckCsrf_cookie_token _ _ _ hsrc htok
 
 end Scheme
 
