@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Lanes.Check
 import Shop.Jobs
 
@@ -41,7 +37,7 @@ structure World where
   placed : List Charge := []
   keys : List Key := []
   /-- The orders with an attempt given up. -/
-  unsent : List Int64 := []
+  unsent : List OrderId := []
   deriving DecidableEq, Repr, Hashable
 
 inductive Step where
@@ -59,7 +55,7 @@ inductive Step where
 def near (skew read_ms now_ms : Nat) : Bool := read_ms ≤ now_ms + skew && now_ms ≤ read_ms + skew
 
 /-- The call of an attempt of a charge: under run 0 of the job of its order's id. -/
-def call (c : Charge) : Lease.Call Charge := ⟨⟨c.order, 0⟩, c⟩
+def call (c : Charge) : Lease.Call Charge := ⟨⟨c.order.val, 0⟩, c⟩
 
 /-- Stripe forgets `key` where it has kept it its lifetime. -/
 def forget (key : String) (now_ms : Nat) (k : Key) : Key :=
@@ -94,6 +90,6 @@ def machine (send : Lease.Call Charge → Nat → Send) (skew : Nat) (offer : Wo
   next s := (offer s).filterMap fun l => (step send skew s l).map (l, ·)
 
 /-- The payments Stripe made for `order`. -/
-def payments (s : World) (order : Int64) : List Key := s.keys.filter (·.work.order == order)
+def payments (s : World) (order : OrderId) : List Key := s.keys.filter (·.work.order == order)
 
 end Shop.Expiry

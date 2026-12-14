@@ -15,7 +15,6 @@ and workers.
 
 Commands (the top-level write transactions):
 - `Shop.onChargeAnswered`: commits by `Shop.onChargeAnswered_saves`
-- `Shop.onChargeFinished`: commits by `Shop.onChargeFinished_saves`, `Shop.onChargeFinished_keeps_id`
 - `Shop.placeOrder`: commits by `Shop.placeOrder_places`, `Shop.placeOrder_refuses`
 - `Shop.webhookTxn`: commits by `Shop.webhookTxn_pays`, `Shop.webhookTxn_declines`
 
@@ -46,23 +45,10 @@ Commands (the top-level write transactions):
                 (Shop.service config front workers answers todo events faults maxDeliveries idleRounds
                   tasks_max)).toSpec.Invariant
           fun s ↦
-          ∀ (order : Int64),
+          ∀ (order : Shop.OrderId),
             (List.filter (fun x ↦ x.request.order == order) s.outside.slots).length ≤ 1
   ```
-- `Shop.charged_preserves`: **Every order is charged**, in every database a transaction of the shop leaves.
-  ```lean
-  ∀ (config : Shop.Config) {R : Type} (txn : (Shop.writes config).Txn R) (m : Lanes.Moment)
-    (db : Shop.ShopDb),
-    Shop.ShopInv db →
-      Lanes.Db.DbM.wp ((Shop.writes config).alphabet.run txn) (fun x db' ↦ Shop.Charged db') m db
-  ```
-- `Shop.charged_store_always`: `ShopInv` holds in every database the store reaches across every sequence of the shop's transactions: commands, the workers', and the pruner's.
-  ```lean
-  ∀ (config : Shop.Config),
-    (Lanes.Db.DbM.Semantics.spec (Shop.writes config).alphabet Shop.ShopDb.empty).Invariant fun w ↦
-      Shop.ShopInv w.db
-  ```
-- `Shop.charged_sql_always`: Every raw database the store reaches, running every transaction of the shop as SQL, stores a `ShopDb` satisfying `ShopInv`.
+- `Shop.shopInv_always`: **Every order is charged.** Every raw database the store reaches, running as SQL any transaction the shop writes (`writes`: its commands, its charge worker's and its pruner's) with retries, aborts, commits not answered and crashes, stores a `ShopDb` satisfying `ShopInv`.
   ```lean
   ∀ (config : Shop.Config), (Shop.writes config).Always Shop.ShopInv
   ```
@@ -70,6 +56,10 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shop.Config) (t : Lanes.Db.PruneTask Shop.ShopDb Shop.ShopError),
     t ∈ Shop.pruneTasks config → t.Preserves Shop.ShopInv
+  ```
+- `Shop.cmd_preserves`: Every router command preserves `ShopInv`.
+  ```lean
+  Lanes.Db.DbM.CmdPreserves (fun {R} ↦ Shop.cmdHandler.run) Shop.ShopInv
   ```
 - `Shop.writes_preserves`: Each component of `Shop.writes` keeps `ShopInv`: the router's commands, the charge worker, and the prune task.
   ```lean
@@ -100,7 +90,7 @@ Commands (the top-level write transactions):
       ∀ {db : Shop.ShopDb},
         Lanes.Db.DbState.Stores raw.db db →
           Shop.ShopInv db →
-            ∀ {id : Int64} {o : Shop.Order},
+            ∀ {id : Shop.OrderId} {o : Shop.Order},
               db.orders.get id = some o →
                 o.status = Shop.Status.paid →
                   ∃ db',
@@ -117,10 +107,9 @@ Commands (the top-level write transactions):
   ```
 - `Shop.route_noCalls`: Whatever the request, its task commits only the shop's router commands (`Cmd`) and calls nothing outside.
   ```lean
-  ∀ {R : Type} (config : Shop.Config) (settings : Shop.Web.Settings)
-    (observe : Lanes.Http.Response → R) (request : Lanes.Http.Request),
-    Lanes.Check.Service.NoCalls (fun {x} t ↦ Shop.IsRequest t)
-      (Shop.route config settings observe request)
+  ∀ {R : Type} (config : Shop.Config) (observe : Lanes.Http.Response → R)
+    (request : Lanes.Http.Request),
+    Lanes.Check.Service.NoCalls (fun {x} t ↦ Shop.IsRequest t) (Shop.route config observe request)
   ```
 - `Shop.classify_fatal`: A charge is failed at once only when Stripe rejected it, with a status other than `429`: never after a repeat refused or an answer that leaves the payment uncertain. Its note is the status and Stripe's code.
   ```lean
@@ -139,17 +128,18 @@ Commands (the top-level write transactions):
   ```
 - `Shop.hook?_create`: A webhook about the payment this shop made for a charge names that charge: the order and when it was placed by the payment's metadata, the amount by the payment's.
   ```lean
-  ∀ (config : Shop.Config) (c : Shop.Charge) (intent : String) (status : Shop.Payments.Status),
+  ∀ (config : Shop.Config) (c : Shop.Charge) (intent : Shop.Stripe.IntentId)
+    (status : Shop.Stripe.Status),
     config.hook?
         { intent := intent, status := status, amount := (config.create c).amount,
           metadata := (config.create c).metadata } =
-      some { id := intent, state := status, params := c }
+      some { intent := intent, status := status, charge := c }
   ```
 - `Shop.hook?_other`: A webhook about a payment another shop of the account made says nothing to this one.
   ```lean
   ∀ (config other : Shop.Config),
     other.name ≠ config.name →
-      ∀ (c : Shop.Charge) (intent : String) (status : Shop.Payments.Status),
+      ∀ (c : Shop.Charge) (intent : Shop.Stripe.IntentId) (status : Shop.Stripe.Status),
         config.hook?
             { intent := intent, status := status, amount := (other.create c).amount,
               metadata := (other.create c).metadata } =
@@ -160,13 +150,13 @@ Commands (the top-level write transactions):
   ∀ {config : Shop.Config} {e : Shop.Stripe.Event} {w : Shop.Webhook},
     config.hook? e = some w →
       List.lookup "shop" e.metadata = some config.name.val ∧
-        w.id = e.intent ∧ w.state = e.status ∧ Shop.Amount.ofNat? e.amount = some w.params.amount
+        w.intent = e.intent ∧ w.status = e.status ∧ Shop.Amount.ofNat? e.amount = some w.charge.amount
   ```
 - `Shop.settle_amount`: A webhook changes an order only of its payment's amount, and keeps its id and amount unchanged.
   ```lean
-  ∀ {o o' : Shop.Order} {amount : Shop.Amount} {status : Shop.Payments.Status}
-    {intentId : Option String},
-    Shop.settle o amount status intentId = some o' →
+  ∀ {o o' : Shop.Order} {amount : Shop.Amount} {status : Shop.Stripe.Status}
+    {intent : Shop.Stripe.IntentId},
+    Shop.settle o amount status intent = some o' →
       o.amount = amount ∧ o'.id = o.id ∧ o'.amount = o.amount
   ```
 - `Shop.first_keeps`: The shop's pinned migrations (`Shop.migrations`) create `ShopDb.schema` with every table empty, and `ShopDb.empty` satisfies `AllKeyed ∧ Charged`.
@@ -181,50 +171,21 @@ Commands (the top-level write transactions):
   ```
 - `Shop.placeOrder_idempotent`: Replaying `placeOrder` under the same idempotency key and `(order, amount)` on the database the first commit left (`db'`) returns the recorded answer without mutating it. Only that immediate replay is covered: a replay after other commits, even with the key's row unchanged, is not.
   ```lean
-  ∀ (key : String) (order : Shop.OrderId) (amount : Shop.Amount) (m m' : Lanes.Moment)
-    (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb} {r : Shop.Placed},
+  ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order : Shop.OrderId) (amount : Shop.Amount)
+    (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb}
+    {r : Shop.Placed},
     Lanes.Db.DbM.run (Shop.placeOrder key order amount) m ids i db = Except.ok (r, db', i') →
       Lanes.Db.DbM.run (Shop.placeOrder key order amount) m' ids' i₂ db' = Except.ok (r, db', i₂)
   ```
 - `Shop.placeOrder_payload_mismatch`: Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs aborts with `ShopError.keyPayloadMismatch key`.
   ```lean
-  ∀ (key : String) (order order' : Shop.OrderId) (amount amount' : Shop.Amount),
+  ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order order' : Shop.OrderId) (amount amount' : Shop.Amount),
     Shop.placeHash order' amount' ≠ Shop.placeHash order amount →
       ∀ (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb}
         {r : Shop.Placed},
         Lanes.Db.DbM.run (Shop.placeOrder key order amount) m ids i db = Except.ok (r, db', i') →
           Lanes.Db.DbM.run (Shop.placeOrder key order' amount') m' ids' i₂ db' =
             Except.error (Shop.ShopError.keyPayloadMismatch key)
-  ```
-- `Shop.onChargeFinished_atomic`: Atomic `onEnd` saga rollback: if `onChargeFinished` aborts with `e`, the enclosing `finishWith` transaction aborts with `e` so neither the job row nor the order commits partially.
-  ```lean
-  ∀ (config : Shop.Config) (id lease now_ms : Int64) (v : Lanes.Db.Jobs.Verdict) (m : Lanes.Moment)
-    (ids : Nat → Int64) (i : Nat) (db : Shop.ShopDb) {raw : Lanes.Db.Jobs.JobRow}
-    {j : Lanes.Db.Jobs.Job Shop.Charge} {ending : Lanes.Db.Jobs.Ending Shop.Charge}
-    {e : Shop.ShopError},
-    db.charges.get id = some raw →
-      Shop.charges.decodeJobRow raw = some j →
-        j.status = Lanes.Db.Jobs.Status.pending ∧ j.lease = lease →
-          j.id = id →
-            Shop.charges.table.admits
-                  (Shop.charges.encodeJobRow (config.jobs.finished now_ms j v)).toRow =
-                true →
-              Shop.ShopDb.chargesRef.clashes db.charges
-                    (Shop.charges.encodeJobRow (config.jobs.finished now_ms j v)) =
-                  false →
-                Lanes.Db.Jobs.Ending.of? (config.jobs.finished now_ms j v) = some ending →
-                  Lanes.Db.DbM.run (Shop.onChargeFinished config ending) m ids i
-                        { orders := db.orders,
-                          charges :=
-                            (db.charges.update id fun x ↦
-                                Shop.charges.encodeJobRow (config.jobs.finished now_ms j v)).snd,
-                          placed := db.placed } =
-                      Except.error e →
-                    Lanes.Db.DbM.run
-                        (Shop.charges.finishWith config.jobs (Shop.onChargeFinished config) id lease
-                          now_ms v)
-                        m ids i db =
-                      Except.error e
   ```
 - `Shop.charges_oneLease`: **No two attempts in flight are of one charge under one lease.** In every state `Check.Service.model` reaches of the shop's charge workers beside any tasks that commit only what a request issues (an order placed, a webhook), by runs whose leases stay within `Lease.lease_max`: at most one attempt in flight holds the lease its charge's pending row has, whatever crashes, fails, is not answered or commits late.
   ```lean
@@ -273,26 +234,19 @@ Commands (the top-level write transactions):
   ∀ {β : Type} {t : Lanes.Db.TxnM Shop.ShopDb Shop.ShopError β},
     Shop.IsRequest t → Shop.charges.Keeps t ∧ Shop.charges.KeepsDone t
   ```
-- `Shop.onChargeFinished_leases`: Recording a charge ended keeps every lease and its bound, and records no job done.
-  ```lean
-  ∀ (config : Shop.Config) (e : Lanes.Db.Jobs.Ending Shop.Charge),
-    Shop.charges.LeaseKeeps (Shop.onChargeFinished config e) ∧
-      Shop.charges.KeepsDone (Shop.onChargeFinished config e) ∧
-        Shop.charges.BoundKeeps (Shop.onChargeFinished config e)
-  ```
 - `Shop.onChargeAnswered_fenced`: Lease-fencing of `onChargeAnswered`: when `charges.finishWith` returns `false` (for example on a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying `orders` (`db₁.orders = db.orders`).
   ```lean
   ∀ (config : Shop.Config) (job : Lanes.Db.Jobs.Job Shop.Charge) (verdict : Lanes.Db.Jobs.Verdict)
-    (intent : String) (st : Shop.Payments.Status) {m : Lanes.Moment} {ids : Nat → Int64} {i i₁ : Nat}
-    {db db₁ : Shop.ShopDb},
+    (intent : Shop.Stripe.IntentId) (st : Shop.Stripe.Status) {m : Lanes.Moment} {ids : Nat → Int64}
+    {i i₁ : Nat} {db db₁ : Shop.ShopDb},
     Lanes.Db.DbM.run
-          (Shop.charges.finishWith config.jobs (Shop.onChargeFinished config) job.id job.lease
+          (Shop.charges.finishWith config.jobs (Shop.chargeWorker config).onEnd job.id job.lease
             (Int64.ofNat m.now_ms) verdict)
           m ids i db =
         Except.ok (false, db₁, i₁) →
       Lanes.Db.DbM.run
-            (Lanes.Db.Lease.finish Shop.charges config.jobs (Shop.onChargeFinished config) job verdict
-              (some (Shop.Stripe.Answer.made intent st)) Shop.onChargeAnswered)
+            (Lanes.Db.Lease.finish Shop.charges config.jobs (Shop.chargeWorker config).onEnd job
+              verdict (some (Shop.Stripe.Answer.made intent st)) Shop.onChargeAnswered)
             m ids i db =
           Except.ok (false, db₁, i₁) ∧
         db₁.orders = db.orders
@@ -310,28 +264,28 @@ Commands (the top-level write transactions):
     Lanes.Db.Lease.Records (Shop.stripe maxDeliveries) fun a ↦
       decide (config.lease.classify a = Lanes.Db.Jobs.Verdict.ok)
   ```
-- `Shop.shopInv_ofApp`: **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_ofApp`)**: HTTP requests through `Web.router`, the `Shop.writes` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv` under arbitrary interleavings, crashes, store failures, and late `COMMIT`s.
+- `Shop.shopInv_served`: **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_served`)**: HTTP requests through `Web.router`, the `Shop.writes` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv` under arbitrary interleavings, crashes, store failures, and late `COMMIT`s.
   ```lean
-  ∀ {R D OE : Type} (config : Shop.Config) (settings : Shop.Web.Settings) (initDb : Shop.ShopDb)
-    (requests : List Lanes.Http.Request) (observe : Lanes.Http.Response → R)
+  ∀ {R D OE : Type} (config : Shop.Config) (initDb : Shop.ShopDb) (requests : List Lanes.Http.Request)
+    (observe : Lanes.Http.Response → R)
     (scenario : optParam (Lanes.Check.Service.Scenario Shop.ShopDb) { })
     (outside :
       autoParam
         (Lanes.Model.Rpc.Server D (Lanes.Check.Service.AppCall (Shop.writes config) Empty)
           (Lanes.Check.Service.AppReply (Shop.writes config) Empty) OE)
-        Shop.shopInv_ofApp._auto_1)
+        Shop.shopInv_served._auto_1)
     (answers :
       optParam (D → Nat → List (Lanes.Check.Service.AppReply (Shop.writes config) Empty)) fun x x_1 ↦
         []),
     Shop.ShopInv initDb →
       (Lanes.Check.Service.model
-              (Lanes.Check.Service.ofApp (Shop.writes config) (Shop.Web.router config settings) initDb
-                requests observe scenario outside answers)).toSpec.Invariant
+              (Lanes.Check.Service.ofApp (Shop.writes config) (Shop.Web.router config) initDb requests
+                observe scenario outside answers)).toSpec.Invariant
         fun s ↦ Shop.ShopInv s.db
   ```
 - `Shop.onChargeAnswered_saves`: **A payment made is saved on its order.** When Stripe answers a charge with a payment made and the charge's order is stored under its id, `onChargeAnswered` commits, saves the PaymentIntent's id on that order, and leaves every other order and every other table as it was.
   ```lean
-  ∀ (j : Lanes.Db.Jobs.Job Shop.Charge) (intent : String) (st : Shop.Payments.Status)
+  ∀ (j : Lanes.Db.Jobs.Job Shop.Charge) (intent : Shop.Stripe.IntentId) (st : Shop.Stripe.Status)
     (v : Lanes.Db.Jobs.Verdict) {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
     db.orders.get j.work.order = some o →
       o.id = j.work.order →
@@ -341,51 +295,34 @@ Commands (the top-level write transactions):
                 some
                   { id := o.id, amount := o.amount, status := o.status,
                     stripeChargeId := some intent } ∧
-              (∀ (k : Int64), k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
+              (∀ (k : Shop.OrderId), k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
                 db'.charges = db.charges ∧ db'.placed = db.placed)
           m db
-  ```
-- `Shop.onChargeFinished_saves`: **A charge done is saved on its order.** When a charge ends done, its order is stored under its id and has no charge id yet, `onChargeFinished` commits, saves the charge's idempotency key on that order, and leaves every other order and every other table as it was.
-  ```lean
-  ∀ (config : Shop.Config) (j : Lanes.Db.Jobs.Job Shop.Charge) {m : Lanes.Moment} {db : Shop.ShopDb}
-    {o : Shop.Order},
-    db.orders.get j.work.order = some o →
-      o.id = j.work.order →
-        o.stripeChargeId = none →
-          Lanes.Db.DbM.wpTotal (Shop.onChargeFinished config (Lanes.Db.Jobs.Ending.done j))
-            (fun x db' ↦
-              db'.orders.get j.work.order =
-                  some
-                    { id := o.id, amount := o.amount, status := o.status,
-                      stripeChargeId := some (Shop.Stripe.jobKey config.name j.run) } ∧
-                (∀ (k : Int64), k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
-                  db'.charges = db.charges ∧ db'.placed = db.placed)
-            m db
   ```
 - `Shop.webhookTxn_pays`: **A payment succeeded pays its order.** When a webhook says the payment of an order's amount succeeded, the order is stored under its id and is not paid yet, `webhookTxn` commits, stores the order paid with the PaymentIntent's id, and leaves every other order and every other table as it was.
   ```lean
   ∀ (w : Shop.Webhook) {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
-    db.orders.get w.params.order = some o →
-      o.id = w.params.order →
-        o.amount = w.params.amount →
-          w.state = Shop.Payments.Status.succeeded →
+    db.orders.get w.charge.order = some o →
+      o.id = w.charge.order →
+        o.amount = w.charge.amount →
+          w.status = Shop.Stripe.Status.succeeded →
             o.status ≠ Shop.Status.paid →
               Lanes.Db.DbM.wpTotal (Shop.webhookTxn w)
                 (fun x db' ↦
-                  db'.orders.get w.params.order =
+                  db'.orders.get w.charge.order =
                       some
                         { id := o.id, amount := o.amount, status := Shop.Status.paid,
-                          stripeChargeId := some w.id } ∧
-                    (∀ (k : Int64), k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
+                          stripeChargeId := some w.intent } ∧
+                    (∀ (k : Shop.OrderId), k ≠ w.charge.order → db'.orders.get k = db.orders.get k) ∧
                       db'.charges = db.charges ∧ db'.placed = db.placed)
                 m db
   ```
 - `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an order not placed yet whose charge the outbox can take (no row at its id or under its key, and the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge and the key's entry, leaving every other row of the three tables as it was.
   ```lean
-  ∀ (key : String) (order : Shop.OrderId) (amount : Shop.Amount) {m : Lanes.Moment}
-    {db : Shop.ShopDb},
-    db.placed.get key = none →
-      db.orders.get order.val = none →
+  ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order : Shop.OrderId) (amount : Shop.Amount)
+    {m : Lanes.Moment} {db : Shop.ShopDb},
+    db.placed.get key.val = none →
+      db.orders.get order = none →
         db.charges.get order.val = none →
           Shop.charges.fitsHeadroom (Shop.placedCharge (Int64.ofNat m.now_ms) order amount) = true →
             Shop.ShopDb.chargesRef.clashes db.charges
@@ -395,17 +332,17 @@ Commands (the top-level write transactions):
               Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
                 (fun r db' ↦
                   r = Shop.Placed.placed ∧
-                    db'.orders.get order.val =
-                        some { id := order.val, amount := amount, status := Shop.Status.placed } ∧
-                      (∀ (k : Int64), k ≠ order.val → db'.orders.get k = db.orders.get k) ∧
+                    db'.orders.get order =
+                        some { id := order, amount := amount, status := Shop.Status.placed } ∧
+                      (∀ (k : Shop.OrderId), k ≠ order → db'.orders.get k = db.orders.get k) ∧
                         db'.charges.get order.val =
                             some
                               (Shop.charges.encodeJobRow
                                 (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
                           (∀ (k : Int64), k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
-                            db'.placed.get key =
+                            db'.placed.get key.val =
                                 some (Shop.placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
-                              ∀ (k : String), k ≠ key → db'.placed.get k = db.placed.get k)
+                              ∀ (k : String), k ≠ key.val → db'.placed.get k = db.placed.get k)
                 m db
   ```
 - `Shop.Expiry.charged_at_most_once`: **An order is charged at most once beside a Stripe whose keys expire.** While `key_ms` and twice the skew of the clocks are within the lifetime of Stripe's keys, in every state the worker's attempts reach beside Stripe, whichever steps are offered: Stripe has made at most one payment for each order, whenever its clock moves, whatever the shop's clocks read within `skew` of it, and whichever keys it forgets after their lifetime.
@@ -414,7 +351,7 @@ Commands (the top-level write transactions):
     ↑config.key_ms + 2 * skew ≤ Shop.Stripe.keyLifetime_ms →
       ∀ (offer : Shop.Expiry.World → List Shop.Expiry.Step),
         (Shop.Expiry.machine config.send skew offer).toSpec.Invariant fun s ↦
-          ∀ (order : Int64), (Shop.Expiry.payments s order).length ≤ 1
+          ∀ (order : Shop.OrderId), (Shop.Expiry.payments s order).length ≤ 1
   ```
 - `Shop.Expiry.attempt_charges`: **An attempt within its key's time makes the payment.** For a charge placed that Stripe has no key of, an attempt decided within `skew` of Stripe's clock and within `key_ms` of the charge's stamp is a step, and after it Stripe has the charge's key, taken now and kept.
   ```lean
@@ -450,18 +387,18 @@ Commands (the top-level write transactions):
 - `Shop.webhookTxn_declines`: **A payment declined declines its order.** When a webhook says the payment of an order's amount was declined (`requiresPaymentMethod`), the order is stored under its id and is still `placed`, `webhookTxn` commits, stores the order declined with the PaymentIntent's id, and leaves every other order and every other table as it was.
   ```lean
   ∀ (w : Shop.Webhook) {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
-    db.orders.get w.params.order = some o →
-      o.id = w.params.order →
-        o.amount = w.params.amount →
-          w.state = Shop.Payments.Status.requiresPaymentMethod →
+    db.orders.get w.charge.order = some o →
+      o.id = w.charge.order →
+        o.amount = w.charge.amount →
+          w.status = Shop.Stripe.Status.requiresPaymentMethod →
             o.status = Shop.Status.placed →
               Lanes.Db.DbM.wpTotal (Shop.webhookTxn w)
                 (fun x db' ↦
-                  db'.orders.get w.params.order =
+                  db'.orders.get w.charge.order =
                       some
                         { id := o.id, amount := o.amount, status := Shop.Status.declined,
-                          stripeChargeId := some w.id } ∧
-                    (∀ (k : Int64), k ≠ w.params.order → db'.orders.get k = db.orders.get k) ∧
+                          stripeChargeId := some w.intent } ∧
+                    (∀ (k : Shop.OrderId), k ≠ w.charge.order → db'.orders.get k = db.orders.get k) ∧
                       db'.charges = db.charges ∧ db'.placed = db.placed)
                 m db
   ```
@@ -478,35 +415,41 @@ Commands (the top-level write transactions):
                 read_ms < c.placed_ms.toNatClampNeg + ↑config.key_ms →
                   k.kept = true ∧ k.key = Shop.Stripe.jobKey config.name (Shop.Expiry.call c).run
   ```
-- `Shop.onChargeFinished_keeps_id`: **A charge done leaves Stripe's id on its order.** When a charge ends done and its order already has a charge id, as it has once Stripe answered (`onChargeAnswered_saves`), `onChargeFinished` commits and leaves the database as it was.
-  ```lean
-  ∀ (config : Shop.Config) (j : Lanes.Db.Jobs.Job Shop.Charge) {m : Lanes.Moment} {db : Shop.ShopDb}
-    {o : Shop.Order} {id : String},
-    db.orders.get j.work.order = some o →
-      o.stripeChargeId = some id →
-        Lanes.Db.DbM.wpTotal (Shop.onChargeFinished config (Lanes.Db.Jobs.Ending.done j))
-          (fun x db' ↦ db' = db) m db
-  ```
 - `Shop.placeOrder_refuses`: **An order placed already is refused under a new key.** Under a key not used yet, for an order that is stored, `placeOrder` commits, answers `refused`, and records the key with that answer, leaving the orders, the charges and every other key as they were.
   ```lean
-  ∀ (key : String) (order : Shop.OrderId) (amount : Shop.Amount) {m : Lanes.Moment} {db : Shop.ShopDb}
-    {o : Shop.Order},
-    db.placed.get key = none →
-      db.orders.get order.val = some o →
+  ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order : Shop.OrderId) (amount : Shop.Amount)
+    {m : Lanes.Moment} {db : Shop.ShopDb} {o : Shop.Order},
+    db.placed.get key.val = none →
+      db.orders.get order = some o →
         Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
           (fun r db' ↦
             r = Shop.Placed.refused ∧
               db'.orders = db.orders ∧
                 db'.charges = db.charges ∧
-                  db'.placed.get key =
+                  db'.placed.get key.val =
                       some (Shop.refusedEntry key order amount (Int64.ofNat m.now_ms)) ∧
-                    ∀ (k : String), k ≠ key → db'.placed.get k = db.placed.get k)
+                    ∀ (k : String), k ≠ key.val → db'.placed.get k = db.placed.get k)
           m db
   ```
-- `Shop.router_routesDisjoint`: No two routes answer one request or share a name, and the sub-router's name is its own: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
+- `Shop.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
-  ∀ (config : Shop.Config) (s : Shop.Web.Settings),
-    Lanes.Http.Router.routesDisjoint (Shop.Web.router config s) = true
+  ∀ (config : Shop.Config), Lanes.Http.Router.routesDisjoint (Shop.Web.router config) = true
+  ```
+- `Shop.Web.router_webhook_signed`: **A webhook is acted on only when Stripe signed it.** Whatever the request, every webhook command the router issues for it is of a request whose `Stripe-Signature` verifies with the endpoint's secret, signed within `tolerance_s` of when it arrived: a request not so signed is answered without changing an order.
+  ```lean
+  ∀ (config : Shop.Config) (req : Lanes.Http.Request),
+    Lanes.Http.RouteM.CommandsHold (fun {β} ↦ Shop.Web.SignedHooks config req)
+      (Lanes.Http.Router.decide (Shop.Web.router config) req)
+  ```
+- `Shop.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without a query or a transaction.
+  ```lean
+  ∀ (config : Shop.Config) (req : Lanes.Http.Request),
+    Lanes.Http.Router.allowedMethods (Shop.Web.router config) req.path ≠ [] →
+      ¬req.method ∈ Lanes.Http.Router.allowedMethods (Shop.Web.router config) req.path →
+        ∃ resp,
+          Lanes.Http.Router.decide (Shop.Web.router config) req =
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+            resp.status = 405
   ```
 
 ## 5. The propositions those statements name
@@ -514,25 +457,16 @@ Commands (the top-level write transactions):
   ```lean
   fun {β} t ↦ ∃ cmd, t = Shop.cmdHandler.run cmd
   ```
-- `Shop.ShopInv`: Combined database invariant: every charge row is keyed by its own order id and runs once, every placed order has its corresponding charge row, and every order row is keyed by its own id.
-  ```lean
-  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
-  ```
-- `Shop.Charged`: Every order in `ShopDb.orders` has its corresponding charge row in `ShopDb.charges`.
-  ```lean
-  fun db ↦
-    ∀ (id : Shop.ShopDb.ordersCodec.KeyType) (o : Shop.ShopDb.ordersCodec.RowType),
-      db.orders.get id = some o →
-        ∃ r j,
-          db.charges.get id = some r ∧
-            Shop.charges.decodeJobRow r = some j ∧ j.id = id ∧ j.work.order = id
-  ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
   fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
     (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
+  ```
+- `Shop.ShopInv`: Combined database invariant: every charge row is keyed by its own order id and runs once, every placed order has its corresponding charge row, and every order row is keyed by its own id.
+  ```lean
+  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
   ```
 - `Shop.PaidMonotonic`: Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or alters its `amount`.
   ```lean
@@ -545,14 +479,14 @@ Commands (the top-level write transactions):
 - `Shop.placedCharge`: The charge `placeOrder` enqueues for an order placed at `now_ms`.
   ```lean
   fun now_ms order amount ↦
-    { id := order.val, key := Shop.chargeKey order.val,
-      work := { order := order.val, amount := amount, placed_ms := now_ms }, due_ms := now_ms,
+    { id := order.val, key := Shop.chargeKey order,
+      work := { order := order, amount := amount, placed_ms := now_ms }, due_ms := now_ms,
       status := Lanes.Db.Jobs.Status.pending, attempts := 0, lease := 0, created_at_ms := now_ms }
   ```
 - `Shop.placedEntry`: The entry `placeOrder` records under an idempotency key used at `now_ms`.
   ```lean
   fun key order amount now_ms ↦
-    { key := key, requestHash := Shop.placeHash order amount,
+    { key := key.val, requestHash := Shop.placeHash order amount,
       answer := Shop.placed.payload.encode true, created_at_ms := now_ms }
   ```
 - `Shop.refusedEntry`: The entry `placeOrder` records under a key whose order was placed already.
@@ -562,6 +496,13 @@ Commands (the top-level write transactions):
     { key := __src.key, requestHash := __src.requestHash, answer := Shop.placed.payload.encode false,
       created_at_ms := __src.created_at_ms }
   ```
+- `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request.
+  ```lean
+  fun config req x x_1 ↦
+    match x, x_1 with
+    | .(Shop.Placed), Shop.Cmd.place key order amount => True
+    | .(Unit), Shop.Cmd.webhook w => Shop.Web.Signed config req
+  ```
 - `Shop.AllKeyed`: Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under its order's key, runs once, and carries its own order/table id.
   ```lean
   fun db ↦
@@ -569,13 +510,31 @@ Commands (the top-level write transactions):
       db.charges.get id = some r →
         r.id = id ∧
           ∀ (j : Lanes.Db.Jobs.Job Shop.Charge),
-            Shop.charges.decodeJobRow r = some j → Shop.Keyed j ∧ j.id = id ∧ j.work.order = id
+            Shop.charges.decodeJobRow r = some j → Shop.Keyed j ∧ j.id = id ∧ j.work.order.val = id
   ```
-- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id`.
+- `Shop.Charged`: Every order in `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id.
   ```lean
   fun db ↦
     ∀ (id : Shop.ShopDb.ordersCodec.KeyType) (o : Shop.ShopDb.ordersCodec.RowType),
-      db.orders.get id = some o → o.id = id
+      db.orders.get id = some o →
+        ∃ r j,
+          db.charges.get id.val = some r ∧
+            Shop.charges.decodeJobRow r = some j ∧ j.id = id.val ∧ j.work.order = id
+  ```
+- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored pre-state (known-limit #1207).
+  ```lean
+  fun db ↦ Shop.ShopDb.ordersRef.Keyed db
+  ```
+- `Shop.Web.Signed`: Whether Stripe signed `req`: its `Stripe-Signature` names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
+  ```lean
+  fun config req ↦
+    ∃ t signatures,
+      Shop.Stripe.signatures? ((req.header? "stripe-signature").getD "") = some (t, signatures) ∧
+        req.arrived_ms / 1000 ≤ t + config.tolerance_s ∧
+          t ≤ req.arrived_ms / 1000 + config.tolerance_s ∧
+            ∃ s,
+              s ∈ signatures ∧
+                s.toUTF8 = (Shop.Stripe.signature config.webhookSecret t req.body).toUTF8
   ```
 - `Shop.Keyed`: The job is under its order's key, and runs once.
   ```lean
