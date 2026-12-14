@@ -70,8 +70,16 @@ example (t : TableMap Nat Nat) (h : t.entries.length = 0) : t.size = 0 := by
   rw [TableMap.size]
   exact h
 
-/-! It does not fire: the application's definition, a library lemma, a hypothesis, Lean's
+/-! It does not fire: a library definition marked to be unfolded (`@[simp]`, `abbrev`), the
+application's definition, a library lemma, a hypothesis, Lean's
 definition, a library lemma applied to a term, and a hypothesis `simpa` uses. -/
+
+/-- info: [true, true, false] -/
+#guard_msgs in
+#eval show Lean.CoreM (List Bool) from do
+  let env ← Lean.getEnv
+  return [``Lanes.Http.SubRouter.mountEndpoint, ``Lanes.Db.QueryM, ``Lanes.Db.TableMap.size].map
+    (Lanes.Proof.UnfoldsLibrary.markedToUnfold env)
 
 #guard_msgs in
 example : mine 1 = 2 := by

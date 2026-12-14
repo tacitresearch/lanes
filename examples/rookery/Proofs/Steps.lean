@@ -54,7 +54,7 @@ private theorem failures_upsert_stepOk {config} {n : Name} {key : String} {db : 
       exact h.1.2.1 u row hget
   · simp only [RookeryDb.failuresRef_setMap]
     rcases hroom with hc | hlt
-    · exact Nat.le_trans (size_upsert_of_contains hc r) h.1.2.2
+    · exact Nat.le_trans (TableMap.size_upsert_of_contains hc r) h.1.2.2
     · exact Nat.le_trans (TableMap.size_upsert_le _ _ _) hlt
   · intro k hk
     have hne : k ≠ key := fun heq => hk (heq ▸ rfl)

@@ -343,4 +343,29 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
                   | .error .unknown => return clear (formatError r.request 504 maySignedIn)
     ] }
 
+section SubRouterFields
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} (cfg : SignIn.Config)
+  (prefixSegs : List String) (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg) (name : String)
+  (claimState : String → Int64 → Cmd Bool) (onAbort : E → Http.Response)
+  (onSignedIn : String → Identity → Http.Ctx Unit → Http.HandlerM S E Cmd Http.Response)
+  (onRefused : String → Refusal → Http.Ctx Unit → Http.Response)
+  (formatError : Http.Request → Nat → String → Http.Response)
+
+/-- The sign-in's routes are under its prefix. -/
+@[simp] theorem subRouter_prefixSegs :
+    (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
+      formatError).prefixSegs = prefixSegs := rfl
+@[simp] theorem subRouter_name :
+    (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
+      formatError).name = name := rfl
+/-- The sign-in authenticates no one: its scheme is the default, which reads no credential. -/
+@[simp] theorem subRouter_auth :
+    (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
+      formatError).auth = {} := rfl
+@[simp] theorem subRouter_cors :
+    (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
+      formatError).cors = none := rfl
+
+end SubRouterFields
+
 end Lanes.OAuth

@@ -673,6 +673,14 @@ theorem size_upsert_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) 
     (m.upsert k v).size ≤ m.size + 1 := by
   simpa [upsert, size, delete] using List.length_filter_le _ m.entries
 
+/-- An upsert under a key the table holds adds no row. -/
+theorem size_upsert_of_contains [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
+    (h : m.contains k = true) (v : V) : (m.upsert k v).size ≤ m.size := by
+  have hlt := size_delete_lt h
+  have : (m.upsert k v).size = (m.delete k).size + 1 := by
+    simp [upsert, size]
+  omega
+
 theorem existsWhere_eq_not_isEmpty_filter (m : TableMap K V) (p : V → Bool) :
     m.existsWhere p = !(m.filter p).isEmpty := by
   unfold existsWhere filter

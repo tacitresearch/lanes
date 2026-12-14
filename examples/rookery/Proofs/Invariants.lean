@@ -62,14 +62,6 @@ theorem FailedLogIns.step_bounded {config : Config} {key : String} {at_s : Int64
   change (Int64.ofNat ((FailedLogIns.now config at_s r?).counted + 1)).toInt ≤ config.maxFailures.toInt
   rw [Int64.toInt_ofNat_of_lt h63]; omega
 
-/-- An upsert under a key the table holds adds no row. -/
-theorem size_upsert_of_contains {K V : Type} [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
-    (h : m.contains k = true) (v : V) : (m.upsert k v).size ≤ m.size := by
-  have hlt := TableMap.size_delete_lt h
-  have : (m.upsert k v).size = (m.delete k).size + 1 := by
-    simp [TableMap.upsert, TableMap.size]
-  omega
-
 /-! ## Per-account isolation and inductive step predicate -/
 
 /-- Every row not belonging to account `n` in the six tables of accounts, and every failed log-in

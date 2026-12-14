@@ -408,6 +408,21 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cr
     (sub : SubRouter S E Cmd U Env C A Cred) : SubRouter S E Cmd U Env C' A' Cred :=
   { sub with endpoints := sub.endpoints.map (·.mapCall toCall fromReply) }
 
+section MapCall
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type}
+  (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (sub : SubRouter S E Cmd U Env C A Cred)
+
+@[simp] theorem mapCall_name : (sub.mapCall toCall fromReply).name = sub.name := rfl
+@[simp] theorem mapCall_prefixSegs : (sub.mapCall toCall fromReply).prefixSegs = sub.prefixSegs := rfl
+@[simp] theorem mapCall_auth : (sub.mapCall toCall fromReply).auth = sub.auth := rfl
+@[simp] theorem mapCall_cors : (sub.mapCall toCall fromReply).cors = sub.cors := rfl
+@[simp] theorem mapCall_defaultPolicy :
+    (sub.mapCall toCall fromReply).defaultPolicy = sub.defaultPolicy := rfl
+@[simp] theorem mapCall_endpoints :
+    (sub.mapCall toCall fromReply).endpoints = sub.endpoints.map (·.mapCall toCall fromReply) := rfl
+
+end MapCall
+
 end SubRouter
 
 /-- User-type-erased mounted endpoint carrying its sub-router's `Cors`, `RateLimit`, middleware,

@@ -412,6 +412,12 @@ def json (body : String) (status : Nat := 200) : Response :=
 @[simp] theorem html_body (body : String) (status : Nat) : (html body status).body = body.toUTF8 := rfl
 @[simp] theorem json_status (body : String) (status : Nat) : (json body status).status = status := rfl
 @[simp] theorem json_body (body : String) (status : Nat) : (json body status).body = body.toUTF8 := rfl
+@[simp] theorem text_headers (body : String) (status : Nat) :
+    (text body status).headers = [("content-type", "text/plain; charset=utf-8")] := rfl
+@[simp] theorem html_headers (body : String) (status : Nat) :
+    (html body status).headers = [("content-type", "text/html; charset=utf-8")] := rfl
+@[simp] theorem json_headers (body : String) (status : Nat) :
+    (json body status).headers = [("content-type", "application/json")] := rfl
 
 /-- Serialize any `ToJson` value into a compact `application/json` response. -/
 def ofJson {α : Type} [ToJson α] (v : α) (status : Nat := 200) : Response :=

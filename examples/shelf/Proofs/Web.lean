@@ -67,7 +67,7 @@ theorem commands_as_caller (config : Config) (s : Settings) (signIn : OAuth.Sign
       rw [← MountedEndpoint.run_some_iff _ (router config s signIn).proxy, hrun]; rfl
     have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
     rw [hrpath] at hpre
-    simp [signInSub, SubRouter.mapCall, OAuth.subRouter, houtside] at hpre
+    simp [signInSub, houtside] at hpre
 
 /-- **No two routes answer one request or share a name, and each sub-router's name is its own**
 (the sign-in's included): what a server checks before it starts, proved. -/
@@ -100,7 +100,7 @@ theorem router_enforces_csrf (config : Config) (s : Settings) (signIn : OAuth.Si
       | none => simp
       | some tok => simp [htok tok hsup]
   · refine .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_)
-    simp [signInSub, SubRouter.mapCall, OAuth.subRouter, AuthScheme.checkCsrf, AuthScheme.extract,
+    simp [signInSub, AuthScheme.checkCsrf, AuthScheme.extract,
       defaultCheckCsrf]
 
 /-- **A wrong HTTP method on a route of the shelf's is answered `405 Method Not Allowed`**, naming
@@ -113,7 +113,7 @@ theorem router_405_on_wrong_method (config : Config) (s : Settings) (signIn : OA
   refine ⟨_, Router.methodNotAllowed_405 _ req hne (by simpa using hallowed)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- **Every state-changing request needs a session**: whatever its path, a request of a mutating
 method whose session cookie seals no member at its arrival (`Settings.session?`) is answered
@@ -138,7 +138,7 @@ theorem router_requires_session (config : Config) (s : Settings) (signIn : OAuth
     exact AuthScheme.verifyOk_of_verify_none (shelfSub config s).auth
       (show (s.session? (req.arrived_ms / 1000) req).map _ = none by rw [hnone]; rfl)
   · refine .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_)
-    simp [signInSub, SubRouter.mapCall, OAuth.subRouter, AuthScheme.checkCsrf, AuthScheme.extract,
+    simp [signInSub, AuthScheme.checkCsrf, AuthScheme.extract,
       defaultCheckCsrf]
 
 /-- **The page shows every file the store holds**: run in `Loopback` on any database, the page's
@@ -158,8 +158,8 @@ theorem home_shows (config : Config) (s : Settings) (names : Http.CsrfNames) (db
   | error e => exact nomatch e
   | ok files =>
     refine ⟨files, rfl, ?_⟩
-    simp only [lb, home, Loopback.ofSchema] at hq ⊢
-    simp [HandlerM.run_total, Loopback.runProgram_query, hq, Db.Workflow.Of.bind, Except.mapError]
+    simp only [lb, home, Loopback.ofSchema_db] at hq ⊢
+    simp [HandlerM.run_total, Loopback.runProgram_query, hq, Except.mapError]
 
 /-! ## Members and their sessions -/
 
@@ -177,7 +177,7 @@ theorem signedIn_refuses (config : Config) (s : Settings) (who : OAuth.Identity)
     signedIn config s who arrived_s = notMember ∧
       notMember.headers.all (fun h => h.1 != "set-cookie") = true := by
   refine ⟨by simp [signedIn, hout], ?_⟩
-  simp [notMember, page, Http.Response.html, Http.Response.ofText]
+  simp [notMember, page]
 
 /-- **A member's sign-in seals the member in the session's cookie**: signing in as an identity
 `admits` admits sets the cookie `sessionBox` seals its member in, good for `Config.session_s`, and

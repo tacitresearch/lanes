@@ -19,8 +19,9 @@ whose name starts with `Proofs`, `unfold`, `delta`, `simp only [d]`, `dsimp [d]`
 their `simp`/`simp_all`/`simpa`/`dsimp only`/`rwa` forms with `d` a definition of a `Lanes` module (or one of its
 equation lemmas, `d.eq_1`, `d.eq_def`) are an error that names the lemmas to use.
 
-Where no lemma says what the proof needs, that is a gap of the library: add the lemma beside the
-definition. `unfoldExempt` is the short list of definitions meant
+A definition the library marks as meant to be unfolded is not reported: a `@[simp]` definition,
+which `simp` unfolds unasked, and a reducible one (`abbrev`). Where no lemma says what the proof
+needs, that is a gap of the library: add the lemma beside the definition. `unfoldExempt` is the short list of definitions meant
 to be unfolded, each with why; an entry needs as strong a reason as a line of `TRUST.md`.
 
 The check runs as a linter in every module that imports `Lanes.Proofs`, as each application's
@@ -62,6 +63,13 @@ def isLibraryDefinition (env : Environment) (n : Name) : Bool :=
     | some idx => (env.header.moduleNames[idx.toNat]?.map (·.getRoot)) == some `Lanes
     | none => false
   | _ => false
+
+/-- Whether the library marked `d` as meant to be unfolded: a `@[simp]` definition, which `simp`
+unfolds unasked, or a reducible one (`abbrev`, `@[reducible]`). -/
+def markedToUnfold (env : Environment) (d : Name) : Bool :=
+  let simps := Meta.simpExtension.getState env
+  simps.toUnfold.contains d || simps.toUnfoldThms.contains d
+    || getReducibilityStatusCore env d == .reducible
 
 /-- Whether `n` is declared in a module of `Lanes.Db`. -/
 def isDbDefinition (env : Environment) (n : Name) : Bool :=
@@ -174,6 +182,7 @@ def linter : Linter where
         let some n := resolved trees ident | continue
         let d := unfolded n
         unless isLibraryDefinition env d do continue
+        if markedToUnfold env d then continue
         if (unfoldExempt.lookup d).isSome then continue
         logErrorAt ident (message tactic d (lemmasAbout env d) (isDbDefinition env d))
 

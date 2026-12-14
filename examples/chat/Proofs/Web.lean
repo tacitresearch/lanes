@@ -38,7 +38,7 @@ theorem router_405_on_wrong_method (origin : String) (req : Request)
   refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on
 any database, the page's handler for any request ends in a response, not a store fault, and its
@@ -57,7 +57,7 @@ theorem home_shows (db : ChatDb) (request : Request) :
   | ok ns =>
     refine ⟨ns, rfl, ?_⟩
     simp only [lb, home, HandlerM.run_liveTotal, Loopback.runProgram_watch,
-      Loopback.answer, Loopback.ofSchema, DbM.runQuery_mapError] at hc ⊢
-    simp [hc, Except.mapError, Loopback.evalOffload, Response.html, Response.ofText, Except.map]
+      Loopback.answer_watch, Loopback.ofSchema_runQuery, Loopback.ofSchema_db, DbM.runQuery_mapError] at hc ⊢
+    simp [hc, Except.mapError, Except.map]
 
 end Chat.Web
