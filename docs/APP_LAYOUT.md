@@ -67,7 +67,7 @@ imports the tests.
 | --- | --- | --- | --- |
 | `counter` | `Counter/{Schema,Migrations,Domain,Web,Model}.lean` | `Domain`, `Axioms` | `Main` |
 | `chat` | `Chat/{Config,Schema,Migrations,Domain,Web,Serve,Model}.lean` | `Domain`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
-| `shelf` | `Shelf/{Schema,Migrations,Domain,Web,Serve}.lean` | `Domain`, `Axioms` | `Main` |
+| `shelf` | `Shelf/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Invariants`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
 | `site` | `Site/{Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Domain`, `Axioms` | `Main` |
 | `payments` | `Shop/{Schema,Migrations,Domain,Jobs,Web,Serve}.lean`, `Shop/Services/Stripe.lean`, `Shop/Model/{Stripe,Expiry,Service}.lean` | `Invariants`, `Stripe`, `Charged`, `Service`, `Leases`, `Spec`, `Expiry`, `Domain`, `Checked`, `Axioms` | `Main`, `Setup`, `Service`, `Expiry`, `Fakes/Stripe` |
 | `rookery` | `Rookery/{Schema,Migrations,Model,Serve}.lean`, `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean`, `Rookery/Web/{Auth,Views,Router}.lean` | `Invariants`, `Steps`, `Domain`, `Commits`, `Fresh`, `Web`, `Service`, `Axioms` | `Main`, `Model`, `Web`, `Service`, `Live` |

@@ -2,6 +2,8 @@ name = "shelf"
 version = "0.1.0"
 defaultTargets = ["Shelf", "Proofs", "shelf"]
 testDriver = "check"
+# Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
+# every project on this machine, and hard-linked into `.lake/build`.
 enableArtifactCache = true
 restoreAllArtifacts = true
 
@@ -27,10 +29,12 @@ globs = ["Proofs.+"]
 name = "Tests"
 globs = ["Tests.+"]
 
+# The application.
 [[lean_exe]]
 name = "shelf"
 root = "Main"
 
+# `lake test`: the proofs built, the tests, then the model check. Check before you prove.
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"
