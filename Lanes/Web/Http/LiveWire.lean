@@ -494,6 +494,8 @@ structure Pending where
   full : Bool := false
   resync : Bool := false
   refused : List Nat := []
+  /-- Watches over their client's share, to be sent again later. -/
+  share : List Nat := []
   changed : List Nat := []
   deriving DecidableEq, Repr, Hashable
 
@@ -503,17 +505,20 @@ private def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l
   | .full _ => { p with full := true }
   | .resync _ => { p with resync := true }
   | .refused _ q => { p with refused := addNew p.refused q }
+  | .share _ q => { p with share := addNew p.share q }
   | .changed _ qs => { p with changed := qs.foldl addNew p.changed }
 
 def indexes (qs : List Nat) : String := " ".intercalate (qs.map toString)
 
 /-- The event a pull is answered with, and what waits for the next: a connection refused ends the
-rest; a resync covers what changed; a refusal, the changes of the queries it names. -/
+rest; a resync covers what changed; a refusal or a share, the changes of the queries it names. -/
 def Pending.next (p : Pending) : Option ((String × String) × Pending) :=
   if p.full then some (("full", "conns_max"), {})
   else if p.resync then some (("resync", "all"), { p with resync := false, changed := [] })
   else if !p.refused.isEmpty then
     some (("refused", indexes p.refused), { p with refused := [], changed := p.changed.filter (!p.refused.contains ·) })
+  else if !p.share.isEmpty then
+    some (("share", indexes p.share), { p with share := [], changed := p.changed.filter (!p.share.contains ·) })
   else if !p.changed.isEmpty then some (("changed", indexes p.changed), {})
   else none
 

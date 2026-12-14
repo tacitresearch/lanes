@@ -15,16 +15,17 @@ namespace Lanes.Db.Live
 variable (cfg : Config) (fp : Matcher)
 
 /-- At most `watches_max` watches, at most `watches_per_conn_max` of each connection, at most
-`log_max` commits in the log, at most `conns_max` connections, and of each client at most
-`conns_per_client_max` connections and `watches_per_client_max` watches; every watch is of an open
-connection, so a connection opened later counts none it did not make. -/
+`log_max` commits in the log, at most `conns_max` connections, and of each client whose shares are
+applied (`Client.shared`) at most `conns_per_client_max` connections and `watches_per_client_max`
+watches; every watch is of an open connection, so a connection opened later counts none it did not
+make. -/
 structure Bounded (s : State) : Prop where
   watches_le : s.watches.length ≤ cfg.watches_max
   held_le : ∀ c, held s c ≤ cfg.watches_per_conn_max
   log_le : s.log.length ≤ cfg.log_max
   conns_le : s.conns.length ≤ cfg.conns_max
-  connsOf_le : ∀ k, connsOf s k ≤ cfg.conns_per_client_max
-  watchesOf_le : ∀ k, watchesOf s k ≤ cfg.watches_per_client_max
+  connsOf_le : ∀ k, k.shared → connsOf s k ≤ cfg.conns_per_client_max
+  watchesOf_le : ∀ k, k.shared → watchesOf s k ≤ cfg.watches_per_client_max
   owned : ∀ w ∈ s.watches, (clientOf s w.conn).isSome
 
 theorem log_bound (log : List (Version × List Change)) :
@@ -100,8 +101,8 @@ theorem Kept.owned {r r' : State} (k : Kept r r') (h : ∀ w ∈ r.watches, (cli
 theorem Bounded.of_kept {s s' : State} (h : Bounded cfg s) (k : Kept s s')
     (hlog : s'.log.length ≤ cfg.log_max) : Bounded cfg s' :=
   ⟨by rw [k.length]; exact h.watches_le, fun c => by rw [k.held]; exact h.held_le c, hlog,
-    by rw [k.conns]; exact h.conns_le, fun cl => by simp only [connsOf, k.conns]; exact h.connsOf_le cl,
-    fun cl => by rw [k.watchesOf]; exact h.watchesOf_le cl, k.owned h.owned⟩
+    by rw [k.conns]; exact h.conns_le, fun cl hcl => by simp only [connsOf, k.conns]; exact h.connsOf_le cl hcl,
+    fun cl hcl => by rw [k.watchesOf]; exact h.watchesOf_le cl hcl, k.owned h.owned⟩
 
 theorem tick_kept (s : State) : Kept s (tick s).1 := by
   dsimp only [tick]
@@ -136,17 +137,23 @@ theorem watch_bound {s : State} (h : Bounded cfg s) (c : Nat) (q : Nat) (reads :
       split
       · exact h
       · next hroom =>
+      split
+      · exact h
+      · next hshare =>
         simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hroom
-        refine ⟨by simp; omega, fun d => ?_, h.log_le, h.conns_le, h.connsOf_le, fun k' => ?_, ?_⟩
+        simp only [Bool.and_eq_true, decide_eq_true_eq, not_and, Nat.not_le] at hshare
+        refine ⟨by simp; omega, fun d => ?_, h.log_le, h.conns_le, h.connsOf_le, fun k' hk' => ?_, ?_⟩
         · have := h.held_le d
           simp only [held, List.filter_append, List.length_append] at this hroom ⊢
           by_cases hd : c = d
           · subst hd; simp; omega
           · simp [hd]; exact this
-        · have := h.watchesOf_le k'
-          simp only [watchesOf, clientOf, List.filter_append, List.length_append] at this hroom hk ⊢
+        · have := h.watchesOf_le k' hk'
+          have hlt : k = k' → watchesOf s k' < cfg.watches_per_client_max := fun e => by
+            subst e; exact hshare hk'
+          simp only [watchesOf, clientOf, List.filter_append, List.length_append] at this hlt hk ⊢
           by_cases hkk : k = k'
-          · subst hkk; simp [hk]; omega
+          · subst hkk; simp [hk]; have := hlt rfl; omega
           · simp [hk, hkk]; exact this
         · intro w hw
           simp only [List.mem_append, List.mem_singleton] at hw
@@ -168,7 +175,7 @@ theorem unwatch_bound {s : State} (h : Bounded cfg s) (p : Watch → Bool) :
   ⟨Nat.le_trans List.filter_sublist.length_le h.watches_le,
     fun c => Nat.le_trans (List.filter_sublist.filter _).length_le (h.held_le c), h.log_le, h.conns_le,
     h.connsOf_le,
-    fun k => Nat.le_trans (List.filter_sublist.filter _).length_le (h.watchesOf_le k),
+    fun k hk => Nat.le_trans (List.filter_sublist.filter _).length_le (h.watchesOf_le k hk),
     fun w hw => h.owned w (List.mem_filter.mp hw).1⟩
 
 theorem gone_bound {s : State} (h : Bounded cfg s) (c : Nat) :
@@ -181,9 +188,9 @@ theorem gone_bound {s : State} (h : Bounded cfg s) (c : Nat) :
   refine ⟨Nat.le_trans List.filter_sublist.length_le h.watches_le,
     fun d => Nat.le_trans (List.filter_sublist.filter _).length_le (h.held_le d), h.log_le,
     Nat.le_trans List.filter_sublist.length_le h.conns_le,
-    fun k => Nat.le_trans (List.filter_sublist.filter _).length_le (h.connsOf_le k),
-    fun k => ?_, fun w hw => ?_⟩
-  · refine Nat.le_trans ?_ (h.watchesOf_le k)
+    fun k hk => Nat.le_trans (List.filter_sublist.filter _).length_le (h.connsOf_le k hk),
+    fun k hk => ?_, fun w hw => ?_⟩
+  · refine Nat.le_trans ?_ (h.watchesOf_le k hk)
     simp only [watchesOf]
     rw [List.filter_congr (fun w hw => by simp only [clientOf]; rw [hof w hw])]
     exact (List.filter_sublist.filter _).length_le
@@ -245,15 +252,15 @@ theorem opened_bound {s : State} (h : Bounded cfg s) (c : Nat) (k : Client) :
     split
     · exact h
     · next hroom =>
-      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hroom
-      refine ⟨h.watches_le, h.held_le, h.log_le, by simp; omega, fun k' => ?_, fun k' => ?_,
+      simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, not_or, not_and, Nat.not_le] at hroom
+      refine ⟨h.watches_le, h.held_le, h.log_le, by simp; omega, fun k' hk' => ?_, fun k' hk' => ?_,
         opened_owned hnew h.owned⟩
-      · have := h.connsOf_le k'
+      · have := h.connsOf_le k' hk'
         rw [connsOf_cons]
         by_cases hk : k = k'
-        · subst hk; simp; omega
+        · subst hk; have := hroom.2 hk'; simp; omega
         · simp [hk]; exact this
-      · rw [opened_watchesOf hnew h.owned]; exact h.watchesOf_le k'
+      · rw [opened_watchesOf hnew h.owned]; exact h.watchesOf_le k' hk'
 
 /-- Every step keeps the bounds. -/
 theorem step_bound {s : State} (h : Bounded cfg s) (x : In) :
@@ -271,8 +278,8 @@ theorem step_bound {s : State} (h : Bounded cfg s) (x : In) :
   | recheck => exact h.of_kept cfg (recheck_kept cfg s) h.log_le
 
 theorem init_bound : Bounded cfg {} :=
-  ⟨Nat.zero_le _, fun _ => Nat.zero_le _, Nat.zero_le _, Nat.zero_le _, fun _ => Nat.zero_le _,
-    fun _ => Nat.zero_le _, fun _ h => by simp at h⟩
+  ⟨Nat.zero_le _, fun _ => Nat.zero_le _, Nat.zero_le _, Nat.zero_le _, fun _ _ => Nat.zero_le _,
+    fun _ _ => Nat.zero_le _, fun _ h => by simp at h⟩
 
 /-- **One client cannot stop another**: connection `c` of client `k` is opened whatever other
 clients hold, while `k` is under its share and the instance under `conns_max`. -/
@@ -1145,7 +1152,8 @@ private theorem opened_refines (cfg : Config) (spec : IndexSpec)
   · simp only [hcon, ↓reduceIte]; exact ⟨h, trivial⟩
   · have hnew : clientOf r c = none := by simpa using hcon
     simp only [hnew, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-    by_cases hfull : (cfg.conns_max ≤ r.conns.length || cfg.conns_per_client_max ≤ connsOf r k) = true
+    by_cases hfull : (cfg.conns_max ≤ r.conns.length ||
+        k.shared && cfg.conns_per_client_max ≤ connsOf r k) = true
     · simp only [hfull, ↓reduceIte]; exact ⟨h, trivial⟩
     · simp only [hfull, Bool.false_eq_true, ↓reduceIte]
       refine ⟨{ h with
@@ -1291,12 +1299,15 @@ private theorem watch_refines (cfg : Config) (spec : IndexSpec)
     rename_i k
     dsimp only
     rw [h.held_eq c, h.watches_size, h.watchesOf_eq k]
-    by_cases href : (cfg.watches_per_conn_max ≤ Live.held r c || cfg.watches_per_client_max ≤ watchesOf r k ||
-        cfg.watches_max ≤ r.watches.length) = true
+    by_cases href : (cfg.watches_per_conn_max ≤ Live.held r c || cfg.watches_max ≤ r.watches.length) = true
     · simp only [href, ↓reduceIte]; exact ⟨h, trivial⟩
-    · have hreff : (cfg.watches_per_conn_max ≤ Live.held r c || cfg.watches_per_client_max ≤ watchesOf r k ||
-          cfg.watches_max ≤ r.watches.length) = false := Bool.eq_false_iff.mpr href
-      simp only [hreff, Bool.false_eq_true, ↓reduceIte]
+    have hreff : (cfg.watches_per_conn_max ≤ Live.held r c || cfg.watches_max ≤ r.watches.length) = false :=
+      Bool.eq_false_iff.mpr href
+    simp only [hreff, Bool.false_eq_true, ↓reduceIte]
+    by_cases hsh : (k.shared && cfg.watches_per_client_max ≤ watchesOf r k) = true
+    · simp only [hsh, ↓reduceIte]; exact ⟨h, trivial⟩
+    · have hshf : (k.shared && cfg.watches_per_client_max ≤ watchesOf r k) = false := Bool.eq_false_iff.mpr hsh
+      simp only [hshf, Bool.false_eq_true, ↓reduceIte]
       let d := Live.missed spec.fp r reads v
       let newBuckets := spec.readBuckets reads
       let entry : WatchEntry := { reads, dirty := d, seq := s.nextSeq, buckets := newBuckets }
@@ -2798,18 +2809,18 @@ theorem step_bound (cfg : Config) (spec : IndexSpec) (hsound : spec.Sound)
     let s' := (Indexed.step cfg spec s x).1
     s'.watches.size ≤ cfg.watches_max ∧ (∀ c, Indexed.held s' c ≤ cfg.watches_per_conn_max) ∧
       s'.log.length ≤ cfg.log_max ∧ s'.conns.size ≤ cfg.conns_max ∧
-      (∀ k, s'.connsOf.getD k 0 ≤ cfg.conns_per_client_max) ∧
-      (∀ k, s'.watchesOf.getD k 0 ≤ cfg.watches_per_client_max) := by
+      (∀ k, k.shared → s'.connsOf.getD k 0 ≤ cfg.conns_per_client_max) ∧
+      (∀ k, k.shared → s'.watchesOf.getD k 0 ≤ cfg.watches_per_client_max) := by
   have hstep := step_refines cfg spec hsound h x
   have hb' := Live.step_bound cfg spec.fp hb x
   have hr : Refines spec (Indexed.step cfg spec s x).1 (Live.step cfg spec.fp r x).1 := hstep.1
-  refine ⟨?_, fun c => ?_, ?_, ?_, fun k => ?_, fun k => ?_⟩
+  refine ⟨?_, fun c => ?_, ?_, ?_, fun k hk => ?_, fun k hk => ?_⟩
   · rw [hr.watches_size]; exact hb'.watches_le
   · rw [hr.held_eq]; exact hb'.held_le c
   · rw [hr.log_eq]; exact hb'.log_le
   · rw [hr.conns_size]; exact hb'.conns_le
-  · rw [hr.connsOf_eq]; exact hb'.connsOf_le k
-  · rw [hr.watchesOf_eq]; exact hb'.watchesOf_le k
+  · rw [hr.connsOf_eq]; exact hb'.connsOf_le k hk
+  · rw [hr.watchesOf_eq]; exact hb'.watchesOf_le k hk
 
 end Indexed
 

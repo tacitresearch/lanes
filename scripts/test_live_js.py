@@ -362,6 +362,31 @@ async function runAll() {
     assert.deepStrictEqual(rem.ids, [0]);
   }
 
+  // 5b. share SSE event keeps the token and upserts the watch again after a backoff, without
+  // removing it or reopening the SSE stream.
+  {
+    const env = makeEnv(async url => mkRes('ok', {
+      headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' }
+    }));
+    env.lanesLive.watch('/r0', () => {});
+    env.lanesLive.watch('/r1', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    assert.strictEqual(env.sources.length, 1);
+    const s0 = env.sources[0];
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.ok(!env.subPosts.some(p => p.op === 'upsert'), 'share must wait before sending the watch again');
+    await env.advance(1000);
+    const up = env.subPosts.find(p => p.op === 'upsert');
+    assert.ok(up, 'share must upsert the watch again after a backoff');
+    assert.deepStrictEqual(up.watches.map(w => w.id), [0]);
+    assert.ok(!env.subPosts.some(p => p.op === 'remove'), 'share must not remove the watch');
+    assert.strictEqual(env.sources.length, 1, 'share must keep the SSE stream');
+    assert.strictEqual(s0.closed, false);
+  }
+
   // 6. Empty changed payload does NOT trigger route 0.
   {
     let calls = 0;

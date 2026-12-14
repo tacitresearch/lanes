@@ -474,58 +474,86 @@ def tests : List (String × Bool) :=
       let (own, stOwn) := st2.pull 1 13 (some 20) (some "sess") (some 500)
       same st2 && (anon matches .finished) && same stAnon && (peer matches .finished) && same stPeer
         && (own matches .emit ..) && (stOwn.active.get? 1).any (·.pending.next.isNone)),
-    ("live wire: StreamTable.disconnect lets go of a POST-subscribed stream and of a stateless cookie stream at once, so \
-      their client's share is free, and activeSessions skips anonymous slots",
+    ("live wire: StreamTable.disconnect lets go of a POST-subscribed stream's connection at once, so its \
+      client's share is free once `.gone` is sent, and keeps its handle detached for the grace: an upsert on it \
+      tells the machine nothing, a stream that opens on it takes its watches up again, and the grace's end \
+      evicts it; a stateless cookie stream is evicted, and activeSessions skips anonymous slots",
       let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
-      let one : Db.Live.Config := { conns_max := 2, conns_per_client_max := 1 }
-      let (created, st0) := ({} : Live.StreamTable).createSub one 1 "h-post" (some "sess") (.session "sess") 10 100 ws
-      let (_, stMix) := st0.createSub one 2 "h-anon" none (.peer none) 10 100 ws
+      let one : Db.Live.Config := { conns_max := 3, conns_per_client_max := 1 }
+      let me : Live.Client := .session "sess"
+      let (created, st0) := ({} : Live.StreamTable).createSub one 1 "h-post" (some "sess") me 10 100 ws
+      let (_, stMix) := st0.createSub one 2 "h-anon" none .unknown 10 100 ws
       let (att1, st1) := st0.attachSub "h-post" (some "sess") 12 20 (some 500)
-      let (sharedOut, _) := st1.createSub one 3 "h-again" (some "sess") (.session "sess") 12 100 ws
-      let (evictedPost, st2) := st1.disconnect 500
-      let ((upLookup, _), _) := st2.upsertSub 8 60 15 25 "h-post" (some "sess") [(1, watch, 120)]
-      let st2Told := { st2 with gone := st2.gone.erase 1 }
-      let (again, _) := st2Told.createSub one 3 "h-again" (some "sess") (.session "sess") 16 100 ws
+      let (sharedOut, _) := st1.createSub one 3 "h-again" (some "sess") me 12 100 ws
+      let (released, st2) := st1.disconnect 500 13
+      -- Not yet sent `.gone`: the machine may still hold it, so the share is still taken.
+      let (beforeTold, _) := st2.createSub one 3 "h-again" (some "sess") me 14 100 ws
+      let st2Told := st2.told 1
+      let (again, _) := st2Told.createSub one 3 "h-again" (some "sess") me 16 100 ws
+      let ((upLookup, _), st3) := st2Told.upsertSub 8 60 15 25 "h-post" (some "sess") [(1, watch, 120)]
+      let (reopened, st4) := st3.attachSub "h-post" (some "sess") 16 25 (some 501)
+      let detached := (st2.active.get? 1).bind (·.detached)
+      let ((stale, _), st5) := st2Told.expireCandidates #[1] 30000 5000 (13 + 5001)
+      let ((kept, _), _) := st2Told.expireCandidates #[1] 30000 5000 (13 + 4999)
       let postOk := created == .ok && stMix.activeSessions == ["sess"]
         && (att1 matches .ok 1 1 1) && st1.byHead.get? 500 == some 1 && sharedOut == .share
-        && evictedPost == some 1 && st2.byHead.get? 500 == none && !st2.active.contains 1
-        && st2.handles.get? "h-post" == none && st2.gone.contains 1 && (upLookup matches .missing)
-        && again == .ok
+        && released == some 1 && st2.byHead.get? 500 == none && detached == some 13
+        && st2.handles.get? "h-post" == some 1 && st2.gone.contains 1 && beforeTold == .share
+        && again == .ok && st2Told.clientConns me == 0 && (upLookup matches .ok none 2)
+        && (match reopened with
+            | .reopen sub => sub.handle == "h-post" && sub.watches.length == 2
+            | _ => false)
+        && !st4.active.contains 1 && !st4.handles.contains "h-post"
+        && stale == #[1] && !st5.active.contains 1 && kept.isEmpty
       let ssub : Live.StatelessSub := {
         handle := "h-cookie"
         watches := [{ id := 0, watch := watch, expires_s := 100 }] }
       let cap : Db.Live.Config := { conns_max := 1 }
-      let (hyd1, stc1) := ({} : Live.StreamTable).hydrateStateless cap 10 ssub (some "sess") (.session "sess")
+      let (hyd1, stc1) := ({} : Live.StreamTable).hydrateStateless cap 10 ssub (some "sess") me
         0 10 60 (some 700) (registerHandle := false)
-      let (blockedOpen, _) := stc1.hydrateStateless cap 11 ssub (some "sess") (.session "sess") 1 10 60 (some 701)
+      let (blockedOpen, _) := stc1.hydrateStateless cap 11 ssub (some "sess") me 1 10 60 (some 701)
         (registerHandle := false)
-      let (evictedCookie, stc2) := stc1.disconnect 700
-      let stc2Cleared := { stc2 with gone := stc2.gone.erase 10 }
-      let (hyd2, _) := stc2Cleared.hydrateStateless cap 11 ssub (some "sess") (.session "sess") 2 10 60 (some 701)
+      let (evictedCookie, stc2) := stc1.disconnect 700 2
+      let stc2Cleared := stc2.told 10
+      let (hyd2, _) := stc2Cleared.hydrateStateless cap 11 ssub (some "sess") me 2 10 60 (some 701)
         (registerHandle := false)
       postOk && hyd1 == .ok && blockedOpen == .full && evictedCookie == some 10
         && !stc2.active.contains 10 && !stc2.byHead.contains 700 && stc2.gone.contains 10 && hyd2 == .ok),
     ("live wire: a client is let in up to conns_per_client_max streams and refused one past it, while another \
-      client is let in; an IPv6 client is counted by its /64, an IPv4-mapped one by its IPv4 address, and a \
-      session before its address",
+      client is let in; an unknown client is counted only against conns_max; an IPv6 client is counted by its \
+      /64, an IPv4-mapped one by its IPv4 address, and a session before its address; a request an unlisted \
+      private proxy passed on is unknown, and one from a public address is counted by it whatever it sends",
       let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
       let cfg : Db.Live.Config := { conns_max := 8, conns_per_client_max := 2 }
-      let a : Live.Client := .peer (Ip.parse "203.0.113.1")
-      let b : Live.Client := .peer (Ip.parse "203.0.113.2")
+      let addr (t : String) : Ip.Addr := (Ip.parse t).getD Ip.Addr.localhost
+      let a : Live.Client := .peer (addr "203.0.113.1")
+      let b : Live.Client := .peer (addr "203.0.113.2")
       let add (st : Live.StreamTable) (c : Nat) (k : Live.Client) := st.createSub cfg c s!"h{c}" none k 0 100 ws
       let (r1, st1) := add {} 1 a
       let (r2, st2) := add st1 2 a
       let (r3, st3) := add st2 3 a
-      let (r4, _) := add st3 4 b
-      let v6 (t : String) : Live.Client := .peer ((Ip.parse t).map Live.peerKey)
+      let (r4, st4) := add st3 4 b
+      let (u1, st5) := add st4 5 .unknown
+      let (u2, st6) := add st5 6 .unknown
+      let (u3, _) := add st6 7 .unknown
+      let v6 (t : String) : Live.Client := .peer (Live.peerKey (addr t))
       let opts : Live.Options := { sessionOf := fun r => r.header? "x-session" }
-      let fromPeer (h : List (String × String)) : Request :=
-        { method := .post, path := Live.streamPath, headers := h, peerAddr := Ip.parse "203.0.113.1" }
+      let from_ (peer : String) (h : List (String × String)) : Request :=
+        { method := .post, path := Live.streamPath, headers := h, peerAddr := Ip.parse peer }
+      let listed : TrustedProxyConfig := { trustedCidrs := [⟨Ip.Addr.localhost, 32, by decide⟩] }
+      let xff := [("x-forwarded-for", "198.51.100.7")]
       r1 == .ok && r2 == .ok && r3 == .share && st3.clientConns a == 2 && r4 == .ok
+        && u1 == .ok && u2 == .ok && u3 == .ok
         && v6 "2001:db8::1" == v6 "2001:db8::ffff" && v6 "2001:db8::1" != v6 "2001:db8:0:1::1"
         && v6 "::ffff:203.0.113.1" == a && v6 "::ffff:203.0.113.1" != v6 "::ffff:203.0.113.2"
-        && Live.clientOf opts {} (fromPeer [("x-session", "s1")]) == .session "s1"
-        && Live.clientOf opts {} (fromPeer []) == a)]
+        && Live.clientOf opts {} (from_ "203.0.113.1" [("x-session", "s1")]) == .session "s1"
+        && Live.clientOf opts {} (from_ "203.0.113.1" []) == a
+        && Live.clientOf opts {} { method := .get, path := Live.streamPath } == .unknown
+        && Live.clientOf opts {} (from_ "127.0.0.1" xff) == .unknown
+        && Live.clientOf opts {} (from_ "10.1.2.3" xff) == .unknown
+        && Live.clientOf opts {} (from_ "203.0.113.1" xff) == a
+        && Live.clientOf opts listed (from_ "127.0.0.1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts {} (from_ "127.0.0.1" []) == .peer Ip.Addr.localhost)]
 
 def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
   let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
@@ -559,8 +587,9 @@ def tickCost : IO (List (String × Bool)) := do
       && LanesTests.HttpPieces.atMost atFull ((8 * ·) <$> atQuarter))]
 
 /-- Push-on-notify SSE delivery (#647) wakes the core loop immediately on DB commit (sub-50ms even
-with 5s poll/tick timers); disconnecting a `?sub=` SSE socket or a stateless cookie-only one frees
-`conns_max = 1` immediately without waiting for `lease_ms`. -/
+with 5s poll/tick timers); disconnecting a `?sub=` SSE socket keeps its POST handle detached for the
+grace, and disconnecting a stateless cookie-only one frees `conns_max = 1` immediately without
+waiting for `lease_ms`. -/
 def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
   let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok () ← mem.declareSchema LiveNotesDb.schema
@@ -593,10 +622,16 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
         gotAt.set (← IO.monoMsNow)
     let elapsed_ms := (← gotAt.get) - (← wroteAt.get)
     IO.sleep 25
+    -- Within the grace the handle is kept, detached: an upsert on it is taken, and a stream that
+    -- opens on it takes its watches up again; closing it frees conns_max = 1.
     let upAfterDisc ← postSub port (.upsert handle [{ id := 0, token := tok }])
+    let reattach ← subStream port handle (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
+    IO.sleep 25
+    let closeRes ← postSub port (.close handle)
+    IO.sleep 25
     let again ← postSub port (.create [{ id := 0, token := tok }])
     let handle2 := match parseSubResp again with | some (.subscribed h _ _ _) => h | _ => ""
-    let closeRes ← postSub port (.close handle2)
+    discard <| postSub port (.close handle2)
     let cookieStream1 ← Client.events port
       { method := .get, path := Live.streamPath, headers := [("cookie", cookiePair)] }
       (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
@@ -608,8 +643,9 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     return [
       (s!"live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms (#647, actual={elapsed_ms}ms)",
         events.any (·.event == some "changed") && (← gotAt.get) > 0 && elapsed_ms < 50),
-      ("live push: an SSE disconnect lets go of its POST handle (an upsert on it is answered 404) and frees the conns_max=1 slot at once, as it does a stateless cookie-only stream's",
-        upAfterDisc.status == 404 && again.status == 200 && handle2 != ""
+      ("live push: after an SSE disconnect a POST handle is kept detached for the grace (an upsert on it is taken and a stream reopens on it), closing it frees the conns_max=1 slot, and a stateless cookie-only stream's disconnect frees it at once",
+        upAfterDisc.status == 200 && reattach.any (·.event == some "watching")
+          && again.status == 200 && handle2 != ""
           && closeRes.status == 200
           && cookieStream1.any (·.event == some "watching")
           && cookieStream2.any (·.event == some "watching")) ]
@@ -650,12 +686,27 @@ def clientShare : IO (List (String × Bool)) := do
     let aStream ← subStream port aHandle (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
       (headers := from_ "203.0.113.1")
     server.stop.block
+    -- The same server with the proxy not listed: what it passes on is of no known client, so only
+    -- conns_max refuses.
+    let unlisted ← Http.serve
+      (Site.serve router (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
+        (opts := { live := liveOpts, announcements := some mem.announcements }))
+      { port := 0, cores := 1, poll_ms := 20 }
+    let createU := postSub unlisted.port (.create [{ id := 0, token := tok }]) (from_ "203.0.113.1")
+    let u1 ← createU
+    let u2 ← createU
+    let u3 ← createU
+    let u4 ← createU
+    unlisted.stop.block
     return [
       ("live share: a client is let in at conns_per_client_max and answered 429 limit one past it, another \
         client is let in while it is at its share, and one past conns_max is answered 503",
         a1.status == 200 && a2.status == 200 && a3.status == 429
           && aBody == ("limit", "conns_per_client_max") && b1.status == 200 && c1.status == 503
-          && aStream.any (·.event == some "watching")) ]
+          && aStream.any (·.event == some "watching")),
+      ("live share: behind a proxy the router does not list, the clients it passes on share no share: \
+        they are let in past conns_per_client_max, and only conns_max refuses",
+        u1.status == 200 && u2.status == 200 && u3.status == 200 && u4.status == 503) ]
   catch e =>
     server.stop.block
     throw e

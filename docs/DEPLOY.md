@@ -241,9 +241,11 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
   `proxy_buffering off`), and keep upstream read timeouts above `ServerConfig.heartbeat_ms` (15 s).
 - **List the proxy as trusted (`Router.proxy`):** each client holds at most
   `conns_per_client_max` (16) live streams, counted by its session or else its address
-  (`docs/LIVE.md`). Behind a proxy that `TrustedProxyConfig.trustedCidrs` does not list, every
-  anonymous client has the proxy's address and they share one share; list the proxy's addresses
-  so each client is read from `X-Forwarded-For`, as rate limits read it.
+  (`docs/LIVE.md`). Behind a proxy on a loopback or private address that
+  `TrustedProxyConfig.trustedCidrs` does not list, the clients it passes on are of no known client:
+  only `conns_max` and `watches_max` hold them, and the server warns once. List the proxy's
+  addresses so each client is read from `X-Forwarded-For`, as rate limits read it, and held to its
+  share.
 - **WebSocket routes behind a proxy:** forward the `Upgrade` and `Connection` headers on HTTP/1.1,
   keep the proxy's idle timeout above `WebSocket.Session.Config.ping_ms` (20 s), and set
   `LANES_ORIGIN`: a browser's upgrade from another origin is refused (`docs/LIVE.md`).

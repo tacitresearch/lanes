@@ -227,7 +227,7 @@ def deliver (w : World) (seen : Seen) : Out → World × Seen
   | .resync c =>
     if (w.client c).live then ((queries c).foldl (fun w q => told w c q) w, { seen with resynced := true })
     else (w, seen)
-  | .refused _ _ | .full _ => (w, seen)
+  | .refused _ _ | .share _ _ | .full _ => (w, seen)
 
 def input (w : World) (x : In) (seen : Seen := {}) : World × Seen :=
   match w.server with
@@ -272,7 +272,7 @@ def tick (w : World) (re : Bool) : World × Seen :=
     let names := fun (x : Watch) => outs.any fun
       | .resync c => c == x.conn
       | .changed c qs => c == x.conn && qs.contains x.query
-      | .refused .. | .full _ => false
+      | .refused .. | .share .. | .full _ => false
     let slow := w.noticed && !s.watches.all names
     let owed := if re then w.owed.map (·.map (· + 1)) else w.owed
     let (w', seen) := input bd { w with server := some s, owed, noticed := false
@@ -480,7 +480,7 @@ def unitTests : List (String × Bool) :=
       (step { cfg with conns_max := 1 } footprint first (.opened 1 (who 1))).2 == [.full 1]
         && (step cfg footprint first (.opened 1 (who 1))).2 == [] && (step cfg footprint first (.opened 0 (who 0))).2 == []),
     ("live: a client's connection past conns_per_client_max is answered full and its watch past "
-      ++ "watches_per_client_max refused, at the bound and one past it, while another client's are taken",
+      ++ "watches_per_client_max share, at the bound and one past it, while another client's are taken",
       let shares : Config := { cfg with conns_max := 4, watches_max := 4, conns_per_client_max := 2,
                                         watches_per_client_max := 2 }
       let a : Live.Client := .session "a"
@@ -492,7 +492,7 @@ def unitTests : List (String × Bool) :=
       let (s3, o3) := run s2 [watchOf 0 0 [.a] 0, watchOf 1 0 [.a] 0]
       let (_, o4) := run s3 [watchOf 0 1 [.a] 0, watchOf 3 0 [.a] 0]
       o1 == [] && o2 == [.full 2] && connsOf s2 a == 2 && connsOf s2 b == 1
-        && o3 == [] && watchesOf s3 a == 2 && o4 == [.refused 0 1]),
+        && o3 == [] && watchesOf s3 a == 2 && o4 == [.share 0 1]),
     ("live: a watch made again keeps its place and stays dirty, under what it now reads",
       let s := (step cfg footprint (commitOf cfg two 1 [.a]) (watchOf 0 0 [.b] 1)).1
       s.watches.map (fun w => (w.query, w.reads, w.dirty)) == [(0, rd [.b], true), (1, rd [.b], false)]),

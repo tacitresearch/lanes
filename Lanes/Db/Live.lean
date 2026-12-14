@@ -16,12 +16,19 @@ public import Lanes.Lib.Net.Ip
 namespace Lanes.Db.Live
 
 /-- Whom a connection is counted against (`Config.conns_per_client_max`,
-`Config.watches_per_client_max`): its session where it has one, else the address it came from.
-Connections whose address is not known share one count. -/
+`Config.watches_per_client_max`): its session where it has one, else the address it came from. -/
 inductive Client where
   | session (id : String)
-  | peer (addr : Option Ip.Addr)
+  | peer (addr : Ip.Addr)
+  /-- Not known: no address, or one a proxy not listed as trusted forwarded for. Counted only
+  against the instance's limits, since its connections may be of many people. -/
+  | unknown
   deriving DecidableEq, Hashable, Repr
+
+/-- Whether the client's shares are applied to it. -/
+def Client.shared : Client → Bool
+  | .session _ | .peer _ => true
+  | .unknown => false
 
 structure Config where
   conns_max : Nat := 10000
@@ -30,7 +37,7 @@ structure Config where
   /-- Connections of one client; one past it is answered `full`, so one client cannot hold
   `conns_max`. -/
   conns_per_client_max : Nat := 16
-  /-- Watches of one client, across its connections; one past it is refused. -/
+  /-- Watches of one client, across its connections; one past it is answered `share`. -/
   watches_per_client_max : Nat := 256
   /-- Watches each `recheck` marks to be told without a commit naming them; 0 reads as 1. -/
   recheck_max : Nat := 16
@@ -105,12 +112,18 @@ inductive Out where
   | changed (c : Nat) (qs : List Nat)
   /-- Every watched query may have changed. -/
   | resync (c : Nat)
-  /-- Over `watches_per_conn_max`, `watches_per_client_max` or `watches_max`, or from a connection
-  not open. -/
+  /-- Over `watches_per_conn_max` or `watches_max`, or from a connection not open. -/
   | refused (c : Nat) (q : Nat)
+  /-- Over its client's `watches_per_client_max`: nothing is kept of it, and it may be watched again
+  once the client holds fewer. -/
+  | share (c : Nat) (q : Nat)
   /-- Over `conns_max` or `conns_per_client_max`. -/
   | full (c : Nat)
   deriving DecidableEq, Repr, Hashable
+
+/-- The connection an output is for. -/
+def Out.conn : Out → Nat
+  | .changed c _ | .resync c | .refused c _ | .share c _ | .full c => c
 
 variable (cfg : Config) (fp : Matcher)
 
@@ -135,7 +148,8 @@ def missed (s : State) (reads : List Span) (v : Version) : Bool :=
 
 def opened (s : State) (c : Nat) (k : Client) : State × List Out :=
   if (clientOf s c).isSome then (s, [])
-  else if cfg.conns_max ≤ s.conns.length || cfg.conns_per_client_max ≤ connsOf s k then (s, [.full c])
+  else if cfg.conns_max ≤ s.conns.length || k.shared && cfg.conns_per_client_max ≤ connsOf s k then
+    (s, [.full c])
   else ({ s with conns := ⟨c, k⟩ :: s.conns }, [])
 
 def watch (s : State) (c : Nat) (q : Nat) (reads : List Span) (v : Version) :
@@ -147,9 +161,9 @@ def watch (s : State) (c : Nat) (q : Nat) (reads : List Span) (v : Version) :
   else match clientOf s c with
     | none => (s, [.refused c q])
     | some k =>
-      if cfg.watches_per_conn_max ≤ held s c || cfg.watches_per_client_max ≤ watchesOf s k
-          || cfg.watches_max ≤ s.watches.length then
+      if cfg.watches_per_conn_max ≤ held s c || cfg.watches_max ≤ s.watches.length then
         (s, [.refused c q])
+      else if k.shared && cfg.watches_per_client_max ≤ watchesOf s k then (s, [.share c q])
       else ({ s with watches := s.watches ++ [{ conn := c, query := q, reads, dirty }] }, [])
 
 def commit (s : State) (k : Version) (writes : List Change) : State :=
@@ -330,7 +344,7 @@ def missed (spec : IndexSpec) (s : IndexedState) (reads : List Span) (v : Versio
 def opened (cfg : Config) (s : IndexedState) (c : Nat) (k : Client) :
     IndexedState × List Out :=
   if s.conns.contains c then (s, [])
-  else if cfg.conns_max ≤ s.conns.size || cfg.conns_per_client_max ≤ s.connsOf.getD k 0 then
+  else if cfg.conns_max ≤ s.conns.size || k.shared && cfg.conns_per_client_max ≤ s.connsOf.getD k 0 then
     (s, [.full c])
   else ({ s with conns := s.conns.insert c k, connsOf := bump s.connsOf k }, [])
 
@@ -351,9 +365,9 @@ def watch (cfg : Config) (spec : IndexSpec) (s : IndexedState)
     match s.conns[c]? with
     | none => (s, [.refused c q])
     | some k =>
-      if cfg.watches_per_conn_max ≤ held s c || cfg.watches_per_client_max ≤ s.watchesOf.getD k 0
-          || cfg.watches_max ≤ s.watches.size then
+      if cfg.watches_per_conn_max ≤ held s c || cfg.watches_max ≤ s.watches.size then
         (s, [.refused c q])
+      else if k.shared && cfg.watches_per_client_max ≤ s.watchesOf.getD k 0 then (s, [.share c q])
       else
         let seq := s.nextSeq
         let entry : WatchEntry := { reads, dirty, seq, buckets := newBuckets }

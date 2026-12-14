@@ -370,6 +370,14 @@
       });
       if (dropped) syncSoon(0);
     });
+    // Over the client's share of watches: nothing was kept of them; send them again once there
+    // may be room, backing off as for `full`.
+    s.addEventListener('share', e => {
+      if (source !== s) return;
+      each(e.data, r => { if (r.token) r.syncedToken = null; });
+      syncSoon(retry_ms);
+      retry_ms = Math.min(2 * retry_ms, 30000);
+    });
     s.addEventListener('expired', () => {
       if (source !== s) return;
       handleExpired(null);
