@@ -60,7 +60,7 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
   Downloads are links the browser follows, which need no rule.
 - **S3 over HTTPS.** The endpoint is `S3_HOST` on port 443, with the bucket in the host name; no
   variable names another port, plain HTTP or the bucket in the path. The fake provider and the fake
-  S3 of the test kit (`Lanes.Testing.OAuth.Fake`, `Lanes.Testing.S3.Fake`) run inside `lake test`
+  S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`) run inside `lake test`
   only.
 
 ## What is proved and checked
