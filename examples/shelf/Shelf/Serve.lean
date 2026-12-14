@@ -89,7 +89,7 @@ def Setup.boot (s : Setup) (server : Http.ServerConfig) (args : List String) : E
               bucket := s.bucket
               creds := s.creds
               providers := s.providers.map (·.name) }
-          signIn := { providers, key := s.oauthKey, secure := origin.startsWith "https:" } }
+          signIn := { providers, key := s.oauthKey, secure := Http.Origin.isSecure origin } }
 
 /-- Whether the store holds `file`, and its size: `unknown` when the store gave no answer, or one
 that says neither. -/

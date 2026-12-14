@@ -9,7 +9,7 @@ lake exe lanes dev
 lake exe lanes routes
 lake exe counter --memory 8080
 DATABASE_URL=sqlite:app.db lake exe counter 8080
-PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080
+PGHOST=... PGUSER=... PGDATABASE=... LANES_LIVE_KEY=$(openssl rand -hex 32) lake exe counter 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
 lake exe counter --env-example > .env.example

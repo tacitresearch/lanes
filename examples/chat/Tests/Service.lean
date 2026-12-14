@@ -20,7 +20,7 @@ inductive Ask where
 def testOrigin : String := "http://127.0.0.1:8080"
 
 /-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
-def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
+def liveTables : List String := ChatDb.schema.liveTables
 
 /-- A browser's post of the form, without htmx. -/
 def formHeaders : List (String × String) :=

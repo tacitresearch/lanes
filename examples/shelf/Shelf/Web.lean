@@ -31,7 +31,7 @@ structure Settings where
   /-- How long a link to a file is good for. -/
   link_s : SigV4.Expiry := ⟨3600, by decide⟩
 
-def Settings.secure (s : Settings) : Bool := s.origin.startsWith "https:"
+def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
 def Settings.objectKey (_ : Settings) (file : Int64) : String := s!"files/{file.toInt}"
 
