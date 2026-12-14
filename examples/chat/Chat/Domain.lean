@@ -1,3 +1,4 @@
+import Chat.Config
 import Chat.Schema
 
 /-! The queries that read the room's lines, the command that says one, and what holds of the lines
@@ -9,9 +10,6 @@ open Lanes Lanes.Db Lanes.Db.DbM
 
 /-- Lines the page shows: the latest `shown_max`. -/
 def shown_max : Nat := 50
-
-/-- The most lines the room keeps: saying one more deletes the oldest. -/
-def kept_max : Nat := 500
 
 /-- Why the room does not say a line. -/
 inductive ChatError where
@@ -39,11 +37,11 @@ def nextLineId : Option ChatLine → Option LineId
     else none
 
 /-- Say `line`: store it under the id after the latest line's, deleting the oldest line first when
-the room holds `kept_max`, and answer the row stored. Aborts with `full` when no id is left. -/
-def sayLine (line : Line) : TxnM ChatDb ChatError ChatLine := do
+the room holds `config.kept`, and answer the row stored. Aborts with `full` when no id is left. -/
+def sayLine (config : Config) (line : Line) : TxnM ChatDb ChatError ChatLine := do
   let latest ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1
   let some id := nextLineId latest.head? | DbM.abort .full
-  if kept_max ≤ (← ChatDb.linesRef.countWhere .true_) then
+  if config.kept.val ≤ (← ChatDb.linesRef.countWhere .true_) then
     if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then
       ChatDb.linesRef.delete_ oldest.id
   let row : ChatLine := { id, body := line.val }
@@ -56,24 +54,24 @@ lanes_data inductive Cmd : Type → Type where
   deriving CmdKind
 
 /-- The room's commands as the store runs them. -/
-def cmdHandler : CmdHandler ChatDb ChatError Cmd where
+def cmdHandler (config : Config) : CmdHandler ChatDb ChatError Cmd where
   run
-    | .say line => sayLine line
+    | .say line => sayLine config line
 
 /-- Everything the room writes with: its commands, and no worker or prune task (`say` keeps the
-room at `kept_max` lines itself). -/
-def writes : App.Writes ChatDb ChatError Cmd where
-  commands := cmdHandler
+room within `config.kept` lines itself). -/
+def writes (config : Config) : App.Writes ChatDb ChatError Cmd where
+  commands := cmdHandler config
 
-/-- Every stored line is valid text under its own id, and the room holds at most `kept_max`. -/
-def Valid (db : ChatDb) : Prop :=
+/-- Every stored line is valid text under its own id, and the room holds at most `config.kept`. -/
+def Valid (config : Config) (db : ChatDb) : Prop :=
   db.lines.Every (fun l => ValidText l.body) ∧ db.lines.EveryEntry (fun id l => l.id = id)
-    ∧ db.lines.size ≤ kept_max
+    ∧ db.lines.size ≤ config.kept.val
   deriving Decidable
 
 /-- `Valid`, named for the checks. -/
-def valid : Invariant ChatDb :=
-  { name := "every stored line is valid text under its own id, and the room holds at most kept_max"
-    holds := Valid }
+def valid (config : Config) : Invariant ChatDb :=
+  { name := "every stored line is valid text under its own id, and the room holds at most kept"
+    holds := Valid config }
 
 end Chat

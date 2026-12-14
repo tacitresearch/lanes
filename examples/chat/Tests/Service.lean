@@ -9,42 +9,73 @@ namespace Chat.ServiceTests
 
 open Lanes Lanes.Db Lanes.Check Chat
 
-/-- The origin the tests serve the room on. -/
+/-- A room that keeps two lines, so the checks reach a full room. -/
+def config : Config := { kept := ⟨2, by decide⟩ }
+
+/-- The origin the tests' server is configured with and their requests come from. -/
 def testOrigin : String := "http://127.0.0.1:8080"
 
-/-- The asks of the search with faults. -/
-def asks : List Ask := [.say "hi", .say "yo", .say twoLines, .watch 0]
+/-- What the model check runs: two lines and one on two lines said, and a read of the page, with
+a crash and a store call failed and one not answered. -/
+def checked : Service.Closed Ask ChatDb ChatError Nat :=
+  service config testOrigin [.say "hi", .say "yo", .say twoLines, .watch 0]
+    { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
-/-- One crash, one store call failed and one not answered. -/
-def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
-
-def result : Lanes.Testing.Result :=
-  let report := Check.search (Service.model (service testOrigin asks faults)) properties
-    { states_max := 250000 } Service.Label.kind
+/-- The model check of `checked` against `properties`. -/
+def modelCheck : Lanes.Testing.Result :=
+  let report := Check.search (Service.model checked) (properties config) { states_max := 250000 }
+    Service.Label.kind
   .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
     report (report.render (fun _ => "") reprStr)
 
+/-- The model check of refusals, and of a full room: a line said, two refused, and two more said
+past the two the room keeps, without faults to multiply their steps. -/
 def refused : Lanes.Testing.Result :=
-  let report := Check.search (Service.model (service testOrigin [.say "hi", .say twoLines, .say tooLong]))
-    refusals { states_max := 250000 } Service.Label.kind
-  .check "chat in the service model: a line that is not valid is refused with the form's errors"
+  let report := Check.search
+    (Service.model (service config testOrigin
+      [.say "hi", .say twoLines, .say tooLong, .say "yo", .say "hey"]))
+    (refusals config) { states_max := 250000 } Service.Label.kind
+  .check "chat in the service model: a line that is not valid is refused with the form's errors, and a full room deletes its oldest"
     report (report.render (fun _ => "") reprStr)
+
+/-- Rooms of up to three lines, valid or not, each under its own id or another. -/
+def candidateDbs : List ChatDb :=
+  let id (n : Int64) (h : 0 < n := by decide) : LineId := ⟨n, h⟩
+  let rows : List (LineId × ChatLine) :=
+    [ (id 1, { id := id 1, body := "a" }), (id 2, { id := id 2, body := "b" }),
+      (id 3, { id := id 3, body := "" }), (id 3, { id := id 1, body := "c" }),
+      (id Int64.maxValue, { id := id Int64.maxValue, body := "last" }) ]
+  (Find.Db.tableMaps rows 3).map fun m => { lines := m }
+
+/-- The counterexample search: from each candidate room `valid` holds of, no say leaves one it
+does not (`lake exe check find` runs it alone). -/
+def searches : List Find.Search :=
+  let problem : Find.Db.Problem ChatDb Line ChatLine ChatError := {
+    handler := fun _ line => (cmdHandler config).run (.say line)
+    invariants := [valid config]
+    dbs := candidateDbs
+    requests := (Line.parse "hi").toOption.toList
+    kinds := ["say"]
+    kind := fun _ => "say"
+    showState := fun db => db.lines.entries.map fun (k, l) => s!"{k.val}: {l.id.val} {l.body}"
+  }
+  [problem.toSearch "every command keeps the room valid"]
 
 /-! ## The windows' live lines -/
 
 /-- Two says and a window, with a crash and store calls failed and not answered. -/
-def twoSays := room testOrigin [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}
+def twoSays := room config testOrigin [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}
 
 /-- A say and a window, with its stream cut, its instance started again, an announcement lost
 and one dropped, and a re-check. -/
-def told := room testOrigin [.say "hi"] 1 1 {} { cuts := 1, restarts := 1, losses := 1, drops := 1, rechecks := 1 }
+def told := room config testOrigin [.say "hi"] 1 1 {} { cuts := 1, restarts := 1, losses := 1, drops := 1, rechecks := 1 }
 
 /-- A say and two windows, each on an instance of its own, one of which starts again. -/
-def across := room testOrigin [.say "hi"] 2 2 {} { restarts := 1 }
+def across := room config testOrigin [.say "hi"] 2 2 {} { restarts := 1 }
 
 def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=
-    let report := Check.search (Service.Live.model lv) (promised lv ++ extra)
+    let report := Check.search (Service.Live.model lv) (promised config lv ++ extra)
       { states_max := 250000 } Service.Live.Label.kind
     (report, report.render (fun _ => "") reprStr)
   let (r₁, d₁) := search twoSays
@@ -79,9 +110,9 @@ def liveResults : List Lanes.Testing.Result :=
     [ .sometimes "a line said is shown by the windows of both instances" fun s =>
         showsAt s 0 "hi" 1 && showsAt s 1 "hi" 1 && s.faults.restarts == 0 ]
   -- No drop: an announcement dropped is told only by a re-check, which no fair run owes.
-  let fair := room testOrigin [.say "hi"] 1 1 { crashes := 1, storeUnknowns := 1 } { cuts := 1, restarts := 1, losses := 1 }
+  let fair := room config testOrigin [.say "hi"] 1 1 { crashes := 1, storeUnknowns := 1 } { cuts := 1, restarts := 1, losses := 1 }
   let live := Check.live (Service.Live.model fair) (Service.Live.fairness fair) [Service.Live.catchesUp fair 0]
-  let silent := room testOrigin [.say "hi"] 1 1 {} { drops := 1 }
+  let silent := room config testOrigin [.say "hi"] 1 1 {} { drops := 1 }
   let starved := Check.live (Service.Live.model silent) (Service.Live.fairness silent)
     [Service.Live.catchesUp silent 0]
   [ .check "chat's live lines in the service model: a window shows the room at the version shown, with a crash and store calls failed and not answered"

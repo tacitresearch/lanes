@@ -17,20 +17,20 @@ lake exe chat --env-example > .env.example
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
 finishing.
 
-Each file has one place: the table and what a valid line is in `Chat/Schema.lean`, migrations in
-`Chat/Migrations.lean`, queries, the command and the invariant in `Chat/Domain.lean`, routes and
-views in `Chat/Web.lean`, the room as the model check runs it and its properties in
-`Chat/Model.lean`, theorems in `Proofs/`, and checks in `Tests/`. The tests import no proof, so
-`lake test` runs while a proof is broken; `Proofs/Checked.lean` imports the tests' setups instead,
-so the theorems are of the runs the tests check.
+Each file has one place: settings in `Chat/Config.lean`, the table and what a valid line is in
+`Chat/Schema.lean`, migrations in `Chat/Migrations.lean`, queries, the command and the invariant
+in `Chat/Domain.lean`, routes and views in `Chat/Web.lean`, the `App.Config` that `Main` runs in
+`Chat/Serve.lean`, the room as the model check runs it and its properties in `Chat/Model.lean`,
+theorems in `Proofs/`, and checks in `Tests/`. The tests import no proof, so `lake test` runs
+while a proof is broken; `Proofs/Checked.lean` imports the tests' setups instead, so the theorems
+are of the runs the tests check.
 
 A page or a form on a new path is added in `Chat/Web.lean` alone: its route in `Routes`, its view,
-its handler, and its endpoint in `subRouter`. No proof names an endpoint but
-`router_405_on_wrong_method`, which is about the methods of `/say`. A test makes each request from
+its handler, and its endpoint in `subRouter`. No proof names an endpoint, so none changes. A test makes each request from
 its route (`Web.Routes.home.request () ()`) in a `Http.Loopback.session`.
 
 A change to `say` changes `Proofs/Domain.lean`: `cmd_preserves` keeps the room `Valid`, and
-`say_above` and `say_commits` say what a line said is. Each guarantee has a mutant in
+`say_above`, `say_commits` and `say_refused_full` say what a say does. Each guarantee has a mutant in
 `scripts/app_mutants.py` that its proof or a test kills (`python3 scripts/app_mutants.py chat`, from
 the repository's root); an edited line needs its entry updated.
 

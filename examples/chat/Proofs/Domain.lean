@@ -10,11 +10,11 @@ namespace Chat
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-/-- A line stored under its own id in a room below `kept_max` keeps it `Valid`. -/
-theorem valid_upsert {lines : TableMap LineId ChatLine}
+/-- A line stored under its own id in a room below `config.kept` keeps it `Valid`. -/
+theorem valid_upsert {config : Config} {lines : TableMap LineId ChatLine}
     (hvalid : lines.Every fun l => ValidText l.body) (hkeyed : lines.EveryEntry fun id l => l.id = id)
-    (hsize : lines.size < kept_max) (id : LineId) (line : Line) :
-    Valid { lines := lines.upsert id { id, body := line.val } } := by
+    (hsize : lines.size < config.kept.val) (id : LineId) (line : Line) :
+    Valid config { lines := lines.upsert id { id, body := line.val } } := by
   refine ⟨TableMap.every_upsert hvalid line.property, ?_, ?_⟩
   · rw [TableMap.everyEntry_iff_get] at hkeyed ⊢
     intro k l hget
@@ -22,13 +22,13 @@ theorem valid_upsert {lines : TableMap LineId ChatLine}
     split at hget
     · next heq => cases hget; exact (eq_of_beq heq).symm
     · exact hkeyed k l hget
-  · show (lines.upsert id _).size ≤ kept_max
+  · show (lines.upsert id _).size ≤ config.kept.val
     have := TableMap.size_upsert_le lines id { id, body := line.val }
     omega
 
 /-- Every command keeps every stored line valid text under its own id, and the room within
-`kept_max` lines. -/
-theorem cmd_preserves : CmdPreserves cmdHandler.run Valid := by
+`config.kept` lines. -/
+theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Valid config) := by
   intro _ cmd m db hinv
   obtain ⟨hvalid, hkeyed, hsize⟩ := hinv
   have hcount : db.lines.countWhere (WhereClause.true_ (t := ChatDb.linesCodec)).eval =
@@ -52,7 +52,7 @@ theorem cmd_preserves : CmdPreserves cmdHandler.run Valid := by
         subst hk
         have hlt := TableMap.size_delete_lt
           ((TableMap.contains_iff_exists_get _ _).mpr ⟨oldest, hget⟩)
-        refine valid_upsert (TableMap.every_delete hvalid _) ?_ (by show (db.lines.delete _).size < kept_max; omega) id line
+        refine valid_upsert (TableMap.every_delete hvalid _) ?_ (by show (db.lines.delete _).size < config.kept.val; omega) id line
         rw [TableMap.everyEntry_iff_get] at hkeyed ⊢
         intro k l hget'
         rw [TableMap.get_delete] at hget'
@@ -68,7 +68,7 @@ theorem cmd_preserves : CmdPreserves cmdHandler.run Valid := by
         | nil =>
           rw [hs, hcount] at hlen
           rw [hcount] at hge
-          have : 0 < kept_max := by decide
+          have := config.kept.property.1
           simp at hlen
           omega
         | cons oldest tail => exact (hnone oldest tail hs).elim
@@ -113,8 +113,8 @@ theorem nextLineId_some {last : ChatLine} {id : LineId} (h : nextLineId (some la
 
 /-- **A line said is stored above every other.** When `sayLine line` commits with `row`, the
 database it leaves holds `row` at its id, and every other line in it has a smaller id. -/
-theorem say_above (line : Line) (m : Moment) (db : ChatDb) :
-    (sayLine line).wp (fun r db' => db'.lines.get r.id = some r ∧
+theorem say_above (config : Config) (line : Line) (m : Moment) (db : ChatDb) :
+    (sayLine config line).wp (fun r db' => db'.lines.get r.id = some r ∧
       ∀ k l, db'.lines.get k = some l → k ≠ r.id → l.id.val.toInt < r.id.val.toInt) m db := by
   have hbelow : ∀ id, nextLineId (db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
       lines.col.id.desc.before 1).head? = some id →
@@ -155,10 +155,10 @@ theorem say_above (line : Line) (m : Moment) (db : ChatDb) :
 /-- **A line is said while an id is left.** When the latest line is below the greatest `Int64`,
 or there is none, `sayLine line` commits and answers the line with the id after the latest's and
 `line`'s text. -/
-theorem say_commits (line : Line) {m : Moment} {db : ChatDb} {id : LineId}
+theorem say_commits (config : Config) (line : Line) {m : Moment} {db : ChatDb} {id : LineId}
     (hid : nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db).head?
       = some id) :
-    (sayLine line).wpTotal (fun r _ => r = { id, body := line.val }) m db := by
+    (sayLine config line).wpTotal (fun r _ => r = { id, body := line.val }) m db := by
   have hscan : (ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db =
       db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1 := rfl
   rw [hscan] at hid
@@ -167,6 +167,18 @@ theorem say_commits (line : Line) {m : Moment} {db : ChatDb} {id : LineId}
   rw [hid]
   db_wp
   split <;> db_wp <;> simp
+
+/-- **A room with no id left refuses a line.** When the latest line has the greatest `Int64`,
+`sayLine` aborts with `full` and commits nothing: an id past it would wrap. -/
+theorem say_refused_full (config : Config) (line : Line) {m : Moment} {db : ChatDb}
+    {last : ChatLine} {rest : List ChatLine}
+    (hscan : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
+      lines.col.id.desc.before 1 = last :: rest)
+    (hmax : last.id.val = Int64.maxValue) :
+    (sayLine config line).wpResult (fun _ _ => False) (· = .full) m db := by
+  unfold sayLine
+  db_wp
+  simp [hscan, nextLineId, hmax]
 
 /-- **A line parsed is the text given.** -/
 theorem parse_ok {text : String} {line : Line} (h : Line.parse text = .ok line) :
@@ -177,15 +189,16 @@ theorem parse_ok {text : String} {line : Line} (h : Line.parse text = .ok line) 
   all_goals simp_all
 
 /-- The empty database, which the room starts from, is `Valid`. -/
-theorem first_keeps : Valid ChatDb.empty :=
-  by decide
+theorem first_keeps (config : Config) : Valid config ChatDb.empty :=
+  ⟨TableMap.every_empty _, (fun _ h => nomatch h), Nat.zero_le _⟩
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running
 every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not
 answered and crashes, the tables hold a `ChatDb` whose lines are all valid text under their own
-ids, at most `kept_max` of them. -/
-theorem valid_always : writes.Always Valid :=
-  App.Writes.always ChatDb.stores_empty first_keeps (.of_commands rfl rfl cmd_preserves)
+ids, at most `config.kept` of them. -/
+theorem valid_always (config : Config) : (writes config).Always (Valid config) :=
+  App.Writes.always ChatDb.stores_empty (first_keeps config)
+    (.of_commands rfl rfl (cmd_preserves config))
 
 /-- Day-1 SQL rows in `lines`: two columns, valid body text. -/
 def ValidV1Sql (db : Db.Sql.State) : Prop :=

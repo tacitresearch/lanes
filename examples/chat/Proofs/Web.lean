@@ -28,14 +28,15 @@ theorem router_enforces_csrf (origin : String) (req : Request)
   exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
     (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
 
-/-- **A wrong HTTP method on `/say` is answered `405 Method Not Allowed`** without running any
-query or transaction. -/
+/-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
+request whose path some route serves, but by none of the request's method, is answered `405` at
+once, without a query or a transaction. -/
 theorem router_405_on_wrong_method (origin : String) (req : Request)
-    (hpath : req.path = ["say"]) (hne : req.method ≠ .post) :
+    (hserved : (router origin).allowedMethods req.path ≠ [])
+    (hnot : req.method ∉ (router origin).allowedMethods req.path) :
     ∃ resp, (router origin).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  have hallowed : (router origin).allowedMethods req.path = [.post] := by rw [hpath]; rfl
-  refine ⟨_, Router.methodNotAllowed_405 _ req (by simpa [hallowed] using hne)
-    (by simp [hallowed]) (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
+  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
+    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
   simp [router, Cors.applyOpt]
 

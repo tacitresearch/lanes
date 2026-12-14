@@ -44,12 +44,17 @@ def refusedText (data : Form.Data) : String :=
   let text := data.value "line"
   if text.any (fun c => c == '\n' || c == '\r') then "" else text
 
+/-- Why the room did not say a line, as the form shows it beside its field. -/
+def ChatError.message : ChatError → String
+  | .full => "the room has no id left for a line"
+
 /-- The form to say a line, with the text and the error of a refused submit (`Form.Data`) when
-there is one. htmx submits it and swaps a refused submit's form in. -/
-def SayForm (data : Form.Data := .ofFields []) : Html :=
+there is one, and why the room did not say it (`refused`) when it did not. htmx submits it and
+swaps a refused submit's form in. -/
+def SayForm (data : Form.Data := .ofFields []) (refused : Option ChatError := none) : Html :=
   <Form route={Routes.say} csrf={.originOnly} id="say" htmx {Hx.target "#say"} {Hx.swap .outerHTML}>
     <input id="line" name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
-    {Form.fieldError data "line"}
+    {Form.fieldError ((refused.map fun e => data.addError "line" (ChatError.message e)).getD data) "line"}
     <button type="submit">"Say"</button>
   </Form>
 
@@ -76,31 +81,32 @@ def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
   HandlerM.liveTotal request recentLines fun ns live =>
     return .html (Page <Live of={live} id="lines" tag="ul">{LinesView ns}</Live> SayForm).document
 
-/-- The form answered with why its line is not said, at `status`: alone to htmx, which swaps it
-in, and on the page to a browser without htmx (no script, or htmx not loaded yet), a page that is
-not live. -/
-def refuse (request : Request) (data : Form.Data) (status : Nat) :
+/-- The form `form`, answered at `status` with why its line is not said: alone to htmx, which
+swaps it in, and on the page to a browser without htmx (no script, or htmx not loaded yet), a page
+that is not live. -/
+def refuse (request : Request) (form : Html) (status : Nat) :
     HandlerM ChatDb ChatError Cmd Response := do
   -- `Response.view` gives htmx the form alone; asking first skips reading lines it would not show.
-  if request.isHtmx then return Response.view request id (SayForm data) status
+  if request.isHtmx then return Response.view request id form status
   let ns ← HandlerM.total recentLines
-  return Response.view request (Page <ul id="lines">{LinesView ns}</ul>) (SayForm data) status
+  return Response.view request (Page <ul id="lines">{LinesView ns}</ul>) form status
 
 /-- What a say answers, by its outcome. A line said goes, without htmx, to the live page (`303`),
 so reloading it does not say the line again; to htmx it is an empty form, and `<Live>` shows the
-line. A room with no id left answers the form with why (`507`): a retry is refused alike. -/
-def said (request : Request) : Except ChatError ChatLine → HandlerM ChatDb ChatError Cmd Response
+line. A room with no id left answers the form with why (`507`): a retry is refused alike. It is a
+handler, not a function to a response, because the page a browser without htmx is answered on
+reads the lines. -/
+def answer (request : Request) : Except ChatError ChatLine → HandlerM ChatDb ChatError Cmd Response
   | .ok _ =>
     return if request.isHtmx then Response.view request id SayForm
       else Response.redirectFor request Routes.home ()
-  | .error .full =>
-    refuse request ((Form.Data.ofRequest request).addError "line" "the room has no id left for a line") 507
+  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 507
 
 /-- Say the form's line, or answer the form with why it is refused (`422`). -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
   match Form.run lineForm request with
-  | .error data => refuse request data 422
-  | .ok line => said request (← HandlerM.cmd (Cmd.say line))
+  | .error data => refuse request (SayForm data) 422
+  | .ok line => answer request (← HandlerM.cmd (Cmd.say line))
 
 /-- A router of the room's store, errors and commands. -/
 abbrev Router :=

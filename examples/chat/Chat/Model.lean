@@ -10,14 +10,14 @@ namespace Chat
 open Lanes Lanes.Db Lanes.Check
 
 /-- The room's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
-def routes : Service.Routes ChatDb ChatError Cmd Unit Unit where
-  cmd c := cmdHandler.run c
+def routes (config : Config) : Service.Routes ChatDb ChatError Cmd Unit Unit where
+  cmd c := (cmdHandler config).run c
 
 /-- A request to the room as a task: the router's own decision. With keys, its live queries are
 given the token a server with those keys mints. -/
-def route {R : Type} (origin : String) (observe : Http.Response → R) (request : Http.Request)
+def route {R : Type} (config : Config) (origin : String) (observe : Http.Response → R) (request : Http.Request)
     (keys : Option Auth.Keys := none) : Workflow ChatDb ChatError Unit Unit R :=
-  ((keys.map fun keys => routes.serving {} keys 0 request).getD routes).decide (Web.router origin) observe request
+  ((keys.map fun keys => (routes config).serving {} keys 0 request).getD (routes config)).decide (Web.router origin) observe request
 
 /-- What a window asks of the room over HTTP. -/
 inductive Ask where
@@ -35,9 +35,9 @@ def Ask.request (origin : String) : Ask → Http.Request
 
 /-- The room as `Check.Service.model` runs it: each ask a request through `Web.router`, answered
 with the response's status. -/
-def service (origin : String) (asks : List Ask) (faults : Service.Faults := {}) :
+def service (config : Config) (origin : String) (asks : List Ask) (faults : Service.Faults := {}) :
     Service.Closed Ask ChatDb ChatError Nat where
-  task ask := route origin (·.status) (ask.request origin)
+  task ask := route config origin (·.status) (ask.request origin)
   db := ChatDb.empty
   todo := asks
   faults
@@ -68,9 +68,10 @@ def twoLines : String := "a\nb"
 /-- A text one byte past `line_max`, which the form refuses. -/
 def tooLong : String := String.ofList (List.replicate (line_max + 1) 'x')
 
-/-- What holds of every run, and what some run reaches. -/
-def properties : List (Check.Property State) :=
-  [ valid.always (·.db),
+/-- What the model check searches for: `valid` in every state and a line answered as said stored,
+and states where each outcome of a say is reached, so that the search is seen to reach each. -/
+def properties (config : Config) : List (Check.Property State) :=
+  [ (valid config).always (·.db),
     .always "a line answered as said is stored" fun s =>
       s.results.all fun
         | (.say text, 303) => holds s text
@@ -87,13 +88,15 @@ def properties : List (Check.Property State) :=
       settled s && holds s "hi" && !s.results.any (·.1 == .say "hi") ]
 
 /-- A refused say reads the lines to answer the form on the page. The search with faults holds
-one; both kinds are refused here, beside a say that commits, without faults to multiply their
-steps. -/
-def refusals : List (Check.Property State) :=
-  [ valid.always (·.db),
+one; both kinds are refused here, beside says that fill the room past `config.kept`, without
+faults to multiply their steps. -/
+def refusals (config : Config) : List (Check.Property State) :=
+  [ (valid config).always (·.db),
     .sometimes "a line on two lines is refused" (answered · twoLines 422),
     .sometimes "a line past line_max is refused" (answered · tooLong 422),
-    .always "a refused line is not stored" fun s => !holds s twoLines && !holds s tooLong ]
+    .always "a refused line is not stored" fun s => !holds s twoLines && !holds s tooLong,
+    .sometimes "a full room deletes its oldest line" fun s =>
+      holds s "yo" && holds s "hey" && !holds s "hi" ]
 
 /-! ## The windows' live lines -/
 
@@ -103,10 +106,10 @@ open Lanes.Check.Service (Live.Served Live.Faults)
 def keys : Auth.Keys := .of (Hmac.Key.of "the chat's model key, thirty-two bytes or more of it".toUTF8)
 
 /-- The room with windows that show its lines live, each on an instance. -/
-def room (origin : String) (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
+def room (config : Config) (origin : String) (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
     Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Response Unit Empty where
   app :=
-    { task := fun ask => route origin id (ask.request origin) (some keys)
+    { task := fun ask => route config origin id (ask.request origin) (some keys)
       keep := fun ask => ask matches .say _
       db := ChatDb.empty
       raw := some ChatDb.toSqlState
@@ -143,12 +146,12 @@ def waiting (s : Room) (w : Nat) (lv : Service.Live.Served Ask ChatDb ChatError 
     (s.instances[lv.instanceOf w]?).bind (·.pending.lookup conn)).getD {}
 
 /-- What holds of every run with windows live. -/
-def promised (lv : Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Response Unit Empty) :
+def promised (config : Config) (lv : Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Response Unit Empty) :
     List (Check.Property Room) :=
   [ .always "what a window shows is what its route answers on the room at the version shown"
       (Service.Live.Honest lv),
     .always "no instance holds more watches than its windows" fun s =>
       s.instances.all fun i => i.machine.watches.length ≤ lv.subs.length,
-    valid.always (·.base.db) ]
+    (valid config).always (·.base.db) ]
 
 end Chat

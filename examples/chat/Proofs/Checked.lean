@@ -6,18 +6,18 @@ proofs import the tests' setups and say so here. -/
 
 namespace Chat.ServiceTests
 
-open Lanes Lanes.Db Lanes.Check Chat
+open Lanes Lanes.Check Chat
 
-/-- The theorem `Chat.valid_served` is of these runs: the requests are tasks of the router's. -/
-example (asks : List Ask) (faults : Service.Faults) :
-    (Service.model (service testOrigin asks faults)).toSpec.Invariant fun s => Valid s.db :=
-  valid_served testOrigin _ rfl fun _ => ⟨_, _, _, rfl⟩
+/-- `Chat.valid_served` is of the runs the model check searches: its asks are tasks of the
+router's. -/
+example : (Service.model checked).toSpec.Invariant fun s => Valid config s.db :=
+  valid_served config testOrigin checked rfl fun _ => ⟨_, _, _, rfl⟩
 
-/-- The theorems are of these runs: `Chat.valid_live`, and of every application served live,
-`Service.Live.recorded` and `Service.Live.shown_forward`. -/
+/-- The theorems are of the live runs the tests check: `Chat.valid_live`, and of every application
+served live, `Service.Live.recorded`. -/
 example (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
-    (Service.Live.model (room testOrigin asks windows instances faults live)).toSpec.Invariant fun s =>
-      Valid s.base.db ∧ Service.Live.Recorded (room testOrigin asks windows instances faults live) s :=
-  fun s hs => ⟨(valid_live testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩)) s hs, Service.Live.recorded _ s hs⟩
+    (Service.Live.model (room config testOrigin asks windows instances faults live)).toSpec.Invariant fun s =>
+      Valid config s.base.db ∧ Service.Live.Recorded (room config testOrigin asks windows instances faults live) s :=
+  fun s hs => ⟨(valid_live config testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩)) s hs, Service.Live.recorded _ s hs⟩
 
 end Chat.ServiceTests

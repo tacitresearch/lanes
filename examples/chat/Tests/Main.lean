@@ -7,27 +7,25 @@ import Lanes.Testing
 import Tests.Service
 
 /-!
-`lake test`.
-
-1. The proofs and their axiom gate.
-2. The room in `Check.Service.model` (`Tests/Service.lean`): requests through its router, with
-   a crash and store calls failed and not answered.
-3. The room over `Http.Loopback` (no socket).
-4. The room served in memory, on SQLite, and on two instances of one PostgreSQL when
-   `LANES_POSTGRES` names it: a line said on one is told on the other's live route.
+`lake test`: the proofs and their axiom gate built, the room over `Http.Loopback` (no socket), the
+room served in memory, on SQLite, and on two instances of one PostgreSQL when `LANES_POSTGRES`
+names it (a line said on one is told on the other's live route), then the model checks and the
+counterexample search (`Tests/Service.lean`). `lake exe check find` runs the search alone.
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
 open Lanes.Testing (text shows)
 
-open Chat.ServiceTests (testOrigin)
+open Chat.ServiceTests (config testOrigin)
 
 /-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
 def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
 
+/-- `Web.router` served from `store` on `server`, its live queries signed with `keys` and told
+of commits by `announcements`; ready once it returns. -/
 def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
-    (announcements : Db.Announcements) (config : Http.ServerConfig) : IO Http.Running :=
-  App.start writes (Web.router testOrigin) store config
+    (announcements : Db.Announcements) (server : Http.ServerConfig) : IO Http.Running :=
+  App.start (writes config) (Web.router testOrigin) store server
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
 /-- A browser's post of the form, without htmx. -/
@@ -50,7 +48,7 @@ def lineAt (n : Int64) (body : String) (h : 0 < n := by decide) : ChatLine := { 
 
 open Http.Loopback (fetch peek) in
 def front : List (String × Bool) :=
-  (Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty).session do
+  (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run ChatDb.empty).session do
     let home0 ← fetch getHome
     let css ← fetch Web.stylesheet.request
     let htmxJs ← fetch Hx.script.request
@@ -67,9 +65,7 @@ def front : List (String × Bool) :=
       ({ lb with runQuery := fun _ _ _ => .failed .unavailable }.send (htmxPost [("line", "")])).2
     let missing ← fetch { method := .get, path := ["missing"] }
     let wrongMethod ← fetch { method := .get, path := ["say"] }
-    -- Two lines are said above; these fill the room and say one more.
-    for n in List.range (kept_max - 2) do
-      discard <| fetch (formPost [("line", s!"line {n}")])
+    -- Two lines are said above, and the room keeps two: one more deletes the oldest.
     let atMost ← peek fun lb => lb.db.lines.size
     let last ← fetch (formPost [("line", "one more")])
     let kept ← peek fun lb => lb.db
@@ -104,11 +100,11 @@ def front : List (String × Bool) :=
           htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
         ("chat: a cross-origin POST is 403, GET /say 405, and an unknown path 404",
           noOrigin.status == 403 && wrongMethod.status == 405 && missing.status == 404),
-        ("chat: the room keeps its latest kept_max lines: the line said past them deletes the oldest",
-          atMost == kept_max && last.status == 303 && kept.lines.size == kept_max
+        ("chat: the room keeps its latest config.kept lines: the line said past them deletes the oldest",
+          atMost == config.kept.val && last.status == 303 && kept.lines.size == config.kept.val
             && (kept.lines.get ⟨1, by decide⟩).isNone
             && (kept.lines.get ⟨2, by decide⟩).isSome
-            && ((kept.lines.get ⟨Int64.ofNat (kept_max + 1), by decide⟩).map (·.body)) == some "one more"),
+            && ((kept.lines.get ⟨3, by decide⟩).map (·.body)) == some "one more"),
         ("chat: LinesView renders keyed <li> items and escapes HTML",
           rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
 
@@ -118,7 +114,7 @@ def lastRoom : ChatDb :=
 
 open Http.Loopback (fetch peek) in
 def noIdLeft : List (String × Bool) :=
-  (Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run lastRoom).session do
+  (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run lastRoom).session do
     let plain ← fetch (formPost [("line", "past the last")])
     let htmx ← fetch (htmxPost [("line", "past the last")])
     let stored ← peek fun lb => lb.db.lines.size
@@ -197,18 +193,17 @@ def servedInMemory : IO (List (String × Bool)) := do
       r.status == 303 && shows (text home1) "<li id=\"line-1\">hi</li>"),
     ("chat: a line said is told on the page's live route, which then shows it", told && shown)]
 
+/-- The room served on SQLite, then started again on the same file: it pushes live updates, and
+what it stored is there after the restart. The file's directory is removed however it ends. -/
 def onSqlite : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir
   let path := (dir / "chat_sqlite.db").toString
-  let cleanup : IO Unit := do
-    for p in [path, path ++ "-wal", path ++ "-shm"] do
-      if ← System.FilePath.pathExists p then IO.FS.removeFile p
   let sqliteMigrations := Db.Migration.sqliteFiles migrations
   try
     let sq1 ← Sqlite.Database.open path sqliteMigrations
     let ps1 ← (sq1.prepareSchema ChatDb.schema).block
     unless ps1.isEmpty do
-      sq1.close; cleanup
+      sq1.close
       return [(s!"chat: sqlite prepareSchema: {ps1}", false)]
     let srv1 ← serve (sq1.store ChatDb ChatError liveTables) [key]
       { listen := sq1.listen } { port := 0, cores := 1, poll_ms := 20 }
@@ -223,14 +218,12 @@ def onSqlite : IO (List (String × Bool)) := do
     let kept ← Http.Client.fetch srv2.port getHome
     Lanes.block srv2.stop
     sq2.close
-    cleanup
     return [
       ("chat: served on SQLite via Migration.sqliteFiles pushes live updates and persists across restart",
         ps2.isEmpty && r.status == 303 && told && shown
           && shows (text kept) ">hi-sqlite</li>" && shows (text kept) ">live-sqlite</li>")]
-  catch e =>
-    cleanup
-    throw e
+  finally
+    IO.FS.removeDirAll dir
 
 def onPostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withServer "chat on PostgreSQL" fun client => do
@@ -263,8 +256,10 @@ def onPostgres : IO (List (String × Bool)) :=
       ++ "pushed to the other's live page", result)]
 
 def main (args : List String) : IO UInt32 := do
+  if let some find := Find.command args Chat.ServiceTests.searches then return ← find
   Lanes.Testing.report args
-    ([← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"],
-      Chat.ServiceTests.result, Chat.ServiceTests.refused]
+    ([← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"]]
+      ++ Lanes.Testing.Result.tests (front ++ noIdLeft ++ (← servedInMemory) ++ (← onSqlite) ++ (← onPostgres))
+      ++ [Chat.ServiceTests.modelCheck, Chat.ServiceTests.refused]
       ++ Chat.ServiceTests.liveResults
-      ++ Lanes.Testing.Result.tests (front ++ noIdLeft ++ (← servedInMemory) ++ (← onSqlite) ++ (← onPostgres)))
+      ++ Chat.ServiceTests.searches.map (·.result))
