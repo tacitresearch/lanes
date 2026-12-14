@@ -23,22 +23,26 @@ theorem cmd_preserves : CmdPreserves (cmdHandler config).run (Valid config) :=
     fun _ _ hok => (valid_iff_get config _).mpr hok.1
 
 /-- **A command changes only its account's rows.** A command that commits leaves every other
-account's rows as they were, in all seven tables. -/
+account's rows as they were, in the six tables of accounts, and every failed log-in row but its
+visitor's when it is a log-in, and every one when it is not. -/
 theorem others_kept {β : Type} (c : Cmd β) (m : Moment) (ids : Nat → Int64) (i i' : Nat)
     {db db' : RookeryDb} {r : β} (hvalid : Valid config db)
     (hrun : ((cmdHandler config).run c).run m ids i db = .ok (r, db', i')) :
-    SameOthers c.name db db' :=
+    SameOthers c.name c.op.visitor? db db' :=
   (DbM.wp_sound _ _ _ _ (cmd_stepOk config c m ((valid_iff_get config _).mp hvalid)) ids i r db' i'
     hrun).2.2
 
 /-- Log-in hash binding: a committing `logInTxn` read for `n` the exact hash `checked.stored`. -/
-theorem logIn_against (at_s : Int64) (n : Name) (checked : Checked) (m : Moment) (ids : Nat → Int64)
-    (i i' : Nat) {db db' : RookeryDb} {r : LogInResult}
-    (hrun : (logInTxn config at_s n checked).run m ids i db = .ok (r, db', i')) :
+theorem logIn_against (at_s : Int64) (n : Name) (visitor : Visitor) (checked : Checked) (m : Moment)
+    (ids : Nat → Int64) (i i' : Nat) {db db' : RookeryDb} {r : LogInResult}
+    (hrun : (logInTxn config at_s n visitor checked).run m ids i db = .ok (r, db', i')) :
     (db.members.get n).map (·.hash) = checked.stored := by
-  have hwp : (logInTxn config at_s n checked).wp (fun _ _ => (db.members.get n).map (·.hash) = checked.stored) m db := by
+  have hwp : (logInTxn config at_s n visitor checked).wp
+      (fun _ _ => (db.members.get n).map (·.hash) = checked.stored) m db := by
     unfold logInTxn memberWithTxn; db_wp; intro heq
-    exact DbM.wp_mono (DbM.wp_true _ m db) fun _ _ _ => by simpa [RookeryDb.membersRef_getMap] using heq
+    have hheq : (db.members.get n).map (·.hash) = checked.stored := by
+      simpa [RookeryDb.membersRef_getMap] using heq
+    exact ⟨fun _ => hheq, fun _ => DbM.wp_mono (DbM.wp_true _ m db) fun _ _ _ => hheq⟩
   exact DbM.wp_sound _ _ _ _ hwp ids i r db' i' hrun
 
 /-- A sign-up that commits leaves each member row as it was or with the hash it was given. -/
@@ -63,8 +67,9 @@ theorem signUp_hash (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) 
 
 /-- Idempotent API replay: replaying a committed `apiChangeTxn` for `(n, seq, op)` on the database
 that commit left (`db'`) returns the recorded answer without modifying it. Only that immediate
-replay is covered: a replay after other commits, even with the key's row unchanged, is not. -/
-theorem api_again (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Int64)
+replay is covered: a replay after other commits, even with the key's row unchanged, is not, and
+once a later `seq` acts, this one's key is dropped and `apiTxn` refuses it as stale. -/
+theorem api_again (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Seq)
     (op : Action) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
     {db db' : RookeryDb} {rem : ActReply}
     (h : (apiChangeTxn config at_s n mem seq op).run m ids i db = .ok (rem, db', i')) :
@@ -75,7 +80,7 @@ theorem api_again (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Int
 
 /-- Idempotency key reuse rejection: running `apiChangeTxn` under a committed `(n, seq)` for an
 action `op'` with `op'.text ≠ op.text` aborts with `.reusedSeq`. -/
-theorem api_reused (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Int64)
+theorem api_reused (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Seq)
     (op op' : Action) (hne : op'.text ≠ op.text)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
     {db db' : RookeryDb} {rem : ActReply}

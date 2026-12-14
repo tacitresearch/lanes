@@ -13,11 +13,11 @@ variable (config : Config)
 request's (`Txns`). -/
 lanes_data inductive Op : Type → Type where
   | signUp (hash : PasswordHash) (kind : Kind) : Op SignUpReply
-  | logIn (at_s : Int64) (checked : Checked) : Op LogInResult
-  | logOut (at_s session : Int64) : Op (Under Unit)
-  | newToken (at_s session : Int64) : Op (Under TokenReply)
-  | web (at_s session : Int64) (action : Action) : Op (Under ActReply)
-  | api (at_s token seq : Int64) (action : Action) : Op ApiReply
+  | logIn (at_s : Int64) (visitor : Visitor) (checked : Checked) : Op LogInResult
+  | logOut (at_s : Int64) (session : SessionId) : Op (Under Unit)
+  | newToken (at_s : Int64) (session : SessionId) : Op (Under TokenReply)
+  | web (at_s : Int64) (session : SessionId) (action : Action) : Op (Under ActReply)
+  | api (at_s : Int64) (token : Generation) (seq : Seq) (action : Action) : Op ApiReply
   deriving CmdKind
 
 /-- A command: the account it is made as, and what it asks. -/
@@ -37,7 +37,7 @@ def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
     let n := c.name
     match c.op with
     | .signUp hash kind => signUpTxn config n hash kind
-    | .logIn at_s checked => logInTxn config at_s n checked
+    | .logIn at_s visitor checked => logInTxn config at_s n visitor checked
     | .logOut at_s session => logOutTxn config at_s n session
     | .newToken at_s session => newTokenTxn config at_s n session
     | .web at_s session action => webActTxn config at_s n session action

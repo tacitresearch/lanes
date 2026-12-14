@@ -14,8 +14,8 @@ def WindowsWithin (db : RookeryDb) : Prop :=
   db.windows.Every fun w => w.count.toInt ≤ config.maxPerWindow.toInt
   deriving Decidable
 
-/-- No account holds more than `maxFailures` failed log-ins in a row, and reaching the limit
-locks it. -/
+/-- No visitor holds more than `maxFailures` failed log-ins in a row, and reaching the limit
+locks it out. -/
 def FailuresBounded (db : RookeryDb) : Prop :=
   db.failures.Every fun r =>
     r.attempts.failures ≤ config.maxFailures.toInt.toNat ∧
@@ -56,7 +56,7 @@ def Valid (db : RookeryDb) : Prop :=
   deriving Decidable
 
 /-- Every remembered API change is its account's last, so that `api_keys` holds one row an
-account at most. Checked by the search of `Tests/Main.lean`, not proved, so not part of
+account at most. Checked by the search of `Tests/Service.lean`, not proved, so not part of
 `Valid`. -/
 def LastKeys (db : RookeryDb) : Prop :=
   db.apiKeys.EveryEntry fun k _ => ∃ m ∈ db.members.rows, k = keyOf m.name m.lastSeq
@@ -65,7 +65,7 @@ def LastKeys (db : RookeryDb) : Prop :=
 /-- `Valid`, part by part, as the tests check it, with `LastKeys`. -/
 def invariants : List (Invariant RookeryDb) :=
   [ { name := "no window holds more than maxPerWindow posts", holds := WindowsWithin config },
-    { name := "no account has more than maxFailures failed log-ins", holds := FailuresBounded config },
+    { name := "no visitor has more than maxFailures failed log-ins", holds := FailuresBounded config },
     { name := "every post's author exists in members", holds := PostsForeignKey },
     { name := "both endpoints of every follow exist in members", holds := FollowsForeignKey },
     { name := "every member is stored under its own name", holds := MembersKeyed },

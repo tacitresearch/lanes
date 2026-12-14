@@ -8,6 +8,26 @@ namespace Rookery.Web
 open Lanes Lanes.Http
 open scoped Lanes.Html
 
+/-- A field of rookery's forms, by which a refusal names what it is about (`Refusal`), and which
+the bots' bodies name as well (`seq`, and `token` for the header). -/
+inductive Field where
+  | name
+  | password
+  | body
+  | id
+  | seq
+  | token
+  deriving DecidableEq, Repr
+
+/-- The field's name in a form and in its data (`Form.Data`). -/
+def Field.key : Field → String
+  | .name => "name"
+  | .password => "password"
+  | .body => "body"
+  | .id => "id"
+  | .seq => "seq"
+  | .token => "token"
+
 /-- The stylesheet, embedded at build time and served with an `ETag`. -/
 def stylesheet : Static.Asset :=
   Static.Asset.ofText ["style.css"] (include_str "../../assets/style.css")
@@ -55,24 +75,24 @@ def LoginPage (csrf : Form.Csrf) (notice : Option String := none)
       {Notice notice}
       <Form route={Routes.logIn} csrf={csrf}>
         <h2>"Log in"</h2>
-        <label>"Name" <input name="name" value={logIn.value "name"} maxlength={toString Name.max} autocomplete="username" required/></label>
-        {Form.fieldError logIn "name"}
-        <label>"Password" <input name="password" type="password" autocomplete="current-password" required/></label>
-        {Form.fieldError logIn "password"}
+        <label>"Name" <input name={Field.name.key} value={logIn.value Field.name.key} maxlength={toString Name.max} autocomplete="username" required/></label>
+        {Form.fieldError logIn Field.name.key}
+        <label>"Password" <input name={Field.password.key} type="password" autocomplete="current-password" required/></label>
+        {Form.fieldError logIn Field.password.key}
         <button type="submit">"Log in"</button>
       </Form>
       <Form route={Routes.signUp} csrf={csrf}>
         <h2>"New here? Sign up"</h2>
-        <label>"Name" <input name="name" value={signUp.value "name"} maxlength={toString Name.max} autocomplete="username" required/></label>
-        {Form.fieldError signUp "name"}
-        <label>"Password" <input name="password" type="password" autocomplete="new-password" required/></label>
-        {Form.fieldError signUp "password"}
+        <label>"Name" <input name={Field.name.key} value={signUp.value Field.name.key} maxlength={toString Name.max} autocomplete="username" required/></label>
+        {Form.fieldError signUp Field.name.key}
+        <label>"Password" <input name={Field.password.key} type="password" autocomplete="new-password" required/></label>
+        {Form.fieldError signUp Field.password.key}
         <label class="check"><input type="checkbox" name="bot" value="yes"/>"This account is a bot"</label>
         <button type="submit">"Sign up"</button>
       </Form>
     </main>]
 
-/-- The profile of the member named `n`. -/
+/-- The link to the profile of the member named `n`. -/
 def profileLink (n : Name) : String := Routes.profile.link n
 
 /-- A member's initial, as their picture. -/
@@ -89,12 +109,12 @@ structure Viewer where
 def PostAction (viewer : Viewer) (q : Post) : Html :=
   if q.author == viewer.name then
     <Form route={Routes.delete} csrf={viewer.csrf}>
-      <input type="hidden" name="id" value={toString q.id.toInt}/>
+      <input type="hidden" name={Field.id.key} value={toString q.id.toInt}/>
       <button type="submit">"Delete"</button>
     </Form>
   else
     <Form route={Routes.unfollow} csrf={viewer.csrf}>
-      <input type="hidden" name="name" value={q.author.val}/>
+      <input type="hidden" name={Field.name.key} value={q.author.val}/>
       <button type="submit">"Unfollow"</button>
     </Form>
 
@@ -161,14 +181,14 @@ or the post to delete. -/
 def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
     (notice : Option String := none) (older : Option String := none)
     (refused : Form.Data := blank) : Html :=
-  let feed := <>{Form.fieldError refused "id"}{Feed posts (some viewer)}{OlderLink older}</>
+  let feed := <>{Form.fieldError refused Field.id.key}{Feed posts (some viewer)}{OlderLink older}</>
   Layout "Home" [
     <Sidebar viewer={some viewer}/>,
     <main>
       {Notice notice}
       <Form route={Routes.post} csrf={viewer.csrf}>
-        <textarea name="body" rows="3" maxlength={toString Body.max} required placeholder="What is happening?" aria-label="Post">{refused.value "body"}</textarea>
-        {Form.fieldError refused "body"}
+        <textarea name={Field.body.key} rows="3" maxlength={toString Body.max} required placeholder="What is happening?" aria-label="Post">{refused.value Field.body.key}</textarea>
+        {Form.fieldError refused Field.body.key}
         <button type="submit">"Post"</button>
       </Form>
       {match live with
@@ -178,8 +198,8 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
     <aside>
       <h2>"Follow or unfollow"</h2>
       <Form route={Routes.follow} csrf={viewer.csrf}>
-        <input name="name" value={refused.value "name"} maxlength={toString Name.max} required placeholder="Their name" aria-label="Name"/>
-        {Form.fieldError refused "name"}
+        <input name={Field.name.key} value={refused.value Field.name.key} maxlength={toString Name.max} required placeholder="Their name" aria-label="Name"/>
+        {Form.fieldError refused Field.name.key}
         <button type="submit">"Follow"</button>
         <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
       </Form>
@@ -191,15 +211,22 @@ inductive FollowChange where
   | follow
   | unfollow
 
+/-- The route the button posts to. -/
+def FollowChange.route : FollowChange → Route Unit
+  | .follow => Routes.follow
+  | .unfollow => Routes.unfollow
+
+/-- The button's label. -/
+def FollowChange.label : FollowChange → String
+  | .follow => "Follow"
+  | .unfollow => "Unfollow"
+
 /-- The button that follows `whom`, or unfollows them. -/
 def FollowButton (viewer : Viewer) (whom : Name) (change : FollowChange) : Html :=
-  let (route, label) := (match change with
-    | .follow => (Routes.follow, "Follow")
-    | .unfollow => (Routes.unfollow, "Unfollow"))
-  (<Form route={route} csrf={viewer.csrf}>
-    <input type="hidden" name="name" value={whom.val}/>
-    <button type="submit">{label}</button>
-  </Form>)
+  <Form route={change.route} csrf={viewer.csrf}>
+    <input type="hidden" name={Field.name.key} value={whom.val}/>
+    <button type="submit">{change.label}</button>
+  </Form>
 
 /-- The profile of `whom` and a page of their posts. A viewer sees the button that changes
 whether they follow `whom` (`change`), and on their own profile a delete button on each post; a
@@ -230,21 +257,20 @@ def NoAccountPage (whom : Name) (viewer : Option Viewer := none) : Html :=
       <p class="empty">"No such account."</p>
     </main>]
 
-/-- The page of something rookery could not do, and why. -/
-def ErrorPage (viewer : Option Viewer) (why : String) : Html :=
-  Layout "Not done" [
-    <Sidebar viewer={viewer}/>,
-    <main><p class="error" role="alert">{why}</p></main>]
-
 /-- A page that says `text` once, for a notice too long for its cookie (`Flash`). -/
 def NoticePage (viewer : Option Viewer) (text : String) : Html :=
   Layout "Done" [
     <Sidebar viewer={viewer}/>,
     <main>{Notice (some text)}</main>]
 
-/-- A page as a response. Every page shows what one browser may see, a form token at least, so
-no cache keeps it; the router's policy adds the other security headers. -/
+/-- A page as a response, the same to everyone who asks it; the router's policy adds the security
+headers. -/
 def page (html : Html) (status : Nat := 200) : Http.Response :=
-  (Http.Response.html html.document status).noStore
+  Http.Response.html html.document status
+
+/-- A page of what one browser may see (a member's name, a form token, or a notice to it), which
+no cache keeps. -/
+def ownPage (html : Html) (status : Nat := 200) : Http.Response :=
+  (page html status).noStore
 
 end Rookery.Web

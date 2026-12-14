@@ -13,9 +13,13 @@ def config : Config :=
   { maxAccounts := 2, maxSessions := 1, maxFailures := 2,
     maxPerWindow := 2, timelineMax := 2, window_s := 10, lockout_s := 10 }
 
+/-- A person, `ann`. -/
 def ann : Name := ⟨"ann", rfl⟩
+/-- A bot, `bob`. -/
 def bob : Name := ⟨"bob", rfl⟩
+/-- A post's text. -/
 def hi : Body := ⟨"hi", rfl⟩
+/-- Another post's text. -/
 def yo : Body := ⟨"yo", rfl⟩
 
 /-- What `t` answers and `db` once it commits on it, its ids drawn from `firstId` up, or the
@@ -60,10 +64,20 @@ def stored : PasswordHash := hashOf settings.password "longenough"
 def storedOther : PasswordHash :=
   hashOf { settings.password with cost := { ops := 1, mem_kib := 16 } } "longenough"
 
+/-- `n`, signed up with the password `"longenough"`, logged in at second 1000 under session
+`session`: each a command, so that the proofs show the database `Valid` (`Proofs/Checked.lean`). -/
+def withSession (n : Name) (kind : Kind) (session : Nat) (db : RookeryDb) : RookeryDb :=
+  seed ((cmdHandler config).run ⟨n, .logIn 1000 .unknown (.right stored none)⟩)
+    (seed ((cmdHandler config).run ⟨n, .signUp stored kind⟩) db) (firstId := session)
+
 /-- Member `ann`, password `"longenough"`, with session 7 opened at second 1000. -/
-def seededDb : RookeryDb :=
-  seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 ann.val 1000)
-    (seed (signUpTxn config ann stored .person))
+def seededDb : RookeryDb := withSession ann .person 7 RookeryDb.empty
+
+/-- `seededDb` and member `bob`, a bot, password `"longenough"`. -/
+def withBob : RookeryDb := seed ((cmdHandler config).run ⟨bob, .signUp stored .bot⟩) seededDb
+
+/-- `seededDb` and member `bob`, a bot, with session 8 opened at second 1000. -/
+def withBobSession : RookeryDb := withSession bob .bot 8 seededDb
 
 /-- The router on `db` at `now_ms`. -/
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
@@ -73,26 +87,42 @@ def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
 /-- The session cookie's value for `name`'s session `session`, sealed at `at_s`. -/
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) (s : Web.Settings := settings)
     (kind : Kind := .person) : String :=
-  ((Web.sessionCookie s { session, name, kind } at_s).map (·.value)).getD ""
+  ((Web.sessionCookie s { session := ⟨session⟩, name, kind } at_s).map (·.value)).getD ""
 
 /-- The form token of `name`'s session `session`. -/
 def csrfOf (name : Name) (session : Int64) (kind : Kind := .person) : String :=
-  Auth.formToken settings.keys (Web.SessionClaim.key { session, name, kind })
+  Auth.formToken settings.keys (Web.SessionClaim.key { session := ⟨session⟩, name, kind })
+
+/-- The `cookie` header of the session cookie `session` and the flash cookie `flash`, each when
+given. -/
+def cookies (session : Option String) (flash : Option String := none) : List (String × String) :=
+  match (session.map (settings.sessionCookie, ·)).toList ++ (flash.map (settings.flash.cookie, ·)).toList with
+  | [] => []
+  | pairs => [("cookie", Http.cookieHeader pairs)]
 
 /-- `route`'s request from the origin `sentFrom` (this site's unless given), with the session
 cookie `cookie` when given. -/
 def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Option String := none)
     (headers : List (String × String) := []) (body : String := "") (arrived_ms : Nat := 0)
     (sentFrom : String := origin) : Http.Request :=
-  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
-  { route.request a b (("origin", sentFrom) :: cookies ++ headers) body.toUTF8 with arrived_ms }
+  { route.request a b (("origin", sentFrom) :: cookies cookie ++ headers) body.toUTF8 with arrived_ms }
 
 /-- A form posted to `route` as a browser encodes it, from the origin `sentFrom`. -/
 def formPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String := none)
     (headers : List (String × String) := []) (arrived_ms : Nat := 0) (sentFrom : String := origin) :
     Http.Request :=
-  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
-  { route.formRequest () () fields (("origin", sentFrom) :: cookies ++ headers) with arrived_ms }
+  { route.formRequest () () fields (("origin", sentFrom) :: cookies cookie ++ headers) with arrived_ms }
+
+/-- Ann's session cookie, of the seeded session 7. -/
+def annCookie : Option String := some (cookieOf ann 7)
+
+/-- Ann's form token, of the seeded session 7. -/
+def annCsrf : String := csrfOf ann 7
+
+/-- A form of ann's, posted under her session. -/
+def asAnn (route : Route Unit) (fields : List (String × String)) (arrived_ms : Nat := 0) :
+    Http.Request :=
+  formPost route (fields ++ [("csrf", annCsrf)]) annCookie (arrived_ms := arrived_ms)
 
 /-- A bot's call of `route` under `/api`, with `token` and the JSON body `body`. -/
 def apiCall {α β : Type} (route : Route α β) (a : α) (b : β) (token : String)
@@ -104,7 +134,7 @@ def apiCall {α β : Type} (route : Route α β) (a : α) (b : β) (token : Stri
 
 /-- The API token of `name` at `generation`, made at `at_s`. -/
 def tokenOf (name : Name) (generation : Int64) (at_s : Nat := 0) : String :=
-  (Web.apiToken settings { generation, name } at_s).getD ""
+  (Web.apiToken settings { generation := ⟨generation⟩, name } at_s).getD ""
 
 /-- The JSON body of a response, decoded. -/
 def jsonOf {α : Type} [FromJson α] (resp : Http.Response) : Option α :=

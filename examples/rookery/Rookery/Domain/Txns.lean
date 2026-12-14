@@ -18,83 +18,83 @@ def signUpTxn (n : Name) (hash : PasswordHash) (kind : Kind) : TxnM RookeryDb Ro
     (DbM.both (RookeryDb.membersRef.get n) (RookeryDb.membersRef.countWhere .true_))
   if existing?.isSome then return .nameTaken
   if config.maxAccounts ≤ count then return .full
-  RookeryDb.membersRef.insert_ { name := n, hash, kind, token := none, lastSeq := 0 }
+  RookeryDb.membersRef.insert_ { name := n, hash, kind, token := none, lastSeq := ⟨0, by decide⟩ }
   return .signedUp
 
-/-- Whether `a` is no newer than `b`, each a time and a number: by time, then by number. -/
-def older (a b : Int64 × Int64) : Bool :=
-  a.1.toInt < b.1.toInt || (a.1 == b.1 && a.2.toInt ≤ b.2.toInt)
+/-- Whether session `a` is no newer than `b`: by when it started, then by number. -/
+def older (a b : Auth.Rows.SessionRow) : Bool :=
+  a.started_s.toInt < b.started_s.toInt || (a.started_s == b.started_s && a.id.toInt ≤ b.id.toInt)
 
 /-- Open a session for `n` at `at_s` under a drawn id. Past `maxSessions`, the account's oldest
 sessions are closed, so that a member logging in on one more device never finds every session
 taken. -/
-def openSessionTxn (at_s : Int64) (n : Name) : TxnM RookeryDb RookeryError Int64 := do
+def openSessionTxn (at_s : Int64) (n : Name) : TxnM RookeryDb RookeryError SessionId := do
   let id ← DbM.freshId
   if !(← Auth.Rows.Sessions.create RookeryDb.sessionsRef id n.val at_s) then
-    DbM.abort .idCollision
+    DbM.abort (.retry .idCollision)
   let open_ ← Auth.Rows.Sessions.ofUser RookeryDb.sessionsRef n.val (config.maxSessions + 1)
-  let oldest := open_.mergeSort fun a b => older (a.started_s, a.id) (b.started_s, b.id)
+  let oldest := open_.mergeSort older
   (oldest.take (open_.length - config.maxSessions)).forM fun s =>
     Auth.Rows.Sessions.close RookeryDb.sessionsRef s.id
-  return id
+  return ⟨id⟩
 
 /-- Aborts `.staleHash` unless the stored hash is the one the password was checked against. -/
 def memberWithTxn (n : Name) (stored : Option PasswordHash) :
     TxnM RookeryDb RookeryError (Option Member) := do
   let found ← RookeryDb.membersRef.get n
-  if found.map (·.hash) = stored then return found else DbM.abort .staleHash
+  if found.map (·.hash) = stored then return found else DbM.abort (.retry .staleHash)
 
-/-- Log `n` in with what the password check found: a session when it was right, the account is
-not locked, and the hash it was checked against is still the stored one; a wrong password is
-counted toward the lock. -/
-def logInTxn (at_s : Int64) (n : Name) (checked : Checked) : TxnM RookeryDb RookeryError LogInResult := do
-  match ← memberWithTxn n checked.stored with
-  | none => return .wrong
-  | some m =>
-    if ← Auth.Rows.Failures.locked config.failures RookeryDb.failuresRef n.val at_s then
-      return .locked
-    match checked with
-    | .wrong _ =>
-      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n.val at_s
-      return .wrong
-    | .right _ rehash =>
-      Auth.Rows.Failures.succeeded config.failures RookeryDb.failuresRef n.val at_s
-      if let some hash := rehash then
-        RookeryDb.membersRef.replace_ { m with hash }
-      let sid ← openSessionTxn config at_s n
-      return .loggedIn sid at_s m.kind
+/-- Log `n` in from `visitor` with what the password check found: a session when it was right,
+the visitor is not locked out, and the hash it was checked against is still the stored one. A
+wrong password, or a name with no account, is counted against the visitor toward the lock. -/
+def logInTxn (at_s : Int64) (n : Name) (visitor : Visitor) (checked : Checked) :
+    TxnM RookeryDb RookeryError LogInResult := do
+  let found ← memberWithTxn n checked.stored
+  if ← Auth.Rows.Failures.locked config.failures RookeryDb.failuresRef visitor.key at_s then
+    return .refused .locked
+  match found, checked with
+  | some m, .right _ rehash =>
+    Auth.Rows.Failures.succeeded config.failures RookeryDb.failuresRef visitor.key at_s
+    if let some hash := rehash then
+      RookeryDb.membersRef.replace_ { m with hash }
+    let sid ← openSessionTxn config at_s n
+    return .loggedIn { session := sid, at_s, kind := m.kind }
+  | _, _ =>
+    let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef visitor.key at_s
+    return .refused .wrong
 
 /-- Whether session `sid` is `n`'s and open at `at_s`, its time of use written
 (`Sessions.accepts`). -/
-def sessionTxn (at_s : Int64) (n : Name) (sid : Int64) : TxnM RookeryDb RookeryError Bool := do
-  match ← RookeryDb.sessionsRef.get sid with
+def sessionTxn (at_s : Int64) (n : Name) (sid : SessionId) : TxnM RookeryDb RookeryError Bool := do
+  match ← RookeryDb.sessionsRef.get sid.val with
   | some r =>
+    -- Checked before `accepts`, which would write another account's row.
     if r.user = n.val then
-      return (← Auth.Rows.Sessions.accepts config.sessions RookeryDb.sessionsRef sid at_s) == some n.val
+      return (← Auth.Rows.Sessions.accepts config.sessions RookeryDb.sessionsRef sid.val at_s).isSome
     else
       return false
   | none => return false
 
 /-- `k`, made under `n`'s session `sid` while it is open at `at_s`; nothing else when it is not. -/
-def withSession {α : Type} (at_s : Int64) (n : Name) (sid : Int64)
+def withSession {α : Type} (at_s : Int64) (n : Name) (sid : SessionId)
     (k : TxnM RookeryDb RookeryError α) : TxnM RookeryDb RookeryError (Under α) := do
   if ← sessionTxn config at_s n sid then return .open (← k)
   else return .noSession
 
 /-- Close `n`'s session `sid`, so that its cookie lets no one in on any route. -/
-def logOutTxn (at_s : Int64) (n : Name) (sid : Int64) : TxnM RookeryDb RookeryError (Under Unit) :=
-  withSession config at_s n sid (Auth.Rows.Sessions.close RookeryDb.sessionsRef sid)
+def logOutTxn (at_s : Int64) (n : Name) (sid : SessionId) : TxnM RookeryDb RookeryError (Under Unit) :=
+  withSession config at_s n sid (Auth.Rows.Sessions.close RookeryDb.sessionsRef sid.val)
 
 /-- A new API token for `n`'s bot: the next generation, which ends every earlier one. A
 person's account takes none. -/
-def newTokenTxn (at_s : Int64) (n : Name) (sid : Int64) :
+def newTokenTxn (at_s : Int64) (n : Name) (sid : SessionId) :
     TxnM RookeryDb RookeryError (Under TokenReply) :=
   withSession config at_s n sid do
     match ← RookeryDb.membersRef.get n with
     | some m =>
       match m.kind with
       | .bot =>
-        let next := (m.token.map (· + 1)).getD 1
+        let next := (m.token.map Generation.next).getD .first
         RookeryDb.membersRef.replace_ { m with token := some next }
         return .made next
       | .person => return .notBot
@@ -113,11 +113,11 @@ def postTxn (at_s : Int64) (n : Name) (body : Body) : TxnM RookeryDb RookeryErro
       RookeryDb.windowsRef.upsert_ w
       return .posted id
     else
-      DbM.abort .idCollision
+      DbM.abort (.retry .idCollision)
 
 /-- Delete `n`'s post `postId`; a post of another's is not `n`'s to delete. -/
-def deleteTxn (n : Name) (postId : Int64) : TxnM RookeryDb RookeryError ActReply := do
-  if ← RookeryDb.postsRef.delete (n, postId) then return .deleted
+def deleteTxn (n : Name) (postId : PostId) : TxnM RookeryDb RookeryError ActReply := do
+  if ← RookeryDb.postsRef.delete (n, postId.val) then return .deleted
   else return .notYours
 
 /-- `n` follows `whom`, both accounts, under `maxFollowed`. -/
@@ -148,29 +148,30 @@ def actTxn (at_s : Int64) (n : Name) : Action → TxnM RookeryDb RookeryError Ac
   | .unfollow whom => unfollowTxn n whom
 
 /-- A browser's action, under its session. -/
-def webActTxn (at_s : Int64) (n : Name) (sid : Int64) (op : Action) :
+def webActTxn (at_s : Int64) (n : Name) (sid : SessionId) (op : Action) :
     TxnM RookeryDb RookeryError (Under ActReply) :=
   withSession config at_s n sid (actTxn config at_s n op)
 
 /-- The same `(n, seq)` and action again is answered as recorded and writes nothing; another
 action under that `seq` aborts `.reusedSeq`. -/
-def apiChangeTxn (at_s : Int64) (n : Name) (m : Member) (seq : Int64) (op : Action) :
+def apiChangeTxn (at_s : Int64) (n : Name) (m : Member) (seq : Seq) (op : Action) :
     TxnM RookeryDb RookeryError ActReply :=
   apiKeysCodec.once (keyOf n seq) op.text (do
     let reply ← actTxn config at_s n op
-    if m.lastSeq < seq then
+    if m.lastSeq.val < seq.val then
       RookeryDb.apiKeysRef.delete_ (keyOf n m.lastSeq)
       RookeryDb.membersRef.replace_ { m with lastSeq := seq }
     return reply) .reusedSeq
 
-/-- A bot's action, numbered `seq`, under its token's generation `token`, read again in the
-transaction so that a token ended since the router let it in acts on nothing. -/
-def apiTxn (at_s : Int64) (n : Name) (token seq : Int64) (op : Action) :
+/-- A bot's action, numbered `seq`, under its token's generation `token`. The router's scheme let
+the token in before the transaction began (`Web.apiAuth`); it is read again here, in the
+transaction that acts, so that a token ended in between acts on nothing. -/
+def apiTxn (at_s : Int64) (n : Name) (token : Generation) (seq : Seq) (op : Action) :
     TxnM RookeryDb RookeryError ApiReply := do
   match ← bearerQuery (E := RookeryError) n token with
   | none => return .badToken
   | some m =>
-    if seq < m.lastSeq then return .staleSeq
+    if seq.val < m.lastSeq.val then return .staleSeq
     else return .replied (← apiChangeTxn config at_s n m seq op)
 
 end Rookery

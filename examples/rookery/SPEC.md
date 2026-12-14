@@ -48,13 +48,13 @@ Commands (the top-level write transactions):
   - Auth scheme in `Rookery.Web.browserSubRouter`: `Rookery.Web.browserAuth`
 
 ## 4. Gated theorems (statements, without proofs)
-- `Rookery.others_kept`: **A command changes only its account's rows.** A command that commits leaves every other account's rows as they were, in all seven tables.
+- `Rookery.others_kept`: **A command changes only its account's rows.** A command that commits leaves every other account's rows as they were, in the six tables of accounts, and every failed log-in row but its visitor's when it is a log-in, and every one when it is not.
   ```lean
   ∀ (config : Rookery.Config) {β : Type} (c : Rookery.Cmd β) (m : Lanes.Moment) (ids : Nat → Int64)
     (i i' : Nat) {db db' : Rookery.RookeryDb} {r : β},
     Rookery.Valid config db →
       Lanes.Db.DbM.run ((Rookery.cmdHandler config).run c) m ids i db = Except.ok (r, db', i') →
-        Rookery.SameOthers c.name db db'
+        Rookery.SameOthers c.name c.op.visitor? db db'
   ```
 - `Rookery.valid_always`: **`Valid` always holds.** Every raw database the store reaches, running as SQL any transaction rookery writes with (`writes`), with retries, aborts, commits not answered and crashes, stores a `Valid` `RookeryDb`: windows and failed log-ins within their bounds, posts and follows naming accounts, and `members` and `sessions` keyed by their rows.
   ```lean
@@ -82,10 +82,11 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.logIn_against`: Log-in hash binding: a committing `logInTxn` read for `n` the exact hash `checked.stored`.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (checked : Rookery.Checked)
-    (m : Lanes.Moment) (ids : Nat → Int64) (i i' : Nat) {db db' : Rookery.RookeryDb}
-    {r : Rookery.LogInResult},
-    Lanes.Db.DbM.run (Rookery.logInTxn config at_s n checked) m ids i db = Except.ok (r, db', i') →
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (visitor : Rookery.Visitor)
+    (checked : Rookery.Checked) (m : Lanes.Moment) (ids : Nat → Int64) (i i' : Nat)
+    {db db' : Rookery.RookeryDb} {r : Rookery.LogInResult},
+    Lanes.Db.DbM.run (Rookery.logInTxn config at_s n visitor checked) m ids i db =
+        Except.ok (r, db', i') →
       Option.map (fun x ↦ x.hash) (db.members.get n) = checked.stored
   ```
 - `Rookery.logInAgainst_current`: **A stale check opens no session.** Whatever the log-in route commits once it has read the stored hash, as the endpoint runs it under any error formatter, it commits on a database where the member's hash is still the one read: the one the password was checked against.
@@ -136,11 +137,11 @@ Commands (the top-level write transactions):
         Rookery.Web.check s salt h password stored = Rookery.Checked.right hash (some again) →
           ∃ phc, s.password.hash salt h password = some phc ∧ again = Rookery.PasswordHash.ofPhc phc
   ```
-- `Rookery.api_again`: Idempotent API replay: replaying a committed `apiChangeTxn` for `(n, seq, op)` on the database that commit left (`db'`) returns the recorded answer without modifying it. Only that immediate replay is covered: a replay after other commits, even with the key's row unchanged, is not.
+- `Rookery.api_again`: Idempotent API replay: replaying a committed `apiChangeTxn` for `(n, seq, op)` on the database that commit left (`db'`) returns the recorded answer without modifying it. Only that immediate replay is covered: a replay after other commits, even with the key's row unchanged, is not, and once a later `seq` acts, this one's key is dropped and `apiTxn` refuses it as stale.
   ```lean
   ∀ (config : Rookery.Config) (at_s at_s' : Int64) (n : Rookery.Name) (mem mem' : Rookery.Member)
-    (seq : Int64) (op : Rookery.Action) (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
-    {db db' : Rookery.RookeryDb} {rem : Rookery.ActReply},
+    (seq : Rookery.Seq) (op : Rookery.Action) (m m' : Lanes.Moment) (ids ids' : Nat → Int64)
+    (i i' i₂ : Nat) {db db' : Rookery.RookeryDb} {rem : Rookery.ActReply},
     Lanes.Db.DbM.run (Rookery.apiChangeTxn config at_s n mem seq op) m ids i db =
         Except.ok (rem, db', i') →
       Lanes.Db.DbM.run (Rookery.apiChangeTxn config at_s' n mem' seq op) m' ids' i₂ db' =
@@ -149,7 +150,7 @@ Commands (the top-level write transactions):
 - `Rookery.api_reused`: Idempotency key reuse rejection: running `apiChangeTxn` under a committed `(n, seq)` for an action `op'` with `op'.text ≠ op.text` aborts with `.reusedSeq`.
   ```lean
   ∀ (config : Rookery.Config) (at_s at_s' : Int64) (n : Rookery.Name) (mem mem' : Rookery.Member)
-    (seq : Int64) (op op' : Rookery.Action),
+    (seq : Rookery.Seq) (op op' : Rookery.Action),
     op'.text ≠ op.text →
       ∀ (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Rookery.RookeryDb}
         {rem : Rookery.ActReply},
@@ -181,7 +182,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
     req.method.isMutating = true →
-      Lanes.Http.Endpoint.stripPrefix ["api"] req.path = none →
+      Lanes.Http.Endpoint.stripPrefix Rookery.Web.Routes.apiPrefix req.path = none →
         (req.sameOrigin s.origin = false ∨
             ∃ raw key,
               (Rookery.Web.browserAuth s).extract req = some raw ∧
@@ -227,7 +228,7 @@ Commands (the top-level write transactions):
                 ∃ raw,
                   (Rookery.Web.apiAuth s).extract req = some raw ∧
                     c.name = raw.user.name ∧
-                      ∀ (g : Int64), c.op.token? = some g → g = raw.user.generation)
+                      ∀ (g : Rookery.Generation), c.op.token? = some g → g = raw.user.generation)
               eff
   ```
 - `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
@@ -257,8 +258,8 @@ Commands (the top-level write transactions):
                         (Rookery.Web.browserAuth s).extract
                               (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
                             some raw →
-                          (lb₁.db Empty Empty).sessions.get raw.user.user.session =
-                              (lb₂.db Empty Empty).sessions.get raw.user.user.session ∧
+                          (lb₁.db Empty Empty).sessions.get raw.user.user.session.val =
+                              (lb₂.db Empty Empty).sessions.get raw.user.user.session.val ∧
                             (lb₁.db Empty Empty).follows.get (raw.user.user.name, whom) =
                               (lb₂.db Empty Empty).follows.get (raw.user.user.name, whom)) →
                       (lb₁.send req).snd = (lb₂.send req).snd
@@ -288,11 +289,11 @@ Commands (the top-level write transactions):
         Lanes.Db.DbM.runQuery
               (Rookery.watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params)
               lb.moment db =
-            Except.ok (some posts) →
+            Except.ok (Rookery.Under.open posts) →
           Except.map (fun x ↦ x.body)
               (lb.runProgram (Lanes.Http.HandlerM.run (Rookery.Web.home r))).snd =
             Except.ok
-              (Rookery.Web.page
+              (Rookery.Web.ownPage
                   (Rookery.Web.HomePage (Rookery.Web.viewer r.csrf me) posts
                     (some
                       (lb.mint Empty Empty r.request.target
@@ -311,7 +312,7 @@ Commands (the top-level write transactions):
           (fun reply db' ↦
             reply = Rookery.SignUpReply.signedUp ∧
               db'.members.get n =
-                  some { name := n, hash := hash, kind := kind, token := none, lastSeq := 0 } ∧
+                  some { name := n, hash := hash, kind := kind, token := none, lastSeq := ⟨0, ⋯⟩ } ∧
                 (∀ (k : Rookery.Name), k ≠ n → db'.members.get k = db.members.get k) ∧
                   { members := db.members, posts := db'.posts, follows := db'.follows,
                       windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
@@ -319,43 +320,50 @@ Commands (the top-level write transactions):
                     db)
           m db
   ```
-- `Rookery.logIn_commits`: **A right password at an unlocked account logs in.** On any database whose sessions are stored under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is the one checked and who is not locked out at `at_s`, the log-in commits `.loggedIn sid at_s` (with the account's kind) for every drawn id no stored session holds (`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if there is one and only `n`'s member and failure rows and the sessions written. Of the sessions: none appears but the new one, and no other account's is closed. While `n` holds fewer than `maxSessions`, the new session is stored and every other is as it was. At the limit the log-in also closes sessions of `n`'s, oldest by start and then id, and which is **not pinned down**: nothing here says the new session is not among them, as it is when `maxSessions = 0` or when `n`'s other sessions all began later (a clock set back) or in the same second under greater ids.
+- `Rookery.logIn_commits`: **A right password from a visitor not locked out logs in.** On any database whose sessions are stored under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is the one checked, from a visitor not locked out at `at_s`, the log-in commits `.loggedIn` of a session `sid` at `at_s` (with the account's kind) for every drawn id no stored session holds (`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if there is one and only `n`'s member row, the visitor's failure row and the sessions written. Of the sessions: none appears but the new one, and no other account's is closed. While `n` holds fewer than `maxSessions`, the new session is stored and every other is as it was. At the limit the log-in also closes sessions of `n`'s, oldest by start and then id, and which is **not pinned down**: nothing here says the new session is not among them, as it is when `maxSessions = 0` or when `n`'s other sessions all began later (a clock set back) or in the same second under greater ids.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (rehash : Option Rookery.PasswordHash)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (visitor : Rookery.Visitor)
+    (rehash : Option Rookery.PasswordHash) (m : Lanes.Moment) {db : Rookery.RookeryDb}
+    {mem : Rookery.Member},
     db.members.get n = some mem →
       mem.name = n →
         (∀ (r : Rookery.RookeryDb.failuresCodec.RowType),
-            db.failures.get n.val = some r →
+            db.failures.get visitor.key = some r →
               Lanes.Auth.Rows.Failures.isLocked config.failures r at_s = false) →
           Rookery.SessionsKeyed db →
             Lanes.Db.DbM.wpTotalFresh (fun id d ↦ d.sessions.get id = none)
-              (Rookery.logInTxn config at_s n (Rookery.Checked.right mem.hash rehash))
+              (Rookery.logInTxn config at_s n visitor (Rookery.Checked.right mem.hash rehash))
               (fun res db' ↦
                 ∃ sid,
-                  res = Rookery.LogInResult.loggedIn sid at_s mem.kind ∧
-                    db.sessions.get sid = none ∧
+                  res =
+                      Rookery.LogInResult.loggedIn
+                        { session := sid, at_s := at_s, kind := mem.kind } ∧
+                    db.sessions.get sid.val = none ∧
                       (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
                           (r : Rookery.RookeryDb.sessionsCodec.RowType),
                           db'.sessions.get k = some r →
                             db.sessions.get k = some r ∨
-                              k = sid ∧
-                                r = { id := sid, user := n.val, started_s := at_s, used_s := at_s }) ∧
+                              k = sid.val ∧
+                                r =
+                                  { id := sid.val, user := n.val, started_s := at_s,
+                                    used_s := at_s }) ∧
                         (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
                             (r : Rookery.RookeryDb.sessionsCodec.RowType),
                             db.sessions.get k = some r →
                               r.user ≠ n.val → db'.sessions.get k = some r) ∧
                           ((db.sessions.countWhere fun s ↦ s.user == n.val) < config.maxSessions →
-                              db'.sessions.get sid =
+                              db'.sessions.get sid.val =
                                   some
-                                    { id := sid, user := n.val, started_s := at_s, used_s := at_s } ∧
-                                ∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+                                    { id := sid.val, user := n.val, started_s := at_s,
+                                      used_s := at_s } ∧
+                                ∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                             db'.members.get n =
                                 some
                                   { name := mem.name, hash := rehash.getD mem.hash, kind := mem.kind,
                                     token := mem.token, lastSeq := mem.lastSeq } ∧
                               (∀ (k : Rookery.Name), k ≠ n → db'.members.get k = db.members.get k) ∧
-                                (∀ (k : String), k ≠ n.val → db'.failures.get k = db.failures.get k) ∧
+                                (∀ (k : String),
+                                    k ≠ visitor.key → db'.failures.get k = db.failures.get k) ∧
                                   { members := db.members, posts := db'.posts, follows := db'.follows,
                                       windows := db'.windows, apiKeys := db'.apiKeys,
                                       failures := db.failures, sessions := db.sessions } =
@@ -364,14 +372,14 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.logOut_commits`: **Logging out of an open session commits and closes it:** its row is gone, and every other session and table is as it was.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (m : Lanes.Moment)
-    {db : Rookery.RookeryDb},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (m : Lanes.Moment) {db : Rookery.RookeryDb},
     Rookery.SessionOpen config at_s n sid db →
       Lanes.Db.DbM.wpTotal (Rookery.logOutTxn config at_s n sid)
         (fun reply db' ↦
           reply = Rookery.Under.open () ∧
-            db'.sessions.get sid = none ∧
-              (∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+            db'.sessions.get sid.val = none ∧
+              (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                 { members := db'.members, posts := db'.posts, follows := db'.follows,
                     windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
                     sessions := db.sessions } =
@@ -380,13 +388,13 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.newToken_commits`: **A new API token for a bot with an open session commits:** the token returned is the next generation, the stored one plus one or `1` when it has none, the bot's row holds it, and only that row and the session's time of last use change.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (m : Lanes.Moment)
-    {db : Rookery.RookeryDb} {mem : Rookery.Member},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
     Rookery.SessionOpen config at_s n sid db →
       db.members.get n = some mem →
         mem.name = n →
           mem.kind = Rookery.Kind.bot →
-            have next := (Option.map (fun x ↦ x + 1) mem.token).getD 1;
+            have next := (Option.map Rookery.Generation.next mem.token).getD Rookery.Generation.first;
             Lanes.Db.DbM.wpTotal (Rookery.newTokenTxn config at_s n sid)
               (fun reply db' ↦
                 reply = Rookery.Under.open (Rookery.TokenReply.made next) ∧
@@ -395,7 +403,7 @@ Commands (the top-level write transactions):
                         { name := mem.name, hash := mem.hash, kind := mem.kind, token := some next,
                           lastSeq := mem.lastSeq } ∧
                     (∀ (k : Rookery.Name), k ≠ n → db'.members.get k = db.members.get k) ∧
-                      (∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+                      (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                         { members := db.members, posts := db'.posts, follows := db'.follows,
                             windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
                             sessions := db.sessions } =
@@ -404,8 +412,8 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.newToken_person`: **A person's account takes no API token:** under an open session, the request is answered `.notBot`, and nothing but the session's time of last use changes.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (m : Lanes.Moment)
-    {db : Rookery.RookeryDb} {mem : Rookery.Member},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
     Rookery.SessionOpen config at_s n sid db →
       db.members.get n = some mem →
         mem.kind = Rookery.Kind.person →
@@ -420,8 +428,8 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.webAct_post_commits`: **A signed-in member's post under the rate limit is stored under their account.** On any database where `n` has an open session and a window that takes one more post (`Window.step` counts it in `w`), the action commits `.posted id` for every drawn id none of `n`'s posts holds (`DbM.wpTotalFresh`), with the post under `(n, id)` and the window `w`; only those two rows and the session's time of last use change.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (body : Rookery.Body)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb} {w : Rookery.Window},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (body : Rookery.Body) (m : Lanes.Moment) {db : Rookery.RookeryDb} {w : Rookery.Window},
     Rookery.SessionOpen config at_s n sid db →
       (db.members.get n).isSome = true →
         Rookery.Window.step config n at_s (db.windows.get n) = some w →
@@ -436,7 +444,7 @@ Commands (the top-level write transactions):
                       (∀ (k : Rookery.Name × Int64), k ≠ (n, id) → db'.posts.get k = db.posts.get k) ∧
                         db'.windows.get n = some w ∧
                           (∀ (k : Rookery.Name), k ≠ n → db'.windows.get k = db.windows.get k) ∧
-                            (∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+                            (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                               { members := db'.members, posts := db.posts, follows := db'.follows,
                                   windows := db.windows, apiKeys := db'.apiKeys,
                                   failures := db'.failures, sessions := db.sessions } =
@@ -445,8 +453,8 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.webAct_follow_commits`: **A signed-in member's follow is stored:** following another member, not yet followed and under the follow limit, commits `.followed` with the edge `(n, whom)`; only it and the session's time of last use change.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (whom : Rookery.Name)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (whom : Rookery.Name) (m : Lanes.Moment) {db : Rookery.RookeryDb},
     Rookery.SessionOpen config at_s n sid db →
       whom ≠ n →
         (db.members.get n).isSome = true →
@@ -460,7 +468,7 @@ Commands (the top-level write transactions):
                       db'.follows.get (n, whom) = some { follower := n, followee := whom } ∧
                         (∀ (k : Rookery.Name × Rookery.Name),
                             k ≠ (n, whom) → db'.follows.get k = db.follows.get k) ∧
-                          (∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+                          (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                             { members := db'.members, posts := db'.posts, follows := db.follows,
                                 windows := db'.windows, apiKeys := db'.apiKeys,
                                 failures := db'.failures, sessions := db.sessions } =
@@ -469,16 +477,17 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.webAct_delete_commits`: **A signed-in member's delete removes their post:** it commits `.deleted`, and only that post and the session's time of last use change.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid postId : Int64)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb} {p : Rookery.Post},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (postId : Rookery.PostId) (m : Lanes.Moment) {db : Rookery.RookeryDb} {p : Rookery.Post},
     Rookery.SessionOpen config at_s n sid db →
-      db.posts.get (n, postId) = some p →
+      db.posts.get (n, postId.val) = some p →
         Lanes.Db.DbM.wpTotal (Rookery.webActTxn config at_s n sid (Rookery.Action.delete postId))
           (fun reply db' ↦
             reply = Rookery.Under.open Rookery.ActReply.deleted ∧
-              db'.posts.get (n, postId) = none ∧
-                (∀ (k : Rookery.Name × Int64), k ≠ (n, postId) → db'.posts.get k = db.posts.get k) ∧
-                  (∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+              db'.posts.get (n, postId.val) = none ∧
+                (∀ (k : Rookery.Name × Int64),
+                    k ≠ (n, postId.val) → db'.posts.get k = db.posts.get k) ∧
+                  (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                     { members := db'.members, posts := db.posts, follows := db'.follows,
                         windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
                         sessions := db.sessions } =
@@ -487,8 +496,8 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.webAct_unfollow_commits`: **A signed-in member's unfollow removes the edge:** it commits `.unfollowed`, and only the edge `(n, whom)` and the session's time of last use change.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (whom : Rookery.Name)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
+    (whom : Rookery.Name) (m : Lanes.Moment) {db : Rookery.RookeryDb},
     Rookery.SessionOpen config at_s n sid db →
       Lanes.Db.DbM.wpTotal (Rookery.webActTxn config at_s n sid (Rookery.Action.unfollow whom))
         (fun reply db' ↦
@@ -496,7 +505,7 @@ Commands (the top-level write transactions):
             db'.follows.get (n, whom) = none ∧
               (∀ (k : Rookery.Name × Rookery.Name),
                   k ≠ (n, whom) → db'.follows.get k = db.follows.get k) ∧
-                (∀ (k : Int64), k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+                (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
                   { members := db'.members, posts := db'.posts, follows := db.follows,
                       windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
                       sessions := db.sessions } =
@@ -505,13 +514,13 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.api_post_commits`: **A bot's post under the rate limit is stored and recorded.** On any database where `token` is `n`'s current token, `seq` is new and `n`'s window takes one more post (`Window.step` counts it in `w`), the call commits `.posted id` for every drawn id none of `n`'s posts holds (`DbM.wpTotalFresh`), with the post under `(n, id)`, the window `w`, `lastSeq` at `seq` and the reply recorded under `keyOf n seq`.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token seq : Int64)
-    (body : Rookery.Body) (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member}
-    {w : Rookery.Window},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token : Rookery.Generation)
+    (seq : Rookery.Seq) (body : Rookery.Body) (m : Lanes.Moment) {db : Rookery.RookeryDb}
+    {mem : Rookery.Member} {w : Rookery.Window},
     db.members.get n = some mem →
       mem.name = n →
         mem.token = some token →
-          mem.lastSeq < seq →
+          mem.lastSeq.val < seq.val →
             db.apiKeys.get (Rookery.keyOf n seq) = none →
               Rookery.Window.step config n at_s (db.windows.get n) = some w →
                 Lanes.Db.DbM.wpTotalFresh (fun id d ↦ d.posts.get (n, id) = none)
@@ -553,12 +562,13 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.api_follow_commits`: **A bot's follow is stored and recorded:** with its token and a new `seq`, following another member, not yet followed and under the follow limit, commits `.followed` with the edge `(n, whom)`, `lastSeq` at `seq`, and the reply recorded under `keyOf n seq`.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token seq : Int64)
-    (whom : Rookery.Name) (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token : Rookery.Generation)
+    (seq : Rookery.Seq) (whom : Rookery.Name) (m : Lanes.Moment) {db : Rookery.RookeryDb}
+    {mem : Rookery.Member},
     db.members.get n = some mem →
       mem.name = n →
         mem.token = some token →
-          mem.lastSeq < seq →
+          mem.lastSeq.val < seq.val →
             db.apiKeys.get (Rookery.keyOf n seq) = none →
               whom ≠ n →
                 (db.members.get whom).isSome = true →
@@ -599,21 +609,22 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.api_delete_commits`: **A bot's delete removes its post and is recorded:** with its token and a new `seq` it commits `.deleted`, with `lastSeq` at `seq` and the reply recorded under `keyOf n seq`.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token seq postId : Int64)
-    (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member} {p : Rookery.Post},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token : Rookery.Generation)
+    (seq : Rookery.Seq) (postId : Rookery.PostId) (m : Lanes.Moment) {db : Rookery.RookeryDb}
+    {mem : Rookery.Member} {p : Rookery.Post},
     db.members.get n = some mem →
       mem.name = n →
         mem.token = some token →
-          mem.lastSeq < seq →
+          mem.lastSeq.val < seq.val →
             db.apiKeys.get (Rookery.keyOf n seq) = none →
-              db.posts.get (n, postId) = some p →
+              db.posts.get (n, postId.val) = some p →
                 Lanes.Db.DbM.wpTotal
                   (Rookery.apiTxn config at_s n token seq (Rookery.Action.delete postId))
                   (fun reply db' ↦
                     reply = Rookery.ApiReply.replied Rookery.ActReply.deleted ∧
-                      db'.posts.get (n, postId) = none ∧
+                      db'.posts.get (n, postId.val) = none ∧
                         (∀ (k : Rookery.Name × Int64),
-                            k ≠ (n, postId) → db'.posts.get k = db.posts.get k) ∧
+                            k ≠ (n, postId.val) → db'.posts.get k = db.posts.get k) ∧
                           db'.members.get n =
                               some
                                 { name := mem.name, hash := mem.hash, kind := mem.kind,
@@ -638,12 +649,13 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.api_unfollow_commits`: **A bot's unfollow removes the edge and is recorded:** with its token and a new `seq` it commits `.unfollowed`, with `lastSeq` at `seq` and the reply recorded under `keyOf n seq`.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token seq : Int64)
-    (whom : Rookery.Name) (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (token : Rookery.Generation)
+    (seq : Rookery.Seq) (whom : Rookery.Name) (m : Lanes.Moment) {db : Rookery.RookeryDb}
+    {mem : Rookery.Member},
     db.members.get n = some mem →
       mem.name = n →
         mem.token = some token →
-          mem.lastSeq < seq →
+          mem.lastSeq.val < seq.val →
             db.apiKeys.get (Rookery.keyOf n seq) = none →
               Lanes.Db.DbM.wpTotal
                 (Rookery.apiTxn config at_s n token seq (Rookery.Action.unfollow whom))
@@ -676,9 +688,9 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.Web.timeline_confidential`: **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases that agree on that session's row and on the member's timeline (`SameTimeline`): their follow rows, and the posts of whom they follow and their own. Whatever else differs — `members`, `windows`, `failures`, `apiKeys`, every other session, every other account's follow rows and the posts of accounts the member does not follow — it answers the same. The page is live, which `Loopback.read_confidential` does not cover, so this is said of its query.
   ```lean
-  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64)
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
     (cursor? : Option Rookery.TimelineCursor) (m : Lanes.Moment) {db₁ db₂ : Rookery.RookeryDb},
-    db₁.sessions.get sid = db₂.sessions.get sid →
+    db₁.sessions.get sid.val = db₂.sessions.get sid.val →
       Rookery.Web.SameTimeline n db₁ db₂ →
         Lanes.Db.DbM.runQuery (Rookery.watchTimelineQuery config at_s n sid cursor?) m db₁ =
           Lanes.Db.DbM.runQuery (Rookery.watchTimelineQuery config at_s n sid cursor?) m db₂
@@ -754,7 +766,7 @@ Commands (the top-level write transactions):
               me.user = raw.user.user ∧
                 raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) ∧
                   ∃ r,
-                    (lb.db Empty Empty).sessions.get me.user.session = some r ∧
+                    (lb.db Empty Empty).sessions.get me.user.session.val = some r ∧
                       r.user = me.user.name.val ∧
                         Lanes.Auth.Rows.Sessions.SessionRow.live s.config.sessions r
                             (max raw.user.at_s r.used_s) =
@@ -786,6 +798,13 @@ Commands (the top-level write transactions):
       Rookery.PostsForeignKey db ∧
         Rookery.FollowsForeignKey db ∧ Rookery.MembersKeyed db ∧ Rookery.SessionsKeyed db
   ```
+- `Rookery.Op.visitor?`: The failed log-in row a command may change: its visitor's, for a log-in, and none for any other command.
+  ```lean
+  fun {β} x ↦
+    match β, x with
+    | .(Rookery.LogInResult), Rookery.Op.logIn at_s v checked => some v.key
+    | β, x => none
+  ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
   fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
@@ -814,8 +833,8 @@ Commands (the top-level write transactions):
   ```lean
   fun config at_s n sid db ↦
     ∃ r,
-      db.sessions.get sid = some r ∧
-        r.id = sid ∧
+      db.sessions.get sid.val = some r ∧
+        r.id = sid.val ∧
           r.user = n.val ∧
             Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r (max at_s r.used_s) = true
   ```
@@ -843,7 +862,7 @@ Commands (the top-level write transactions):
   fun config db ↦
     Lanes.Db.TableMap.Every (fun w ↦ w.count.toInt ≤ config.maxPerWindow.toInt) db.windows
   ```
-- `Rookery.FailuresBounded`: No account holds more than `maxFailures` failed log-ins in a row, and reaching the limit locks it.
+- `Rookery.FailuresBounded`: No visitor holds more than `maxFailures` failed log-ins in a row, and reaching the limit locks it out.
   ```lean
   fun config db ↦
     Lanes.Db.TableMap.Every

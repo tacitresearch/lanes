@@ -52,9 +52,11 @@ def Name.slug (n : Name) : Http.Slug := ⟨n.val, n.clean⟩
 /-- The name a path segment spells, if it is one. -/
 def Name.ofSlug? (s : Http.Slug) : Option Name := (Name.parse s.text).toOption
 
+/-- A name's slug spells it. -/
 theorem Name.ofSlug?_slug (n : Name) : Name.ofSlug? n.slug = some n := by
   simp [Name.ofSlug?, Name.slug, Name.parse, n.property, Except.toOption]
 
+/-- A slug that spells a name is that name's slug. -/
 theorem Name.slug_of_ofSlug? (s : Http.Slug) (n : Name) (h : Name.ofSlug? s = some n) :
     n.slug = s := by
   obtain ⟨text, hc⟩ := s
@@ -105,9 +107,46 @@ def PasswordHash.ofPhc (p : Auth.Phc) : PasswordHash :=
   ⟨p.encode, by simp [Auth.Stored.read?, Auth.Phc.parse?_encode]⟩
 
 /-- A post's number as a request names it: never negative, as no number the store's sequence
-draws is. A stored post's number is the `Int64` the transaction drew (`DbM.freshId`), which the
-model of the store may draw anywhere in `Int64`. -/
+draws is. A stored post's number (`Post.id`) is the `Int64` the transaction drew (`DbM.freshId`),
+which the model of the store may draw anywhere in `Int64`, so the row keeps the `Int64` and a
+request naming a negative number names no post it could delete. -/
 abbrev PostId := { n : Int64 // 0 ≤ n }
+
+/-- The number a bot gives each change it makes through the API, never negative: a change
+numbered below the account's last is stale, and one numbered as the last is a retry. -/
+abbrev Seq := { n : Int64 // 0 ≤ n }
+
+/-- A session's number, as its cookie and its commands name it. The library's sessions table keys
+its rows by the `Int64` itself (`Auth.Rows.SessionRow.id`), drawn anywhere in `Int64`
+(`DbM.freshId`), so this wraps the number rather than refining it: no command takes a session for
+a time or a token's generation. -/
+structure SessionId where
+  val : Int64
+  deriving DecidableEq, Repr, Hashable
+
+instance : ToJson SessionId := ⟨(toJson ·.val)⟩
+instance : FromJson SessionId := ⟨fun j => SessionId.mk <$> fromJson? j⟩
+instance : LawfulJson SessionId :=
+  ⟨fun a => show SessionId.mk <$> fromJson? (toJson a.val) = .ok a by rw [fromJson?_toJson_int64]; rfl⟩
+
+/-- The generation of a bot's API token: the first is `1`, and each new token the next, which
+ends every earlier one. -/
+structure Generation where
+  val : Int64
+  deriving DecidableEq, Repr, Hashable
+
+instance : ToJson Generation := ⟨(toJson ·.val)⟩
+instance : FromJson Generation := ⟨fun j => Generation.mk <$> fromJson? j⟩
+instance : LawfulJson Generation :=
+  ⟨fun a => show Generation.mk <$> fromJson? (toJson a.val) = .ok a by rw [fromJson?_toJson_int64]; rfl⟩
+instance : Scalar Generation :=
+  .ofIso Generation.val (some ⟨·⟩) (fun _ => rfl) fun h => by cases h; rfl
+
+/-- The first token's generation. -/
+def Generation.first : Generation := ⟨1⟩
+
+/-- The generation after `g`. -/
+def Generation.next (g : Generation) : Generation := ⟨g.val + 1⟩
 
 /-- Whether an account is a person's or a bot's. Only a bot's account takes an API token. -/
 lanes_data inductive Kind where
@@ -123,9 +162,9 @@ lanes_data structure Member where
   hash : PasswordHash
   kind : Kind
   /-- The generation of the account's current API token, none before its first. -/
-  token : Option Int64
+  token : Option Generation
   /-- The `seq` of the account's last API change (`keyOf`). -/
-  lastSeq : Int64
+  lastSeq : Seq
   deriving DecidableEq, Repr, Hashable
   table members key name
 

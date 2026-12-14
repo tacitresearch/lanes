@@ -4,13 +4,15 @@ import Rookery.Model
 import Tests.Fixtures
 
 /-!
-# Rookery's routes between their steps (`Check.Service.model`)
+# The pure checks of rookery: its routes between their steps, and its commands from many databases
 
-Requests run here as `Web.router` decides them, every way their steps interleave. `POST /login`
-reads the stored hash, checks the password off the loop, then opens a session in a transaction:
-of two log-ins of an account whose hash has an older cost, the first to commit stores the hash
-again, which makes the other's check stale. Posts, a sign-up, a follow and failed log-ins keep
-`Valid` at its bounds.
+Requests run here as `Web.router` decides them, every way their steps interleave
+(`Check.Service.model`). `POST /login` reads the stored hash, checks the password off the loop,
+then opens a session in a transaction: of two log-ins of an account whose hash has an older cost,
+the first to commit stores the hash again, which makes the other's check stale. Posts, a sign-up,
+a follow and failed log-ins keep `Valid` at its bounds. Then the typed counterexample search of
+`cmdHandler` (`Find.Db`) asks every command of many small databases. `Proofs/Checked.lean` proves
+the theorem is of these runs.
 -/
 
 namespace Rookery.Check.ServiceTests
@@ -20,22 +22,30 @@ open Lanes Lanes.Db Lanes.Check Rookery Rookery.Web
 /-- Two sessions an account, so that both log-ins can be let in. -/
 def twoSessions : Web.Settings := { settings with config := { config with maxSessions := 2 } }
 
+/-- `ann`, signed up with a hash of another cost than the settings'. -/
 def start : RookeryDb :=
-  seed (signUpTxn twoSessions.config ann storedOther .person)
+  seed ((cmdHandler twoSessions.config).run ⟨ann, .signUp storedOther .person⟩)
 
+/-- Ann's log-in, from no one's browser. -/
 def logIn : Http.Request :=
   formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (arrived_ms := 3000 * 1000)
 
+/-- A state of the runs. -/
 abbrev St := Rookery.State
 
+/-- How many requests were answered `status`. -/
 def answered (s : St) (status : Nat) : Nat := (s.results.filter (·.2 == status)).length
 
+/-- Whether every request is answered or lost. -/
 def idle (s : St) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
 
+/-- How many sessions are open. -/
 def sessions (s : St) : Nat := s.db.sessions.entries.length
 
+/-- Ann's stored hash. -/
 def hash (s : St) : Option PasswordHash := (s.db.members.get ann).map (·.hash)
 
+/-- What holds of two log-ins at once, with `crashes` crashes. -/
 def claims (crashes : Nat) : List (Check.Property St) :=
   [ .always "a session is open only once the hash is stored at the present cost" fun s =>
       sessions s == 0 || hash s == some stored,
@@ -44,10 +54,16 @@ def claims (crashes : Nat) : List (Check.Property St) :=
     .always "with every log-in answered, each one let in has its session" fun s =>
       !idle s || answered s 504 > 0 || s.results.length < 2 || sessions s == answered s 303 ]
 
+/-- Two log-ins of ann at once, with `faults`. -/
+def logIns (faults : Service.Faults) : Service.Closed Http.Request RookeryDb RookeryError Nat :=
+  service twoSessions start (3000 * 1000) [logIn, logIn] faults [salt]
+
+/-- The model check of `logIns`, against `claims` and `extra`. -/
 def check (faults : Service.Faults := {}) (extra : List (Check.Property St) := []) :=
-  Check.search (Service.model (service twoSessions start (3000 * 1000) [logIn, logIn] faults [salt]))
+  Check.search (Service.model (logIns faults))
     (claims faults.crashes ++ extra) { states_max := 500000 } Service.Label.kind
 
+/-- Two log-ins at once, with no fault. -/
 def interleaved :=
   check {}
     [ .sometimes "a log-in checked against a hash stored again since is refused, and opens no session"
@@ -57,8 +73,12 @@ def interleaved :=
       .sometimes "both log-ins have read the older hash and neither has committed" fun s =>
         s.tasks.length == 2 && s.tasks.all (·.seen.length == 1) && hash s == some storedOther ]
 
+/-- The faults the runs below have: a crash, a store call failed, and one not answered. -/
+def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
+
+/-- Two log-ins at once, with `faults`. -/
 def faulty :=
-  check { crashes := 1, storeFails := 1, storeUnknowns := 1 }
+  check faults
     [ .sometimes "a log-in not answered opens its session late" fun s =>
         idle s && answered s 504 == 1 && sessions s == 2,
       .sometimes "a log-in crashes after its session is open" fun s =>
@@ -66,36 +86,42 @@ def faulty :=
 
 /-! ## `Valid` at its bounds -/
 
+/-- When the requests below arrive. -/
 def now_ms : Nat := 1500 * 1000
 
-def asAnn (route : Http.Route Unit) (fields : List (String × String)) : Http.Request :=
-  formPost route (fields ++ [("csrf", csrfOf ann 7)]) (some (cookieOf ann 7)) (arrived_ms := now_ms)
-
+/-- A form posted by no one's browser. -/
 def anonymous (route : Http.Route Unit) (fields : List (String × String)) : Http.Request :=
   formPost route fields (arrived_ms := now_ms)
 
+/-- `Valid`, part by part, and `LastKeys`. -/
 def valid : List (Check.Property St) := properties twoSessions.config
 
-def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
+/-- `requests` from `seededDb`, with `faults`. -/
+def fromSeeded (requests : List Http.Request) : Service.Closed Http.Request RookeryDb RookeryError Nat :=
+  service twoSessions seededDb now_ms requests faults [salt]
 
+/-- Three posts of ann's at once, at a window of two. -/
+def threePosts : List Http.Request :=
+  [asAnn Routes.post [("body", "one")] now_ms, asAnn Routes.post [("body", "two")] now_ms,
+    asAnn Routes.post [("body", "three")] now_ms]
+
+/-- Three posts at once, at a window of two. -/
 def posts :=
-  Check.search
-    (Service.model (service twoSessions seededDb now_ms
-      [asAnn Routes.post [("body", "one")], asAnn Routes.post [("body", "two")],
-        asAnn Routes.post [("body", "three")]]
-      faults [salt]))
+  Check.search (Service.model (fromSeeded threePosts))
     (valid ++ [
       .sometimes "the window is full, and a third post was refused" fun s =>
         idle s && answered s 303 == 2 && answered s 429 == 1 && s.db.posts.entries.length == 2
           && (s.db.windows.get ann).map (·.count) == some 2 ])
     { states_max := 500000 } Service.Label.kind
 
+/-- Bob's sign-up beside ann's follow of him. -/
+def signUpAndFollow : List Http.Request :=
+  [anonymous Routes.signUp [("name", "bob"), ("password", "bob password")],
+    asAnn Routes.follow [("name", "bob")] now_ms]
+
+/-- A sign-up beside a follow of the account. -/
 def follow :=
-  Check.search
-    (Service.model (service twoSessions seededDb now_ms
-      [anonymous Routes.signUp [("name", "bob"), ("password", "bob password")],
-        asAnn Routes.follow [("name", "bob")]]
-      faults [salt]))
+  Check.search (Service.model (fromSeeded signUpAndFollow))
     (valid ++ [
       .sometimes "ann follows bob, signed up beside her" fun s =>
         (s.db.follows.get (ann, bob)).isSome,
@@ -103,36 +129,113 @@ def follow :=
         idle s && (s.db.members.get bob).isSome && s.db.follows.entries.isEmpty ])
     { states_max := 500000 } Service.Label.kind
 
+/-- Two failed log-ins at once, from one visitor. -/
+def twoWrong : List Http.Request :=
+  [anonymous Routes.logIn [("name", "ann"), ("password", "not the one")],
+    anonymous Routes.logIn [("name", "ann"), ("password", "nor this one")]]
+
+/-- Two failed log-ins at a bound of two. -/
 def failed :=
-  Check.search
-    (Service.model (service twoSessions seededDb now_ms
-      [anonymous Routes.logIn [("name", "ann"), ("password", "not the one")],
-        anonymous Routes.logIn [("name", "ann"), ("password", "nor this one")]]
-      faults [salt]))
+  Check.search (Service.model (fromSeeded twoWrong))
     (valid ++ [
-      .sometimes "ann's failed log-ins are at the bound, and she is locked out" fun s =>
-        (s.db.failures.get ann.val).any fun r => r.locked && r.failures == 2 ])
+      .sometimes "the visitor's failed log-ins are at the bound, and it is locked out" fun s =>
+        (s.db.failures.get Visitor.unknown.key).any fun r => r.locked && r.failures == 2 ])
     { states_max := 500000 } Service.Label.kind
-
-/-- The sessions `ann` holds after three log-ins at seconds 1, 2 and 3, under ids 1, 2 and 3, with
-`maxSessions := 2`. -/
-def afterThree : TableMap Int64 Auth.Rows.SessionRow :=
-  ([1, 2, 3].foldl (fun db (k : Nat) =>
-    seed (openSessionTxn twoSessions.config (Int64.ofNat k) ann) db (firstId := k)) start).sessions
-
-def tests : List (String × Bool) :=
-  [ ("rookery: a log-in past maxSessions closes the oldest session and keeps the newer ones",
-      (afterThree.get 1).isNone && (afterThree.get 2).isSome && (afterThree.get 3).isSome) ]
 
 /-- A model check's result, named. -/
 def checked {L : Type} [Repr L] (name : String) (r : Check.Report St L) : Testing.Result :=
   .check name r (r.render (fun _ => "") reprStr)
 
+/-- The model checks' results. -/
 def results : List Testing.Result :=
   [ checked "rookery's log-in route, two at once: a stale check opens no session" interleaved,
     checked "rookery's log-in route, two at once, with a crash, a failed and an unanswered store call" faulty,
     checked "rookery's post route, three at once at a window of two, with faults: Valid" posts,
     checked "rookery's sign-up beside a follow of the account, with faults: Valid" follow,
     checked "rookery's log-in route, two failed at a bound of two, with faults: Valid" failed ]
+
+/-! ## The counterexample search (`Find.Db`) -/
+
+/-- The limits the search runs at: one post a window, one failed log-in. -/
+def findConfig : Config :=
+  { config with maxPerWindow := 1, maxFailures := 1 }
+
+/-- The commands the search asks: how each is shown, its kind, and its transaction. -/
+def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
+  let ask {β : Type} (shown : String) (name : Name) (op : Op β) :=
+    let c : Cmd β := ⟨name, op⟩
+    (shown, CmdKind.cmdKind c, discard ((cmdHandler findConfig).run c))
+  [ ask "ann signs up" ann (.signUp stored .person), ask "bob signs up, a bot" bob (.signUp stored .bot),
+    ask "ann logs in" ann (.logIn 0 .unknown (.right stored none)),
+    ask "ann logs in, wrong" ann (.logIn 0 .unknown (.wrong (some stored))),
+    ask "ann logs out" ann (.logOut 0 ⟨1⟩), ask "ann takes a token" ann (.newToken 0 ⟨1⟩),
+    ask "bob takes a token" bob (.newToken 0 ⟨2⟩),
+    ask "ann posts hi" ann (.web 0 ⟨1⟩ (.post hi)), ask "ann deletes 1" ann (.web 0 ⟨1⟩ (.delete ⟨1, by decide⟩)),
+    ask "ann follows bob" ann (.web 0 ⟨1⟩ (.follow bob)),
+    ask "ann unfollows bob" ann (.web 0 ⟨1⟩ (.unfollow bob)),
+    ask "bob posts hi, seq 1" bob (.api 0 ⟨1⟩ (seqOf 1) (.post hi)),
+    ask "bob posts yo, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.post yo)),
+    ask "bob deletes 1, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.delete ⟨1, by decide⟩)),
+    ask "bob follows ann, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.follow ann)),
+    ask "bob unfollows ann, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.unfollow ann)) ]
+
+/-- A command the search asks, by its place in `asks`. -/
+abbrev Asked := Fin asks.length
+
+instance : Repr Asked := ⟨fun i _ => asks[i].1⟩
+
+/-- The search: from every database of a few rows each, every command of `asks`. -/
+def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
+  let cfg := findConfig
+  let memberRows : List (Name × Member) :=
+    [ (ann, { name := ann, hash := stored, kind := .person, token := none, lastSeq := seqOf 0 }),
+      (bob, { name := bob, hash := stored, kind := .bot, token := some ⟨1⟩, lastSeq := seqOf 1 }) ]
+  let postRows : List ((Name × Int64) × Post) :=
+    [ ((ann, 1), { author := ann, id := 1, body := hi, posted_s := 0 }) ]
+  let followRows : List ((Name × Name) × Follow) :=
+    [ ((bob, ann), { follower := bob, followee := ann }),
+      ((ann, bob), { follower := ann, followee := bob }) ]
+  let winRows : List (Name × Window) :=
+    [ (ann, { name := ann, start_s := 0, count := 1 }) ]
+  let failRows : List (String × Auth.Rows.AttemptsRow) :=
+    [ ("unknown", { user := "unknown", failures := 0, locked := false, lockedAt_s := 0 }),
+      ("unknown", { user := "unknown", failures := 1, locked := true, lockedAt_s := 0 }) ]
+  let sessRows : List (Int64 × Auth.Rows.SessionRow) :=
+    [ (1, { id := 1, user := "ann", started_s := 0, used_s := 0 }),
+      (2, { id := 2, user := "bob", started_s := 0, used_s := 0 }) ]
+  let keyRows : List (String × IdempotencyKeys.Entry) :=
+    [ (keyOf bob (seqOf 1),
+        { key := keyOf bob (seqOf 1), requestHash := (Action.post hi).text,
+          answer := apiKeysCodec.payload.encode (.posted 1), created_at_ms := 0 }) ]
+  let dbs : List RookeryDb :=
+    (Find.Db.tableMaps memberRows 2).flatMap fun members =>
+    (Find.Db.tableMaps postRows 1).flatMap fun posts =>
+    (Find.Db.tableMaps followRows 1).flatMap fun follows =>
+    (Find.Db.tableMaps winRows 1).flatMap fun windows =>
+    (Find.Db.tableMaps failRows 1).flatMap fun failures =>
+    (Find.Db.tableMaps sessRows 2).flatMap fun sessions =>
+    (Find.Db.tableMaps keyRows 1).map fun apiKeys =>
+      { members, posts, follows, windows, apiKeys, failures, sessions }
+  -- Each kind `CmdKind Cmd` names: the account's own commands, listed by hand since `Op` is an
+  -- indexed family with no `Sample`, then each action from the browser and from the API, its
+  -- names derived from `Action`'s constructors.
+  let actions := Sample.kinds Action
+  let allKinds : List String :=
+    ["signUp", "logIn", "logOut", "newToken"] ++ actions.map ("web." ++ ·) ++ actions.map ("api." ++ ·)
+  { handler := fun _ i => asks[i].2.2
+    invariants := invariants cfg
+    dbs
+    requests := List.finRange asks.length
+    moments := [{ now_ms := 0, seed := 0 }]
+    idStreams := [[2, 3]]
+    kinds := allKinds
+    kind := fun i => asks[i].2.1
+    isQuery := fun _ => false
+    work_max := 200000 }
+
+/-- The counterexample searches (`lake exe check find` runs them alone). -/
+def searches : List Find.Search :=
+  [findProblem.toSearch
+    "every transaction keeps bounds, foreign keys, and each remembered API key"]
 
 end Rookery.Check.ServiceTests

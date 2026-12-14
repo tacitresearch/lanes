@@ -2,8 +2,8 @@ import Rookery.Migrations
 import Rookery.Web
 
 /-! # Serving rookery: the secrets it starts with for the store chosen (`secrets`), and the
-`App.Config` that `Main` runs (`appConfig`), built from `Setup` by pure functions the tests call
-too -/
+`App.Config` that `Main` runs (`app`), built from `Setup` by pure functions the tests call too.
+`Main.lean` adds the database drivers and runs it. -/
 
 namespace Rookery.Serve
 
@@ -29,9 +29,10 @@ def needs (s : Setup) (choice : Db.Choice) : Except (List Environment.Problem) N
   | .memory, key, pepper | .none, key, pepper => .ok (.lost key pepper)
   | .sqlite _, some key, some pepper | .postgres, some key, some pepper => .ok (.kept ⟨key, pepper⟩)
   | .sqlite _, key, pepper | .postgres, key, pepper =>
-    let lacks (name : String) (given : Bool) : List Environment.Problem :=
-      if given then [] else [{ name, why := .refused "not set, and a store that keeps what it holds needs it" }]
-    .error (lacks "ROOKERY_KEY" key.isSome ++ lacks "ROOKERY_PEPPER" pepper.isSome)
+    let lacks {α : Type} (name : String) : Option α → List Environment.Problem
+      | some _ => []
+      | none => [{ name, why := .refused "not set, and a store that keeps what it holds needs it" }]
+    .error (lacks "ROOKERY_KEY" key ++ lacks "ROOKERY_PEPPER" pepper)
 
 /-- The handlers' settings at `origin`, under `secrets`. -/
 def settings (s : Setup) (secrets : Secrets) (origin : String) : Web.Settings :=
@@ -47,11 +48,15 @@ def routerOptions (ws : Web.Settings) (base : Http.RouterOptions := {}) : Http.R
         keys := if base.live.keys.isEmpty then ws.keys.current :: ws.keys.previous else base.live.keys
         sessionOf := fun req => ((Web.browserAuth ws).extract req).bind (·.sessionKey?) } }
 
-/-- Rookery as `App.run` serves it on `stores`, under `secrets`. -/
-def appConfig (s : Setup) (secrets : Secrets) (stores : List (App.LinkedStore RookeryDb RookeryError)) :
-    App.Config RookeryDb RookeryError Cmd :=
-  { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config, stores
-    env := some s.env
+/-- Rookery with no router and no database driver: what `secrets` asks which store is chosen. -/
+def base (s : Setup) : App.Config RookeryDb RookeryError Cmd :=
+  { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config
+    env := some s.env }
+
+/-- Rookery as `App.run` serves it under `s` and `secrets`, with no database driver: `Main` adds
+them. -/
+def app (s : Setup) (secrets : Secrets) : App.Config RookeryDb RookeryError Cmd :=
+  { base s with
     router := fun origin => Web.router (settings s secrets origin)
     -- Its options are the live updates' alone, which a worker-only replica (no origin) has not.
     options := fun ctx base => match ctx.origin with
@@ -59,23 +64,25 @@ def appConfig (s : Setup) (secrets : Secrets) (stores : List (App.LinkedStore Ro
       | none => base }
 
 /-- The secrets for the store `args` choose among `stores`: those given, and for the store in
-memory one made at this start for each not given, said on stderr. -/
+memory one made at this start for each not given, said on stderr. With none, why is said on
+stderr, and `rookery` does not start. -/
 def secrets (s : Setup) (stores : List (App.LinkedStore RookeryDb RookeryError))
-    (args : List String) : IO (Except (List String) Secrets) := do
-  let base : App.Config RookeryDb RookeryError Cmd :=
-    { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config, stores }
-  match ← base.choice s.env args with
-  | .error why => return .error [why]
+    (args : List String) : IO (Option Secrets) := do
+  let refuse (problems : List String) : IO (Option Secrets) := do
+    for p in problems do IO.eprintln s!"rookery: not started: {p}"
+    return none
+  match ← { base s with stores }.choice s.env args with
+  | .error why => refuse [why]
   | .ok choice =>
     match needs s choice with
-    | .error problems => return .error (problems.map (·.render))
-    | .ok (.kept secrets) => return .ok secrets
+    | .error problems => refuse (problems.map (·.render))
+    | .ok (.kept secrets) => return some secrets
     | .ok (.lost key pepper) =>
       let key ← App.keyOrFresh "rookery" "ROOKERY_KEY" key
       let pepper ← match pepper with
         | some pepper => pure pepper
         -- A fresh key's bytes are random and at least as long as a pepper must be.
         | none => let made ← Hmac.Key.fresh; pure ⟨made.bytes, made.long⟩
-      return .ok ⟨key, pepper⟩
+      return some ⟨key, pepper⟩
 
 end Rookery.Serve

@@ -9,14 +9,18 @@ mounted browser and API sub-routers, on-loop `Site.serve`).
 
 ```bash
 cd examples/rookery
-lake build --wfail                                     # library, proofs, tests, and binary
-lake test                                              # DbM model checks, Find.Db, loopback, Memory & SQLite
+lake build --wfail                                     # library, proofs (and the model checks they are of), binary
+lake test                                              # loopback, Memory & SQLite, DbM model checks, Find.Db
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080                         # in-memory quick start
-cp .env.example .env    # then uncomment ROOKERY_KEY and ROOKERY_PEPPER, set each to `openssl rand -base64 32`, and keep both
-DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
-PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080
+ROOKERY_KEY=$(openssl rand -base64 32) ROOKERY_PEPPER=$(openssl rand -base64 32) \
+  DATABASE_URL=sqlite:rookery.db lake exe rookery 8080 # on SQLite
 ```
+
+On SQLite and PostgreSQL keep the two secrets (in `.env`, a filled-in copy of `.env.example`, or
+your deployment's secrets): a new key signs everyone out, and a new pepper makes every password
+wrong. PostgreSQL is named by the library's variables (`DATABASE_URL`, or `PGHOST`, `PGUSER`,
+`PGDATABASE`, …), as in `docs/DEPLOY.md`.
 
 At startup `rookery` runs its migrations and refuses to start if the database tables differ from
 `RookeryDb.schema`.
@@ -41,7 +45,7 @@ is unset, so one key is enough. These are rookery's own:
 | `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key; the same bytes as `ROOKERY_KEY` are refused (`Environment.distinct`). |
 | `ROOKERY_ARGON2_MEM_KIB` | `19456` | Argon2id memory for a password hash, in KiB (8 to `Argon2id.maxMem_kib`) |
 | `ROOKERY_POSTS_PER_WINDOW` | `10` | Posts an account may make in each minute: from 1 |
-| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords: at least 1 (`Environment.Rule.atLeast`) |
+| `ROOKERY_LOCKOUT_S` | `300` | Seconds a visitor may not log in after too many wrong passwords: at least 1 (`Environment.Rule.atLeast`). A visitor is a client address, as the router resolves it behind its trusted proxies (`Rookery.Visitor`), not an account: guessing at a member's password locks out the guesser, never the member, whose name every profile shows. A client with many addresses is locked at each separately (`TRUST.md`). |
 
 The secrets are text, not a file, and the port is the only argument: one after it is refused.
 
@@ -63,9 +67,10 @@ status and `{"error": "…", "status": …}` (`429` at the rate limit, `404` for
 the follow limit or for a follow of one's own account). A read answers a page of posts and where the next starts (`FeedPage`).
 
 `seq` is a number the bot increases with each change it asks for (a clock in milliseconds will
-do); the same change with the same `seq` again is answered as the first time and changes
-nothing (`IdempotencyKeys.once`), another change with that `seq` is refused (`422`), and an older `seq`
-than the last acted on is refused (`409`).
+do). A retry of the last change, with its `seq`, is answered as the first time and changes
+nothing (`IdempotencyKeys.once`); another change with that `seq` is refused (`422`). Once a later
+change is made, the earlier `seq` is stale, and a retry of it is refused (`409`), as is any `seq`
+older than the last acted on.
 
 ## How it works
 
@@ -79,19 +84,21 @@ than the last acted on is refused (`409`).
   runs each as one transaction), and `Valid`, checked part by part as `invariants`. `followTxn` caps followed accounts at `maxFollowed` (`Scan.in_max - 1`, i.e.
   `511`) and `timelineQuery` reads up to `maxFollowed` followed accounts so the viewer plus followed
   authors always fit `Column.anyOf`'s `512`-element `Scan.in_max` filter bound.
-- `Rookery/Web/{Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): two mounted
-  `SubRouter`s. `browserSubRouter` has session cookies (`Auth.Box SessionClaim`), each session's
-  row checked on every route; `Request.sameOrigin` on anonymous `/signup` and `/login`, plus the
-  session's `Auth.checkForm` token when logged in; forms read by `Form.run`, a refused one shown
-  again (`422`) on the page it was on (`Action.next`), with why beside its field or as the page's
-  notice (`Refusal.on`); a done one going on (`303`) with a `Flash` notice; and
-  the live timeline. `apiSubRouter` under `/api` serves the same routes (`Routes.api`) to bearer
-  tokens (`Auth.Box BotClaim`), each checked against the member's current token on every route,
-  with one JSON body per endpoint and typed replies. `Said` is the one table of what an outcome
-  says, to a browser and to a bot. Passwords are salted, hashed, and checked off the loop
+- `Rookery/Web/{Routes,Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): the routes,
+  and two mounted `SubRouter`s. `browserSubRouter` has session cookies (`Auth.Box SessionClaim`),
+  each session's row checked on every route; `Request.sameOrigin` on anonymous `/signup` and
+  `/login`, plus the session's `Auth.checkForm` token when logged in; forms read by `Form.run`, a
+  refused one shown again (`422`) on the page it was on (`Action.next`), with why beside its
+  field or as the page's notice (`Refusal.on`); a done one going on (`303`) with a `Flash`
+  notice; and the live timeline. `apiSubRouter` under `/api` serves the post, delete, follow,
+  unfollow and profile routes (`Routes.api`), and its own timeline, to bearer tokens
+  (`Auth.Box BotClaim`), each checked against the member's current token on every route, with one
+  JSON body per endpoint and typed replies. `Said.outcome` is the one function from a command's
+  outcome to what rookery says of it (`Said`), which `Said.browse` answers to a browser and
+  `Said.json` to a bot. Passwords are salted, hashed, and checked off the loop
   (`HandlerM.randomBytes`, `HandlerM.compute`).
 - `Rookery/Serve.lean` and `Main.lean`: the secrets the store chosen needs (`Serve.secrets`) and
-  the `App.Config` (`Serve.appConfig`) that `Main` runs on per-core event loops (`App.run`) over
+  the `App.Config` (`Serve.app`) that `Main` runs on per-core event loops (`App.run`) over
   PostgreSQL, SQLite, or memory, each running `writes`, whose commands are `cmdHandler`'s.
 - `Rookery/Model.lean`: rookery as `Check.Service.model` runs it, each task a request through
   `Web.router`; the proofs and the tests import it, `Main` does not.
@@ -103,41 +110,44 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 
 | Claim | Theorem |
 | --- | --- |
-| A command that commits changes only its account's rows across all seven tables (including `sessions`) | `others_kept` |
+| A command that commits changes only its account's rows in the six tables of accounts (including `sessions`), and of the failed log-ins only the row of the visitor a log-in comes from | `others_kept` |
 | Every command keeps `Valid` (windows and failed log-ins within bounds, posts and follows name members, keyed `members` and `sessions`), which the empty database holds | `cmd_preserves`, `first_keeps` |
-| `Valid` in every state `Check.Service.model` reaches of requests through `Web.router` (including via `Check.Service.ofApp`); `Proofs/Checked.lean` ties it to the runs `Tests/Service.lean` searches (`service`) | `valid_served`, `valid_ofApp` |
+| `Valid` in every state `Check.Service.model` reaches of requests through `Web.router` (including via `Check.Service.ofApp`); `Proofs/Checked.lean` ties it to each model check of `Tests/Service.lean`, whose start databases it proves `Valid` | `valid_served`, `valid_ofApp` |
 | `Valid` in every database the store holds running `writes` as SQL (`App.Writes.always`) | `valid_always` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
 | Each command commits (`DbM.wpTotal`: for every clock and drawn id) under stated preconditions, with its result and the rows it writes, and no other table changed: a sign-up for a free name with room for it; logging out of, and a new API token under, an open session of the account's, which a person's account is refused (`.notBot`) | `signUp_commits`, `logOut_commits`, `newToken_commits`, `newToken_person` |
 | Under an open session, `webActTxn` stores a follow (another member, not yet followed, under the limit) and removes a post or a follow | `webAct_follow_commits`, `webAct_delete_commits`, `webAct_unfollow_commits` |
 | With the account's token and a `seq` above its last, not yet recorded, `apiTxn` commits the same three actions, moves `lastSeq` to `seq`, and records the reply under `keyOf n seq` | `api_follow_commits`, `api_delete_commits`, `api_unfollow_commits` |
-| On any database with `sessions` keyed, a right password at an unlocked account commits `.loggedIn` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with any rehash written, no session appearing but the new one and no other account's closed; the new session is proved stored only while the account holds fewer than `maxSessions`, and which sessions the log-in closes at the limit is not pinned down | `logIn_commits` |
+| On any database with `sessions` keyed, a right password from a visitor not locked out commits `.loggedIn` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with any rehash written, no session appearing but the new one and no other account's closed; the new session is proved stored only while the account holds fewer than `maxSessions`, and which sessions the log-in closes at the limit is not pinned down | `logIn_commits` |
 | On any database where the account's window takes one more post (`Window.step`: a stored one, running or run out, or none), a post from the browser (under an open session) or the API (with the token and a new `seq`) commits `.posted id` for every drawn id none of the account's posts holds (`DbM.wpTotalFresh`), with the post and the window `Window.step` counts it in stored, and from the API `lastSeq` moved and the reply recorded | `webAct_post_commits`, `api_post_commits` |
-| Not proved: that the id the store draws is free. A drawn id that a stored session, or one of the account's posts, holds aborts `.idCollision`, answered `503` with nothing stored; `TRUST.md` says what the store's sequence gives | |
-| An `apiChangeTxn` retried with its `(n, seq)` and action, on the database its first commit left, is answered as recorded and writes nothing (a retry after other commits is not covered); another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
+| Not proved: that the id the store draws is free. A drawn id that a stored session, or one of the account's posts, holds aborts `.retry .idCollision`, answered `503` with nothing stored; `TRUST.md` says what the store's sequence gives | |
+| An `apiChangeTxn` retried with its `(n, seq)` and action, on the database its first commit left, is answered as recorded and writes nothing (a retry after other commits is not covered, and after a later `seq` the retry is stale); another action under that `(n, seq)` aborts with `.reusedSeq` | `api_again`, `api_reused` |
 | A request with no credential that opens, to a route that needs a log-in, is answered before the database or the password work | `router_requires_auth` |
 | A request whose path a route serves, but by none of its method, is answered `405` at once, without a query or a transaction | `router_405_on_wrong_method` |
+| No two endpoints of the browser's and the API's share a name, or a method and a path | `router_routesDisjoint` |
 | A browser form of a mutating method that is not of the page's origin (`Request.sameOrigin`), or whose cookie names a session and whose form token is not that session's (`Auth.checkForm`) or is missing, is answered before the database or the password work, on every route but `/api` | `router_enforces_csrf` |
 | Every command an `/api` endpoint of `Web.router` runs, behind its scheme (`RouteM.CommandsHold`, past every answer a store may give a read), names the member the request's token names, never one named in its body, and carries the token's generation; and whoever the scheme lets in is that member, while the token is their current one, so a replaced token lets no bot in on any route | `api_commands_as_token`, `api_admits_token_member` |
 | `GET /u/<name>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on whether `name` has an account, on `name`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `name` — even when `commits`, every `members` row but whether `name`'s is there (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
 | `GET /api/u/<name>` read confidentiality, as for `GET /u/<name>`: the same `Http.Response` across two states agreeing on whether `name` has an account and on `name`'s posts (the anonymous route reads no credential) | `api_profile_confidential` |
-| The home timeline's query (`watchTimelineQuery`, which `GET /` reads live) answers alike on two databases that agree on the reader's session row, follow rows, and the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order), whatever every other account's rows hold; `GET /api/timeline` answers the same `Http.Response` across two states that agree on that, for the member the token names, and on that member's row, the stores faulting by one rule. The live page is not covered at the route, as `Loopback.read_confidential` covers reads that are not live | `timeline_confidential`, `api_timeline_confidential` |
+| The home timeline's query (`watchTimelineQuery`, which `GET /` reads live) answers alike on two databases that agree on the reader's session row, follow rows, and the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order), whatever every other account's rows hold; `GET /api/timeline` answers the same `Http.Response` across two states that agree on that, for the member the token names, and on that member's row, the stores faulting by one rule. The live page is not covered at the route, as `Loopback.read_confidential` covers reads that are not live ([#1219](https://github.com/tacitresearch/lanes/issues/1219)) | `timeline_confidential`, `api_timeline_confidential` |
 | A member's home page, run in `Http.Loopback` on any database, is `HomePage` of exactly the posts `watchTimelineQuery` reads, live on the request's own route, with the older-posts link of `olderCursor` | `home_shows` |
 | Whoever the browser's sessions let in, on any route, is the member and session the cookie names, and that session's row is stored, the member's, and live when the request arrived: a session logged out lets no kept cookie in, on `GET /u/<name>` and `GET /login` as on the routes that need a log-in. Its live streams are ended and a new subscription refused (`Web.liveSessionQuery` as the router's `liveCheckSession`; tested, not proved). A store that fails the session read answers a page that needs no log-in as to no one | `browser_session_open` |
 
 ## What is checked
 
-- `Tests/Service.lean`: requests as `Web.router` decides them, every way their steps interleave
-  in `Check.Service.model`: two log-ins at once, and `Valid` at its bounds with crashes and store
-  calls failed or not answered.
-- `Tests/Main.lean`: `Find.Db` counterexample search over `RookeryDb` checking bounds,
-  foreign keys, and API keys across every kind of command.
+- `Tests/Main.lean`: the runner. It builds the proofs, then runs the tests, then the model checks
+  and the search.
 - `Tests/Web.lean`: pure `Http.Loopback` sessions, from the typed routes: SSR, `303` + `Flash`
   notices, refused forms (`422`) with why beside the field, live timeline pages and session
   expiry/idle, API bearer tokens (a replaced one refused), idempotency `seq`, keyset pagination,
-  Argon2id rehash, a raised password policy locking no one out, CSRF, and `405`.
+  Argon2id rehash, a raised password policy locking no one out, the lockout of a visitor (and not
+  of another) to its time, CSRF, and `405`.
 - `Tests/Live.lean`: live HTTP tests on `Site.serve` over Memory, SQLite (with `SIGKILL`
   restart), and PostgreSQL 16 (including v0.1 `/_lanes/live` SSE invalidation, cross-session
-  watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, 5-failure
-  lockout + expiry, and a session logged out refused on a profile).
+  watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, the lockout
+  after five failed log-ins, and a session logged out refused on a profile).
+- `Tests/Service.lean`: requests as `Web.router` decides them, every way their steps interleave
+  in `Check.Service.model`: two log-ins at once, and `Valid` at its bounds with crashes and store
+  calls failed or not answered; and the `Find.Db` counterexample search over `RookeryDb`
+  checking bounds, foreign keys, and API keys across every kind of command.
