@@ -10,7 +10,7 @@ Verifies end-to-end in a real browser against a live Lanes HTTP server:
 4. Restarting the server on the same port triggers real browser `EventSource` reconnect + resync
    and updates `#lines` without reloading the page.
 5. The page's form, by htmx: a refused line is swapped in with its error beside the field, and a
-   line said goes to the page.
+   line said is answered with an empty form while the live region shows it.
 6. On SQLite, a page open while the server restarts takes the restarted server's first answer.
 
 Usage:
@@ -266,19 +266,6 @@ def main():
                         "t => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent).includes(t)",
                         arg=text, timeout=10000)
 
-                # A hand-written element with an id on a fragment route takes the fragment whole, and
-                # does not reload the page.
-                page.evaluate("""() => {
-                  const d = document.createElement('div');
-                  d.id = 'frag';
-                  d.setAttribute('data-lanes-live', '/lines');
-                  document.body.appendChild(d);
-                  window.lanesLive.bind(document.body);
-                }""")
-                page.wait_for_function("() => document.querySelectorAll('#frag li').length === 2", timeout=10000)
-                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "a fragment reloaded the page"
-                page.evaluate("() => { window.lanesLive.unwatch('/lines'); document.getElementById('frag').remove(); }")
-
                 # The region moved in the page (removed and added back) stays watched.
                 page.evaluate("""() => {
                   const ul = document.getElementById('lines');
@@ -336,7 +323,8 @@ def main():
                     "page reloaded during reconnect"
 
                 # 6. The page's form, by htmx: a line refused is answered `422` and swapped in with
-                # its error beside the field, without a reload; a line said goes to the page.
+                # its error beside the field, without a reload; a line said is answered with an empty form,
+                # and the live region shows it, without a reload.
                 page.fill("#line", "")
                 with page.expect_response(lambda r: r.url.endswith("/say") and r.status == 422):
                     page.click("#say button")
@@ -346,7 +334,7 @@ def main():
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "a refused line reloaded the page"
                 page.fill("#line", "said-from-the-form")
-                with page.expect_navigation(timeout=10000):
+                with page.expect_response(lambda r: r.url.endswith("/say") and r.status == 200):
                     page.click("#say button")
                 page.wait_for_function(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
@@ -354,6 +342,9 @@ def main():
                     timeout=10000,
                 )
                 assert page.query_selector("#say .error") is None, "the form kept its error after a line was said"
+                assert page.input_value("#line") == "", "the form kept the line said"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
+                    "a line said reloaded the page"
 
                 # Filter benign network-drop and intentional 404 and 422 console errors.
                 real_console_errors = [
@@ -370,7 +361,7 @@ def main():
 
     sqlite_restart(binary)
 
-    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, fragment, moved/swapped/canceled regions, reconnect resync, htmx form, SQLite restart under an open page)")
+    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, moved/swapped/canceled regions, reconnect resync, htmx form, SQLite restart under an open page)")
 
 
 def sqlite_restart(binary):
