@@ -47,6 +47,8 @@ structure Shell where
   onWake : IO.Ref (ReqId → BaseIO Unit)
   opts : Options
   keys : Auth.Keys
+  /-- The router's trusted proxies, through which a request's address is read (`clientOf`). -/
+  proxy : TrustedProxyConfig := {}
   checkSession : Option (String → IO Bool) := none
   /-- Dedicated machine thread handle, joined in `Shell.stop`. -/
   machineTask : Option (Task (Except IO.Error Unit)) := none
@@ -90,12 +92,13 @@ private def revokeSession (r : Shell) (session : String) : BaseIO Nat := do
 /-- Start the indexed live machine, its timer/revocation checker, and a listener of `announcements`.
 If `announcements.listen` throws, stops and joins both background threads before rethrowing. -/
 @[no_expose] def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements)
-    (checkSession : Option (String → IO Bool) := none) : IO Shell := do
+    (checkSession : Option (String → IO Bool) := none) (proxy : TrustedProxyConfig := {}) :
+    IO Shell := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
   let r : Shell := { inbox, streams := ← IO.mkRef {}, newConns := ← IO.mkRef {}
                      nextConn := ← IO.mkRef ((← Random.randomNat 4) + 1)
                      stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ())
-                     onWake := ← IO.mkRef (fun _ => pure ()), opts, keys, checkSession }
+                     onWake := ← IO.mkRef (fun _ => pure ()), opts, keys, proxy, checkSession }
   let machine : IO Unit := do
     let mut s : IndexedState := {}
     repeat
@@ -201,13 +204,16 @@ private def mintSubToken (r : Shell) (now_s expires_s : Nat) (sub : StatelessSub
   | none => (none, none)
 
 private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : Option String) (headId : Option ReqId) (registerHandle : Bool := true) :
+    (session : Option String) (k : Client) (headId : Option ReqId) (registerHandle : Bool := true) :
     BaseIO (Except Stream.Part Nat) := do
   let c ← r.nextConn.modifyGet fun n => (n, n + 1)
   let now ← IO.monoMsNow
-  unless ← r.streams.modifyGet (·.hydrateStateless r.opts.cfg.conns_max c sub session now now_s r.opts.token_s headId registerHandle) do
-    return .error (event 0 0 "full" "conns_max")
-  unless ← r.inbox.trySend (.opened c) do
+  match ← r.streams.modifyGet
+      (·.hydrateStateless r.opts.cfg c sub session k now now_s r.opts.token_s headId registerHandle) with
+  | .ok => pure ()
+  | .full => return .error (event 0 0 "full" "conns_max")
+  | .share => return .error (event 0 0 "full" "conns_per_client_max")
+  unless ← r.inbox.trySend (.opened c k) do
     r.streams.modify (·.evict c)
     r.deferGone c
     return .error (event 0 0 "busy" "inbox_max")
@@ -255,9 +261,12 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     let handle := b64 (← Random.randomBytes 24)
     let now ← IO.monoMsNow
     let expires_s := minExpiry watchMap (now_s + r.opts.token_s)
-    unless ← r.streams.modifyGet (·.createSub r.opts.cfg.conns_max c handle session now expires_s watchMap) do
-      return SubResponse.toHttpResponse 503 (.err "full" "conns_max")
-    unless ← r.inbox.trySend (.opened c) do
+    let k := clientOf r.opts r.proxy req
+    match ← r.streams.modifyGet (·.createSub r.opts.cfg c handle session k now expires_s watchMap) with
+    | .ok => pure ()
+    | .share => return SubResponse.toHttpResponse 429 (.err "limit" "conns_per_client_max")
+    | .full => return SubResponse.toHttpResponse 503 (.err "full" "conns_max")
+    unless ← r.inbox.trySend (.opened c k) do
       r.streams.modify (·.rollbackSub c handle)
       return SubResponse.toHttpResponse 503 (.err "busy" "inbox_max")
     for (id, w, _) in verified do
@@ -309,9 +318,9 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     return SubResponse.toHttpResponse 200 (.closed handle) (some (clearSubCookie r.opts.cookieSecure))
 
 private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : Option String) (headId : Option ReqId) (registerHandle : Bool := true) :
+    (session : Option String) (k : Client) (headId : Option ReqId) (registerHandle : Bool := true) :
     BaseIO Stream.Part := do
-  match ← hydrateStatelessConn r sub now_s session headId registerHandle with
+  match ← hydrateStatelessConn r sub now_s session k headId registerHandle with
   | .error part => return part
   | .ok c => return event c 1 "watching" (toString sub.watches.length)
 
@@ -324,7 +333,8 @@ private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Na
     | some tok =>
       match StatelessSub.ofToken? r.keys now_s tok session with
       | some sub =>
-        if sub.handle == handle then r.openedStateless sub now_s session headId true
+        if sub.handle == handle then
+          r.openedStateless sub now_s session (clientOf r.opts r.proxy head) headId true
         else return event 0 0 "denied" "subscription handle mismatch"
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "unknown subscription handle"
@@ -348,7 +358,7 @@ stateless cookie. Fails closed with `denied` if neither is present. -/
     match subCookie? head with
     | some tok =>
       match StatelessSub.ofToken? r.keys now_s tok session with
-      | some sub => r.openedStateless sub now_s session headId false
+      | some sub => r.openedStateless sub now_s session (clientOf r.opts r.proxy head) headId false
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "missing live subscription handle or cookie"
 
@@ -375,8 +385,7 @@ def pull (r : Shell) (head : Request) (headId : ReqId) (index : Nat) (after : Op
   else return some (← r.pulled head after (some headId))
 
 /-- Immediate disconnect cleanup when a live SSE client disconnects (`Conn.step .ended`, #647):
-detaches socket `headId` on POST handles so the handle remains valid until explicit `close` or
-lease expiry. -/
+its stream is let go at once, so what it held counts against its client no longer. -/
 @[no_expose] def disconnect (r : Shell) (headId : ReqId) : BaseIO Unit := do
   if let some c ← r.streams.modifyGet (·.disconnect headId) then
     r.newConns.modify (·.erase c)

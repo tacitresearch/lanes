@@ -304,6 +304,9 @@ def instanceSteps (s : State X S A R D) : List (Label X A OE × State X S A R D)
                    if lv.instanceOf n == i && c.conn.isSome then c.dropped else c })]
     else [])
 
+/-- Whom subscriber `c`'s connections are counted against: an address of its own. -/
+def subscriber (c : Nat) : Db.Live.Client := .peer (some (.v4 ⟨c % 2 ^ 32, Nat.mod_lt _ (by decide)⟩))
+
 /-- A subscriber sends its instance the watch it shows, opening its stream if it has none. A
 token that does not verify is dropped, and the route fetched again. -/
 def watch (s : State X S A R D) (c : Nat) (k : Client R) : State X S A R D :=
@@ -325,7 +328,7 @@ def watch (s : State X S A R D) (c : Nat) (k : Client R) : State X S A R D :=
         State.setClient
           (State.setInstance s i fun k =>
             (({ k with nextConn := conn + 1, pending := k.pending ++ [(conn, ({} : Live.Pending))] }.feed lv.machine
-              (.opened conn)).feed lv.machine (.watch conn id w.spans w.version)))
+              (.opened conn (subscriber c))).feed lv.machine (.watch conn id w.spans w.version)))
           c ({ · with unsent := false, conn := some conn })
     | some _ | none => State.setClient s c ({ · with token := none, unsent := false, due := true })
 

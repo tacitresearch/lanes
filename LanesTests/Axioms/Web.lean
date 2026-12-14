@@ -933,11 +933,14 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Live.StreamTable.undoUpsert_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.undoUpsert_index
 
-/-- info: 'Lanes.Http.Live.StreamTable.disconnect_handle_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_handle_keeps
+/-- info: 'Lanes.Http.Live.StreamTable.disconnect_evicts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_evicts
 
-/-- info: 'Lanes.Http.Live.StreamTable.disconnect_stateless_evicts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_stateless_evicts
+/-- info: 'Lanes.Http.Live.StreamTable.room_of_under' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.room_of_under
+
+/-- info: 'Lanes.Http.Live.StreamTable.room_share' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.room_share
 
 -- Lanes.Web.Http.StreamingSound
 /-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/

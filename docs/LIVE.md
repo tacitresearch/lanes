@@ -178,11 +178,24 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 | `refused` | watch ids | refetches those routes and stops watching them until the page reloads |
 | `denied` | why | drops tokens, refetches routes, and re-subscribes |
 | `expired` | redirect URL or reason | closes stream, dispatches cancelable `lanes:expired`, and reloads/redirects |
-| `full`, `busy` | `conns_max`, `inbox_max` | retries subscription with exponential backoff |
+| `full`, `busy` | `conns_max` or `conns_per_client_max`, `inbox_max` | retries subscription with exponential backoff |
 
 - A stream not pulled for `lease_ms` (30 s) expires and releases its watches. When a client
-  disconnects, `Shell.disconnect` detaches its socket immediately while keeping its POST handle
-  valid until explicit `close` or lease expiry.
+  disconnects, `Shell.disconnect` lets go of its stream at once, POST handle and all, so what it
+  held no longer counts against its client; `live.js` never reuses a handle whose stream closed,
+  and an `upsert` or `remove` on one is answered `404`.
+- **Each client's share.** One client holds at most `conns_per_client_max` (16) streams and
+  `watches_per_client_max` (256) watches on an instance (`Db.Live.Config`), so no one client fills
+  `conns_max` or `watches_max` and stops live updates for everyone else
+  (`Lanes.Db.Live.opened_of_room`). A client is its session, where `Live.Options.sessionOf` finds
+  one, else the address the request came from, read through the router's trusted proxies
+  (`Router.proxy`; an IPv6 address counts by its `/64`, an IPv4-mapped one as IPv4). A `create` one past the share is answered
+  `429` with `{"code":"limit","message":"conns_per_client_max"}`, a stream opened from the cookie
+  one past it ends with `full`, and a watch past `watches_per_client_max` is `refused`: the client
+  retries with backoff and is let in when one of its own streams ends. A new stream is refused
+  rather than the client's oldest dropped, so clients that share an address cannot take each
+  other's streams. `TRUST.md` has what is left: shares are per instance, and a crowd of clients
+  still fills the instance.
 - What waits for a pull is kept once per kind and per route, and a pull sends one event: a
   connection refused ends the rest, `resync` covers what changed, and a refusal covers the
   changes of the routes it names. What a pull does not send waits for the next

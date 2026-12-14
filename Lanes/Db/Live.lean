@@ -7,6 +7,7 @@ module
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 public import Lanes.Db.Version
+public import Lanes.Lib.Net.Ip
 
 /-! # Live: an instance's watches of queries, told "may have changed" after a commit that writes what one reads, and re-checked oldest first -/
 
@@ -14,10 +15,23 @@ public import Lanes.Db.Version
 
 namespace Lanes.Db.Live
 
+/-- Whom a connection is counted against (`Config.conns_per_client_max`,
+`Config.watches_per_client_max`): its session where it has one, else the address it came from.
+Connections whose address is not known share one count. -/
+inductive Client where
+  | session (id : String)
+  | peer (addr : Option Ip.Addr)
+  deriving DecidableEq, Hashable, Repr
+
 structure Config where
   conns_max : Nat := 10000
   watches_per_conn_max : Nat := 64
   watches_max : Nat := 10000
+  /-- Connections of one client; one past it is answered `full`, so one client cannot hold
+  `conns_max`. -/
+  conns_per_client_max : Nat := 16
+  /-- Watches of one client, across its connections; one past it is refused. -/
+  watches_per_client_max : Nat := 256
   /-- Watches each `recheck` marks to be told without a commit naming them; 0 reads as 1. -/
   recheck_max : Nat := 16
   /-- Recent commits kept, so that a watch made after one of them is told at once. -/
@@ -46,8 +60,14 @@ structure Watch where
   dirty : Bool
   deriving DecidableEq, Repr, Hashable
 
+/-- An open connection and the client it is counted against. -/
+structure Conn where
+  id : Nat
+  client : Client
+  deriving DecidableEq, Repr, Hashable
+
 structure State where
-  conns : List Nat := []
+  conns : List Conn := []
   /-- Least recently told first: a tick tells the first `recheck` and every dirty one, and moves
   each told to the end. -/
   watches : List Watch := []
@@ -63,7 +83,8 @@ structure State where
   deriving DecidableEq, Repr, Hashable
 
 inductive In where
-  | opened (c : Nat)
+  /-- Connection `c` of client `k` opened. -/
+  | opened (c : Nat) (k : Client)
   /-- After a fetch whose response had version `v` and read `reads`. A watch held already keeps its
   place. -/
   | watch (c : Nat) (q : Nat) (reads : List Span) (v : Version)
@@ -84,9 +105,10 @@ inductive Out where
   | changed (c : Nat) (qs : List Nat)
   /-- Every watched query may have changed. -/
   | resync (c : Nat)
-  /-- Over `watches_per_conn_max` or `watches_max`, or from a connection not open. -/
+  /-- Over `watches_per_conn_max`, `watches_per_client_max` or `watches_max`, or from a connection
+  not open. -/
   | refused (c : Nat) (q : Nat)
-  /-- Over `conns_max`. -/
+  /-- Over `conns_max` or `conns_per_client_max`. -/
   | full (c : Nat)
   deriving DecidableEq, Repr, Hashable
 
@@ -96,15 +118,25 @@ def Watch.is (c : Nat) (q : Nat) (w : Watch) : Bool := w.conn == c && w.query ==
 
 def held (s : State) (c : Nat) : Nat := (s.watches.filter (·.conn == c)).length
 
+/-- The client connection `c` is counted against, while it is open. -/
+def clientOf (s : State) (c : Nat) : Option Client := (s.conns.find? (·.id == c)).map (·.client)
+
+/-- The connections client `k` holds. -/
+def connsOf (s : State) (k : Client) : Nat := (s.conns.filter (·.client == k)).length
+
+/-- The watches client `k` holds, across its connections. -/
+def watchesOf (s : State) (k : Client) : Nat :=
+  (s.watches.filter (fun w => clientOf s w.conn == some k)).length
+
 /-- A commit `v` did not see may have written what `reads` reads, as far as the instance knows. -/
 def missed (s : State) (reads : List Span) (v : Version) : Bool :=
   s.log.any (fun (k, w) => !fp.sees v k && fp.touches w reads)
     || s.heardSince.all (!fp.atLeast v ·) || s.dropped.any (!fp.sees v ·)
 
-def opened (s : State) (c : Nat) : State × List Out :=
-  if s.conns.contains c then (s, [])
-  else if cfg.conns_max ≤ s.conns.length then (s, [.full c])
-  else ({ s with conns := c :: s.conns }, [])
+def opened (s : State) (c : Nat) (k : Client) : State × List Out :=
+  if (clientOf s c).isSome then (s, [])
+  else if cfg.conns_max ≤ s.conns.length || cfg.conns_per_client_max ≤ connsOf s k then (s, [.full c])
+  else ({ s with conns := ⟨c, k⟩ :: s.conns }, [])
 
 def watch (s : State) (c : Nat) (q : Nat) (reads : List Span) (v : Version) :
     State × List Out :=
@@ -112,9 +144,13 @@ def watch (s : State) (c : Nat) (q : Nat) (reads : List Span) (v : Version) :
   if s.watches.any (Watch.is c q) then
     ({ s with watches := s.watches.map fun w =>
         if w.is c q then { w with reads, dirty := w.dirty || dirty } else w }, [])
-  else if !s.conns.contains c || cfg.watches_per_conn_max ≤ held s c || cfg.watches_max ≤ s.watches.length then
-    (s, [.refused c q])
-  else ({ s with watches := s.watches ++ [{ conn := c, query := q, reads, dirty }] }, [])
+  else match clientOf s c with
+    | none => (s, [.refused c q])
+    | some k =>
+      if cfg.watches_per_conn_max ≤ held s c || cfg.watches_per_client_max ≤ watchesOf s k
+          || cfg.watches_max ≤ s.watches.length then
+        (s, [.refused c q])
+      else ({ s with watches := s.watches ++ [{ conn := c, query := q, reads, dirty }] }, [])
 
 def commit (s : State) (k : Version) (writes : List Change) : State :=
   let log := s.log ++ [(k, writes)]
@@ -155,10 +191,10 @@ def tick (s : State) : State × List Out :=
       tell s out)
 
 def step (s : State) : In → State × List Out
-  | .opened c => opened cfg s c
+  | .opened c k => opened cfg s c k
   | .watch c q reads v => watch cfg fp s c q reads v
   | .unwatch c q => ({ s with watches := s.watches.filter (!·.is c q) }, [])
-  | .gone c => ({ s with conns := s.conns.filter (· != c), watches := s.watches.filter (·.conn != c) }, [])
+  | .gone c => ({ s with conns := s.conns.filter (·.id != c), watches := s.watches.filter (·.conn != c) }, [])
   | .commit k writes => (commit cfg fp s k writes, [])
   | .lost v => ({ s with lost := true, heardSince := some v }, [])
   | .tick => tick s
@@ -195,7 +231,12 @@ structure WatchEntry where
 bucket, and watch ID (connection, query), plus a monotonic `seq` and banker's LRU queue. Proved functionally
 equivalent to the list reference `State` in `Lanes/Db/LiveSound.lean`. -/
 structure IndexedState where
-  conns : Std.HashSet Nat := ∅
+  /-- Each open connection's client. -/
+  conns : Std.HashMap Nat Client := {}
+  /-- Each client's open connections, for clients with one. -/
+  connsOf : Std.HashMap Client Nat := {}
+  /-- Each client's watches, for clients with one. -/
+  watchesOf : Std.HashMap Client Nat := {}
   watches : Std.HashMap (Nat × Nat) WatchEntry := {}
   byConn : Std.HashMap Nat (Std.HashSet Nat) := {}
   byBucket : Std.HashMap SpanBucket (Std.HashSet (Nat × Nat)) := {}
@@ -212,6 +253,14 @@ namespace Indexed
 
 def held (s : IndexedState) (c : Nat) : Nat :=
   (s.byConn[c]?.map (·.size)).getD 0
+
+/-- One more of `k`. -/
+def bump (m : Std.HashMap Client Nat) (k : Client) : Std.HashMap Client Nat :=
+  m.insert k (m.getD k 0 + 1)
+
+/-- One fewer of `k`, which is erased at none. -/
+def drop (m : Std.HashMap Client Nat) (k : Client) : Std.HashMap Client Nat :=
+  if m.getD k 0 ≤ 1 then m.erase k else m.insert k (m.getD k 0 - 1)
 
 def addConn (byC : Std.HashMap Nat (Std.HashSet Nat)) (c : Nat) (q : Nat) :
     Std.HashMap Nat (Std.HashSet Nat) :=
@@ -278,11 +327,12 @@ def missed (spec : IndexSpec) (s : IndexedState) (reads : List Span) (v : Versio
   s.log.any (fun (k, w) => !spec.fp.sees v k && spec.fp.touches w reads)
     || s.heardSince.all (!spec.fp.atLeast v ·) || s.dropped.any (!spec.fp.sees v ·)
 
-def opened (cfg : Config) (s : IndexedState) (c : Nat) :
+def opened (cfg : Config) (s : IndexedState) (c : Nat) (k : Client) :
     IndexedState × List Out :=
   if s.conns.contains c then (s, [])
-  else if cfg.conns_max ≤ s.conns.size then (s, [.full c])
-  else ({ s with conns := s.conns.insert c }, [])
+  else if cfg.conns_max ≤ s.conns.size || cfg.conns_per_client_max ≤ s.connsOf.getD k 0 then
+    (s, [.full c])
+  else ({ s with conns := s.conns.insert c k, connsOf := bump s.connsOf k }, [])
 
 def watch (cfg : Config) (spec : IndexSpec) (s : IndexedState)
     (c : Nat) (q : Nat) (reads : List Span) (v : Version) : IndexedState × List Out :=
@@ -298,18 +348,23 @@ def watch (cfg : Config) (spec : IndexSpec) (s : IndexedState)
         byBucket := byB
         dirtySet := ds' }, [])
   | none =>
-    if !s.conns.contains c || cfg.watches_per_conn_max ≤ held s c || cfg.watches_max ≤ s.watches.size then
-      (s, [.refused c q])
-    else
-      let seq := s.nextSeq
-      let entry : WatchEntry := { reads, dirty, seq, buckets := newBuckets }
-      ({ s with
-          watches := s.watches.insert (c, q) entry
-          byConn := addConn s.byConn c q
-          byBucket := addBuckets s.byBucket (c, q) newBuckets
-          dirtySet := if dirty then s.dirtySet.insert (c, q) else s.dirtySet
-          lruBack := (seq, c, q) :: s.lruBack
-          nextSeq := seq + 1 }, [])
+    match s.conns[c]? with
+    | none => (s, [.refused c q])
+    | some k =>
+      if cfg.watches_per_conn_max ≤ held s c || cfg.watches_per_client_max ≤ s.watchesOf.getD k 0
+          || cfg.watches_max ≤ s.watches.size then
+        (s, [.refused c q])
+      else
+        let seq := s.nextSeq
+        let entry : WatchEntry := { reads, dirty, seq, buckets := newBuckets }
+        ({ s with
+            watches := s.watches.insert (c, q) entry
+            watchesOf := bump s.watchesOf k
+            byConn := addConn s.byConn c q
+            byBucket := addBuckets s.byBucket (c, q) newBuckets
+            dirtySet := if dirty then s.dirtySet.insert (c, q) else s.dirtySet
+            lruBack := (seq, c, q) :: s.lruBack
+            nextSeq := seq + 1 }, [])
 
 def unwatch (s : IndexedState) (c : Nat) (q : Nat) : IndexedState :=
   match s.watches[(c, q)]? with
@@ -317,6 +372,9 @@ def unwatch (s : IndexedState) (c : Nat) (q : Nat) : IndexedState :=
   | some e =>
     { s with
         watches := s.watches.erase (c, q)
+        watchesOf := match s.conns[c]? with
+          | some k => drop s.watchesOf k
+          | none => s.watchesOf
         byConn := removeConn s.byConn c q
         byBucket := removeBuckets s.byBucket (c, q) e.buckets
         dirtySet := s.dirtySet.erase (c, q) }
@@ -325,7 +383,12 @@ def gone (s : IndexedState) (c : Nat) : IndexedState :=
   let s1 := match s.byConn[c]? with
     | none => s
     | some qs => qs.fold (init := s) fun acc q => unwatch acc c q
-  { s1 with conns := s1.conns.erase c, byConn := s1.byConn.erase c }
+  { s1 with
+      conns := s1.conns.erase c
+      connsOf := match s1.conns[c]? with
+        | some k => drop s1.connsOf k
+        | none => s1.connsOf
+      byConn := s1.byConn.erase c }
 
 def commit (cfg : Config) (spec : IndexSpec) (s : IndexedState)
     (k : Version) (writes : List Change) : IndexedState :=
@@ -385,7 +448,7 @@ def tick (cfg : Config) (s : IndexedState) :
 
 def step (cfg : Config) (spec : IndexSpec) (s : IndexedState) :
     In → IndexedState × List Out
-  | .opened c => opened cfg s c
+  | .opened c k => opened cfg s c k
   | .watch c q reads v => watch cfg spec s c q reads v
   | .unwatch c q => (unwatch s c q, [])
   | .gone c => (gone s c, [])
