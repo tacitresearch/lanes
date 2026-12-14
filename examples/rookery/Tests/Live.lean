@@ -64,58 +64,32 @@ def browser (port : UInt16) : IO Browser := do
   return { ← Browser.new port origin with redirects := 4 }
 
 def logIn (b : Browser) (name password : String) : Async Bool := do
-  discard <| b.post (at_ Web.Routes.logIn) [("name", name), ("password", password)]
+  discard <| b.send Web.Routes.logIn () () [("name", name), ("password", password)]
   return (← b.cookie sessionCookie).isSome
 
 def signUp (b : Browser) (name password : String) (bot := false) : Async Bool := do
-  let up ← b.post (at_ Web.Routes.signUp)
+  let up ← b.send Web.Routes.signUp () ()
     ([("name", name), ("password", password)] ++ if bot then [("bot", "yes")] else [])
   return shows up "Signed up" && (← logIn b name password)
 
-/-- A form of the home page posted to `route`, with the page's form token. -/
-def send (b : Browser) (route : Route Unit) (fields : List (String × String)) : Async String := do
-  return text (← b.submit (← b.get (at_ Web.Routes.home)) (at_ route) fields)
-
 /-- The home page as `b` sees it. -/
 def home (b : Browser) : Async String := do
-  return text (← b.get (at_ Web.Routes.home))
+  return text (← b.send Web.Routes.home () none)
+
+/-- A form of the home page posted to `route`, with the form token that page's form carries. -/
+def send (b : Browser) (route : Route Unit) (fields : List (String × String)) : Async String := do
+  let page := Html.parse (← home b)
+  let csrf := (page.bind fun p => (p.formFor? route ()).bind (Rookery.Check.fieldIn · "csrf")).getD ""
+  return text (← b.send route () () (("csrf", csrf) :: fields))
 
 /-- The home page, fetched as `live.js` fetches it again. -/
 def homePage (b : Browser) : IO Http.Response := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
   Http.Client.fetch b.port (Web.Routes.home.request () none cookie)
 
-def postLiveSub (port : UInt16) (req : Http.Live.SubRequest)
-    (cookie : List (String × String) := []) : IO Http.Response :=
-  Http.Client.fetch port
-    { method := .post, path := Http.Live.streamPath
-      headers := ("origin", origin) :: ("content-type", "application/json") :: cookie
-      body := req.toJson.compress.toUTF8 }
-
-def parseSubResp (r : Http.Response) : Option Http.Live.SubResponse :=
-  (String.fromUTF8? r.body).bind fun s =>
-    match Json.parse s with
-    | .ok j => (Http.Live.SubResponse.ofJson? j).toOption
-    | .error _ => none
-
-/-- Open a v0.1 `/_lanes/live` subscription for `watchTok` with `b`'s session cookie, wait for
-`watching`, run `watching`, and wait until `changed` arrives. -/
-def watchLive (b : Browser) (watchTok : String) (watching : Async Unit)
-    (timeout_ms : Nat := 10000) : IO (Bool × List Sse.Event) := do
-  let sess := ((← b.cookie sessionCookie).map ((sessionCookie, ·))).toList
-  let sessHdr := if sess.isEmpty then [] else [("cookie", Http.cookieHeader sess)]
-  let subRes ← postLiveSub b.port (.create [{ id := 0, token := watchTok }]) sessHdr
-  let sub := ((subRes.header? "set-cookie").bind Http.readSetCookie).map fun (k, v, _) => (k, v)
-  match parseSubResp subRes with
-  | some (.subscribed handle _ _ _) =>
-    let all := sess ++ sub.toList
-    let hdrs := if all.isEmpty then [] else [("cookie", Http.cookieHeader all)]
-    let events ← Http.Client.events b.port
-      { method := .get, path := Http.Live.streamPath, query := [("sub", handle)], headers := hdrs }
-      (fun es => es.any (·.event == some "changed")) timeout_ms
-      (onEvent := fun e => if e.event == some "watching" then watching else pure ())
-    return (subRes.status == 200 && sub.isSome, events)
-  | _ => return (false, [])
+/-- `b`'s session cookie, as a live subscription's requests carry it. -/
+def sessionOf (b : Browser) : IO (List (String × String)) := do
+  return ((← b.cookie sessionCookie).map ((sessionCookie, ·))).toList
 
 abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
 
@@ -185,11 +159,10 @@ def stop (p : Process) : IO Unit := do
 
 /-- The numbers of the posts a page shows, in its order: the `id` attribute of each `article`. -/
 def ids (page : String) : List Nat :=
-  (tags page).filterMap fun t => do
-    guard (t.name == "article")
-    ((← t.attr? "id").dropPrefix? "post-").bind (·.toString.toNat?)
+  ((Html.parse page).map fun p => (p.elements "article").filterMap fun a => do
+    ((← a.attr? "id").dropPrefix? "post-").bind (·.toString.toNat?)).getD []
 
-def storedHash (pgCfg : Postgres.Client.Config) (name : String) : Async (Option String) := do
+def storedHash (pgCfg : Postgres.Client.Config) (name : Name) : Async (Option PasswordHash) := do
   let pg ← Postgres.Database.open { pool := ← Postgres.Pool.new pgCfg }
   let res ← (pg.store _ _).query "query" (← Moment.read) (storedHashQuery name)
   pg.close
@@ -344,28 +317,32 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let second ← send ann Web.Routes.post [("body", "a second post <b>escaped</b>")]
   let follows ← send bob Web.Routes.follow [("name", "ann")]
   let bobTimeline ← home bob
-  let issued ← bob.submit (← bob.get (at_ Web.Routes.home)) (at_ Web.Routes.token) []
-  let some token := between issued "Authorization: Bearer " "<"
+  let issued ← send bob Web.Routes.token []
+  let some token := ((Html.parse issued).bind (·.byId Web.noticeId)).bind fun n =>
+      (n.text.dropPrefix? "Authorization: Bearer ").map (·.toString)
     | stop server; return [("live: bob gets a token", false)]
   let rows₁ := postsOf (← api port Web.Routes.timeline () none token)
   let idOf (text : String) : Nat :=
-    ((rows₁.find? (·.body == text)).map (·.id.toInt.toNat)).getD 0
+    ((rows₁.find? (·.body.val == text)).map (·.id.toInt.toNat)).getD 0
   let (a, b) := (idOf "hello, rookery", idOf "a second post <b>escaped</b>")
   -- Live timeline via v0.1 `/_lanes/live`: stolen watch token without Bob's session is denied;
   -- Bob's own session receives `watching`, posts + retries, and receives `changed`.
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
   let before ← homePage bob
   let watchToken := (before.header? Http.Live.tokenHeader).getD ""
-  let stolenSub ← postLiveSub port (.create [{ id := 0, token := watchToken }])
-  let stolenDenied := match parseSubResp stolenSub with
+  let stolenSub ← Testing.Live.post port origin (.create (Testing.Live.watches [watchToken]))
+  let stolenDenied := match Testing.Live.answer? stolenSub with
     | some (.subscribed _ 0 refused _) => refused.contains 0
     | some (.err ..) => true
     | _ => stolenSub.status == 403 || stolenSub.status == 401
-  let (subOk, events) ← watchLive bob watchToken do
-    if (← posted.get).isNone then
+  let sub? ← Testing.Live.subscribe port origin [watchToken] (← sessionOf bob)
+  let events ← match sub? with
+    | some sub => sub.watch port (timeout_ms := 10000) do
       let beep ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
       let retried ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
       posted.set (some (beep, retried))
+    | none => pure []
+  let subOk := sub?.isSome
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
   let c := (postedId beep).getD 0
   let after ← homePage bob
@@ -387,39 +364,38 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let stale ← api port Web.Routes.post () () token (postBody (seqOf 2) ⟨"old", rfl⟩)
   let forged ← api port Web.Routes.timeline () none (String.ofList (token.toList.set 0
     (if token.front == 'f' then 'e' else 'f')))
-  let noToken ← ann.post (at_ Web.Routes.post) [("body", "no form token")]
+  let noToken ← ann.send Web.Routes.post () () [("body", "no form token")]
   let beforeKill ← home bob
   -- A browser that kept ann's cookie after she logged out.
   let kept ← browser port
   if let some c ← ann.cookie sessionCookie then kept.keep { name := sessionCookie, value := c }
-  let annHome ← ann.get (at_ Web.Routes.home)
-  let annCsrf := (field annHome "csrf").getD ""
-  let profileIn ← kept.once .get (Web.Routes.profile.path.print ⟨"bob", by decide⟩) [] [] []
-  let keptHdr := ((← kept.cookie sessionCookie).map fun c =>
-    [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
-  let liveIn ← postLiveSub port (.create []) keptHdr
-  let loggedOut ← ann.once .post (at_ Web.Routes.logOut) [("csrf", annCsrf)] [] []
+  let bobName : Name := ⟨"bob", rfl⟩
+  let profileIn ← kept.once .get (Web.Routes.profile.path.print bobName) [] [] []
+  let keptCookies ← sessionOf kept
+  let liveIn ← Testing.Live.subscribe port origin [] keptCookies
+  let loggedOut ← send ann Web.Routes.logOut []
   let afterLogOut ← kept.once .get (at_ Web.Routes.home) [] [] []
-  let profileOut ← kept.once .get (Web.Routes.profile.path.print ⟨"bob", by decide⟩) [] [] []
-  let liveOut ← postLiveSub port (.create []) keptHdr
+  let profileOut ← kept.once .get (Web.Routes.profile.path.print bobName) [] [] []
+  let liveOut ← Testing.Live.post port origin (.create []) keptCookies
   stop server
   -- Killed with SIGKILL, restarted at a higher Argon2id cost: everything persists in PostgreSQL.
-  let firstHash ← storedHash pg "ann"
+  let annName : Name := ⟨"ann", rfl⟩
+  let firstHash ← storedHash pg annName
   let some (again, port, _) ← startPg pg (mem_kib := 2000)
     | return [("live: rookery starts again", false)]
   let bobAgain ← home (bob.at port)
   let annAgain ← logIn (ann.at port) "ann" "ann password"
-  let secondHash ← storedHash pg "ann"
+  let secondHash ← storedHash pg annName
   let annStillOut ← (kept.at port).once .get (at_ Web.Routes.home) [] [] []
-  let taken ← (← browser port).post (at_ Web.Routes.signUp) [("name", "ann"), ("password", "another one")]
+  let taken ← (← browser port).send Web.Routes.signUp () () [("name", "ann"), ("password", "another one")]
   let retriedAgain ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
   stop again
   -- Lockout of 2 seconds: 5 wrong passwords lock, right password refused (429), then lifts.
   let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := 2)
     | return [("live: rookery starts with a short lock", false)]
   let guess ← browser port
-  for _ in [0:5] do discard <| guess.post (at_ Web.Routes.logIn) [("name", "ann"), ("password", "wrong guess")]
-  let whileLocked ← guess.post (at_ Web.Routes.logIn) [("name", "ann"), ("password", "ann password")]
+  for _ in [0:5] do discard <| guess.send Web.Routes.logIn () () [("name", "ann"), ("password", "wrong guess")]
+  let whileLocked ← guess.send Web.Routes.logIn () () [("name", "ann"), ("password", "ann password")]
   let afterLock ← waitFor 10000 (logIn guess "ann" "ann password") (every_ms := 250)
   stop locking
   return [
@@ -452,23 +428,22 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: a token that does not verify is refused (401)", forged.status == 401),
     ("live: a form without its CSRF token is refused (403)", status noToken == 403),
     ("live: bob's timeline has the posts left, newest first", ids beforeKill == newestFirst known [b, c, d]),
-    ("live: after logging out the cookie opens nothing",
-      status loggedOut == 303 && status afterLogOut == 200 && !shows afterLogOut "id=\"timeline\""
-        && shows afterLogOut "action=\"/login\""),
+    ("live: after logging out the kept cookie's home is the log-in page",
+      shows loggedOut "Logged out." && status afterLogOut == 200
+        && page afterLogOut fun p => (p.byId Web.timelineId).isNone && (p.formFor? Web.Routes.logIn ()).isSome),
     ("live: a session logged out is logged out on every route: the profile a kept cookie asks for is the one anyone sees",
-      (field profileIn "csrf").isSome && status profileOut == 200 && (field profileOut "csrf").isNone
-        && !shows (text profileOut) "Log out"),
+      (page profileIn fun p => (p.formFor? Web.Routes.follow ()).isSome) && status profileOut == 200
+        && page profileOut fun p => (p.formFor? Web.Routes.follow ()).isNone && (p.formFor? Web.Routes.logOut ()).isNone),
     ("live: a session logged out is refused a live subscription (401), as it was not before",
-      liveIn.status == 200 && (parseSubResp liveIn matches some (.subscribed ..))
-        && liveOut.status == 401),
+      liveIn.isSome && liveOut.status == 401),
     ("live: after SIGKILL and a restart, posts, follows and sessions persist",
       ids bobAgain == newestFirst known [b, c, d] && annAgain && shows taken "That name is taken"),
     ("live: a session closed before the restart stays closed",
-      status annStillOut == 200 && !shows annStillOut "id=\"timeline\""),
+      status annStillOut == 200 && page annStillOut fun p => (p.byId Web.timelineId).isNone),
     ("live: a post retried with its seq after restart is not posted again",
       retriedAgain.status == 409),
     ("live: password is checked against stored hash and rehashed at new Argon2id cost",
-      firstHash.any (shows · "m=1000,") && secondHash.any (shows · "m=2000,")),
+      firstHash.any (shows ·.val "m=1000,") && secondHash.any (shows ·.val "m=2000,")),
     ("live: five wrong passwords lock the account (429), right password refused while locked",
       status whileLocked == 429),
     ("live: the lock lifts after its time", afterLock) ]

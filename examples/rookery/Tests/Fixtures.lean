@@ -29,11 +29,6 @@ def seed {α : Type} (t : TxnM RookeryDb RookeryError α) (db : RookeryDb := Roo
     (firstId : Nat := 0) : RookeryDb :=
   (seed? t db firstId).toOption.getD db
 
-/-- Whether every remembered API change is its member's last. -/
-def lastKey (db : RookeryDb) : Bool :=
-  db.apiKeys.entries.all fun (k, _) =>
-    db.members.entries.any fun (_, m) => k == keyOf m.name m.lastSeq
-
 /-- The page's origin in the tests. -/
 def origin : String := "http://127.0.0.1:8080"
 
@@ -49,19 +44,24 @@ def salt : ByteArray := (OffloadOp.seededBytes 1 16).val
 
 theorem salt_size : salt.size = 16 := (OffloadOp.seededBytes 1 16).property
 
+/-- The hash of `password` under `p`, as rookery stores it; one that no password checks against
+when Argon2id fails, so that every log-in test fails then too. -/
+def hashOf (p : Auth.Password) (password : String) : PasswordHash :=
+  PasswordHash.ofPhc ((p.hash salt salt_size password).getD
+    { cost := p.cost, lanes := 1, salt, hash := .empty
+      lanes_ok := ⟨by decide, by decide, p.cost.oneLane.2.2⟩, salt_ok := by simp [salt_size] })
+
 /-- The stored hash of `"longenough"` at the settings' cost. -/
-def stored : String :=
-  ((settings.password.hash salt salt_size "longenough").map Auth.Phc.encode).getD ""
+def stored : PasswordHash := hashOf settings.password "longenough"
 
 /-- The stored hash of `"longenough"` at another cost, which a log-in hashes again. -/
-def storedOther : String :=
-  (({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt salt_size
-    "longenough").map Auth.Phc.encode).getD ""
+def storedOther : PasswordHash :=
+  hashOf { settings.password with cost := { ops := 1, mem_kib := 16 } } "longenough"
 
 /-- Member `ann`, password `"longenough"`, with session 7 opened at second 1000. -/
 def seededDb : RookeryDb :=
-  seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000)
-    (seed (signUpTxn config "ann" stored false))
+  seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 ann.val 1000)
+    (seed (signUpTxn config ann stored .person))
 
 /-- The router on `db` at `now_ms`. -/
 def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
@@ -84,11 +84,11 @@ def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Opt
   let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
   { route.request a b (("origin", origin) :: cookies ++ headers) body.toUTF8 with arrived_ms }
 
-/-- A form posted to `route` as a browser encodes it. -/
+/-- A form posted to `route` as a browser encodes it, from this site's origin. -/
 def formPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String := none)
     (headers : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  request route () () cookie (("content-type", "application/x-www-form-urlencoded") :: headers)
-    (Http.encodeForm fields) arrived_ms
+  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
+  { route.formRequest () () fields (("origin", origin) :: cookies ++ headers) with arrived_ms }
 
 /-- A bot's call of `route` under `/api`, with `token` and the JSON body `body`. -/
 def apiCall {α β : Type} (route : Route α β) (a : α) (b : β) (token : String)
@@ -112,5 +112,20 @@ def seqOf (n : Nat) (h : 0 ≤ Int64.ofNat n := by decide) : Seq := ⟨_, h⟩
 /-- A bot's post body numbered `seq`. -/
 def postBody (seq : Seq) (text : Body) : Json :=
   toJson ({ seq, text } : Web.PostBody)
+
+open Lanes.Testing.Html in
+/-- The error a form shows beside one of its fields (`Form.fieldError`), if any. -/
+def errorIn (form : Element) : Option String :=
+  ((Node.elementsAll form.children).find? (·.attr? "class" == some "error")).map (·.text)
+
+open Lanes.Testing.Html in
+/-- The value of the field `name` of a form. -/
+def fieldIn (form : Element) (name : String) : Option String :=
+  ((Node.elementsAll form.children).find? (·.attr? "name" == some name)).bind (·.attr? "value")
+
+/-- The field `name` of the form of `r`'s page that submits to `route`. -/
+def formField (r : Http.Response) (route : Route Unit) (name : String) : Option String :=
+  (Lanes.Testing.Html.parse (Lanes.Testing.text r)).bind fun p =>
+    (p.formFor? route ()).bind (fieldIn · name)
 
 end Rookery.Check

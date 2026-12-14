@@ -91,7 +91,7 @@ theorem logOut_commits (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db 
       { db' with sessions := db.sessions } = db) m db := by
   refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
   db_wp
-  simp +contextual [Subtype.ext_iff, hs]
+  simp +contextual [hs]
 
 /-- **A new API token for a member with an open session commits:** the token returned is the
 stored one plus one, the member's row holds it, and only that row and the session's time of last
@@ -144,7 +144,7 @@ theorem webAct_follow_commits (at_s : Int64) (n : Name) (sid : Int64) (whom : Na
   refine DbM.wpTotal_mono (followTxn_new n whom m (db := { db with sessions := s })
     hne hme hwhom hnew hfew) fun a db' ⟨ha, hdb⟩ => ?_
   subst ha hdb
-  simp +contextual [Subtype.ext_iff, hs]
+  simp +contextual [hs]
 
 /-- **A signed-in member's delete removes their post:** it commits `.deleted`, and only that post
 and the session's time of last use change. -/
@@ -175,7 +175,7 @@ theorem webAct_unfollow_commits (at_s : Int64) (n : Name) (sid : Int64) (whom : 
   refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
   unfold actTxn unfollowTxn
   db_wp
-  simp +contextual [Subtype.ext_iff, hs]
+  simp +contextual [hs]
 
 /-- With `n`'s token and a `seq` above the last one, not yet recorded, `apiTxn` commits what
 `actTxn` commits under the same assumption on drawn ids, then moves `lastSeq` to `seq`, drops the

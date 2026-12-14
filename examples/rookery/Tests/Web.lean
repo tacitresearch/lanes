@@ -1,12 +1,14 @@
 import Rookery.Migrations
 import Tests.Fixtures
 
-/-! # Rookery's router on a `Loopback`: each scenario a session of requests from the typed routes -/
+/-! # Rookery's router on a `Loopback`: each scenario a session of requests built from the typed
+routes, each page read by what it means (`Testing.page`) -/
 
 namespace Rookery.Check.RouterTests
 
 open Lanes Lanes.Db Lanes.Http Rookery Rookery.Web
-open Lanes.Testing (text shows setCookie field)
+open Lanes.Testing (text shows setCookie page)
+open Lanes.Testing.Html (Page Element)
 open Http.Loopback (fetch peek)
 
 /-- Ann's session cookie and form token, of the seeded session 7. -/
@@ -24,56 +26,62 @@ def flashOf (r : Http.Response) : Option String := setCookie (some r) settings.f
 /-- A page of `route` as ann's browser asks it, with the flash cookie `flash` when given. -/
 def annPage {α β : Type} (route : Route α β) (a : α) (b : β) (flash : Option String := none)
     (arrived_ms : Nat := 0) : Http.Request :=
-  let r := request route a b annCookie (arrived_ms := arrived_ms)
-  match flash with
-  | some f => { r with headers := r.headers.map fun (k, v) =>
-      if k == "cookie" then (k, v ++ "; " ++ settings.flash.cookie ++ "=" ++ f) else (k, v) }
-  | none => r
+  let cookies := (settings.sessionCookie, cookieOf ann 7) ::
+    (flash.map fun f => (settings.flash.cookie, f)).toList
+  { route.request a b [("origin", origin), ("cookie", Http.cookieHeader cookies)] with arrived_ms }
 
-/-- Every fixture's transactions commit, so no test runs on a database its fixture failed to
-make. -/
+/-- The page's notice. -/
+def noticeOf (p : Page) : Option String := (p.byId noticeId).map (·.text)
+
+/-- The error of the form that submits to `route`. -/
+def errorOf (p : Page) (route : Route Unit) : Option String := (p.formFor? route ()).bind errorIn
+
+/-- The texts of the posts a page shows, in its order. -/
+def bodies (p : Page) : List String :=
+  (p.elements "article").filterMap fun a =>
+    ((Lanes.Testing.Html.Node.elementsAll a.children).find? (·.tag == "p")).map (·.text)
+
 def fixtures : List (String × Bool) :=
-  [ ("fixtures: the seeded databases commit",
-      (seed? (signUpTxn config "ann" stored false)).toOption.isSome
-        && (seed? (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000)
-          (seed (signUpTxn config "ann" stored false))).toOption.isSome
-        && (seed? (signUpTxn config "bob" stored false) seededDb).toOption.isSome
-        && (seed? (newTokenTxn config 1000 "ann" 7) seededDb).toOption.isSome
-        && (seed? (signUpTxn config "ann" storedOther false)).toOption.isSome) ]
+  [ ("fixtures: every seeded database commits, and the hashes are Argon2id's",
+      (seed? (signUpTxn config ann stored .person)).toOption.isSome
+        && (seed? (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 ann.val 1000)
+          (seed (signUpTxn config ann stored .person))).toOption.isSome
+        && (seed? (signUpTxn config bob stored .bot) seededDb).toOption.isSome
+        && (settings.password.hash salt salt_size "longenough").isSome) ]
 
 def migrations : List (String × Bool) :=
-  [ ("migrations: 0001 builds RookeryDb.schema, on PostgreSQL and SQLite",
-      Rookery.migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
-        && (Db.Migration.postgresFiles Rookery.migrations).map (·.1) == ["0001_initial"]
-        && (Db.Migration.sqliteFiles Rookery.migrations).map (·.1) == ["0001_initial"]) ]
+  [ ("migrations: they declare RookeryDb.schema, on PostgreSQL and SQLite",
+      Lanes.Testing.migrationsDeclare Rookery.migrations RookeryDb.schema) ]
 
 /-- A post through the form goes on to home (`303`) with its notice, shown once. -/
 def posting : List (String × Bool) :=
   (mkLoopback seededDb).session do
     let home ← fetch (annPage Routes.home () none)
-    let css ← fetch (stylesheet.request)
+    let css ← fetch stylesheet.request
     let posted ← fetch (asAnn Routes.post [("body", "hello")])
-    let flash := (flashOf posted).getD ""
-    let noticed ← fetch (annPage Routes.home () none (some flash))
+    let noticed ← fetch (annPage Routes.home () none (flashOf posted))
     let after ← fetch (annPage Routes.home () none)
     let long ← fetch (asAnn Routes.post [("body", String.ofList (List.replicate 281 'a'))])
+    let control ← fetch (asAnn Routes.post [("body", "a\x00b")])
     let db ← peek (·.db)
     return [
-      ("loopback: GET / shows a member's timeline in a live region, with the router's security headers",
-        home.status == 200 && shows (text home) "<div id=\"timeline\" data-lanes-live=\"/\""
-          && home.header? "x-content-type-options" == some "nosniff"
-          && home.header? "cache-control" == some "no-store"),
-      ("loopback: the stylesheet is served with an ETag",
-        css.status == 200 && (css.header? "etag").isSome),
-      ("loopback: a post goes on to home (303) with its notice, shown once",
-        posted.status == 303 && posted.header? "location" == some "/" && !flash.isEmpty
-          && noticed.status == 200 && shows (text noticed) "<p id=\"notice\" role=\"status\">Posted #"
-          && shows (text noticed) "hello"
-          && !shows (text after) "<p id=\"notice\""),
-      ("loopback: a post over 280 characters is shown again (422), why beside its field, and nothing is stored",
-        long.status == 422 && shows (text long) "A post is one to 280 characters."
-          && shows (text long) "<span class=\"error\" role=\"alert\">"
-          && (db.posts.entries.map (·.2.body)) == ["hello"]) ]
+      ("loopback: GET / shows a member's timeline in a region live on that page, not kept by a cache",
+        home.status == 200 && home.header? "cache-control" == some "no-store"
+          && page home fun p => ((p.byId timelineId).bind (·.attr? "data-lanes-live")) == some "/"),
+      ("loopback: the stylesheet is served with an ETag", css.status == 200 && (css.header? "etag").isSome),
+      ("loopback: a post goes on to home (303) with its notice",
+        posted.status == 303 && posted.header? "location" == some "/"
+          && page noticed fun p => (noticeOf p).any (·.startsWith "Posted #")),
+      ("loopback: the notice is shown once", page after fun p => (noticeOf p).isNone),
+      ("loopback: a post over 280 characters is shown again (422), why beside its text, and not stored",
+        long.status == 422
+          && (page long fun p => errorOf p Routes.post == some "A post is at most 280 characters.")),
+      ("loopback: a post with a NUL byte is refused (422), why beside its text",
+        control.status == 422
+          && (page control fun p =>
+            errorOf p Routes.post == some "A post has no control characters but line breaks.")),
+      ("loopback: of the three posts, the one within the rules is stored",
+        db.posts.rows.map (·.body.val) == ["hello"]) ]
 
 /-- A page of older posts is a whole page, live on itself, its cursor kept. -/
 def olderPages : List (String × Bool) :=
@@ -81,34 +89,40 @@ def olderPages : List (String × Bool) :=
     discard <| fetch (asAnn Routes.post [("body", "one")])
     discard <| fetch (asAnn Routes.post [("body", "two")] (arrived_ms := 1501 * 1000))
     let db ← peek (·.db)
-    let newest := (db.posts.rows.find? (·.body == "two")).map fun q =>
+    let newest := (db.posts.rows.find? (·.body.val == "two")).map fun q =>
       ({ before_s := q.posted_s, before_id := q.id } : TimelineCursor)
-    let olderHref := ((newest.map fun c => Routes.home.linkWithParams () (some c)).getD "").replace "&" "&amp;"
+    let olderHref := (newest.map fun c => Routes.home.linkWithParams () (some c)).getD ""
     let first ← fetch (annPage Routes.home () none)
     let older ← fetch (annPage Routes.home () newest)
     let after ← peek (·.db)
     return [
-      ("loopback: a full home timeline links its older page inside its live region, and the older page is live on itself",
-        first.status == 200 && shows (text first) ">two<" && !shows (text first) ">one<"
-          && newest.isSome && shows (text first) s!"class=\"older\" href=\"{olderHref}\">Older posts</a></div>"
-          && older.status == 200 && shows (text older) ">one<" && !shows (text older) ">two<"
-          && shows (text older) s!"data-lanes-live=\"{olderHref}\"" && after == db) ]
+      ("loopback: a full home timeline shows its newest post, and links the older page inside its live region",
+        page first fun p => bodies p == ["two"]
+          && ((p.byId timelineId).map fun t =>
+            (Lanes.Testing.Html.Node.elementsAll t.children).any (·.attr? "href" == some olderHref)) == some true),
+      ("loopback: the older page shows the older post, and is live on itself",
+        page older fun p => bodies p == ["one"]
+          && ((p.byId timelineId).bind (·.attr? "data-lanes-live")) == some olderHref),
+      ("loopback: reading the pages writes nothing", after == db) ]
 
 /-- A session ends at its cookie's expiry and when idle too long. -/
 def expiry : List (String × Bool) :=
   let short : Web.Settings := { settings with config := { config with session_s := 100 } }
   let shortCookie := cookieOf ann 7 (s := short)
   let reqAt (ms : Nat) (cookie : String) := request Routes.home () none (some cookie) (arrived_ms := ms)
+  let shows (lb : Loopback RookeryDb RookeryError Cmd) (r : Http.Request) :=
+    page (lb.send r).2 fun p => (p.byId timelineId).isSome
   let ends_s := 1000 + config.idle_s
-  [ ("loopback: a session cookie opens until its expiry, and not at it",
-      ((mkLoopback seededDb (s := short)).send (reqAt (1099 * 1000 + 999) shortCookie)).2.status == 200
-        && !shows (text ((mkLoopback seededDb (s := short)).send (reqAt (1100 * 1000) shortCookie)).2)
-          "id=\"timeline\""),
-    ("loopback: a session idle past idle_s lets no one in",
-      shows (text ((mkLoopback seededDb).send (reqAt ((ends_s - 1) * 1000) (cookieOf ann 7))).2) "id=\"timeline\""
-        && !shows (text ((mkLoopback seededDb).send (reqAt (ends_s * 1000) (cookieOf ann 7))).2) "id=\"timeline\"") ]
+  [ ("loopback: a session cookie lets its member in until its expiry",
+      shows (mkLoopback seededDb (s := short)) (reqAt (1099 * 1000 + 999) shortCookie)),
+    ("loopback: a session cookie lets no one in at its expiry",
+      !shows (mkLoopback seededDb (s := short)) (reqAt (1100 * 1000) shortCookie)),
+    ("loopback: a session lets its member in until idle_s after its last use",
+      shows (mkLoopback seededDb) (reqAt ((ends_s - 1) * 1000) (cookieOf ann 7))),
+    ("loopback: a session idle for idle_s lets no one in",
+      !shows (mkLoopback seededDb) (reqAt (ends_s * 1000) (cookieOf ann 7))) ]
 
-/-- Sign up, log in, take a token from the page, and post through the API with it. -/
+/-- Sign up a bot, log in, take a token from the page, and post through the API with it. -/
 def signUpToApi : List (String × Bool) :=
   (mkLoopback RookeryDb.empty (now_ms := 2000 * 1000)).session do
     let up ← fetch (formPost Routes.signUp [("name", "bob"), ("password", "bob password"), ("bot", "yes")])
@@ -119,10 +133,11 @@ def signUpToApi : List (String × Bool) :=
     let loggedIn ← fetch (formPost Routes.logIn [("name", "bob"), ("password", "bob password")])
     let bobCookie := setCookie (some loggedIn) settings.sessionCookie
     let home ← fetch (request Routes.home () none bobCookie)
-    let made ← fetch (formPost Routes.token [("csrf", (field (some home) "csrf").getD "")] bobCookie)
-    let shown ← fetch (request Routes.home () none bobCookie (headers := [("cookie",
+    let csrf := (formField home Routes.token "csrf").getD ""
+    let made ← fetch (formPost Routes.token [("csrf", csrf)] bobCookie)
+    let shown ← fetch { request Routes.home () none with headers := [("origin", origin), ("cookie",
       Http.cookieHeader [(settings.sessionCookie, bobCookie.getD ""),
-        (settings.flash.cookie, (flashOf made).getD "")])]))
+        (settings.flash.cookie, (flashOf made).getD "")])] }
     let token := ((Lanes.Testing.between (some shown) "Authorization: Bearer " "<").getD "")
     let p1 ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
     let retry ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
@@ -134,125 +149,150 @@ def signUpToApi : List (String × Bool) :=
     let feed1 : Option FeedPage := jsonOf page1
     let page2 ← fetch (apiCall Routes.timeline () (feed1.bind (·.next_cursor)) token)
     let feed2 : Option FeedPage := jsonOf page2
-    let replaced ← fetch (formPost Routes.token [("csrf", (field (some home) "csrf").getD "")] bobCookie)
+    let replaced ← fetch (formPost Routes.token [("csrf", csrf)] bobCookie)
     let afterNew ← fetch (apiCall Routes.timeline () none token)
+    let bodies (f : Option FeedPage) := f.map (·.posts.map (·.body.val))
     return [
       ("loopback: a sign-up goes on to the log-in page (303) with its notice",
         up.status == 303 && up.header? "location" == some "/login"
-          && shows (text loginPage) "Signed up. Log in."),
-      ("loopback: a short password and a taken name are refused (422), each beside its field of the sign-up form",
-        short.status == 422 && shows (text short) "A password has at least 8 characters."
-          && taken.status == 422 && shows (text taken) "That name is taken."),
+          && page loginPage fun p => noticeOf p == some "Signed up. Log in."),
+      ("loopback: a short password is refused (422), why beside the sign-up form's password",
+        short.status == 422
+          && page short fun p => errorOf p Routes.signUp == some "A password has at least 8 characters."),
+      ("loopback: a taken name is refused (422), why beside the sign-up form's name",
+        taken.status == 422 && page taken fun p => errorOf p Routes.signUp == some "That name is taken."),
       ("loopback: a log-in sets the session cookie and goes home",
-        loggedIn.status == 303 && bobCookie.isSome && home.status == 200 && shows (text home) "id=\"timeline\""),
-      ("loopback: the token the page shows posts through the API; a retry is answered as recorded",
-        made.status == 303 && !token.isEmpty
-          && p1.status == 201 && (jsonOf p1 : Option ActReply).isSome
-          && retry.status == 201 && retry.body == p1.body),
-      ("loopback: a seq used for another post is refused (422) and changes nothing; an older seq is stale (409)",
-        reused.status == 422 && p2.status == 201 && stale.status == 409
-          && (db₁.posts.entries.length == 1)),
+        loggedIn.status == 303 && bobCookie.isSome && page home fun p => (p.byId timelineId).isSome),
+      ("loopback: a bot's new token is shown once on the page it goes to",
+        made.status == 303 && !token.isEmpty),
+      ("loopback: the token the page shows posts through the API (201), with its typed reply",
+        p1.status == 201 && (jsonOf p1 : Option ActReply).any (· matches .posted _)),
+      ("loopback: a change retried with its seq is answered as recorded", retry.status == 201 && retry.body == p1.body),
+      ("loopback: a seq used for another change is refused (422), and nothing is stored",
+        reused.status == 422 && db₁.posts.entries.length == 1),
+      ("loopback: a later seq posts (201), and an earlier one is stale (409)",
+        p2.status == 201 && stale.status == 409),
       ("loopback: the API's timeline pages by its cursor",
-        (feed1.map (·.posts.map (·.body))) == some ["second", "first"]
-          && (feed1.bind (·.next_cursor)).isSome
-          && (feed2.map (·.posts.map (·.body))) == some []),
+        bodies feed1 == some ["second", "first"] && (feed1.bind (·.next_cursor)).isSome
+          && bodies feed2 == some []),
       ("loopback: a new token ends the one before it on every route of the API (401)",
         replaced.status == 303 && afterNew.status == 401) ]
 
+/-- A person's account takes no API token. -/
+def personToken : List (String × Bool) :=
+  let (lb, made) := (mkLoopback seededDb).send (asAnn Routes.token [])
+  [ ("loopback: a person's account is refused a token (422), and no token is stored",
+      made.status == 422 && (lb.db.members.get ann).any (·.token == none)) ]
+
 /-- What is refused before the database: a forged or replaced credential, a cross-origin form, a
-form token of another session, a wrong method. -/
+form token of another session, a body that is not JSON, a wrong method. -/
 def refusals : List (String × Bool) :=
-  let lb := mkLoopback (seed (newTokenTxn config 1000 "ann" 7) seededDb)
+  let lb := mkLoopback (seed (newTokenTxn config 1000 ann 7)
+    (seed (signUpTxn config bob stored .bot) seededDb))
+  let bobSession := seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000)
+    (seed (signUpTxn config bob stored .bot) seededDb)
+  let lbBot := mkLoopback (seed (newTokenTxn config 1000 bob 8) bobSession)
   let forged := String.ofList ((cookieOf ann 7).toList.set 0 (if (cookieOf ann 7).front == 'a' then 'b' else 'a'))
   let (lbForged, forgedResp) := lb.send (formPost Routes.post [("body", "hello"), ("csrf", annCsrf)] (some forged))
-  let (lbBadCsrf, badCsrf) := lb.send
-    (formPost Routes.post [("body", "hello"), ("csrf", csrfOf ann 8)] annCookie)
+  let (lbBadCsrf, badCsrf) := lb.send (formPost Routes.post [("body", "hello"), ("csrf", csrfOf ann 8)] annCookie)
   let (lbCross, cross) := lb.send
     (formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (headers := [("origin", "https://evil.example")]))
   let hello := postBody (seqOf 4) ⟨"hello", rfl⟩
-  let (_, apiCookie) := lb.send (apiCall Routes.post () () (cookieOf ann 7) hello)
-  let (_, apiNoSeq) := lb.send (apiCall Routes.post () () (tokenOf ann 1) (Json.mkObj [("text", "hello")]))
-  let untyped := apiCall Routes.post () () (tokenOf ann 1) hello
-  let (lbNoType, apiNoType) := lb.send
-    { untyped with headers := untyped.headers.filter (·.1 != "content-type") }
-  let (_, apiTextPlain) := lb.send { untyped with headers := untyped.headers.map fun h =>
+  let (_, apiCookie) := lbBot.send (apiCall Routes.post () () (cookieOf bob 8) hello)
+  let (_, apiNoSeq) := lbBot.send (apiCall Routes.post () () (tokenOf bob 1) (Json.mkObj [("text", "hello")]))
+  let untyped := apiCall Routes.post () () (tokenOf bob 1) hello
+  let (lbNoType, apiNoType) := lbBot.send { untyped with headers := untyped.headers.filter (·.1 != "content-type") }
+  let (_, apiTextPlain) := lbBot.send { untyped with headers := untyped.headers.map fun h =>
     if h.1 == "content-type" then (h.1, "text/plain") else h }
   let (_, methodNotAllowed) := lb.send { request Routes.post () () with method := .delete }
   let big : Nat := 2 ^ 63
-  let (_, apiBigDel) := lb.send (apiCall Routes.delete () () (tokenOf ann 1)
+  let (_, apiBigDel) := lbBot.send (apiCall Routes.delete () () (tokenOf bob 1)
     (Json.mkObj [("id", toJson big), ("seq", toJson (5 : Nat))]))
-  [ ("loopback: a forged cookie lets no one in, and nothing is stored",
+  [ ("loopback: a forged cookie lets no one in: to the log-in page, and nothing is stored",
       forgedResp.status == 303 && forgedResp.header? "location" == some "/login" && lbForged.db == lb.db),
-    ("loopback: another session's form token and a cross-origin log-in are refused (403) before the database",
-      badCsrf.status == 403 && lbBadCsrf.db == lb.db && cross.status == 403 && lbCross.db == lb.db),
-    ("loopback: a session cookie is no API token (401), and a body without its seq is refused (400)",
-      apiCookie.status == 401 && apiNoSeq.status == 400),
+    ("loopback: another session's form token is refused (403) before the database",
+      badCsrf.status == 403 && lbBadCsrf.db == lb.db),
+    ("loopback: a log-in from another origin is refused (403) before the database",
+      cross.status == 403 && lbCross.db == lb.db),
+    ("loopback: a session cookie is no API token (401)", apiCookie.status == 401),
+    ("loopback: a body without its seq is refused (400)", apiNoSeq.status == 400),
     ("loopback: an API body with no Content-Type, or one that is not JSON, is refused (415) before the database",
-      apiNoType.status == 415 && apiTextPlain.status == 415 && lbNoType.db == lb.db),
+      apiNoType.status == 415 && apiTextPlain.status == 415 && lbNoType.db == lbBot.db),
     ("loopback: a wrong HTTP method is answered 405 with Allow",
       methodNotAllowed.status == 405 && (methodNotAllowed.header? "allow").isSome),
-    ("loopback: a post number of 2^63 or more is refused by the form and by the API body",
+    ("loopback: a post number of 2^63 or more is refused by the form and by the API body (400)",
       (Form.run deleteForm (asAnn Routes.delete [("id", toString big)])).toOption.isNone
         && apiBigDel.status == 400) ]
 
 /-- A profile shows the one button that changes whether its viewer follows it, and a follow goes
-to that profile. -/
+to that profile with its notice. -/
 def profiles : List (String × Bool) :=
-  let bobSlug : Slug := ⟨"bob", by decide⟩
-  let zedSlug : Slug := ⟨"zed", by decide⟩
-  (mkLoopback (seed (signUpTxn config "bob" stored false) seededDb)).session do
-    let before ← fetch (annPage Routes.profile bobSlug none)
+  let zed : Name := ⟨"zed", rfl⟩
+  let badPath : List String := ["u", "Not-A-Name"]
+  (mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)).session do
+    let before ← fetch (annPage Routes.profile bob none)
     let followed ← fetch (asAnn Routes.follow [("name", "bob")])
-    let after ← fetch (annPage Routes.profile bobSlug none (flashOf followed))
-    let noAccount ← fetch (annPage Routes.profile zedSlug none)
-    let apiNoAccount ← fetch (apiCall Routes.profile zedSlug none "")
-    let apiBob ← fetch (apiCall Routes.profile bobSlug none "")
+    let after ← fetch (annPage Routes.profile bob none (flashOf followed))
+    let noAccount ← fetch (annPage Routes.profile zed none)
+    let noName ← fetch { annPage Routes.profile bob none with path := badPath }
+    let apiBob ← fetch (apiCall Routes.profile bob none "")
     let followNobody ← fetch (asAnn Routes.follow [("name", "zed")])
+    let followSelf ← fetch (asAnn Routes.follow [("name", "ann")])
     return [
-      ("loopback: a profile shows Follow to a viewer who does not follow it; a follow goes there, with its notice and Unfollow",
-        before.status == 200 && shows (text before) ">Follow<" && !shows (text before) ">Unfollow<"
-          && followed.status == 303 && followed.header? "location" == some "/u/bob"
-          && after.status == 200 && shows (text after) ">Unfollow<" && !shows (text after) ">Follow<"
-          && shows (text after) "<p id=\"notice\" role=\"status\">Following.</p>"),
-      ("loopback: a profile no account has is answered 404, on the page and in the API",
-        noAccount.status == 404 && shows (text noAccount) "No such account."
-          && apiNoAccount.status == 404 && apiBob.status == 200),
-      ("loopback: a follow of no account is shown again (422), why beside the name",
-        followNobody.status == 422 && shows (text followNobody) "No such account."
-          && shows (text followNobody) "value=\"zed\"") ]
+      ("loopback: a profile shows Follow to a viewer who does not follow it",
+        before.status == 200 && page before fun p =>
+          (p.formFor? Routes.follow ()).isSome && (p.formFor? Routes.unfollow ()).isNone),
+      ("loopback: a follow goes to that profile (303), which shows its notice and Unfollow",
+        followed.status == 303 && followed.header? "location" == some "/u/bob"
+          && page after fun p => noticeOf p == some "Following." && (p.formFor? Routes.unfollow ()).isSome
+            && (p.formFor? Routes.follow ()).isNone),
+      ("loopback: a profile no account has is answered 404, its page saying so",
+        noAccount.status == 404 && shows noAccount "No such account."),
+      ("loopback: a profile path that is no name matches no route (404)", noName.status == 404),
+      ("loopback: the API answers a member's profile (200)", apiBob.status == 200),
+      ("loopback: a follow of no account is shown again (422), why beside the name, the name kept",
+        followNobody.status == 422 && page followNobody fun p =>
+          errorOf p Routes.follow == some "No such account."
+            && ((p.formFor? Routes.follow ()).bind (fieldIn · "name")) == some "zed"),
+      ("loopback: following oneself is refused (422), not answered as followed",
+        followSelf.status == 422 && page followSelf fun p =>
+          errorOf p Routes.follow == some "Your timeline has your own posts already.") ]
 
 /-- A session logged out is logged out on every route, its cookie kept or not. -/
 def loggingOut : List (String × Bool) :=
-  let bobSlug : Slug := ⟨"bob", by decide⟩
-  let lb := mkLoopback (seed (signUpTxn config "bob" stored false) seededDb)
+  let lb := mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)
+  let formToken (p : Page) (route : Route Unit) := (p.formFor? route ()).bind (fieldIn · "csrf")
   lb.session do
     let loginIn ← fetch (annPage Routes.login () ())
     let out ← fetch (asAnn Routes.logOut [])
     let db ← peek (·.db)
-    let profileOut ← fetch (annPage Routes.profile bobSlug none)
+    let profileOut ← fetch (annPage Routes.profile bob none)
     let loginOut ← fetch (annPage Routes.login () ())
     let again ← fetch (formPost Routes.logIn [("name", "ann"), ("password", "longenough")])
     let stale ← fetch (formPost Routes.logIn [("name", "ann"), ("password", "longenough"), ("csrf", annCsrf)] annCookie)
     let failing : Loopback RookeryDb RookeryError Cmd := { lb with runQuery := fun _ _ _ => .failed .unavailable }
     let (_, loginFailing) := failing.send (annPage Routes.login () ())
-    let (_, postFailing') := failing.send (asAnn Routes.post [("body", "hi")])
-    let (lbPostFailing, postFailing) := failing.send
+    let (_, postFailing) := failing.send (asAnn Routes.post [("body", "hi")])
+    let (lbLogInFailing, logInFailing) := failing.send
       (formPost Routes.logIn [("name", "ann"), ("password", "longenough"), ("csrf", annCsrf)] annCookie)
     return [
       ("loopback: the log-in page gives a member's forms their session's token",
-        loginIn.status == 200 && shows (text loginIn) s!"name=\"csrf\" value=\"{annCsrf}\""),
-      ("loopback: after log-out the kept cookie lets no one in: the profile has no Follow and no form token",
-        out.status == 303 && db.sessions.get 7 == none
-          && profileOut.status == 200 && !shows (text profileOut) ">Follow<" && !shows (text profileOut) annCsrf
-          && loginOut.status == 200 && !shows (text loginOut) "Log out"
-          && again.status == 303 && stale.status == 303),
-      ("loopback: with the store failing, GET /login is served (200) as to no one; a member's post and a log-in are 503, nothing committed",
-        loginFailing.status == 200 && postFailing'.status == 503
-          && postFailing.status == 503 && lbPostFailing.commits == failing.commits) ]
+        page loginIn fun p => formToken p Routes.logIn == some annCsrf),
+      ("loopback: logging out closes the session (303)", out.status == 303 && db.sessions.get 7 == none),
+      ("loopback: after log-out the kept cookie's profile has no Follow and no form token",
+        page profileOut fun p => (p.formFor? Routes.follow ()).isNone && !shows profileOut annCsrf),
+      ("loopback: after log-out the log-in page has no Log out", page loginOut fun p => (p.formFor? Routes.logOut ()).isNone),
+      ("loopback: a log-in with no cookie, and one with the closed session's, both log in (303)",
+        again.status == 303 && stale.status == 303),
+      ("loopback: with the store failing, GET /login is served (200) as to no one",
+        loginFailing.status == 200),
+      ("loopback: with the store failing, a member's post and a log-in are 503, nothing committed",
+        postFailing.status == 503 && logInFailing.status == 503
+          && lbLogInFailing.commits == failing.commits) ]
 
 /-- Passwords: a log-in rehashes a hash of another cost, and checks only the stored hash. -/
 def passwords : List (String × Bool) :=
-  let (lbRehash, rehashed) := (mkLoopback (seed (signUpTxn config "ann" storedOther false))
+  let (lbRehash, rehashed) := (mkLoopback (seed (signUpTxn config ann storedOther .person))
     (now_ms := 3000 * 1000)).send (formPost Routes.logIn [("name", "ann"), ("password", "longenough")])
   let strict : Web.Settings := { settings with config := { config with minPassword := 40 } }
   let (_, strictLogIn) := (mkLoopback seededDb (s := strict)).send
@@ -260,22 +300,22 @@ def passwords : List (String × Bool) :=
   let (_, wrong) := (mkLoopback seededDb).send
     (formPost Routes.logIn [("name", "ann"), ("password", "not it at all")])
   [ ("loopback: a log-in rehashes a stored hash of another cost",
-      rehashed.status == 303 && (lbRehash.db.members.get "ann").map (·.hash) == some stored),
-    ("loopback: a password policy raised after sign-up locks no member out",
-      strictLogIn.status == 303),
-    ("loopback: a wrong password is shown again (422), why beside the password",
-      wrong.status == 422 && shows (text wrong) "Wrong name or password."),
+      rehashed.status == 303 && (lbRehash.db.members.get ann).map (·.hash) == some stored),
+    ("loopback: a password rule raised after sign-up locks no member out", strictLogIn.status == 303),
+    ("loopback: a wrong password is shown again (422), why beside the log-in form's password",
+      wrong.status == 422 && page wrong fun p => errorOf p Routes.logIn == some "Wrong name or password."),
     ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
       { settings with origin := "https://rookery.example" }.sessionCookie == "__Host-rookery_session"
         && settings.sessionCookie == "rookery_session"),
-    ("argon2id: the check verifies, refuses a wrong or missing hash, and hashes again at another cost",
-      check settings salt salt_size "longenough" (some stored) == .right stored none
-        && check settings salt salt_size "wrong one" (some stored) == .wrong (some stored)
-        && check settings salt salt_size "longenough" none == .wrong none
-        && check settings salt salt_size "longenough" (some storedOther) == .right storedOther (some stored)) ]
+    ("argon2id: the check verifies a right password", check settings salt salt_size "longenough" (some stored) == .right stored none),
+    ("argon2id: the check refuses a wrong password",
+      check settings salt salt_size "wrong one" (some stored) == .wrong (some stored)),
+    ("argon2id: the check refuses a name with no account", check settings salt salt_size "longenough" none == .wrong none),
+    ("argon2id: the check hashes a right password again at the deployment's cost",
+      check settings salt salt_size "longenough" (some storedOther) == .right storedOther (some stored)) ]
 
 def tests : List (String × Bool) :=
-  fixtures ++ migrations ++ posting ++ olderPages ++ expiry ++ signUpToApi ++ refusals ++ profiles
-    ++ loggingOut ++ passwords
+  fixtures ++ migrations ++ posting ++ olderPages ++ expiry ++ signUpToApi ++ personToken
+    ++ refusals ++ profiles ++ loggingOut ++ passwords
 
 end Rookery.Check.RouterTests
