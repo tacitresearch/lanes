@@ -73,8 +73,9 @@ theorem signUp_hash (n hash : String) (bot : Bool) (m : Moment) (ids : Nat → I
       exact .inl hget
   exact DbM.wp_sound _ _ _ _ hwp ids i () db' i' hrun
 
-/-- Idempotent API replay: replaying a committed `apiChangeTxn` for `(n, seq, op)` returns the
-recorded answer without modifying `db'`. -/
+/-- Idempotent API replay: replaying a committed `apiChangeTxn` for `(n, seq, op)` on the database
+that commit left (`db'`) returns the recorded answer without modifying it. Only that immediate
+replay is covered: a replay after other commits, even with the key's row unchanged, is not. -/
 theorem api_again (at_s at_s' : Int64) (n : String) (mem mem' : Member) (seq : Int64)
     (op : Action) (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat)
     {db db' : RookeryDb} {rem : ActReply}

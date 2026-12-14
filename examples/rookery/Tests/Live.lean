@@ -82,7 +82,7 @@ def get (b : Browser) (p : String) : Async String := do
 /-- The home page, fetched as `live.js` fetches it again. -/
 def homePage (b : Browser) : IO Http.Response := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
-  Http.Client.fetch b.port { method := .get, path := [], headers := cookie }
+  Http.Client.fetch b.port (Web.Routes.home.request () none cookie)
 
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest)
     (cookie : List (String × String) := []) : IO Http.Response :=
@@ -212,7 +212,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let srv ← App.start (writes config) (Web.router config settings)
     (mem.store RookeryDb RookeryError liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
-    (Serve.routerOptions settings
+    (Serve.routerOptions config settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })
   let (memOk, memDiag) ← try
       let b ← browser srv.port
@@ -399,8 +399,14 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   if let some c ← ann.cookie sessionCookie then kept.keep { name := sessionCookie, value := c }
   let annHome ← ann.get []
   let annCsrf := (field annHome "csrf").getD ""
+  let profileIn ← kept.once .get ["u", "bob"] [] [] []
+  let keptHdr := ((← kept.cookie sessionCookie).map fun c =>
+    [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
+  let liveIn ← postLiveSub port (.create []) keptHdr
   let loggedOut ← ann.once .post ["logout"] [("csrf", annCsrf)] [] []
   let afterLogOut ← kept.once .get ["timeline"] [] [] []
+  let profileOut ← kept.once .get ["u", "bob"] [] [] []
+  let liveOut ← postLiveSub port (.create []) keptHdr
   stop server
   -- Killed with SIGKILL, restarted at a higher Argon2id cost: everything persists in PostgreSQL.
   let firstHash ← storedHash pg "ann"
@@ -454,6 +460,11 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: bob's timeline has the posts left, newest first", ids beforeKill == newestFirst known [b, c, d]),
     ("live: after logging out the cookie opens nothing",
       status loggedOut == 303 && hxRedirect afterLogOut == some "/login"),
+    ("live: a session logged out is logged out on every route: the profile a kept cookie asks for is the one anyone sees",
+      (field profileIn "csrf").isSome && status profileOut == 200 && (field profileOut "csrf").isNone
+        && !contains (text profileOut) "Log out"),
+    ("live: a session logged out is refused a live subscription (401), as it was not before",
+      liveIn.status != 401 && liveOut.status == 401),
     ("live: after SIGKILL and a restart, posts, follows and sessions persist",
       ids bobAgain == newestFirst known [b, c, d] && annAgain && shows taken "That name is taken"),
     ("live: a session closed before the restart stays closed",

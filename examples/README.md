@@ -26,7 +26,7 @@ when the committed file is not what the built binary prints.
 | Store-less site, AEAD cookie session state (`Auth.Box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
 | `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
 | JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
-| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `chat`, `payments`, `rookery` |
+| Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL (chat's `Chat.migration_0002_keeps` speaks of the migrated rows only, not composed with its headline through `App.Writes.invariant_sql_after_migration`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Writes.always` | `counter`, `chat`, `payments`, `rookery` |
 | Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |
@@ -62,6 +62,16 @@ now_ms` advances the deterministic clock; `LanesTests/Router.lean`). Live proces
 - **Generate requests from typed routes:** `Http.Route.requests` (`Lanes/Testing/Route.lean`)
   enumerates valid requests matching each route (`Http.Route.match?_request`); feed
   `Check.search`, `Check.live`, and `Check.dstWithRole` reports to `Testing.Result.{check,live,dst}`.
+- **Test a front end as a session, by its routes:** `Http.Loopback.session` runs requests in order,
+  each `Http.Loopback.fetch` on the state the ones before left, so a request added names its answer
+  and renumbers nothing; make each request from its route (`Http.Route.request`,
+  `Http.Static.Asset.request`) so a renamed route keeps the tests right, and read answers with
+  `Testing.text`, `Testing.shows` and `Testing.between` (`examples/counter/Tests/Main.lean`).
+- **Prove router facts without naming endpoints:** `SubRouter.csrf_of_mem_mount` for CSRF and
+  `Router.methodNotAllowed_405` for `405`, whose premises are computed from the router
+  (`Counter.Web.router_enforces_csrf`, `Counter.Web.router_405_on_wrong_method`), so adding a route
+  changes no proof; CI's `app` job checks this on a page and a form added
+  (`scripts/routine_change.py`).
 - **Prove rendered responses & read confidentiality:** Express handler output in `Http.Loopback`
   as a function of `QueryM` reads using `Lanes/Web/Http/Router/LoopbackSound.lean`
   (`Counter.Web.home_shows` in `examples/counter/Proofs/Domain.lean`;

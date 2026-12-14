@@ -27,11 +27,11 @@ Commands (the top-level write transactions):
   - POST `/files` (`begin`): login required, CSRF checked
   - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked
   - POST `/files/:int64/delete` (`delete`): login required, CSRF checked
-  - GET `/style.css`, `/upload.js` (`assets`): no login required
+  - GET `/style.css`, `/upload.js` (`assets`): anonymous
   - GET `/sign-in/:any`: anonymous
   - GET `/sign-in/:any/callback`: anonymous
-  - Auth scheme in `Shelf.router`: `Shelf.shelfAuth`
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)
+  - Auth scheme in `Shelf.shelfSub`: `Shelf.shelfAuth`
 
 ## 4. Gated theorems (statements, without proofs)
 - `Shelf.only_uploader_deletes`: **Only its uploader takes a file off the shelf.** Any `DbM` transaction of a command leaves every upload belonging to a member it is not made as (`ShelfCmd.MadeAs`) untouched; the sign-in's, made as no one, leaves every upload untouched.
@@ -65,7 +65,7 @@ Commands (the top-level write transactions):
     config.maxFiles ≤ (Shelf.shelfOf config db).length →
       Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
   ```
-- `Shelf.begin_stores`: **An upload begun is stored unseen, under a free id.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of the member had, and stores that upload with no size, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
+- `Shelf.begin_stores`: **An upload begun is stored unseen, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Settings.objectKey`) is no other upload's, and stores that upload with no size, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     (Shelf.shelfOf config db).length < config.maxFiles →
@@ -73,7 +73,8 @@ Commands (the top-level write transactions):
         (fun a db' ↦
           ∃ id,
             a = Shelf.Begun.form id ∧
-              db.uploads.get (who, id) = none ∧
+              (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
+                  db.uploads.get k = some u → u.id ≠ id) ∧
                 db'.uploads.get (who, id) = some { owner := who, id := id, size := none } ∧
                   (∀ (k : Shelf.Member × Int64),
                       k ≠ (who, id) → db'.uploads.get k = db.uploads.get k) ∧
@@ -143,6 +144,16 @@ Commands (the top-level write transactions):
               db'.uploads = db.uploads)
       m db
   ```
+- `Shelf.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `only_uploader_deletes` and `begin_stores` speak of, is the caller, never a member named by the request.
+  ```lean
+  ∀ (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config) (config : Shelf.Config)
+    (req : Lanes.Http.Request),
+    Lanes.Http.Endpoint.stripPrefix Shelf.Routes.signInAt req.path = none →
+      ∀ {a : Lanes.Http.AuthenticatedAs Shelf.Member},
+        (Shelf.shelfAuth s).authenticate req = some a →
+          Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ Shelf.ShelfCmd.OnlyAs a.user c)
+            ((Shelf.router s signIn config).decide req)
+  ```
 
 ## 5. The propositions those statements name
 - `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one.
@@ -173,6 +184,10 @@ Commands (the top-level write transactions):
     (Shelf.ShelfDb.uploadsRef.scanWhereOp Lanes.Db.WhereClause.true_ Lanes.Db.OrderBy.pk
           config.maxFiles).eval
       db
+  ```
+- `Shelf.ShelfCmd.OnlyAs`: `c` is made as no one but `who`: a `begin`, `seen` or `delete` names `who`, and the sign-in's claim, made as no one, holds of every member.
+  ```lean
+  fun {R} who c ↦ ∀ (m : Shelf.Member), c.MadeAs m → m = who
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

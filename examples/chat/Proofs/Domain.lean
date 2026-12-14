@@ -101,7 +101,11 @@ def ValidV2Sql (db : Db.Sql.State) : Prop :=
     r.length = 3 ∧ (∃ s, r[1]? = some (.text s) ∧ ValidText s) ∧ r[2]? = some (.text "general")
 
 /-- **Day-2 migration preserves valid lines.** Adding `channel` defaulted to `"general"` keeps
-every existing valid line body intact and populates the new column. -/
+every existing valid line body intact and populates the new column. It speaks of the raw rows of
+`lines` before and after the migration only: it is not composed with `valid_always`, which starts
+from the empty database, so a database upgraded from Day 1 has no end-to-end theorem. Composing
+them (`App.Writes.invariant_sql_after_migration`) needs the Day-1 tables as a typed schema with
+their `App.Writes`, which chat no longer keeps. -/
 theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
   intro db hb r hr
   rw [show "lines" = linesV1.name from rfl, migration0002, Migration.rows_addColumn] at hr

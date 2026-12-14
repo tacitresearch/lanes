@@ -29,9 +29,11 @@ def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : Query
     KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
   RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder keyset? config.timelineMax
 
+/-- Whether `n` has an account, and its posts: what a profile shows. Of the member's row it reads
+only that it is there, so nothing of its hash, token or API counter reaches a profile. -/
 def profileQuery (n : String) (cursor? : Option TimelineCursor := none) :
-    QueryM RookeryDb RookeryError (Option Member × List Post) :=
-  DbM.both (RookeryDb.membersRef.get n) (postsOf config n cursor?)
+    QueryM RookeryDb RookeryError (Bool × List Post) :=
+  DbM.both (RookeryDb.membersRef.contains n) (postsOf config n cursor?)
 
 /-- `viewer`'s follow row of `n`, if they follow `n`; none when no one is logged in. -/
 def followsQuery (viewer : Option String) (n : String) : QueryM RookeryDb RookeryError (Option Follow) :=

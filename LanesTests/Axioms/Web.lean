@@ -1283,6 +1283,12 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Router.methodNotAllowed_405' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.methodNotAllowed_405
 
+/-- info: 'Lanes.Http.Router.findEndpoint_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_eq_none
+
+/-- info: 'Lanes.Http.Router.subPreflight?_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.subPreflight?_eq_none
+
 /-- info: 'Lanes.Http.Router.trailingSlash_redirect_308' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.trailingSlash_redirect_308
 
@@ -1305,6 +1311,12 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 -- Lanes.Web.Http.Router.Policy
 /-- info: 'Lanes.Http.guard_authz_checkDb' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.guard_authz_checkDb
+
+/-- info: 'Lanes.Http.guard_db_admits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guard_db_admits
+
+/-- info: 'Lanes.Http.AuthScheme.admittedBy_db' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.admittedBy_db
 
 -- Lanes.Web.Http.RouterSound
 /-- info: 'Lanes.Http.Router.prepareRequest_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1521,8 +1533,8 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Loopback.read_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential
 
-/-- info: 'Lanes.Http.Loopback.AnswersPure.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Loopback.AnswersPure.runQuery_eq
+/-- info: 'Lanes.Http.Loopback.FaultsBy.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.FaultsBy.runQuery_eq
 
 /-- info: 'Lanes.Http.Router.route_endpoint_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.route_endpoint_mem

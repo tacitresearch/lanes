@@ -899,6 +899,15 @@ theorem fits_match? {α β : Type} (r : Route α β) (req : Request)
     exact ⟨hmeth, r.path.fits req.path a ha⟩
   · cases hm
 
+/-- A request the route matches has a path the route matches: the methods a router allows on a
+path (`Router.allowedMethods`) include every method a request on it is matched under. -/
+theorem matchPath?_of_match? {α β : Type} (r : Route α β) (req : Request)
+    (hm : (r.match? req).isSome = true) : (r.matchPath? req.path).isSome = true := by
+  unfold match? at hm
+  split at hm
+  · simpa [matchPath?] using hm
+  · cases hm
+
 def link {α β : Type} (r : Route α β) (a : α) : String :=
   r.path.link a
 

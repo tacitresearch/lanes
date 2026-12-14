@@ -24,14 +24,14 @@ Commands (the top-level write transactions):
   - GET `/` (`home`): anonymous
   - GET `/about` (`about`): anonymous
   - GET `/posts/:any` (`post`): anonymous
-  - GET `/style.css` (`assets`): no login required
+  - GET `/style.css` (`assets`): anonymous
   - Auth scheme in `Site.Web.exportRouter`: none (no request is logged in)
 - `Site.Web.router` (`Site/Web.lean`)
   - GET `/` (`home`): anonymous
   - GET `/about` (`about`): anonymous
   - GET `/posts/:any` (`post`): anonymous
   - POST `/theme` (`theme`): anonymous, CSRF checked
-  - GET `/style.css` (`assets`): no login required
+  - GET `/style.css` (`assets`): anonymous
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)

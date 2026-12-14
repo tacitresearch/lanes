@@ -22,18 +22,14 @@ invoking any handler. -/
 theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
     ((router keys origin).decide req).isDone = true := by
-  refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
-  rw [Router.normalizeReq_strict (router keys origin) req] at hmatch ⊢
-  simp only [router, Router.mem_of, exists_eq_left, SubRouter.mem_mount, subRouter, pages,
-    List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem
-  have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  obtain ⟨e, he, rfl⟩ := hmem
-  rcases he with rfl | rfl | rfl | rfl | rfl
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.home, Route.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.about, Route.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Routes.post, Route.get, hne] at hmatch
-  · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
-  · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
+  -- No route is named: each endpoint a mutating method reaches checks CSRF, a fact of the
+  -- sub-router computed by `rfl` (`SubRouter.mutatingChecksCsrf`), so a route added changes no proof.
+  refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
+  simp only [List.mem_singleton] at hsub
+  subst hsub
+  rw [Router.normalizeReq_strict (router keys origin) req] at hm ⊢
+  exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+    (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
 
 private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit String)
     (policy : RoutePolicy) (ctx : Ctx Unit) (r : Response) :
