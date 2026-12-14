@@ -80,7 +80,7 @@ jobs:
             echo "native_or_os=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Fast checks that do not need Lean: run in parallel with `compile` so they do not delay
+  # Fast checks that do not need `.lake/build`: run in parallel with `compile` so they do not delay
   # saving `.lake/build` or unblocking the downstream jobs.
   native-and-scripts:
     needs: plan
@@ -89,6 +89,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/lean
+        with:
+          restore-build: "false"
       - name: The bounds no test names
         run: python3 scripts/bounds.py
       - name: Cache OpenSSL 4.1.0 headers for ABI check
