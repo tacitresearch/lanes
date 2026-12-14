@@ -204,6 +204,12 @@ theorem prefixList_pattern (segs : List String) (hc : ∀ s ∈ segs, Segment.Cl
   | nil => rfl
   | cons s rest ih => simp [prefixList, pre, PathPat.prepend, ih]
 
+/-- A route path prints two values as two segment lists. -/
+theorem print_injective (rp : RoutePath α) {a b : α} (h : rp.print a = rp.print b) : a = b := by
+  have ha := rp.sound a
+  rw [h, rp.sound b] at ha
+  exact (Option.some.inj ha).symm
+
 end RoutePath
 
 namespace Route
@@ -213,6 +219,14 @@ it printed, with no query. -/
 theorem link_target {α β : Type} (r : Route α β) (a : α) :
     Request.target? (r.link a).toList = .ok (r.path.print a, []) :=
   r.path.link_target a
+
+/-- A route prints two values as two links, so captures swapped name another link. -/
+theorem link_injective {α β : Type} (r : Route α β) {a b : α} (h : r.link a = r.link b) :
+    a = b := by
+  have ha := link_target r a
+  rw [h, link_target] at ha
+  simp only [Except.ok.injEq, Prod.mk.injEq] at ha
+  exact r.path.print_injective ha.1.symm
 
 /-- A request for a `Route`'s link, with the route's method, matches back to `a`. -/
 theorem match?_target {α β : Type} (r : Route α β) (a : α) {request : Request}

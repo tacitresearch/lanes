@@ -387,7 +387,8 @@ def root : Path Unit where
   clean _ _ hs := nomatch hs
   fits _ _ _ hp := by cases hp; rfl
 
-/-- One path after another. -/
+/-- One path after another, its captures paired: `"users" /> .int64 </> "posts" /> .int64` is a
+`Path (Int64 × Int64)`. `Path.map` names them. -/
 def append {α β : Type} (p : Path α) (q : Path β) : Path (α × β) where
   print x := p.print x.1 ++ q.print x.2
   parse segments := do
@@ -403,6 +404,25 @@ def append {α β : Type} (p : Path α) (q : Path β) : Path (α × β) where
     cases hpair
     rw [SegPat.acceptsPrefix_append, p.fits segs a mid hp1]
     exact q.fits mid b rest' hp2
+
+@[inherit_doc] infixr:55 " </> " => append
+
+/-- A path's captures read as a `β`, such as a structure that names them:
+`("users" /> .int64 </> "posts" /> .int64).map (fun (user, post) => { user, post })
+(fun r => (r.user, r.post))`, so a link takes `{ user := 7, post := 42 }` and a handler reads
+`r.captures.post`. `back` is what keeps a link's value through parsing (`Path.sound`); for a
+structure built from its own fields it holds by `rfl`. -/
+def map {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b := by intro; rfl) : Path β where
+  print b := p.print (fromB b)
+  parse segments := (p.parse segments).map fun (a, rest) => (toB a, rest)
+  pattern := p.pattern
+  sound b rest := by simp [p.sound, back]
+  clean b := p.clean (fromB b)
+  fits segs b rest hp := by
+    simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hp
+    obtain ⟨⟨a, rest'⟩, hp, _, rfl⟩ := hp
+    exact p.fits segs a rest' hp
 
 /-- A fixed prefix: `"accounts" /> nat`. -/
 def pre {α : Type} (name : String) (p : Path α) (h : Segment.Clean name := by decide) :
@@ -462,6 +482,31 @@ def post {α : Type} (p : Path α) (name : String) (h : Segment.Clean name := by
       · cases hmid
 
 @[inherit_doc] infixl:65 " </ " => post
+
+@[simp] theorem append_print {α β : Type} (p : Path α) (q : Path β) (x : α × β) :
+    (p </> q).print x = p.print x.1 ++ q.print x.2 := rfl
+
+@[simp] theorem append_pattern {α β : Type} (p : Path α) (q : Path β) :
+    (p </> q).pattern = p.pattern ++ q.pattern := rfl
+
+@[simp] theorem append_parse {α β : Type} (p : Path α) (q : Path β) (segs : List String) :
+    (p </> q).parse segs =
+      (p.parse segs).bind fun (a, rest) => (q.parse rest).map fun (b, rest) => ((a, b), rest) := by
+  simp only [append, Bind.bind, Pure.pure]
+  cases p.parse segs <;> simp only [Option.bind_none, Option.bind_some]
+  cases q.parse _ <;> rfl
+
+@[simp] theorem map_print {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) (b : β) :
+    (p.map toB fromB back).print b = p.print (fromB b) := rfl
+
+@[simp] theorem map_pattern {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) :
+    (p.map toB fromB back).pattern = p.pattern := rfl
+
+@[simp] theorem map_parse {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) (segs : List String) :
+    (p.map toB fromB back).parse segs = (p.parse segs).map fun (a, rest) => (toB a, rest) := rfl
 
 /-- Prepend a list of clean fixed segments to a `Path`. -/
 private def prefixList {α : Type} : (segs : List String) → (∀ s ∈ segs, Segment.Clean s) → Path α → Path α
