@@ -66,7 +66,7 @@ imports the tests.
 | Example | Application | Proofs | Tests |
 | --- | --- | --- | --- |
 | `counter` | `Counter/{Schema,Migrations,Domain,Web,Model}.lean` | `Domain`, `Axioms` | `Main` |
-| `chat` | `Chat/{Schema,Migrations,Domain,Web,Model}.lean` | `Domain`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
+| `chat` | `Chat/{Config,Schema,Migrations,Domain,Web,Serve,Model}.lean` | `Domain`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
 | `shelf` | `Shelf/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Invariants`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
 | `site` | `Site/{Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Domain`, `Axioms` | `Main` |
 | `payments` | `Shop/{Config,Schema,Migrations,Domain,Jobs,Web,Serve}.lean`, `Shop/Services/Stripe.lean`, `Shop/Model/{Stripe,Expiry,Service}.lean` | `Invariants`, `Stripe`, `Charged`, `Service`, `Leases`, `Writes`, `Expiry`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Setup`, `Service`, `Expiry`, `Fakes/Stripe` |

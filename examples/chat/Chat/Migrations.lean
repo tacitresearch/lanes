@@ -19,6 +19,8 @@ def linesV1 : Db.Sql.Table :=
 def migration0002 : Db.Migration :=
   .addColumn "0002_add_channel" linesV1 { name := "channel", ty := .text } (.text "general")
 
+/-- Append-only database migrations; add new `0003_...` entries for schema changes rather than
+editing earlier ones so existing databases keep their recorded migration checksums. -/
 def migrations : List Db.Migration :=
   [ Migration.ofOps "0001_initial" [ .createTable linesV1 ]
   , migration0002 ]
