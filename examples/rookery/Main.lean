@@ -13,6 +13,8 @@ PostgreSQL it refuses to start without `ROOKERY_KEY` and `ROOKERY_PEPPER` (`Serv
 
 open Lanes Rookery
 
+-- Not the template's one `App.run`: which secrets rookery needs depends on the store `App.run`
+-- would choose (both are required unless it is the store in memory), so they are settled first.
 def main (args : List String) : IO UInt32 := do
   let s ← Environment.load setup "rookery" args
   let stores := [Postgres.App.store (live := { poll_ms := 30 }), Sqlite.App.store]

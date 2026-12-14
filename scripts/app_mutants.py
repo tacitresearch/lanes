@@ -433,7 +433,7 @@ MUTANTS = [
     ("rookery logIn: the form checks the rule for new passwords", "examples/rookery/Rookery/Web/Router.lean",
      "  let password ← Form.present \"password\" \"A password is required.\"\n",
      "  let password ← Form.present \"password\" \"A password is required.\"\n"
-     "  Form.check \"password\" (8 ≤ password.length) \"too short\"\n"),
+     "  Form.check \"password\" (16 ≤ password.length) \"too short\"\n"),
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
