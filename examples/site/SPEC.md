@@ -52,11 +52,11 @@ Commands (the top-level write transactions):
   ```
 - `Site.Web.home_shows`: **The home page is in the theme the reader's cookie carries**: the router mounts the home endpoint that answers each request with its page in the preferences `readPrefs` reads from it, and to a request with a cookie the site sealed for `prefs`, not yet expired, that page is the home page rendered for `prefs`, answered `200`.
   ```lean
-  ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
-    {prefs : Site.Web.SessionPrefs} {token : String},
-    Site.Web.prefsBox.box s.keys exp prefs = some token →
-      now_s < exp →
-        req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
+  ∀ (s : Site.Web.Settings) {now_s at_s : Nat} {req : Lanes.Http.Request}
+    {prefs : Site.Web.SessionPrefs} {c : Lanes.Http.Cookie},
+    s.prefs.make s.keys at_s Site.Web.prefsTtl_s prefs = some c →
+      now_s < at_s + Site.Web.prefsTtl_s →
+        req.cookie? s.prefs.cookieName = some c.value →
           (Site.Web.subRouter s).mountEndpoint
                 (Lanes.Http.Endpoint.read "home" Site.Web.Routes.home Lanes.Http.Access.anon
                   (fun r ↦
@@ -82,22 +82,20 @@ Commands (the top-level write transactions):
   ```
 - `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, and a token for the other theme that fits a cookie (`hnext`), the handler answers the redirect back to the page its form names with a cookie of the site's name, which a later request carrying it, before it expires, reads as the other theme.
   ```lean
-  ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
-    {prefs : Site.Web.SessionPrefs} {token next : String},
-    Site.Web.prefsBox.box s.keys exp prefs = some token →
-      now_s < exp →
-        req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
-          Site.Web.prefsBox.box s.keys (now_s + Site.Web.prefsTtl_s)
-                { theme := prefs.theme.toggle } =
+  ∀ (s : Site.Web.Settings) {now_s at_s : Nat} {req : Lanes.Http.Request}
+    {prefs : Site.Web.SessionPrefs} {c next : Lanes.Http.Cookie},
+    s.prefs.make s.keys at_s Site.Web.prefsTtl_s prefs = some c →
+      now_s < at_s + Site.Web.prefsTtl_s →
+        req.cookie? s.prefs.cookieName = some c.value →
+          s.prefs.make s.keys now_s Site.Web.prefsTtl_s { theme := prefs.theme.toggle } =
               some next →
-            ∃ c,
-              Site.Web.theme s now_s req =
-                  (Site.Web.Here.redirect req (Site.Web.backOf req)).setCookie c ∧
-                c.name = Site.Web.prefsCookieName s.secure ∧
-                  ∀ (later : Nat) (req' : Lanes.Http.Request),
-                    later < now_s + Site.Web.prefsTtl_s →
-                      req'.cookie? c.name = some c.value →
-                        Site.Web.readPrefs s later req' = { theme := prefs.theme.toggle }
+            Site.Web.theme s now_s req =
+                (Site.Web.Here.redirect req (Site.Web.backOf req)).setCookie next ∧
+              next.name = s.prefs.cookieName ∧
+                ∀ (later : Nat) (req' : Lanes.Http.Request),
+                  later < now_s + Site.Web.prefsTtl_s →
+                    req'.cookie? next.name = some next.value →
+                      Site.Web.readPrefs s later req' = { theme := prefs.theme.toggle }
   ```
 
 ## 5. The propositions those statements name

@@ -318,6 +318,10 @@ structure In (U Env α β : Type) (access : Access U) extends Ctx Env where
 instance {U Env α β : Type} {access : Access U} : CoeOut (In U Env α β access) (Ctx Env) :=
   ⟨In.toCtx⟩
 
+/-- The form token a request supplies under `csrf`'s names: its header, else its form field. -/
+def CsrfNames.supplied? (csrf : CsrfNames) (req : Request) : Option String :=
+  (req.header? csrf.header.toLower).orElse fun _ => req.field? csrf.field
+
 /-- Default fail-closed CSRF verification using signing `keys`, `origin`, and optional `anonCsrf`. -/
 def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option String)
     (anonCsrf : Option AnonCsrf.Config) (csrf : CsrfNames)
@@ -333,8 +337,7 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
         | none => false
       let tokenOk := match keys with
         | some k =>
-          let supplied := (req.header? csrf.header.toLower).orElse (fun _ => req.field? csrf.field)
-          match supplied with
+          match csrf.supplied? req with
           | some tok => Auth.checkForm k sessionKey tok
           | none => false
         | none => false
@@ -348,8 +351,7 @@ def defaultCheckCsrf {U : Type} (keys : Option Auth.Keys) (origin : Option Strin
       | some cfg =>
         match keys with
         | some k =>
-          let supplied := (req.header? csrf.header.toLower).orElse (fun _ => req.field? csrf.field)
-          match supplied with
+          match csrf.supplied? req with
           | some tok => AnonCsrf.verify k cfg arrived_s req tok
           | none => false
         | none => false
@@ -512,7 +514,7 @@ theorem finalizeResponse_status_body {S : Type} [DbState S] {U E Cred Env : Type
     intro c _ _ ha hb; cases c <;> assumption
   have hclr : ∀ (cfg : Flash.Config) {r₀ : Response}, Pres r₀ → Pres (Flash.clear cfg r₀) := by
     intro cfg r₀ h
-    unfold Flash.clear Response.clearCookie Response.setCookie
+    unfold Flash.clear Response.setCookie
     exact hif h h
   have h0 : Pres r := ⟨rfl, rfl⟩
   let r1 := if (r.header? "x-content-type-options").isNone then r.noSniff else r

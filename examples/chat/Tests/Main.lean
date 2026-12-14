@@ -269,10 +269,8 @@ def onSqlite : IO (List (String × Bool)) := do
 a line said on one is told on the other's live route and on its page at once. Each database and
 server is closed by the `finally` of the `try` it is opened in front of. -/
 def onPostgres : IO (List (String × Bool)) :=
-  Postgres.Testing.withServer "chat on PostgreSQL" fun client => do
+  Postgres.Testing.withReset "chat on PostgreSQL" ChatDb.schema app.migrations fun client => do
     let pgMigrations := Db.Migration.postgresFiles app.migrations
-    let errors ← (Postgres.Database.once client (Postgres.reset ChatDb.schema (pgMigrations.map (·.1)))).block
-    unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
     let dbA ← Postgres.Database.open
       { pool := ← Postgres.Pool.new client, migrations := pgMigrations, live := { poll_ms := 30 } }
     try

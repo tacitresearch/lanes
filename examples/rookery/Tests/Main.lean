@@ -21,7 +21,7 @@ def liveEmbedded : IO (List (String × Bool)) := do
 
 /-- The live tests on PostgreSQL, when `LANES_POSTGRES` names a server. -/
 def livePostgres : IO (List (String × Bool)) :=
-  Postgres.Testing.withServer "rookery on PostgreSQL" Rookery.Live.run
+  Postgres.Testing.withReset "rookery on PostgreSQL" RookeryDb.schema migrations Rookery.Live.run
 
 /-- `lake test`, or `lake exe check find` for the search alone. -/
 def main (args : List String) : IO UInt32 := do

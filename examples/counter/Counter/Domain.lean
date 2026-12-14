@@ -30,7 +30,7 @@ def readCount : QueryM CounterDb Empty Count :=
 /-- Add one to the count while it is below `config.limit`; at the limit, abort with
 `CounterError.atLimit`. -/
 def increment (config : Config) : TxnM CounterDb CounterError Count := do
-  let c ← liftQuery (readCount.mapError nofun)
+  let c ← readCount
   if c.value.toInt < (config.limit.val : Int) then
     let next : Count := { name := mainKey, value := c.value + 1 }
     CounterDb.countsRef.upsert_ next

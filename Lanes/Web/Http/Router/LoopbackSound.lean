@@ -367,12 +367,12 @@ theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type 
 @[simp] theorem ReadQueriesAgree.handlerTotal {S E C A β : Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (q : Db.QueryM S Empty β)
-    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError Empty.elim) =
-      q₂ { now_ms, seed := UInt64.ofNat rng } (q.mapError Empty.elim)) :
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) =
+      q₂ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A _)) :=
   ⟨hq, by
     dsimp only
-    cases q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError Empty.elim) <;> trivial⟩
+    cases q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) <;> trivial⟩
 
 /-- The endpoint's program for a read handler asks no live query when the handler asks none. -/
 theorem NoWatch.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}

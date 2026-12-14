@@ -82,26 +82,26 @@ theorem router_enforces_csrf (config : Config) (s : Settings) (signIn : OAuth.Si
     (req : Request) (hmut : req.method.isMutating = true)
     (hbad : req.sameOrigin s.origin = false ∨
       ∃ who, s.session? (req.arrived_ms / 1000) req = some who ∧
-        ∀ tok, ((req.header? (shelfAuth s).csrf.header.toLower).orElse
-            fun _ => req.field? (shelfAuth s).csrf.field) = some tok →
-          Auth.checkForm s.keys who.key tok = false) :
+        ∀ tok, (shelfAuth s).csrf.supplied? req = some tok → Auth.checkForm s.keys who.key tok = false) :
     ((router config s signIn).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
   rw [Router.normalizeReq_strict (router config s signIn) req] at hm ⊢
   rcases hsub with rfl | rfl
   · refine .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_)
-    simp only [shelfSub, shelfAuth, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf]
     rcases hbad with hbad | ⟨who, hses, htok⟩
-    · cases s.session? (req.arrived_ms / 1000) req <;> simp [hbad]
-    · rw [hses]
-      simp only [shelfAuth] at htok
-      cases hsup : (req.header? "x-csrf-token".toLower).orElse fun _ => req.field? "csrf" with
-      | none => simp
-      | some tok => simp [htok tok hsup]
-  · refine .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_)
-    simp [signInSub, AuthScheme.checkCsrf, AuthScheme.extract,
-      defaultCheckCsrf]
+    · exact AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad
+        (AuthScheme.extract_viaCookie _ req fun _ _ v h => by
+          simp only [shelfSub, shelfAuth, Option.map_eq_some_iff] at h
+          obtain ⟨_, -, rfl⟩ := h
+          rfl)
+    · obtain ⟨a, hx, -, hsrc⟩ := AuthScheme.extract_of_verify (shelfSub config s).auth req
+        (v := { cred := who, source := .cookie who.key }) (by simp [shelfSub, shelfAuth, hses])
+      rw [hx]
+      exact AuthScheme.checkCsrf_cookie_token _ req rfl rfl hsrc htok
+  · -- The sign-in names no origin, so its scheme refuses every mutating request.
+    exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+      (checkCsrf_none_origin _ req rfl rfl _ rfl))
 
 /-- **A wrong HTTP method on a route of the shelf's is answered `405 Method Not Allowed`**, naming
 the methods the path allows, without a query, a transaction or a call: whatever the path, when
@@ -180,13 +180,13 @@ theorem signedIn_refuses (config : Config) (s : Settings) (who : OAuth.Identity)
   simp [notMember, page]
 
 /-- **A member's sign-in seals the member in the session's cookie**: signing in as an identity
-`admits` admits sets the cookie `sessionBox` seals its member in, good for `Config.session_s`, and
-sends it to the shelf (unless the member is too long for a cookie). -/
+`admits` admits sets the session's cookie (`Settings.session`) that seals its member, good for
+`Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie). -/
 theorem signedIn_admits (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s : Nat)
-    (hin : admits config.members who = true) {token : String}
-    (hbox : sessionBox.box s.keys (arrived_s + config.session_s.val) (memberOf who) = some token) :
+    (hin : admits config.members who = true) {cookie : Cookie}
+    (hmake : s.session.make s.keys arrived_s config.session_s.val (memberOf who) = some cookie) :
     signedIn config s who arrived_s =
-      (Http.Response.redirect (Routes.home.link ())).setCookie (cookie s token) := by
-  simp [signedIn, hin, hbox]
+      (Http.Response.redirect (Routes.home.link ())).setCookie cookie := by
+  simp [signedIn, hin, hmake]
 
 end Shelf.Web

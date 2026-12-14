@@ -523,11 +523,11 @@ def edgeTests : List (String × Bool) :=
       two.subRouters == ["sign-in", "admin/sign-in"] && two.subRoutersDistinct && two.routesDisjoint
         && rtr.subRouters == ["root", "sign-in"] && rtr.routesDisjoint),
     ("oauth edge: the redirect sets a __Host- cookie, HttpOnly, Lax, Secure, and over plain HTTP no prefix",
-      let response := beginResponse "lanes-sign-in" true {} "https://x" "v"
+      let response := beginResponse (bindingCookie "lanes-sign-in" true {}) "https://x" "v"
       response.status == 302 && response.headers.contains ("location", "https://x")
         && response.headers.contains ("set-cookie",
           "__Host-lanes-sign-in=v; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax")
-        && (beginResponse "lanes-sign-in" false {} "https://x" "v").headers.contains ("set-cookie",
+        && (beginResponse (bindingCookie "lanes-sign-in" false {}) "https://x" "v").headers.contains ("set-cookie",
           "lanes-sign-in=v; Path=/; Max-Age=600; HttpOnly; SameSite=Lax")),
     ("oauth edge: an identity from any of a provider's issuers names the first",
       let ids := ["https://id.example", "id.example"]

@@ -5,7 +5,7 @@ import Site.Web.Posts
 
 A blog with no database (`S = Unit`, `Cmd = Db.NoCmd`): its posts are values in the program
 (`posts`), its pages are served by `router` and written to disk by `exportRouter`, and the theme a
-reader picks is kept in an encrypted cookie (`prefsBox`, an `Auth.Box`). The stylesheet is an
+reader picks is kept in an encrypted cookie (`Settings.prefs`, a `SealedCookie`). The stylesheet is an
 embedded asset (`Endpoint.static`).
 -/
 
@@ -44,25 +44,19 @@ structure Settings where
 /-- Whether browsers reach the site over HTTPS, so that its cookie is `Secure` and `__Host-`. -/
 def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
-/-- The preference cookie's tokens: `SessionPrefs`, sealed for the site's own purpose. -/
-def prefsBox : Auth.Box SessionPrefs := ⟨{ name := "site-prefs" }⟩
-
-/-- The preference cookie's name: `__Host-` over HTTPS (`Http.hostCookie`). -/
-def prefsCookieName (secure : Bool) : String := Http.hostCookie "site_prefs" secure
-
 /-- How long a preference is kept: thirty days. -/
 def prefsTtl_s : Nat := 30 * 24 * 3600
+
+/-- The preference cookie: `SessionPrefs`, sealed for the site's own purpose, `__Host-` over HTTPS,
+kept `prefsTtl_s` across restarts of the browser. -/
+def Settings.prefs (s : Settings) : Http.SealedCookie SessionPrefs :=
+  { box := ⟨{ name := "site-prefs" }⟩, name := "site_prefs", secure := s.secure,
+    lifetime := .maxAge prefsTtl_s }
 
 /-- The preferences the request's cookie carries, sealed under `s.keys` and not expired at
 `now_s`; the default when there is none, or it does not open. -/
 def readPrefs (s : Settings) (now_s : Nat) (req : Http.Request) : SessionPrefs :=
-  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}
-
-/-- The cookie that keeps `prefs` for `prefsTtl_s` from `now_s`, sealed under `s.keys`; none when
-its token would pass `Auth.box_max` bytes, which no `SessionPrefs` comes near. -/
-def prefsCookie (s : Settings) (now_s : Nat) (prefs : SessionPrefs) : Option Http.Cookie :=
-  (prefsBox.box s.keys (now_s + prefsTtl_s) prefs).map fun value =>
-    { name := prefsCookieName s.secure, value, maxAge_s := some prefsTtl_s, secure := s.secure }
+  (s.prefs.read s.keys now_s req).getD {}
 
 /-- The pages' stylesheet, `assets/style.css`, served from the router. -/
 def stylesheet : Http.Static.Asset :=
@@ -238,7 +232,7 @@ def backOf (request : Http.Request) : Here :=
 def theme (s : Settings) (now_s : Nat) (request : Http.Request) : Http.Response :=
   let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }
   let back := (backOf request).redirect request
-  match prefsCookie s now_s next with
+  match s.prefs.make s.keys now_s prefsTtl_s next with
   | some cookie => back.setCookie cookie
   | none => back
 

@@ -205,9 +205,7 @@ Commands (the top-level write transactions):
           ∃ who,
             s.session? (req.arrived_ms / 1000) req = some who ∧
               ∀ (tok : String),
-                ((req.header? ((Shelf.Web.shelfAuth s).csrf Shelf.Member).header.toLower).orElse
-                      fun x ↦ req.field? ((Shelf.Web.shelfAuth s).csrf Shelf.Member).field) =
-                    some tok →
+                ((Shelf.Web.shelfAuth s).csrf Shelf.Member).supplied? req = some tok →
                   Lanes.Auth.checkForm s.keys who.key tok = false) →
         Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
@@ -295,18 +293,16 @@ Commands (the top-level write transactions):
       Shelf.Web.signedIn config s who arrived_s = Shelf.Web.notMember ∧
         (Shelf.Web.notMember.headers.all fun h ↦ h.fst != "set-cookie") = true
   ```
-- `Shelf.Web.signedIn_admits`: **A member's sign-in seals the member in the session's cookie**: signing in as an identity `admits` admits sets the cookie `sessionBox` seals its member in, good for `Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie).
+- `Shelf.Web.signedIn_admits`: **A member's sign-in seals the member in the session's cookie**: signing in as an identity `admits` admits sets the session's cookie (`Settings.session`) that seals its member, good for `Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie).
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity)
     (arrived_s : Nat),
     Shelf.admits config.members who = true →
-      ∀ {token : String},
-        Shelf.Web.sessionBox.box s.keys (arrived_s + config.session_s.val)
-              (Shelf.Web.memberOf who) =
-            some token →
+      ∀ {cookie : Lanes.Http.Cookie},
+        s.session.make s.keys arrived_s config.session_s.val (Shelf.Web.memberOf who) =
+            some cookie →
           Shelf.Web.signedIn config s who arrived_s =
-            (Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie
-              (Shelf.Web.cookie s token)
+            (Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie cookie
   ```
 - `Shelf.claimOAuthState_replay`: **A claimed state is refused on every later claim**: the library's `Auth.Rows.OAuthStates.claim_once` on the shelf's table. A claim that answers `true` found the state unclaimed and stored it, and any claim of it after that answers `false` and changes nothing.
   ```lean

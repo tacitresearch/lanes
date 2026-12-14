@@ -5,11 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.Migration
-public import Lanes.Services.Postgres.IO.Engine
+public import Lanes.Services.Postgres.IO.Database
 public import Lanes.Testing.Run
 
 /-! PostgreSQL's test kit, which no binary that serves links: a migration's SQL against its
-function (`Postgres.runMigration`), and the server a test runs against (`Postgres.Testing.withServer`). -/
+function (`Postgres.runMigration`), the server a test runs against (`Postgres.Testing.withServer`),
+and that server cleared of an application's tables and migrations first (`Postgres.Testing.withReset`). -/
 
 @[expose] public section
 
@@ -63,5 +64,16 @@ def withServer (name : String) (test : Client.Config → IO (List (String × Boo
   match ← config spec with
   | .ok cfg => test cfg
   | .error why => return [(s!"{name}: {why}", false)]
+
+/-- `test` against the server `LANES_POSTGRES` names (`withServer`), cleared first for an
+application of `schema` and `migrations`: their tables and the id sequence dropped and the
+migrations forgotten (`Postgres.reset`), so a `Database.open` of the test runs every migration
+afresh. A reset that fails fails the test `name`. -/
+def withReset (name : String) (schema : Db.Sql.Schema) (migrations : List Db.Migration)
+    (test : Client.Config → IO (List (String × Bool))) : IO (List (String × Bool)) :=
+  withServer name fun cfg => do
+    let errors ← (Database.once cfg (reset schema (migrations.map (·.name)) [{}])).block
+    unless errors.isEmpty do return [(s!"{name}: the database is reset: {errors}", false)]
+    test cfg
 
 end Lanes.Postgres.Testing

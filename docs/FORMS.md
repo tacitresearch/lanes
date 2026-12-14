@@ -99,7 +99,11 @@ page home fun p =>
 
 - `p.byId i` is the element whose id is `i`; `p.elements "li"` every element of a tag, in order.
 - `p.formFor? route a` is the form that submits to `route` with `a`: its method, a `_method`
-  field read, and its action.
+  field read, and its action. `f.field? name` is the value one of its fields holds, and
+  `f.formData` what it sends as it is (its successful controls: the CSRF token among them).
+  `Testing.Browser.submit b page route a q fields` submits that form of `page` as a browser does,
+  `fields` filled in over the form's fields of those names (so a test forges the token by naming
+  `csrf`), and answers `none` when the page has no such form.
 - `e.attr? "href"`, `e.text` (its descendants' text) and `e.has attrs`, which reads the typed
   attributes of a view, `Hx.request`, `Hx.target`, `Hx.swap`, as the browser does.
 - `p.missingTargets` lists the `hx-target` and `hx-indicator` ids no element of the page has. Ask

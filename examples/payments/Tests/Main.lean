@@ -436,10 +436,7 @@ def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
 
 /-- The tests on PostgreSQL, when one is given. -/
 def live : IO (List (String × Bool)) :=
-  Postgres.Testing.withServer "payments on postgres" fun pg => do
-    let errors ← (Postgres.Database.once pg
-      (Postgres.reset ShopDb.schema (migrations.map (·.name)) [{}])).block
-    unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
+  Postgres.Testing.withReset "payments on postgres" ShopDb.schema migrations fun pg => do
     let differs ← firstCompared pg
     for d in differs.take 3 do IO.println s!"  {d}"
     let compared := ("payments: on PostgreSQL, pinned migration DDL makes what `migrations` gives",

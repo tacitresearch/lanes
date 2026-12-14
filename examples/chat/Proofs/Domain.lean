@@ -75,33 +75,14 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
           omega
         | cons oldest tail => exact (hnone oldest tail hs).elim
 
-/-- The scan by `id` descending puts a line before another when its id is not smaller. -/
-theorem desc_before (a b : ChatLine) :
-    lines.col.id.desc.before a b = decide (b.id.val.toInt ≤ a.id.val.toInt) := by
-  simp only [OrderBy.before]
-  show ((flipOrder (Sql.Value.compare (.int a.id.val) (.int b.id.val))).then
-    (Sql.compareRows [.int a.id.val] [.int b.id.val]) != .gt) = _
-  simp only [Sql.compareRows, Sql.Value.compare]
-  rcases Int.lt_trichotomy a.id.val.toInt b.id.val.toInt with h | h | h
-  · have hc : compare a.id.val.toInt b.id.val.toInt = .lt := by
-      simp [compare, compareOfLessAndEq, h]
-    simp [hc, flipOrder, Int.not_le.mpr h]
-  · simp [h, flipOrder]
-  · have hc : compare a.id.val.toInt b.id.val.toInt = .gt := by
-      simp [compare, compareOfLessAndEq, Int.not_lt.mpr (Int.le_of_lt h), Int.ne_of_gt h]
-    simp [hc, flipOrder, Int.le_of_lt h]
-
 /-- The latest line, the first the scan by `id` descending returns, has the greatest id. -/
 theorem latest_greatest {db : ChatDb} {last : ChatLine} {rest : List ChatLine}
     (hscan : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
       lines.col.id.desc.before 1 = last :: rest)
     {k : LineId} {l : ChatLine} (hget : db.lines.get k = some l) :
     l.id.val.toInt ≤ last.id.val.toInt := by
-  have h := TableMap.scanInOrder_head_before (cmp := lines.col.id.desc.before)
-    (fun a b c hab hbc => by simp only [desc_before, decide_eq_true_eq] at *; omega)
-    (fun a b => by simp only [desc_before]; by_cases a.id.val.toInt ≤ b.id.val.toInt <;> simp <;> omega)
-    hscan hget rfl
-  simpa [desc_before] using h
+  exact (Sql.Value.compare_int_ne_lt last.id.val l.id.val).mp
+    (Column.desc_before _ (lines.col.id.desc.scanInOrder_head hscan hget rfl))
 
 /-- The id after a line's is one more, as integers: it does not wrap around. -/
 theorem nextLineId_some {last : ChatLine} {id : LineId} (h : nextLineId (some last) = some id) :
@@ -154,33 +135,14 @@ theorem say_above (config : Config) (line : Line) (m : Moment) (db : ChatDb) :
       exact h.2
     · exact ⟨fun _ => hpost id _ (fun _ _ h => h) hb, fun _ => hpost id _ (fun _ _ h => h) hb⟩
 
-/-- The scan by `id` ascending puts a line before another when its id is not larger. -/
-theorem asc_before (a b : ChatLine) :
-    lines.col.id.asc.before a b = decide (a.id.val.toInt ≤ b.id.val.toInt) := by
-  simp only [OrderBy.before]
-  show ((Sql.Value.compare (.int a.id.val) (.int b.id.val)).then
-    (Sql.compareRows [.int a.id.val] [.int b.id.val]) != .gt) = _
-  simp only [Sql.compareRows, Sql.Value.compare]
-  rcases Int.lt_trichotomy a.id.val.toInt b.id.val.toInt with h | h | h
-  · have hc : compare a.id.val.toInt b.id.val.toInt = .lt := by
-      simp [compare, compareOfLessAndEq, h]
-    simp [hc, Int.le_of_lt h]
-  · simp [h]
-  · have hc : compare a.id.val.toInt b.id.val.toInt = .gt := by
-      simp [compare, compareOfLessAndEq, Int.not_lt.mpr (Int.le_of_lt h), Int.ne_of_gt h]
-    simp [hc, Int.not_le.mpr h]
-
 /-- The oldest line, the first the scan by `id` ascending returns, has the least id. -/
 theorem oldest_least {db : ChatDb} {oldest : ChatLine} {rest : List ChatLine}
     (hscan : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
       lines.col.id.asc.before 1 = oldest :: rest)
     {k : LineId} {l : ChatLine} (hget : db.lines.get k = some l) :
     oldest.id.val.toInt ≤ l.id.val.toInt := by
-  have h := TableMap.scanInOrder_head_before (cmp := lines.col.id.asc.before)
-    (fun a b c hab hbc => by simp only [asc_before, decide_eq_true_eq] at *; omega)
-    (fun a b => by simp only [asc_before]; by_cases a.id.val.toInt ≤ b.id.val.toInt <;> simp <;> omega)
-    hscan hget rfl
-  simpa [asc_before] using h
+  exact (Sql.Value.compare_int_ne_gt oldest.id.val l.id.val).mp
+    (Column.asc_before _ (lines.col.id.asc.scanInOrder_head hscan hget rfl))
 
 /-- What a say leaves of every other line: its row as it was, or, when the room held
 `config.kept` lines, nothing at the oldest line, whose id is the least of the lines stored. -/
