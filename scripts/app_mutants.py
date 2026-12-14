@@ -593,9 +593,6 @@ TESTED = {
     "shelf route uploaded: a store that gave no answer is said not to hold the file":
         "what a route answers each outcome with is a page and a status, checked by the Loopback "
         "tests; the theorems are of what the commands store and whom they are made as",
-    "shelf session: a form token is checked against no key":
-        "with no key every write is refused, which no safety theorem forbids: the Loopback tests' "
-        "writes that must succeed fail",
     "shelf session: signing out keeps the session's cookie":
         "a session is a sealed cookie, not a row: clearing it is a header of the answer, which the "
         "Loopback test reads",
