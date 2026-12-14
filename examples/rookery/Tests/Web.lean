@@ -156,6 +156,10 @@ def tests : List (String × Bool) :=
   let (_, apiCookie) := lb0.send (apiReq Routes.apiPost () () (cookieOf bob 2) hello)
   let (_, apiNoSeq) := lb0.send
     (apiReq Routes.apiPost () () (apiToken settings bob 2 0) (Json.mkObj [("text", "hello")]))
+  let untyped := apiReq Routes.apiPost () () (apiToken settings bob 2 0) hello
+  let (lbNoType, apiNoType) := lb0.send { untyped with headers := untyped.headers.filter (·.1 != "content-type") }
+  let (_, apiTextPlain) := lb0.send
+    { untyped with headers := untyped.headers.map fun h => if h.1 == "content-type" then (h.1, "text/plain") else h }
   let (lbLong, longResp) := lb0.send
     (webPost Routes.post [("body", String.ofList (List.replicate 281 'a')), ("csrf", csrf)] annCk)
   let (_, loginLoggedIn) := lb1.send (getPage Routes.login () () annCk)
@@ -248,6 +252,8 @@ def tests : List (String × Bool) :=
         && crossLoginResp.status == 403 && lbCrossLogin.db == lb0.db),
     ("loopback: forged API token and session cookie on /api/* return 401; missing seq returns 400",
       apiForged.status == 401 && apiCookie.status == 401 && apiNoSeq.status == 400),
+    ("loopback: an API body with no Content-Type, or one that is not JSON, is refused 415 without touching DB",
+      apiNoType.status == 415 && apiTextPlain.status == 415 && lbNoType.db == lb0.db),
     ("loopback: post over 280 chars is rejected via PRG flash without mutating DB",
       longResp.status == 303 && lbLong.db == lb0.db),
     ("loopback: GET /login embeds session CSRF token for logged-in users",
