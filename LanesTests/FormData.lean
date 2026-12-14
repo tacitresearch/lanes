@@ -148,7 +148,7 @@ def tests : List (String × Bool) :=
         && match parse {} "B" (write "B" [badPart]) with
            | .ok [p] => p.headers == [] && p.body == "hi".toUTF8
            | _ => false),
-    ("http: Request.json? enforces JSON content-type when present and maxDigits bound",
+    ("http: Request.decodeJson requires one JSON Content-Type (415), and a body of the type within its bounds (400)",
       let ok : Request :=
         { method := .post, path := [], headers := [("content-type", "application/json; charset=utf-8")]
           body := "42".toUTF8 }
@@ -161,11 +161,24 @@ def tests : List (String × Bool) :=
       let bigNum : Request :=
         { method := .post, path := [], headers := [("content-type", "application/json")]
           body := "123456".toUTF8 }
-      ok.json? (α := Nat) == some 42
-        && plus.json? (α := Nat) == some 42
-        && (plainCt.json? (α := Nat)).isNone
-        && noCt.json? (α := Nat) == some 42
-        && (bigNum.json? (α := Nat) (maxDigits := 4)).isNone
-        && bigNum.json? (α := Nat) (maxDigits := 6) == some 123456) ]
+      let twoCt : Request :=
+        { method := .post, path := [], body := "42".toUTF8
+          headers := [("content-type", "application/json"), ("Content-Type", "text/plain")] }
+      let notNat : Request :=
+        { method := .post, path := [], headers := [("content-type", "application/json")]
+          body := "\"x\"".toUTF8 }
+      let notJson : Request :=
+        { method := .post, path := [], headers := [("content-type", "application/json")]
+          body := "{".toUTF8 }
+      ok.decodeJson (α := Nat) matches .ok 42
+        && plus.decodeJson (α := Nat) matches .ok 42
+        && plainCt.decodeJson (α := Nat) matches .error .unsupportedMediaType
+        && noCt.decodeJson (α := Nat) matches .error .unsupportedMediaType
+        && twoCt.decodeJson (α := Nat) matches .error .unsupportedMediaType
+        && notNat.decodeJson (α := Nat) matches .error .malformed
+        && notJson.decodeJson (α := Nat) matches .error .malformed
+        && bigNum.decodeJson (α := Nat) (maxDigits := 4) matches .error .malformed
+        && bigNum.decodeJson (α := Nat) (maxDigits := 6) matches .ok 123456
+        && JsonRefusal.unsupportedMediaType.status == 415 && JsonRefusal.malformed.status == 400) ]
 
 end LanesTests.FormData

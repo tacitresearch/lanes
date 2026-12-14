@@ -368,9 +368,9 @@ def onMemory {S : Type} [DbState S] (mem : Db.Memory.Database)
       if ← failTxn kind then onDone (.failed .conflict) else store.onRunner.txn id moment (kind, t) onDone } }
 
 def onPostgres : IO (List (String × Bool)) := do
-  let some (host, port) ← LanesTests.PostgresLive.server
+  let some base ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "jobs worker on postgres" .postgres
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let cfg := base
   let after (texts : List String) (then_ : Script (List String)) : IO (List String) :=
     (Database.once cfg do
       for sql in texts do discard <| Script.statement { sql }

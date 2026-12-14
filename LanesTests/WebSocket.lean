@@ -232,6 +232,42 @@ def endpointWsTests : List (String × Bool) :=
     ("websocket endpoint: accepts authenticated same-origin upgrade, sends initial frames, replies, and closes",
       exchanged) ]
 
+/-! ### A store fault of `onConnect`, as of the request -/
+
+/-- `onConnect` that makes an outside call and then reads, and one that only reads. -/
+def wsFaultRouter : Http.Router Unit String Db.NoCmd String String :=
+  let sub : Http.SubRouter Unit String Db.NoCmd Unit Unit String String := {
+    name := "faults"
+    endpoints := [
+      .ws "called" (.get (.seg "called")) .anon
+        (onConnect := fun _ => do
+          let _ ← Http.HandlerM.call "ping" 100
+          let _ ← Http.HandlerM.query (pure () : Db.QueryM Unit String Unit)
+          return .accept () [])
+        (onMessage := fun _ s _ => return .reply s []),
+      .ws "plain" (.get (.seg "plain")) .anon
+        (onConnect := fun _ => do
+          let _ ← Http.HandlerM.query (pure () : Db.QueryM Unit String Unit)
+          return .accept () [])
+        (onMessage := fun _ s _ => return .reply s []) ] }
+  Http.Router.of [sub.mount]
+
+def wsFaultTests : List (String × Bool) :=
+  let wsReq (path : String) : Http.Request :=
+    { method := .get, path := [path]
+      headers := [("upgrade", "websocket"), ("connection", "Upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13")] }
+  let lb : Http.Loopback Unit String Db.NoCmd String String :=
+    { Http.Loopback.ofUnit wsFaultRouter (fun _ _ _ => .answer "pong") with
+      runQuery := fun _ _ _ => .failed .unavailable }
+  let status (path : String) : Option Nat :=
+    match (lb.connectWs (wsReq path)).2 with
+    | .error r => some r.status
+    | .ok _ => none
+  [ ("websocket endpoint: a store that fails in onConnect after an outside call is answered 504, \
+      and with no call before it 503",
+      status "called" == some 504 && status "plain" == some 503) ]
+
 /-! ### An `Endpoint.ws` over a table: `onMessage` commits a command, `watch` sends what others committed -/
 
 lanes_data structure FeedRow where
@@ -448,6 +484,6 @@ def live : Std.Async.Async (List (String × Bool)) :=
   return (← echoLive) ++ (← feedLive)
 
 def tests : List (String × Bool) :=
-  frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ feedWsTests
+  frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests
 
 end LanesTests.WebSocket
