@@ -50,7 +50,8 @@ mode. `lake exe shop --worker-only 8081` runs the worker alone beside the same f
   a payment this shop did not make, or not an event of a status the shop knows, `"ignored"`;
   about this shop's payment, what it did to its order: `{"entered": {"status": "paid"}}` or
   `"declined"`, or `"unchanged"` when the order is not stored, is of another amount, is in that
-  status already, or the payment's status is one the shop does not act on.
+  status already, is paid and the payment says declined (nothing unpays an order), or the
+  payment's status is one the shop does not act on.
 - `shop --worker-only [port]` runs the charge worker and the pruner of the same `Shop.writes`,
   and serves `/healthz`, `/readyz` and `/metrics` with no public route (`App.run`).
 - `shop cli (status <order> | place <key> <order> <amount>)` opens the store
@@ -70,7 +71,7 @@ others of `App.envReader`).
 | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | required | the account's secret key |
 | `STRIPE_WEBHOOK_SECRET` | required | the endpoint's secret, which differs from the key |
-| `STRIPE_URL` | `https://api.stripe.com` | Stripe's origin: `https`, or `http` to a loopback address |
+| `STRIPE_URL` | `https://api.stripe.com` | Stripe's origin: `https`, or `http` to `localhost` or a loopback address |
 | `STRIPE_NAME` | `shop` (`Shop.appName`) | the shop's name at the account |
 | `SHOP_CURRENCY` | `usd` | every order's currency, three lower-case letters |
 | `SHOP_PAYMENT_METHOD` | required | what every order is charged to |
@@ -90,7 +91,7 @@ others of `App.envReader`).
   a person to resolve. This keeps an order to one payment while each clock the shop reads is
   within six hours of Stripe's (`Shop.Expiry.charged_at_most_once`).
 - `STRIPE_URL=http://127.0.0.1:12111` runs the shop against stripe-mock, which answers every
-  charge and sends no webhook. An `http` origin is taken only on a loopback address, so that the
+  charge and sends no webhook. An `http` origin is taken only to `localhost` or a loopback address, so that the
   secret key never crosses a network in clear text.
 
 ## How it works
@@ -167,8 +168,9 @@ proof, or a test it lists, stops it.
   the body with the endpoint's secret at a time within five minutes of its arrival
   (`Shop.Web.router_webhook_signed`); no two routes answer one request
   (`Shop.Web.router_routesDisjoint`), and a method a path does not allow is answered `405`
-  (`Shop.Web.router_405_on_wrong_method`). `GET /orders/<order>` answers, on any database, the
-  status of the order stored under its id, or `404` (`Shop.Web.orderStatus_shows`). A webhook
+  (`Shop.Web.router_405_on_wrong_method`). The handler of `GET /orders/<order>` answers, on any
+  database, the status of the order stored under its id, or `404` (`Shop.Web.orderStatus_shows`);
+  that the router serves the route by it is tested, not proved. A webhook
   about the payment the shop made for a charge names
   that charge, another shop's says nothing, and a webhook changes only an order of its payment's
   amount (`Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`).
@@ -200,6 +202,6 @@ proof, or a test it lists, stops it.
 - Tested as operated, on SQLite and the fake Stripe: `shop cli` places an order and reads it, and
   `shop --worker-only` serves `/readyz`, `/healthz` and `/metrics`, no public route, and charges
   the order. The reader takes its defaults and refuses, each with its message, a bad currency, a
-  name with a colon, a `STRIPE_URL` that is no origin or `http` to a host that is no loopback
-  address, a payment method unset, and a webhook secret equal to the key.
+  name with a colon, a `STRIPE_URL` that is no origin or `http` to a host other than `localhost`
+  or a loopback address, a payment method unset, and a webhook secret equal to the key.
 - Not tested: Stripe itself. A run in Stripe's test mode needs a test key.

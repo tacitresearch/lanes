@@ -203,12 +203,16 @@ def setupTests : List (String × Bool) :=
       match setupOf (("STRIPE_URL", "http://127.0.0.1:12111") :: required) with
       | .ok s => s.stripe.origin == { host := "127.0.0.1", port := 12111, scheme := .http }
       | .error _ => false),
+    ("payments setup: STRIPE_URL may name localhost over http",
+      match setupOf (("STRIPE_URL", "http://localhost:12111") :: required) with
+      | .ok s => s.stripe.origin == { host := "localhost", port := 12111, scheme := .http }
+      | .error _ => false),
     ("payments setup: a STRIPE_URL that is no origin is refused",
       refuses (("STRIPE_URL", "https://api.stripe.com/v1") :: required)
-        ["STRIPE_URL=\"https://api.stripe.com/v1\": not an origin, https://host[:port], or http:// to a loopback address"]),
-    ("payments setup: a STRIPE_URL of http to a host that is no loopback address is refused",
+        ["STRIPE_URL=\"https://api.stripe.com/v1\": not an origin, https://host[:port], or http:// to localhost or a loopback address"]),
+    ("payments setup: a STRIPE_URL of http to a host other than localhost or a loopback address is refused",
       refuses (("STRIPE_URL", "http://api.stripe.com") :: required)
-        ["STRIPE_URL=\"http://api.stripe.com\": not an origin, https://host[:port], or http:// to a loopback address"]),
+        ["STRIPE_URL=\"http://api.stripe.com\": not an origin, https://host[:port], or http:// to localhost or a loopback address"]),
     ("payments setup: a currency not three lower-case letters is refused",
       refuses (("SHOP_CURRENCY", "USD") :: required)
         ["SHOP_CURRENCY=\"USD\": not a three-letter ISO currency code in lower case, as usd"]),

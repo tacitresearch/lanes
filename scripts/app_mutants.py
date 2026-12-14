@@ -360,6 +360,9 @@ MUTANTS = [
     ("payments answers: an order that is not stored is answered placed",
      "examples/payments/Shop/Web.lean",
      "  | none => .refused 404 \"no such order\"", "  | none => .read .placed"),
+    ("payments router: the status route reads another order than its capture",
+     "examples/payments/Shop/Web.lean",
+     "      orderStatus r.captures,", "      orderStatus ⟨0, by decide⟩,"),
     ("payments answers: an order's status read is not the one stored",
      "examples/payments/Shop/Domain.lean",
      "  return (← ShopDb.ordersRef.get order).map (·.status)",
@@ -594,6 +597,10 @@ TESTED = {
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",
+    "payments router: the status route reads another order than its capture":
+        "`orderStatus_shows` is of the handler: no library lemma ties `Router.decide` to an "
+        "endpoint's handler without unfolding the router, so the binding is what the Loopback "
+        "tests read through the router",
     "payments answers: a webhook that settles its order says it changed nothing":
         "as the mutant before: an arm of the answers' table, read by the tests through the router",
     "shelf writes: pending uploads whose form has expired are never pruned":

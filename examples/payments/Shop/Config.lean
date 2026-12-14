@@ -30,8 +30,8 @@ instance : Environment.Value Name :=
 /-- The name as the library's job keys take it: text with no colon (`Jobs.KeyName`). -/
 def Name.toKeyName (n : Name) : Db.Jobs.KeyName := ⟨n.val, n.property.2⟩
 
-/-- Where Stripe's API is: an `https` origin, or an `http` one on a loopback address (a fake
-Stripe in the tests), so that the secret key never crosses a network in clear text. -/
+/-- Where Stripe's API is: an `https` origin, or an `http` one to `localhost` or a loopback address
+(a fake Stripe in the tests), so that the secret key never crosses a network in clear text. -/
 structure Origin where
   host : String
   port : UInt16
@@ -41,11 +41,11 @@ structure Origin where
 /-- Stripe's own API. -/
 def Origin.api : Origin := { host := "api.stripe.com", port := 443, scheme := .https }
 
-/-- The origin `url` names (`Http.Client.Call.at`), unless it is `http` to a host that is no
-loopback address. -/
+/-- The origin `url` names (`Http.Client.Call.at`), unless it is `http` to a host other than
+`localhost` or a loopback address. -/
 def Origin.parse? (url : String) : Option Origin := do
   let c ← Http.Client.Call.at url { method := .post, path := [] }
-  if c.scheme == .https || (Ip.parse c.host).any (·.isLoopback) then
+  if c.scheme == .https || c.host == "localhost" || (Ip.parse c.host).any (·.isLoopback) then
     some { host := c.host, port := c.port, scheme := c.scheme }
   else none
 
@@ -56,7 +56,7 @@ def Origin.text (o : Origin) : String :=
   s!"{if o.scheme == .https then "https" else "http"}://{call.authority}"
 
 instance : Environment.Value Origin :=
-  .refine Origin.parse? Origin.text "an origin, https://host[:port], or http:// to a loopback address"
+  .refine Origin.parse? Origin.text "an origin, https://host[:port], or http:// to localhost or a loopback address"
 
 /-- The Stripe account a shop charges, and where its API is. -/
 structure Account where
@@ -138,7 +138,7 @@ def setup : Environment.Reader Setup := do
   distinct [("STRIPE_SECRET_KEY", some key.reveal.toUTF8),
     ("STRIPE_WEBHOOK_SECRET", some webhookSecret.reveal.toUTF8)]
   let origin ← get "STRIPE_URL" Stripe.Origin.api
-    (doc := "Stripe's origin: override only for tests, with a fake Stripe on a loopback address.")
+    (doc := "Stripe's origin: override only for tests, with a fake Stripe on localhost.")
   let name ← get "STRIPE_NAME" appName
     (doc := "What the shop is called at the account: before a charge's id in its idempotency \
       key and in its payments' metadata. One for each database that charges the account.")

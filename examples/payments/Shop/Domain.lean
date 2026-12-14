@@ -13,7 +13,8 @@ The shop's pure transactions on `ShopDb`:
 
 `Cmd` and `cmdHandler` are the commands the router and the CLI issue, and `ShopInv` is the
 invariant every write keeps, written once for the checks (`shopInv`). The charge worker and
-`writes` are in `Shop/Jobs.lean`. No IO, no HTTP and no theorems.
+`writes` are in `Shop/Jobs.lean`. No IO and no HTTP; the proofs are in `Proofs/`, and only
+`@[simp]` facts of these definitions are here.
 -/
 
 namespace Shop
@@ -114,7 +115,8 @@ inductive Settled where
   /-- The order entered `status`: paid, or declined. -/
   | entered (status : Status)
   /-- The order is as it was: not stored, of another amount, already in what the payment says,
-  or the payment's status is one the shop does not act on. -/
+  paid when the payment says declined (nothing unpays an order), or the payment's status is one
+  the shop does not act on. -/
   | unchanged
   deriving DecidableEq, Repr, Hashable
 
