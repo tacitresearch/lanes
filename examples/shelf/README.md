@@ -6,7 +6,7 @@ the browser (`S3.Post.form`), and download them by links S3 signs (`S3.presign`)
 The shelf asks S3 whether it holds a file (`HandlerM.call`, a `HEAD`) before listing it. The
 router checks every write's session, its CSRF token and its origin.
 
-Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+Lanes' API docs, <https://tacitresearch.github.io/lanes/Lanes.html>, document each library module this
 application uses: search them before writing a helper.
 
 ```bash

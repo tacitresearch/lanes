@@ -141,7 +141,8 @@ binary needs, with zero model-checker (`Lanes.Check`), specification/outside mod
 `Lanes.Outside`), soundness/proof (`Lanes.Proof`, `Lanes.Proofs`), or test-kit (`Lanes.Testing`)
 code. Services (`Lanes.Services.<Name>`) are imported opt-in.
 
-These pages are published at <https://tacitresearch.github.io/lanes/>, rebuilt from `main`.
+These pages are published at <https://tacitresearch.github.io/lanes/Lanes.html>, rebuilt from
+`main` (for copyable task idioms, see `docs/COOKBOOK.md`).
 **Before writing a helper, search the API docs**: the search box finds a declaration by name, and
 each module listed below opens with what it gives, when to use it, and what it replaces. A helper the library
 has is proved or tested once; a copy in an application is neither.

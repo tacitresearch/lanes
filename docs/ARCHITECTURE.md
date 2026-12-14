@@ -69,7 +69,7 @@ transaction commit ──┬── outbox row (Lanes/Db/Jobs.lean) ──► lea
 
 Imports flow strictly top-to-bottom within each group, enforced by `lanes lint` (`layering`,
 `LanesCli/Layers.lean`). Production umbrellas link zero verification or test modules. Every module has a
-page in the API docs (<https://tacitresearch.github.io/lanes/>):
+page in the API docs (<https://tacitresearch.github.io/lanes/Lanes.html>):
 
 | Layer / Lake target | Directories & entrypoints | Role |
 | :--- | :--- | :--- |

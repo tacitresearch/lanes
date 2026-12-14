@@ -3,7 +3,6 @@
 ```bash
 lake build --wfail
 lake test
-LANES_REQUIRE=postgres LANES_POSTGRES=127.0.0.1:5432 lake test
 lake exe check find
 lake exe lanes dev
 lake exe lanes routes
@@ -18,10 +17,12 @@ lake exe counter --env-example > .env.example
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
 finishing.
 
-Before writing a helper, search the API docs: <https://tacitresearch.github.io/lanes/>. The
-`Lanes` page indexes the library's areas, `Lanes.Testing` and the services included, and each
-module it lists says what it gives, when to use it, and what it replaces. A query, cookie, form, request or test
-helper the library has is used from it, not written again here.
+Before writing a helper, read the cookbook and module index locally in
+`.lake/packages/lanes/docs/COOKBOOK.md` and `.lake/packages/lanes/Lanes.lean` (plus
+`.lake/packages/lanes/docs/`), or search the API docs at
+<https://tacitresearch.github.io/lanes/Lanes.html>. Each module listed there says what it gives,
+when to use it, and what it replaces. A query, cookie, form, request or test helper the library
+has is used from it, not written again here.
 
 `lanes dev` builds the application, serves it on `--memory`, and builds and serves it again when a
 file changes (arguments after `--` go to the application, such as a port). A build that fails
@@ -59,5 +60,4 @@ stale.
 
 `SPEC.md` is what is proved of this application: its commands, migrations, routes and the
 statements of its gated theorems. `lanesReach --app .` fails when it is not what the build says,
-and `--receipt --write` rewrites it: review its diff like code. Write it once after `lanes new`,
-since its line breaks follow the application's name.
+and `--receipt --write` rewrites it: review its diff like code.
