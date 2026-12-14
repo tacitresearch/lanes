@@ -222,6 +222,22 @@ def Schema.valid (schema : Schema) : Bool :=
   schema.all (·.valid)
     && (schema.map (·.name)).eraseDups.length == schema.length
 
+/-- The names of the tables of `schema` marked `live`, in order: what `/_lanes/live` watches
+unless `App.Config.liveTables` lists others. -/
+def Schema.liveTables (schema : Schema) : List String :=
+  (schema.filter (·.live)).map (·.name)
+
+/-- A name is a live table's exactly when a table of that name in `schema` is marked `live`. -/
+theorem Schema.mem_liveTables (schema : Schema) (name : String) :
+    name ∈ schema.liveTables ↔ ∃ t ∈ schema, t.live = true ∧ t.name = name := by
+  simp [liveTables, and_assoc]
+
+@[simp] theorem Schema.liveTables_nil : Schema.liveTables [] = [] := rfl
+
+@[simp] theorem Schema.liveTables_cons (t : Table) (rest : Schema) :
+    Schema.liveTables (t :: rest) = if t.live then t.name :: rest.liveTables else rest.liveTables := by
+  by_cases h : t.live <;> simp [liveTables, h]
+
 /-- A raw untyped database state: the rows of each table, by its name, sorted by primary key, one per key. -/
 structure State where
   tables : List (String × List Row) := []

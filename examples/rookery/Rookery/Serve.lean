@@ -44,7 +44,7 @@ def costOf (kib : Nat) : Argon2id :=
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
 def setup : Reader Setup := do
-  let base ← App.envReader
+  let base ← App.envReader RookeryDb.schema
   let origin ← opt "ROOKERY_ORIGIN" (doc := "The origin pages are served from (else LANES_ORIGIN).")
   let key ← key? "ROOKERY_KEY" (doc := "Signing key for sessions, API tokens and forms: at least 32 \
     bytes of text, required on SQLite and PostgreSQL. Changing it signs everyone out.")

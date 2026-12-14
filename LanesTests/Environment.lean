@@ -66,6 +66,14 @@ def checkUnder (vars : Vars) : Bool :=
       [ .always "the count stays within the limit" fun w => w.1 ≤ cfg.limit,
         .sometimes "the count reaches the limit" fun w => w.1 == cfg.limit ]).ok
 
+/-- A table that keeps rows and is not watched. -/
+def storedTable : Db.Sql.Table :=
+  { name := "counts", columns := [{ name := "id", ty := .int }], key := 1 }
+
+/-- A schema with one table watched by `/_lanes/live`. -/
+def liveSchema : Db.Sql.Schema :=
+  [storedTable, { name := "notes", columns := [{ name := "id", ty := .int }], key := 1, live := true }]
+
 def tests : List (String × Bool) :=
   let bad : Vars := [("APP_PORT", "http"), ("APP_DB_PASSWORD", ""), ("APP_LIMIT", "0"),
     ("APP_MODE", "staging")]
@@ -343,7 +351,20 @@ def dotenvTests : List (String × Bool) :=
       parsed ex == .ok [("APP_KEY", "")]
         && parsed filled == .ok [("APP_HOST", "127.0.0.1"), ("APP_N", ""), ("APP_KEY", "")]),
     ("dotenv: the example of App.envReader reads back with nothing set",
-      parsed (exampleFile "lanes" (describe App.envReader)) == .ok []) ]
+      parsed (exampleFile "lanes" (describe (App.envReader liveSchema))) == .ok []),
+    ("App.envReader asks for the store's and live key's variables only where the app has them",
+      let names (schema : Db.Sql.Schema) := (describe (App.envReader schema)).map (·.name)
+      let base := ["LANES_HOST", "LANES_ORIGIN", "LANES_IDLE_MS", "LANES_DRAIN_MS"]
+      names [] == base
+        && names [storedTable] == base ++ ["DATABASE_URL"]
+        && names liveSchema == base ++ ["DATABASE_URL", "LANES_LIVE_KEY"]
+        && (describe (App.envReader [storedTable] ["notes"])).map (·.name)
+          == base ++ ["DATABASE_URL", "LANES_LIVE_KEY"]
+        && (read (App.envReader []) [("DATABASE_URL", "sqlite:x.db"), ("LANES_LIVE_KEY",
+          "0123456789abcdef0123456789abcdef")] |>.toOption |>.any fun env =>
+            env.database.isNone && env.liveKey.isNone)),
+    ("Sql.Schema.liveTables names the tables marked live, in order",
+      liveSchema.liveTables == ["notes"] && Db.Sql.Schema.liveTables [storedTable] == []) ]
 
 /-- A name no environment sets. -/
 def unset : String := "LANES_TEST_UNSET_9f3c1a"

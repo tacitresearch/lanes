@@ -67,7 +67,9 @@ at startup, reporting every missing or malformed variable together without print
 (`Environment.describe` lists the variables and defaults). A program reads its environment once,
 with one reader, through `Environment.load`: `App.run` does so with `App.envReader` unless
 `App.Config.env` is given, and a `main` with settings of its own reads them with one reader that
-includes `App.envReader` (`examples/payments/Main.lean`).
+includes `App.envReader schema` (`examples/payments/Main.lean`). It asks for `DATABASE_URL` only
+when `schema` has a table and for `LANES_LIVE_KEY` only when a table is live, so
+`--env-example` lists no variable the app ignores.
 
 - **What a value must be:** say it in the reader, not in hand-written checks after it. A `Rule`
   bounds a number (`get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])`), `Value.refine` reads a

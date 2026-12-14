@@ -610,6 +610,14 @@ theorem every_upsert [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
   · exact hv
   · exact every_delete h k kv hrest
 
+theorem every_insert [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
+    (h : m.Every P) (k : K) {v : V} (hv : P v) :
+    (m.insert k v).2.Every P := by
+  unfold insert
+  split
+  · exact h
+  · exact every_upsert h hv
+
 theorem every_of_get [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
     (h : ∀ k v, m.get k = some v → P v) : m.Every P := fun ⟨k, v⟩ hmem =>
   h k v ((get_some_iff_mem m k v).mpr hmem)

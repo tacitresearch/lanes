@@ -5,9 +5,11 @@
 #
 #   docker build -t {{name}} .
 #
-# The app opens one store at start and refuses to start with none, or with two:
+# The app opens one store at start and refuses to start with none, or with two. On PostgreSQL its
+# live table also needs LANES_LIVE_KEY: KEY is at least 32 bytes of text, the same on every
+# instance (`openssl rand -hex 32` makes one):
 #
-#   docker run -p 8080:8080 -e DATABASE_URL=postgresql://USER@HOST/DB {{name}}
+#   docker run -p 8080:8080 -e DATABASE_URL=postgresql://USER@HOST/DB -e LANES_LIVE_KEY=KEY {{name}}
 #   docker run -p 8080:8080 -v {{name}}:/var/lib/{{name}} \
 #     -e DATABASE_URL=sqlite:/var/lib/{{name}}/{{name}}.db {{name}}
 #   docker run -p 8080:8080 {{name}} --memory    # a trial: what it stores ends with the container

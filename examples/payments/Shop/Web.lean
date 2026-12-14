@@ -22,7 +22,9 @@ structure Settings where
 namespace Routes
 
 def placeOrder : Route Unit Unit := .post (.seg "orders")
-def orderStatus : Route Int64 Unit := .get ("orders" /> .int64)
+/-- A negative id is no order's, so it matches no route: `404`, before the handler runs. -/
+def orderStatus : Route OrderId Unit :=
+  .get ("orders" /> Path.int64.refine OrderId.of? (·.val) OrderId.of?_val fun _ _ => OrderId.val_of?)
 def stripeWebhook : Route Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
@@ -116,9 +118,7 @@ def subRouter (config : Config) (s : Settings) :
       | .ok (key, order, amount) =>
         return (Said.outcome Said.placed (← Http.HandlerM.cmd (Cmd.place key order amount))).response,
     .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r => do
-      match OrderId.of? r.captures with
-      | none => return (Said.status none).response
-      | some order => return (Said.outcome Said.status (← Http.HandlerM.query (statusQuery order))).response,
+      return (Said.outcome Said.status (← Http.HandlerM.query (statusQuery r.captures))).response,
     .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
       match webhookEvent config s r with
       | .error resp => return resp

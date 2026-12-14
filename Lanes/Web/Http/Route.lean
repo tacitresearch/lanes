@@ -430,6 +430,26 @@ def map {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
     obtain ⟨⟨a, rest'⟩, hp, _, rfl⟩ := hp
     exact p.fits segs a rest' hp
 
+-- `forth` is a law on the caller, read by `refine_parse_eq_some`; no field of the path needs it.
+set_option linter.unusedVariables false in
+/-- A capture narrowed to the values `of?` accepts, such as a refined id:
+`.int64.refine OrderId.of? (·.val) (fun _ => …) (fun _ _ h => …)` reads `/orders/7` as an
+`OrderId`. A segment `of?` refuses (`-1`) matches no route, so it is answered `404` as any unknown
+path is, before a handler runs. `of?` and `val` agree (`back`, `forth`): a link reads back as its
+value (`Path.sound`), and a `β` has one URL (`refine_parse_eq_some`). Where every capture is a `β`,
+`Path.map` is the one to use. -/
+def refine {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
+    (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a) : Path β where
+  print b := p.print (val b)
+  parse segments := (p.parse segments).bind fun (a, rest) => (of? a).map (·, rest)
+  pattern := p.pattern
+  sound b rest := by simp [p.sound, back]
+  clean b := p.clean (val b)
+  fits segs b rest hp := by
+    simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.mk.injEq] at hp
+    obtain ⟨⟨a, rest'⟩, hp, _, _, _, rfl⟩ := hp
+    exact p.fits segs a rest' hp
+
 /-- A fixed prefix: `"accounts" /> nat`. -/
 def pre {α : Type} (name : String) (p : Path α) (h : Segment.Clean name := by decide) :
     Path α where
@@ -528,6 +548,43 @@ theorem map_parse_eq_some {α β : Type} (toB : α → β) (fromB : β → α) (
     rwa [forth]
   · intro h
     exact ⟨fromB b, rest, h, back b, rfl⟩
+
+@[simp] theorem refine_print {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
+    (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a) (b : β) :
+    (p.refine of? val back forth).print b = p.print (val b) := rfl
+
+@[simp] theorem refine_pattern {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
+    (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a) :
+    (p.refine of? val back forth).pattern = p.pattern := rfl
+
+@[simp] theorem refine_parse {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
+    (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a)
+    (segs : List String) :
+    (p.refine of? val back forth).parse segs =
+      (p.parse segs).bind fun (a, rest) => (of? a).map (·, rest) := rfl
+
+/-- A refined path reads a `b` exactly where its path reads `val b`, so two URLs do not name one
+`b`. -/
+theorem refine_parse_eq_some {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
+    (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a)
+    (segs : List String) (b : β) (rest : List String) :
+    (p.refine of? val back forth).parse segs = some (b, rest) ↔
+      p.parse segs = some (val b, rest) := by
+  simp only [refine_parse, Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.mk.injEq,
+    Prod.exists]
+  constructor
+  · rintro ⟨a, r, h, b', hb', rfl, rfl⟩
+    rwa [forth a b' hb']
+  · intro h
+    exact ⟨val b, rest, h, b, back b, rfl, rfl⟩
+
+/-- A capture `of?` refuses matches nothing: the request is answered as an unknown path is. -/
+theorem refine_parse_eq_none {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
+    (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a)
+    {segs : List String} {a : α} {rest : List String} (h : p.parse segs = some (a, rest))
+    (hno : of? a = none) :
+    (p.refine of? val back forth).parse segs = none := by
+  simp [h, hno]
 
 /-- Prepend a list of clean fixed segments to a `Path`. -/
 private def prefixList {α : Type} : (segs : List String) → (∀ s ∈ segs, Segment.Clean s) → Path α → Path α

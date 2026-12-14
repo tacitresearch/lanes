@@ -26,17 +26,24 @@ structure EnvConfig where
   database : Option Secret
   liveKey : Option Hmac.Key
 
-/-- `Environment.Reader` for `EnvConfig` (`LANES_HOST`, `LANES_ORIGIN`, `LANES_IDLE_MS`,
-`LANES_DRAIN_MS`, `DATABASE_URL`, `LANES_LIVE_KEY`). -/
-def envReader : Environment.Reader EnvConfig := do
+/-- `Environment.Reader` for `EnvConfig`, reading only what the application uses, so that
+`--env-example` lists no variable it ignores: `LANES_HOST`, `LANES_ORIGIN`, `LANES_IDLE_MS` and
+`LANES_DRAIN_MS`, `DATABASE_URL` when `schema` has a table (else `database` is `none`), and
+`LANES_LIVE_KEY` when `liveTables` names one (else `liveKey` is `none`). `App.run` reads it with
+its `App.Config`'s `schema` and `liveTables`; a `main` that reads its own variables beside it
+passes the same. -/
+def envReader (schema : Db.Sql.Schema) (liveTables : List String := schema.liveTables) :
+    Environment.Reader EnvConfig := do
   return {
     host := ← Environment.get "LANES_HOST" "127.0.0.1" (doc := "Listen address (0.0.0.0 behind a load balancer).")
     origin := ← Environment.opt "LANES_ORIGIN" (doc := "Public origin for same-origin CSRF checks.")
     idle_ms := ← Environment.get "LANES_IDLE_MS" 10000 (doc := "Idle connection timeout in ms.")
     drain_ms := ← Environment.get "LANES_DRAIN_MS" 10000 (doc := "Graceful shutdown drain timeout in ms.")
-    database := ← Environment.secret? "DATABASE_URL" (doc := "postgresql:// URI, libpq conninfo, or sqlite:PATH.")
-    liveKey := ← Environment.key? "LANES_LIVE_KEY"
-      (doc := "Shared signing key for multi-instance /_lanes/live: at least 32 bytes of text.") }
+    database := ← if schema.isEmpty then pure none else
+      Environment.secret? "DATABASE_URL" (doc := "postgresql:// URI, libpq conninfo, or sqlite:PATH.")
+    liveKey := ← if liveTables.isEmpty then pure none else
+      Environment.key? "LANES_LIVE_KEY"
+        (doc := "Shared signing key for multi-instance /_lanes/live: at least 32 bytes of text.") }
 
 /-- The port the arguments left after the store's flag give: none is `defaultPort`, the first is
 the port, and an argument after a port is refused, so that none is dropped unread. The first is
@@ -211,7 +218,7 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   /-- The databases the binary links; the store in memory is always there. -/
   stores : List (LinkedStore S E) := []
   /-- Tables watched by `/_lanes/live` (`[]` by default unless marked `live` or listed explicitly). -/
-  liveTables : List String := (schema.filter (·.live)).map (·.name)
+  liveTables : List String := schema.liveTables
   /-- The server's bounds; the environment sets `host` and `idle_ms`, and the arguments `port`
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
@@ -247,7 +254,7 @@ def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind C
     (body : StoreHandle S E Cmd → IO UInt32) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e
-    | none => Environment.load envReader cfg.name args
+    | none => Environment.load (envReader cfg.schema cfg.liveTables) cfg.name args
   let conninfo := (env.database.map (·.reveal)).getD ""
   openStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables 1
       fun choice rest store _ _ => do
@@ -271,7 +278,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e
-    | none => Environment.load envReader cfg.name args
+    | none => Environment.load (envReader cfg.schema cfg.liveTables) cfg.name args
   let conninfo := (env.database.map (·.reveal)).getD ""
   let cores ← Cores.count cfg.server
   let server ← match listening cfg.server env args with
@@ -285,7 +292,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     let given : List Auth.Signer := (env.liveKey.map fun key => ⟨0, key⟩).toList
     let base : RouterOptions C A := cfg.options { choice, origin }
       { call := cfg.call
-        live := { keys := given, origin := some origin, cookieSecure := origin.startsWith "https://" }
+        live := { keys := given, origin := some origin, cookieSecure := Origin.isSecure origin }
         announcements := some ann
         metrics := counts.metrics }
     let keys ← match Live.startKey choice (!cfg.liveTables.isEmpty) (!base.live.keys.isEmpty) with
