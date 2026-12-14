@@ -192,6 +192,34 @@ jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no res
 The warm machine is a c7a.16xlarge (64 vCPUs); unless noted otherwise (as in the 2-vCPU devbox
 runs below), each result is three runs of 10 s after a 1 s warm-up, medians.
 
+### v0.1 on 32 cores, with Go's reads `READ ONLY`
+
+c7a.16xlarge (AMD EPYC 9R14, 64 vCPUs), idle, 2026-12-14, run 49307028914 (commit
+`7a9cb0fb861c`, `main` and Go's reads begun `READ ONLY`). The server is pinned to CPUs 0 to 31,
+the load generator to 32 to 47 and PostgreSQL 16.15 to 48 to 63. Go 1.24.0. Three runs of 10 s,
+medians, `POOL` 64, `WAITING` 8,192. No run was disturbed.
+
+Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
+
+| server | requests a second | server CPU µs/req | PostgreSQL CPU µs/req | peak RSS MB |
+| --- | --- | ---: | ---: | ---: |
+| `go` | 136,821 / 414,423 / 639,015 | 51.2 | | 36 |
+| `std` | 6,960 / 7,059 / 6,833 | 2,384.7 | | 51 |
+| `std-unlimited` | 6,910 / 7,014 / 6,707 | 2,408.3 | | 49 |
+| `lanes-par` | 752,286 / 1,202,323 / 1,194,777 | 26.5 | | 61 |
+| `lanes-handler` | 428,540 / 500,905 / 496,639 | 63.8 | | 68 |
+| `go-db-read-begin` | 116,241 / 156,430 / 186,805 | 162.6 | 48.8 | 37 |
+| `lanes-db-read` | 220,474 / 249,754 / 246,938 | 125.4 | 53.2 | 74 |
+| `go-db-write-begin` | 31,989 / 32,632 / 32,277 | 223.1 | 125.3 | 39 |
+| `lanes-db-write` | 31,354 / 32,515 / 31,904 | 168.2 | 133.7 | 74 |
+
+- Read-only reads raised `go-db-read-begin` from 141,420 to 156,430 a second at 256 connections.
+- `lanes-handler` and `lanes-par` hold their rate from 256 to 1,024 connections with the
+  server's 32 cores busy (31.9 and 32.0 cores). `go` uses 21.2 cores at 256 and 26.2 at 1,024,
+  and passes `lanes-handler` at 1,024.
+- `std`'s limit of 100 requests a connection costs nothing measurable: `std-unlimited` serves
+  the same rate with no reconnects.
+
 ### v0.1 on 32 cores, before and after the deadline heap stopped copying
 
 c7a.16xlarge (AMD EPYC 9R14, 64 vCPUs), idle, 2026-12-12, runs 48927285780 (`main`, commit
