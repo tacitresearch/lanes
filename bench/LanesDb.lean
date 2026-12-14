@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 
 /-! An application whose logic is typed `DbM` transactions served directly on per-core loops:
 `benchDb [port] [pool=N] [waiting=N] [cores=N] [live]`, PostgreSQL
@@ -99,17 +100,15 @@ def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
 def option (args : List String) (key : String) : Option Nat :=
   args.findSome? fun a => (a.dropPrefix? (key ++ "=")).bind (·.toString.toNat?)
 
-/-- PostgreSQL's address from `LANES_POSTGRES`, and whether it was given: without it, an address
-nothing listens on. -/
+/-- The PostgreSQL server `LANES_POSTGRES` names, read by `Postgres.Testing.config`, and whether
+it was given: without it, an address nothing listens on. -/
 def postgres : IO (Postgres.Client.Config × Bool) := do
-  let conn : Postgres.Conn.Config := { user := "lanes_trust", database := "lanes_test" }
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return ({ host := "127.0.0.1", port := 1, sslmode := .disable, conn }, false)
-  match spec.splitOn ":" with
-  | [host, port] =>
-    let some port := port.toNat? | throw (IO.userError s!"benchDb: LANES_POSTGRES={spec}")
-    return ({ host, port := port.toUInt16, sslmode := .disable, conn }, true)
-  | _ => throw (IO.userError "benchDb: LANES_POSTGRES is host:port")
+    | return ({ host := "127.0.0.1", port := 1, sslmode := .disable,
+                conn := { user := "lanes_trust", database := "lanes_test" } }, false)
+  match ← Postgres.Testing.config spec with
+  | .ok cfg => return (cfg, true)
+  | .error why => throw (IO.userError s!"benchDb: {why}")
 
 def main (args : List String) : IO UInt32 := do
   let positional := args.filter (!·.contains '=')

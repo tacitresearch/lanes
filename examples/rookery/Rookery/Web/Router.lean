@@ -47,10 +47,12 @@ lanes_data structure Change where
 
 def parseApiChange (r : Http.Request) (op : Change → Option Action) :
     Except Http.Response (Int64 × Action) :=
-  match r.json? >>= fun (c : Change) =>
-      if 0 ≤ c.seq then (op c).map (c.seq, ·) else none with
-  | some pair => .ok pair
-  | none => .error (Http.Response.jsonError "the body is not what this call takes" 400)
+  match r.decodeJson (α := Change) with
+  | .error e => .error (Http.Response.jsonError e.message e.status)
+  | .ok c =>
+    match if 0 ≤ c.seq then (op c).map (c.seq, ·) else none with
+    | some pair => .ok pair
+    | none => .error (Http.Response.jsonError "the body is not what this call takes" 400)
 
 /-! ## Answers: PRG with a flash notice for the browser, JSON for the API -/
 

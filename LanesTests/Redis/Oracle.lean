@@ -350,7 +350,7 @@ def oracle : Oracle where
   name := "redis"
   reference := "redis"
   envVar := "LANES_REDIS"
-  live host port := do
+  live spec := hostPort "LANES_REDIS" spec fun host port => do
     let (events, _) ← (commands (cfgOf host port)).block
     return (commandChecks events, lines events)
   replay := replayWith commandChecks "redis"
@@ -359,7 +359,7 @@ def pubsubOracle : Oracle where
   name := "redis-pubsub"
   reference := "redis"
   envVar := "LANES_REDIS"
-  live host port := do
+  live spec := hostPort "LANES_REDIS" spec fun host port => do
     let events ← (pubsubRun (cfgOf host port)).block
     return (pubsubChecks events, lines events)
   replay := replayWith pubsubChecks "redis-pubsub"
