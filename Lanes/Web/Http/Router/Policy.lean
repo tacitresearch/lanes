@@ -189,6 +189,16 @@ def resolve {U : Type} (acc : Access U) (auth : Option (AuthenticatedAs U)) :
   | .optional, auth => .ok auth
   | .anon, _ => .ok ()
 
+@[simp] theorem resolve_required {U : Type} (auth : Option (AuthenticatedAs U)) (me : AuthenticatedAs U) :
+    (Access.required).resolve auth = .ok me ↔ auth = some me := by
+  cases auth <;> simp [resolve, eq_comm]
+
+@[simp] theorem resolve_optional {U : Type} (auth : Option (AuthenticatedAs U)) :
+    (Access.optional).resolve auth = .ok auth := rfl
+
+@[simp] theorem resolve_anon {U : Type} (auth : Option (AuthenticatedAs U)) :
+    (Access.anon : Access U).resolve auth = .ok () := rfl
+
 end Access
 
 /-- Per-route security and limit policy enforced by the router before invoking the handler. -/
@@ -363,6 +373,15 @@ def AuthenticatedAs.resolved {E Cred U : Type} (raw : AuthenticatedAs Cred) :
     Db.Outcome E (Option U) → Option (AuthenticatedAs U)
   | .ok (some u) => some { user := u, source := raw.source, csrfToken := raw.csrfToken }
   | _ => none
+
+/-- Whom an answer admits: the user it names, with `raw`'s source and form token, on `.ok (some u)`
+alone. -/
+theorem AuthenticatedAs.resolved_eq_some {E Cred U : Type} (raw : AuthenticatedAs Cred)
+    (o : Db.Outcome E (Option U)) (me : AuthenticatedAs U) :
+    raw.resolved o = some me ↔
+      ∃ u, o = .ok (some u) ∧ me = { user := u, source := raw.source, csrfToken := raw.csrfToken } := by
+  unfold AuthenticatedAs.resolved
+  split <;> simp_all [eq_comm]
 
 /-- Credential-to-user resolution step run by `AuthScheme`: either pure (`Cred → Option U`)
 or a read-only database query (`Cred → Auth.Source → QueryM S E (Option U)`). -/

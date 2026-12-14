@@ -192,6 +192,16 @@ def not {K V : Type} {t : TableCodec K V} (a : WhereClause t) : WhereClause t wh
   eval v := !(a.eval v)
   sound v := by simp [Sql.Where.holds, a.sound]
 
+section Eval
+variable {K V : Type} {t : TableCodec K V} (a b : WhereClause t) (v : V)
+@[simp] theorem true__eval : (true_ : WhereClause t).eval v = true := rfl
+/-- `true_` as a predicate: every row passes. -/
+theorem true__eval_fun : (true_ : WhereClause t).eval = fun _ => true := rfl
+@[simp] theorem and_eval : (a.and b).eval v = (a.eval v && b.eval v) := rfl
+@[simp] theorem or_eval : (a.or b).eval v = (a.eval v || b.eval v) := rfl
+@[simp] theorem not_eval : a.not.eval v = !(a.eval v) := rfl
+end Eval
+
 end WhereClause
 
 def flipOrder : Ordering → Ordering
@@ -993,6 +1003,9 @@ Every state a database stores has it (`keyed_of_stores`), so no transaction need
 `App.Writes.always_of_stores` makes it an `App.Writes.Always` headline. -/
 def Keyed (t : TableRef Db K V) (db : Db) : Prop :=
   (t.getMap db).EveryEntry fun k v => t.codec.keyOf v = k
+
+theorem keyed_iff (t : TableRef Db K V) (db : Db) :
+    t.Keyed db ↔ (t.getMap db).EveryEntry fun k v => t.codec.keyOf v = k := Iff.rfl
 
 instance [DecidableEq K] (t : TableRef Db K V) : DecidablePred t.Keyed := fun db =>
   TableMap.decidableEveryEntry _ (t.getMap db)

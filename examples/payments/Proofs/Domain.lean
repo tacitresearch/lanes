@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Service
 
 /-! What the shop reads of Stripe's answers and webhooks, that an order placed twice under its key
@@ -223,7 +224,7 @@ theorem placeOrder_places (key : IdempotencyKeys.Key) (order : OrderId) (amount 
     true_implies, not_true_eq_false, false_implies, and_true]
   refine charges.wpTotal_enqueueWithId _ _ _ m _ hfit hclash hcharge ?_
   db_wp [placed_ref]
-  simp +contextual [hkey, placedCharge, placedEntry, EnqueueSpec.job]
+  simp +contextual [hkey, placedCharge, placedEntry, EnqueueSpec.job_eq]
   all_goals intro _ _ hne heq; exact absurd (Subtype.ext heq) hne
 
 /-- The entry `placeOrder` records under a key whose order was placed already. -/

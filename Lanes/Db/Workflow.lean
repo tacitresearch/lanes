@@ -79,6 +79,11 @@ def fold {T : Sort x} {R : Type r} (finish : R → T)
   | .call request deadline_ms k => answer (.call request deadline_ms) fun r => fold finish answer (k r)
   | .offload op k => answer (.offload op) fun b => fold finish answer (k b)
 
+/-- A finished program folds to its result. -/
+@[simp] theorem fold_done {T : Sort x} {R : Type r} (finish : R → T)
+    (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) (a : R) :
+    (Of.done a : Of Q Cmd Op E C A R).fold finish answer = finish a := rfl
+
 /-- `fold` is the fold over `step`. -/
 theorem fold_step {T : Sort x} {R : Type r} (finish : R → T)
     (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) (p : Of Q Cmd Op E C A R) :
@@ -112,6 +117,16 @@ instance : Monad (Of Q Cmd Op E C A) where
   pure := .done
   bind := bind
   map := map
+
+@[simp] theorem done_bind {R : Type r} {R' : Type r'} (a : R) (f : R → Of Q Cmd Op E C A R') :
+    (Of.done a : Of Q Cmd Op E C A R).bind f = f a := rfl
+@[simp] theorem query_bind {R : Type r} {R' : Type r'} {β : Type} (q : Q β) (k : Outcome E β → Of Q Cmd Op E C A R)
+    (f : R → Of Q Cmd Op E C A R') : (Of.query q k).bind f = .query q fun o => (k o).bind f := rfl
+@[simp] theorem txn_bind {R : Type r} {R' : Type r'} {β : Type} (c : Cmd β) (k : Outcome E β → Of Q Cmd Op E C A R)
+    (f : R → Of Q Cmd Op E C A R') : (Of.txn c k).bind f = .txn c fun o => (k o).bind f := rfl
+
+@[simp] theorem offload_bind {R : Type r} {R' : Type r'} {β : Type} (op : Op β) (k : β → Of Q Cmd Op E C A R)
+    (f : R → Of Q Cmd Op E C A R') : (Of.offload op k).bind f = .offload op fun b => (k b).bind f := rfl
 
 theorem bind_done {R : Type r} (p : Of Q Cmd Op E C A R) : p.bind .done = p := by
   induction p with

@@ -30,13 +30,15 @@ theorem valid_upsert {config : Config} {lines : TableMap LineId ChatLine}
 `config.kept` lines. -/
 theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Valid config) := by
   intro _ cmd m db hinv
+  cases cmd <;> unfold cmdHandler
+  -- A command that reads and writes nothing keeps the room as it found it.
+  all_goals try (db_wp; exact hinv)
   obtain ⟨hvalid, hkeyed, hsize⟩ := hinv
   have hcount : db.lines.countWhere (WhereClause.true_ (t := ChatDb.linesCodec)).eval =
       db.lines.size :=
     TableMap.countWhere_true _
-  cases cmd with
-  | say line =>
-    unfold cmdHandler sayLine
+  case say line =>
+    unfold sayLine
     db_wp
     generalize nextLineId _ = nid
     cases nid with

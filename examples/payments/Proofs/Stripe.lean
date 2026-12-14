@@ -14,7 +14,7 @@ theorem Status.ofWire?_wire (st : Status) : Status.ofWire? (Status.wire st) = so
 /-- Only `succeeded` and `canceled` are final, and no move leaves them. -/
 theorem final : lifecycle.Final := by
   intro a b h
-  cases a <;> cases b <;> simp_all [lifecycle, Status.next, Status.phase, Phase.final]
+  cases a <;> cases b <;> simp_all [lifecycle, Status.next, Status.phase]
 
 /-- A payment that succeeded stays so. -/
 theorem succeeded_terminal : lifecycle.Terminal .succeeded := by

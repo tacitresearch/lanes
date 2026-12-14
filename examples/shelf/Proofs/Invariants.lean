@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Shelf.Domain
 
 /-!
@@ -8,7 +9,8 @@ What the shelf's proofs say of its commands and no code needs: the member a comm
 namespace Shelf
 
 /-- `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is
-made as no one. -/
+made as no one. Each command is named, with no default, so one added later is classified when it
+is written. -/
 def ShelfCmd.MadeAs {R : Type} : ShelfCmd R → Member → Prop
   | .begin who, m | .seen who .., m | .delete who _, m => who = m
   | .claimOAuthState .., _ => False

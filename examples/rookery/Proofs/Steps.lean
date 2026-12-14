@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Invariants
 
 /-! Each of rookery's transactions keeps `StepOk`: `Valid`, no member removed, every other account's rows unchanged (`cmd_stepOk`). -/
@@ -54,7 +55,7 @@ private theorem failures_upsert_stepOk {config} {n : Name} {key : String} {db : 
       exact h.1.2.1 u row hget
   · simp only [RookeryDb.failuresRef_setMap]
     rcases hroom with hc | hlt
-    · exact Nat.le_trans (size_upsert_of_contains hc r) h.1.2.2
+    · exact Nat.le_trans (TableMap.size_upsert_of_contains hc r) h.1.2.2
     · exact Nat.le_trans (TableMap.size_upsert_le _ _ _) hlt
   · intro k hk
     have hne : k ≠ key := fun heq => hk (heq ▸ rfl)
@@ -190,7 +191,7 @@ private theorem insertSession_stepOk {config} {v : Option String} (n : Name) (id
 theorem openSessionTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold openSessionTxn
-  db_wp [Auth.Rows.Sessions.ofUser]
+  db_wp
   intro id _
   let row : Auth.Rows.SessionRow := { id, user := n, started_s := at_s, used_s := at_s }
   let db₁ := RookeryDb.sessionsRef.setMap db (db.sessions.insert id row).2
@@ -446,12 +447,14 @@ private theorem apiTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : N
 theorem cmd_stepOk {β : Type} (c : Cmd β) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     ((cmdHandler config).run c).wp (fun _ db' => StepOk config c.name c.op.visitor? db db') m db := by
   obtain ⟨n, op⟩ := c
-  cases op with
-  | signUp hash kind => exact signUpTxn_stepOk n hash kind m h
-  | logIn at_s visitor checked => exact logInTxn_stepOk at_s n visitor checked m h
-  | logOut at_s sid => exact logOutTxn_stepOk at_s n sid m h
-  | newToken at_s sid => exact newTokenTxn_stepOk at_s n sid m h
-  | web at_s sid action => exact webActTxn_stepOk at_s n sid action m h
-  | api at_s token seq action => exact apiTxn_stepOk at_s n token seq action m h
+  cases op
+  case signUp hash kind => exact signUpTxn_stepOk n hash kind m h
+  case logIn at_s visitor checked => exact logInTxn_stepOk at_s n visitor checked m h
+  case logOut at_s sid => exact logOutTxn_stepOk at_s n sid m h
+  case newToken at_s sid => exact newTokenTxn_stepOk at_s n sid m h
+  case web at_s sid action => exact webActTxn_stepOk at_s n sid action m h
+  case api at_s token seq action => exact apiTxn_stepOk at_s n token seq action m h
+  -- A command that reads and writes nothing keeps every account as it found it.
+  all_goals unfold cmdHandler; db_wp; exact stepOk_refl n h
 
 end Rookery

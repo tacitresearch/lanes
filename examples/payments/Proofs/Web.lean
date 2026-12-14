@@ -23,7 +23,7 @@ theorem router_405_on_wrong_method (config : Config) (req : Request)
   refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within
 `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that
@@ -50,7 +50,8 @@ theorem verified_signed {secret : Secret} {tolerance_s now_s : Nat} {header : St
   · cases h
 
 /-- The commands a request may issue: an order placed (its key guards it), and a webhook only
-when Stripe signed the request. -/
+when Stripe signed the request. Each command is named, with no default, so a command added later
+is classified when it is written. -/
 def SignedHooks (config : Config) (req : Request) : {β : Type} → Cmd β → Prop
   | _, .place .. => True
   | _, .webhook _ => Signed config req
@@ -89,22 +90,23 @@ theorem router_webhook_signed (config : Config) (req : Request) :
   obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
   refine SubRouter.mountEndpoint_commandsHold_ctx _ e _ hrun fun _ fn auth' _ _ _ hm => ?_
   simp only [subRouter, List.mem_cons, List.not_mem_nil, or_false] at he
-  rcases he with rfl | rfl | rfl
-  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
-    dsimp only
-    split
-    · exact HandlerM.commandsHold_pure _
-    · exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd trivial)
-        fun _ => HandlerM.commandsHold_pure _
-  · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
-  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
-    dsimp only
-    split
-    · next w hw =>
-      exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
-        fun _ => HandlerM.commandsHold_pure _
-    · exact HandlerM.commandsHold_pure _
-    · exact HandlerM.commandsHold_pure _
+  -- Each endpoint: a read issues nothing, and each branch of a write issues a command its own
+  -- request carries, a webhook only when its event was signed.
+  repeat' rcases he with rfl | he
+  all_goals first
+    | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+    | refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_
+      try dsimp only
+      repeat' split
+      all_goals first
+        | exact HandlerM.commandsHold_pure _
+        | (rename_i w hw
+           exact HandlerM.commandsHold_bind
+             (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
+             fun _ => HandlerM.commandsHold_pure _)
+        -- A command `SignedHooks` asks no signature of.
+        | exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd trivial)
+            fun _ => HandlerM.commandsHold_pure _
 
 /-- **An order's status is what is stored**: the router serves `GET /orders/<order>` by the
 endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in
@@ -128,8 +130,8 @@ theorem orderStatus_shows (config : Config) (db : ShopDb) (order : OrderId) :
   intro lb
   have hq : ∀ m, (statusQuery order).runQuery m db = .ok ((db.orders.get order).map (·.status)) :=
     fun m => by simp [statusQuery, Db.DbM.runQuery_map, Except.map]
-  simp only [lb, orderStatus, HandlerM.run_bind, HandlerM.run_total, Workflow.Of.bind,
-    Loopback.runProgram_query, Loopback.ofSchema]
-  cases h : db.orders.get order <;> simp [hq, h, Except.mapError, Said.order, Workflow.Of.bind]
+  simp only [lb, orderStatus, HandlerM.run_bind, HandlerM.run_total, Workflow.Of.query_bind,
+    Loopback.runProgram_query, Loopback.ofSchema_runQuery, Loopback.ofSchema_db]
+  cases h : db.orders.get order <;> simp [hq, h, Except.mapError, Said.order]
 
 end Shop.Web

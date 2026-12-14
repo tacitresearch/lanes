@@ -146,4 +146,9 @@ def applyOpt (cors : Option Config) (request : Request) (response : Response) : 
   | none => response
   | some cfg => cfg.apply request response
 
+@[simp] theorem applyOpt_none (request : Request) (response : Response) :
+    applyOpt none request response = response := rfl
+@[simp] theorem applyOpt_some (cfg : Config) (request : Request) (response : Response) :
+    applyOpt (some cfg) request response = cfg.apply request response := rfl
+
 end Lanes.Http.Cors

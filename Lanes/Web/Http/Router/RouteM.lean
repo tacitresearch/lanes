@@ -80,6 +80,14 @@ def ofOutcome {E β : Type} : Db.Outcome E β → Effects
   | .ok _ | .unknown _ => .taken
   | .aborted _ | .failed _ => .clean
 
+@[simp] theorem ofOutcome_ok {E β : Type} (a : β) : ofOutcome (.ok a : Db.Outcome E β) = .taken := rfl
+@[simp] theorem ofOutcome_unknown {E β : Type} (w : _) :
+    ofOutcome (.unknown w : Db.Outcome E β) = .taken := rfl
+@[simp] theorem ofOutcome_aborted {E β : Type} (e : E) :
+    ofOutcome (.aborted e : Db.Outcome E β) = .clean := rfl
+@[simp] theorem ofOutcome_failed {E β : Type} (w : _) :
+    ofOutcome (.failed w : Db.Outcome E β) = .clean := rfl
+
 @[simp] theorem clean_join (e : Effects) : clean.join e = e := rfl
 @[simp] theorem taken_join (e : Effects) : taken.join e = taken := rfl
 @[simp] theorem join_clean (e : Effects) : e.join clean = e := by cases e <;> rfl
@@ -1003,6 +1011,23 @@ instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
       change ((run m).bind _).bind _ = (run m).bind _
       rw [Db.Workflow.Of.bind_assoc]
       congr 1; funext r; cases r <;> rfl)
+
+
+section Steps
+universe w₁ w₂
+variable {α : Type w₁} {β : Type w₂} (e : Effects)
+
+@[simp] theorem bindFrom_query {γ : Type} (q : QueryM S E γ) (k' : Db.Outcome E γ → RouteM.Of S E Cmd C A α)
+    (k : Effects → α → RouteM.Of S E Cmd C A β) :
+    bindFrom e (.query q k') k = .query q fun o => bindFrom e (k' o) k := rfl
+@[simp] theorem bindFrom_txn {γ : Type} (c : Cmd γ) (k' : Db.Outcome E γ → RouteM.Of S E Cmd C A α)
+    (k : Effects → α → RouteM.Of S E Cmd C A β) :
+    bindFrom e (.txn c k') k = .txn c fun o => bindFrom (e.join (Effects.ofOutcome o)) (k' o) k := rfl
+@[simp] theorem bindFrom_offload {γ : Type} (op : OffloadOp γ) (k' : γ → RouteM.Of S E Cmd C A α)
+    (k : Effects → α → RouteM.Of S E Cmd C A β) :
+    bindFrom e (.offload op k') k = .offload op fun b => bindFrom e (k' b) k := rfl
+
+end Steps
 
 end HandlerM
 

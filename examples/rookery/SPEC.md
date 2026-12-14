@@ -839,12 +839,16 @@ Commands (the top-level write transactions):
       Rookery.PostsForeignKey db ∧
         Rookery.FollowsForeignKey db ∧ Rookery.MembersKeyed db ∧ Rookery.SessionsKeyed db
   ```
-- `Rookery.Op.visitor?`: The failed log-in row a command may change: its visitor's, for a log-in, and none for any other command.
+- `Rookery.Op.visitor?`: The failed log-in row a command may change: its visitor's, for a log-in, and none for any other command. Each command is named, with no default, so one added later is classified when it is written.
   ```lean
   fun {β} x ↦
     match β, x with
     | .(Rookery.LogInResult), Rookery.Op.logIn at_s v checked => some v.key
-    | β, x => none
+    | .(Rookery.SignUpReply), Rookery.Op.signUp hash kind => none
+    | .(Rookery.Under Unit), Rookery.Op.logOut at_s session => none
+    | .(Rookery.Under Rookery.TokenReply), Rookery.Op.newToken at_s session => none
+    | .(Rookery.Under Rookery.ActReply), Rookery.Op.web at_s session action => none
+    | .(Rookery.ApiReply), Rookery.Op.api at_s token seq action => none
   ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
@@ -853,12 +857,16 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Rookery.Op.token?`: The token generation a command carries: an API change's, which its transaction checks is still the member's current token.
+- `Rookery.Op.token?`: The token generation a command carries: an API change's, which its transaction checks is still the member's current token; none for a command from a browser. Each command is named, with no default, so one added later is classified when it is written.
   ```lean
   fun {β} x ↦
     match β, x with
     | .(Rookery.ApiReply), Rookery.Op.api at_s token seq action => some token
-    | β, x => none
+    | .(Rookery.SignUpReply), Rookery.Op.signUp hash kind => none
+    | .(Rookery.LogInResult), Rookery.Op.logIn at_s visitor checked => none
+    | .(Rookery.Under Unit), Rookery.Op.logOut at_s session => none
+    | .(Rookery.Under Rookery.TokenReply), Rookery.Op.newToken at_s session => none
+    | .(Rookery.Under Rookery.ActReply), Rookery.Op.web at_s session action => none
   ```
 - `Rookery.SessionsKeyed`: Every session is stored under its own id.
   ```lean

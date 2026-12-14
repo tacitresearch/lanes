@@ -48,6 +48,12 @@ def Phase.final : Phase → Bool
   | .succeeded | .failed | .canceled => true
   | .created | .pending => false
 
+@[simp] theorem Phase.final_succeeded : Phase.final .succeeded = true := rfl
+@[simp] theorem Phase.final_failed : Phase.final .failed = true := rfl
+@[simp] theorem Phase.final_canceled : Phase.final .canceled = true := rfl
+@[simp] theorem Phase.final_created : Phase.final .created = false := rfl
+@[simp] theorem Phase.final_pending : Phase.final .pending = false := rfl
+
 /-- The states a resource goes through, as the keyedServer documents them. -/
 structure Lifecycle (St : Type) where
   /-- The states a resource may be in when the request that makes it is answered. -/

@@ -126,10 +126,11 @@ private theorem apiChange_commandsHold {β : Type} [FromJson β]
       first | exact HandlerM.commandsHold_pure _ | exact HandlerM.commandsHold_fail _
 
 /-- The token generation a command carries: an API change's, which its transaction checks is
-still the member's current token. -/
+still the member's current token; none for a command from a browser. Each command is named, with
+no default, so one added later is classified when it is written. -/
 def _root_.Rookery.Op.token? {β : Type} : Op β → Option Generation
   | .api _ token _ _ => some token
-  | _ => none
+  | .signUp .. | .logIn .. | .logOut .. | .newToken .. | .web .. => none
 
 /-- The API's query answers, on every state, only the bot its token names: its member and its
 generation. It builds the user from the token's claim, so no premise that the store is keyed. -/
@@ -167,10 +168,17 @@ theorem api_commands_as_token (s : Web.Settings) (cfg : TrustedProxyConfig) (req
       have hauth : auth' = some cap := by
         cases auth' with
         | none => cases hcap
-        | some a => simp only [Access.resolve, Except.ok.injEq] at hcap; rw [hcap]
+        | some a => exact (Access.resolve_required _ cap).mp hcap
       obtain ⟨raw, hex, hu⟩ := (hres _ cap rfl hauth).names apiAuth_names
-      exact apiChange_commandsHold _ { toCtx := ctx, captures := _, params := _, me := cap }
-        fun _ _ _ => ⟨raw, hex, by simp [hu], by simp [Op.token?, hu]⟩
+      first
+        | exact apiChange_commandsHold _ { toCtx := ctx, captures := _, params := _, me := cap }
+            fun _ _ _ => ⟨raw, hex, by simp [hu], by simp [Op.token?, hu]⟩
+        -- Any other write commands as the token's member, naming no generation.
+        | repeat (first
+            | exact HandlerM.commandsHold_pure _
+            | exact HandlerM.commandsHold_cmd ⟨raw, hex, by simp [hu], by simp [Op.token?]⟩
+            | apply HandlerM.commandsHold_bind
+            | intro _)
 
 /-- **A replaced token lets no one in (`Rookery.Web.api_admits_token_member`).** Whoever the API's
 scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`),
@@ -183,14 +191,11 @@ theorem api_admits_token_member (s : Web.Settings)
     ∃ raw, (Web.apiAuth s).extract req = some raw ∧
       me.user = { name := raw.user.name, generation := raw.user.generation } ∧
       ∃ mem, lb.db.members.get raw.user.name = some mem ∧ mem.token = some raw.user.generation := by
-  simp only [AuthScheme.admittedBy, Web.apiAuth] at h
+  rw [AuthScheme.admittedBy_db rfl] at h
   obtain ⟨raw, hraw, hres⟩ := Option.bind_eq_some_iff.mp h
   refine ⟨raw, hraw, ?_⟩
-  unfold AuthenticatedAs.resolved at hres
-  split at hres
-  · rename_i u hok
-    cases hres
-    have := faults.ok hok
+  obtain ⟨u, hok, rfl⟩ := (AuthenticatedAs.resolved_eq_some _ _ _).mp hres
+  · have := faults.ok hok
     rw [DbM.liftM_mapError, DbM.runQuery_mapError] at this
     cases hq : (Web.botUserQuery raw.user).runQuery lb.moment lb.db with
     | error e => exact e.elim
@@ -198,7 +203,6 @@ theorem api_admits_token_member (s : Web.Settings)
       rw [hq] at this
       cases this
       exact botUserQuery_ok raw.user hq
-  · cases hres
 
 /-! ## Per-route read confidentiality
 
@@ -223,21 +227,17 @@ private theorem sessionUserQuery_ok (config : Config) (c : Web.SessionCred) {m :
     (h : (Web.sessionUserQuery config c).runQuery m db = .ok (some u)) :
     u = c.user ∧ ∃ r, db.sessions.get c.user.session.val = some r ∧ r.user = c.user.name.val ∧
       Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true := by
-  unfold Web.sessionUserQuery Auth.Rows.Sessions.holder at h
-  rw [DbM.runQuery_map, DbM.runQuery_bind, TableRef.get_runQuery] at h
-  dsimp only at h
-  have hp : ∀ x : Option String,
-      (pure x : DbM .read RookeryDb Empty (Option String)).runQuery m db = .ok x :=
-    fun _ => rfl
+  unfold Web.sessionUserQuery at h
+  rw [DbM.runQuery_map, Auth.Rows.Sessions.holder_runQuery] at h
   cases hr : db.sessions.get c.user.session.val with
-  | none => simp [hr, hp, Except.map] at h
+  | none => simp [hr, Except.map] at h
   | some r =>
     by_cases hlive : Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true
     · by_cases hu : r.user = c.user.name.val
-      · simp [hr, hlive, hu, hp, Except.map] at h
+      · simp [hr, hlive, hu, Except.map] at h
         exact ⟨h.symm, r, rfl, hu, hlive⟩
-      · simp [hr, hlive, hu, hp, Except.map] at h
-    · simp [hr, hlive, hp, Except.map] at h
+      · simp [hr, hlive, hu, Except.map] at h
+    · simp [hr, hlive, Except.map] at h
 
 private theorem browserAuth_resolve (s : Web.Settings) :
     (Web.browserAuth s).resolve =
@@ -264,11 +264,10 @@ private theorem browser_scheme_alike (s : Web.Settings)
 private theorem browser_extract_at (s : Web.Settings) {req : Http.Request}
     {raw : AuthenticatedAs Web.SessionCred} (h : (Web.browserAuth s).extract req = some raw) :
     raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) := by
-  unfold AuthScheme.extract at h
-  simp only [Web.browserAuth, Option.map_eq_some_iff] at h
-  obtain ⟨v, hv, rfl⟩ := h
+  obtain ⟨v, hv, hu, -⟩ := AuthScheme.extract_eq_some _ _ h
+  simp only [Web.browserAuth, Option.map_eq_some_iff] at hv
   obtain ⟨c, _, rfl⟩ := hv
-  rfl
+  rw [hu]
 
 /-- **A session logged out lets no one in (`Rookery.Web.browser_session_open`).** Whoever the
 browser's scheme lets in on any route, by a store that may fail or not answer a read
@@ -285,14 +284,11 @@ theorem browser_session_open (s : Web.Settings)
       raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) ∧
       ∃ r, lb.db.sessions.get me.user.session.val = some r ∧ r.user = me.user.name.val ∧
         Auth.Rows.Sessions.SessionRow.live s.config.sessions r (max raw.user.at_s r.used_s) = true := by
-  simp only [AuthScheme.admittedBy, browserAuth_resolve] at h
+  rw [AuthScheme.admittedBy_db (browserAuth_resolve s)] at h
   obtain ⟨raw, hraw, hres⟩ := Option.bind_eq_some_iff.mp h
   refine ⟨raw, hraw, ?_⟩
-  unfold AuthenticatedAs.resolved at hres
-  split at hres
-  · rename_i u hok
-    cases hres
-    have hq := faults.ok hok
+  obtain ⟨u, hok, rfl⟩ := (AuthenticatedAs.resolved_eq_some _ _ _).mp hres
+  · have hq := faults.ok hok
     rw [DbM.runQuery_mapError] at hq
     cases hq' : (Web.sessionUserQuery s.config raw.user).runQuery lb.moment lb.db with
     | error e => exact e.elim
@@ -301,7 +297,6 @@ theorem browser_session_open (s : Web.Settings)
       cases hq
       obtain ⟨rfl, hopen⟩ := sessionUserQuery_ok s.config raw.user hq'
       exact ⟨rfl, browser_extract_at s hraw, hopen⟩
-  · cases hres
 
 /-- Whoever the browser's scheme lets in is the member and the session the request's cookie
 names. -/
@@ -548,7 +543,7 @@ theorem router_405_on_wrong_method (s : Web.Settings) (req : Request)
   refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- **A member's home page shows their timeline, live**: run in `Loopback` on any database, the
 home page of a request a session let in, when `watchTimelineQuery` answers that session's
@@ -565,7 +560,7 @@ theorem home_shows (db : RookeryDb) (r : BrowserIn Unit (Option TimelineCursor) 
           r.flash ((olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)))).body := by
   intro lb posts hq
   simp only [home, hme, lb, HandlerM.run_liveTotal, Loopback.runProgram_watch,
-    Loopback.answer, Loopback.ofSchema, Db.DbM.runQuery_mapError] at hq ⊢
-  simp [hq, Except.mapError, Loopback.evalOffload, Except.map]
+    Loopback.answer_watch, Loopback.ofSchema_runQuery, Loopback.ofSchema_db, Db.DbM.runQuery_mapError] at hq ⊢
+  simp [hq, Except.mapError, Except.map]
 
 end Rookery.Web

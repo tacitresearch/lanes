@@ -196,7 +196,7 @@ theorem charged_at_most_once (config : Config) (skew : Nat)
       ∀ order, (payments s order).length ≤ 1 := by
   have hinv : (machine config.send skew offer).toSpec.Invariant (Inv config skew) := by
     refine Model.Spec.Invariant.of_inductive (fun s hs => ?_) fun s l s' h htr => ?_
-    · obtain rfl : s = {} := by simpa [Machine.toSpec, machine] using hs
+    · obtain rfl : s = {} := by simpa [machine] using hs
       exact inv_init config skew
     · obtain ⟨l', -, hl'⟩ := List.mem_filterMap.mp htr
       obtain ⟨s'', hstep, heq⟩ := Option.map_eq_some_iff.mp hl'

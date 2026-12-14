@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Commits
 
 /-! What a command of rookery's that draws an id commits, on any database (`DbM.wpTotalFresh`). -/
@@ -133,7 +134,7 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : Name) (m : Moment) {d
           (db.sessions.countWhere (fun s => s.user == n.val) < config.maxSessions → closed = []) ∧
           db' = { db with sessions := closeAll closed (db.sessions.upsert sid.val
             { id := sid.val, user := n.val, started_s := at_s, used_s := at_s }) }) m db := by
-  unfold openSessionTxn Auth.Rows.Sessions.ofUser
+  unfold openSessionTxn
   db_wp
   intro id hnone
   simp only [TableMap.insert_of_get_none hnone, Bool.not_true, Bool.false_eq_true, false_imp_iff, not_false_eq_true, true_imp_iff,

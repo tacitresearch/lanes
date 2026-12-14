@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Checked
 import Proofs.Web
 

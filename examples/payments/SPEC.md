@@ -504,7 +504,7 @@ Commands (the top-level write transactions):
     { key := __src.key, requestHash := __src.requestHash,
       answer := Shop.placed.payload.encode Shop.Placed.refused, created_at_ms := __src.created_at_ms }
   ```
-- `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request.
+- `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request. Each command is named, with no default, so a command added later is classified when it is written.
   ```lean
   fun config req x x_1 ↦
     match x, x_1 with

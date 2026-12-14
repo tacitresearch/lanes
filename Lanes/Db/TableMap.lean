@@ -673,6 +673,14 @@ theorem size_upsert_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) 
     (m.upsert k v).size ≤ m.size + 1 := by
   simpa [upsert, size, delete] using List.length_filter_le _ m.entries
 
+/-- An upsert under a key the table holds adds no row. -/
+theorem size_upsert_of_contains [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
+    (h : m.contains k = true) (v : V) : (m.upsert k v).size ≤ m.size := by
+  have hlt := size_delete_lt h
+  have : (m.upsert k v).size = (m.delete k).size + 1 := by
+    simp [upsert, size]
+  omega
+
 theorem existsWhere_eq_not_isEmpty_filter (m : TableMap K V) (p : V → Bool) :
     m.existsWhere p = !(m.filter p).isEmpty := by
   unfold existsWhere filter
@@ -734,6 +742,27 @@ theorem insert_of_get_none [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
 theorem insert_of_get_some [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {r : V}
     (h : m.get k = some r) (v : V) : m.insert k v = (false, m) := by
   simp [insert, contains, h]
+
+/-- An upsert's entries: the new one first, then the rest without the key. -/
+theorem entries_upsert [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) :
+    (m.upsert k v).entries = (k, v) :: (m.delete k).entries := rfl
+
+/-- An insert at a key the table holds changes nothing; at another it is an upsert. -/
+theorem insert_eq [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) :
+    m.insert k v = if m.contains k then (false, m) else (true, m.upsert k v) := rfl
+
+/-- An update of a stored row is the upsert of its changed value, reporting it. -/
+theorem updateReturning_of_get_some [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {v : V}
+    (h : m.get k = some v) (f : V → V) : m.updateReturning k f = (some (f v), m.upsert k (f v)) := by
+  simp [updateReturning, h]
+
+theorem update_of_get_some [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {v : V}
+    (h : m.get k = some v) (f : V → V) : m.update k f = (true, m.upsert k (f v)) := by
+  simp [update, updateReturning_of_get_some h]
+
+/-- What `deleteWhere` keeps: the entries `p` rejects. -/
+theorem entries_deleteWhere (m : TableMap K V) (p : V → Bool) :
+    (m.deleteWhere p).2.entries = m.entries.filter (fun kv => !(p kv.2)) := rfl
 
 /-- The rows a filter keeps are the stored rows that pass it. -/
 theorem mem_filter [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool} {v : V} :

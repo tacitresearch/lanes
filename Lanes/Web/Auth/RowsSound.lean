@@ -338,6 +338,17 @@ theorem holder_runQuery_congr {S E : Type} [DbState S] (cfg : Config)
       (holder (eff := .read) (E := E) cfg ref id now_s).runQuery m db₂ :=
   DbM.bind_runQuery_congr (TableRef.get_congr ref id m h) fun r _ => by cases r <;> rfl
 
+/-- Whom a session's row holds: its user while the row is live at the later of `now_s` and its
+last use, and no one when there is no row or it is not live. -/
+theorem holder_runQuery {S E : Type} [DbState S] (cfg : Config)
+    (ref : TableRef S Int64 SessionRow) (id now_s : Int64) (m : Moment) (db : S) :
+    (holder (eff := .read) (E := E) cfg ref id now_s).runQuery m db =
+      .ok (((ref.getMap db).get id).bind fun r =>
+        if SessionRow.live cfg r (max now_s r.used_s) then some r.user else none) := by
+  unfold holder
+  rw [DbM.runQuery_bind, TableRef.get_runQuery]
+  cases (ref.getMap db).get id <;> rfl
+
 theorem wp_ofUser {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S Int64 SessionRow)
     (user : String) (limit : Nat)
     (hget : ∀ s, (ref.codec.toRow s).getD 1 .null = .text s.user := by intro s; rfl)
@@ -349,6 +360,9 @@ theorem wp_ofUser {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S Int6
       post ((ref.getMap db).scanInOrder ((colUser hget hset hvalid).eq user).eval
         (OrderBy.pk (t := ref.codec)).before limit) db :=
   TableRef.wp_scanWhere _ _ _ _ _ _ _
+
+-- `ofUser` is the scan it names: `db_wp` reads it through the scan's lemmas.
+attribute [db_wp_simps] ofUser
 
 /-- **A closed session is refused (`DbM`).** After `close ref id` commits, `accepts` and
 `holder` both return `none` for `id` at any timestamp `now_s` and leave `db'` untouched. -/

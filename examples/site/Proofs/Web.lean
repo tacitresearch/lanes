@@ -30,7 +30,7 @@ theorem router_enforces_csrf (s : Settings) (req : Request)
   subst hsub
   rw [Router.normalizeReq_strict (router s) req] at hm ⊢
   exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
+    (AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
 
 /-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
 request whose path some route serves, but by none of the request's method, is answered `405` at
@@ -42,7 +42,7 @@ theorem router_405_on_wrong_method (s : Settings) (req : Request)
   refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
     (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router, Cors.applyOpt]
+  simp [router]
 
 /-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
 `prefs`. -/

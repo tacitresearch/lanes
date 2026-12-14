@@ -23,8 +23,10 @@ theorem add_one_within {v : Int64} {limit : Limit} (h0 : 0 ≤ v) (hlt : v < lim
 theorem cmd_preserves (config : Config) :
     CmdPreserves (cmdHandler config).run (Within config.limit) := by
   intro _ cmd m db hinv
-  cases cmd
-  unfold cmdHandler increment readCount
+  cases cmd <;> unfold cmdHandler
+  -- A command that reads and writes nothing keeps every count as it found it.
+  all_goals try (db_wp; exact hinv)
+  unfold increment readCount
   db_wp
   intro hlt
   -- The count read is from zero: `0` when none is stored, else by `hinv`.

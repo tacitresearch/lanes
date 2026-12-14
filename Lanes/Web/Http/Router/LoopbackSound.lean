@@ -44,11 +44,55 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {α
 @[simp] theorem runProgram_offload (op : OffloadOp β) (k : β → RouteM.Of S E Cmd C A α) :
     lb.runProgram (.offload op k) = (lb.evalOffload op).1.runProgram (k (lb.evalOffload op).2) := rfl
 
+@[simp] theorem answer_query (q : Db.QueryM S E β) :
+    lb.answer (.query q) = (lb, lb.runQuery lb.moment lb.db q) := rfl
+
+@[simp] theorem answer_watch (q : Db.QueryM S E β) :
+    lb.answer (.watch q) = (lb, match lb.runQuery lb.moment lb.db q with
+      | .ok a => .ok (a, Db.Version.ofCount lb.commits, [])
+      | .aborted e => .aborted e
+      | .failed why => .failed why
+      | .unknown why => .unknown why) := by
+  simp only [answer]; split <;> simp_all
+
+@[simp] theorem answer_call (req : C) (deadline_ms : Nat) :
+    lb.answer (.call req deadline_ms) =
+      ({ lb with nextCall := lb.nextCall + 1 }, lb.runCall lb.nextCall req deadline_ms) := rfl
+
+@[simp] theorem answer_offload (op : OffloadOp β) : lb.answer (.offload op) = lb.evalOffload op := rfl
+
+@[simp] theorem evalOffload_liveToken (route : String) (v : Db.Version) (spans : List Db.Span) :
+    lb.evalOffload (.liveToken route v spans) = (lb, lb.mint route v spans) := rfl
+
+@[simp] theorem evalOffload_randomBytes (n : Nat) :
+    lb.evalOffload (.randomBytes n) =
+      ({ lb with rngCounter := lb.rngCounter + 1 }, OffloadOp.seededBytes lb.rngCounter n) := rfl
+
+@[simp] theorem evalOffload_compute (f : Unit → β) : lb.evalOffload (.compute f) = (lb, f ()) := rfl
+
 @[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteM.Of S E Cmd C A α) :
     lb.runProgram (p.map f) = ((lb.runProgram p).1, f (lb.runProgram p).2) := by
   induction p generalizing lb with
   | done => rfl
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih => exact ih _ _
+
+section OfSchema
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+  (router : Router S E Cmd C A) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
+  (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A)
+
+@[simp] theorem ofSchema_db : (ofSchema router runCmd init runCall).db = init := rfl
+@[simp] theorem ofSchema_router : (ofSchema router runCmd init runCall).router = router := rfl
+@[simp] theorem ofSchema_runCall : (ofSchema router runCmd init runCall).runCall = runCall := rfl
+
+/-- A query in `ofSchema` is its run on the database: its value, or its abort. -/
+@[simp] theorem ofSchema_runQuery {β : Type} (m : Moment) (db : S) (q : Db.QueryM S E β) :
+    (ofSchema router runCmd init runCall).runQuery m db q =
+      match q.runQuery m db with
+      | .ok a => .ok a
+      | .error e => .aborted e := rfl
+
+end OfSchema
 
 end Loopback
 

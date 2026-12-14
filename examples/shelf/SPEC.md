@@ -335,7 +335,7 @@ Commands (the top-level write transactions):
   ```
 
 ## 5. The propositions those statements name
-- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one.
+- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one. Each command is named, with no default, so one added later is classified when it is written.
   ```lean
   fun {R} x x_1 ↦
     match R, x, x_1 with
