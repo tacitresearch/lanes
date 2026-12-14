@@ -27,17 +27,26 @@ def Layout (title : String) (children : List Html) : Html :=
 def Error (text : String) : Html :=
   <span class="error">{text}</span>
 
+/-- The page's notice, which a screen reader reads out when it changes. -/
+def noticeId : Html.Id := .lit "notice"
+
+/-- The timeline: the live region of the home page. -/
+def timelineId : Html.Id := .lit "timeline"
+
+/-- The post with the key `id`: `post-<id>`. -/
+def postId (id : Int64) : Html.Id := (Html.Id.lit "post").index id.toInt
+
 def Notice (text? : Option String) : Html :=
   match text? with
   | none => Html.empty
-  | some msg => <p id="notice" role="status">{msg}</p>
+  | some msg => <p id={noticeId} role="status">{msg}</p>
 
 def LoginPage (notice : Option Html := none) (csrf : Form.Csrf := .originOnly) : Html :=
   Layout "Log in" [
     <main class="entry">
       <h1>"rookery"</h1>
       <p class="lede">"Short posts, by people and their bots."</p>
-      <p id="notice" role="status">{notice}</p>
+      <p id={noticeId} role="status">{notice}</p>
       <Form route={Routes.logIn} csrf={csrf}>
         <h2>"Log in"</h2>
         <label>"Name" <input name="name" autocomplete="username" required/></label>
@@ -80,7 +89,7 @@ def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
   else
     <div class="feed">
       {posts.map fun q =>
-        <article id={s!"post-{q.id.toInt}"}>
+        <article id={postId q.id}>
           <Avatar name={q.author}/>
           <div class="post">
             <a class="author" href={profileLink q.author}>{q.author}</a>
@@ -129,7 +138,7 @@ def HomePage (csrf : Form.Csrf) (name : Name) (posts : List Post) (live : LiveTo
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
         <button type="submit">"Post"</button>
       </Form>
-      <Live of={live} id="timeline">
+      <Live of={live} id={timelineId}>
         {TimelineFeed posts { csrf, name := name.val } older}
       </Live>
     </main>,
