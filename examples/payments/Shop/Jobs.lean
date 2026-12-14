@@ -75,7 +75,7 @@ def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
   match a with
   | .made intent _ => do
     match ← ShopDb.ordersRef.get j.work.order with
-    | some o => ShopDb.ordersRef.replace_ { o with intent }
+    | some o => ShopDb.ordersRef.replace_ { o with stripeChargeId := some intent }
     | none => pure ()
   | .refused _ _ | .rejected _ _ | .uncertain _ _ => pure ()
 

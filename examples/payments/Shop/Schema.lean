@@ -54,7 +54,9 @@ lanes_data structure Order where
   id : OrderId
   amount : Amount
   status : Status
-  intent : Option Stripe.IntentId := none
+  /-- The PaymentIntent Stripe made for the order's charge, once Stripe answered or a webhook
+  named it. -/
+  stripeChargeId : Option Stripe.IntentId := none
   deriving DecidableEq, Repr, Hashable
   table orders key id
 

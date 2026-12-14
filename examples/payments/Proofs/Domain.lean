@@ -156,7 +156,7 @@ theorem onChargeAnswered_saves (j : Job Charge) (intent : Stripe.IntentId) (st :
     (v : Verdict) {m : Moment} {db : ShopDb} {o : Order}
     (hget : db.orders.get j.work.order = some o) (hid : o.id = j.work.order) :
     (onChargeAnswered j (.made intent st) v).wpTotal (fun _ db' =>
-      db'.orders.get j.work.order = some { o with intent := some intent } ∧
+      db'.orders.get j.work.order = some { o with stripeChargeId := some intent } ∧
       (∀ k, k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
       db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   unfold onChargeAnswered
@@ -176,11 +176,11 @@ theorem webhookTxn_pays (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
     (hunpaid : o.status ≠ .paid) :
     (webhookTxn w).wpTotal (fun _ db' =>
       db'.orders.get w.charge.order =
-        some { o with status := .paid, intent := some w.intent } ∧
+        some { o with status := .paid, stripeChargeId := some w.intent } ∧
       (∀ k, k ≠ w.charge.order → db'.orders.get k = db.orders.get k) ∧
       db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   have hsettle : settle o w.charge.amount w.status w.intent =
-      some { o with status := .paid, intent := some w.intent } := by
+      some { o with status := .paid, stripeChargeId := some w.intent } := by
     simp [settle, hamount, hstate, hunpaid]
   unfold webhookTxn
   db_wp
@@ -201,11 +201,11 @@ theorem webhookTxn_declines (w : Webhook) {m : Moment} {db : ShopDb} {o : Order}
     (hplaced : o.status = .placed) :
     (webhookTxn w).wpTotal (fun _ db' =>
       db'.orders.get w.charge.order =
-        some { o with status := .declined, intent := some w.intent } ∧
+        some { o with status := .declined, stripeChargeId := some w.intent } ∧
       (∀ k, k ≠ w.charge.order → db'.orders.get k = db.orders.get k) ∧
       db'.charges = db.charges ∧ db'.placed = db.placed) m db := by
   have hsettle : settle o w.charge.amount w.status w.intent =
-      some { o with status := .declined, intent := some w.intent } := by
+      some { o with status := .declined, stripeChargeId := some w.intent } := by
     simp [settle, hamount, hstate, hplaced]
   unfold webhookTxn
   db_wp

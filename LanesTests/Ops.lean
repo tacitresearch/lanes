@@ -91,6 +91,7 @@ def tests : List (String × Bool) :=
     ("ops: the request of an ops path is the one the server answers it at",
       let c : OpsConfig := { readinessPath := some "/readyz" }
       (Ops.get "/readyz").path == ["readyz"] && Ops.pathText (Ops.get "/readyz").path == "/readyz"
+        && (Ops.get "readyz/").path == ["readyz"]
         && c.readinessPath == some (Ops.pathText (Ops.get "/readyz").path)),
     ("metrics: a page is rendered in the text format, escaped, as checked by hand",
       Metrics.render sample == sampleText),

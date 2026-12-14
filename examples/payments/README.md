@@ -8,7 +8,7 @@ Stripe's webhook, signed with the endpoint's secret, says its payment succeeded.
 
 ```bash
 cd examples/payments
-lake build                                              # the application, the proofs and the tests
+lake build                                              # the application and the proofs
 lake test                                               # the model checks, the proofs, and the shop over HTTP, its CLI and a worker-only replica
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # and served on PostgreSQL beside a fake Stripe
 

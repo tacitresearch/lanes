@@ -292,7 +292,9 @@ Commands (the top-level write transactions):
         Lanes.Db.DbM.wpTotal (Shop.onChargeAnswered j (Shop.Stripe.Answer.made intent st) v)
           (fun x db' ↦
             db'.orders.get j.work.order =
-                some { id := o.id, amount := o.amount, status := o.status, intent := some intent } ∧
+                some
+                  { id := o.id, amount := o.amount, status := o.status,
+                    stripeChargeId := some intent } ∧
               (∀ (k : Shop.OrderId), k ≠ j.work.order → db'.orders.get k = db.orders.get k) ∧
                 db'.charges = db.charges ∧ db'.placed = db.placed)
           m db
@@ -310,7 +312,7 @@ Commands (the top-level write transactions):
                   db'.orders.get w.charge.order =
                       some
                         { id := o.id, amount := o.amount, status := Shop.Status.paid,
-                          intent := some w.intent } ∧
+                          stripeChargeId := some w.intent } ∧
                     (∀ (k : Shop.OrderId), k ≠ w.charge.order → db'.orders.get k = db.orders.get k) ∧
                       db'.charges = db.charges ∧ db'.placed = db.placed)
                 m db
@@ -395,7 +397,7 @@ Commands (the top-level write transactions):
                   db'.orders.get w.charge.order =
                       some
                         { id := o.id, amount := o.amount, status := Shop.Status.declined,
-                          intent := some w.intent } ∧
+                          stripeChargeId := some w.intent } ∧
                     (∀ (k : Shop.OrderId), k ≠ w.charge.order → db'.orders.get k = db.orders.get k) ∧
                       db'.charges = db.charges ∧ db'.placed = db.placed)
                 m db

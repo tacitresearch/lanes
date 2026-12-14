@@ -64,7 +64,7 @@ def app (f : Scenario) :=
 def witnesses (f : Scenario) : List (Check.Property St) :=
   [ .sometimes "an order is paid" (State.paid ·),
     .sometimes "the charge is done, and its payment saved on the order" fun s =>
-      (State.jobs s).any (·.status == .done) && (State.orders s).any (·.intent.isSome) ]
+      (State.jobs s).any (·.status == .done) && (State.orders s).any (·.stripeChargeId.isSome) ]
   ++ (if f.service.crashes > 0 || f.service.callUnknowns > 0 then
     [.sometimes "a second attempt calls under the first one's key, and no second payment is made"
       fun s => s.nextCall == 2 && s.outside.slots.length == 1 && (State.resources s).length == 1]

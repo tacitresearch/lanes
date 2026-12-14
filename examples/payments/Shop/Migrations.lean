@@ -12,7 +12,7 @@ def ordersV1 : Table :=
   { name := "orders"
     columns :=
       [ { name := "id", ty := .int }, { name := "amount", ty := .int }
-      , { name := "status", ty := .text }, { name := "intent", ty := .text, nullable := true } ]
+      , { name := "status", ty := .text }, { name := "stripe_charge_id", ty := .text, nullable := true } ]
     key := 1 }
 
 /-- Day-1 `charges`, the outbox: a `Jobs.JobRow` table. -/

@@ -98,9 +98,9 @@ def settle (o : Order) (amount : Amount) (status : Stripe.Status) (intent : Stri
     Option Order :=
   if o.amount = amount then
     match status with
-    | .succeeded => if o.status = .paid then none else some { o with status := .paid, intent }
+    | .succeeded => if o.status = .paid then none else some { o with status := .paid, stripeChargeId := some intent }
     | .requiresPaymentMethod =>
-      if o.status = .placed then some { o with status := .declined, intent } else none
+      if o.status = .placed then some { o with status := .declined, stripeChargeId := some intent } else none
     | _ => none
   else none
 

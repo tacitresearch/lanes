@@ -150,7 +150,8 @@ def webhookEvent (config : Config) (request : Request) : Hook :=
   let signature := (request.header? "stripe-signature").getD ""
   if Stripe.verified config.webhookSecret config.tolerance_s (request.arrived_ms / 1000) signature
       request.body then
-    match ((request.decodeJson (α := Json)).toOption.bind Stripe.event?).bind config.hook? with
+    -- Signed, the body is Stripe's whatever a proxy made of its `Content-Type`: read as JSON.
+    match ((request.text?.bind fun s => (Json.parse s).toOption).bind Stripe.event?).bind config.hook? with
     | some w => .event w
     | none => .ignored
   else .unsigned

@@ -65,6 +65,11 @@ def webTests : List (String × Bool) :=
     let forged ← fetch (hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩))
     let late ← fetch (hook (payment 1 500 .succeeded) 1301)
     let future ← fetch (hook (payment 1 500 .succeeded) 699)
+    -- Signed 300 s after it arrived, at the edge: taken, and about another shop's payment.
+    let early ← fetch (hook (payment 1 500 .succeeded otherShop) 700)
+    -- Signed, with no `Content-Type`: Stripe's all the same.
+    let signed := hook (payment 1 500 .succeeded otherShop)
+    let bare ← fetch { signed with headers := signed.headers.filter (·.1 != "content-type") }
     let theirs ← fetch (hook (payment 1 500 .succeeded otherShop))
     let _ ← fetch (hook (payment 1 501 .succeeded))
     let unpaid ← fetch (statusRequest 1)
@@ -104,6 +109,8 @@ def webTests : List (String × Bool) :=
         says late Web.Said.unsigned 400),
       ("payments web: a webhook signed more than five minutes after it arrived is refused",
         says future Web.Said.unsigned 400),
+      ("payments web: a webhook signed five minutes after it arrived is taken", says early (.ok .ignored)),
+      ("payments web: a signed webhook without a Content-Type is read", says bare (.ok .ignored)),
       ("payments web: another shop's payment for an order of the same number is acknowledged and ignored",
         says theirs (.ok .ignored)),
       ("payments web: no refused webhook, nor one of another shop or amount, pays the order",
@@ -314,7 +321,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   -- `onChargeAnswered` saves Stripe's `pi_1` on the order, in the transaction that records the
   -- answer, before any webhook arrives.
   let saved ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
-    return ((← first.getOrder one).bind (·.intent)) == some "pi_1"
+    return ((← first.getOrder one).bind (·.stripeChargeId)) == some "pi_1"
   let waiting ← at1 (statusRequest 1)
   let told ← tell "pi_1" .succeeded
   let paid ← at1 (statusRequest 1)
@@ -449,7 +456,7 @@ def opsTests : IO (List (String × Bool)) := do
         let saved ← IO.mkRef false
         discard <| App.withStore cfg [] fun client => do
           if let .ok (some o) ← client.query (ShopDb.ordersRef.get ten) then
-            saved.set o.intent.isSome
+            saved.set o.stripeChargeId.isSome
           return 0
         saved.get
       let ops := [App.serverConfig.ops.readinessPath, App.serverConfig.ops.livenessPath,
