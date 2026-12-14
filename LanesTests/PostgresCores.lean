@@ -305,18 +305,39 @@ def pooled : IO (List (String × Bool)) := do
   let idle ← eventually (return (← db.connections) == 1)
   db.close.block
   let closedIdle := (← db.connections) == 0
-  let outPool ← Pool.new cfg { max := 1, waiting_max := 2 }
-  let out ← Database.open { pool := outPool, attempts_max := 1 }
-  let held ← IO.asTask (prio := .dedicated) (out.script (Script.statement { sql := "SELECT pg_sleep(2)::text" })).block
-  let opened ← eventually (return (← out.connections) == 1)
-  let waiter ← IO.asTask (prio := .dedicated) (out.script pid).block
-  IO.sleep 50
+  -- Close is told once the server runs the held statement and the waiter's call is on the
+  -- runner, each seen, not guessed from a sleep. The held statement, outside a transaction, may
+  -- have taken effect when its connection is closed: its call ends `unknown`, never `failed`
+  -- (`Postgres.scriptMayCommit`). The waiter never had a connection: it fails.
+  -- The sleep outlasts both waits below. The server sleeps on after the connection closes, so
+  -- the statement names this run and the observer ends it.
+  let sleep := s!"SELECT pg_sleep(30)::text || {← IO.monoNanosNow}"
+  let observer ← Database.open { pool := ← Pool.new cfg { max := 1 } }
+  let running := Script.statement
+    { sql := s!"SELECT count(*)::text FROM pg_stat_activity WHERE query = '{sleep}' AND state = 'active'" }
+  let counts ← Lanes.Db.Counts.new
+  let out ← Database.open
+    { pool := ← Pool.new cfg { max := 1, waiting_max := 2 }, attempts_max := 1, counts := some counts }
+  let held ← IO.asTask (prio := .dedicated)
+    (out.script (Script.statement { sql := sleep })).block
+  let sent ← eventually do
+    return match ← (observer.script running).block with
+      | .ok reply => (Sql.rowsOf reply).map (·.rows) == some [[some "1"]]
+      | _ => false
+  let waiter ← IO.asTask (prio := .dedicated)
+    (out.attempt (E := Empty) (.committed <$> pid) (kind := "waiter")).block
+  let waits ← eventually (return ((← counts.read).get "waiter").calls == 1)
   out.close.block
-  let failed := fun (t : Task (Except IO.Error (Outcome Empty Reply))) => do
-    return match ← IO.wait t with
-      | .ok (.failed .unavailable) => true
-      | .ok _ | .error _ => false
-  let closedOut := opened && (← failed held) && (← failed waiter) && (← out.connections) == 0
+  discard <| (observer.script (Script.statement
+    { sql := s!"SELECT pg_terminate_backend(pid)::text FROM pg_stat_activity WHERE query = '{sleep}'" })).block
+  observer.close.block
+  let heldLost := match ← IO.wait held with
+    | .ok (.unknown why) => why == Outcome.lostCommit
+    | .ok _ | .error _ => false
+  let waiterFailed := match ← IO.wait waiter with
+    | .ok (.failed .unavailable) => true
+    | .ok _ | .error _ => false
+  let closedOut := sent && waits && heldLost && waiterFailed && (← out.connections) == 0
   let both ← Database.open { pool := ← Pool.new cfg { max := 2, waiting_max := 2 } }
   let server ← Http.serve (Site.serve asksRouter (both.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
@@ -331,7 +352,7 @@ def pooled : IO (List (String × Bool)) := do
       idle && first == next),
     ("postgres pool on a server: close closes the idle connection and gives its room back",
       closedIdle),
-    ("postgres pool on a server: close fails the call holding the connection and the one waiting, and gives the room back",
+    ("postgres pool on a server: close leaves the call whose statement was sent unknown, fails the one waiting, and gives the room back",
       closedOut),
     ("postgres pool on a server: a core and the runner each call on a connection of their own",
       onCore.1 == 200 && ownEach && (onCoreAgain.toOption.map (·.1)) == some 200) ]
