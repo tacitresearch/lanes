@@ -14,8 +14,9 @@ public import Lanes.Web.Http.Router.Loopback
 /-!
 What a test over HTTP keeps writing: a server on a local port that answers a request a
 connection, for a fake of another service; and reading what came back, a page's text, a header,
-a cookie it sets, the text between two markers with HTML's escapes undone, a page's tags and the
-form it carries; and what `Loopback` and a server answer to the same requests.
+a cookie it sets, the text between two markers with HTML's escapes undone; and what `Loopback`
+and a server answer to the same requests. A page's elements and forms are read with
+`Testing.page` (`Page.byId`, `Page.formFor?`, `Page.elements`), not by scanning its text.
 -/
 
 @[expose] public section

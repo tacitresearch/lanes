@@ -18,16 +18,18 @@ def bob : Name := ⟨"bob", rfl⟩
 def hi : Body := ⟨"hi", rfl⟩
 def yo : Body := ⟨"yo", rfl⟩
 
-/-- `db` once `t` commits on it, its ids drawn from `firstId` up, or the abort that stopped it. -/
+/-- What `t` answers and `db` once it commits on it, its ids drawn from `firstId` up, or the
+abort that stopped it. -/
 def seed? {α : Type} (t : TxnM RookeryDb RookeryError α) (db : RookeryDb := RookeryDb.empty)
-    (firstId : Nat := 0) : Except RookeryError RookeryDb :=
-  (t.run {} (fun i => Int64.ofNat i) firstId db).map (·.2.1)
+    (firstId : Nat := 0) : Except RookeryError (α × RookeryDb) :=
+  (t.run {} (fun i => Int64.ofNat i) firstId db).map fun (a, db', _) => (a, db')
 
 /-- `seed?`'s database, or `db` as it was when `t` aborts. A fixture built with it has a test
-that it committed (`RouterTests.fixtures`), so an abort fails the run. -/
+that it committed what it was meant to (`RouterTests.fixtures`), so an abort, or a refusal that
+commits nothing, fails the run. -/
 def seed {α : Type} (t : TxnM RookeryDb RookeryError α) (db : RookeryDb := RookeryDb.empty)
     (firstId : Nat := 0) : RookeryDb :=
-  (seed? t db firstId).toOption.getD db
+  ((seed? t db firstId).toOption.map (·.2)).getD db
 
 /-- The page's origin in the tests. -/
 def origin : String := "http://127.0.0.1:8080"

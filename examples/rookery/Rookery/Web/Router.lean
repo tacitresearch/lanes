@@ -288,7 +288,8 @@ def logOut (r : BrowserIn Unit Unit .required) :
 def newToken (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
   (← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩) |> orAbort (errorPage r.me) fun
-    | .open .notBot => errorPage r.me ⟨422, "", "Only a bot's account takes an API token."⟩
+    | .open .notBot => errorPage r.me ⟨422, none, "Only a bot's account takes an API token."⟩
+    | .open .noSuchAccount => errorPage r.me ⟨404, none, "No such account."⟩
     | .open (.made generation) =>
       match apiToken r.env { generation, name := r.me.user.name } r.arrived_s with
       | some token =>

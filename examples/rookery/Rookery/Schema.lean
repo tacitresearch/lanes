@@ -67,12 +67,17 @@ theorem Name.slug_of_ofSlug? (s : Http.Slug) (n : Name) (h : Name.ofSlug? s = so
 /-- The most characters a post has. -/
 def Body.max : Nat := 280
 
-/-- A post's text: one to `Body.max` characters, none of them a control character (below U+0020,
-or U+007F) but a tab or a line break, `\n` or the `\r\n` a browser's text box sends. A NUL byte,
-which PostgreSQL's text refuses, is one of those. -/
+/-- Whether `cs` has no control character (below U+0020, or U+007F) but a tab or a line break:
+`\n`, or the `\r\n` a browser's text box sends. A carriage return on its own is refused. -/
+def Body.plain : List Char → Bool
+  | [] => true
+  | '\r' :: '\n' :: rest => Body.plain rest
+  | c :: rest => (c == '\n' || c == '\t' || (0x20 ≤ c.toNat && c.toNat != 0x7f)) && Body.plain rest
+
+/-- A post's text: one to `Body.max` characters, with no control character but a tab or a line
+break (`Body.plain`). A NUL byte, which PostgreSQL's text refuses, is one of those. -/
 def Body.valid (s : String) : Bool :=
-  0 < s.length && s.length ≤ Body.max && s.toList.all fun c =>
-    c == '\n' || c == '\r' || c == '\t' || (0x20 ≤ c.toNat && c.toNat != 0x7f)
+  0 < s.length && s.length ≤ Body.max && Body.plain s.toList
 
 /-- A post's text, as the posts table holds it. -/
 abbrev Body := { s : String // Body.valid s }

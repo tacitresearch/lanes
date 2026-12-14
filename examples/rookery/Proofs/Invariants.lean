@@ -99,4 +99,10 @@ theorem wp_stepOk_bind {config} {n : Name} {α β : Type}
   rw [DbM.bind_eq, DbM.wp_bind]
   exact DbM.wp_mono ht fun a db₁ h₁ => DbM.wp_mono (hf a db₁ h₁) fun _ _ h₂ => stepOk_trans h₁ h₂
 
+/-- The checks the tests run (`invariants`) are `Valid` and `LastKeys`, part by part: a part
+dropped from the list, or one more, breaks this. -/
+theorem valid_iff_invariants (db : RookeryDb) :
+    Valid config db ∧ LastKeys db ↔ ∀ i ∈ invariants config, i.holds db := by
+  simp [invariants, Valid, Bounded, and_assoc]
+
 end Rookery

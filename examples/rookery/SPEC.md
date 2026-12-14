@@ -104,7 +104,7 @@ Commands (the top-level write transactions):
         (Lanes.Http.HandlerM.answer formatError cx.request
           (Rookery.Web.logInAgainst cx name password stored)))
   ```
-- `Rookery.signUp_stores_hash`: **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id encoding, under the drawn salt, of the password the sign-up form read from the request.
+- `Rookery.signUp_stores_hash`: **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id encoding, under the drawn salt, of the request's password field as sent.
   ```lean
   ∀ {R : Type} (draws : List ByteArray)
     (cx : Rookery.Web.BrowserIn Unit Unit Lanes.Http.Access.optional)
@@ -120,9 +120,8 @@ Commands (the top-level write transactions):
               (row : Rookery.RookeryDb.membersCodec.RowType),
               db'.members.get k = some row →
                 db.members.get k = some row ∨
-                  ∃ name password kind phc,
-                    Lanes.Form.run (Rookery.Web.signUpForm cx.env.config.minPassword) cx.request =
-                        Except.ok (name, password, kind) ∧
+                  ∃ password phc,
+                    cx.request.field? "password" = some password ∧
                       cx.env.password.hash salt.val ⋯ password = some phc ∧
                         row.hash = Rookery.PasswordHash.ofPhc phc)
       ((Rookery.routes cx.env.config draws).task observe

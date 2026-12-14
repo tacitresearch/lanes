@@ -84,7 +84,8 @@ is what a test checks, with `Page.missingTargets` (below).
 `Lanes.Testing.page r fun p => …` reads the body of `r` as `Html.lex` does and nests its elements;
 a body that does not lex or nest is no page, and the check is `false`, a check that something is
 absent included. A check reads what the page means, so reordering an element's attributes or
-re-indenting breaks none:
+re-indenting breaks none. It is the one way a test reads a page's markup; there is no scanner of
+its tags beside it:
 
 ```lean
 page home fun p =>

@@ -42,11 +42,19 @@ def bodies (p : Page) : List String :=
     ((Lanes.Testing.Html.Node.elementsAll a.children).find? (·.tag == "p")).map (·.text)
 
 def fixtures : List (String × Bool) :=
-  [ ("fixtures: every seeded database commits, and the hashes are Argon2id's",
-      (seed? (signUpTxn config ann stored .person)).toOption.isSome
-        && (seed? (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 ann.val 1000)
-          (seed (signUpTxn config ann stored .person))).toOption.isSome
-        && (seed? (signUpTxn config bob stored .bot) seededDb).toOption.isSome
+  let signedUp (db : RookeryDb) (n : Name) (hash : PasswordHash) (kind : Kind) :=
+    match seed? (signUpTxn config n hash kind) db with
+    | .ok (.signedUp, db') => (db'.members.get n).any fun m => m.hash == hash && m.kind == kind
+    | _ => false
+  [ ("fixtures: every seeded database commits what it is meant to, and the hashes are Argon2id's",
+      signedUp RookeryDb.empty ann stored .person
+        && signedUp RookeryDb.empty ann storedOther .person
+        && signedUp seededDb bob stored .bot
+        && (seededDb.sessions.get 7).any (·.user == ann.val)
+        && (match seed? (newTokenTxn config 1000 bob 8) (seed (Auth.Rows.Sessions.create
+              (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000) (seed (signUpTxn config bob stored .bot) seededDb)) with
+          | .ok (.open (.made 1), db) => (db.members.get bob).any (·.token == some 1)
+          | _ => false)
         && (settings.password.hash salt salt_size "longenough").isSome) ]
 
 def migrations : List (String × Bool) :=
@@ -63,6 +71,7 @@ def posting : List (String × Bool) :=
     let after ← fetch (annPage Routes.home () none)
     let long ← fetch (asAnn Routes.post [("body", String.ofList (List.replicate 281 'a'))])
     let control ← fetch (asAnn Routes.post [("body", "a\x00b")])
+    let loneCr ← fetch (asAnn Routes.post [("body", "a\rb")])
     let lines ← fetch (asAnn Routes.post [("body", "line one\r\n\tline two")])
     let db ← peek (·.db)
     return [
@@ -78,8 +87,8 @@ def posting : List (String × Bool) :=
       ("loopback: a post over 280 characters is shown again (422), why beside its text, and not stored",
         long.status == 422
           && (page long fun p => errorOf p Routes.post == some "A post is at most 280 characters.")),
-      ("loopback: a post with a NUL byte is refused (422), why beside its text",
-        control.status == 422
+      ("loopback: a post with a NUL byte, or a carriage return not before a line feed, is refused (422), why beside its text",
+        control.status == 422 && loneCr.status == 422
           && (page control fun p =>
             errorOf p Routes.post == some "A post has no control characters but tabs and line breaks.")),
       ("loopback: a post of lines as a browser's text box sends them (CRLF), and a tab, is stored as sent",
@@ -198,8 +207,7 @@ def personToken : List (String × Bool) :=
 /-- What is refused before the database: a forged or replaced credential, a cross-origin form, a
 form token of another session, a body that is not JSON, a wrong method. -/
 def refusals : List (String × Bool) :=
-  let lb := mkLoopback (seed (newTokenTxn config 1000 ann 7)
-    (seed (signUpTxn config bob stored .bot) seededDb))
+  let lb := mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)
   let bobSession := seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000)
     (seed (signUpTxn config bob stored .bot) seededDb)
   let lbBot := mkLoopback (seed (newTokenTxn config 1000 bob 8) bobSession)

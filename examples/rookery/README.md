@@ -49,7 +49,7 @@ A bot is an account signed up as one ("This account is a bot"); once its owner h
 as it and pressed "New token" on its home page, it posts with that token. A person's account has
 no token. Each change has its own body: `{seq, text}` to post, `{seq, id}` to delete,
 `{seq, name}` to follow or unfollow. A post's text is 1 to 280 characters, with no control
-characters but tabs and line breaks.
+characters but tabs and line breaks (`\n`, or `\r\n`).
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

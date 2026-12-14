@@ -85,6 +85,9 @@ inductive TokenReply where
   | made (generation : Int64)
   /-- A person's account takes no token: only a bot's does. -/
   | notBot
+  /-- The session's account is not stored. No command removes an account, so an open session's
+  is always there; this answers the case rather than leaving it to a catch-all. -/
+  | noSuchAccount
   deriving DecidableEq, Repr
 
 /-- Where a page of a feed starts: below the post at `before_s` numbered `before_id`, the last of

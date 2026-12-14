@@ -98,8 +98,7 @@ def newTokenTxn (at_s : Int64) (n : Name) (sid : Int64) :
         RookeryDb.membersRef.replace_ { m with token := some next }
         return .made next
       | .person => return .notBot
-    -- An open session is of a stored account: no command removes one.
-    | none => return .notBot
+    | none => return .noSuchAccount
 
 /-- Post `body` as `n` at `at_s` under a drawn id, counted in `n`'s window (`Window.step`). -/
 def postTxn (at_s : Int64) (n : Name) (body : Body) : TxnM RookeryDb RookeryError ActReply := do

@@ -63,17 +63,41 @@ theorem check_stored (s : Web.Settings) (salt : ByteArray) (h : salt.size = 16) 
       obtain ⟨-, phc, hh, henc⟩ := hright
       exact ⟨phc, hh, henc.symm⟩
 
+/-- A sign-up the form lets through has the password the request's field holds, as typed. -/
+private theorem signUpForm_password {minPassword : Nat} {req : Http.Request}
+    {name : Name} {password : String} {kind : Kind}
+    (hp : Form.run (Web.signUpForm minPassword) req = .ok (name, password, kind)) :
+    req.field? "password" = some password := by
+  have hsome : ((Web.signUpForm minPassword).run (Form.Data.ofRequest req)).1 =
+      some (name, password, kind) := Form.runData_ok_some hp
+  dsimp [Web.signUpForm, Web.nameField, Form.parseRaw, Form.present, Form.check, Form.checkbox,
+    Bind.bind, Pure.pure] at hsome
+  cases hn : (Form.Data.ofRequest req).values.lookup "name" with
+  | none => simp [hn] at hsome
+  | some s =>
+    by_cases he : s.isEmpty = true
+    · simp [hn, he] at hsome
+    · cases hpn : Except.mapError Web.NameError.message (Name.parse s) with
+      | error why => simp [hn, he, hpn] at hsome
+      | ok a =>
+        simp only [hn, he, hpn, Bool.false_eq_true, ↓reduceIte] at hsome
+        cases hf : (Form.Data.ofRequest req).values.lookup "password" with
+        | none => simp [hf] at hsome
+        | some p =>
+          rw [← Form.Data.lookup_ofRequest, hf]
+          simp only [hf] at hsome
+          split at hsome <;> simp_all
+
 /-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the
 endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id
-encoding, under the drawn salt, of the password the sign-up form read from the request. -/
+encoding, under the drawn salt, of the request's password field as sent. -/
 theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
     (cx : Web.BrowserIn Unit Unit .optional) (observe : Http.Response → R)
     (formatError : Http.Request → Nat → String → Http.Response) :
     let salt := (Service.Routes.drawNext 16 draws).1
     Service.NoCalls (fun {_} t => ∀ m ids i db r db' i', t.run m ids i db = .ok (r, db', i') →
         ∀ k row, db'.members.get k = some row → db.members.get k = some row ∨
-          ∃ name password kind phc,
-            Form.run (Web.signUpForm cx.env.config.minPassword) cx.request = .ok (name, password, kind) ∧
+          ∃ password phc, cx.request.field? "password" = some password ∧
             cx.env.password.hash salt.val salt.property password = some phc ∧
             row.hash = PasswordHash.ofPhc phc)
       ((routes cx.env.config draws).task observe
@@ -98,7 +122,7 @@ theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
         Service.NoCalls.txn_iff]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => ?_⟩
       · refine (signUp_hash cx.env.config name (PasswordHash.ofPhc phc) _ m ids i i' hrun k row hget).imp_right ?_
-        exact fun hrow => ⟨name, password, kind, phc, rfl, hh, hrow⟩
+        exact fun hrow => ⟨password, phc, signUpForm_password hp, hh, hrow⟩
       · rcases o with reply | e | _ | _
         all_goals (try cases reply)
         all_goals (try cases e)
