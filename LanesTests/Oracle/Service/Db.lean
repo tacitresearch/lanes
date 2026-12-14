@@ -611,8 +611,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
     ("typed store dbm oracle: 1-RTT both read ops (= ANY, count, exists, sum, tuple keyset) match DbM.runViaSql",
       readMatch) ]
 
-def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
-  let cfg := LanesTests.PostgresLive.config host tcpPort "lanes_trust" none
+def run (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool) × List Json) := do
   let checks := (← migrated cfg) ++ (← ids cfg) ++ (← dbmParity cfg)
   let errors ← reset cfg
   unless errors.isEmpty do
@@ -659,7 +658,7 @@ def oracle : Oracle where
   name := "db"
   reference := "postgres"
   envVar := "LANES_POSTGRES"
-  live := run
+  live spec := postgres spec run
   replay := replay
 
 end LanesTests.Oracle.Service.Typed

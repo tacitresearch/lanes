@@ -31,6 +31,8 @@ Every service rests on four pure abstractions: (1) bidirectional `Http.Route` va
    slice, pipelining `DbM.both` in 1 RTT and retrying serialization conflicts at the same `Moment`.
 7. **Outcome & deadline (`Db.Outcome`, `Http.Gate.Pending.receive` / `expire`):** `.failed` and
    `.aborted` did nothing (`503` / domain response), whereas `.unknown` may have committed (`504`).
+   A handler (`Http.HandlerM`) tracks its steps' effects: once a command committed or may have, or
+   an outside call was made, a later fault is answered `504`, never a `503` that says a retry is safe.
    If the deadline expired first, the gate already answered `504`, cancels in-flight work, and drops
    the late reply.
 
