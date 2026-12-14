@@ -1273,9 +1273,34 @@ theorem stripPrefix_of_matchesReq {e : Endpoint S E Cmd U Env C A} {req : Reques
   | none => simp [hs] at h
   | some _ => rfl
 
+/-- **A mounted endpoint issues the commands of its handler and no other**, the handler run on
+the request's own context: when the handler's program holds `Allowed` as run under `sub`'s
+prefix, on the `Ctx` `sub`'s scheme makes of the request (`AuthScheme.context`: its request, the
+time it arrived), as whoever the scheme authenticates the request as, so does what the mounted
+endpoint runs. For a guard the handler checks on the request itself, as a signature. -/
+theorem mountEndpoint_commandsHold_ctx (e : Endpoint S E Cmd U Env C A)
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
+    {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hrun : (sub.mountEndpoint e).run cfg r = some eff)
+    (hfn : ∀ rest fn auth',
+      Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
+      (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
+      e.match? { r with path := rest } = some fn →
+      RouteM.CommandsHold Allowed (fn sub.formatError (sub.auth.context cfg r sub.env) auth')) :
+    RouteM.CommandsHold Allowed eff := by
+  unfold SubRouter.mountEndpoint at hrun
+  simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
+  obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
+  exact RouteM.CommandsHold.mapResponse _
+    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ => by
+      split
+      · trivial
+      · exact hfn rest fn auth' hstrip hdb hm)
+
 /-- **A mounted endpoint issues the commands of its handler and no other**: when the handler's
 program holds `Allowed` as run under `sub`'s prefix as whoever `sub`'s scheme authenticates the
-request as, so does what the mounted endpoint runs. -/
+request as, on any context, so does what the mounted endpoint runs
+(`mountEndpoint_commandsHold_ctx`, which gives the handler the request's own context). -/
 theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
     {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
@@ -1285,15 +1310,8 @@ theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
       (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
       e.match? { r with path := rest } = some fn →
       RouteM.CommandsHold Allowed (fn sub.formatError ctx auth')) :
-    RouteM.CommandsHold Allowed eff := by
-  unfold SubRouter.mountEndpoint at hrun
-  simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
-  obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
-  exact RouteM.CommandsHold.mapResponse _
-    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ => by
-      split
-      · trivial
-      · exact hfn rest fn _ auth' hstrip hdb hm)
+    RouteM.CommandsHold Allowed eff :=
+  mountEndpoint_commandsHold_ctx sub e Allowed hrun fun rest fn auth' => hfn rest fn _ auth'
 
 /-- A mounted endpoint of `sub` verifies a request's credentials with `sub`'s scheme. -/
 @[simp] theorem verifyOk_mountEndpoint (e : Endpoint S E Cmd U Env C A) :

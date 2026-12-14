@@ -53,7 +53,10 @@ def appConfig (s : Setup) (secrets : Secrets) (stores : List (App.LinkedStore Ro
   { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config, stores
     env := some s.env
     router := fun origin => Web.router (settings s secrets origin)
-    options := fun ctx base => routerOptions (settings s secrets ctx.origin) base }
+    -- Its options are the live updates' alone, which a worker-only replica (no origin) has not.
+    options := fun ctx base => match ctx.origin with
+      | some origin => routerOptions (settings s secrets origin) base
+      | none => base }
 
 /-- The secrets for the store `args` choose among `stores`: those given, and for the store in
 memory one made at this start for each not given, said on stderr. -/
