@@ -154,7 +154,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
     rw [MountedEndpoint.matchesReq_eq_false_of_disjoint (List.all_eq_true.mp hout _
       ((SubRouter.mem_mount _ _).mpr ⟨e, he, rfl⟩)) hunder] at hm
     cases hm
-  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb hm => ?_
+  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb _ hm => ?_
     rw [(hdb rfl).trans hrauth]
     exact api_handlers_as_caller config s a e he _ fn ctx hm
 

@@ -60,7 +60,7 @@ theorem commands_as_caller (s : Settings) (signIn : OAuth.SignIn.Config) (config
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
   rcases hsub with rfl | rfl <;> obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep <;>
     intro hrun
-  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb hm => ?_
+  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb _ hm => ?_
     rw [(hdb rfl).trans hrauth]
     exact handlers_as_caller s config a e he _ fn ctx hm
   · -- No route of the sign-in lives outside `Routes.signInAt`.
