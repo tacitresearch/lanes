@@ -110,14 +110,17 @@ def ofText (path : List String) (text : String)
     (cacheControl : String := "public, max-age=3600") : Asset :=
   ofBytes path text.toUTF8 contentType cacheControl
 
-/-- Rewrite the asset's last path segment to include a short SHA-256 content hash before its
-extension (`style.css` → `style.<hash>.css`, `foo` → `foo.<hash>`) and mark it immutable
-(`public, max-age=31536000, immutable`). Because the URL changes whenever `body` changes,
-browsers and CDNs can cache the response indefinitely without stale-asset hazards. -/
+/-- Mark an asset as immutable (`public, max-age=31536000, immutable`). Use directly only when
+the path is already externally versioned or fingerprinted; otherwise prefer `Asset.fingerprinted`. -/
+def immutable (a : Asset) : Asset :=
+  { a with cacheControl := immutableCacheControl }
+
+/-- Rewrite the asset's last path segment to include a 16-hex-char (64-bit) truncated SHA-256
+prefix of `body` before its extension (`style.css` → `style.<hash>.css`, `foo` → `foo.<hash>`)
+and mark it immutable via `Asset.immutable`. Distinct bodies produce distinct URLs modulo 64-bit
+SHA-256 prefix collision, so browsers and CDNs can cache the response indefinitely. -/
 def fingerprinted (a : Asset) : Asset :=
-  { a with
-    path := fingerprintPath a.path (fingerprintOf a.body)
-    cacheControl := immutableCacheControl }
+  { a.immutable with path := fingerprintPath a.path (fingerprintOf a.body) }
 
 /-- Set `Last-Modified` from a `Civil.DateTime`. -/
 def withLastModified (a : Asset) (dt : Civil.DateTime) : Asset :=
@@ -399,7 +402,8 @@ theorem Asset.fingerprinted_serves_url (a : Asset) (request : Request)
   · simp [serve, hget, hpath]
   · cases hlm : a.lastModified_s <;>
       simp [respond, respond.fullOrRange, selectRepresentation, hinm, hims, hrange, henc, hlm,
-        Response.header?, headerValue?, Asset.fingerprinted, toLower_eq_toLower_iff]
+        Response.header?, headerValue?, Asset.fingerprinted, Asset.immutable,
+        toLower_eq_toLower_iff]
 
 /-- Serving a fingerprinted asset at its own `path` with a matching `If-None-Match` ETag returns
 `304` with an empty body and immutable `Cache-Control`. -/
@@ -414,6 +418,6 @@ theorem Asset.fingerprinted_not_modified (a : Asset) (request : Request)
   refine ⟨respond a.fingerprinted request, ?_, ?_⟩
   · simp [serve, hget, hpath]
   · simp [respond, hinm, matchesEtag, Response.header?, headerValue?, Asset.fingerprinted,
-      toLower_eq_toLower_iff]
+      Asset.immutable, toLower_eq_toLower_iff]
 
 end Lanes.Http.Static
