@@ -49,7 +49,8 @@ def SayForm (data : Form.Data := .ofFields []) : Html :=
     <button type="submit">"Say"</button>
   </Form>
 
-def Page (ns : List ChatLine) (live : Option LiveToken) (form : Html) : Html :=
+/-- The page around `lines`, the element that shows the lines, and `form`. -/
+def Page (lines : Html) (form : Html) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
@@ -60,34 +61,32 @@ def Page (ns : List ChatLine) (live : Option LiveToken) (form : Html) : Html :=
     </head>
     <body>
       <h1>"Chat"</h1>
-      <ul id="lines" live={(Routes.lines, live)}>
-        {LinesView ns}
-      </ul>
+      {lines}
       {form}
-      <script src="/_lanes/live.js"></script>
     </body>
   </html>
 
-def home : ReadHandlerM ChatDb ChatError Response :=
-  HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns tok? =>
-    return .html (Page ns tok? (SayForm)).document
+/-- The room's page, its lines read live: when a line is said, `live.js` fetches this page again
+and shows the lines it reads. -/
+def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
+  HandlerM.liveTotal request recentLines fun ns live =>
+    return .html (Page <Live of={live} id="lines" tag="ul">{LinesView ns}</Live> SayForm).document
 
+/-- The lines after `cursor`, or the last lines with none: a piece of a page, not live. -/
 def showLines : Option Int64 → ReadHandlerM ChatDb ChatError Response
   | some cursor => do return .html (LinesView (← HandlerM.total (linesAfter cursor))).render
-  | none =>
-    HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns _ =>
-      return .html (LinesView ns).render
+  | none => do return .html (LinesView (← HandlerM.total recentLines)).render
 
 /-- Say the form's line and go to the page, or answer the form with why the line is refused
-(`422`, which htmx swaps in): alone to htmx, which reads nothing, and to a browser without it on
-the page, read live as `home` reads it. -/
+(`422`, which htmx swaps in): alone to htmx, and on the page to a browser without htmx (no script,
+or htmx not loaded yet), a page that is not live. A line said goes to the live page (`303`). -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
   match Form.run lineForm request with
   | .error data =>
     if request.isHtmx then return Response.view request id (SayForm data) 422
     else
-      HandlerM.liveTotal recentLines (Routes.lines.link ()) fun ns tok? =>
-        return Response.view request (Page ns tok?) (SayForm data) 422
+      let ns ← HandlerM.total recentLines
+      return Response.view request (Page <ul id="lines">{LinesView ns}</ul>) (SayForm data) 422
   | .ok line =>
     match ← HandlerM.cmd (Cmd.say line) with
     | .ok _ => return Response.redirectFor request Routes.home ()
@@ -103,7 +102,7 @@ def subRouter (origin : String) :
   name := "chat"
   auth := { origin := some origin }
   endpoints := [
-    .read "home" Routes.home .anon fun _ => home,
+    .read "home" Routes.home .anon fun r => home r.request,
     .read "lines" Routes.lines .anon fun r => showLines r.params,
     .write "say" Routes.say .anon fun r => say r.request,
     .static "assets" [stylesheet, Hx.script]

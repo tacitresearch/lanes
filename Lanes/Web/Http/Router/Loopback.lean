@@ -19,8 +19,8 @@ universe v w
 namespace RouteM
 
 /-- The token a live query is given by a server with no live keys, and by `Loopback`. -/
-def defaultMint (topic : String) (v : Version) (_spans : List Span) : LiveToken :=
-  { topic, version := v.xmax, versionHeader := some (Db.Live.version v) }
+def defaultMint (route : String) (v : Version) (_spans : List Span) : LiveToken :=
+  { route, version := v.xmax, versionHeader := some (Db.Live.version v) }
 
 end RouteM
 
@@ -70,7 +70,7 @@ def atTime {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 /-- Execute one `OffloadOp β` deterministically in `Loopback`. -/
 def evalOffload {S E : Type} [DbState S] {Cmd : Type → Type v} {C A β : Type}
     (lb : Loopback S E Cmd C A) : OffloadOp β → Loopback S E Cmd C A × β
-  | .liveToken topic v spans => (lb, lb.mint topic v spans)
+  | .liveToken route v spans => (lb, lb.mint route v spans)
   | .randomBytes n =>
     ({ lb with rngCounter := lb.rngCounter + 1 }, OffloadOp.seededBytes lb.rngCounter n)
   | .compute f => (lb, f ())

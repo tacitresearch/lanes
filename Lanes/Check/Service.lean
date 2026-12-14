@@ -482,7 +482,7 @@ def Routes.foldGo {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
       .call (rt.liftCall req) deadline_ms fun reply => go (rt.projectReply reply) ds
     | .offload op =>
       match op with
-      | .liveToken topic v spans => go (rt.mint topic v spans) ds
+      | .liveToken route v spans => go (rt.mint route v spans) ds
       | .randomBytes n =>
         let (b, ds') := Routes.drawNext n ds
         go b ds'

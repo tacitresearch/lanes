@@ -79,9 +79,10 @@ def send (b : Browser) (p : String) (fields : List (String × String)) : Async S
 def get (b : Browser) (p : String) : Async String := do
   return text (← b.get (segments p))
 
-def timelineLive (b : Browser) : IO Http.Response := do
+/-- The home page, fetched as `live.js` fetches it again. -/
+def homePage (b : Browser) : IO Http.Response := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
-  Http.Client.fetch b.port { method := .get, path := ["timeline", "live"], headers := cookie }
+  Http.Client.fetch b.port { method := .get, path := [], headers := cookie }
 
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest)
     (cookie : List (String × String) := []) : IO Http.Response :=
@@ -358,7 +359,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   -- Live timeline via v0.1 `/_lanes/live`: stolen watch token without Bob's session is denied;
   -- Bob's own session receives `watching`, posts + retries, and receives `changed`.
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
-  let before ← timelineLive bob
+  let before ← homePage bob
   let watchToken := (before.header? Http.Live.tokenHeader).getD ""
   let stolenSub ← postLiveSub port (.create [{ id := 0, token := watchToken }])
   let stolenDenied := match parseSubResp stolenSub with
@@ -372,7 +373,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
       posted.set (some (beep, retried))
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
   let c := postedId beep
-  let after ← timelineLive bob
+  let after ← homePage bob
   let rows₂ := postsOf (← api port .get "/api/timeline" token)
   discard <| send ann "/follow" [("name", "bob")]
   let annTimeline ← get ann "/timeline"
