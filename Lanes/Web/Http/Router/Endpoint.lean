@@ -19,18 +19,37 @@ universe v v' r
 
 /-! ## Typed endpoints, mounted sub-routers, and unified `Router` -/
 
+/-- What an endpoint is: one kind for each constructor of `Endpoint`. A theorem about every
+endpoint is one about every kind (`Endpoint.Kind.AnswersFaults`), whose statement matches on the
+kind, so a new kind does not build until it is covered. -/
+inductive Endpoint.Kind where
+  /-- `Endpoint.read`: a read-only handler on `GET` or `HEAD`. -/
+  | read
+  /-- `Endpoint.write`: a handler that may issue commands, on a method that is not `GET` or `HEAD`. -/
+  | write
+  /-- `Endpoint.writeGet`: a handler that may issue commands, on `GET`. -/
+  | writeGet
+  /-- `Endpoint.static`: files, with no handler and no store. -/
+  | static
+  /-- `Endpoint.ws`: a WebSocket upgrade, whose `onConnect` is a read-only handler. -/
+  | ws
+  deriving DecidableEq, Repr
+
+/-- Whether `HEAD` falls back to an endpoint of the kind's `GET`: a read's and a static file's,
+which change nothing. -/
+def Endpoint.Kind.allowsHead : Endpoint.Kind → Bool
+  | .read | .static => true
+  | .write | .writeGet | .ws => false
+
 /-- One typed route inside a `SubRouter S E Cmd U Env C A Cred`. -/
 structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty) :
     Type (max 1 v) where
   name : String
   method : Method
-  /-- Whether `HEAD` requests fall back to this `GET` route (`true` for `Endpoint.read` and
-  `Endpoint.static`, `false` for `Endpoint.write`, `Endpoint.writeGet`, and `Endpoint.ws`). -/
-  allowHead : Bool := true
-  /-- Whether this endpoint is a WebSocket upgrade route (`Endpoint.ws`), subject to fail-closed
-  Cross-Site WebSocket Hijacking (`checkWsOrigin`) enforcement when `policy.csrf = true`. -/
-  isWebSocket : Bool := false
+  /-- Which constructor made it: whether `HEAD` falls back to it (`allowHead`) and whether it is
+  a WebSocket upgrade (`isWebSocket`) follow. -/
+  kind : Endpoint.Kind
   auth : AuthMode := .required
   /-- Optional per-endpoint policy override (`none` inherits `SubRouter.defaultPolicy`, or `{}`). -/
   policy : Option RoutePolicy := none
@@ -48,6 +67,18 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 
 namespace Endpoint
 
+/-- Whether `HEAD` requests fall back to this `GET` route (`Kind.allowsHead`: `Endpoint.read` and
+`Endpoint.static`). -/
+def allowHead {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+    (ep : Endpoint S E Cmd U Env C A) : Bool :=
+  ep.kind.allowsHead
+
+/-- Whether this endpoint is a WebSocket upgrade route (`Endpoint.ws`), subject to fail-closed
+Cross-Site WebSocket Hijacking (`checkWsOrigin`) enforcement when `policy.csrf = true`. -/
+def isWebSocket {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+    (ep : Endpoint S E Cmd U Env C A) : Bool :=
+  ep.kind == .ws
+
 /-- Read-only route (`GET` or `HEAD`): its handler takes one record (`In`: `r.me`, `r.params`,
 `r.captures`, `r.env`, …) and runs in `ReadHandlerM` (`Cmd = Db.NoCmd`, so a database write is
 impossible by type). `access` comes before the handler (`.required`, `.optional`, or `.anon`), and
@@ -63,7 +94,7 @@ def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Typ
     Endpoint S E Cmd U Env C A where
   name := name
   method := route.method
-  allowHead := true
+  kind := .read
   auth := access.readMode
   policy := policy
   authz := access.authz
@@ -91,7 +122,7 @@ def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Ty
     Endpoint S E Cmd U Env C A where
   name := name
   method := route.method
-  allowHead := false
+  kind := .write
   auth := access.authMode
   policy := policy
   authz := access.authz
@@ -119,7 +150,7 @@ def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A :
     Endpoint S E Cmd U Env C A where
   name := name
   method := route.method
-  allowHead := false
+  kind := .writeGet
   auth := access.authMode
   policy := policy
   authz := access.authz
@@ -140,6 +171,7 @@ def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
     (name : String) (assets : List Static.Asset) : Endpoint S E Cmd U Env C A where
   name := name
   method := .get
+  kind := .static
   auth := .anon
   policy := some { csrf := false, securityHeaders := false, flash := false }
   pathPattern := .staticPaths (assets.map (·.path))
@@ -190,8 +222,7 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
     Endpoint S E Cmd U Env C A where
   name := name
   method := route.method
-  allowHead := false
-  isWebSocket := true
+  kind := .ws
   auth := access.authMode
   policy := policy
   authz := access.authz

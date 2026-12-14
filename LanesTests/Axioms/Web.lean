@@ -1627,6 +1627,10 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Response.readHead_empty_body' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.readHead_empty_body
+-- Lanes.Web.Http.Router.EndpointSound
+/-- info: 'Lanes.Http.Endpoint.Kind.answersFaults' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Endpoint.Kind.answersFaults
+
 -- Lanes.Web.Http.Router.WebSocketSound
 /-- info: 'Lanes.Http.checkWsOrigin_none_origin_cookie_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.checkWsOrigin_none_origin_cookie_false

@@ -244,6 +244,13 @@ MUTANTS = [
      "Lanes/Web/Http/Router/Endpoint.lean",
      "          | .error fault => .response ((fault.after e).response formatErr ctx.request)",
      "          | .error fault => .response (fault.response formatErr ctx.request)"),
+    ("handler: a read route answers a fault as its step said it, though an earlier step took effect",
+     "Lanes/Web/Http/Router/Endpoint.lean",
+     "      (HandlerM.answer (Cmd := Cmd) formatErr ctx.request\n"
+     "        (handle { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c)",
+     "      (HandlerM.bindFrom .clean (HandlerM.run (handle { ctx with captures := a, params := b, me := cap }))\n"
+     "        fun _ x => .done (HandlerM.answered (Cmd := Cmd) formatErr ctx.request .clean x)).mapCmd\n"
+     "          (fun c => nomatch c)"),
     ("handler: a commit is not an effect of the request", "Lanes/Web/Http/Router/RouteM.lean",
      "  | .txn c k', k => .txn c fun o => bindFrom (e.join (Effects.ofOutcome o)) (k' o) k",
      "  | .txn c k', k => .txn c fun o => bindFrom e (k' o) k"),
@@ -284,7 +291,7 @@ MUTANTS = [
      "  (← c.parts.get).foldlM (fun sum part => return sum.merge (← part.get)) (← c.tallies.get)",
      "  c.tallies.get"),
     ("ops: readiness stays 200 through a drain", "Lanes/Web/IO/Ops.lean",
-     "stopping := probe.stopping || (← ops.draining.get) }", "stopping := probe.stopping }"),
+     "stopping := probe.stopping || draining }", "stopping := probe.stopping }"),
     ("ops: a connection refused at the bound is not counted", "Lanes/Web/IO/Ops.lean",
      "  if ops.config.counting then ops.stats.modify (·.refuse)",
      "  if false then ops.stats.modify (·.refuse)"),
