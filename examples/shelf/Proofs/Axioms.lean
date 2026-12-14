@@ -9,8 +9,8 @@ or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shelf.commands_isolated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.commands_isolated
 
-/-- info: 'Shelf.commands_as_caller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.commands_as_caller
+/-- info: 'Shelf.Web.commands_as_caller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.commands_as_caller
 
 /-- info: 'Shelf.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.cmd_preserves
@@ -51,17 +51,17 @@ or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shelf.claimOAuthState_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.claimOAuthState_once
 
-/-- info: 'Shelf.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.router_routesDisjoint
+/-- info: 'Shelf.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.router_routesDisjoint
 
-/-- info: 'Shelf.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.router_enforces_csrf
+/-- info: 'Shelf.Web.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.router_enforces_csrf
 
-/-- info: 'Shelf.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.router_405_on_wrong_method
+/-- info: 'Shelf.Web.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.router_405_on_wrong_method
 
-/-- info: 'Shelf.router_requires_session' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.router_requires_session
+/-- info: 'Shelf.Web.router_requires_session' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.router_requires_session
 
-/-- info: 'Shelf.home_shows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.home_shows
+/-- info: 'Shelf.Web.home_shows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.Web.home_shows

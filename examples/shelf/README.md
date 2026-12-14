@@ -84,11 +84,13 @@ cookies are `Secure` and `__Host-` when it is `https:`.
   variable names another port, plain HTTP or the bucket in the path. The fake provider and the fake
   S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`)
   run inside `lake test` only.
-- **Deleting a file forgets it; S3 keeps its bytes.** `POST /files/<id>/delete` takes the row off
-  the shelf, not the object: links already given out work until they expire (`Config.link_s`), and
-  removing the object is a bucket lifecycle rule's job, or an outbox's the shelf does not have.
-- **Sessions end by signing out or after a week.** A session is a sealed cookie, not a row: signing
-  out clears it in that browser, and nothing revokes a copy taken from it before its week is up.
+- **Deleting a file forgets it; S3 keeps its bytes** (#1199). `POST /files/<id>/delete` takes the
+  row off the shelf, not the object: links already given out work until they expire
+  (`Config.link_s`), and removing the object is a bucket lifecycle rule's job, or an outbox's the
+  shelf does not have.
+- **Sessions end by signing out or after a week** (#1198). A session is a sealed cookie, not a row:
+  signing out clears it in that browser, and nothing revokes a copy taken from it before its week is
+  up.
 
 ## What is proved and checked
 
@@ -98,12 +100,12 @@ shelf` breaks each one with a mutant of the code it is about.
 - **Isolation** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
   - `Shelf.commands_isolated`: no command changes an upload of a member it is not made as
     (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
-  - `Shelf.commands_as_caller`: every command the shelf's own routes issue for a request signed
+  - `Shelf.Web.commands_as_caller`: every command the shelf's own routes issue for a request signed
     in as a member is made as that member, never one the request names.
 - **An id is one member's** (`OneOwner`): two uploads of one id are one member's, so a member's
   upload never names another's file in the bucket. `Shelf.cmd_preserves`: every command keeps
   it. `Shelf.oneOwner_always`: every database the store reaches in SQL keeps it.
-  `Shelf.oneOwner_served`: so does every state of the model check's requests through `router`,
+  `Shelf.oneOwner_served`: so does every state of the model check's requests through `Web.router`,
   with crashes, failed and unanswered store calls, and any answer of S3 or none.
 - **What each command does** (`Proofs/Domain.lean`):
   - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
@@ -118,14 +120,14 @@ shelf` breaks each one with a mutant of the code it is about.
     own.
   - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once.
 - **The router** (`Proofs/Web.lean`):
-  - `Shelf.router_routesDisjoint`: no two routes answer one request.
-  - `Shelf.router_enforces_csrf`: a write from another origin, or with a session and no form
+  - `Shelf.Web.router_routesDisjoint`: no two routes answer one request.
+  - `Shelf.Web.router_enforces_csrf`: a write from another origin, or with a session and no form
     token that checks against it, is answered without a query, a transaction or a call.
-  - `Shelf.router_requires_session`: so is a write with no session.
-  - `Shelf.router_405_on_wrong_method`: a method a path does not take is answered `405`.
-  - `Shelf.home_shows`: a member's page is the files `listed` reads.
+  - `Shelf.Web.router_requires_session`: so is a write with no session.
+  - `Shelf.Web.router_405_on_wrong_method`: a method a path does not take is answered `405`.
+  - `Shelf.Web.home_shows`: a member's page is the files `listed` reads.
 - **Checked** (`Tests/Main.lean`, `Proofs/Checked.lean`): the model check runs a member's
-  upload, listing and delete, and another member's delete, through `router` (`Shelf/Model.lean`),
+  upload, listing and delete, and another member's delete, through `Web.router` (`Shelf/Model.lean`),
   and finds that no request of the other member's deletes the file; it catches a seeded delete
   that takes the file off whoever asks. Pure `Loopback` tests cover every route's answers, and a
   served test runs the whole flow against the test kit's fake OIDC provider and fake S3.

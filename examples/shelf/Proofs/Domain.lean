@@ -73,7 +73,7 @@ theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
 
 /-- **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a
 `begin` either commits, answers the form of the id drawn, which no upload of any member had, so
-that the file it names in the store (`objectKey`) is no other upload's, and stores that
+that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that
 upload pending, leaving every other upload and the sign-in states as they were; or it aborts
 because the id drawn is taken. -/
 theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
@@ -265,12 +265,18 @@ theorem oneOwner_always (config : Config) : (writes config).Always OneOwner := b
   exact hinv
 
 /-- **An id is one member's, through the router.** In every state `Check.Service.model` reaches
-of any requests through `router`, under every interleaving of their steps, with crashes, store
-calls failed or not answered, and any answer of the outside or none, an id is one member's. -/
-theorem oneOwner_served (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
-    (requests : List Http.Request) (answers : List Head) (faults : Service.Faults) :
-    (Service.model (service config s signIn requests answers faults)).toSpec.Invariant fun st =>
-      OneOwner st.db :=
-  Service.invariant _ first_keeps fun _ => (routes config).task_preserves _ (cmd_preserves config) _
+of any setup from the empty database whose every task is a request through `Web.router`
+(`route`): under every interleaving of their steps, with crashes, store calls failed or not
+answered that commit late or never, and any answer of the outside or none. -/
+theorem oneOwner_served {X R D OE : Type} [BEq X] (config : Config) (s : Web.Settings)
+    (signIn : OAuth.SignIn.Config) (app : Service.Setup X ShelfDb ShelfError Unit Head R D OE)
+    (hdb : app.db = ShelfDb.empty)
+    (htask : ∀ x, ∃ observe request, app.task x = route config s signIn observe request)
+    (htaskAt : app.taskAt = none := by rfl) :
+    (Service.model app).toSpec.Invariant fun st => OneOwner st.db :=
+  Service.invariant app (hdb ▸ first_keeps) (fun x => by
+    obtain ⟨observe, request, h⟩ := htask x
+    rw [h]
+    exact (routes config).task_preserves _ (cmd_preserves config) _) (htaskAt := htaskAt)
 
 end Shelf

@@ -4,13 +4,13 @@ import Lanes.Services.Oidc
 
 /-!
 The shelf served: what `main` builds from its `Setup` at one public origin (`Setup.settings`,
-`Setup.signIn`, `appConfig`), and the calls its routes make, performed (`performCall`): the
+`Setup.signIn`, `Serve.app`), and the calls its routes make, performed (`performCall`): the
 store's `HEAD` and the sign-in's token exchange.
 -/
 
 namespace Shelf
 
-open Lanes Lanes.Http
+open Lanes Lanes.Http Web
 
 /-- The routes' settings at `origin`. -/
 def Setup.settings (s : Setup) (origin : String) : Settings :=
@@ -49,19 +49,17 @@ def performCall (s : Settings) (signIn : OAuth.SignIn)
     | .answer r => return .answer (.oauth r)
     | .unknown => return .unknown
 
-/-- The shelf as `App.run` serves it at `origin`, its sign-in started (`signIn`), on one of
-`stores`: one `Config`, the setup's, for its writes and its router. `origin` is the one
+/-- The shelf as `App.run` serves it at `origin`, its sign-in started (`signIn`), with no
+database driver (`Main` adds them): one `Config`, the setup's, for its writes and its router. `origin` is the one
 `App.publicOrigin` gives for this config's `server`, the default, as `main` computes it before
 the sign-in starts: the routes, the redirects and the calls are all at it. -/
-def appConfig (s : Setup) (origin : String) (signIn : OAuth.SignIn)
-    (stores : List (App.LinkedStore ShelfDb ShelfError) := []) :
+def Serve.app (s : Setup) (origin : String) (signIn : OAuth.SignIn) :
     App.Config ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
   { name := "shelf"
     migrations
     writes := writes s.config
     router := fun _ => router s.config (s.settings origin) signIn.config
     call := performCall (s.settings origin) signIn
-    stores
     env := some s.env }
 
 end Shelf

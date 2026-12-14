@@ -11,12 +11,12 @@ import Tests.Service
 `lake test` for `examples/shelf`: the proofs built, then pure `Loopback` tests of every route
 with sealed session cookies and the store's answers stubbed, what `main` reads and builds from
 its environment, the whole flow served against the test kit's fake OIDC provider and fake S3,
-and last the model check of requests through `router` (`Tests/Service.lean`).
+and last the model check of requests through `Web.router` (`Tests/Service.lean`).
 -/
 
 namespace Shelf.Tests
 
-open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Std.Async
+open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Std.Async Shelf.Web
 
 /-! ## Pure `Loopback` tests -/
 
@@ -30,7 +30,7 @@ def loopback : List (String × Bool) :=
     let signedOut ← fetch (Routes.home.request () ())
     let css ← fetch stylesheet.request
     let js ← fetch uploadScript.request
-    let anonBegin ← fetch (Routes.begin.request () () [("origin", origin)])
+    let anonBegin ← fetch (Routes.begin.request () () [("origin", testOrigin)])
     let forged ← fetch (Routes.begin.request () () (as alice) (encodeForm [("csrf", "forged")]).toUTF8)
     let crossSite ← fetch (post Routes.begin () () alice "https://evil.example")
     let began ← fetch (post Routes.begin () () alice)
@@ -151,15 +151,15 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     Async (List (String × Bool)) := do
   let s : Settings := { settings with bucket := s3.bucket, creds }
   let signIn : OAuth.SignIn.Config :=
-    { providers := [(provider.oidc "id", provider.client origin "id")], key := noSignIn.key
+    { providers := [(provider.oidc "id", provider.client testOrigin "id")], key := noSignIn.key
       secure := false, http := { timeout_ms := 5000 } }
   let started ← OAuth.SignIn.start signIn
   let config : Config := { config with maxFiles := 100 }
   let start := App.start (writes config) (router config s signIn) store { port := 0 }
     (opts := ({ call := performCall s started } : Http.RouterOptions ShelfCall ShelfReply))
   let server ← start
-  let a ← Browser.new server.port origin
-  let b ← Browser.new server.port origin
+  let a ← Browser.new server.port testOrigin
+  let b ← Browser.new server.port testOrigin
   let _ ← Testing.OAuth.signIn a provider "id" (googleUser "alice")
   let _ ← Testing.OAuth.signIn b provider "id" (googleUser "bob")
   let shelfPage ← a.get (Routes.home.path.print ())
@@ -230,10 +230,6 @@ open Lanes.Testing Shelf.Tests in
 def main (args : List String) : IO UInt32 := do
   let proofs ← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"]
   let liveResults ← live
-  let fixed := modelReport (Shelf.cmdHandler config)
-  let seeded := modelReport buggy
   report args <|
-    [proofs] ++ Result.tests (loopback ++ setupTests ++ liveResults) ++
-    [ Result.check "shelf in the service model: an id is one member's and no request of another member's deletes a file, with a crash and a call not answered" fixed
-        (fixed.render (fun _ => "") reprStr) ] ++
-    Result.tests [("shelf: the model check catches a delete that takes off whoever asks", !seeded.passed)]
+    [proofs] ++ Result.tests (loopback ++ setupTests ++ liveResults) ++ [modelCheck] ++
+    Result.tests [("shelf: the model check catches a delete that takes off whoever asks", seededCaught)]

@@ -22,7 +22,7 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
-- `Shelf.router` (`Shelf/Web.lean`)
+- `Shelf.Web.router` (`Shelf/Web.lean`)
   - GET `/` (`home`): login optional
   - POST `/files` (`begin`): login required, CSRF checked
   - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked
@@ -32,7 +32,7 @@ Commands (the top-level write transactions):
   - GET `/sign-in/:any`: anonymous
   - GET `/sign-in/:any/callback`: anonymous
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)
-  - Auth scheme in `Shelf.shelfSub`: `Shelf.shelfAuth`
+  - Auth scheme in `Shelf.Web.shelfSub`: `Shelf.Web.shelfAuth`
 
 ## 4. Gated theorems (statements, without proofs)
 - `Shelf.commands_isolated`: **A command changes only its own member's uploads.** Any `DbM` transaction of a command leaves every upload of a member it is not made as (`ShelfCmd.MadeAs`) as it was; the sign-in's, made as no one, leaves every upload as it was.
@@ -42,15 +42,15 @@ Commands (the top-level write transactions):
     Lanes.Db.DbM.run ((Shelf.cmdHandler config).run cmd) m ids i db = Except.ok (a, db', i') →
       ∀ (k : Shelf.Member × Shelf.FileId), ¬cmd.MadeAs k.fst → db'.uploads.get k = db.uploads.get k
   ```
-- `Shelf.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of, is the caller, never a member named by the request.
+- `Shelf.Web.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.Web.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of, is the caller, never a member named by the request.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config)
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
-    Lanes.Http.Endpoint.stripPrefix Shelf.Routes.signInAt req.path = none →
+    Lanes.Http.Endpoint.stripPrefix Shelf.Web.Routes.signInAt req.path = none →
       ∀ {a : Lanes.Http.AuthenticatedAs Shelf.Member},
-        (Shelf.shelfAuth s).authenticate req = some a →
+        (Shelf.Web.shelfAuth s).authenticate req = some a →
           Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ Shelf.ShelfCmd.OnlyAs a.user c)
-            ((Shelf.router config s signIn).decide req)
+            ((Shelf.Web.router config s signIn).decide req)
   ```
 - `Shelf.cmd_preserves`: **Every command keeps an id one member's.**
   ```lean
@@ -65,14 +65,15 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config), (Shelf.writes config).Always Shelf.OneOwner
   ```
-- `Shelf.oneOwner_served`: **An id is one member's, through the router.** In every state `Check.Service.model` reaches of any requests through `router`, under every interleaving of their steps, with crashes, store calls failed or not answered, and any answer of the outside or none, an id is one member's.
+- `Shelf.oneOwner_served`: **An id is one member's, through the router.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`): under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config)
-    (requests : List Lanes.Http.Request) (answers : List Shelf.Head)
-    (faults : Lanes.Check.Service.Faults),
-    (Lanes.Check.Service.model
-            (Shelf.service config s signIn requests answers faults)).toSpec.Invariant
-      fun st ↦ Shelf.OneOwner st.db
+  ∀ {X R D OE : Type} [inst : BEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
+    (signIn : Lanes.OAuth.SignIn.Config)
+    (app : Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
+    app.db = Shelf.ShelfDb.empty →
+      (∀ (x : X), ∃ observe request, app.task x = Shelf.route config s signIn observe request) →
+        autoParam (app.taskAt = none) Shelf.oneOwner_served._auto_1 →
+          (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦ Shelf.OneOwner st.db
   ```
 - `Shelf.begin_full`: **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits, answers `full`, and leaves the database as it was.
   ```lean
@@ -80,7 +81,7 @@ Commands (the top-level write transactions):
     config.maxFiles ≤ (Shelf.shelfOf config db).length →
       Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
   ```
-- `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
+- `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     (Shelf.shelfOf config db).length < config.maxFiles →
@@ -175,54 +176,54 @@ Commands (the top-level write transactions):
               db'.uploads = db.uploads)
       m db
   ```
-- `Shelf.router_routesDisjoint`: **No two routes answer one request or share a name, and each sub-router's name is its own** (the sign-in's included): what a server checks before it starts, proved.
+- `Shelf.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and each sub-router's name is its own** (the sign-in's included): what a server checks before it starts, proved.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config),
-    (Shelf.router config s signIn).routesDisjoint = true
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config),
+    (Shelf.Web.router config s signIn).routesDisjoint = true
   ```
-- `Shelf.router_enforces_csrf`: **Every state-changing request needs the shelf's origin and its session's form token**: whatever its path, a request of a mutating method that fails `sameOrigin s.origin`, or that carries a member's session but no form token that checks against it (`Auth.checkForm`), is answered without a query, a transaction or a call.
+- `Shelf.Web.router_enforces_csrf`: **Every state-changing request needs the shelf's origin and its session's form token**: whatever its path, a request of a mutating method that fails `sameOrigin s.origin`, or that carries a member's session but no form token that checks against it (`Auth.checkForm`), is answered without a query, a transaction or a call.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config)
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
     req.method.isMutating = true →
       (req.sameOrigin s.origin = false ∨
           ∃ who,
             s.session? (req.arrived_ms / 1000) req = some who ∧
               ∀ (tok : String),
-                ((req.header? ((Shelf.shelfAuth s).csrfHeader Shelf.Member).toLower).orElse fun x ↦
-                      req.field? ((Shelf.shelfAuth s).csrfField Shelf.Member)) =
+                ((req.header? ((Shelf.Web.shelfAuth s).csrfHeader Shelf.Member).toLower).orElse
+                      fun x ↦ req.field? ((Shelf.Web.shelfAuth s).csrfField Shelf.Member)) =
                     some tok →
                   Lanes.Auth.checkForm s.keys who.key tok = false) →
-        Lanes.Db.Workflow.Of.isDone ((Shelf.router config s signIn).decide req) = true
+        Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
-- `Shelf.router_405_on_wrong_method`: **A wrong HTTP method on a route of the shelf's is answered `405 Method Not Allowed`**, naming the methods the path allows, without a query, a transaction or a call: whatever the path, when some route answers it and none with the request's method.
+- `Shelf.Web.router_405_on_wrong_method`: **A wrong HTTP method on a route of the shelf's is answered `405 Method Not Allowed`**, naming the methods the path allows, without a query, a transaction or a call: whatever the path, when some route answers it and none with the request's method.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config)
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
-    (Shelf.router config s signIn).allowedMethods req.path ≠ [] →
-      ¬req.method ∈ (Shelf.router config s signIn).allowedMethods req.path →
+    (Shelf.Web.router config s signIn).allowedMethods req.path ≠ [] →
+      ¬req.method ∈ (Shelf.Web.router config s signIn).allowedMethods req.path →
         ∃ resp,
-          (Shelf.router config s signIn).decide req =
+          (Shelf.Web.router config s signIn).decide req =
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
-- `Shelf.router_requires_session`: **Every state-changing request needs a session**: whatever its path, a request of a mutating method whose session cookie seals no member at its arrival (`Settings.session?`) is answered without a query, a transaction or a call.
+- `Shelf.Web.router_requires_session`: **Every state-changing request needs a session**: whatever its path, a request of a mutating method whose session cookie seals no member at its arrival (`Settings.session?`) is answered without a query, a transaction or a call.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (signIn : Lanes.OAuth.SignIn.Config)
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
     req.method.isMutating = true →
       s.session? (req.arrived_ms / 1000) req = none →
-        Lanes.Db.Workflow.Of.isDone ((Shelf.router config s signIn).decide req) = true
+        Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
-- `Shelf.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads for the member from the database.
+- `Shelf.Web.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads for the member from the database.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Settings) (db : Shelf.ShelfDb)
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (db : Shelf.ShelfDb)
     (me : Lanes.Http.AuthenticatedAs Shelf.Member) (at_s : Nat),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed config me.user) lb.moment db = Except.ok files ∧
-        (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.home config s (some me) at_s))).snd =
-          Except.ok (Shelf.page (Shelf.ShelfPage config s me files at_s))
+        (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s (some me) at_s))).snd =
+          Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s me files at_s))
   ```
 
 ## 5. The propositions those statements name

@@ -1574,6 +1574,17 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - Over HTTP on-loop (`Site.serve`), a line said is immediately readable on `GET /` and `GET /lines` (and keyset-paginated via `GET /lines?after=<cursor>`), and the page's live region (`<Live>`, `live.js`) is told and refreshes from the page, on the store in memory and from one instance of one PostgreSQL to another. tested: `examples/chat/Tests/Main.lean`, `scripts/live_browser_test.py`
 - limit: The page shows the last `shown_max` lines; the store keeps every line.
 
+## Shelf
+
+- A command changes only the uploads of the member it is made as, and every command the shelf's own routes issue for a request signed in as a member is made as that member, never one the request names. proved: `Shelf.commands_isolated`, `Shelf.Web.commands_as_caller`
+- An upload's id is one member's (`Shelf.OneOwner`): every command keeps it, and so does every database the store reaches in SQL and every state of `Check.Service.model` from the empty database whose tasks are requests through `Shelf.Web.router`, with crashes, store calls failed or not answered, and any answer of S3 or none. proved: `Shelf.cmd_preserves`, `Shelf.oneOwner_always`, `Shelf.oneOwner_served`
+- With a member's upload, its listing and two members' deletes sent through `Shelf.Web.router` in `Check.Service.model`, a crash and a call not answered: no request of the other member's deletes the file, and a seeded delete that takes a file off whoever asks is caught. model-checked: `examples/shelf/Tests/Service.lean`
+- Each of the shelf's commands commits under the stated conditions and stores and answers what its theorem names; the page lists only files S3 said it holds and the member's own pending uploads, and is the files `Shelf.listed` reads. proved: `Shelf.begin_full`, `Shelf.begin_stores`, `Shelf.seen_lists`, `Shelf.seen_missing`, `Shelf.seen_unknown`, `Shelf.delete_removes`, `Shelf.delete_refused`, `Shelf.listed_stored`, `Shelf.claimOAuthState_once`, `Shelf.Web.home_shows`
+- A write to `Shelf.Web.router` with no session, from another origin, or without a form token that checks against its session is answered without a query, a transaction or a call; a method a path does not take is `405`; no two routes answer one request. proved: `Shelf.Web.router_requires_session`, `Shelf.Web.router_enforces_csrf`, `Shelf.Web.router_405_on_wrong_method`, `Shelf.Web.router_routesDisjoint`
+- Served against the test kit's fake OIDC provider and fake S3, in memory and on PostgreSQL: two members sign in, one uploads a file the other fetches, a file over the policy's size is not listed, and after a restart its uploader deletes it; when S3 gives no answer the shelf answers `504`. tested: `examples/shelf/Tests/Main.lean`
+- limit: A session is a sealed cookie, not a row: signing out clears it in that browser, and nothing revokes a copy of it before its week is up (#1198).
+- limit: Deleting a file deletes its row, not its object: links S3 signed keep serving the bytes until they expire, and the object stays in the bucket (#1199).
+
 ## rookery
 
 - A command changes only the rows of the account it is made as, so only a post's author deletes it. The router's routes commit nothing but these commands (`Rookery.Cmd`), which every backend runs with `Rookery.cmdHandler`. proved: `Rookery.others_kept`

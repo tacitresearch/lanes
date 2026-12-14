@@ -19,7 +19,7 @@ A session's cookie seals the member (`sessionBox`); the router checks it, and th
 every form, on every route of the shelf's own (`shelfAuth`).
 -/
 
-namespace Shelf
+namespace Shelf.Web
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Http
 open scoped Lanes.Html
@@ -261,7 +261,7 @@ def Said.response (config : Config) (s : Settings) (me : AuthenticatedAs Member)
   | .seen .notSeen =>
     page (Message "Not uploaded" "The store does not hold this file, or you began no such upload.") 409
   | .deleted .refused => page (Message "Not yours" "Only its uploader can delete a file.") 403
-  | .refused .idTaken => page (Message "Not now" "No file was begun; try again.") 503
+  | .refused e => page (Message "Not now" e.message) 503
 
 /-- A store fault as a page, on both sub-routers; any other error of the router (`400`, `413`) is
 `Http.formatError`'s, which answers what the client accepts. -/
@@ -327,4 +327,4 @@ def router (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
     Http.Router ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
   Http.Router.of [(shelfSub config s).mount, (signInSub config s signIn).mount]
 
-end Shelf
+end Shelf.Web

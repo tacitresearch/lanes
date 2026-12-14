@@ -22,6 +22,10 @@ inductive ShelfError where
   | idTaken
   deriving DecidableEq, Repr, Hashable
 
+/-- What a member is told of an abort. -/
+def ShelfError.message : ShelfError → String
+  | .idTaken => "No file was begun; try again."
+
 /-- What a `begin` answers. -/
 inductive Begun where
   /-- The upload's id: the page gives the form that posts its file to the store. -/
@@ -65,7 +69,7 @@ def listed (config : Config) (who : Member) : QueryM ShelfDb Empty (List Upload)
 
 /-- Begin an upload, pending until the store holds its file: refused with `full` past `maxFiles`.
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
-member, aborts: the id names the file in the store (`objectKey`), which all members share. -/
+member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : TxnM ShelfDb ShelfError Begun := do
   if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full
   let id := ⟨← DbM.freshId⟩

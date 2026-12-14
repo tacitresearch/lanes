@@ -7,7 +7,7 @@ The shelf's router: every command its own routes issue is made as the member sig
 Nothing executable imports this file.
 -/
 
-namespace Shelf
+namespace Shelf.Web
 
 open Lanes Lanes.Db Lanes.Http
 
@@ -36,7 +36,7 @@ private theorem handlers_as_caller (config : Config) (s : Settings) (a : Authent
 
 /-- **Every command the shelf's own routes issue is made as the member signed in.** For any request
 outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command
-`Shelf.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a
+`Shelf.Web.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a
 `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of,
 is the caller, never a member named by the request. -/
 theorem commands_as_caller (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
@@ -158,4 +158,4 @@ theorem home_shows (config : Config) (s : Settings) (db : ShelfDb) (me : Authent
     simp only [lb, home, Loopback.ofSchema] at hq ⊢
     simp [HandlerM.run_total, Loopback.runProgram_query, hq, Db.Workflow.Of.bind, Except.mapError]
 
-end Shelf
+end Shelf.Web
