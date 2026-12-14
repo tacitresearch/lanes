@@ -1343,6 +1343,15 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Router.commands_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.commands_allowed
 
+/-- info: 'Lanes.Http.guard_commandsHold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.guard_commandsHold
+
+/-- info: 'Lanes.Http.AuthScheme.Resolves.names' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.AuthScheme.Resolves.names
+
+/-- info: 'Lanes.Http.RouteM.answers_of_stores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.RouteM.answers_of_stores
+
 /-- info: 'Lanes.Http.PathPat.disjoint_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.PathPat.disjoint_sound
 

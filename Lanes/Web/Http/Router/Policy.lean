@@ -1096,6 +1096,18 @@ def AuthScheme.Resolves {S E : Type} [DbState S] {U Cred : Type}
   ∃ raw, extracted = some raw ∧ a.source = raw.source ∧ a.csrfToken = raw.csrfToken ∧
     RouteM.Answers (q raw.user raw.source) (.ok (some a.user))
 
+/-- **Whom a query-resolved scheme admits is whom its credential names**, when the query answers,
+on every stored state, only a user the credential names (`Names`): the one obligation an
+application proves of its resolve query, for a theorem that commands run as the caller. -/
+theorem AuthScheme.Resolves.names {S E : Type} [DbState S] {U Cred : Type}
+    {q : Cred → Auth.Source → QueryM S E (Option U)} {extracted : Option (AuthenticatedAs Cred)}
+    {a : AuthenticatedAs U} (h : AuthScheme.Resolves q extracted a) {Names : Cred → U → Prop}
+    (hq : ∀ c src (raw : Db.Sql.State) m (db : S) u, DbState.Stores raw db →
+      (q c src).runQuery m db = .ok (some u) → Names c u) :
+    ∃ raw, extracted = some raw ∧ Names raw.user a.user := by
+  obtain ⟨raw, hex, -, -, rawDb, m, db, hs, hrun⟩ := h
+  exact ⟨raw, hex, hq _ _ rawDb m db _ hs hrun⟩
+
 /-- `guard` preserves `RouteM.CommandsHold`: when `scheme.resolve.isDb = false`, `run` is only
 called on `scheme.resolvePure extracted` passing `authz` (or `none` when `authMode = .any`); when
 `scheme.resolve = .db q`, `run` is called on `some a'` with `authz a'.user = true` and `a'.user`

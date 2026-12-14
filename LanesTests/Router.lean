@@ -488,6 +488,70 @@ theorem ownedRouter_commands_allowed (req : Request) :
       obtain ⟨_, hm, _⟩ := hget
       simp [Endpoint.write, Route.match?, Routes.create, Route.post] at hm
 
+/-! ### Commands as whom a query-resolved scheme admits (`AuthScheme.Resolves.names`) -/
+
+/-- A scheme resolved by the database: the `x-session` header names a sign-in row, and the scheme
+admits the user that row is stored under. -/
+private def sessionAuth : AuthScheme NotesDb String where
+  verify _ req := (req.header? "x-session").map fun s => { cred := s, source := .header }
+  resolve := .db fun s _ => (·.map (·.state)) <$> NotesDb.oauthStatesRef.get s
+
+private def sessionSub : SubRouter NotesDb String OwnedCmd String :=
+  { ownedSub with name := "sessions", auth := sessionAuth }
+
+private def sessionRouter : Router NotesDb String OwnedCmd :=
+  Router.of [sessionSub.mount]
+
+/-- `sessionAuth`'s query answers, on a stored state, only the user its credential names: the
+row it reads is stored under that credential (`TableRef.keyed_of_stores`). -/
+private theorem sessionAuth_names (c : String) (_src : Auth.Source) (raw : Db.Sql.State) (m : Moment)
+    (db : NotesDb) (u : String) (hs : DbState.Stores raw db)
+    (h : ((·.map (·.state)) <$> NotesDb.oauthStatesRef.get (E := String) c).runQuery m db =
+      .ok (some u)) : c = u := by
+  rw [DbM.runQuery_map, TableRef.get_runQuery] at h
+  cases hg : (NotesDb.oauthStatesRef.getMap db).get c with
+  | none =>
+    have hg' : db.oauthStates.get c = none := hg
+    simp [hg', Except.map] at h
+  | some row =>
+    simp only [Except.map, Except.ok.injEq, hg, Option.map_some, Option.some.injEq] at h
+    rw [← h]
+    exact ((NotesDb.oauthStatesRef.keyed_of_stores hs).get hg).symm
+
+/-- **Commands run as whom the session names, under a scheme resolved by the database.** Every
+command `sessionRouter` runs for `req` is the caller's own: `OwnedBy` the user that the session the
+request carries is stored under. -/
+theorem sessionRouter_commands_as_session (req : Request) :
+    RouteM.CommandsHold (OwnedBy ((sessionAuth.extract req).map (·.user)))
+      (sessionRouter.decide req) := by
+  refine Router.commands_allowed sessionRouter req _ fun ep hmem eff hrun => ?_
+  rw [Router.normalizeReq_strict sessionRouter req] at hrun
+  obtain ⟨r, hrx, hrun⟩ : ∃ r : Request, sessionAuth.extract r = sessionAuth.extract req ∧
+      ep.run sessionRouter.proxy r = some eff := by
+    rcases hrun with h | ⟨_, h⟩
+    · exact ⟨req, rfl, h⟩
+    · exact ⟨{ req with method := .get }, rfl, h⟩
+  simp only [sessionRouter, Router.mem_of, List.mem_cons, List.not_mem_nil, or_false,
+    exists_eq_left, SubRouter.mem_mount] at hmem
+  obtain ⟨e, he, rfl⟩ := hmem
+  refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ _ hres hm => ?_
+  simp only [sessionSub, ownedSub, List.mem_cons, List.not_mem_nil, or_false] at he
+  rcases he with rfl | rfl | rfl
+  · exact Endpoint.static_commandsHold _ _ _ hm _ _ _
+  · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+  · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ cap hcap => ?_
+    have hauth : auth' = some cap := by
+      cases auth' with
+      | none => cases hcap
+      | some a => simp only [Access.resolve, Except.ok.injEq] at hcap; rw [hcap]
+    obtain ⟨raw, hex, hname⟩ := (hres _ cap rfl hauth).names sessionAuth_names
+    refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd ?_)
+      fun _ => HandlerM.commandsHold_pure _
+    show (sessionAuth.extract req).map (·.user) = some cap.user
+    have hex' : sessionAuth.extract r = some raw := hex
+    rw [← hrx, hex', ← hname]
+    rfl
+
 def viewerNotesProg (viewer : String) : ReadRouteM NotesDb String Response := do
   let rnd ← RouteM.randomBytes 8
   match ← RouteM.runQuery
