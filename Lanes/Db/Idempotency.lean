@@ -76,6 +76,42 @@ def colCreatedAt {t : TableCodec String Entry} (layout : Layout t) : Column t In
 
 end Entry
 
+/-- Whether `c` is visible ASCII, `!` to `~`: what an idempotency key is written in. -/
+def visible (c : Char) : Bool := '!' ≤ c && c ≤ '~'
+
+/-- A client's idempotency key, as an `Idempotency-Key` header carries it: 1 to 255 visible
+ASCII characters. It is the primary key of the keys table and comes back in errors, so it is
+bounded where it is read, once. -/
+abbrev Key := {s : String // 0 < s.length ∧ s.length ≤ 255 ∧ ∀ c ∈ s.toList, visible c}
+
+/-- Why a text is no `Key`. -/
+inductive KeyError where
+  | empty
+  | tooLong
+  /-- A character that is not visible ASCII: a space, a control character or one past `~`. -/
+  | notVisible
+  deriving DecidableEq, Repr, Hashable
+
+/-- What a `KeyError` says, to the client that sent the key. -/
+def KeyError.message : KeyError → String
+  | .empty => "the Idempotency-Key is empty"
+  | .tooLong => "the Idempotency-Key is longer than 255 characters"
+  | .notVisible => "the Idempotency-Key has a character that is not visible ASCII"
+
+/-- The key `s` is, or why it is none. -/
+def Key.parse (s : String) : Except KeyError Key :=
+  if h₁ : 0 < s.length then
+    if h₂ : s.length ≤ 255 then
+      if h₃ : ∀ c ∈ s.toList, visible c then .ok ⟨s, h₁, h₂, h₃⟩ else .error .notVisible
+    else .error .tooLong
+  else .error .empty
+
+/-- A key parses to itself. -/
+theorem Key.parse_val (k : Key) : Key.parse k.val = .ok k := by
+  obtain ⟨s, h₁, h₂, h₃⟩ := k
+  simp only [Key.parse, h₁, h₂, dite_true]
+  exact dite_eq_left_of_eq_true (eq_true h₃)
+
 end IdempotencyKeys
 
 /-- A table of idempotency keys bound to its `TableRef` and answer codec, with its layout proved once. -/
