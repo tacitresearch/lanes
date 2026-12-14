@@ -60,9 +60,6 @@ def ofOutcome {E β : Type} : Db.Outcome E β → Effects
 @[simp] theorem join_clean (e : Effects) : e.join clean = e := by cases e <;> rfl
 @[simp] theorem join_taken (e : Effects) : e.join taken = taken := by cases e <;> rfl
 
-theorem join_assoc (a b c : Effects) : (a.join b).join c = a.join (b.join c) := by
-  cases a <;> rfl
-
 end Effects
 
 /-- What a request's store did not do, as the endpoint answers it: the step that failed changed
@@ -97,10 +94,6 @@ def after (fault : StoreFault) : Effects → StoreFault
 
 @[simp] theorem after_clean (fault : StoreFault) : fault.after .clean = fault := rfl
 @[simp] theorem after_taken (fault : StoreFault) : fault.after .taken = .unknown := rfl
-
-theorem after_after (fault : StoreFault) (e e' : Effects) :
-    (fault.after e).after e' = fault.after (e'.join e) := by
-  cases e <;> cases e' <;> rfl
 
 /-- The answer to a fault, as the sub-router's `formatError` writes it. -/
 def response (fault : StoreFault) (formatError : Request → Nat → String → Response)
@@ -517,16 +510,15 @@ def bindFrom.{w₁, w₂} {α : Type w₁} {β : Type w₂} (e : Effects) :
     .call request deadline_ms fun reply => bindFrom (e.join .taken) (k' reply) k
   | .offload op k', k => .offload op fun b => bindFrom e (k' b) k
 
-/-- Go on from `m`'s value with `f`, or end in `m`'s fault. A fault of `f` after `m` took an
-effect (a command that committed or may have, or an outside call) is `unknown`
-(`StoreFault.after`): the request may have taken effect, so it is not answered as safe to repeat.
-It is the bind of a handler's `do` block, which keeps one universe; written out, it goes from a
-value to a `RouteResult` (a stream or a socket), which is of a higher universe:
+/-- Go on from `m`'s value with `f`, or end in `m`'s fault, as the step that failed said it. The
+endpoint answers a fault as of the request (`answer`): after an effect, `unknown`. It is the bind
+of a handler's `do` block, which keeps one universe; written out, it goes from a value to a
+`RouteResult` (a stream or a socket), which is of a higher universe:
 `HandlerM.andThen (HandlerM.total q) fun rows => HandlerM.streamResponse 200 hs (rows.map encode)`. -/
 def andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A α)
     (f : α → HandlerM.Of S E Cmd C A β) : HandlerM.Of S E Cmd C A β :=
-  mk (bindFrom .clean (run m) fun e => fun
-    | .ok a => (run (f a)).map (Except.mapError (·.after e))
+  mk ((run m).bind fun
+    | .ok a => run (f a)
     | .error fault => .done (.error fault))
 
 instance : Monad (HandlerM.Of S E Cmd C A) where
@@ -613,15 +605,22 @@ def liveTotal {β : Type} (q : QueryM S Empty β) (topic : String)
     -- keeps the match total without an arm a handler could reach.
     | .error _, _ => fail .failed
 
+/-- What the endpoint answers for a value or a fault at the end of a handler's steps, whose
+effects are `e`: a fault as of the request (`StoreFault.after`). -/
+def answered {R : Type r} [RouteEnd S E Cmd C A R] (formatError : Request → Nat → String → Response)
+    (request : Request) (e : Effects) : Except StoreFault R → RouteResult S E Cmd C A
+  | .ok r => RouteEnd.toResult r
+  | .error fault => .response ((fault.after e).response formatError request)
+
 /-- The program an endpoint runs for the rest of a handler after steps whose effects are `e`: the
-handler's, with a fault answered by `formatError` as of the request (`StoreFault.after`). -/
+handler's, each fault answered by `formatError` as of the request, from the effects of the steps
+on its own path and before it (`bindFrom`): once a command committed or may have, or an outside
+call was made, `504`, whatever the fault the step said. -/
 def answerAfter.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
     (e : Effects) (formatError : Request → Nat → String → Response)
     (request : Request) (m : HandlerM.Of S E Cmd' C A R) :
     RouteM.Of S E Cmd' C A (RouteResult S E Cmd C A) :=
-  (run m).map fun
-    | .ok r => RouteEnd.toResult r
-    | .error fault => .response ((fault.after e).response formatError request)
+  bindFrom e (run m) fun e' r => .done (answered formatError request e' r)
 
 /-- The program an endpoint runs for a handler: the handler's, with a fault answered by
 `formatError`. A read handler's program (`Cmd' = Db.NoCmd`) ends in a result of the router's
@@ -637,26 +636,16 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
 @[simp] theorem bindFrom_done.{w₁, w₂} {α : Type w₁} {β : Type w₂} (e : Effects) (a : α)
     (k : Effects → α → RouteM.Of S E Cmd C A β) : bindFrom e (.done a) k = k e a := rfl
 
-/-- Steps from `p.join q` go on as steps from `q`, with `p` joined to what they took. -/
-theorem bindFrom_join.{w₁, w₂} {α : Type w₁} {β : Type w₂} (p q : Effects)
-    (x : RouteM.Of S E Cmd C A α) (k : Effects → α → RouteM.Of S E Cmd C A β) :
-    bindFrom (p.join q) x k = bindFrom q x fun e r => k (p.join e) r := by
-  induction x generalizing q with
-  | done => rfl
-  | query _ _ ih | watch _ _ ih | offload _ _ ih =>
-    simp only [bindFrom]; congr; funext o; exact ih o q
-  | txn _ _ ih =>
-    simp only [bindFrom]; congr; funext o; rw [Effects.join_assoc]; exact ih o _
-  | call _ _ _ ih =>
-    simp only [bindFrom]; congr; funext o; rw [Effects.join_assoc]; exact ih o _
-
-/-- Steps from `e` that end in their own result go on to nothing. -/
-theorem bindFrom_done_right.{w₁} {α : Type w₁} (e : Effects) (x : RouteM.Of S E Cmd C A α) :
-    bindFrom e x (fun _ r => .done r) = x := by
+/-- Going on from a program bound to a continuation is going on from the program, then from the
+continuation with the effects so far. -/
+theorem bindFrom_bind.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {γ : Type w₃} (e : Effects)
+    (x : RouteM.Of S E Cmd C A α) (k : α → RouteM.Of S E Cmd C A β)
+    (h : Effects → β → RouteM.Of S E Cmd C A γ) :
+    bindFrom e (x.bind k) h = bindFrom e x fun e' r => bindFrom e' (k r) h := by
   induction x generalizing e with
   | done => rfl
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
-    simp only [bindFrom]; congr; funext o; exact ih o _
+    simp only [bindFrom, Db.Workflow.Of.bind]; congr; funext o; exact ih o _
 
 theorem bindFrom_map.{w₁, w₂, w₃} {α : Type w₁} {α' : Type w₂} {β : Type w₃} (e : Effects)
     (φ : α → α') (x : RouteM.Of S E Cmd C A α) (k : Effects → α' → RouteM.Of S E Cmd C A β) :
@@ -674,34 +663,6 @@ theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' :
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
     simp only [bindFrom, Db.Workflow.Of.map]; congr; funext o; exact ih o _
 
-/-- Going on from steps that went on from others is going on from the first, with the effects
-of both. -/
-theorem bindFrom_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {γ : Type w₃} (p q : Effects)
-    (x : RouteM.Of S E Cmd C A α) (k : Effects → α → RouteM.Of S E Cmd C A β)
-    (h : Effects → β → RouteM.Of S E Cmd C A γ) :
-    bindFrom (p.join q) (bindFrom q x k) h = bindFrom q x fun e r => bindFrom (p.join e) (k e r) h := by
-  induction x generalizing q with
-  | done => rfl
-  | query _ _ ih | watch _ _ ih | offload _ _ ih =>
-    simp only [bindFrom]; congr; funext o; exact ih o q
-  | txn _ _ ih =>
-    simp only [bindFrom]; congr; funext o; rw [Effects.join_assoc]; exact ih o _
-  | call _ _ _ ih =>
-    simp only [bindFrom]; congr; funext o; rw [Effects.join_assoc]; exact ih o _
-
-/-- Steps from `e` go on as steps from no effect, with `e` joined to what they took. -/
-theorem bindFrom_eq_clean.{w₁, w₂} {α : Type w₁} {β : Type w₂} (e : Effects)
-    (x : RouteM.Of S E Cmd C A α) (k : Effects → α → RouteM.Of S E Cmd C A β) :
-    bindFrom e x k = bindFrom .clean x fun e' r => k (e.join e') r := by
-  have h := bindFrom_join e .clean x k
-  rwa [Effects.join_clean] at h
-
-theorem bindFrom_bindFrom_clean.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {γ : Type w₃}
-    (x : RouteM.Of S E Cmd C A α) (k : Effects → α → RouteM.Of S E Cmd C A β)
-    (h : Effects → β → RouteM.Of S E Cmd C A γ) :
-    bindFrom .clean (bindFrom .clean x k) h = bindFrom .clean x fun e r => bindFrom e (k e r) h :=
-  bindFrom_bindFrom .clean .clean x k h
-
 /-! ### What a handler's program is, for `simp` -/
 
 @[simp] theorem _root_.Lanes.Http.RouteEnd.toResult_response (r : Response) :
@@ -716,14 +677,14 @@ theorem bindFrom_bindFrom_clean.{w₁, w₂, w₃} {α : Type w₁} {β : Type w
 
 @[simp] theorem run_andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A α)
     (f : α → HandlerM.Of S E Cmd C A β) :
-    run (andThen m f) = bindFrom .clean (run m) fun e => fun
-      | .ok a => (run (f a)).map (Except.mapError (·.after e))
+    run (andThen m f) = (run m).bind fun
+      | .ok a => run (f a)
       | .error fault => .done (.error fault) := rfl
 
 @[simp] theorem run_bind {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
     (f : α → HandlerM.Of S E Cmd C A β) :
-    run (m >>= f) = bindFrom .clean (run m) fun e => fun
-      | .ok a => (run (f a)).map (Except.mapError (·.after e))
+    run (m >>= f) = (run m).bind fun
+      | .ok a => run (f a)
       | .error fault => .done (.error fault) := rfl
 
 @[simp] theorem run_monadLift {α : Type w} (p : RouteM.Of S E Cmd C A α) :
@@ -806,13 +767,13 @@ theorem ofOutcome_eq_error_iff {β : Type} (o : Db.Outcome E β) (fault : StoreF
   cases o <;> cases fault <;> simp [ofOutcome]
 
 /-- The program an endpoint runs for a handler is the handler's, with its value made a result and
-its fault the sub-router formatter's answer: `503` on `.failed`, `504` on `.unknown`. -/
+its fault the sub-router formatter's answer as of the request: `503` on `.failed` when no step on
+its path took an effect, else `504`. -/
 theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request)
     (m : HandlerM.Of S E Cmd' C A R) :
-    answer (Cmd := Cmd) formatError request m = (run m).map fun
-      | .ok r => RouteEnd.toResult r
-      | .error fault => .response (formatError request fault.status fault.message) := rfl
+    answer (Cmd := Cmd) formatError request m =
+      bindFrom .clean (run m) fun e r => .done (answered formatError request e r) := rfl
 
 /-- An endpoint answers a handler as the rest of one after no effect. -/
 @[simp] theorem answer_eq_answerAfter.{v'} {Cmd' : Type → Type v'} {R : Type r}
@@ -820,6 +781,18 @@ theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd 
     (formatError : Request → Nat → String → Response) (request : Request)
     (m : HandlerM.Of S E Cmd' C A R) :
     answer (Cmd := Cmd) formatError request m = answerAfter .clean formatError request m := rfl
+
+@[simp] theorem answered_ok {R : Type r} [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request) (e : Effects) (r : R) :
+    answered (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) formatError request e (.ok r) =
+      RouteEnd.toResult r := rfl
+
+@[simp] theorem answered_error {R : Type r} [RouteEnd S E Cmd C A R]
+    (formatError : Request → Nat → String → Response) (request : Request) (e : Effects)
+    (fault : StoreFault) :
+    answered (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (R := R) formatError request e
+      (.error fault) =
+      .response (formatError request (fault.after e).status (fault.after e).message) := rfl
 
 @[simp] theorem answerAfter_pure.{v'} {Cmd' : Type → Type v'} {R : Type r}
     [RouteEnd S E Cmd C A R] (e : Effects)
@@ -835,19 +808,15 @@ theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd 
       .done (.response (formatError request (fault.after e).status (fault.after e).message)) :=
   rfl
 
-/-- What a handler's fault becomes after effects `e'` is answered as after `e` and `e'`. -/
-theorem answerAfter_mapError.{v'} {Cmd' : Type → Type v'} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e e' : Effects)
-    (formatError : Request → Nat → String → Response) (request : Request)
-    (m : HandlerM.Of S E Cmd' C A R) :
-    ((run m).map (Except.mapError (·.after e'))).map (fun
-      | .ok r => (RouteEnd.toResult r : RouteResult S E Cmd C A)
-      | .error fault => .response ((fault.after e).response formatError request)) =
-      answerAfter (Cmd := Cmd) (e.join e') formatError request m := by
-  rw [Db.Workflow.Of.map_map]
-  unfold answerAfter
-  congr 1; funext x
-  cases x <;> simp [Except.mapError, StoreFault.after_after]
+/-- **A fault after a commit is never answered as safe to repeat**, however the handler is
+written: a program that commits and then ends in any fault is answered `504`. -/
+theorem answerAfter_txn_ok_fault {β : Type} {R : Type r} [RouteEnd S E Cmd C A R] (e : Effects)
+    (formatError : Request → Nat → String → Response) (request : Request) (c : Cmd β)
+    (k : Db.Outcome E β → HandlerM.Of S E Cmd C A R) (a : β) (fault : StoreFault)
+    (hk : run (k (.ok a)) = .done (.error fault)) :
+    ∃ k', answerAfter (Cmd := Cmd) e formatError request (mk (.txn c fun o => run (k o))) =
+      .txn c k' ∧ k' (.ok a) = .done (.response (formatError request 504 StoreFault.unknown.message)) :=
+  ⟨_, rfl, by simp [hk, Effects.ofOutcome, StoreFault.status]⟩
 
 /-! The program an endpoint runs for a handler, one step at a time: each `answerAfter_andThen_*`
 rule takes the first step of a handler, whatever its result's universe (a `Response`, or a
@@ -861,6 +830,18 @@ command committed or may have, or an outside call was made, a later fault is ans
 @[simp] theorem bind_eq_andThen {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
     (f : α → HandlerM.Of S E Cmd C A β) : m >>= f = andThen m f := rfl
 
+/-- The answer to a handler that binds `m` goes on after `m`'s steps with the rest, from the
+effects so far. -/
+theorem answerAfter_andThen.{v'} {Cmd' : Type → Type v'} {α : Type} {R : Type r}
+    [RouteEnd S E Cmd C A R] (e : Effects)
+    (formatError : Request → Nat → String → Response) (request : Request)
+    (m : HandlerM.Of S E Cmd' C A α) (f : α → HandlerM.Of S E Cmd' C A R) :
+    answerAfter (Cmd := Cmd) e formatError request (andThen m f) = bindFrom e (run m) fun e' => fun
+      | .ok a => answerAfter e' formatError request (f a)
+      | .error fault => .done (answered formatError request e' (.error fault)) := by
+  simp only [answerAfter, run_andThen, bindFrom_bind]
+  congr 1; funext e' r; cases r <;> rfl
+
 /-- A handler that binds a query is answered by the endpoint on its fault: the rest of the
 handler does not run, and the answer is the formatter's. A query takes no effect. -/
 @[simp] theorem answerAfter_andThen_query.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
@@ -873,14 +854,10 @@ handler does not run, and the answer is the formatter's. A query takes no effect
       | .failed _ => .done (.response (formatError request
           (StoreFault.failed.after e).status (StoreFault.failed.after e).message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answerAfter, run_andThen, run_query, bindFrom, Db.Workflow.Of.map]
-  congr 1; funext o
-  cases o with
-  | ok a => exact (answerAfter_mapError e .clean formatError request (f (.ok a))).trans (by simp [answerAfter])
-  | aborted er =>
-    exact (answerAfter_mapError e .clean formatError request (f (.error er))).trans (by simp [answerAfter])
-  | failed => rfl
-  | unknown => cases e <;> rfl
+  rw [answerAfter_andThen]
+  simp only [run_query, bindFrom]
+  congr 1; funext o; cases o <;> try rfl
+  cases e <;> rfl
 
 /-- As `answerAfter_andThen_query`, for a command: on a fault nothing after it runs, and a
 `.unknown` commit is answered `504`, never as a success or an abort. A commit is an effect: a
@@ -895,16 +872,14 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
       | .failed _ => .done (.response (formatError request
           (StoreFault.failed.after e).status (StoreFault.failed.after e).message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answerAfter, run_andThen, run_cmd_eq, bindFrom, Db.Workflow.Of.map]
+  rw [answerAfter_andThen]
+  simp only [run_cmd_eq, bindFrom]
   congr 1; funext o
   cases o with
-  | ok a =>
-    exact (answerAfter_mapError e _ formatError request (f (.ok a))).trans (by simp [Effects.ofOutcome, answerAfter])
-  | aborted er =>
-    exact (answerAfter_mapError e _ formatError request (f (.error er))).trans
-      (by simp [Effects.ofOutcome, answerAfter])
-  | failed => rfl
-  | unknown => cases e <;> rfl
+  | ok a => simp [Effects.ofOutcome]
+  | aborted er => simp [Effects.ofOutcome]
+  | failed => simp only [Effects.ofOutcome, Effects.join_clean]; rfl
+  | unknown => simp only [Effects.ofOutcome, Effects.join_taken]; rfl
 
 /-- A query that cannot abort hands its rows on, and the endpoint answers its fault. -/
 @[simp] theorem answerAfter_andThen_total.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
@@ -919,13 +894,10 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
       | .failed _ => .done (.response (formatError request
           (StoreFault.failed.after e).status (StoreFault.failed.after e).message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answerAfter, run_andThen, run_total, bindFrom, Db.Workflow.Of.map]
-  congr 1; funext o
-  cases o with
-  | ok a => exact (answerAfter_mapError e .clean formatError request (f a)).trans (by simp [answerAfter])
-  | aborted => rfl
-  | failed => rfl
-  | unknown => cases e <;> rfl
+  rw [answerAfter_andThen]
+  simp only [run_total, bindFrom]
+  congr 1; funext o; cases o <;> try rfl
+  cases e <;> rfl
 
 /-- Random bytes have no fault and take no effect: the handler goes on with them. -/
 @[simp] theorem answerAfter_andThen_randomBytes.{v'} {Cmd' : Type → Type v'} {R : Type r}
@@ -934,9 +906,7 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
     (f : { b : ByteArray // b.size = n } → HandlerM.Of S E Cmd' C A R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (randomBytes n) f) =
       .offload (.randomBytes n) fun b => answerAfter e formatError request (f b) := by
-  simp only [answerAfter, run_andThen, run_randomBytes, bindFrom, Db.Workflow.Of.map]
-  congr 1; funext b
-  exact (answerAfter_mapError e .clean formatError request (f b)).trans (by simp [answerAfter])
+  rw [answerAfter_andThen]; rfl
 
 /-- A computation off the core has no fault and takes no effect: the handler goes on with its
 value. -/
@@ -946,9 +916,7 @@ value. -/
     (f : β → HandlerM.Of S E Cmd' C A R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (compute g) f) =
       .offload (.compute g) fun b => answerAfter e formatError request (f b) := by
-  simp only [answerAfter, run_andThen, run_compute, bindFrom, Db.Workflow.Of.map]
-  congr 1; funext b
-  exact (answerAfter_mapError e .clean formatError request (f b)).trans (by simp [answerAfter])
+  rw [answerAfter_andThen]; rfl
 
 /-- An outside call has no store fault: the handler goes on with its reply, an unknown one
 included. The call is an effect: a fault of the rest of the handler is answered `504`. -/
@@ -958,9 +926,8 @@ included. The call is an effect: a fault of the rest of the handler is answered 
     (deadline_ms : Nat) (f : Rpc.Reply A → HandlerM.Of S E Cmd' C A R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (call req deadline_ms) f) =
       .call req deadline_ms fun reply => answerAfter .taken formatError request (f reply) := by
-  simp only [answerAfter, run_andThen, run_call, bindFrom, Db.Workflow.Of.map]
-  congr 1; funext reply
-  exact (answerAfter_mapError e _ formatError request (f reply)).trans (by simp [answerAfter])
+  rw [answerAfter_andThen]
+  simp only [run_call, bindFrom, Effects.join_taken]
 
 /-- A live query's rows go on to the handler with their token, whose headers the answer carries;
 a fault is the formatter's answer, without them. -/
@@ -970,21 +937,21 @@ a fault is the formatter's answer, without them. -/
     answerAfter (Cmd := Cmd) e formatError request (live q topic k) = .watch q fun
       | .ok (a, v, spans) =>
         .offload (.liveToken topic v spans) fun tok =>
-          (run (k (.ok a) (some tok))).map fun
-            | .ok r => .response (tok.applyHeaders r)
-            | .error fault => .response (formatError request
-                (fault.after e).status (fault.after e).message)
+          bindFrom e (run (k (.ok a) (some tok))) fun e' => fun
+            | .ok r => .done (.response (tok.applyHeaders r))
+            | .error fault => .done (.response (formatError request
+                (fault.after e').status (fault.after e').message))
       | .aborted er => answerAfter e formatError request (k (.error er) none)
       | .failed _ => .done (.response (formatError request
           (StoreFault.failed.after e).status (StoreFault.failed.after e).message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
-  simp only [answerAfter, run_live, Db.Workflow.Of.map]
+  simp only [answerAfter, run_live, bindFrom]
   congr 1; funext o
   rcases o with ⟨a, v, spans⟩ | er | _ | _
-  · simp only [Db.Workflow.Of.map]
+  · simp only [bindFrom]
     congr 1; funext tok
-    rw [Db.Workflow.Of.map_map]
-    congr 1; funext r; cases r <;> rfl
+    rw [bindFrom_map]
+    congr 1; funext e' r; cases r <;> rfl
   · rfl
   · rfl
   · cases e <;> rfl
@@ -998,10 +965,10 @@ carries; a fault is the formatter's answer, without them. -/
       .watch (q.mapError Empty.elim) fun
       | .ok (a, v, spans) =>
         .offload (.liveToken topic v spans) fun tok =>
-          (run (k a (some tok))).map fun
-            | .ok r => .response (tok.applyHeaders r)
-            | .error fault => .response (formatError request
-                (fault.after e).status (fault.after e).message)
+          bindFrom e (run (k a (some tok))) fun e' => fun
+            | .ok r => .done (.response (tok.applyHeaders r))
+            | .error fault => .done (.response (formatError request
+                (fault.after e').status (fault.after e').message))
       | .aborted _ => .done (.response (formatError request
           (StoreFault.failed.after e).status (StoreFault.failed.after e).message))
       | .failed _ => .done (.response (formatError request
@@ -1010,42 +977,17 @@ carries; a fault is the formatter's answer, without them. -/
   simp only [liveTotal, answerAfter_live]
   congr 1
 
-/-- A fault mapped as after no effect is the fault. -/
-theorem map_mapError_after_clean.{w₁} {α : Type w₁} (x : RouteM.Of S E Cmd C A (Except StoreFault α)) :
-    x.map (Except.mapError (·.after .clean)) = x := by
-  have h : (Except.mapError (·.after Effects.clean) : Except StoreFault α → Except StoreFault α) =
-      id := by
-    funext r; cases r <;> rfl
-  rw [h, Db.Workflow.Of.map_eq_bind]
-  exact Db.Workflow.Of.bind_done x
-
 instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
   LawfulMonad.mk'
     (id_map := fun m => by
-      change bindFrom .clean (run m) _ = run m
-      conv => rhs; rw [← bindFrom_done_right .clean (run m)]
-      congr 1; funext e r; cases r <;> rfl)
-    (pure_bind := fun a f => map_mapError_after_clean (run (f a)))
+      change (run m).bind _ = run m
+      conv => rhs; rw [← Db.Workflow.Of.bind_done (run m)]
+      congr 1; funext r; cases r <;> rfl)
+    (pure_bind := fun _ _ => rfl)
     (bind_assoc := fun m f g => by
-      change bindFrom .clean (bindFrom .clean (run m) _) _ = bindFrom .clean (run m) _
-      rw [bindFrom_bindFrom_clean]
-      congr 1; funext e r
-      cases r with
-      | error fault => rfl
-      | ok a =>
-        dsimp only
-        rw [bindFrom_map]
-        change _ = Db.Workflow.Of.map _ (bindFrom .clean (run (f a)) _)
-        rw [map_bindFrom]
-        rw [bindFrom_eq_clean e]
-        congr 1; funext e' r
-        cases r with
-        | error fault => rfl
-        | ok b =>
-          change Db.Workflow.Of.map _ _ = _
-          rw [Db.Workflow.Of.map_map]
-          congr 1; funext x
-          cases x <;> simp [Except.mapError, StoreFault.after_after])
+      change ((run m).bind _).bind _ = (run m).bind _
+      rw [Db.Workflow.Of.bind_assoc]
+      congr 1; funext r; cases r <;> rfl)
 
 end HandlerM
 

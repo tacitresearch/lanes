@@ -200,6 +200,14 @@ def formTests : List (String × Bool) :=
             <input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && occurrences ((String.fromUTF8? Hx.script.body).getD "") "getAttribute('data-lanes-csrf-field')" == 1
         && occurrences ((String.fromUTF8? Hx.script.body).getD "") "namedItem('csrf')" == 0),
+    ("csrf, Form: a sub-router's own header name is rendered for Hx.script beside the field, and the default one is not",
+      (Form Routes.save (csrf := .token "tok") (csrfHeader := "X-XSRF-Token")).render
+          == "<form method=\"post\" action=\"/save\" data-lanes-csrf-field=\"csrf\" \
+            data-lanes-csrf-header=\"X-XSRF-Token\"><input type=\"hidden\" name=\"csrf\" value=\"tok\"></form>"
+        && (Form Routes.save (csrf := .token "tok") (csrfHeader := "X-CSRF-Token")).render
+          == "<form method=\"post\" action=\"/save\" data-lanes-csrf-field=\"csrf\">\
+            <input type=\"hidden\" name=\"csrf\" value=\"tok\"></form>"
+        && occurrences ((String.fromUTF8? Hx.script.body).getD "") "form.getAttribute('data-lanes-csrf-header')" == 1),
     ("csrf, Hx.Head: a token renders the meta tag Hx.script reads, and originOnly renders the script alone",
       (Hx.Head (.token "tok")).render
           == "<meta name=\"csrf-token\" content=\"tok\"><script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
@@ -255,7 +263,8 @@ def pageTests : List (String × Bool) :=
         && occurrences js "var name = form && form.getAttribute('data-lanes-csrf-field');" == 1
         && occurrences js "var field = name && form.elements.namedItem(name);" == 1
         && occurrences js "var token = meta ? meta.content : field && field.value;" == 1
-        && occurrences js "headers[(meta && meta.getAttribute('data-header')) || 'X-CSRF-Token'] = token" == 1) ]
+        && occurrences js "var header = meta ? meta.getAttribute('data-header') : form && form.getAttribute('data-lanes-csrf-header');" == 1
+        && occurrences js "if (token) event.detail.headers[header || 'X-CSRF-Token'] = token;" == 1) ]
 
 def tests : List (String × Bool) :=
   sessionTests ++ deleteTests ++ otherTests ++ viewTests ++ formTests ++ pageTests

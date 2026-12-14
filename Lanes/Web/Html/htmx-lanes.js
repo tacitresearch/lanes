@@ -10,7 +10,8 @@ htmx.config.responseHandling.unshift({ code: '422', swap: true });
 // it from. The token is the page's, which `<Hx.Head csrf={…}/>` renders as
 // `<meta name="csrf-token">`, or else the field of the form the request comes from that the form's
 // `data-lanes-csrf-field` names (`Form`'s `csrfField`), also when `hx-params` keeps that field out
-// of a DELETE's URL. htmx sends requests to this origin only.
+// of a DELETE's URL. The header is the one the token's tag names (`data-header`,
+// `data-lanes-csrf-header`), or else X-CSRF-Token. htmx sends requests to this origin only.
 document.addEventListener('htmx:configRequest', function (event) {
   if (event.detail.verb === 'get') return;
   var meta = document.querySelector('meta[name="csrf-token"]');
@@ -18,5 +19,6 @@ document.addEventListener('htmx:configRequest', function (event) {
   var name = form && form.getAttribute('data-lanes-csrf-field');
   var field = name && form.elements.namedItem(name);
   var token = meta ? meta.content : field && field.value;
-  if (token) event.detail.headers[(meta && meta.getAttribute('data-header')) || 'X-CSRF-Token'] = token;
+  var header = meta ? meta.getAttribute('data-header') : form && form.getAttribute('data-lanes-csrf-header');
+  if (token) event.detail.headers[header || 'X-CSRF-Token'] = token;
 });

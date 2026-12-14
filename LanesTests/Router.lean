@@ -599,6 +599,9 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
     .read "h-total" (.get (.seg "h-total")) .anon fun _ => do
       let n ← HandlerM.total (NotesDb.notesRef.countWhere .true_)
       return Response.text s!"total:{n}",
+    -- A program written out, not by `do`: it commits, then ends in a fault said as `.failed`.
+    .write "h-raw" (.post (.seg "h-raw")) .anon (policy := RoutePolicy.api) fun _ =>
+      HandlerM.mk (.txn (.addTagged "t" "raw") fun _ => .done (.error .failed)),
     .write "h-twice" (.post (.seg "h-twice")) .anon (policy := RoutePolicy.api) fun _ => do
       let _ ← HandlerM.cmd (.addTagged "t" "first")
       let _ ← HandlerM.cmd (.addTagged "t" "second")
@@ -689,6 +692,12 @@ def handlerTests : List (String × Bool) :=
         && after.db.notes.entries.map (·.2.body) == ["t:first"]
         && is respFirst 503 "fmt:temporary error: the request changed nothing; try again"
         && afterFirst.db.notes.entries.isEmpty),
+    ("handler: a program written out that commits and then ends in .failed is answered 504, and its command stays committed",
+      let (after, resp) := lb.send { method := .post, path := ["h-raw"] }
+      is resp 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"
+        && after.db.notes.entries.map (·.2.body) == ["t:raw"]
+        && is (sent cmdFails { method := .post, path := ["h-raw"] }) 503
+          "fmt:temporary error: the request changed nothing; try again"),
     ("handler: a fault after an outside call is answered 504, never as safe to repeat",
       let post : Request := { method := .post, path := ["tagged"], body := "hi".toUTF8 }
       let calls := Loopback.ofSchema ofAppRouter runOfAppCmd NotesDb.empty

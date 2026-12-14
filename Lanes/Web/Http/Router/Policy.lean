@@ -804,9 +804,9 @@ theorem commandsHold_andThen.{w'} {α : Type w} {β : Type w'} {m : HandlerM.Of 
     (hm : RouteM.CommandsHold Allowed (run m))
     (hf : ∀ a, RouteM.CommandsHold Allowed (run (f a))) :
     RouteM.CommandsHold Allowed (run (andThen m f)) :=
-  RouteM.CommandsHold.bindFrom hm fun
-    | _, .ok a => RouteM.CommandsHold.map _ (hf a)
-    | _, .error _ => trivial
+  RouteM.CommandsHold.bind hm fun
+    | .ok a => hf a
+    | .error _ => trivial
 
 theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A α}
     {f : α → HandlerM.Of S E Cmd C A β}
@@ -875,7 +875,7 @@ theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request)
     {m : HandlerM.Of S E Cmd C A R} (h : RouteM.CommandsHold Allowed (run m)) :
     RouteM.CommandsHold Allowed (answer (Cmd := Cmd) formatError request m) :=
-  RouteM.CommandsHold.map _ h
+  RouteM.CommandsHold.bindFrom h fun _ _ => trivial
 
 end HandlerM
 

@@ -422,7 +422,8 @@ template. It is the one way to write a form that targets a route.
   URL, so an htmx `DELETE` form also has `hx-params`, which keeps the token and `_method` fields
   out of htmx's request; `Hx.script` sends the token in a header, read from the field that the
   form's `data-lanes-csrf-field` names (`csrfField`), which a form with a token renders, so an
-  `Hx.request` element in a form without `htmx` sends it too. -/
+  `Hx.request` element in a form without `htmx` sends it too; the header is `csrfHeader`, the
+  sub-router's `AuthScheme.csrfHeader` when that is not the default (`data-lanes-csrf-header`). -/
 def Form {α β : Type} (route : Route α β) (path : α := by exact ())
     (csrf : Form.Csrf.For route := by
       first
@@ -430,7 +431,8 @@ def Form {α β : Type} (route : Route α β) (path : α := by exact ())
         | fail "this form needs `csrf={.token t}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is")
     (htmx : Bool := false) (id : Option String := none) (attrs : List Html.Attr := [])
     (children : List Html := [])
-    (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
+    (csrfField : String := "csrf") (methodField : String := "_method")
+    (csrfHeader : String := "x-csrf-token") : Html :=
   let method := route.method
   let hidden (name value : String) : Html :=
     .element "input" [⟨"type", some "hidden"⟩, ⟨"name", some name⟩, ⟨"value", some value⟩] []
@@ -449,7 +451,11 @@ def Form {α β : Type} (route : Route α β) (path : α := by exact ())
   -- `Hx.script` reads the token of an htmx request in the form, the form's own or an
   -- `Hx.request` element's in it, from the field this attribute names.
   let fieldAttrs : List Html.Attr :=
-    (token?.map fun _ => (⟨"data-lanes-csrf-field", some csrfField⟩ : Html.Attr)).toList
+    match token? with
+    | none => []
+    | some _ =>
+      ⟨"data-lanes-csrf-field", some csrfField⟩ ::
+        (if csrfHeader.toLower == "x-csrf-token" then [] else [⟨"data-lanes-csrf-header", some csrfHeader⟩])
   let csrfNodes := (token?.map (hidden csrfField)).toList
   let methodNodes := (override?.map (hidden methodField)).toList
   .element "form" ((id.map fun v => (⟨"id", some v⟩ : Html.Attr)).toList ++ plainAttrs ++ hxAttrs ++

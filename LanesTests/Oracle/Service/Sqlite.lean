@@ -100,7 +100,7 @@ def oracle : Oracle where
   name := "sqlite"
   reference := "sqlite"
   envVar := ""
-  live _ _ := runs 20 10
+  live _ := runs 20 10
   replay := replay
 
 /-- For `lake test`: a run of its own, smaller than the recorded one. -/

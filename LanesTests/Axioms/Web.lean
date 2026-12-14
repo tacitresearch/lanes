@@ -1355,6 +1355,9 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.HandlerM.answerAfter_andThen_call' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_andThen_call
 
+/-- info: 'Lanes.Http.HandlerM.answerAfter_txn_ok_fault' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_txn_ok_fault
+
 /-- info: 'Lanes.Http.HandlerM.answerAfter_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.HandlerM.answerAfter_live
 

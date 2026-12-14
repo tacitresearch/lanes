@@ -12,7 +12,8 @@
    it swaps in (`allowEval` and `allowScriptTags` are off).
 5. An htmx `DELETE` form as `Form` renders it, on a page with no meta tag: the request's URL has
    neither hidden field, and its token is in the header, read from the field the form's
-   `data-lanes-csrf-field` names: `csrf`, or another name (`Form`'s `csrfField`).
+   `data-lanes-csrf-field` names: `csrf`, or another name (`Form`'s `csrfField`), in the header
+   `data-lanes-csrf-header` names when it names one (`Form`'s `csrfHeader`).
 
 Usage:
     python3 scripts/htmx_browser_test.py [path/to/counter-binary]
@@ -144,7 +145,8 @@ def main():
                     + '<input type="hidden" name="_method" value="DELETE">'
                     + '<button type="submit">Remove</button></form>'
                     + '<form id="remove-token" method="post" action="/increment" hx-delete="/increment"'
-                    + ' data-lanes-csrf-field="token" hx-params="not token,_method" hx-swap="none">'
+                    + ' data-lanes-csrf-field="token" data-lanes-csrf-header="X-XSRF-Token"'
+                    + ' hx-params="not token,_method" hx-swap="none">'
                     + '<input type="hidden" name="token" value="token-of-another-field">'
                     + '<input type="hidden" name="_method" value="DELETE">'
                     + '<button type="submit">Remove</button></form>');
@@ -165,8 +167,8 @@ def main():
                 check(deletes[1].url == f"http://127.0.0.1:{port}/increment",
                       f"no field in the second DELETE's URL: {deletes[1].url}")
                 named = deletes[1].all_headers()
-                check(named.get("x-csrf-token") == "token-of-another-field",
-                      f"the token of the field the form names in the header: {named}")
+                check(named.get("x-xsrf-token") == "token-of-another-field" and "x-csrf-token" not in named,
+                      f"the token of the field the form names in the header it names: {named}")
                 check(page.evaluate("window.__sameDocument === true"), "the page was not loaded again")
                 # The browser logs the 422, and the 405 `counter` answers a DELETE; nothing else is an error.
                 unexpected = [e for e in errors if "422" not in e and "405" not in e]

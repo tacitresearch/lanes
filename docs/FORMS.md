@@ -45,6 +45,7 @@ submits where the script did not load. For an htmx `DELETE` it also renders `hx-
 keeps the token and `_method` fields out of the URL, and the script sends the form's token in the
 header when the page has no `Hx.Head`, read from the field the form's `data-lanes-csrf-field`
 names. `Form` renders that attribute with its `csrfField` whenever it has a token, so an
-`Hx.request` element inside a `Form` without `htmx` sends the token too, and a sub-router whose
-`AuthScheme.csrfField` is not `csrf` passes the same field name to `Form`. `examples/counter` submits its form by htmx;
+`Hx.request` element inside a `Form` without `htmx` sends the token too. A sub-router whose
+`AuthScheme.csrfField` or `csrfHeader` is not the default passes the same names to `Form`
+(`csrfField`, `csrfHeader`), which renders the header as `data-lanes-csrf-header`. `examples/counter` submits its form by htmx;
 `LanesTests/Csrf.lean` has the cases of the check.
