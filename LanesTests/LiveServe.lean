@@ -57,17 +57,17 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
           (fun r =>
             match r.captures.text.toInt? with
             | some i =>
-              HandlerM.live (readQ (Int64.ofInt i)) (Live.Shell.route r.request) fun
-                | .ok a, _ => return Response.text s!"{a.map (·.body)}"
-                | .error e, _ => return Response.text e 500
+              HandlerM.live r.request (readQ (Int64.ofInt i)) fun
+                | .ok (a, _) => return Response.text s!"{a.map (·.body)}"
+                | .error e => return Response.text e 500
             | none => return Response.text "not found\n" 404),
         Endpoint.read "span" (Route.get ("span" /> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
           (fun r =>
             match r.captures.text.toNat? with
             | some k =>
-              HandlerM.live (spanQ k) (Live.Shell.route r.request) fun
-                | .ok a, _ => return Response.text s!"{a.map (·.body)}"
-                | .error e, _ => return Response.text e 500
+              HandlerM.live r.request (spanQ k) fun
+                | .ok (a, _) => return Response.text s!"{a.map (·.body)}"
+                | .error e => return Response.text e 500
             | none => return Response.text "not found\n" 404),
         Endpoint.writeGet "write" (Route.get ("write" /> .slug </> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
           (fun r => do
@@ -413,8 +413,8 @@ def tests : List (String × Bool) :=
           && watchesOf sent 1 0 == none && watchesOf sent 1 5 == none
           && back.handles.size == 2
       | none => false),
-    ("live wire: Shell.route percent-encodes path segments and query values",
-      Live.Shell.route { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
+    ("live wire: a live route is its request's target, path segments and query values percent-encoded",
+      Request.target { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
         == "/a%2Fb/c%20d?k%261=v%3D2%233"),
     ("live wire: outputs wait for a pull once each, and a pull tells one kind, leaving the rest for the next",
       let p := ([.changed 1 [0, 2], .changed 1 [2], .refused 1 2, .refused 1 3] : List Live.Out).foldl Live.Pending.add {}

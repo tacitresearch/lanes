@@ -1,7 +1,13 @@
 // The client of live routes (docs/LIVE.md): lanesLive.watch(url, render) and lanesLive.unwatch(url).
 // Uses POST /_lanes/live subscription handles (off the URL) with in-place watch mutations,
 // MutationObserver DOM cleanup, session-expiry navigation, and `lanes:changed` events for HTMX.
+// A page with several live regions has the script once per region (`Lanes.Live`): it runs once,
+// and a later copy binds what regions came since.
 (() => {
+  if (window.lanesLive) {
+    if (typeof window.lanesLive.bind === 'function') window.lanesLive.bind();
+    return;
+  }
   const SUB_WATCHES_MAX = 64;
   const version = s => {
     const [lo, hi, ip] = (s || '').split(':');
@@ -224,27 +230,27 @@
     }, r.retry_ms);
   };
 
+  // Each element decides for itself: one that is event-only or whose `lanes:changed` is canceled
+  // is left to HTMX, and the route is fetched when any other element, or a watch with no element,
+  // takes the built-in render.
   const notifyRoute = r => {
     if (expired || !routes.includes(r)) return;
-    let handledByEvent = false;
-    if (r.els && r.els.size > 0) {
-      let allEventOnly = true;
-      let anyPrevented = false;
-      for (const el of Array.from(r.els)) {
-        if (!isEventOnly(el)) allEventOnly = false;
-        if (typeof el.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-          const ev = new CustomEvent('lanes:changed', {
-            bubbles: true,
-            cancelable: true,
-            detail: { path: r.url, id: r.id },
-          });
-          const notCanceled = el.dispatchEvent(ev);
-          if (!notCanceled || ev.defaultPrevented) anyPrevented = true;
-        }
+    const handled = new Set();
+    for (const el of Array.from(r.els || [])) {
+      let byEvent = isEventOnly(el);
+      if (typeof el.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        const ev = new CustomEvent('lanes:changed', {
+          bubbles: true,
+          cancelable: true,
+          detail: { path: r.url, id: r.id },
+        });
+        const notCanceled = el.dispatchEvent(ev);
+        if (!notCanceled || ev.defaultPrevented) byEvent = true;
       }
-      if (allEventOnly || anyPrevented) handledByEvent = true;
+      if (byEvent) handled.add(el);
     }
-    if (!handledByEvent) fetchRoute(r);
+    r.handled = handled;
+    if (Array.from(r.renders.keys()).some(el => !el || !handled.has(el))) fetchRoute(r);
   };
 
   const fetchRoute = async r => {
@@ -282,7 +288,11 @@
       const v = version(res.headers.get('lanes-version'));
       if (v && r.version && !atLeast(v, r.version)) return;
       if (v) r.version = v;
-      r.render(body, res);
+      const handled = r.handled;
+      r.handled = null;
+      for (const [el, render] of r.renders) {
+        if (!(el && (isEventOnly(el) || (handled && handled.has(el))))) render(body, res);
+      }
       const token = res.headers.get('lanes-live');
       if (!token || r.refused) {
         if (r.token) {
@@ -528,10 +538,10 @@
     for (const r of routes.slice()) {
       if (!r.els || r.els.size === 0) continue;
       for (const el of Array.from(r.els)) {
-        const removed = el === node ||
-          (node && typeof node.contains === 'function' && node.contains(el)) ||
-          el.isConnected === false;
-        if (removed) r.els.delete(el);
+        // An element moved (removed and added back) is still connected, and stays watched.
+        const removed = el.isConnected === false || (el.isConnected === undefined && (el === node ||
+          (node && typeof node.contains === 'function' && node.contains(el))));
+        if (removed) { r.els.delete(el); r.renders.delete(el); }
       }
       if (r.bound && r.els.size === 0) window.lanesLive.unwatch(r.url);
     }
@@ -555,12 +565,24 @@
       if (expired) return;
       const had = routes.find(r => r.url === url);
       if (had) {
-        had.render = render;
+        // Several regions of one page share its route: each element keeps its own render, and one
+        // rendered from the page it was served in needs no fetch of its own.
+        had.renders.set(initial && initial.el ? initial.el : null, render);
         if (initial && initial.el) {
           had.els.add(initial.el);
           ensureObserver();
         }
-        fetchRoute(had);
+        const ver = initial && initial.version ? version(initial.version) : null;
+        if (!(initial && initial.token && ver)) { fetchRoute(had); return; }
+        // A route that lost its token, or whose watch was refused, takes the new element's token
+        // and version when they are not older than what it shows, and watches again.
+        if ((!had.token || had.refused) && (!had.version || atLeast(ver, had.version))) {
+          had.token = initial.token;
+          had.version = ver;
+          had.refused = false;
+          if (had.syncedToken !== null) { had.syncedToken = null; pendingRemove.add(had.id); }
+          syncSoon(0);
+        }
         return;
       }
       const token = initial && initial.token ? initial.token : null;
@@ -571,7 +593,8 @@
       const bound = !!(initial && initial.el);
       if (bound) { els.add(initial.el); ensureObserver(); }
       const r = {
-        id, url, render, version: ver, token, syncedToken: null, hydrated,
+        id, url, renders: new Map([[initial && initial.el ? initial.el : null, render]]),
+        version: ver, token, syncedToken: null, hydrated,
         refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null,
         els, bound,
       };
@@ -594,11 +617,26 @@
     morph: morphHtml,
   };
 
-  // An element with `data-lanes-live="<url>"` morphs the route's HTML in place (preserving input
-  // focus and re-activating htmx attributes), or sets textContent for non-HTML responses.
+  // An element with `data-lanes-live="<url>"` (`Lanes.Live`) is a region of the page at <url>: told
+  // it may have changed, the page is fetched again, and the children of the element of the same
+  // id in it are morphed into this one (preserving input focus and re-activating htmx
+  // attributes). A whole page that no longer has the region is another page now (a session ended,
+  // say): live updates stop and it is loaded in full, as on expiry. A response that is not a whole
+  // page is a fragment, and the element takes it whole. One that is not HTML sets textContent.
+  const isDocument = html => /^\s*(<!doctype|<html[\s>])/i.test(html);
+  const regionIn = (el, html) => {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    return el.id ? tpl.content.getElementById(el.id) : null;
+  };
   const show = el => (body, res) => {
     if ((res.headers.get('content-type') || '').toLowerCase().startsWith('text/html')) {
-      morphHtml(el, body);
+      const region = el.id ? regionIn(el, body) : null;
+      if (region) morphChildren(el, region);
+      else if (!isDocument(body)) morphHtml(el, body);
+      else if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+      else { handleExpired(null); return; }
       if (window.htmx && typeof window.htmx.process === 'function') window.htmx.process(el);
       if (typeof el.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         el.dispatchEvent(new CustomEvent('lanes:updated', { bubbles: true }));
@@ -607,12 +645,26 @@
       el.textContent = body;
     }
   };
-  window.lanesLive.bind = (root = document) => root.querySelectorAll('[data-lanes-live]').forEach(el =>
-    window.lanesLive.watch(el.dataset.lanesLive, show(el), {
-      token: el.dataset.lanesToken,
-      version: el.dataset.lanesVersion,
-      el,
-    }));
+  // Binding is safe to repeat: an element already watched is not watched again, and one removed
+  // and added back is watched again. `root` itself is bound when it is a region.
+  const watched = el => routes.some(r => r.els.has(el));
+  window.lanesLive.bind = (root = document) => {
+    const els = typeof root.querySelectorAll === 'function'
+      ? Array.from(root.querySelectorAll('[data-lanes-live]')) : [];
+    if (typeof root.matches === 'function' && root.matches('[data-lanes-live]')) els.unshift(root);
+    for (const el of els) {
+      if (watched(el)) continue;
+      window.lanesLive.watch(el.dataset.lanesLive, show(el), {
+        token: el.dataset.lanesToken,
+        version: el.dataset.lanesVersion,
+        el,
+      });
+    }
+  };
+  // A region htmx swaps in (`htmx:load`, on the new content) is bound, as on page load.
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('htmx:load', e => { if (e && e.target) window.lanesLive.bind(e.target); });
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => window.lanesLive.bind());
   else window.lanesLive.bind();
 })();
