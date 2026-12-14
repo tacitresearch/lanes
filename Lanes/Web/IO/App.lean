@@ -17,7 +17,27 @@ namespace Lanes.App
 
 open Lanes.Http Std.Async
 
-/-- Standard environment settings shared by Lanes server binaries. -/
+/-- What of the standard environment an application reads beyond its server's settings:
+nothing (`server`, an application with no store), a store's location (`store`), or that and the
+key that signs live tokens (`live`, a store with tables `/_lanes/live` watches). `Config.uses`
+says which an `App.Config` is, and `App.run` refuses an environment read for another. -/
+inductive Uses where
+  | server
+  | store
+  | live
+  deriving DecidableEq, Repr
+
+/-- `server` when `storeless`, else `live` when `liveTables` names a table, else `store`. -/
+def Uses.of (storeless : Bool) (liveTables : List String) : Uses :=
+  if storeless then .server else if liveTables.isEmpty then .store else .live
+
+/-- What each `Uses` asks of the environment, by name. -/
+def Uses.reads : Uses → List String
+  | .server => []
+  | .store => ["DATABASE_URL"]
+  | .live => ["DATABASE_URL", "LANES_LIVE_KEY"]
+
+/-- Standard environment settings shared by Lanes server binaries, and what they were read for. -/
 structure EnvConfig where
   host : String
   origin : Option String
@@ -25,25 +45,30 @@ structure EnvConfig where
   drain_ms : Nat
   database : Option Secret
   liveKey : Option Hmac.Key
+  uses : Uses
 
-/-- `Environment.Reader` for `EnvConfig`, reading only what the application uses, so that
+/-- `Environment.Reader` for `EnvConfig`, reading only what an application of `uses` uses, so that
 `--env-example` lists no variable it ignores: `LANES_HOST`, `LANES_ORIGIN`, `LANES_IDLE_MS` and
-`LANES_DRAIN_MS`, `DATABASE_URL` when `schema` has a table (else `database` is `none`), and
-`LANES_LIVE_KEY` when `liveTables` names one (else `liveKey` is `none`). `App.run` reads it with
-its `App.Config`'s `schema` and `liveTables`; a `main` that reads its own variables beside it
-passes the same. -/
-def envReader (schema : Db.Sql.Schema) (liveTables : List String := schema.liveTables) :
-    Environment.Reader EnvConfig := do
+`LANES_DRAIN_MS`, then `Uses.reads uses` (`DATABASE_URL`, `LANES_LIVE_KEY`; one not read is
+`none`). `App.run` reads it with its `App.Config`'s `Config.uses`; a `main` that reads its own
+variables beside it names its `Uses`, and `App.run` refuses to start when that is not its config's
+(`Config.checkEnv`). -/
+def envReader (uses : Uses) : Environment.Reader EnvConfig := do
   return {
     host := ← Environment.get "LANES_HOST" "127.0.0.1" (doc := "Listen address (0.0.0.0 behind a load balancer).")
     origin := ← Environment.opt "LANES_ORIGIN" (doc := "Public origin for same-origin CSRF checks.")
     idle_ms := ← Environment.get "LANES_IDLE_MS" 10000 (doc := "Idle connection timeout in ms.")
     drain_ms := ← Environment.get "LANES_DRAIN_MS" 10000 (doc := "Graceful shutdown drain timeout in ms.")
-    database := ← if schema.isEmpty then pure none else
-      Environment.secret? "DATABASE_URL" (doc := "postgresql:// URI, libpq conninfo, or sqlite:PATH.")
-    liveKey := ← if liveTables.isEmpty then pure none else
-      Environment.key? "LANES_LIVE_KEY"
-        (doc := "Shared signing key for multi-instance /_lanes/live: at least 32 bytes of text.") }
+    database := ← match uses with
+      | .server => pure none
+      | .store | .live =>
+        Environment.secret? "DATABASE_URL" (doc := "postgresql:// URI, libpq conninfo, or sqlite:PATH.")
+    liveKey := ← match uses with
+      | .server | .store => pure none
+      | .live =>
+        Environment.key? "LANES_LIVE_KEY"
+          (doc := "Shared signing key for multi-instance /_lanes/live: at least 32 bytes of text.")
+    uses }
 
 /-- The port the arguments left after the store's flag give: none is `defaultPort`, the first is
 the port, and an argument after a port is refused, so that none is dropped unread. The first is
@@ -111,6 +136,12 @@ structure LinkedStore (S E : Type) [Db.DbState S] where
   withOpened : String → Db.Sql.Schema → List Db.Migration → List String → Db.Counts → (cores : Nat) →
     (Db.Store S E → Db.Announcements → IO UInt32) → IO (Except (List String) UInt32)
 
+/-- Whether an application opens no store (`Db.Choice.none`): no table, no migration, and no
+database linked. -/
+def storeless {S E : Type} [Db.DbState S] (schema : Db.Sql.Schema) (migrations : List Db.Migration)
+    (stores : List (LinkedStore S E)) : Bool :=
+  schema.isEmpty && migrations.isEmpty && stores.isEmpty
+
 /-- The store `args` and `conninfo` select among `stores` (`Db.Choice.of`), and the arguments
 left, or why there is none. -/
 private def choose {S E : Type} [Db.DbState S]
@@ -121,8 +152,7 @@ private def choose {S E : Type} [Db.DbState S]
     | some pg => pg.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
     | none => pure false
   let naming := (postgres.map (·.naming)).getD ""
-  let storeless := schema.isEmpty && migrations.isEmpty && stores.isEmpty
-  return Db.Choice.of args conninfo named naming storeless
+  return Db.Choice.of args conninfo named naming (storeless schema migrations stores)
 
 /-- Open the store selected by `args` / `conninfo` (`Db.Choice.none` when `schema`, `migrations`,
 and `stores` are all empty, `--memory`, or the one of `stores` serving `sqlite:PATH` or PostgreSQL),
@@ -236,6 +266,28 @@ def Config.choice {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKi
     (cfg : Config S E Cmd C A) (env : EnvConfig) (args : List String) : IO (Except String Db.Choice) :=
   return (← choose cfg.schema cfg.migrations args ((env.database.map (·.reveal)).getD "") cfg.stores).map (·.1)
 
+/-- What `cfg` reads of the environment: no store when it opens none (`storeless`, as `App.run`
+decides `Db.Choice.none`), and the live key when it watches tables. -/
+def Config.uses {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+    (cfg : Config S E Cmd C A) : Uses :=
+  .of (storeless cfg.schema cfg.migrations cfg.stores) cfg.liveTables
+
+/-- Why `env` is not what `cfg` runs on: it was read for other `Uses` than `cfg`'s, so a variable
+`cfg` needs was not read, or one it ignores was. -/
+def Config.checkEnv {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+    (cfg : Config S E Cmd C A) (env : EnvConfig) : Except String Unit :=
+  if env.uses = cfg.uses then .ok ()
+  else .error s!"not started: the environment was read with App.envReader {repr env.uses}, which \
+    reads {env.uses.reads}, but this app is App.envReader {repr cfg.uses}, which reads {cfg.uses.reads}"
+
+/-- The environment `cfg` runs on: `cfg.env`, checked against `cfg` (`Config.checkEnv`), or read
+with `envReader cfg.uses`. -/
+def Config.loadEnv {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
+    (cfg : Config S E Cmd C A) (args : List String) : IO (Except String EnvConfig) :=
+  match cfg.env with
+  | some e => return (cfg.checkEnv e).map fun () => e
+  | none => return .ok (← Environment.load (envReader cfg.uses) cfg.name args)
+
 /-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
 exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Writes`, so every
 write preserves `App.Writes.invariant_sql` by type. -/
@@ -252,9 +304,9 @@ always closing the store on exit. -/
 def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String)
     (body : StoreHandle S E Cmd → IO UInt32) : IO UInt32 := do
-  let env ← match cfg.env with
-    | some e => pure e
-    | none => Environment.load (envReader cfg.schema cfg.liveTables) cfg.name args
+  let env ← match ← cfg.loadEnv args with
+    | .ok env => pure env
+    | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
   let conninfo := (env.database.map (·.reveal)).getD ""
   openStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables 1
       fun choice rest store _ _ => do
@@ -276,9 +328,9 @@ required, and one shorter than 32 bytes is refused wherever it is set), `/readyz
 and the listening announcement. -/
 def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
-  let env ← match cfg.env with
-    | some e => pure e
-    | none => Environment.load (envReader cfg.schema cfg.liveTables) cfg.name args
+  let env ← match ← cfg.loadEnv args with
+    | .ok env => pure env
+    | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
   let conninfo := (env.database.map (·.reveal)).getD ""
   let cores ← Cores.count cfg.server
   let server ← match listening cfg.server env args with

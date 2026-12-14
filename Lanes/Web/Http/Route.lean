@@ -407,29 +407,6 @@ protected def append {α β : Type} (p : Path α) (q : Path β) : Path (α × β
 
 @[inherit_doc] infixr:55 " </> " => Path.append
 
--- `forth` is a law on the caller, read by `map_parse_eq_some`; no field of the path needs it.
-set_option linter.unusedVariables false in
-/-- A path's captures read as a `β`, such as a structure that names them:
-`("users" /> .int64 </> "posts" /> .int64).map (fun (user, post) => { user, post })
-(fun r => (r.user, r.post))`, so a link takes `{ user := 7, post := 42 }` and a handler reads
-`r.captures.post`. `toB` and `fromB` are inverse (`back`, `forth`): a link reads back as its value
-(`Path.sound`), and a `β` has one URL, as each capture's value does, since no capture is dropped.
-For a structure built from its own fields both hold by `rfl`. Which capture is which field is
-what the binder `fun (user, post)` says, in the URL's order: nothing checks that against the
-field names, so captures of one type can still be swapped here. -/
-def map {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
-    (back : ∀ b, toB (fromB b) = b := by intro; rfl)
-    (forth : ∀ a, fromB (toB a) = a := by intro; rfl) : Path β where
-  print b := p.print (fromB b)
-  parse segments := (p.parse segments).map fun (a, rest) => (toB a, rest)
-  pattern := p.pattern
-  sound b rest := by simp [p.sound, back]
-  clean b := p.clean (fromB b)
-  fits segs b rest hp := by
-    simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hp
-    obtain ⟨⟨a, rest'⟩, hp, _, rfl⟩ := hp
-    exact p.fits segs a rest' hp
-
 -- `forth` is a law on the caller, read by `refine_parse_eq_some`; no field of the path needs it.
 set_option linter.unusedVariables false in
 /-- A capture narrowed to the values `of?` accepts, such as a refined id:
@@ -449,6 +426,21 @@ def refine {α β : Type} (of? : α → Option β) (val : β → α) (p : Path �
     simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.mk.injEq] at hp
     obtain ⟨⟨a, rest'⟩, hp, _, _, _, rfl⟩ := hp
     exact p.fits segs a rest' hp
+
+/-- A path's captures read as a `β`, such as a structure that names them:
+`("users" /> .int64 </> "posts" /> .int64).map (fun (user, post) => { user, post })
+(fun r => (r.user, r.post))`, so a link takes `{ user := 7, post := 42 }` and a handler reads
+`r.captures.post`. `toB` and `fromB` are inverse (`back`, `forth`): a link reads back as its value
+(`Path.sound`), and a `β` has one URL, as each capture's value does, since no capture is dropped.
+For a structure built from its own fields both hold by `rfl`. It is `Path.refine` whose
+`of?` accepts every capture. Which capture is which field is
+what the binder `fun (user, post)` says, in the URL's order: nothing checks that against the
+field names, so captures of one type can still be swapped here. -/
+def map {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b := by intro; rfl)
+    (forth : ∀ a, fromB (toB a) = a := by intro; rfl) : Path β :=
+  p.refine (fun a => some (toB a)) fromB (fun b => congrArg some (back b))
+    (fun a _ h => by cases h; exact forth a)
 
 /-- A fixed prefix: `"accounts" /> nat`. -/
 def pre {α : Type} (name : String) (p : Path α) (h : Segment.Clean name := by decide) :
@@ -522,33 +514,6 @@ def post {α : Type} (p : Path α) (name : String) (h : Segment.Clean name := by
   cases p.parse segs <;> simp only [Option.bind_none, Option.bind_some]
   cases q.parse _ <;> rfl
 
-@[simp] theorem map_print {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
-    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) (b : β) :
-    (p.map toB fromB back forth).print b = p.print (fromB b) := rfl
-
-@[simp] theorem map_pattern {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
-    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) :
-    (p.map toB fromB back forth).pattern = p.pattern := rfl
-
-@[simp] theorem map_parse {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
-    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) (segs : List String) :
-    (p.map toB fromB back forth).parse segs = (p.parse segs).map fun (a, rest) => (toB a, rest) :=
-  rfl
-
-/-- A mapped path reads a `b` exactly where its path reads `fromB b`: no segment goes unread
-into a value, so two URLs do not name one `b`. -/
-theorem map_parse_eq_some {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
-    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) (segs : List String)
-    (b : β) (rest : List String) :
-    (p.map toB fromB back forth).parse segs = some (b, rest) ↔
-      p.parse segs = some (fromB b, rest) := by
-  simp only [map_parse, Option.map_eq_some_iff, Prod.mk.injEq, Prod.exists]
-  constructor
-  · rintro ⟨a, r, h, rfl, rfl⟩
-    rwa [forth]
-  · intro h
-    exact ⟨fromB b, rest, h, back b, rfl⟩
-
 @[simp] theorem refine_print {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
     (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a) (b : β) :
     (p.refine of? val back forth).print b = p.print (val b) := rfl
@@ -585,6 +550,29 @@ theorem refine_parse_eq_none {α β : Type} (of? : α → Option β) (val : β �
     (hno : of? a = none) :
     (p.refine of? val back forth).parse segs = none := by
   simp [h, hno]
+
+@[simp] theorem map_print {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) (b : β) :
+    (p.map toB fromB back forth).print b = p.print (fromB b) := rfl
+
+@[simp] theorem map_pattern {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) :
+    (p.map toB fromB back forth).pattern = p.pattern := rfl
+
+@[simp] theorem map_parse {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) (segs : List String) :
+    (p.map toB fromB back forth).parse segs = (p.parse segs).map fun (a, rest) => (toB a, rest) := by
+  simp only [map, refine_parse]
+  cases p.parse segs <;> rfl
+
+/-- A mapped path reads a `b` exactly where its path reads `fromB b`: no segment goes unread
+into a value, so two URLs do not name one `b`. -/
+theorem map_parse_eq_some {α β : Type} (toB : α → β) (fromB : β → α) (p : Path α)
+    (back : ∀ b, toB (fromB b) = b) (forth : ∀ a, fromB (toB a) = a) (segs : List String)
+    (b : β) (rest : List String) :
+    (p.map toB fromB back forth).parse segs = some (b, rest) ↔
+      p.parse segs = some (fromB b, rest) :=
+  refine_parse_eq_some _ _ p _ _ segs b rest
 
 /-- Prepend a list of clean fixed segments to a `Path`. -/
 private def prefixList {α : Type} : (segs : List String) → (∀ s ∈ segs, Segment.Clean s) → Path α → Path α

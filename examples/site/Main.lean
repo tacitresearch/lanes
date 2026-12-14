@@ -12,7 +12,7 @@ def main : List String → IO UInt32
   | args => do
     -- One reader, so that `site --env-example` lists every variable the site reads.
     let (env, key) ← Environment.load (do
-      let env ← App.envReader []
+      let env ← App.envReader .server
       let key ← Environment.key? "SITE_COOKIE_KEY"
         (doc := "Key of the preference cookies, at least 32 bytes of text; unset, one is made at each start.")
       return (env, key)) "site" args

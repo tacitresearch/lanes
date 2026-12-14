@@ -342,7 +342,7 @@ private def storelessUnit : IO (List (String × Bool)) := do
     writes := App.Writes.unit
     env := some {
       host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 10000
-      database := none, liveKey := none } }
+      database := none, liveKey := none, uses := .server } }
   let exitCode ← App.withStore cfg ["8080"] fun client => do
     choiceRef.set (some client.choice)
     argsRef.set client.args
@@ -396,13 +396,13 @@ def tests : List (String × Bool) :=
       Choice.rest ["--memory", "9000"] == ["9000"] && Choice.rest ["9000"] == ["9000"]
         && ((Choice.of ["--memory", "9000"] "" false naming).toOption.map (·.2)) == some ["9000"]),
     ("live key: LANES_LIVE_KEY shorter than 32 bytes is refused at start without being shown",
-      (match Environment.read (App.envReader [] ["notes"]) [("LANES_LIVE_KEY", "hunter2")] with
+      (match Environment.read (App.envReader .live) [("LANES_LIVE_KEY", "hunter2")] with
         | .error ps => ps.map (·.render) == ["LANES_LIVE_KEY: shorter than 32 bytes (a secret, not shown)"]
         | .ok _ => false)
-        && ((Environment.read (App.envReader [] ["notes"])
+        && ((Environment.read (App.envReader .live)
             [("LANES_LIVE_KEY", String.ofList (List.replicate 32 'k'))]).toOption.map (·.liveKey.isSome))
           == some true
-        && ((Environment.read (App.envReader [] ["notes"]) []).toOption.map (·.liveKey.isNone)) == some true),
+        && ((Environment.read (App.envReader .live) []).toOption.map (·.liveKey.isNone)) == some true),
     ("live key: on the database with tables watched and no key, the server is not started, "
       ++ "and why names LANES_LIVE_KEY",
       match Live.startKey .postgres true false with

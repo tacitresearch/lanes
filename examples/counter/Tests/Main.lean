@@ -200,7 +200,7 @@ def inMemory : IO (List (String × Bool)) := do
   -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
   let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
-      database := db?, liveKey := none }
+      database := db?, liveKey := none, uses := .live }
   let originOf (env : App.EnvConfig) (args : List String) : Option String :=
     (App.publicOrigin App.serverConfig env args).toOption
   let appRunMemOk ← IO.mkRef false

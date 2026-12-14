@@ -610,6 +610,8 @@ theorem every_upsert [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
   · exact hv
   · exact every_delete h k kv hrest
 
+/-- An `insert` keeps `P` of every row when the row it may add has it: a row already under `k`
+is kept as it was. -/
 theorem every_insert [BEq K] [LawfulBEq K] {P : V → Prop} {m : TableMap K V}
     (h : m.Every P) (k : K) {v : V} (hv : P v) :
     (m.insert k v).2.Every P := by

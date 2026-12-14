@@ -79,7 +79,7 @@ def liveAndExportTests : IO (List (String × Bool)) := do
   -- Live `App.run` on ephemeral port 0 with `[]` args: NO `--memory` and NO `DATABASE_URL`.
   let env : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000
-      database := none, liveKey := none }
+      database := none, liveKey := none, uses := .server }
   let liveOkRef ← IO.mkRef false
   let baseCfg := Serve.appConfig testKeys (some env)
   let liveExit ← App.run

@@ -46,7 +46,7 @@ def client? (p : OAuth.Provider) (var : String) : Environment.Reader (Option Con
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
 def setup : Environment.Reader Setup := do
-  let env ← App.envReader ShelfDb.schema
+  let env ← App.envReader .store
   let sessionKey ← key "SHELF_SESSION_KEY"
     (doc := "Signing key for session cookies and CSRF tokens: at least 32 bytes of text.")
   let oauthKey ← key "SHELF_OAUTH_KEY"

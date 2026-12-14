@@ -176,9 +176,9 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
   by_cases hc : db.oauthStates.contains state = true <;>
     simp [hc, TableMap.insert]
 
-/-- **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state
-prune task in `Shelf.writes`: a stored table keeps each row under its own key
-(`TableRef.keyed_of_stores`), so no command has it to preserve. -/
+/-- **Every upload row is keyed by `(owner, id)` in every stored state**, so in every state
+`Shelf.writes` reaches: a fact of each stored table (`TableRef.keyed_of_stores`), whatever the
+commands do. -/
 theorem keyed_always (config : Config) : (writes config).Always ShelfDb.uploadsRef.Keyed :=
   App.Writes.always_of_stores ShelfDb.stores_empty ShelfDb.uploadsRef.keyed_of_stores
 
