@@ -112,7 +112,7 @@ def postEditRoute : Http.Route PostAt :=
   .post <| ("users" /> .int64 </> "posts" /> .int64 </ "edit").map
     (fun (user, post) => { user, post }) (fun r => (r.user, r.post))
 
--- A link to `postRoute` names its captures: a positional pair does not compile.
+-- A link to `postRoute` is given its captures by name: a positional pair does not compile.
 /--
 error: Application type mismatch: The argument
   (7, 42)
@@ -127,11 +127,34 @@ in the application
 set_option pp.mvars false in
 example : String := postRoute.link (7, 42)
 
+-- A map that drops a capture is refused: `/users/1/posts/42` and `/users/2/posts/42` would read
+-- as one value, and its links would print a user that was never given.
+/--
+error: could not synthesize default value for parameter 'forth' using tactics
+---
+error: Tactic `rfl` failed: The left-hand side
+  (0,
+    match a✝ with
+    | (fst, post) => post)
+is not definitionally equal to the right-hand side
+  a✝
+
+a✝ : Int64 × Int64
+⊢ (0,
+      match a✝ with
+      | (fst, post) => post) =
+    a✝
+-/
+#guard_msgs in
+example : Http.Route Int64 :=
+  .get <| ("users" /> .int64 </> "posts" /> .int64).map (fun (_, post) => post)
+    (fun post => (0, post))
+
 /-- A receipt's Routes section reads a route's path from its pattern, which `Path.map` keeps. -/
 example : postEditRoute.path.pattern =
     .exact [.lit "users", .int64, .lit "posts", .int64, .lit "edit"] := rfl
 
-/-- Captures swapped name another link. -/
+/-- Captures given to a link swapped are another value, so another link. -/
 example : postRoute.link { user := 7, post := 42 } ≠ postRoute.link { user := 42, post := 7 } :=
   fun h => absurd (congrArg PostAt.user (Http.Route.link_injective postRoute h)) (by decide)
 
@@ -174,6 +197,11 @@ def tests : List (String × Bool) :=
       (<html></html> : Html).document == "<!DOCTYPE html><html></html>"),
     ("html: a fragment renders its children with nothing around them",
       (<><b>"a"</b>"b"</>).render == "<b>a</b>b"),
+    ("html: a fragment whose last child is a term still closes at `</>`, next to the route operator",
+      let n : Nat := 3
+      let path : Http.Path (Nat × Nat) := .nat </> .nat
+      (<><b>"a"</b>{n}</>).render == "<b>a</b>3" && (<>{n}</>).render == "3"
+        && path.print (1, 2) == ["1", "2"]),
     ("html: a class list keeps the names whose condition holds",
       (<a class={Html.classes [("btn", true), ("active", false), ("wide", true)]}/>).render
         == "<a class=\"btn wide\"></a>"),

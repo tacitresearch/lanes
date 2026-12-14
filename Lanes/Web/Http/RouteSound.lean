@@ -220,7 +220,9 @@ theorem link_target {α β : Type} (r : Route α β) (a : α) :
     Request.target? (r.link a).toList = .ok (r.path.print a, []) :=
   r.path.link_target a
 
-/-- A route prints two values as two links, so captures swapped name another link. -/
+/-- A route prints two values as two links. Captures given to a link swapped (`{ user := 42, post := 7 }`
+for `{ user := 7, post := 42 }`) are another value, so another link; which capture a field is
+for is the route's own `Path.map`, which this does not check. -/
 theorem link_injective {α β : Type} (r : Route α β) {a b : α} (h : r.link a = r.link b) :
     a = b := by
   have ha := link_target r a
