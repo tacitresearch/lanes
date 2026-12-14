@@ -156,18 +156,18 @@ theorem delete_refused (who : Member) (file : FileId) {m : Moment}
   db_wp
   simp_all [TableMap.contains]
 
-/-- **The shelf lists only files the store holds.** Every upload on the shelf a member sees is
-stored. -/
-theorem listed_stored (config : Config) (m : Moment) (db : ShelfDb) :
-    (listed config).wpTotal (fun files db' =>
-      (∀ u ∈ files, ∃ bytes, u.state = .stored bytes) ∧ db' = db) m db := by
+/-- **The shelf lists only files the store holds, and the member's own.** Every upload on the
+shelf a member sees is stored, or is the member's. -/
+theorem listed_stored (config : Config) (who : Member) (m : Moment) (db : ShelfDb) :
+    (listed config who).wpTotal (fun files db' =>
+      (∀ u ∈ files, (∃ bytes, u.state = .stored bytes) ∨ u.owner = who) ∧ db' = db) m db := by
   unfold listed onShelf
   db_wp
   intro u hu
   have := (List.mem_filter.mp hu).2
-  split at this
-  · exact ⟨_, by assumption⟩
-  · cases this
+  cases hs : u.state with
+  | stored bytes => exact .inl ⟨bytes, rfl⟩
+  | pending => exact .inr (by simpa [hs] using this)
 
 /-- **A sign-in state is claimed once.** Claiming a state that is stored commits, answers
 `false`, and leaves the database as it was; claiming one that is not answers `true` and stores

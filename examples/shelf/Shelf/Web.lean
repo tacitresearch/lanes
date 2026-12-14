@@ -69,6 +69,7 @@ def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject
 so a cookie neither shows nor names a member it was not made for. -/
 def sessionBox : Auth.Box Member := ⟨{ name := "shelf-session" }⟩
 
+/-- The session cookie's name: `__Host-` before it over HTTPS, so no subdomain sets it. -/
 def Settings.cookieName (s : Settings) : String := hostCookie "shelf-session" s.secure
 
 /-- The session's cookie carrying `value`, sent on the shelf's own navigations (`SameSite=Lax`). -/
@@ -91,7 +92,8 @@ def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError where
 
 /-! ## The store -/
 
-/-- A string's bytes are at most four for each of its characters. -/
+/-- A string's bytes are at most four for each of its characters. The library's lemma is in a
+proof module, which the binary does not import. -/
 private theorem utf8ByteSize_le (l : List Char) : (String.ofList l).utf8ByteSize ≤ 4 * l.length := by
   induction l with
   | nil => simp
@@ -158,7 +160,8 @@ def SignedOut (s : Settings) : Html :=
     </div>]
 
 /-- The shelf as the member `me` sees it at `at_s`: every file listed, with a link to its bytes
-and its size, and a Delete button on the member's own; a button that begins an upload; and one
+and its size, or, the member's own pending, that it is not uploaded yet; a Delete button on the
+member's own; a button that begins an upload; and one
 that signs out. Each form carries the session's CSRF token. -/
 def ShelfPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (files : List Upload)
     (at_s : Nat) : Html :=
@@ -166,10 +169,15 @@ def ShelfPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (fi
     <ul class="files">
       {files.map fun u =>
         <li>
-          <a href={link config s u.id at_s}>{s!"File {u.id.val}"}</a>
           {match u.state with
-            | .stored bytes => <span class="size">{s!"{bytes} bytes"}</span>
-            | .pending => Html.empty}
+            | .stored bytes => <>
+                <a href={link config s u.id at_s}>{s!"File {u.id.val}"}</a>
+                <span class="size">{s!"{bytes} bytes"}</span>
+              </>
+            | .pending => <>
+                <span>{s!"File {u.id.val}"}</span>
+                <span class="size">"not uploaded yet"</span>
+              </>}
           {if u.owner == me.user then
             <Form route={Routes.delete} path={u.id} csrf={.token me.csrfToken}>
               <button type="submit">"Delete"</button>
@@ -250,7 +258,8 @@ def Said.response (config : Config) (s : Settings) (me : AuthenticatedAs Member)
   | .begun (.form file) => page (UploadPage config s me file at_s)
   | .begun .full => page (Message "Full" "The shelf holds as many files as it may.") 409
   | .seen .listed | .deleted .deleted => Http.Response.redirectFor request Routes.home ()
-  | .seen .notSeen => page (Message "Not uploaded" "The store does not hold this file.") 409
+  | .seen .notSeen =>
+    page (Message "Not uploaded" "The store does not hold this file, or you began no such upload.") 409
   | .deleted .refused => page (Message "Not yours" "Only its uploader can delete a file.") 403
   | .refused .idTaken => page (Message "Not now" "No file was begun; try again.") 503
 
@@ -262,12 +271,13 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
   | 504 => page (Message "Not known" msg) status
   | _ => Http.formatError req status msg
 
-/-- The shelf's page for `me` at `at_s`: signed in, every file the store holds (`listed`);
-signed out, the sign-in's links. -/
+/-- The shelf's page for `me` at `at_s`: signed in, every file the store holds and the member's
+own pending (`listed`); signed out, the sign-in's links. -/
 def home (config : Config) (s : Settings) (me : Option (AuthenticatedAs Member)) (at_s : Nat) :
     Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
   match me with
-  | some who => return page (ShelfPage config s who (← Http.HandlerM.total (listed config)) at_s)
+  | some who =>
+    return page (ShelfPage config s who (← Http.HandlerM.total (listed config who.user)) at_s)
   | none => return page (SignedOut s)
 
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/

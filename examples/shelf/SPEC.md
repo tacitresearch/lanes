@@ -151,12 +151,13 @@ Commands (the top-level write transactions):
             ∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType), db'.uploads.get k = db.uploads.get k)
         m db
   ```
-- `Shelf.listed_stored`: **The shelf lists only files the store holds.** Every upload on the shelf a member sees is stored.
+- `Shelf.listed_stored`: **The shelf lists only files the store holds, and the member's own.** Every upload on the shelf a member sees is stored, or is the member's.
   ```lean
-  ∀ (config : Shelf.Config) (m : Lanes.Moment) (db : Shelf.ShelfDb),
-    Lanes.Db.DbM.wpTotal (Shelf.listed config)
+  ∀ (config : Shelf.Config) (who : Shelf.Member) (m : Lanes.Moment) (db : Shelf.ShelfDb),
+    Lanes.Db.DbM.wpTotal (Shelf.listed config who)
       (fun files db' ↦
-        (∀ (u : Shelf.Upload), u ∈ files → ∃ bytes, u.state = Shelf.UploadState.stored bytes) ∧
+        (∀ (u : Shelf.Upload),
+            u ∈ files → (∃ bytes, u.state = Shelf.UploadState.stored bytes) ∨ u.owner = who) ∧
           db' = db)
       m db
   ```
@@ -213,13 +214,13 @@ Commands (the top-level write transactions):
       s.session? (req.arrived_ms / 1000) req = none →
         Lanes.Db.Workflow.Of.isDone ((Shelf.router config s signIn).decide req) = true
   ```
-- `Shelf.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads from the database.
+- `Shelf.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads for the member from the database.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Settings) (db : Shelf.ShelfDb)
     (me : Lanes.Http.AuthenticatedAs Shelf.Member) (at_s : Nat),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
-      Lanes.Db.DbM.runQuery (Shelf.listed config) lb.moment db = Except.ok files ∧
+      Lanes.Db.DbM.runQuery (Shelf.listed config me.user) lb.moment db = Except.ok files ∧
         (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.home config s (some me) at_s))).snd =
           Except.ok (Shelf.page (Shelf.ShelfPage config s me files at_s))
   ```

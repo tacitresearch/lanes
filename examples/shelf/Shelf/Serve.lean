@@ -50,7 +50,9 @@ def performCall (s : Settings) (signIn : OAuth.SignIn)
     | .unknown => return .unknown
 
 /-- The shelf as `App.run` serves it at `origin`, its sign-in started (`signIn`), on one of
-`stores`: one `Config`, the setup's, for its writes and its router. -/
+`stores`: one `Config`, the setup's, for its writes and its router. `origin` is the one
+`App.publicOrigin` gives for this config's `server`, the default, as `main` computes it before
+the sign-in starts: the routes, the redirects and the calls are all at it. -/
 def appConfig (s : Setup) (origin : String) (signIn : OAuth.SignIn)
     (stores : List (App.LinkedStore ShelfDb ShelfError) := []) :
     App.Config ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=

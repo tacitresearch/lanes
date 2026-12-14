@@ -21,11 +21,13 @@ offers a sign-in for each provider configured (none until you set one, below).
 ## Over HTTP
 
 - `GET /`: signed out, a link to sign in with each provider. Signed in, every member's files
-  the store holds, each with a link to its bytes and its size, a Delete button on the member's
-  own, a button that begins an upload, and one that signs out.
+  the store holds, each with a link to its bytes and its size, and the member's own uploads not
+  yet in the store; a Delete button on each of the member's own, a button that begins an upload,
+  and one that signs out.
 - `POST /files`: begins an upload (`ShelfCmd.begin`), pending until the store holds its file, and
   answers a page with the form that posts the file to S3 under `files/<id>`, within the size
-  range of `Config.length`. A full shelf (`SHELF_MAX_FILES`) answers `409`.
+  range of `Config.length`. A full shelf (`SHELF_MAX_FILES`, pending uploads included) answers
+  `409` until a member deletes a file.
 - `POST /files/<id>/uploaded`: `upload.js` posts it once S3 took the file. The shelf asks S3 for
   the file (`HEAD`) and lists it with the size S3 gave (`ShelfCmd.seen`, `303` to `/`). It answers
   `409` when S3 does not hold the file or the member began no such upload, and `504` when S3 gave
@@ -82,6 +84,9 @@ cookies are `Secure` and `__Host-` when it is `https:`.
   variable names another port, plain HTTP or the bucket in the path. The fake provider and the fake
   S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`)
   run inside `lake test` only.
+- **Deleting a file forgets it; S3 keeps its bytes.** `POST /files/<id>/delete` takes the row off
+  the shelf, not the object: links already given out work until they expire (`Config.link_s`), and
+  removing the object is a bucket lifecycle rule's job, or an outbox's the shelf does not have.
 - **Sessions end by signing out or after a week.** A session is a sealed cookie, not a row: signing
   out clears it in that browser, and nothing revokes a copy taken from it before its week is up.
 
@@ -109,7 +114,8 @@ shelf` breaks each one with a mutant of the code it is about.
     member has no such upload, it answers `notSeen` and writes nothing.
   - `Shelf.delete_removes`, `Shelf.delete_refused`: a `delete` removes the member's upload; for an
     id the member has no upload under it answers `refused` with every upload as it was.
-  - `Shelf.listed_stored`: every file the page lists is one S3 said it holds.
+  - `Shelf.listed_stored`: every file the page lists is one S3 said it holds, or the member's
+    own.
   - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once.
 - **The router** (`Proofs/Web.lean`):
   - `Shelf.router_routesDisjoint`: no two routes answer one request.

@@ -34,6 +34,8 @@ def loopback : List (String × Bool) :=
     let forged ← fetch (Routes.begin.request () () (as alice) (encodeForm [("csrf", "forged")]).toUTF8)
     let crossSite ← fetch (post Routes.begin () () alice "https://evil.example")
     let began ← fetch (post Routes.begin () () alice)
+    let pendingPage ← fetch (Routes.home.request () () (as alice))
+    let pendingToBob ← fetch (Routes.home.request () () (as bob))
     let full ← fetch (post Routes.begin () () bob)
     let unknown ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () alice)).2
     let missing ← peek fun lb => ({ lb with runCall := store (some .missing) }.send (post Routes.uploaded file1 () alice)).2
@@ -60,6 +62,9 @@ def loopback : List (String × Bool) :=
       ("shelf: POST /files answers the form that posts the file to the store, under files/<id>, and the form that lists it",
         began.status == 200 && (form? (some began) uploadFormId).any (·.fields.contains ("key", (objectKey file1).val))
           && formsTo began Routes.uploaded file1 == 1),
+      ("shelf: an upload begun is on its member's page, not yet uploaded, with its Delete button, and on no other's",
+        shows (text pendingPage) "not uploaded yet" && formsTo pendingPage Routes.delete file1 == 1
+          && !shows (text pendingToBob) "File 1"),
       ("shelf: a full shelf takes no upload (409)", full.status == 409),
       ("shelf: when the store gives no answer, whether it holds the file is not known (504)",
         unknown.status == 504 && shows (text unknown) "Not known"),

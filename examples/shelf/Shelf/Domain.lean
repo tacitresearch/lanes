@@ -58,9 +58,10 @@ inductive Deleted where
 def onShelf {E : Type} (config : Config) : QueryM ShelfDb E (List Upload) :=
   ShelfDb.uploadsRef.scanWhere .true_ .pk config.maxFiles
 
-/-- The shelf every member sees: each member's uploads whose file the store said it holds. -/
-def listed (config : Config) : QueryM ShelfDb Empty (List Upload) := do
-  return (← onShelf config).filter (·.state matches .stored _)
+/-- The shelf `who` sees: every member's uploads whose file the store said it holds, and `who`'s
+own still pending, which `who` may take off. -/
+def listed (config : Config) (who : Member) : QueryM ShelfDb Empty (List Upload) := do
+  return (← onShelf config).filter fun u => (u.state matches .stored _) || u.owner == who
 
 /-- Begin an upload, pending until the store holds its file: refused with `full` past `maxFiles`.
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
