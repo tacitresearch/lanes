@@ -179,7 +179,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn
   let unit :=
-    LanesTests.Json.tests ++ LanesTests.Html.tests ++ LanesTests.Router.tests
+    LanesTests.Json.tests ++ LanesTests.Html.tests ++ LanesTests.Router.tests ++ LanesTests.Router.sessionFaultTests
       ++ LanesTests.GatePending.tests ++ LanesTests.Clock.tests ++ LanesTests.Tls.tests
       ++ LanesTests.Signature.tests ++ LanesTests.OAuth.unitTests
       ++ LanesTests.Derive.tests ++ LanesTests.TypedDb.pureTests ++ LanesTests.Lasso.tests

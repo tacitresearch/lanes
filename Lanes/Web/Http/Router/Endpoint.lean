@@ -61,7 +61,7 @@ def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Typ
   name := name
   method := route.method
   allowHead := true
-  auth := access.authMode
+  auth := access.readMode
   policy := policy
   authz := access.authz
   pathPattern := route.path.pattern
@@ -435,9 +435,9 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
           match q.runQuery m db with
           | .ok b => k (.ok b) = .done (.response (postProcess req (onUnauthenticated req)))
           | .error e => k (.aborted e) = .done (.response (postProcess req (onUnauthenticated req)))) ∧
-        (auth = .required ∨ req.method.isMutating = true →
+        (auth ≠ .anyRead →
           ∀ why, k (.failed why) = .done (.response (postProcess req (onDbFailed req)))) ∧
-        (auth = .required ∨ req.method.isMutating = true →
+        (auth ≠ .anyRead →
           ∀ why, k (.unknown why) = .done (.response (postProcess req (onDbUnknown req))))
 
 namespace MountedEndpoint

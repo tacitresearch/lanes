@@ -366,9 +366,9 @@ When a matched endpoint uses `AuthResolver.db` (`hasCheckDb = true`, `verifyOk =
 body-size and CSRF checks), `router.decide req` issues only the single read-only session query `q`
 and its continuation immediately returns `onForbidden` (`403`) whenever `checkDbVerdict = .forbidden`,
 `onUnauthenticated` (`401`) whenever `checkDbVerdict = .revoked` under `auth = .required`,
-and `503`/`504` on store `.failed`/`.unknown` under `auth = .required` or on a request that changes
-something, never running the handler or any write command. Under `auth = .any` a store that fails
-runs a request that changes nothing as no one. -/
+and `503`/`504` on store `.failed`/`.unknown` but on a route that writes nothing
+(`auth = .anyRead`), never running the handler or any write command. On such a route a store that
+fails runs the handler as no one. -/
 theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Request)
     {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
     (hf : router.findEndpoint req = some (ep, eff))
@@ -397,10 +397,10 @@ theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Reque
             (ep.postProcess (router.normalizeReq req) (ep.onUnauthenticated (router.normalizeReq req)))))
         | .error e => k (.aborted e) = .done (.response (Cors.applyOpt router.cors req
             (ep.postProcess (router.normalizeReq req) (ep.onUnauthenticated (router.normalizeReq req)))))) ∧
-      (ep.auth = .required ∨ (router.normalizeReq req).method.isMutating = true →
+      (ep.auth ≠ .anyRead →
         ∀ why, k (.failed why) = .done (.response (Cors.applyOpt router.cors req
         (ep.postProcess (router.normalizeReq req) (ep.onDbFailed (router.normalizeReq req)))))) ∧
-      (ep.auth = .required ∨ (router.normalizeReq req).method.isMutating = true →
+      (ep.auth ≠ .anyRead →
         ∀ why, k (.unknown why) = .done (.response (Cors.applyOpt router.cors req
         (ep.postProcess (router.normalizeReq req) (ep.onDbUnknown (router.normalizeReq req)))))) := by
   have hm : ep.matchesReq (router.normalizeReq req) = true := by
@@ -949,7 +949,7 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
       let effPolicy := (policy.or sub.defaultPolicy).getD {}
       let ctx := sub.auth.context router.proxy req sub.env
       let prog :=
-        (guard sub.auth access.authMode effPolicy access.authz sub.formatError ctx (sub.auth.extract req)
+        (guard sub.auth access.readMode effPolicy access.authz sub.formatError ctx (sub.auth.extract req)
           fun auth =>
             match access.resolve auth, route.query.parse req.query with
             | .ok cap, .ok b =>

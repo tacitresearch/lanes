@@ -718,7 +718,7 @@ theorem read_confidential {U Env Cred α β : Type}
           { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
             captures := a, params := b, me := cap })))
     (hget : route.method = .get := by rfl)
-    (hscheme : ∀ q raw, access.authMode ≠ .anon → sub.auth.resolve = .db q →
+    (hscheme : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
       sub.auth.extract (arriving lb₁.now_ms req) = some raw →
       lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
         lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ _ h; cases h)
@@ -754,7 +754,7 @@ theorem read_confidential {U Env Cred α β : Type}
     unfold AuthScheme.admittedBy AuthScheme.authenticate AuthScheme.resolvePure
     split <;> simp_all
   obtain ⟨resp, hg⟩ | ⟨auth, hauth, hg⟩ | ⟨q, raw, k, hq, hanon, hraw, hg, hk⟩ :=
-    guard_read_shape sub.auth access.authMode
+    guard_read_shape sub.auth access.readMode
       ((policy.or sub.defaultPolicy).getD {}) access.authz sub.formatError
       (sub.auth.context router.proxy preq sub.env) (sub.auth.extract preq) _ hmut
   · rw [hg]

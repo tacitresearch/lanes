@@ -329,7 +329,8 @@ private def pathsOf (pattern : Expr) : MetaM (Option (List String)) := do
     return some (each.map fun path => pathText (path.map .lit))
   | _, _ => return none
 
-/-- The constructor of the `Access` an `auth` field was written with (`Access.authMode acc`),
+/-- The constructor of the `Access` an `auth` field was written with (`Access.authMode acc` or
+`Access.readMode acc`),
 found by unfolding it one step at a time before it reduces to an `AuthMode`: a static route's
 `auth`, `.anon`, is read as the `AuthMode` itself. At most `fuel` steps. -/
 private def accessOf (fuel : Nat) (e : Expr) : MetaM (Option Name) := do
@@ -337,7 +338,7 @@ private def accessOf (fuel : Nat) (e : Expr) : MetaM (Option Name) := do
   | 0 => return none
   | fuel + 1 =>
     let e := e.consumeMData.headBeta
-    if e.isAppOfArity `Lanes.Http.Access.authMode 2 then
+    if e.isAppOfArity `Lanes.Http.Access.authMode 2 || e.isAppOfArity `Lanes.Http.Access.readMode 2 then
       return (← Meta.whnf e.appArg!).getAppFn.constName?
     if let .proj _ i s := e then
       let s ← Meta.whnf s
@@ -372,6 +373,7 @@ private def routeOf (endpoint : Expr) : MetaM RouteLine := do
       | some `Lanes.Http.AuthMode.required => some .required
       | some `Lanes.Http.AuthMode.any => some .any
       | some `Lanes.Http.AuthMode.anon => some .anon
+      | some `Lanes.Http.AuthMode.anyRead => some .optional
       | _ => none
   let paths := (← (← field? endpoint `pathPattern).bindM pathsOf).getD ["?"]
   let csrf ← match ← field? endpoint `policy with
