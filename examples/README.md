@@ -17,7 +17,7 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 
 | Feature | Where to see it |
 | --- | --- |
-| Store-less site, AEAD cookie session state (`Auth.box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
+| Store-less site, AEAD cookie session state (`Auth.Box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
 | `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `payments`, `rookery` |
 | JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
 | Typed migrations (`Db.Migration`, `Db.Migration.ofSchema`, Day-2 `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL | `counter`, `chat`, `payments`, `rookery` |

@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Auth.IdToken
 public import Lanes.Web.Auth.Token
+public import Lanes.Data.Declare
 public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Client
 public import Lanes.Lib.Net.Url
@@ -97,11 +98,11 @@ structure Grant where
 (`Ticket.toCookie`), so that the server keeps nothing for a sign-in until its callback is accepted.
 The nonce and the PKCE verifier are tags of the state under the server's key (`Ticket.grant`):
 neither is in the cookie, which the request carries into the system. -/
-structure Ticket where
+lanes_data structure Ticket where
   provider : String
   state : String
   expires_ms : Nat
-  deriving DecidableEq, Repr, Hashable
+  deriving ToJson, FromJson, DecidableEq, Repr, Hashable
 
 inductive Refusal where
   | unknownProvider
@@ -135,24 +136,19 @@ theorem same_iff (a b : String) : same a b = true ↔ a = b := by
 
 namespace Ticket
 
-/-- The state is base64url, without `.`, so the fields read back apart. -/
-def payload (t : Ticket) : String := t.state ++ "." ++ toString t.expires_ms ++ "." ++ t.provider
-
-private def read (payload : String) : Option Ticket :=
-  match payload.splitOn "." with
-  | state :: expires :: provider => do
-    return { provider := ".".intercalate provider, state, expires_ms := ← expires.toNat? }
-  | _ => none
+/-- The binding cookie's tokens: a ticket, sealed for sign-in. -/
+def box : Auth.Box Ticket := ⟨{ name := "sign-in" }⟩
 
 /-- The binding cookie's value: a token that outlives its ticket by an hour, so that a callback
-in that hour is told the ticket expired (`check`), and a later one that it is unknown. -/
-def toCookie (key : Hmac.Key) (t : Ticket) : String :=
-  Auth.sign (.of key) { name := "sign-in" } (t.expires_ms / 1000 + 3600) t.payload
+in that hour is told the ticket expired (`check`), and a later one that it is unknown; `none` when
+it would pass `Auth.box_max` bytes, as only a provider name of thousands of bytes makes it. -/
+def toCookie (key : Hmac.Key) (t : Ticket) : Option String :=
+  box.box (.of key) (t.expires_ms / 1000 + 3600) t
 
-/-- The ticket of a binding cookie, if the server's key tagged it and it has not expired at
+/-- The ticket of a binding cookie, if the server's key sealed it and it has not expired at
 `now_ms`. -/
 @[no_expose] def ofCookie (key : Hmac.Key) (now_ms : Nat) (cookie : String) : Option Ticket :=
-  (Auth.verify (.of key) { name := "sign-in" } (now_ms / 1000) cookie).bind read
+  box.unbox? (.of key) (now_ms / 1000) cookie
 
 def derive (key : Hmac.Key) (purpose state : String) : String :=
   b64 (key.mac (Auth.message purpose state))
@@ -237,12 +233,13 @@ def Discovery.provider (d : Discovery) (name : String) (scopes : List String := 
   { name, authorize := d.authorize, token := d.token, scopes, source := .idToken [d.issuer] d.jwks }
 
 /-- A sign-in begun now under the random bytes `state`: the URL to send the browser to, and the
-value of the cookie that binds it to the browser. -/
+value of the cookie that binds it to the browser; `none` when that cookie would pass
+`Auth.box_max` bytes. -/
 @[no_expose] def begin (settings : Settings) (key : Hmac.Key) (provider : Provider) (client : Client)
-    (now_ms : Nat) (state : ByteArray) : String × String :=
+    (now_ms : Nat) (state : ByteArray) : Option (String × String) :=
   let t : Ticket := { provider := provider.name, state := b64 state,
                       expires_ms := now_ms + settings.ttl_ms }
-  (authorizeUrl provider client t.state (t.grant key), t.toCookie key)
+  (t.toCookie key).map (authorizeUrl provider client t.state (t.grant key), ·)
 
 /-- The issuers of one provider name the same users: an identity from any of them names the
 first, so that a user has one key whichever the token named. -/

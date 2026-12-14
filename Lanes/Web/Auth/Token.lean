@@ -9,6 +9,7 @@ public import Lanes.Lib.Crypto.Aead
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Digits
+public import Lanes.Lib.Encoding.Json.Text
 
 /-!
 Signed tokens: a payload and its HMAC-SHA-256 tag under a server key, for a named purpose, so a
@@ -24,6 +25,11 @@ is under the tag, and a token is refused from then on (`verify_expired`). A form
 
 `verify_sign` proves a token reads back as its payload. That nobody without the key can make a
 token is the assumption that HMAC-SHA-256 is a pseudorandom function (`TRUST.md`).
+
+An encrypted token (`v2`, `box`) carries bytes. `Box α` names a purpose whose tokens carry a value
+of `α` as JSON text (`Json.text`), at most `box_max` bytes, what a browser keeps of a cookie's value:
+`Box.unbox?_box` (`Lanes/Web/Auth/TokenSound.lean`) proves the round trip once for every
+`lanes_data` type of plain fields.
 -/
 
 @[expose] public section
@@ -508,5 +514,40 @@ theorem unbox?_box_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s
   split
   · split <;> rfl
   · rfl
+
+/-! ## Typed encrypted tokens -/
+
+/-- The most bytes of a token `Box.box` makes and `Box.unbox?` reads. A browser keeps a cookie of
+4096 bytes, its name, value and attributes together (RFC 6265 §6.1), and drops a longer one
+without a word: this leaves 296 of them for the name and attributes. -/
+def box_max : Nat := 3800
+
+/-- A purpose whose tokens carry a value of `α`, written as JSON text: what one purpose seals
+opens as that type or not at all. The scope a token is bound to, such as a session, is given where
+it is made and opened. -/
+structure Box (α : Type) where
+  purpose : Purpose
+
+namespace Box
+
+variable {α : Type} [ToJson α] [FromJson α]
+
+/-- `a` encrypted for `b`'s purpose under the current key, bound to `scope` and refused from
+`expires_s`; `none` when the token would pass `box_max` bytes. -/
+def box (b : Box α) (keys : Keys) (expires_s : Nat) (a : α) (scope : String := "") :
+    Option String :=
+  let t := Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope
+  if t.utf8ByteSize ≤ box_max then some t else none
+
+/-- The value a token carries, if it is at most `box_max` bytes, decrypts and authenticates for
+`b`'s purpose and `scope` before its expiry, and reads as an `α`. -/
+def unbox? (b : Box α) (keys : Keys) (now_s : Nat) (token : String) (scope : String := "") :
+    Option α :=
+  if token.utf8ByteSize ≤ box_max then
+    (Auth.unbox? keys b.purpose now_s token scope).bind fun bytes =>
+      (String.fromUTF8? bytes).bind Json.ofText?
+  else none
+
+end Box
 
 end Lanes.Auth

@@ -83,6 +83,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`LanesTests/Json.lean`) |
 | `Lanes/Lib/Encoding/Json/Parser.lean` | `oracles/go/json` | |
 | `Lanes/Lib/Encoding/Json/Printer.lean` | `oracles/go/json` | Go parses what the printer writes in the parser's cases; proved to read back (`Json.parse_compress`) |
+| `Lanes/Lib/Encoding/Json/Text.lean` | | `Json.compress` and `Json.parse` composed, not a format of its own; proved to read back (`Json.ofText?_text`) |
 | `Lanes/Lib/Environment.lean` | `LanesTests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
 | `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`LanesTests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
@@ -126,7 +127,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Router/WebSocket.lean` | | Stateless actor-free `Endpoint.ws` types and upgrade guard (`guardWs`), not a wire format (wire codec is oracle-tested via `WebSocket.lean`): proved (`Lanes/Web/Http/Router/WebSocketSound.lean`) and tested (`LanesTests/WebSocket.lean`) |
 | `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes, not a format: tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Serving.lean` | | What one core decides for its requests, programs and streams (`Serving.step`), not a format: proved (`Lanes/Web/Http/Router/ServingSound.lean`) and tested (`LanesTests/CoresStream.lean`, `LanesTests/CoresOffload.lean`, `LanesTests/CoresLive.lean`) |
-| `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Flash.lean` | | Encrypted-cookie flash messages sealed with `Auth.Box`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
 | `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |
