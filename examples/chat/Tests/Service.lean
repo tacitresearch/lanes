@@ -70,11 +70,11 @@ def searches : List Find.Search :=
 
 /-! ## The windows' live lines -/
 
-/-- The window shows the line, at the version `n` commits reach: an item of the page it was
-answered has the text `text`. -/
+/-- The window shows the line, at the version `n` commits reach: exactly one item of the page it
+was answered has the text `text`. -/
 def showsAt (s : Room) (w : Nat) (text : String) (n : Nat) : Bool :=
   (window s w).shown.any fun (v, r) =>
-    v == .ofCount n && Lanes.Testing.page r fun p => (p.elements "li").any (·.text == text)
+    v == .ofCount n && Lanes.Testing.page r fun p => ((p.elements "li").filter (·.text == text)).length == 1
 
 /-- Two says and a window, with a crash and store calls failed and not answered. -/
 def twoSays := room config testOrigin Ask.request [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}

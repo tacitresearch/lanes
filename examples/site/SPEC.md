@@ -50,16 +50,24 @@ Commands (the top-level write transactions):
       req.sameOrigin s.origin = false →
         Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router s) req) = true
   ```
-- `Site.Web.home_shows`: **The home page is in the theme the reader's cookie carries**: to a request with a cookie the site sealed for `prefs`, not yet expired, the router's home endpoint (`pages .server (readPrefs s)`) answers `200` with the home page rendered for `prefs`.
+- `Site.Web.home_shows`: **The home page is in the theme the reader's cookie carries**: the router mounts the home endpoint that answers each request with its page in the preferences `readPrefs` reads from it, and to a request with a cookie the site sealed for `prefs`, not yet expired, that page is the home page rendered for `prefs`, answered `200`.
   ```lean
   ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
     {prefs : Site.Web.SessionPrefs} {token : String},
     Site.Web.prefsBox.box s.keys exp prefs = some token →
       now_s < exp →
         req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
-          Site.Web.Here.response (Site.Web.readPrefs s now_s req) Site.Web.Host.server
-              Site.Web.Here.home =
-            Lanes.Http.Response.html (Site.Web.HomePage prefs Site.Web.Host.server).document
+          (Site.Web.subRouter s).mountEndpoint
+                (Lanes.Http.Endpoint.read "home" Site.Web.Routes.home Lanes.Http.Access.anon
+                  (fun r ↦
+                    pure
+                      (Site.Web.Here.response (Site.Web.readPrefs s r.arrived_s (r.request Unit))
+                        Site.Web.Host.server Site.Web.Here.home))
+                  none ⋯) ∈
+              Lanes.Http.Router.endpoints (Site.Web.router s) ∧
+            Site.Web.Here.response (Site.Web.readPrefs s now_s req) Site.Web.Host.server
+                Site.Web.Here.home =
+              Lanes.Http.Response.html (Site.Web.HomePage prefs Site.Web.Host.server).document
   ```
 - `Site.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without running a handler.
   ```lean

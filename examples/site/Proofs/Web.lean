@@ -53,15 +53,24 @@ theorem readPrefs_sealed (s : Settings) {now_s exp : Nat} {req : Request} {prefs
   unfold readPrefs
   rw [hcookie, Option.bind_some, prefsBox.unbox?_box s.keys hlive hbox, Option.getD_some]
 
-/-- **The home page is in the theme the reader's cookie carries**: to a request with a cookie the
-site sealed for `prefs`, not yet expired, the router's home endpoint (`pages .server (readPrefs s)`)
-answers `200` with the home page rendered for `prefs`. -/
+/-- **The home page is in the theme the reader's cookie carries**: the router mounts the home
+endpoint that answers each request with its page in the preferences `readPrefs` reads from it,
+and to a request with a cookie the site sealed for `prefs`, not yet expired, that page is the home
+page rendered for `prefs`, answered `200`. -/
 theorem home_shows (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
     {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
     (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
+    (subRouter s).mountEndpoint (.read "home" Routes.home .anon fun r =>
+        return Here.home.response (readPrefs s r.arrived_s r.request) .server) ∈
+      (router s).endpoints ∧
     Here.home.response (readPrefs s now_s req) .server = .html (HomePage prefs .server).document := by
-  rw [readPrefs_sealed s hbox hlive hcookie]
-  rfl
+  refine ⟨?_, ?_⟩
+  · unfold router
+    refine SubRouter.mountEndpoint_mem_of _ (List.mem_singleton_self _) ?_
+    simp only [subRouter, pages]
+    exact List.mem_cons_self ..
+  · rw [readPrefs_sealed s hbox hlive hcookie]
+    rfl
 
 /-- **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for
 `prefs`, not yet expired, and a token for the other theme that fits a cookie (`hnext`), the handler

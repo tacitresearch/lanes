@@ -306,14 +306,19 @@ def onPostgres : IO (List (String × Bool)) :=
 but memory, says a line, and shows it. -/
 def served : IO (List (String × Bool)) := do
   let answers ← IO.mkRef (none : Option (Http.Response × Http.Response))
-  let exit ← App.run
-    { app with
-      waitForStop := some fun srv => do
-        try
-          let said ← say srv.port "served"
-          answers.set (some (said, ← Http.Client.fetch srv.port getHome))
-        finally Lanes.block srv.stop }
-    ["--memory", "0"]
+  -- An error escaping a fetch ends the run as failed checks, not the whole `lake test`.
+  let exit ← try
+      App.run
+        { app with
+          waitForStop := some fun srv => do
+            try
+              let said ← say srv.port "served"
+              answers.set (some (said, ← Http.Client.fetch srv.port getHome))
+            finally Lanes.block srv.stop }
+        ["--memory", "0"]
+    catch e => do
+      IO.eprintln s!"chat served: {e}"
+      pure 1
   let answers ← answers.get
   return [
     ("chat: Serve.app, as main runs it, serves --memory and stops with 0",

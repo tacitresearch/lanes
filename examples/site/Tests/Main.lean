@@ -77,6 +77,9 @@ def loopbackTests : List (String × Bool) :=
     let css304 ← fetch (Web.stylesheet.request [("if-none-match", etag)])
     let crossPost ← fetch (postTheme "https://evil.example")
     let offSite ← peek fun lb => (lb.send (postTheme testOrigin "//evil.example/x")).2
+    -- `back` is a link the site printed, which has no trailing `/` and no query.
+    let trailing ← peek fun lb => (lb.send (postTheme testOrigin "/about/")).2
+    let withQuery ← peek fun lb => (lb.send (postTheme testOrigin "/posts/lorem-ipsum?y=1")).2
     let toggled ← fetch (postTheme testOrigin (Web.Here.post lorem).link)
     let homeDark ← fetch (Web.Routes.home.request () () (sendBack toggled))
     let homeTampered ← fetch (Web.Routes.home.request () ()
@@ -110,6 +113,10 @@ def loopbackTests : List (String × Bool) :=
         homeDark.status == 200 && inTheme homeDark .dark),
       ("site loopback: POST /theme whose form returns off the site returns home",
         offSite.status == 303 && offSite.header? "location" == some (Web.Routes.home.link ())),
+      ("site loopback: POST /theme whose form returns to a path with a trailing / returns home",
+        trailing.status == 303 && trailing.header? "location" == some (Web.Routes.home.link ())),
+      ("site loopback: POST /theme whose form returns to a path with a query returns home",
+        withQuery.status == 303 && withQuery.header? "location" == some (Web.Routes.home.link ())),
       ("site loopback: GET / with a cookie the site did not seal is in the light theme",
         homeTampered.status == 200 && inTheme homeTampered .light),
       ("site loopback: POST /theme whose cookie would pass Auth.box_max bytes still returns (303)",
@@ -130,25 +137,34 @@ def liveTests : IO (List (String × Bool)) := do
       database := none, liveKey := none, uses := .server }
   let app := Serve.app { env, cookieKey := some testKey } (← Hmac.Key.fresh)
   let checks ← IO.mkRef []
-  let exit ← App.run
-    { app with
-      server := { app.server with port := 0, cores := 1, poll_ms := 20 }
-      waitForStop := some fun srv => do
-        try
-          let home0 ← Http.Client.fetch srv.port (pageRequest .home)
-          let themed ← Http.Client.fetch srv.port (postTheme testOrigin)
-          let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (sendBack themed))
-          let css ← Http.Client.fetch srv.port Web.stylesheet.request
-          checks.set [
-            ("site live: GET / is in the light theme", home0.status == 200 && inTheme home0 .light),
-            ("site live: POST /theme answers 303", themed.status == 303),
-            ("site live: its cookie is sealed under SITE_COOKIE_KEY",
-              ((prefsToken themed).bind (Web.prefsBox.unbox? (.of testKey) 0)) ==
-                some { theme := .dark }),
-            ("site live: GET / with that cookie is in the dark theme",
-              home1.status == 200 && inTheme home1 .dark),
-            ("site live: GET /style.css answers 200", css.status == 200) ]
-        finally Lanes.block srv.stop } []
+  let ready : Http.Request :=
+    { method := .get, path := (app.server.ops.readinessPath.map Testing.segments).getD [] }
+  -- An error escaping a fetch ends the run as a failed check, not the whole `lake test`.
+  let exit ← try
+      App.run
+        { app with
+          server := { app.server with port := 0, cores := 1, poll_ms := 20 }
+          waitForStop := some fun srv => do
+            try
+              let home0 ← Http.Client.fetch srv.port (pageRequest .home)
+              let themed ← Http.Client.fetch srv.port (postTheme testOrigin)
+              let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (sendBack themed))
+              let css ← Http.Client.fetch srv.port Web.stylesheet.request
+              let readyz ← Http.Client.fetch srv.port ready
+              checks.set [
+                ("site live: GET / is in the light theme", home0.status == 200 && inTheme home0 .light),
+                ("site live: POST /theme answers 303", themed.status == 303),
+                ("site live: its cookie is sealed under SITE_COOKIE_KEY",
+                  ((prefsToken themed).bind (Web.prefsBox.unbox? (.of testKey) 0)) ==
+                    some { theme := .dark }),
+                ("site live: GET / with that cookie is in the dark theme",
+                  home1.status == 200 && inTheme home1 .dark),
+                ("site live: GET /style.css answers 200", css.status == 200),
+                ("site live: its readiness path answers 200", readyz.status == 200) ]
+            finally Lanes.block srv.stop } []
+    catch e => do
+      IO.eprintln s!"site live: {e}"
+      pure 1
   let checks ← checks.get
   return ("site live: App.run starts on Db.Choice.none with no arguments, and stops with 0",
       exit == 0 && !checks.isEmpty) :: checks
