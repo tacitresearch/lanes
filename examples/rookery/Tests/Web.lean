@@ -174,6 +174,20 @@ def tests : List (String × Bool) :=
   let bobSlug : Slug := ⟨"bob", by decide⟩
   let (_, notFollowing) := lbBob.send (getPage Routes.profile bobSlug none annCk)
   let (_, following) := lbFollowed.send (getPage Routes.profile bobSlug none annCk)
+  -- A profile no account has is not found, on the page and in the API
+  let zedSlug : Slug := ⟨"zed", by decide⟩
+  let (_, noAccount) := lbBob.send (getPage Routes.profile zedSlug none annCk)
+  let (_, apiNoAccount) := lbBob.send (apiReq Routes.apiProfile zedSlug none "")
+  let (_, apiBob) := lbBob.send (apiReq Routes.apiProfile bobSlug none "")
+  -- A full page of the home timeline links the older page, inside its live region; that page is live on itself
+  let lbOne := mkLoopback seededDb (cfg := { Rookery.Check.config with timelineMax := 1 })
+  let (lbOne1, _) := lbOne.send (webPost Routes.post [("body", "one"), ("csrf", csrf)] annCk)
+  let (lbOne2, _) := (lbOne1.atTime (1501 * 1000)).send
+    (webPost Routes.post [("body", "two"), ("csrf", csrf)] annCk)
+  let (_, homeNewest) := lbOne2.send (getPage Routes.home () none annCk)
+  let newest := (lbOne2.db.posts.rows.find? (·.body == "two")).map fun q => (⟨q.posted_s, q.id⟩ : TimelineCursor)
+  let (_, homeOlder) := lbOne2.send (getPage Routes.home () newest annCk)
+  let olderHref := ((newest.map fun c => Routes.home.linkWithParams () (some c)).getD "").replace "&" "&amp;"
   [ ("migrations: pinned Migration.ofSchema compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
       migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
         && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
@@ -237,6 +251,16 @@ def tests : List (String × Bool) :=
         && !contains notFollowing.body ">Unfollow<"
         && following.status == 200 && contains following.body ">Unfollow<"
         && !contains following.body ">Follow<"),
+    ("loopback: a profile no account has is answered 404, on the page and in the API",
+      noAccount.status == 404 && contains noAccount.body "No such account."
+        && !contains noAccount.body ">Follow<"
+        && apiNoAccount.status == 404 && apiBob.status == 200),
+    ("loopback: a full home timeline links its older page inside its live region, and the older page is live on itself",
+      homeNewest.status == 200 && contains homeNewest.body ">two<" && !contains homeNewest.body ">one<"
+        && newest.isSome && contains homeNewest.body s!"class=\"older\" href=\"{olderHref}\""
+        && contains homeNewest.body s!"class=\"older\" href=\"{olderHref}\">Older posts</a></div>"
+        && homeOlder.status == 200 && contains homeOlder.body ">one<" && !contains homeOlder.body ">two<"
+        && contains homeOlder.body s!"data-lanes-live=\"{olderHref}\""),
     ("aborts: only a stale hash and a taken id are transient (answered as a store failure); each other has its own status",
       [RookeryError.staleHash, .idCollision].all (·.transient)
         && ([RookeryError.badToken, .staleSeq, .reusedSeq, .nameTaken, .accountsFull, .locked].map
