@@ -103,7 +103,9 @@ def webTests : List (String × Bool) :=
         says plain (Web.Said.problem (.badBody .unsupportedMediaType)) 415),
       ("payments web: an order placed reads placed", says before (.ok .placed)),
       ("payments web: an order not placed is not found", says missing (Web.Said.status none) 404),
-      ("payments web: a negative id is no order", says negMissing (Web.Said.status none) 404),
+      ("payments web: a negative id matches no route: the router's 404 for an unknown path",
+        negMissing.status == 404
+          && negMissing.body == (Http.formatError (statusRequest (-1)) 404 "not found").body),
       ("payments web: a webhook signed with another secret is refused", says forged Web.Said.unsigned 400),
       ("payments web: a webhook signed more than five minutes before it arrived is refused",
         says late Web.Said.unsigned 400),
@@ -424,7 +426,7 @@ def opsTests : IO (List (String × Bool)) := do
       -- No origin: a worker-only replica on port 0 needs none.
       { host := "127.0.0.1", origin := none
         idle_ms := 10000, drain_ms := 1000
-        database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
+        database := some (Secret.mk s!"sqlite:{path}"), liveKey := none, uses := .store }
     let stripe ← Lanes.block (Fake.start (hold_ms := 400))
     try
       let lines ← IO.mkRef ([] : List String)

@@ -51,8 +51,9 @@ private theorem replace_orders_stepPost {db : ShopDb} {k : OrderId} {o o' : Orde
     (hpaid : o.status = .paid → o'.status = .paid ∧ o'.amount = o.amount) :
     (ShopDb.ordersRef.replace_ (E := ShopError) o').wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
+  have hO := ordersKeyed_iff.mp hO
   db_wp
-  refine ⟨⟨hK, ?_, ?_⟩, fun _ _ h => h, ?_⟩
+  refine ⟨⟨hK, ?_, ordersKeyed_iff.mpr ?_⟩, fun _ _ h => h, ?_⟩
   · intro id ox hg
     rw [TableMap.get_update_snd] at hg
     by_cases hkeq : id = o'.id
@@ -99,20 +100,22 @@ private theorem onChargeAnswered_preserves_all (j : Job Charge) (a : Stripe.Answ
       dsimp only; db_wp; exact stepPost_refl hInv
     | some o =>
       dsimp only
-      exact replace_orders_stepPost hInv hget (hInv.2.2 j.work.order o hget) (fun hp => ⟨hp, rfl⟩)
+      exact replace_orders_stepPost hInv hget (ordersKeyed_iff.mp hInv.2.2 j.work.order o hget)
+        (fun hp => ⟨hp, rfl⟩)
 
 private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amount : Amount)
     (m : Moment) (db : ShopDb)
     (hInv : ShopInv db) :
     (addOrder now_ms order amount).wp (fun _ db' => StepPost db db') m db := by
-  obtain ⟨hK, hC, hO⟩ := hInv
+  obtain ⟨hK, hC, hO₀⟩ := hInv
+  have hO := ordersKeyed_iff.mp hO₀
   unfold addOrder
   db_wp
   cases hget : db.orders.get order with
   | some _ =>
     simp only [TableMap.insert_of_get_some hget, Bool.false_eq_true, false_implies,
       not_false_eq_true, true_implies, true_and]
-    exact stepPost_refl ⟨hK, hC, hO⟩
+    exact stepPost_refl ⟨hK, hC, hO₀⟩
   | none =>
     simp only [TableMap.insert_of_get_none hget, true_implies, not_true_eq_false, false_implies,
       and_true]
@@ -124,7 +127,7 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
       cases hg : db.charges.get order.val with
       | none => rfl
       | some _ => simp [TableMap.contains, hg] at hcon
-    refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
+    refine ⟨⟨?_, ?_, ordersKeyed_iff.mpr ?_⟩, ?_, ?_⟩
     · intro id r hg
       rw [TableMap.get_upsert] at hg
       by_cases heq : id = order.val
@@ -211,7 +214,7 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
     | some o' =>
       dsimp only
       obtain ⟨hid, hnotpaid⟩ := settle_some hset
-      exact replace_orders_stepPost hInv hget (hid.trans (hInv.2.2 _ _ hget))
+      exact replace_orders_stepPost hInv hget (hid.trans (ordersKeyed_iff.mp hInv.2.2 _ _ hget))
         (fun hp => absurd hp hnotpaid)
 
 /-- **Every router or CLI command of the shop keeps its invariant, every charge, and paid orders.** -/
@@ -322,7 +325,8 @@ theorem cmdHandler_stepPreserves_paid :
 theorem shopInv_empty : ShopInv ShopDb.empty :=
   ⟨fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
    fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
-   fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
+   ordersKeyed_iff.mpr fun _ _ h => by
+     simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
 
 /-! ## The jobs of the charges table are kept -/
 

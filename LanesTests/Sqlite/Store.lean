@@ -644,7 +644,7 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
   let conninfo := s!"sqlite:{path}"
   let env : App.EnvConfig := {
     host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 10000
-    database := some ⟨conninfo⟩, liveKey := none }
+    database := some ⟨conninfo⟩, liveKey := none, uses := .store }
   let insertedRef ← IO.mkRef false
   let cfg1 : App.Config MemoryStore.DayOne.ItemDb String DayOneCmd := {
     name := "day-test"

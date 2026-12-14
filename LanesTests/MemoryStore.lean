@@ -342,7 +342,7 @@ private def storelessUnit : IO (List (String × Bool)) := do
     writes := App.Writes.unit
     env := some {
       host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 10000
-      database := none, liveKey := none } }
+      database := none, liveKey := none, uses := .server } }
   let exitCode ← App.withStore cfg ["8080"] fun client => do
     choiceRef.set (some client.choice)
     argsRef.set client.args
@@ -367,7 +367,7 @@ private def modes : IO (List (String × Bool)) := do
     cli := some fun client => do cliArgs.set (some client.args); return 7
     env := some {
       host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 1000
-      database := none, liveKey := none } }
+      database := none, liveKey := none, uses := .server } }
   let seen ← IO.mkRef (none : Option (Nat × Nat × Nat))
   let workerExit ← App.run
     { cfg with waitForStop := some fun srv => do
@@ -397,7 +397,8 @@ def naming : String := "a database"
 /-- The choice of a store from the arguments, in each case. -/
 def tests : List (String × Bool) :=
   let env : App.EnvConfig :=
-    { host := "127.0.0.1", origin := none, idle_ms := 1, drain_ms := 1, database := none, liveKey := none }
+    { host := "127.0.0.1", origin := none, idle_ms := 1, drain_ms := 1, database := none, liveKey := none
+      uses := .server }
   [ ("app args: --worker-only anywhere is a worker-only replica, its port read without the flag",
       App.Args.parse ["8081", "--worker-only"] == { mode := .workerOnly, rest := ["8081"] }
         && (App.listening App.serverConfig env ["--worker-only", "8081"]).toOption.map (·.port) == some 8081),
@@ -442,13 +443,13 @@ def tests : List (String × Bool) :=
       Choice.rest ["--memory", "9000"] == ["9000"] && Choice.rest ["9000"] == ["9000"]
         && ((Choice.of ["--memory", "9000"] "" false naming).toOption.map (·.2)) == some ["9000"]),
     ("live key: LANES_LIVE_KEY shorter than 32 bytes is refused at start without being shown",
-      (match Environment.read App.envReader [("LANES_LIVE_KEY", "hunter2")] with
+      (match Environment.read (App.envReader .live) [("LANES_LIVE_KEY", "hunter2")] with
         | .error ps => ps.map (·.render) == ["LANES_LIVE_KEY: shorter than 32 bytes (a secret, not shown)"]
         | .ok _ => false)
-        && ((Environment.read App.envReader
+        && ((Environment.read (App.envReader .live)
             [("LANES_LIVE_KEY", String.ofList (List.replicate 32 'k'))]).toOption.map (·.liveKey.isSome))
           == some true
-        && ((Environment.read App.envReader []).toOption.map (·.liveKey.isNone)) == some true),
+        && ((Environment.read (App.envReader .live) []).toOption.map (·.liveKey.isNone)) == some true),
     ("live key: on the database with tables watched and no key, the server is not started, "
       ++ "and why names LANES_LIVE_KEY",
       match Live.startKey .postgres true false with

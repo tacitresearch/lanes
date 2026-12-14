@@ -37,7 +37,8 @@ it in), where a variable the process sets wins (`docs/DEPLOY.md`).
   the same key for another order or amount, or another key for an order already placed, is
   answered `409`.
 - `GET /orders/<order>` answers `{"status": "placed" | "paid" | "declined"}`, and `404` for no such
-  order.
+  order. A negative id is no `OrderId`, so its path matches no route (`Path.refine`) and gets the
+  router's `404` for an unknown path.
 - `POST /stripe/webhook` is the endpoint to register at Stripe, for the events
   `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`,
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign

@@ -97,7 +97,7 @@ open Environment in
 /-- The shop's variables, each checked once at start: `shop` refuses to start with a list of
 every one that is not valid. -/
 def setup : Environment.Reader Setup := do
-  let env ← App.envReader
+  let env ← App.envReader .store
   let key ← secret "STRIPE_SECRET_KEY"
     (doc := "The Stripe account's secret key, sk_test_… or sk_live_….")
   let webhookSecret ← secret "STRIPE_WEBHOOK_SECRET"

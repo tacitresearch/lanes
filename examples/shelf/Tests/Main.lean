@@ -206,7 +206,7 @@ def bootAt (origin : String) (boot : Except String Boot) : Bool :=
   match boot with
   | .ok b => b.settings.origin == origin && !b.signIn.providers.isEmpty
       && b.signIn.providers.all (·.2.redirect == s!"{origin}/sign-in/google/callback")
-      && b.signIn.secure == origin.startsWith "https:"
+      && b.signIn.secure == Http.Origin.isSecure origin
   | .error _ => false
 
 def bootTests : List (String × Bool) :=

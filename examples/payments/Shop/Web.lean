@@ -20,8 +20,10 @@ namespace Routes
 
 /-- `POST /orders`: place an order. -/
 def placeOrder : Route Unit Unit := .post (.seg "orders")
-/-- `GET /orders/<order>`: an order's status. -/
-def orderStatus : Route Int64 Unit := .get ("orders" /> .int64)
+/-- `GET /orders/<order>`: an order's status. A negative id is no order's, so it matches no
+route: `404`, before the handler runs. -/
+def orderStatus : Route OrderId Unit :=
+  .get ("orders" /> Path.int64.refine OrderId.of? (·.val) OrderId.of?_val fun _ _ => OrderId.val_of?)
 /-- `POST /stripe/webhook`: an event of Stripe's, the endpoint registered at the account. -/
 def stripeWebhook : Route Unit Unit := .post ("stripe" /> .seg "webhook")
 
@@ -178,10 +180,7 @@ def subRouter (config : Config) : Http.SubRouter ShopDb ShopError Cmd where
       | .ok (key, order, amount) =>
         return (Said.outcome Said.placed (← Http.HandlerM.cmd (.place key order amount))).response,
     .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r => do
-      -- A negative id is no order's: a capture refined to `OrderId` waits on the library.
-      match OrderId.of? r.captures with
-      | none => return (Said.status none).response
-      | some order => return (Said.status (← Http.HandlerM.total (statusQuery order))).response,
+      return (Said.status (← Http.HandlerM.total (statusQuery r.captures))).response,
     .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
       match webhookEvent config r.request with
       | .event w => return (Said.outcome Said.noted (← Http.HandlerM.cmd (.webhook w))).response

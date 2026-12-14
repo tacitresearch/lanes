@@ -521,11 +521,9 @@ Commands (the top-level write transactions):
           db.charges.get id.val = some r ∧
             Shop.charges.decodeJobRow r = some j ∧ j.id = id.val ∧ j.work.order = id
   ```
-- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id`.
+- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`).
   ```lean
-  fun db ↦
-    ∀ (id : Shop.ShopDb.ordersCodec.KeyType) (o : Shop.ShopDb.ordersCodec.RowType),
-      db.orders.get id = some o → o.id = id
+  fun db ↦ Shop.ShopDb.ordersRef.Keyed db
   ```
 - `Shop.Web.Signed`: Whether Stripe signed `req`: its `Stripe-Signature` names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
   ```lean

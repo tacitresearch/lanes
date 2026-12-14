@@ -24,9 +24,15 @@ def Charged (db : ShopDb) : Prop :=
     ∃ r j, db.charges.get id.val = some r ∧ charges.decodeJobRow r = some j ∧
       j.id = id.val ∧ j.work.order = id
 
-/-- Every order in `ShopDb.orders` is stored under its own `o.id`. -/
-def OrdersKeyed (db : ShopDb) : Prop :=
-  ∀ id o, db.orders.get id = some o → o.id = id
+/-- Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). -/
+def OrdersKeyed (db : ShopDb) : Prop := ShopDb.ordersRef.Keyed db
+
+/-- `OrdersKeyed`, read order by order. -/
+theorem ordersKeyed_iff {db : ShopDb} :
+    OrdersKeyed db ↔ ∀ id o, db.orders.get id = some o → o.id = id := by
+  unfold OrdersKeyed TableRef.Keyed
+  rw [TableMap.everyEntry_iff_get]
+  simp
 
 /-- Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or
 alters its `amount`. -/
