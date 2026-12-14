@@ -61,8 +61,9 @@ Commands (the top-level write transactions):
                 (Lanes.Http.Endpoint.read "home" Site.Web.Routes.home Lanes.Http.Access.anon
                   (fun r ↦
                     pure
-                      (Site.Web.Here.response (Site.Web.readPrefs s r.arrived_s (r.request Unit))
-                        Site.Web.Host.server Site.Web.Here.home))
+                      (Site.Web.Here.response
+                        (Site.Web.readPrefs s r.arrived_s (r.request Unit)) Site.Web.Host.server
+                        Site.Web.Here.home))
                   none ⋯) ∈
               Lanes.Http.Router.endpoints (Site.Web.router s) ∧
             Site.Web.Here.response (Site.Web.readPrefs s now_s req) Site.Web.Host.server
@@ -86,7 +87,8 @@ Commands (the top-level write transactions):
     Site.Web.prefsBox.box s.keys exp prefs = some token →
       now_s < exp →
         req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
-          Site.Web.prefsBox.box s.keys (now_s + Site.Web.prefsTtl_s) { theme := prefs.theme.toggle } =
+          Site.Web.prefsBox.box s.keys (now_s + Site.Web.prefsTtl_s)
+                { theme := prefs.theme.toggle } =
               some next →
             ∃ c,
               Site.Web.theme s now_s req =
