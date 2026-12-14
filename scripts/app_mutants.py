@@ -153,7 +153,7 @@ MUTANTS = [
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
-     "  if config.maxFiles.val ≤ (← DbM.liftQuery count) then return .full\n", ""),
+     "  if config.maxFiles.val ≤ (← count) then return .full\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
      "  ShelfDb.uploadsRef.upsert_ { owner := Member.of \"\" \"\", id, state := .pending, begun_ms := ← DbM.nowMs }"),
@@ -470,7 +470,7 @@ MUTANTS = [
      "  (fun _ => some c.user) <$>"),
     ("rookery browser: a cookie is let in without its session's row",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim",
+     "  resolve := .db fun c _ => sessionUserQuery s.config c",
      "  resolve := .db fun c _ => pure (some c.user)"),
     ("rookery browser: a session is read at another time than the request's",
      "examples/rookery/Rookery/Web/Auth.lean",

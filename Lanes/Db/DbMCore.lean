@@ -779,6 +779,18 @@ def liftQuery {Db E α : Type} [DbState Db] : QueryM Db E α → TxnM Db E α
 instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
   ⟨DbM.liftQuery⟩
 
+/-- A read that cannot abort (`QueryM Db Empty α`) as a step of a transaction of any error type:
+`let c ← readCount` in a `TxnM Db E`, by the `MonadLift` instance below. -/
+def liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) : TxnM Db E α :=
+  liftQuery (q.mapError nofun)
+
+instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db Empty) (TxnM Db E) :=
+  ⟨DbM.liftTotal⟩
+
+/-- A read that cannot abort as a read of any error type, such as a scheme's resolving query. -/
+instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db Empty) (QueryM Db E) :=
+  ⟨DbM.mapError nofun⟩
+
 /-- Read the current `Moment` (wall time and trace seed) in either `QueryM` or `TxnM`. -/
 def getMoment {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Moment :=
   .moment .pure

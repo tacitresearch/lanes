@@ -192,7 +192,7 @@ theorem api_admits_token_member (s : Web.Settings)
   · rename_i u hok
     cases hres
     have := faults.ok hok
-    rw [DbM.runQuery_mapError] at this
+    rw [DbM.liftM_mapError, DbM.runQuery_mapError] at this
     cases hq : (Web.botUserQuery raw.user).runQuery lb.moment lb.db with
     | error e => exact e.elim
     | ok v =>
@@ -242,7 +242,7 @@ private theorem sessionUserQuery_ok (config : Config) (c : Web.SessionCred) {m :
 
 private theorem browserAuth_resolve (s : Web.Settings) :
     (Web.browserAuth s).resolve =
-      .db fun c _ => (Web.sessionUserQuery s.config c).mapError Empty.elim := rfl
+      .db fun c _ => (Web.sessionUserQuery s.config c).mapError nofun := rfl
 
 /-- Two stores that fault by one rule answer the browser's scheme alike on a request when their
 databases agree on the row of the session its cookie names. -/
@@ -464,7 +464,7 @@ private theorem api_scheme_alike (s : Web.Settings)
   simp only [Web.apiAuth, AuthResolver.db.injEq] at hq
   subst hq
   refine faults₁.runQuery_eq faults₂ _ _ ?_
-  simp only [DbM.runQuery_mapError, Web.botUserQuery, bearerQuery, DbM.runQuery_map,
+  simp only [DbM.liftM_mapError, DbM.runQuery_mapError, Web.botUserQuery, bearerQuery, DbM.runQuery_map,
     DbM.runQuery_bind, TableRef.get_runQuery, RookeryDb.membersRef_getMap, hmember raw hraw]
   rfl
 

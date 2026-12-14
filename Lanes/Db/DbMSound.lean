@@ -1328,6 +1328,37 @@ theorem both_runQuery {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r :
       rcases res₂ with ⟨b, db₂, i₂⟩
       simp [hr, Except.map]
 
+
+/-- **A read that cannot abort, in a transaction, as a weakest precondition**: what the read
+gives (`DbM.liftTotal`, the `MonadLift` of a `QueryM Db Empty`). -/
+@[simp] theorem wp_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (liftTotal (E := E) q).wp post m db ↔ q.wp post m db := by
+  rw [liftTotal, wp_liftQuery, wp_mapError]
+
+/-- The lift Lean inserts for a read that cannot abort, where a transaction is expected, is
+`liftTotal`. -/
+@[simp] theorem liftM_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) :
+    (liftM q : TxnM Db E α) = liftTotal q := rfl
+
+/-- The lift Lean inserts for a read that cannot abort, where a read of another error type is
+expected, is `mapError` of the empty function. -/
+@[simp] theorem liftM_mapError {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) :
+    (liftM q : QueryM Db E α) = q.mapError nofun := rfl
+
+/-- `wp_liftTotal` for `wpTotal`. -/
+@[simp] theorem wpTotal_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (liftTotal (E := E) q).wpTotal post m db ↔ q.wpTotal post m db := by
+  rw [liftTotal, wpTotal_liftQuery, wpTotal_mapError]
+
+/-- `wp_liftTotal` for `wpResult`: the read never aborts, so no error is asked of. -/
+@[simp] theorem wpResult_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (liftTotal q).wpResult postOk postErr m db ↔ q.wpResult postOk (fun e => nomatch e) m db := by
+  rw [liftTotal, wpResult_liftQuery, wpResult_mapError]
+  exact ⟨fun h => wpResult_mono h (fun _ _ h => h) nofun, fun h => wpResult_mono h (fun _ _ h => h) nofun⟩
+
 end DbM
 
 namespace TableRef
@@ -2206,6 +2237,7 @@ attribute [db_wp_simps]
   DbM.wpResult_read DbM.wpResult_write DbM.wpResult_bothK
   DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
   DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_freshId DbM.wpResult_both
+  DbM.wp_liftTotal DbM.wpTotal_liftTotal DbM.wpResult_liftTotal
   TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere
   TableRef.wp_existsWhere TableRef.wp_scanWhere TableRef.wp_scanKeyset
   TableRef.wp_sumWhere TableRef.wp_minWhere TableRef.wp_maxWhere TableRef.wp_avgWhere

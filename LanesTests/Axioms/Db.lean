@@ -364,6 +364,15 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.CallFlow.takeId_recordId_preserved
 
 -- Lanes.Db.DbMSound
+/-- info: 'Lanes.Db.DbM.wp_liftTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_liftTotal
+
+/-- info: 'Lanes.Db.DbM.wpTotal_liftTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotal_liftTotal
+
+/-- info: 'Lanes.Db.DbM.wpResult_liftTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpResult_liftTotal
+
 /-- info: 'Lanes.Db.TableRef.wp_modify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.wp_modify
 

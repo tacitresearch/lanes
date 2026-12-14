@@ -57,20 +57,19 @@ Commands (the top-level write transactions):
       req.path = [] →
         req.query = [] →
           req.arrived_ms = 0 →
-            ∀ {token : String},
-              Site.Web.prefsBox.box s.keys
-                    ((Lanes.Http.Loopback.ofUnit (Site.Web.router s)).now_ms Empty Empty / 1000 +
-                      Site.Web.prefsTtl_s)
-                    prefs =
-                  some token →
+            ∀ {cookie : Lanes.Http.Cookie},
+              s.prefs.make s.keys
+                    ((Lanes.Http.Loopback.ofUnit (Site.Web.router s)).now_ms Empty Empty / 1000)
+                    Site.Web.prefsTtl_s prefs =
+                  some cookie →
                 (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router s);
                   (Lanes.Http.Router.prepareRequest
                           { method := req.method, path := req.path, query := req.query,
                             headers := req.headers, body := req.body,
                             arrived_ms := lb.now_ms Empty Empty, peerAddr := req.peerAddr,
                             parsedMultipart := req.parsedMultipart }).cookie?
-                      (Site.Web.prefsCookieName s.secure) =
-                    some token) →
+                      s.prefs.cookieName =
+                    some cookie.value) →
                   have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router s);
                   (lb.send req).snd.status = 200 ∧
                     (lb.send req).snd.body =
@@ -88,11 +87,11 @@ Commands (the top-level write transactions):
   ```
 - `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back to the page its form names.
   ```lean
-  ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
-    {prefs : Site.Web.SessionPrefs} {token : String},
-    Site.Web.prefsBox.box s.keys exp prefs = some token →
-      now_s < exp →
-        req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
+  ∀ (s : Site.Web.Settings) {now_s at_s : Nat} {req : Lanes.Http.Request}
+    {prefs : Site.Web.SessionPrefs} {cookie : Lanes.Http.Cookie},
+    s.prefs.make s.keys at_s Site.Web.prefsTtl_s prefs = some cookie →
+      now_s < at_s + Site.Web.prefsTtl_s →
+        req.cookie? s.prefs.cookieName = some cookie.value →
           Site.Web.theme s now_s req =
             Site.Web.writePrefsCookie s now_s { theme := prefs.theme.toggle }
               (Site.Web.Here.redirect req

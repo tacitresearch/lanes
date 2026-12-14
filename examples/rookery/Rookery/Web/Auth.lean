@@ -148,8 +148,8 @@ def liveSessionQuery (config : Config) (key : String) : QueryM RookeryDb Rookery
   | none => return false
   | some c => do
     let now_s := (← DbM.nowMs) / 1000
-    return (← (Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.session
-      now_s).mapError Empty.elim) == some c.name.val
+    return (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.session now_s)
+      == some c.name.val
 
 /-- The browser's sessions: a cookie that opens names a session, and the session's row decides
 whether it lets anyone in (`sessionUserQuery`), on every route, so that a session logged out is
@@ -160,7 +160,7 @@ def browserAuth (s : Settings) :
     (s.session.read s.keys now_s req).map fun c =>
       let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
       { cred := { user, at_s := Int64.ofNat now_s }, source := .cookie c.key }
-  resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim
+  resolve := .db fun c _ => sessionUserQuery s.config c
   keys := some s.keys
   origin := some s.origin
   flash := some s.flash
@@ -178,7 +178,7 @@ row decides whether it is still their token (`botUserQuery`). -/
 def apiAuth (s : Settings) : AuthScheme RookeryDb BotUser RookeryError BotClaim where
   verify now_s req :=
     (req.bearer? >>= apiBox.unbox? s.keys now_s).map fun c => { cred := c, source := .header }
-  resolve := .db fun c _ => (botUserQuery c).mapError Empty.elim
+  resolve := .db fun c _ => botUserQuery c
   keys := some s.keys
   origin := some s.origin
   onUnauthenticated _ := Http.Response.jsonError "a token is missing, does not verify, or was replaced" 401
