@@ -882,7 +882,7 @@ the store `main` chooses.
 
 ### The template macro
 
-`Lanes/Web/Html/Syntax.lean`, 218 lines
+`Lanes/Web/Html/Syntax.lean`, 241 lines
 
 - **Assumed:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.

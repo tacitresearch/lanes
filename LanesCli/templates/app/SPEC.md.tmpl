@@ -104,7 +104,7 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `{{Name}}.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `#{{name}}` that watches the request's own route.
+- `{{Name}}.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `Web.countId` that watches the request's own route.
   ```lean
   ∀ (db : {{Name}}.{{Name}}Db) (request : Lanes.Http.Request),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
@@ -117,7 +117,7 @@ Commands (the top-level write transactions):
                   (Lanes.Live
                     (lb.mint Empty Empty request.target
                       (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) [])
-                    "{{name}}" "div" []
+                    {{Name}}.Web.countId "div" []
                     [Lanes.ToHtml.toHtml ({{Name}}.Web.{{Name}}View c.value)])).document.toUTF8
   ```
 
