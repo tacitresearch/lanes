@@ -20,8 +20,8 @@ private theorem handlers_as_caller (config : Config) (s : Settings) (a : Authent
   simp only [shelfSub, List.forall_mem_cons, List.not_mem_nil, false_implies,
     implies_true, and_true]
   and_intros <;> intro r fn ctx hm
-  · exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
   all_goals first
+    | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
     | exact Endpoint.static_commandsHold _ _ _ hm _ _ _
     | exact Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ ctx (some a) fun _ _ _ hres => by
         cases hres
@@ -29,6 +29,7 @@ private theorem handlers_as_caller (config : Config) (s : Settings) (a : Authent
           | exact HandlerM.commandsHold_pure _
           | exact HandlerM.commandsHold_fail _
           | exact HandlerM.commandsHold_call _ _
+          | exact HandlerM.commandsHold_total _
           | exact HandlerM.commandsHold_cmd (by simp [ShelfCmd.OnlyAs, ShelfCmd.MadeAs])
           | apply HandlerM.commandsHold_bind
           | split
@@ -151,7 +152,7 @@ theorem home_shows (config : Config) (s : Settings) (names : Http.CsrfNames) (db
       (fun c => nomatch c) db
     ∃ files, (listed me.user).runQuery lb.moment db = .ok files ∧
       (lb.runProgram (HandlerM.run (home config s names (some me) at_s))).2 =
-        .ok (page (ShelfPage config s names me files at_s)) := by
+        .ok (page (ShelfPage config s names me files at_s)).noStore := by
   intro lb
   cases hq : (listed me.user).runQuery lb.moment db with
   | error e => exact nomatch e
@@ -159,5 +160,33 @@ theorem home_shows (config : Config) (s : Settings) (names : Http.CsrfNames) (db
     refine ⟨files, rfl, ?_⟩
     simp only [lb, home, Loopback.ofSchema] at hq ⊢
     simp [HandlerM.run_total, Loopback.runProgram_query, hq, Db.Workflow.Of.bind, Except.mapError]
+
+/-! ## Members and their sessions -/
+
+/-- **One member is one identity**: two identities are one member only when both their issuers
+and their subjects are equal, so one provider's user never signs in as another's of the same
+subject. -/
+theorem memberOf_inj (a b : OAuth.Identity) :
+    memberOf a = memberOf b ↔ a.issuer = b.issuer ∧ a.subject = b.subject := by
+  simp [memberOf]
+
+/-- **An identity that is not a member gets no session**: signing in as one that `admits` does not
+admit (with `SHELF_MEMBERS` unset, anyone: `admits_nil`) answers `notMember`, which sets no cookie. -/
+theorem signedIn_refuses (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s : Nat)
+    (hout : admits config.members who = false) :
+    signedIn config s who arrived_s = notMember ∧
+      notMember.headers.all (fun h => h.1 != "set-cookie") = true := by
+  refine ⟨by simp [signedIn, hout], ?_⟩
+  simp [notMember, page, Http.Response.html, Http.Response.ofText]
+
+/-- **A member's sign-in seals the member in the session's cookie**: signing in as an identity
+`admits` admits sets the session's cookie (`Settings.session`) that seals its member, good for
+`Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie). -/
+theorem signedIn_admits (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s : Nat)
+    (hin : admits config.members who = true) {cookie : Cookie}
+    (hmake : s.session.make s.keys arrived_s config.session_s.val (memberOf who) = some cookie) :
+    signedIn config s who arrived_s =
+      (Http.Response.redirect (Routes.home.link ())).setCookie cookie := by
+  simp [signedIn, hin, hmake]
 
 end Shelf.Web

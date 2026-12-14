@@ -4,8 +4,8 @@ import Lanes.Services.Oidc
 
 /-!
 The shelf served: what `main` builds from its `Setup` at a public origin (`Setup.settings`,
-`Setup.signIn`), what it runs (`Serve.app`), and the calls its routes make, performed
-(`performCall`): the store's `HEAD` and the sign-in's token exchange.
+`Setup.signIn`), what it runs (`Serve.app`, with the sign-in `Serve.signIn` starts), and the calls its routes
+make, performed (`performCall`): the store's `HEAD` and the sign-in's token exchange.
 -/
 
 namespace Shelf
@@ -24,20 +24,17 @@ def Setup.signIn (s : Setup) (origin : String) : OAuth.SignIn.Config :=
       (p.provider, { id := p.clientId, secret := p.secret
                      redirect := origin ++ Routes.callback.link p.name })
     key := s.oauthKey
-    secure := (s.settings origin).secure }
+    secure := Http.Origin.isSecure origin }
 
-/-- What the store answers when asked whether it holds `file`: its size, that it does not, or
-`unknown` when it gave no answer within `deadline_ms` (a thrown error is no answer) or one that
-says neither, such as a size no column holds. -/
+/-- What the store answers when asked whether it holds `file` (`headOf?`), or `unknown` when it
+gave no answer within `deadline_ms` (a thrown error is no answer) or one that says neither. -/
 def head (s : Setup) (file : FileId) (deadline_ms : Nat) : IO (Rpc.Reply ShelfReply) := do
-  let answer ← try (S3.exchange s.bucket s.creds (.head (objectKey file)) { timeout_ms := deadline_ms }).block
+  let answer ← try
+      (S3.exchange s.bucket s.creds (.head (objectKey file)) { timeout_ms := deadline_ms }).block
     catch _ => pure none
-  match answer with
-  | some (.found info) =>
-    if h : info.size < 2 ^ 63 then return .answer (.head (.stored ⟨info.size, h⟩))
-    else return .unknown
-  | some .missing => return .answer (.head .missing)
-  | _ => return .unknown
+  match answer.bind headOf? with
+  | some h => return .answer (.head h)
+  | none => return .unknown
 
 /-- Each call of the shelf's routes, performed once within `deadline_ms`. -/
 def performCall (s : Setup) (signIn : OAuth.SignIn)
@@ -49,11 +46,12 @@ def performCall (s : Setup) (signIn : OAuth.SignIn)
     | .answer r => return .answer (.oauth r)
     | .unknown => return .unknown
 
-/-- The shelf as `App.run` serves it, its sign-in started (`signIn`), with no database driver
-(`Main` adds them): one `Config`, the setup's, for its writes and its router. The sign-in's
-routes and its calls are the started sign-in's, one config with its redirects; the router's
-other settings are at the origin `App.run` gives it, which `main` started the sign-in at
-(`App.publicOrigin` of the same server, environment and arguments). -/
+/-- The server the shelf listens as: `App.serverConfig`. `Serve.app` runs on it, and `Serve.signIn`
+works out the public origin of it, so the two cannot differ. -/
+def Serve.server : ServerConfig := App.serverConfig
+
+/-- The shelf as `App.run` serves it on `Serve.server`, its sign-in started (`signIn`), with no
+database driver (`Main` adds them): one `Config`, the setup's, for its writes and its router. -/
 def Serve.app (s : Setup) (signIn : OAuth.SignIn) :
     App.Config ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
   { name := "shelf"
@@ -61,6 +59,22 @@ def Serve.app (s : Setup) (signIn : OAuth.SignIn) :
     writes := writes s.config
     router := fun origin => router s.config (s.settings origin) signIn.config
     call := performCall s signIn
+    server := Serve.server
     env := some s.env }
+
+/-- The sign-in `Serve.app` takes, started at the public origin `App.run` serves at with `args`
+(`App.publicOrigin` of `Serve.server`), so that each provider redirects to the callback the router
+serves. Says on stderr when no one can sign in (`Config.members` is empty), and why the shelf does
+not start, which is then `none`. -/
+def Serve.signIn (s : Setup) (args : List String) : IO (Option OAuth.SignIn) := do
+  match App.publicOrigin Serve.server s.env args with
+  | .error why =>
+    IO.eprintln s!"shelf: not started: {why}"
+    return none
+  | .ok origin =>
+    if s.config.members.isEmpty then
+      IO.eprintln "shelf: SHELF_MEMBERS is not set: no one can sign in until it lists \
+        addresses or @domains"
+    return some (← OAuth.SignIn.start (s.signIn origin))
 
 end Shelf
