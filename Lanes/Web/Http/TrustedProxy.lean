@@ -16,8 +16,9 @@ Trusted reverse-proxy CIDR resolution for `X-Forwarded-For`, `X-Forwarded-Proto`
 
 namespace Lanes.Http
 
-/-- Configuration of trusted reverse proxies whose `X-Forwarded-*` headers may be read.
-An empty `trustedCidrs` list (the default) ignores all forwarded headers. -/
+/-- Configuration of trusted reverse proxies whose `X-Forwarded-*` headers may be read. An empty
+`trustedCidrs` list (the default) ignores all forwarded headers: a proxy is trusted only when listed,
+the host's own by `Ip.Prefix.loopback`, as a proxy or tunnel there may pass on what a client sent. -/
 structure TrustedProxyConfig where
   trustedCidrs : List Ip.Cidr := []
   trustForwardedProto : Bool := true

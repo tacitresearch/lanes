@@ -9,6 +9,8 @@ public import Lanes.Db.Store
 public import Lanes.Web.Http.LiveWire
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Router
+public import Lanes.Web.Http.TrustedProxy
+public import Lanes.Web.Http.Ops
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 
@@ -81,7 +83,32 @@ def Options.signing (o : Options) : Option Auth.Keys :=
   | [] => none
   | current :: previous => some { current, previous }
 
-export Lanes.Db.Live (In Out State IndexedState)
+export Lanes.Db.Live (In Out State IndexedState Client)
+
+/-- The address a client's share of live connections is counted under: an IPv4 address as it is,
+also one a dual-stack listener reads as IPv4-mapped (`::ffff:a.b.c.d`), and any other IPv6 address
+by its `/64`, which one client is commonly given whole. -/
+def peerKey : Ip.Addr → Ip.Addr
+  | .v4 n => .v4 n
+  | .v6 n =>
+    if n.val / 2 ^ 32 = 0xffff then .v4 ⟨n.val % 2 ^ 32, Nat.mod_lt _ (by decide)⟩
+    else .v6 ⟨n.val / 2 ^ 64 * 2 ^ 64, Nat.lt_of_le_of_lt (Nat.div_mul_le_self _ _) n.isLt⟩
+
+/-- Whether the request says it was passed on (`Ops.relayed`: `X-Forwarded-For`, `Forwarded`,
+`X-Real-IP` or `Via`) by a peer `proxy` does not list: a proxy left out of `Router.proxy`, or a
+client that says so of itself. What it says is not believed (`clientOf`); the shell warns once. -/
+def unlistedProxy (proxy : TrustedProxyConfig) (req : Request) : Bool :=
+  req.peerAddr.any (!proxy.isTrusted ·) && Ops.relayed req
+
+/-- Whom a request's live connection is counted against (`Db.Live.Client`): its session where
+`sessionOf` finds one, else the address it came from, through `proxy`'s trusted proxies, so a peer
+that is not listed is counted by its own address whatever it says it passed on; a request with no
+address is `unknown`, which only the instance's limits hold. -/
+def clientOf (opts : Options) (proxy : TrustedProxyConfig) (req : Request) : Client :=
+  match opts.sessionOf req, (proxy.resolveClient req).clientIp with
+  | some session, _ => .session session
+  | none, some ip => .peer (peerKey ip)
+  | none, none => .unknown
 
 def footprint : Db.Live.Matcher :=
   { touches := Change.touches, sees := Version.atLeast, atLeast := Version.atLeast }
@@ -98,6 +125,8 @@ stored atomically together so eviction, auth re-check, and delivery cannot race.
 structure StreamSlot where
   lastPulled_ms : Nat
   lastEvent : Nat
+  /-- Whom it is counted against (`Db.Live.Config.connsShare`). -/
+  client : Client
   session : Option String := none
   expires_s : Nat := 0
   pending : Pending := {}
@@ -107,6 +136,13 @@ structure StreamSlot where
   /-- Owning HTTP stream `headId` on its core loop, used for <1ms push wake-pipe delivery (#647). -/
   headId : Option ReqId := none
 
+/-- A connection let go of, whose `.gone` is not yet sent: waiting to be sent it, or claimed by the
+one sender sending it (`StreamTable.claim`), so `.gone` is sent once however senders interleave. -/
+inductive Telling where
+  | waiting
+  | sending
+  deriving DecidableEq, Repr
+
 /-- Active streams, POST handle index, HTTP headId reverse index, and connections awaiting `.gone`
 delivery to `Db.Live`, held in one reference so `active.size + gone.size ≤ conns_max` and handles
 never leak. -/
@@ -114,7 +150,14 @@ structure StreamTable where
   active : Std.HashMap Nat StreamSlot := {}
   handles : Std.HashMap String Nat := {}
   byHead : Std.HashMap ReqId Nat := {}
-  gone : Std.HashSet Nat := ∅
+  /-- Connections let go of whose `.gone` is not yet sent, and whether a sender has claimed it. -/
+  gone : Std.HashMap Nat Telling := {}
+  /-- Each connection the live machine may still hold, with its client: those `active` and those
+  `gone`. The machine hears `.gone` before any later opening, so it never holds more of a client's
+  connections than these. -/
+  owners : Std.HashMap Nat Client := {}
+  /-- How many of `owners` each client has, for clients with one. -/
+  held : Std.HashMap Client Nat := {}
 
 namespace Shell
 
@@ -201,13 +244,30 @@ def statelessSubOf (handle : String) (ws : Std.HashMap Nat (Watch × Nat)) : Sta
 def needsFlush (x : In) (s : IndexedState) : Bool :=
   match x with
   | .commit .. | .lost _ => !s.dirtySet.isEmpty || s.lost
-  | .opened _ | .watch .. | .unwatch .. | .gone _ | .tick | .recheck => false
+  | .opened .. | .watch .. | .unwatch .. | .gone _ | .tick | .recheck => false
+
+/-- Whether there is room for a client's new stream, or the limit it is at. -/
+inductive Room where
+  | ok
+  /-- At this limit: the instance's `conns_max`, or its client's share. -/
+  | over (why : Db.Live.Limit)
+  deriving DecidableEq, Repr
+
+/-- Whether a POST subscription is let in, or why not. -/
+inductive Admit where
+  | ok
+  /-- At this limit: the instance's `conns_max`, or its client's share. -/
+  | over (why : Db.Live.Limit)
+  /-- The handle drawn is in use. -/
+  | taken
+  deriving DecidableEq, Repr
 
 inductive SubLookup where
   | missing
   | revoked (c : Nat)
   | mismatch
   | limit
+  /-- Done, on connection `c`. -/
   | ok (c : Nat) (count : Nat)
 
 /-- Partition a `SubLookup` into either an HTTP error response (plus optional evicted conn id) or
@@ -271,22 +331,87 @@ namespace StreamTable
 
 open Shell
 
+/-- The connections of client `k` the live machine may still hold (`owners`). -/
+def clientConns (st : StreamTable) (k : Client) : Nat := st.held.getD k 0
+
+/-- The streams the instance holds: active, and let go of and not yet told the machine. -/
+def size (st : StreamTable) : Nat := st.active.size + st.gone.size
+
+/-- Whether a new stream of client `k` is let in: under `conns_max` streams (`size`), and under the
+client's share of connections (`Db.Live.Config.connsShare`), counted as the machine counts them. -/
+def room (st : StreamTable) (cfg : Db.Live.Config) (k : Client) : Room :=
+  if cfg.conns_max ≤ st.size then .over .conns_max
+  else match cfg.connsShare k with
+    | some (cap, why) => if cap ≤ st.clientConns k then .over why else .ok
+    | none => .ok
+
+/-- Connection `c` of client `k` let in: the machine may hold it from now. -/
+def own (st : StreamTable) (c : Nat) (k : Client) : StreamTable :=
+  { st with owners := st.owners.insert c k, held := st.held.insert k (st.held.getD k 0 + 1) }
+
+/-- Connection `c` held no more, or never opened in the machine: it counts against its client no
+more. -/
+def disown (st : StreamTable) (c : Nat) : StreamTable :=
+  match st.owners[c]? with
+  | none => st
+  | some k =>
+    let n := st.held.getD k 0
+    { st with
+        owners := st.owners.erase c
+        held := if n ≤ 1 then st.held.erase k else st.held.insert k (n - 1) }
+
+/-- `.gone c` sent to the machine: `c` is not waited on, and counts against its client no more. -/
+def told (st : StreamTable) (c : Nat) : StreamTable :=
+  ({ st with gone := st.gone.erase c }).disown c
+
+/-- Claim waiting connection `c` for sending `.gone`: `true` for the one sender that takes it, so
+two senders (the timer and a request's `deferGone`) never both send it. -/
+def claim (st : StreamTable) (c : Nat) : Bool × StreamTable :=
+  match st.gone[c]? with
+  | some .waiting => (true, { st with gone := st.gone.insert c .sending })
+  | some .sending | none => (false, st)
+
+/-- A claimed `.gone c` not sent (the inbox full or closed): it waits again, for the timer. -/
+def unclaim (st : StreamTable) (c : Nat) : StreamTable :=
+  match st.gone[c]? with
+  | some .sending => { st with gone := st.gone.insert c .waiting }
+  | some .waiting | none => st
+
+/-- The connections waiting for `.gone`, not claimed by a sender. -/
+def waiting (st : StreamTable) : List Nat :=
+  st.gone.fold (init := []) fun l c t => match t with
+    | .waiting => c :: l
+    | .sending => l
+
+/-- Let go of active connection `c`: it waits in `gone` for `.gone` to be sent. A connection not
+active is left as it is, so `.gone` is sent for each at most once. -/
 def evict (st : StreamTable) (c : Nat) : StreamTable :=
-  let (handles', byHead') := match st.active.get? c with
-    | some slot =>
-      let hs := match slot.handle with
-        | some h => st.handles.erase h
-        | none => st.handles
-      let bh := match slot.headId with
-        | some hid => st.byHead.erase hid
-        | none => st.byHead
-      (hs, bh)
-    | none => (st.handles, st.byHead)
-  { active := st.active.erase c, handles := handles', byHead := byHead', gone := st.gone.insert c }
+  match st.active.get? c with
+  | none => st
+  | some slot =>
+    let hs := match slot.handle with
+      | some h => st.handles.erase h
+      | none => st.handles
+    let bh := match slot.headId with
+      | some hid => st.byHead.erase hid
+      | none => st.byHead
+    { st with active := st.active.erase c, handles := hs, byHead := bh, gone := st.gone.insert c .waiting }
+
+/-- Each stream is counted once, against one client: no connection both active and gone; the
+machine may hold exactly the connections active or gone (`owners`); and each client's count is its
+connections the machine may hold. -/
+def accounted (st : StreamTable) : Bool :=
+  let expected : Std.HashMap Client Nat := st.owners.fold (init := {}) fun m _ k =>
+    m.insert k (m.getD k 0 + 1)
+  st.active.keys.all (!st.gone.contains ·)
+    && st.owners.keys.all (fun c => st.active.contains c || st.gone.contains c)
+    && st.active.keys.all st.owners.contains && st.gone.keys.all st.owners.contains
+    && expected.toList.all (fun (k, n) => st.held.getD k 0 == n)
+    && st.held.toList.all (fun (k, n) => expected.getD k 0 == n)
 
 /-- Enqueue a `Db.Live.Out` onto its stream slot and return its owning `headId` to wake, if active. -/
 def takeOut (st : StreamTable) (out : Out) : Option ReqId × StreamTable :=
-  let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
+  let c := out.conn
   match st.active.get? c with
   | some slot =>
     if slot.revoked then (none, st)
@@ -325,24 +450,32 @@ def expireCandidates (st : StreamTable) (candidates : Array Nat) (lease_ms now :
           (stale, renew.push (slot.lastPulled_ms + lease_ms, c), tbl)
   ((stale, renew), st')
 
-/-- Reserve a POST subscription slot if below `conns_max` and `handle` is unused. -/
-def createSub (st : StreamTable) (conns_max c : Nat) (handle : String) (session : Option String)
-    (now expires_s : Nat) (watchMap : Std.HashMap Nat (Watch × Nat)) : Bool × StreamTable :=
-  if st.active.size + st.gone.size < conns_max && !st.handles.contains handle then
-    let slot : StreamSlot := {
-      lastPulled_ms := now, lastEvent := 0, session, expires_s,
-      handle := some handle, watches := watchMap }
-    (true, { st with active := st.active.insert c slot, handles := st.handles.insert handle c })
-  else (false, st)
+/-- Reserve a POST subscription slot for client `k` if there is `room` and `handle` is unused (a
+handle in use is answered `taken`). -/
+def createSub (st : StreamTable) (cfg : Db.Live.Config) (c : Nat) (handle : String)
+    (session : Option String) (k : Client) (now expires_s : Nat)
+    (watchMap : Std.HashMap Nat (Watch × Nat)) : Admit × StreamTable :=
+  match st.room cfg k with
+  | .ok =>
+    if st.handles.contains handle then (.taken, st)
+    else
+      let slot : StreamSlot := {
+        lastPulled_ms := now, lastEvent := 0, client := k, session, expires_s,
+        handle := some handle, watches := watchMap }
+      (.ok, ({ st with active := st.active.insert c slot, handles := st.handles.insert handle c }).own c k)
+  | .over why => (.over why, st)
 
+/-- Undo a `createSub` whose opening the machine did not take: it never held `c`. -/
 def rollbackSub (st : StreamTable) (c : Nat) (handle : String) : StreamTable :=
-  { st with active := st.active.erase c, handles := st.handles.erase handle }
+  ({ st with active := st.active.erase c, handles := st.handles.erase handle }).disown c
 
-/-- Hydrate a verified stateless subscription onto this instance (zero shared RAM across replicas). -/
-def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
-    (session : Option String) (now now_s token_s : Nat) (headId : Option ReqId)
-    (registerHandle : Bool := true) : Bool × StreamTable :=
-  if st.active.size + st.gone.size < conns_max then
+/-- Hydrate a verified stateless subscription of client `k` onto this instance if there is
+`room` (zero shared RAM across replicas). -/
+def hydrateStateless (st : StreamTable) (cfg : Db.Live.Config) (c : Nat) (sub : StatelessSub)
+    (session : Option String) (k : Client) (now now_s token_s : Nat) (headId : Option ReqId)
+    (registerHandle : Bool := true) : Room × StreamTable :=
+  match st.room cfg k with
+  | .ok =>
     let watchMap := sub.watches.foldl (init := ({} : Std.HashMap Nat (Watch × Nat)))
       fun m sw => m.insert sw.id (sw.watch, sw.expires_s)
     let expires_s := minExpiry watchMap (now_s + token_s)
@@ -352,11 +485,11 @@ def hydrateStateless (st : StreamTable) (conns_max c : Nat) (sub : StatelessSub)
     let lastEvent := if headId.isSome then 1 else 0
     let claimHandle := registerHandle && !st.handles.contains sub.handle
     let slot : StreamSlot := {
-      lastPulled_ms := now, lastEvent, session, expires_s,
+      lastPulled_ms := now, lastEvent, client := k, session, expires_s,
       handle := if claimHandle then some sub.handle else none, watches := watchMap, headId }
     let handles' := if claimHandle then st.handles.insert sub.handle c else st.handles
-    (true, { st with active := st.active.insert c slot, handles := handles', byHead := byHead' })
-  else (false, st)
+    (.ok, ({ st with active := st.active.insert c slot, handles := handles', byHead := byHead' }).own c k)
+  | refused => (refused, st)
 
 /-- Insert or update watches on an existing POST subscription handle, returning the updated
 `(StatelessSub, expires_s)` snapshot on success for minting a fresh stateless cookie. -/
@@ -419,7 +552,8 @@ def removeSub (st : StreamTable) (token_s now now_s : Nat)
         ((.ok c watches'.size, some (statelessSubOf handle watches', expires_s)),
           { st with active := st.active.insert c slot' })
 
-/-- Close a POST subscription handle if owned by `session` or already revoked. -/
+/-- Close a POST subscription handle if owned by `session` or already revoked: its connection is
+returned, to be sent `.gone`. -/
 def closeSub (st : StreamTable) (handle : String) (session : Option String) : Option Nat × StreamTable :=
   match st.handles.get? handle with
   | none => (none, st)
@@ -483,22 +617,16 @@ def pull (st : StreamTable) (c now : Nat) (now_s? : Option Nat) (session : Optio
               active := st.active.insert c { slot with lastPulled_ms := now, lastEvent := nextEv,
                                                        pending := rest } })
 
-/-- Handle SSE socket disconnect for `headId`: detach `headId` on POST handles so the handle stays
-valid until explicit `close` or `lease_ms` expiry, and evict stateless streams immediately. -/
+/-- Handle SSE socket disconnect for `headId`: its stream is let go at once, handle and all (its
+connection returned, to be sent `.gone`), so it counts against its client no more once `.gone` is
+sent. A client whose stream ended subscribes again and fetches what it shows, as after any cut
+(`docs/LIVE.md`, "A subscriber cut off"). -/
 def disconnect (st : StreamTable) (headId : ReqId) : Option Nat × StreamTable :=
   match st.byHead.get? headId with
   | none => (none, st)
   | some c =>
-    match st.active.get? c with
-    | some slot =>
-      if slot.handle.isSome then
-        (none, { st with
-          active := st.active.insert c { slot with headId := none }
-          byHead := st.byHead.erase headId })
-      else
-        (some c, st.evict c)
-    | none =>
-      (some c, { st.evict c with byHead := st.byHead.erase headId })
+    let st := { st with byHead := st.byHead.erase headId }
+    if st.active.contains c then (some c, st.evict c) else (none, st)
 
 end StreamTable
 

@@ -312,8 +312,12 @@ theorem next_changed {p rest : Pending} {e : String × String} {q : Nat} (hq : q
           simp only [List.mem_filter, hq, true_and, Bool.not_eq_true']
           simpa using hr
       · split at h
-        · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inr (.inr (.inl (by rw [← h.1])))
-        · simp at h
+        · simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨-, rfl⟩ := h
+          exact .inr (.inr (.inr (.inr hq)))
+        · split at h
+          · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inr (.inr (.inl (by rw [← h.1])))
+          · simp at h
 
 /-- A refusal waiting for a stream is told by the event its pull sends, or waits for the next. -/
 theorem next_refused {p rest : Pending} {e : String × String} {q : Nat} (hq : q ∈ p.refused)
@@ -329,11 +333,35 @@ theorem next_refused {p rest : Pending} {e : String × String} {q : Nat} (hq : q
       · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inr (.inl (by rw [← h.1]))
       · next hne => simp_all
 
+/-- A watch over its client's share waiting for a stream is told by the event its pull sends, or
+waits for the next. -/
+theorem next_share {p rest : Pending} {e : String × String} {q : Nat} (hq : q ∈ p.share)
+    (h : p.next = some (e, rest)) :
+    e.1 = "full" ∨ e.1 = "refused" ∨ e.1 = "share" ∨ q ∈ rest.share := by
+  unfold Pending.next at h
+  split at h
+  · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inl (by rw [← h.1])
+  · split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨-, rfl⟩ := h
+      exact .inr (.inr (.inr hq))
+    · split at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inr (.inl (by rw [← h.1]))
+      · split at h
+        · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inr (.inr (.inl (by rw [← h.1])))
+        · next hne => simp_all
+
 /-- A pull with something waiting sends an event. -/
-theorem next_some {p : Pending} (h : p.full ∨ p.resync ∨ p.refused ≠ [] ∨ p.changed ≠ []) :
+theorem next_some {p : Pending}
+    (h : p.full.isSome ∨ p.resync ∨ p.refused ≠ [] ∨ p.share ≠ [] ∨ p.changed ≠ []) :
     p.next.isSome := by
   unfold Pending.next
-  by_cases hf : p.full <;> by_cases hr : p.resync <;> simp_all <;>
-    by_cases hd : p.refused = [] <;> simp_all
+  cases hf : p.full with
+  | some _ => rfl
+  | none =>
+    simp only [hf, Option.isSome_none, Bool.false_eq_true, false_or] at h
+    by_cases hr : p.resync <;> simp_all <;>
+      by_cases hd : p.refused = [] <;> simp_all <;>
+      by_cases hs : p.share = [] <;> simp_all
 
 end Lanes.Http.Live

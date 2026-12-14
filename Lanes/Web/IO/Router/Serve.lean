@@ -360,7 +360,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
       | none, _ => pure none
     let live : Option Live.Shell ←
       match opts.live.signing, opts.announcements with
-      | some keys, some heard => pure (some (← Live.Shell.start opts.live keys heard checkSession))
+      | some keys, some heard => pure (some (← Live.Shell.start opts.live keys heard checkSession router.proxy))
       | some _, none | none, some _ | none, none => pure none
     if let some runner := live then runner.attachWake wake
     let wsEpoch ← IO.mkRef 0
