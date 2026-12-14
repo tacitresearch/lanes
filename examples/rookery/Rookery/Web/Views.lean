@@ -112,9 +112,20 @@ def Sidebar (viewer : Option Viewer) : Html :=
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
 
+/-- A page of the timeline, and the link to the page after it when there is one. -/
+def TimelineFeed (posts : List Post) (viewer : Viewer) (older : Option String) : Html :=
+  <>
+    {Feed posts (some viewer)}
+    {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
+  </>
+
+/-- The home timeline: its first page, live, or the older page from `cursor`, which is not (its
+live region would fetch the first). `older` links the page after this one; on the first page it is
+inside the live region, so it moves with the posts shown. -/
 def HomePage (csrf : String) (name : Name) (posts : List Post)
     (notice : Option String := none)
-    (live : Option LiveToken := none) : Html :=
+    (live : Option LiveToken := none) (cursor : Option TimelineCursor := none)
+    (older : Option String := none) : Html :=
   Layout "Home" [
     <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
@@ -123,9 +134,12 @@ def HomePage (csrf : String) (name : Name) (posts : List Post)
         <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
         <button type="submit">"Post"</button>
       </Form>
-      <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
-        {Feed posts (some { csrf, name := name.val })}
-      </div>
+      {match cursor with
+       | none =>
+         <div {Hx.liveRegion Routes.timelineLive () (live.bind (·.token)) (live.bind (·.versionHeader))}>
+           {TimelineFeed posts { csrf, name := name.val } older}
+         </div>
+       | some _ => TimelineFeed posts { csrf, name := name.val } older}
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>
@@ -172,6 +186,15 @@ def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := non
       </header>
       {Feed posts own}
       {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
+    </main>]
+
+/-- The page of a profile no account has. -/
+def NoAccountPage (whom : Slug) (viewer : Option Viewer := none) : Html :=
+  Layout whom.text [
+    <Sidebar viewer={viewer}/>,
+    <main>
+      <h1>{whom.text}</h1>
+      <p class="empty">"No such account."</p>
     </main>]
 
 def page (html : Html) (status : Nat := 200) : Http.Response :=
