@@ -203,7 +203,7 @@ open Http
 universe v
 
 /-- Modelled outside call issued by `OAuth.subRouter` after durably claiming `exchange.ticket.state`
-in `App.Spec`: exchanges the authorization code and verifies the provider's identity response. -/
+in `App.Writes`: exchanges the authorization code and verifies the provider's identity response. -/
 structure Call where
   provider : String
   exchange : Callback.Exchange
@@ -259,7 +259,7 @@ def callbackRoute (prefixSegs : List String := defaultPrefix)
 
 /-- Mountable `Http.SubRouter` serving `GET /<pathPrefix>/<provider>` and
 `GET /<pathPrefix>/<provider>/callback` (`beginRoute`, `callbackRoute`): draws random ticket bytes via `HandlerM.randomBytes`,
-validates the callback ticket purely (`Callback.validate`), claims `ticket.state` in `App.Spec` via
+validates the callback ticket purely (`Callback.validate`), claims `ticket.state` in `App.Writes` via
 `claimState` (`TxnM`) *before* exchanging the authorization code via modelled `OAuth.Call`
 (`Handler.call`), clears the binding cookie, and delegates session creation / redirect to
 `onSignedIn` (or refusal rendering to `onRefused`). Compose into a wider call algebra with

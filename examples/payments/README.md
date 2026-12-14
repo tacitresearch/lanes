@@ -35,7 +35,7 @@ Each reads `.env` beside the process's environment, where a variable the process
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
   with the endpoint's secret, or signed more than five minutes before it arrived, is answered
   `400`.
-- `shop --worker-only [port]` starts the same pure `App.Spec` (`Shop.spec`: charge outbox worker
+- `shop --worker-only [port]` starts the same pure `App.Writes` (`Shop.writes`: charge outbox worker
   and pruner) and `/healthz`, `/readyz`, `/metrics` with
   `Http.Router.of []`, exposing zero public HTTP routes.
 - `shop cli (status <order> | place <key> <order> <amount>)` opens the
@@ -92,7 +92,7 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   or idempotency key on the order in one lease-fenced transaction), `Config.send` (whether an
   attempt is sent, under which key, or given up because Stripe may have forgotten the key),
   `Shop.Cmd` / `cmdHandler`,
-  `Shop.pruneTasks`, and the pure `Shop.spec` (`App.Spec`). `Config.create` builds the
+  `Shop.pruneTasks`, and the pure `Shop.writes` (`App.Writes`). `Config.create` builds the
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
 - `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
@@ -101,7 +101,7 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   queue, which an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw
   request body and the time the server stamped on the request.
 - `Shop/Serve.lean`: `Serve.workers` (binding `stripePerform` via `App.BoundWorker` to the
-  worker of pure `Shop.spec`, which `App.Config` checks by `rfl`), `Serve.runCli`
+  worker of pure `Shop.writes`, which `App.Config` checks by `rfl`), `Serve.runCli`
   (`App.withStore`), and `Serve.run`
   (`--worker-only` and normal serving). It decides nothing: `stripePerform` reads the clock and
   performs what `Config.send` says.
@@ -129,10 +129,10 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   workers, the store's faults and expiring keys together.
   Every order is placed with the charge of its id or not at all, whichever of the shop's
   transactions commit: commands, the charge worker's, and the pruner's,
-  which deletes placed keys and never a charge row (`Proofs/Spec.lean`: `Shop.spec_preserves`,
+  which deletes placed keys and never a charge row (`Proofs/Writes.lean`: `Shop.writes_preserves`,
   `Shop.pruneTasks_preserve`, `Shop.charged_preserves`, `Shop.charged_store_always`,
   `Shop.charged_sql_always`, `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash ever
-  deletes it, changes its `paid` status, or alters its amount (`Shop.spec_stepPreserves_paid`,
+  deletes it, changes its `paid` status, or alters its amount (`Shop.writes_stepPreserves_paid`,
   `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`). Replaying `placeOrder` with the same key
   and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in

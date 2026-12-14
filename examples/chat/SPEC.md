@@ -9,14 +9,14 @@ else is at most model-checked or tested, and this file does not say which. Nor d
 models of outside services the theorems are about, or the IO the application gives its routes
 and workers.
 
-## 1. Writes: `App.Spec` and its commands
-- `Chat.spec` (`Chat/Domain.lean`): a gated theorem names it
-- Nothing writes to the store outside an `App.Spec`.
+## 1. Writes: `App.Writes` and its commands
+- `Chat.writes` (`Chat/Domain.lean`): a gated theorem names it
+- Nothing writes to the store outside an `App.Writes`.
 
 Commands (the top-level write transactions):
 - `Chat.sayLine`: commits by `Chat.say_commits`
 
-## 2. Migrations that change rows (run at start, outside `App.Spec`)
+## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - `Chat.migration0002`: `Lanes.Db.Migration.addColumn`; kept by `Chat.migration_0002_keeps`
 
 ## 3. Routes
@@ -65,11 +65,9 @@ Commands (the top-level write transactions):
   ```lean
   Chat.ValidDb Chat.ChatDb.empty
   ```
-- `Chat.valid_always`: **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running every transaction the room writes with (`spec`) as SQL, with retries, aborts, commits not answered and crashes, the tables hold a `ChatDb` whose lines are all valid.
+- `Chat.valid_always`: **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not answered and crashes, the tables hold a `ChatDb` whose lines are all valid.
   ```lean
-  (Lanes.Db.DbM.Semantics.sqlSpec Chat.spec.alphabet
-        (Lanes.Db.Sql.State.empty Chat.ChatDb.schema)).Invariant
-    fun w ↦ ∃ db, Lanes.Db.DbState.Stores w.db db ∧ Chat.ValidDb db
+  Chat.writes.Always Chat.ValidDb
   ```
 - `Chat.valid_served`: **Every stored line is valid, whatever is asked.** In every state `Check.Service.model` reaches of an application that starts on the empty room and whose every task is a request through `Web.router`: every line stored is at most `line_max` bytes, on one line, with no NUL byte. Every interleaving of the requests' steps is a run, with crashes, store calls failed or not answered that commit late or never, and moves of the clock.
   ```lean
@@ -108,7 +106,7 @@ Commands (the top-level write transactions):
   ∀ (origin : String), Lanes.Http.Router.routesDisjoint (Chat.Web.router origin) = true
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - `Chat.ValidDb`: Every line stored is valid.
   ```lean
   fun db ↦ Lanes.Db.TableMap.Every (fun l ↦ Chat.ValidText l.body) db.lines
@@ -116,6 +114,13 @@ Commands (the top-level write transactions):
 - `Chat.ValidText`: A valid line text: at most `line_max` bytes, with no line break or NUL byte.
   ```lean
   fun s ↦ s.utf8ByteSize ≤ Chat.line_max ∧ ¬'\n' ∈ s.toList ∧ ¬'\x00' ∈ s.toList
+  ```
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+  ```lean
+  fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
+    (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
+          (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
+      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
 - `Chat.ValidV1Sql`: Day-1 SQL rows in `lines`: two columns, valid body text.
   ```lean

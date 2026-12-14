@@ -102,8 +102,8 @@ def cmdHandler (config : Config) : CmdHandler ShelfDb ShelfError ShelfCmd where
       Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms
 
 /-- Everything the shelf writes with: its commands, and the task that prunes sign-in states. -/
-def spec (config : Config) : App.Spec ShelfDb ShelfError ShelfCmd where
-  handler := cmdHandler config
+def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
+  commands := cmdHandler config
   prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]
 
 end Shelf

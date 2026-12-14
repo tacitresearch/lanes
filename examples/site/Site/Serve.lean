@@ -1,6 +1,6 @@
 import Site.Web
 
-/-! Serving `Site.Web` on `Db.Choice.none` (`App.Spec.unit`) or exporting its static pages to disk (`--export <dir>`). -/
+/-! Serving `Site.Web` on `Db.Choice.none` (`App.Writes.unit`) or exporting its static pages to disk (`--export <dir>`). -/
 
 namespace Site.Serve
 
@@ -27,6 +27,6 @@ def exportToDir (dir : System.FilePath) : IO UInt32 := do
 
 def appConfig (keys : Auth.Keys) (env : Option App.EnvConfig := none) :
     App.Config Unit String Db.NoCmd :=
-  { name := "site", spec := App.Spec.unit, router := Web.router keys, env }
+  { name := "site", writes := App.Writes.unit, router := Web.router keys, env }
 
 end Site.Serve

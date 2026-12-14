@@ -52,7 +52,7 @@ Read once at start by `setup`, from the process's environment and `.env`, where 
 - **Proved (`Proofs/Domain.lean`, `Proofs/Axioms.lean`):**
   - `Shelf.only_uploader_deletes` — no command changes an upload row of a member it is not made as (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
   - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
-  - `Shelf.keyed_always` — every reachable SQL state under `Shelf.spec` keeps every upload row indexed under `(owner, id)`.
+  - `Shelf.keyed_always` — every reachable SQL state under `Shelf.writes` keeps every upload row indexed under `(owner, id)`.
   - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which the member had no upload under, and answers that id's form, or aborts because the id is taken.
   - `Shelf.seen_lists`, `Shelf.seen_unknown` — a `seen` stores the size the store gave on the member's upload and answers `listed`; for an id the member has no upload under it answers `notSeen` and writes nothing.
   - `Shelf.delete_removes`, `Shelf.delete_refused` — a `delete` removes the member's upload and answers `deleted`; for an id the member has no upload under it answers `refused` with every upload as it was.

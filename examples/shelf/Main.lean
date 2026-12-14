@@ -21,7 +21,7 @@ def main (args : List String) : IO UInt32 := do
   App.run
     { name := "shelf"
       migrations
-      spec := spec {}
+      writes := writes {}
       server
       router := fun origin => router { boot.settings with origin } boot.signIn {}
       call := performCall boot.settings signIn

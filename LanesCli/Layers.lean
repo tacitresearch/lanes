@@ -104,7 +104,7 @@ def homes : List (String × Package) := [
 /-- Production extension modules (Jobs, Lease, Once, Auth.Rows, OAuth/SignIn). Core (`lib`, `db`,
 `web`) must never import any of these; `Lanes.lean` re-exports them so user imports stay flat. -/
 def extensionModules : List String := [
-  "Lanes/Db/AppSpec.lean",
+  "Lanes/Db/AppWrites.lean",
   "Lanes/Db/Jobs.lean",
   "Lanes/Db/Lease.lean",
   "Lanes/Db/Idempotency.lean",

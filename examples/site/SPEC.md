@@ -9,14 +9,14 @@ else is at most model-checked or tested, and this file does not say which. Nor d
 models of outside services the theorems are about, or the IO the application gives its routes
 and workers.
 
-## 1. Writes: `App.Spec` and its commands
-- No `App.Spec` is reached from `main`.
-- Nothing writes to the store outside an `App.Spec`.
+## 1. Writes: `App.Writes` and its commands
+- No `App.Writes` is reached from `main`.
+- Nothing writes to the store outside an `App.Writes`.
 
 Commands (the top-level write transactions):
 - No reached definition of the application is a write transaction.
 
-## 2. Migrations that change rows (run at start, outside `App.Spec`)
+## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
@@ -77,7 +77,7 @@ Commands (the top-level write transactions):
                 (lb.send req).snd.body = (Site.Web.HomePage prefs).document.toUTF8
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - None.
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

@@ -130,7 +130,7 @@ def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
   [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
 
 /-- The pure half of the charge worker. `Serve.workers` pairs it with how it asks Stripe, and
-`App.Config` checks that pairing against `spec` by `rfl`. -/
+`App.Config` checks that pairing against `writes` by `rfl`. -/
 def chargeWorker (config : Config) : App.Worker ShopDb ShopError where
   W := Charge
   A := Stripe.Answer
@@ -142,8 +142,8 @@ def chargeWorker (config : Config) : App.Worker ShopDb ShopError where
 
 /-- Everything the shop writes with (100% pure): its router's commands, its Stripe charge worker,
 and the task of its pruner. -/
-def spec (config : Config) : App.Spec ShopDb ShopError Cmd where
-  handler := cmdHandler
+def writes (config : Config) : App.Writes ShopDb ShopError Cmd where
+  commands := cmdHandler
   workers := [chargeWorker config]
   prunes := pruneTasks config
 

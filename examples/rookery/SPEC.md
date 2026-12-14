@@ -9,9 +9,9 @@ else is at most model-checked or tested, and this file does not say which. Nor d
 models of outside services the theorems are about, or the IO the application gives its routes
 and workers.
 
-## 1. Writes: `App.Spec` and its commands
-- `Rookery.spec` (`Rookery/Domain/Commands.lean`): a gated theorem names it
-- Nothing writes to the store outside an `App.Spec`.
+## 1. Writes: `App.Writes` and its commands
+- `Rookery.writes` (`Rookery/Domain/Commands.lean`): a gated theorem names it
+- Nothing writes to the store outside an `App.Writes`.
 
 Commands (the top-level write transactions):
 - `Rookery.apiTxn`: commits by `Rookery.api_post_commits`, `Rookery.api_follow_commits`, `Rookery.api_delete_commits`, `Rookery.api_unfollow_commits`
@@ -21,7 +21,7 @@ Commands (the top-level write transactions):
 - `Rookery.signUpTxn`: commits by `Rookery.signUp_commits`
 - `Rookery.webActTxn`: commits by `Rookery.webAct_post_commits`, `Rookery.webAct_follow_commits`, `Rookery.webAct_delete_commits`, `Rookery.webAct_unfollow_commits`
 
-## 2. Migrations that change rows (run at start, outside `App.Spec`)
+## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
@@ -94,12 +94,9 @@ Commands (the top-level write transactions):
     (Lanes.Db.DbM.Semantics.spec (Rookery.cmdHandler config) Rookery.RookeryDb.empty).Invariant
       fun w ↦ Rookery.FollowsForeignKey w.db
   ```
-- `Rookery.social_invariant_sql`: Every raw database the store reaches, running as SQL every transaction rookery writes with (`spec`), stores a `Valid` `RookeryDb`.
+- `Rookery.social_invariant_sql`: Every raw database the store reaches, running as SQL every transaction rookery writes with (`writes`), stores a `Valid` `RookeryDb`.
   ```lean
-  ∀ (config : Rookery.Config),
-    (Lanes.Db.DbM.Semantics.sqlSpec (Rookery.spec config).alphabet
-          (Lanes.Db.Sql.State.empty Rookery.RookeryDb.schema)).Invariant
-      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ Rookery.Valid config s
+  ∀ (config : Rookery.Config), (Rookery.writes config).Always (Rookery.Valid config)
   ```
 - `Rookery.logIn_against`: Log-in hash binding: a committing `logInTxn` read for `n` the exact hash `checked.stored`.
   ```lean
@@ -244,15 +241,15 @@ Commands (the top-level write transactions):
     (scenario : optParam (Lanes.Check.Service.Scenario Rookery.RookeryDb) { })
     (outside :
       autoParam
-        (Lanes.Model.Rpc.Server D (Lanes.Check.Service.AppCall (Rookery.spec config) Empty)
-          (Lanes.Check.Service.AppReply (Rookery.spec config) Empty) OE)
+        (Lanes.Model.Rpc.Server D (Lanes.Check.Service.AppCall (Rookery.writes config) Empty)
+          (Lanes.Check.Service.AppReply (Rookery.writes config) Empty) OE)
         Rookery.valid_ofApp._auto_1)
     (answers :
-      optParam (D → Nat → List (Lanes.Check.Service.AppReply (Rookery.spec config) Empty)) fun x x_1 ↦
-        []),
+      optParam (D → Nat → List (Lanes.Check.Service.AppReply (Rookery.writes config) Empty))
+        fun x x_1 ↦ []),
     Rookery.Valid config initDb →
       (Lanes.Check.Service.model
-              (Lanes.Check.Service.ofApp (Rookery.spec config) (Rookery.Web.router config settings)
+              (Lanes.Check.Service.ofApp (Rookery.writes config) (Rookery.Web.router config settings)
                 initDb requests observe scenario outside answers)).toSpec.Invariant
         fun s ↦ Rookery.Valid config s.db
   ```
@@ -739,7 +736,7 @@ Commands (the top-level write transactions):
                 (lb₁.send req).snd = (lb₂.send req).snd
   ```
 
-## 5. The application's propositions those statements name
+## 5. The propositions those statements name
 - `Rookery.Valid`: Full domain invariant: bounds, `posts` and `follows` foreign keys, and keyed `members` and `sessions`.
   ```lean
   fun config db ↦
@@ -763,6 +760,13 @@ Commands (the top-level write transactions):
     ∀ (k : Rookery.RookeryDb.followsCodec.KeyType) (f : Rookery.RookeryDb.followsCodec.RowType),
       db.follows.get k = some f →
         (db.members.get f.follower).isSome = true ∧ (db.members.get f.followee).isSome = true
+  ```
+- `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
+  ```lean
+  fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
+    (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
+          (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
+      fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
 - `Rookery.protectedRoutes`: The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls.
   ```lean

@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Check.Service
-public import Lanes.Db.AppSpecSound
+public import Lanes.Db.AppWritesSound
 public import Lanes.Db.DbMSound
 
 /-! An invariant every transaction of every task preserves holds in every state of `Service.model` (`Service.ofApp_invariant`). -/
@@ -729,33 +729,33 @@ private theorem workerProgram_preserves (w : App.Worker S E) (hw : w.Preserves I
     | .unknown => leaseRecord_preserves w hw job (.retry "no answer") none (w.lease.finish_retries_max + 1)
 
 /-- **Single-obligation service invariant (`Service.ofApp_invariant`).**
-From `spec.Preserves I`, `I initDb`, and `I` surviving `DbState.clearUnlogged`, `I` holds in every
-database state `Service.model` reaches running `ofApp spec router initDb requests observe ...`
-across all interleaved HTTP request steps (with live `s.now_ms`), background `spec.workers`
-claim/attempt/finish rounds, `spec.prunes` passes, arbitrary `randomBytes` draws, outside `.call`
+From `writes.Preserves I`, `I initDb`, and `I` surviving `DbState.clearUnlogged`, `I` holds in every
+database state `Service.model` reaches running `ofApp writes router initDb requests observe ...`
+across all interleaved HTTP request steps (with live `s.now_ms`), background `writes.workers`
+claim/attempt/finish rounds, `writes.prunes` passes, arbitrary `randomBytes` draws, outside `.call`
 replies, crashes, whole-process restarts, database crashes, store failures, and late `COMMIT`s. -/
 theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
-    (spec : App.Spec S E Cmd) (router : Router S E Cmd C A)
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
-    (outside : Model.Rpc.Server D (AppCall spec C) (AppReply spec A) OE :=
+    (outside : Model.Rpc.Server D (AppCall writes C) (AppReply writes A) OE :=
       by exact Model.Rpc.Server.any _ _)
-    (answers : D → Nat → List (AppReply spec A) := fun _ _ => [])
-    (hinit : I initDb) (hpres : spec.Preserves I)
+    (answers : D → Nat → List (AppReply writes A) := fun _ _ => [])
+    (hinit : I initDb) (hpres : writes.Preserves I)
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
-    (model (ofApp spec router initDb requests observe scenario outside answers)).toSpec.Invariant
+    (model (ofApp writes router initDb requests observe scenario outside answers)).toSpec.Invariant
       (fun s => I s.db) := by
   refine invariantAt _ hinit (fun t x => ?_) hcrash
   cases x with
   | request req =>
     dsimp only [ofApp, Setup.runTask, ofAppTaskAt]
-    exact Preserves.map (AppResult.response (spec := spec))
+    exact Preserves.map (AppResult.response (writes := writes))
       (Routes.task_preserves _ observe (fun c => hpres.commands c) _)
   | worker i wid start =>
     dsimp only [ofApp, Setup.runTask, ofAppTaskAt]
-    exact Preserves.map (AppResult.worker (spec := spec) (R := R) i)
+    exact Preserves.map (AppResult.worker (writes := writes) (R := R) i)
       (Preserves.mapCall _ _
-        (workerProgram_preserves spec.workers[i] (hpres.workers _ (List.getElem_mem i.isLt)) start))
+        (workerProgram_preserves writes.workers[i] (hpres.workers _ (List.getElem_mem i.isLt)) start))
   | prune i cutoff_ms =>
     dsimp only [ofApp, Setup.runTask, ofAppTaskAt]
     exact ⟨hpres.prunes _ (List.getElem_mem i.isLt) cutoff_ms, fun o => by cases o <;> trivial⟩

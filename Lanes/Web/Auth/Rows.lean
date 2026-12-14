@@ -311,7 +311,7 @@ def pruneBefore {Db E : Type} [DbState Db] (ref : TableRef Db String OAuthStateR
     (hvalid : 1 < ref.table.columns.length := by decide) : TxnM Db E Nat :=
   ref.deleteWhereCount ((colExpires hget hset hvalid).lt cutoff_ms)
 
-/-- Background pruner task (`App.Spec.prunes`) deleting expired OAuth state rows. -/
+/-- Background pruner task (`App.Writes.prunes`) deleting expired OAuth state rows. -/
 def pruneTask {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
     (name : String := "prune.oauth_states") (interval_ms : Nat := 60_000)
     (retention_ms : Nat := 0)

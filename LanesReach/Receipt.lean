@@ -11,7 +11,7 @@ import LanesReach.Graph
 # The receipt of an application (`lanesReach --app <dir> --receipt`)
 
 What a person reads of a built application in place of its proofs, from Lean's compiled
-`Environment`: its `App.Spec`s and commands with the theorems that say they commit, its
+`Environment`: its `App.Writes` values and commands with the theorems that say they commit, its
 row-changing migrations with their `Migration.Keeps` theorems, each router with its routes, the
 statement of every `#print axioms`-gated theorem with the invariant definitions it names, and the
 sections of `TRUST.md` that `main` reaches.
@@ -260,14 +260,19 @@ def foreignNotation (env : Environment) (consts kinds : List Name) : List (Name 
   let sorted := delaborators.toArray.qsort (fun a b => a.1.toString < b.1.toString) |>.toList
   (unexpanders ++ sorted).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
 
+/-- The library's statements a headline names in place of its whole text, which a receipt prints
+as the application's propositions are: `App.Writes.Always` holds the SQL semantics and the empty
+database the headline starts from. -/
+def libraryStatements : List Name := [`Lanes.App.Writes.Always]
+
 /-- Collect app-owned `Prop`-valued helper definitions referenced in a theorem's type, and any
 definition of the application's own proofs (`Proofs.*`), such as a list a statement compares
 with, whose body the receipt would otherwise not show (excluding `Lanes.*` framework definitions
-so the human sees their own application invariants). -/
+so the human sees their own application invariants, but for `libraryStatements`). -/
 private def referencedInvariants (facts : Facts) (thmType : Expr) : List Name :=
   let consts := thmType.foldConsts (#[] : Array Name) fun c acc =>
     if acc.contains c then acc else acc.push c
-  consts.toList.filter fun c =>
+  consts.toList.filter fun c => libraryStatements.contains c ||
     match moduleOf facts.env c with
     | some m =>
       m.getRoot != `Lanes && m.getRoot != `LanesTests &&
@@ -479,7 +484,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
   let env := facts.env
   let mut out : Array String := (header appName).toArray
   let bypasses := facts.writeBypasses gated
-  let unproved := facts.unprovedSpecs analysis gated
+  let unproved := facts.unprovedWrites analysis gated
   let migrations := facts.rowMigrations analysis gated
   let commands := facts.commands analysis gated
   let docOf := fun (c : Name) => do
@@ -495,17 +500,17 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       |>.qsort (·.toString < ·.toString)
   let fileOf := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
 
-  out := out.push "## 1. Writes: `App.Spec` and its commands"
-  let specs := returning `Lanes.App.Spec
-  if specs.isEmpty then out := out.push "- No `App.Spec` is reached from `main`."
-  for c in specs do
+  out := out.push "## 1. Writes: `App.Writes` and its commands"
+  let writeSets := returning `Lanes.App.Writes
+  if writeSets.isEmpty then out := out.push "- No `App.Writes` is reached from `main`."
+  for c in writeSets do
     let proved := if unproved.contains c then "**no gated theorem names it**"
       else "a gated theorem names it"
     out := out.push s!"- `{c}` (`{fileOf c}`): {proved}"
   if bypasses.isEmpty then
-    out := out.push "- Nothing writes to the store outside an `App.Spec`."
+    out := out.push "- Nothing writes to the store outside an `App.Writes`."
   for b in bypasses do
-    out := out.push s!"- **Write outside `App.Spec`**: `{b.caller}` names `{b.target}`"
+    out := out.push s!"- **Write outside `App.Writes`**: `{b.caller}` names `{b.target}`"
   out := out.push ""
   out := out.push "Commands (the top-level write transactions):"
   if commands.isEmpty then
@@ -516,7 +521,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     out := out.push s!"- `{cmd.definition}`: {by_}"
   out := out.push ""
 
-  out := out.push "## 2. Migrations that change rows (run at start, outside `App.Spec`)"
+  out := out.push "## 2. Migrations that change rows (run at start, outside `App.Writes`)"
   if migrations.isEmpty then
     out := out.push "- No reached definition changes or drops rows in a migration."
   for mig in migrations do
@@ -569,7 +574,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
         unless invariants.contains inv do invariants := invariants.push inv
   out := out.push ""
 
-  out := out.push "## 5. The application's propositions those statements name"
+  out := out.push "## 5. The propositions those statements name"
   if invariants.isEmpty then out := out.push "- None."
   -- Each is followed by the definitions its own body names: `invariants` grows as it is read.
   let mut next := 0

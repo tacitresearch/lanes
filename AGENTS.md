@@ -12,7 +12,7 @@ lake test                                  # pure + live runtime tests (~2 min; 
 lake exe lanesCheck                        # model checks, random runs, scale checks (~20 s; run once, not in a loop)
 lake exe lanes lint                        # static checks + generated counts (--fix updates TRUST.md & README.md)
 lake exe lanesReach --names                # verify backticked dotted names in docs (~1 s)
-lake exe lanesReach --app examples/<name>  # proved-runs, unproved-spec, write-bypass, unkept-migration, unwitnessed-command, undocumented-gate, stale-receipt, and stale-env-example gate on a built example (--receipt --write updates its SPEC.md)
+lake exe lanesReach --app examples/<name>  # proved-runs, unproved-writes, write-bypass, unkept-migration, unwitnessed-command, undocumented-gate, stale-receipt, and stale-env-example gate on a built example (--receipt --write updates its SPEC.md)
 python3 scripts/app_mutants.py [example]   # mutate an example's commands: its proofs must stop building (~5 min, ~3 with --jobs 4; run after changing an example's app code or theorems)
 python3 -m unittest discover -s scripts -p 'test_*.py'  # tests of scripts/ (~4 s): each mutant is an exact source line of an example, so an edited line needs its entry in scripts/app_mutants.py updated
 scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proof goals (--reopen after import edits, --stop)

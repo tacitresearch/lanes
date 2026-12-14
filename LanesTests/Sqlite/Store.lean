@@ -617,7 +617,7 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
   let cfg1 : App.Config MemoryStore.DayOne.ItemDb String DayOneCmd := {
     name := "day-test"
     migrations := [MemoryStore.DayOne.m1]
-    spec := { handler := { run := fun | .insert item => MemoryStore.DayOne.ItemDb.itemsRef.insert item } }
+    writes := { commands := { run := fun | .insert item => MemoryStore.DayOne.ItemDb.itemsRef.insert item } }
     stores := [Sqlite.App.store]
     liveTables := []
     env := some env }
@@ -629,7 +629,7 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
   let cfg2 : App.Config MemoryStore.DayTwo.ItemDb String Db.NoCmd := {
     name := "day-test"
     migrations := [MemoryStore.DayOne.m1, MemoryStore.DayTwo.m2]
-    spec := App.Spec.unit
+    writes := App.Writes.unit
     stores := [Sqlite.App.store]
     liveTables := []
     env := some env }

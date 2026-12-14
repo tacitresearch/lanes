@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.AppSpec
+public import Lanes.Db.AppWrites
 public import Lanes.Db.IO.Prune
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
@@ -159,24 +159,24 @@ structure BoundWorker (S E : Type) [Db.DbState S] where
   worker : Worker S E
   call : Db.Lease.Call worker.W → Nat → Async (Rpc.Reply worker.A)
 
-/-- Start `spec`'s workers and pruner on `store`, and serve `router`, whose commands `spec.handler`
+/-- Start `writes`'s workers and pruner on `store`, and serve `router`, whose commands `writes.commands`
 runs. Stopping the server stops them. -/
 def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (spec : Spec S E Cmd) (router : Http.Router S E Cmd C A)
+    (writes : Writes S E Cmd) (router : Http.Router S E Cmd C A)
     (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A := by exact {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (workers : List (BoundWorker S E) := [])
-    (workers_eq : workers.map (·.worker) = spec.workers := by rfl) : IO Running := do
+    (workers_eq : workers.map (·.worker) = writes.workers := by rfl) : IO Running := do
   let _ := workers_eq
   let runningWorkers ← workers.mapM fun bw =>
     Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.workflow store bw.call bw.worker.poll_ms)
-  let pruner ← Db.Pruner.start store spec.prunes
+  let pruner ← Db.Pruner.start store writes.prunes
   let stopBg : Async Unit := do
     pruner.stop
     for w in runningWorkers do w.stop
   let stopped : BaseIO Unit := do discard <| IO.wait (← stopBg.toBaseIO)
   try
-    return (← Http.serve (Site.serve router store spec.handler.run kind opts) server).alsoStop stopped
+    return (← Http.serve (Site.serve router store writes.commands.run kind opts) server).alsoStop stopped
   catch e =>
     stopped
     throw e
@@ -189,7 +189,7 @@ def serverConfig : ServerConfig :=
 
 /-- Runtime database choice and resolved public origin passed to `App.Config.options` once the store
 is opened and the public origin is resolved. Carries no raw `Db.Store`, keeping all writes sealed to
-`App.Spec`. -/
+`App.Writes`. -/
 structure OptionsContext where
   choice : Db.Choice
   origin : String
@@ -200,10 +200,10 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   name : String
   schema : Db.Sql.Schema := Db.DbState.schema S
   migrations : List Db.Migration := []
-  spec : Spec S E Cmd
-  /-- Paired `(worker, call)` bindings for `spec.workers` (automatic when `spec.workers = []`). -/
+  writes : Writes S E Cmd
+  /-- Paired `(worker, call)` bindings for `writes.workers` (automatic when `writes.workers = []`). -/
   workers : List (BoundWorker S E) := []
-  workers_eq : workers.map (·.worker) = spec.workers := by rfl
+  workers_eq : workers.map (·.worker) = writes.workers := by rfl
   /-- The router for the public origin (defaults to the router of no sub-router, for worker-only binaries). -/
   router : String → Http.Router S E Cmd C A := fun _ => Http.Router.of []
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
@@ -230,8 +230,8 @@ def Config.choice {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKi
   return (← choose cfg.schema cfg.migrations args ((env.database.map (·.reveal)).getD "") cfg.stores).map (·.1)
 
 /-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
-exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Spec`, so every
-write preserves `App.Spec.invariant_sql` by type. -/
+exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Writes`, so every
+write preserves `App.Writes.invariant_sql` by type. -/
 structure StoreHandle (S E : Type) [Db.DbState S] (Cmd : Type → Type) where
   choice : Db.Choice
   /-- Command-line arguments remaining after `--memory` flag extraction. -/
@@ -257,7 +257,7 @@ def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind C
       query := fun q kind => do
         Lanes.block (store.query kind (← Moment.read) q)
       command := fun c => do
-        Lanes.block (store.txn (cfg.kind c) (← Moment.read) (cfg.spec.handler.run c)) }
+        Lanes.block (store.txn (cfg.kind c) (← Moment.read) (cfg.writes.commands.run c)) }
     body handle
 
 /-- Open the selected store (`Db.Choice.none`, `--memory`, `sqlite:PATH`, or PostgreSQL), run
@@ -293,7 +293,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
       | .fresh => pure [⟨0, ← Hmac.Key.fresh⟩]
       | .refused why => IO.eprintln s!"{cfg.name}: not started: {why}"; return 1
     let opts : RouterOptions C A := { base with live := { base.live with keys } }
-    let running ← start cfg.spec (cfg.router origin) store server opts cfg.kind cfg.workers cfg.workers_eq
+    let running ← start cfg.writes (cfg.router origin) store server opts cfg.kind cfg.workers cfg.workers_eq
     IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
     (← IO.getStdout).flush
     match cfg.waitForStop with

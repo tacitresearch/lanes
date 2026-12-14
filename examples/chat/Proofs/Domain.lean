@@ -86,12 +86,10 @@ theorem nextLineId_above (last : ChatLine) (rest : List ChatLine) {bound : Int64
 theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running
-every transaction the room writes with (`spec`) as SQL, with retries, aborts, commits not answered and crashes, the tables
+every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not answered and crashes, the tables
 hold a `ChatDb` whose lines are all valid. -/
-theorem valid_always :
-    (DbM.Semantics.sqlSpec spec.alphabet (Db.Sql.State.empty ChatDb.schema)).Invariant
-      (fun w => ∃ db : ChatDb, DbState.Stores w.db db ∧ ValidDb db) :=
-  App.Spec.invariant_sql ChatDb.stores_empty first_keeps (.of_commands rfl rfl fun op => preserves op)
+theorem valid_always : writes.Always ValidDb :=
+  App.Writes.always ChatDb.stores_empty first_keeps (.of_commands rfl rfl fun op => preserves op)
 
 /-- Day-1 SQL rows in `lines`: two columns, valid body text. -/
 def ValidV1Sql (db : Db.Sql.State) : Prop :=

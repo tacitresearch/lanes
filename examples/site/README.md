@@ -1,6 +1,6 @@
 # site
 
-A store-less web application (`App.Spec.unit`, `Db.Choice.none`) with typed HTML routes,
+A store-less web application (`App.Writes.unit`, `Db.Choice.none`) with typed HTML routes,
 AEAD-encrypted session-cookie preferences (`Auth.box` / `Auth.unbox?`), a content-hashed static
 stylesheet (`Http.Endpoint.static`), and build-time static site export (`--export <dir>`).
 
@@ -22,7 +22,7 @@ it is read beside the process's environment, where the process wins (`docs/DEPLO
   `Site.Web.exportRouter`, the static host's router (no theme form, default preferences), and
   `Site.Web.exportFiles`, which takes each page's bytes, and the unknown post's page for
   `404.html`, from `exportRouter` through `Http.Loopback`.
-- `Site/Serve.lean` — `Site.Serve.appConfig` (`App.Spec.unit`) and `Site.Serve.exportToDir`, which
+- `Site/Serve.lean` — `Site.Serve.appConfig` (`App.Writes.unit`) and `Site.Serve.exportToDir`, which
   refuses a directory that is not empty, so no page of an earlier export is left in it.
 - `Main.lean` — `--export <dir>` runs `Site.Serve.exportToDir`; otherwise it reads `App.envReader`
   and the optional `SITE_COOKIE_KEY` (`Environment.key?`: at least 32 bytes of text) with one

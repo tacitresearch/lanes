@@ -7,7 +7,7 @@ which shape you built (`README.md`, "Shapes & examples"):
 | Shape | Runtime topology | State & required config |
 | :--- | :--- | :--- |
 | **Static site export** (`examples/site --export`) | Build step only — upload output directory to any CDN or object store | No running server or database |
-| **Stateless API, S3/Redis service, or session-cookie site** (`App.Spec.unit`, `Db.Choice.none`) | 1+ stateless or scale-to-zero containers behind a load balancer or direct TLS | No `DATABASE_URL` and no `--memory`; optional `Lanes.Services.{S3,Redis,Oidc}` / upstream HTTP credentials; share cookie signing/AEAD keys across replicas if using `Auth.sign` / `Auth.box` |
+| **Stateless API, S3/Redis service, or session-cookie site** (`App.Writes.unit`, `Db.Choice.none`) | 1+ stateless or scale-to-zero containers behind a load balancer or direct TLS | No `DATABASE_URL` and no `--memory`; optional `Lanes.Services.{S3,Redis,Oidc}` / upstream HTTP credentials; share cookie signing/AEAD keys across replicas if using `Auth.sign` / `Auth.box` |
 | **Single-host SQLite service** (`Lanes.Services.Sqlite`) | Single container or VM with a mounted local disk (never NFS/SMB) | `DATABASE_URL=sqlite:/data/app.db`; queries run on the server's offload thread pool |
 | **Multi-replica PostgreSQL API or web app** (`Lanes.Services.Postgres`) | 1+ stateless (or scale-to-zero) replicas behind a load balancer sharing PostgreSQL | `DATABASE_URL` / `PG*` / `LANES_DB_*` (`SERIALIZABLE`); add `LANES_ORIGIN` for browser CSRF routes and `LANES_LIVE_KEY` for `live table` SSE routes |
 | **Background workers & admin CLIs** (`examples/payments`) | Dedicated `--worker-only` containers (`Http.Router.of []`, no public ingress) or one-shot `App.withStore` jobs | Same database env vars as the API; workers coordinate via row leases and expose `/healthz`, `/readyz`, and `/metrics` internally |
@@ -97,7 +97,7 @@ includes `App.envReader` (`examples/payments/Main.lean`).
   (none set).
 
 - **Store selection (`Db.Choice.of`):**
-  - *Store-less apps (`stores := []`, `App.Spec.unit`):* `App.run` selects `Db.Choice.none`
+  - *Store-less apps (`stores := []`, `App.Writes.unit`):* `App.run` selects `Db.Choice.none`
     automatically — neither `--memory` nor `DATABASE_URL` is passed.
   - *Store-backed apps:* Must select exactly one engine — `--memory` (ephemeral single-process
     trial, logged to stderr), `DATABASE_URL=sqlite:PATH` (or `sqlite::memory:`, requires importing
@@ -190,7 +190,7 @@ or live SSE routes.
 
   ```lean
   App.run
-    { name := "shop", schema := ShopDb.schema, spec, router := Web.router
+    { name := "shop", schema := ShopDb.schema, writes, router := Web.router
       stores := [Postgres.App.store (pool := { max := 20, waiting_max := 200 })]
       server := { App.serverConfig with
         cores := 4, gate := { pending_max := 2048 }, offload_max := 128 } }
@@ -246,8 +246,8 @@ For outbox (`Lanes/Db/Lease.lean`) and `IdempotencyKeys.once` shapes:
 - **Periodic pruning (`Db.Pruner.start`, `Lanes/Db/IO/Prune.lean`):** Register `PruneTask.jobs`
   (`Queue.pruneTerminalBefore`, deleting only terminal jobs before `now_ms - retention_ms`) and
   `PruneTask.keys` (`IdempotencyKeys.pruneBefore`; keep `retention_ms` longer than client retry windows) in
-  `App.Spec.prunes`. Every prune task is part of `App.Spec` and carries a preservation proof in
-  `App.Spec.invariant_sql` — omit `PruneTask.jobs` when an invariant references historical job rows
+  `App.Writes.prunes`. Every prune task is part of `App.Writes` and carries a preservation proof in
+  `App.Writes.invariant_sql` — omit `PruneTask.jobs` when an invariant references historical job rows
   (as `examples/payments` does in `Shop.pruneTasks` / `Shop.pruneTasks_preserve`).
 
 ### Live routes need one key on every instance

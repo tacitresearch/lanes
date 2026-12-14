@@ -1,6 +1,6 @@
 import Rookery.Domain.Txns
 
-/-! The commands the store runs (`Cmd`, `cmdHandler`) and everything rookery writes with (`spec`). -/
+/-! The commands the store runs (`Cmd`, `cmdHandler`) and everything rookery writes with (`writes`). -/
 
 namespace Rookery
 
@@ -40,7 +40,7 @@ def cmdHandler : CmdHandler RookeryDb RookeryError Cmd where
     | .api at_s token seq action => apiTxn config at_s n token seq action
 
 /-- Everything rookery writes with: its commands, and no worker or prune task. -/
-def spec : App.Spec RookeryDb RookeryError Cmd where
-  handler := cmdHandler config
+def writes : App.Writes RookeryDb RookeryError Cmd where
+  commands := cmdHandler config
 
 end Rookery

@@ -12,6 +12,6 @@ before listening.
 open Lanes Counter in
 def main (args : List String) : IO UInt32 :=
   App.run
-    { name := "counter", migrations, spec := spec {}, router := Web.router
+    { name := "counter", migrations, writes := writes {}, router := Web.router
       stores := [Postgres.App.store, Sqlite.App.store] }
     args

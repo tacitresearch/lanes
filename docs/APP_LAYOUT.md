@@ -10,7 +10,7 @@ my-app/
 ├── MyApp/
 │   ├── Schema.lean       # lanes_data tables and schema, refined domain types
 │   ├── Migrations.lean   # the Db.Migrations, run at start
-│   ├── Domain.lean       # QueryM queries, TxnM transactions, Cmd, cmdHandler, App.Spec
+│   ├── Domain.lean       # QueryM queries, TxnM transactions, Cmd, cmdHandler, App.Writes
 │   ├── Web.lean          # routes, views, the router
 │   └── Model.lean        # the application as Check.Service.model runs it
 ├── Main.lean             # environment and flags → App.run with the database drivers
@@ -33,7 +33,7 @@ This is what `lake exe lanes new` writes (`examples/counter`).
 | `Schema` | `lanes_data` tables and schema; refined types they hold (`Chat.Line`) | `Config`, `Schema`, `Services` |
 | `Migrations` | the `Db.Migration`s | `Schema` |
 | `Services` | clients of outside services (`Shop/Services/Stripe.lean`) | `Config`, `Schema`, `Services` |
-| `Domain` | queries, transactions, commands, `App.Spec`, and the invariants code checks (`Invariant`) | `Config`, `Schema`, `Services`, `Domain` |
+| `Domain` | queries, transactions, commands, `App.Writes`, and the invariants code checks (`Invariant`) | `Config`, `Schema`, `Services`, `Domain` |
 | `Jobs` | workers and what they commit (`Shop/Jobs.lean`) | those `Domain` may, and `Jobs` |
 | `Web` | routes, views, sub-routers, the router | all but `Serve` and `Model` |
 | `Model` | routes as tasks, the service, its model-check properties | all but `Serve` |

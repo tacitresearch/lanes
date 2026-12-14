@@ -4,7 +4,7 @@ import Counter.Schema
 # Counter domain
 
 Pure `QueryM` / `TxnM` operations with typed domain aborts (`CounterError`), the commands the
-store runs (`Cmd`, `cmdHandler`, `spec`), and the `Within` invariant, written once for the checks
+store runs (`Cmd`, `cmdHandler`, `writes`), and the `Within` invariant, written once for the checks
 (`within`). No IO, no HTTP/HTML, and no theorems.
 -/
 
@@ -49,8 +49,8 @@ def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
     | .increment => increment config
 
 /-- Everything the application writes with: its commands, and no worker or prune task. -/
-def spec (config : Config) : App.Spec CounterDb CounterError Cmd where
-  handler := cmdHandler config
+def writes (config : Config) : App.Writes CounterDb CounterError Cmd where
+  commands := cmdHandler config
 
 /-- Every count in `CounterDb` is between zero and the limit. -/
 def Within (config : Config) (db : CounterDb) : Prop :=

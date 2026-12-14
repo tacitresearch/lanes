@@ -338,7 +338,7 @@ private def storelessUnit : IO (List (String × Bool)) := do
   let qClientRef ← IO.mkRef (none : Option (Outcome String Nat))
   let cfg : App.Config Unit String Db.NoCmd := {
     name := "storeless-test"
-    spec := App.Spec.unit
+    writes := App.Writes.unit
     env := some {
       host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 10000
       database := none, liveKey := none } }
@@ -350,7 +350,7 @@ private def storelessUnit : IO (List (String × Bool)) := do
   return [
     ("storeless: Store.withUnit evaluates pure queries, preserves aborts, and refuses write txns",
       qOk && qAbort && txRefused),
-    ("storeless: App.withStore with Spec.unit and zero tables selects Choice.none automatically",
+    ("storeless: App.withStore with Writes.unit and zero tables selects Choice.none automatically",
       exitCode == 0 && (← choiceRef.get) == some .none && (← argsRef.get) == ["8080"]
         && (← qClientRef.get) == some (.ok 42)) ]
 

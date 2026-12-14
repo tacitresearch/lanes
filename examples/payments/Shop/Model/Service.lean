@@ -22,7 +22,7 @@ def stripe (maxDeliveries : Nat := 1) :
   (Outside.Resource.keyedServer Payments.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
 /-- The shop as `Check.Service.model` runs it: `workers` charge workers (`Shop.chargeWorker`, the
-worker of `Shop.spec`) beside the shop's own tasks `front` and the payment service. -/
+worker of `Shop.writes`) beside the shop's own tasks `front` and the payment service. -/
 def service {F R : Type} (config : Config)
     (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R) (workers : Nat)
     (answers : Held → Nat → List Stripe.Answer) (todo : List F := [])
