@@ -127,6 +127,10 @@ in the application
 set_option pp.mvars false in
 example : String := postRoute.link (7, 42)
 
+/-- A receipt's Routes section reads a route's path from its pattern, which `Path.map` keeps. -/
+example : postEditRoute.path.pattern =
+    .exact [.lit "users", .int64, .lit "posts", .int64, .lit "edit"] := rfl
+
 /-- Captures swapped name another link. -/
 example : postRoute.link { user := 7, post := 42 } ≠ postRoute.link { user := 42, post := 7 } :=
   fun h => absurd (congrArg PostAt.user (Http.Route.link_injective postRoute h)) (by decide)
