@@ -54,27 +54,52 @@ import mutants
 from mutants import INFRASTRUCTURE, LEAN_ERROR, mutated, sh
 
 MUTANTS = [
-    # examples/chat: the command `say`, and the migration that adds `channel`.
+    # examples/chat: the command `say`, the room's edge, and the migration that adds `channel`.
     ("chat say: the line stored has another text", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := \"\" }"),
-    ("chat say: the line is stored in another channel", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := line.val, channel := \"random\" }"),
+     "  let row : ChatLine := { id, body := line.val }",
+     "  let row : ChatLine := { id, body := \"\" }"),
     ("chat say: nothing is stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if !(← ChatDb.linesRef.contains row.id) then\n    return row"),
+     "  ChatDb.linesRef.upsert_ row\n", ""),
     ("chat say: the answer is not the line stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if ← ChatDb.linesRef.insert row then\n    return { row with id := nextId + 1 }"),
-    ("chat say: a line whose id is taken is written over", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row\n  else\n    DbM.abort (.idTaken nextId)",
-     "  ChatDb.linesRef.upsert_ row\n  return row"),
-    ("chat say: the next line takes the id of the last", "examples/chat/Chat/Domain.lean",
-     "  | last :: _ => last.id + 1", "  | last :: _ => last.id"),
-    ("chat say: an empty line is said", "examples/chat/Chat/Schema.lean",
-     "        if text.isEmpty then .error .empty",
-     "        if false then .error .empty"),
+     "  ChatDb.linesRef.upsert_ row\n  return row",
+     "  ChatDb.linesRef.upsert_ row\n  return { row with body := line.val ++ \"!\" }"),
+    ("chat say: the id is picked after the oldest line, not the latest", "examples/chat/Chat/Domain.lean",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1"),
+    ("chat say: a full room keeps one line more", "examples/chat/Chat/Domain.lean",
+     "  if config.kept.val ≤ (← ChatDb.linesRef.countWhere .true_) then",
+     "  if config.kept.val < (← ChatDb.linesRef.countWhere .true_) then"),
+    ("chat say: a room with no id left wraps around to the first id", "examples/chat/Chat/Domain.lean",
+     "    else none", "    else some ⟨1, by decide⟩"),
+    ("chat say: a full room does not delete its oldest line", "examples/chat/Chat/Domain.lean",
+     "      ChatDb.linesRef.delete_ oldest.id", "      ChatDb.linesRef.delete_ id"),
+    ("chat say: the delete takes the newest line, not the oldest", "examples/chat/Chat/Domain.lean",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1 then"),
+    ("chat line: an empty line is a line", "examples/chat/Chat/Schema.lean",
+     'def ValidText (s : String) : Prop :=\n  s ≠ "" ∧ s.utf8ByteSize ≤ line_max ∧ s.contains \'\\n\' = false ∧ s.contains \'\\x00\' = false\n  deriving Decidable\n\n/-- A line\'s text, valid by its type: what the form\'s field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hempty : text = "" then .error .empty\n  else if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains \'\\n\' = false then\n      if hnul : text.contains \'\\x00\' = false then .ok ⟨text, hempty, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong',
+     "def ValidText (s : String) : Prop :=\n  s.utf8ByteSize ≤ line_max ∧ s.contains '\\n' = false ∧ s.contains '\\x00' = false\n  deriving Decidable\n\n/-- A line's text, valid by its type: what the form's field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains '\\n' = false then\n      if hnul : text.contains '\\x00' = false then .ok ⟨text, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong"),
+    ("chat web: two routes answer one request", "examples/chat/Chat/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
+    ("chat web: a post from another origin is not refused", "examples/chat/Chat/Web.lean",
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
+    ("chat web: a wrong method is answered 404", "examples/chat/Chat/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
+     "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
+    ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",
+     "    return if request.isHtmx then Response.view request id SayForm",
+     "    return if false then Response.view request id SayForm"),
+    ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 500"),
+    ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
+     "  | .error data => refuse request (SayForm data) 422",
+     "  | .error data => refuse request (SayForm data) 200"),
     ("chat migration 0002: lines already stored get another channel",
      "examples/chat/Chat/Migrations.lean",
      "{ name := \"channel\", ty := .text } (.text \"general\")",
@@ -478,6 +503,15 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "chat web: a line said to htmx reloads the page":
+        "which answer a said line gets is a view's markup and a header, which no theorem states: "
+        "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",
+    "chat web: a room with no id left is answered as a server fault":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
+        "says a line in a room whose latest id is `Int64.maxValue` and asks for `422` and why",
+    "chat web: a refused line is answered as said":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
+        "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",
