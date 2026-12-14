@@ -52,7 +52,7 @@ theorem router_routesDisjoint (config : Config) (s : Web.Settings) :
     (Web.router config s).routesDisjoint = true := rfl
 
 /-- The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the
-timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls. -/
+timeline, posting, deleting, following, unfollowing, and their `/api` calls. -/
 def protectedRoutes : List String :=
   ["logout", "token", "timeline", "post", "delete", "follow", "unfollow",
     "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"]

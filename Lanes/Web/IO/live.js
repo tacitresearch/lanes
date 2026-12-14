@@ -284,7 +284,7 @@
       const v = version(res.headers.get('lanes-version'));
       if (v && r.version && !atLeast(v, r.version)) return;
       if (v) r.version = v;
-      r.render(body, res);
+      for (const render of r.renders.values()) render(body, res);
       const token = res.headers.get('lanes-live');
       if (!token || r.refused) {
         if (r.token) {
@@ -525,7 +525,7 @@
         const removed = el === node ||
           (node && typeof node.contains === 'function' && node.contains(el)) ||
           el.isConnected === false;
-        if (removed) r.els.delete(el);
+        if (removed) { r.els.delete(el); r.renders.delete(el); }
       }
       if (r.bound && r.els.size === 0) window.lanesLive.unwatch(r.url);
     }
@@ -549,12 +549,14 @@
       if (expired) return;
       const had = routes.find(r => r.url === url);
       if (had) {
-        had.render = render;
+        // Several regions of one page share its route: each element keeps its own render, and one
+        // rendered from the page it was served in needs no fetch of its own.
+        had.renders.set(initial && initial.el ? initial.el : null, render);
         if (initial && initial.el) {
           had.els.add(initial.el);
           ensureObserver();
         }
-        fetchRoute(had);
+        if (!(initial && initial.token && initial.version)) fetchRoute(had);
         return;
       }
       const token = initial && initial.token ? initial.token : null;
@@ -565,7 +567,8 @@
       const bound = !!(initial && initial.el);
       if (bound) { els.add(initial.el); ensureObserver(); }
       const r = {
-        id, url, render, version: ver, token, syncedToken: null, hydrated,
+        id, url, renders: new Map([[initial && initial.el ? initial.el : null, render]]),
+        version: ver, token, syncedToken: null, hydrated,
         refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null,
         els, bound,
       };
@@ -592,8 +595,8 @@
   // it may have changed, the page is fetched again, and the children of the element of the same
   // id in it are morphed into this one (preserving input focus and re-activating htmx
   // attributes). A page that no longer has the region is another page now (a session ended, say):
-  // live updates stop and it is loaded in full, as on expiry. A response that is not HTML sets
-  // textContent.
+  // live updates stop and it is loaded in full, as on expiry. An element with no id takes the
+  // whole response, as a fragment. A response that is not HTML sets textContent.
   const regionIn = (el, html) => {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
     const tpl = document.createElement('template');
@@ -602,10 +605,13 @@
   };
   const show = el => (body, res) => {
     if ((res.headers.get('content-type') || '').toLowerCase().startsWith('text/html')) {
-      const region = regionIn(el, body);
-      if (region) morphChildren(el, region);
-      else if (typeof document === 'undefined' || typeof document.createElement !== 'function') el.innerHTML = body;
-      else { handleExpired(null); return; }
+      if (!el.id) morphHtml(el, body);
+      else {
+        const region = regionIn(el, body);
+        if (region) morphChildren(el, region);
+        else if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+        else { handleExpired(null); return; }
+      }
       if (window.htmx && typeof window.htmx.process === 'function') window.htmx.process(el);
       if (typeof el.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         el.dispatchEvent(new CustomEvent('lanes:updated', { bubbles: true }));

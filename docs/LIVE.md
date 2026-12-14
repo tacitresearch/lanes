@@ -249,11 +249,15 @@ route (subsequent reconnects still refetch).
 - An element with `data-lanes-live="<url>"` (emitted by `<Live>`) is watched automatically
   on page load, with `data-lanes-token` and `data-lanes-version` for SSR hydration. Binding again
   (`lanesLive.bind`) skips an element already watched, and a page that loads the script more than
-  once runs it once. A `MutationObserver` automatically unwatches elements removed from the DOM.
+  once runs it once. Several regions of one page share its route and one fetch of it, each
+  morphed from its own `id`. A `MutationObserver` automatically unwatches elements removed from
+  the DOM.
 - **HTMX composition (`lanes:changed`):** Before refetching a changed `data-lanes-live` element,
   `live.js` dispatches a bubbling, cancelable `lanes:changed` `CustomEvent` (`detail: { path, id }`).
   Elements declaring `hx-trigger="lanes:changed"` or `data-lanes-event-only` (or calling
   `event.preventDefault()`) skip `live.js`'s built-in fetch so HTMX handles the swap directly.
+  The route of a `<Live>` region is its whole page, so such an element also needs
+  `hx-select="#<id>"` for htmx to take the region out of it.
 - Otherwise, for `text/html` responses (written and escaped by the server), `live.js` finds the
   element of the region's `id` in the page it fetched and morphs its children into the region in
   place (`lanesLive.morph`, preserving focused inputs, open `<details>`/`<dialog>`, and elements

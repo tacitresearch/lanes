@@ -695,6 +695,40 @@ async function runAll() {
     assert.strictEqual(fetched.length, 2);
     assert.strictEqual(again.childNodes[0].id, 'l9', 'a page without the region is not morphed in');
     assert.strictEqual(reloads.length, 1, 'a page without the region is loaded in full');
+
+    // Two regions of one page share its route: both hydrated, neither fetches, and one refetch of
+    // the page morphs each from its own id. An element with no id takes the response whole and
+    // never reloads the page.
+    const ctx3Fetched = [];
+    const reloads3 = [];
+    const two = '<html><body><p id="a"><b>a2</b></p><p id="b"><i>b2</i></p></body></html>';
+    let fetchImpl3 = async url => { ctx3Fetched.push(url); return mkRes(two, { headers: { 'content-type': 'text/html', 'lanes-version': '2:9:' } }); };
+    const ctx3 = Object.assign({}, ctx2, {
+      window: { location: { reload() { reloads3.push(1); } } },
+      fetch: async (url, opts = {}) => url === '/_lanes/live' ? mkRes('{}', { status: 400 }) : fetchImpl3(url),
+    });
+    vm.runInNewContext(code, ctx3);
+    const live3 = ctx3.window.lanesLive;
+    const regA = parseTree('<p id="a"><b>a1</b></p>').childNodes[0];
+    const regB = parseTree('<p id="b"><i>b1</i></p>').childNodes[0];
+    regA.dataset = { lanesLive: '/', lanesToken: 't', lanesVersion: '1:2:' };
+    regB.dataset = { lanesLive: '/', lanesToken: 't', lanesVersion: '1:2:' };
+    live3.bind({ querySelectorAll: () => [regA, regB] });
+    await flush();
+    assert.deepStrictEqual(ctx3Fetched, [], 'regions hydrated from the page they are on fetch nothing');
+    live3.watch('/', () => {}, {});
+    await flush();
+    assert.deepStrictEqual(ctx3Fetched, ['/']);
+    assert.strictEqual(regA.childNodes[0].tagName, 'B', 'the first region is morphed from its id');
+    assert.strictEqual(regA.childNodes[0].childNodes[0].nodeValue, 'a2');
+    assert.strictEqual(regB.childNodes[0].childNodes[0].nodeValue, 'b2', 'the second region too');
+    const bare = parseTree('<div></div>').childNodes[0];
+    bare.dataset = { lanesLive: '/frag' };
+    fetchImpl3 = async url => { ctx3Fetched.push(url); return mkRes('<span>x</span>', { headers: { 'content-type': 'text/html' } }); };
+    live3.bind({ querySelectorAll: () => [bare] });
+    await flush();
+    assert.strictEqual(bare.childNodes[0].tagName, 'SPAN', 'an element with no id takes the response whole');
+    assert.strictEqual(reloads3.length, 0, 'an element with no id never reloads the page');
   }
 
   // 13. In-place watch mutations: upsert and remove reuse single EventSource; removing last sends close.
