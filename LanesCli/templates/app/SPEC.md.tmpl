@@ -31,7 +31,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : {{Name}}.Config), ({{Name}}.writes config).Always ({{Name}}.Within config)
   ```
-- `{{Name}}.within_served`: **No request through the router takes the count past the limit.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`): under every interleaving of their steps, with crashes and store calls failed or not answered that commit late or never.
+- `{{Name}}.within_served`: **No request through the router takes the count past the limit.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`) and that runs no task on a timer (`taskAt = none`): under every interleaving of their steps, with crashes and store calls failed or not answered that commit late or never.
   ```lean
   ∀ {X R D OE : Type} [inst : BEq X] (config : {{Name}}.Config) (origin : String)
     (app : Lanes.Check.Service.Setup X {{Name}}.{{Name}}Db {{Name}}.{{Name}}Error Unit Unit R D OE),

@@ -100,15 +100,16 @@ def liveTests : IO (List (String × Bool)) := do
     { app with
       server := { app.server with port := 0, cores := 1, poll_ms := 20 }
       waitForStop := some fun srv => do
-        let home0 ← Http.Client.fetch srv.port (Web.Routes.home.request () ())
-        let themed ← Http.Client.fetch srv.port (postTheme testOrigin)
-        let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (prefsCookie themed).toList)
-        let css ← Http.Client.fetch srv.port Web.stylesheet.request
-        let ready ← Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
-        served.set (some (home0.status == 200 && inTheme home0 .light
-          && themed.status == 303 && home1.status == 200 && inTheme home1 .dark
-          && css.status == 200 && ready.status == 200))
-        Lanes.block srv.stop } []
+        try
+          let home0 ← Http.Client.fetch srv.port (Web.Routes.home.request () ())
+          let themed ← Http.Client.fetch srv.port (postTheme testOrigin)
+          let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (prefsCookie themed).toList)
+          let css ← Http.Client.fetch srv.port Web.stylesheet.request
+          let ready ← Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
+          served.set (some (home0.status == 200 && inTheme home0 .light
+            && themed.status == 303 && home1.status == 200 && inTheme home1 .dark
+            && css.status == 200 && ready.status == 200))
+        finally Lanes.block srv.stop } []
   return [("site live: App.run starts on Db.Choice.none with no arguments, and its theme cookie works",
     exit == 0 && (← served.get) == some true)]
 

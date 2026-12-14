@@ -34,8 +34,9 @@ read beside the process's environment, where the process wins.
 `SPEC.md` holds the statement of each theorem, written from the build. In short:
 
 - The count never passes the limit, whatever runs as SQL (`Counter.within_always`) and
-  whatever requests reach the router, with crashes and store calls failed or not answered
-  (`Counter.within_served`, of the runs the model check searches: `Proofs/Checked.lean`).
+  whatever requests reach the router, with crashes and store calls failed or not answered, in a
+  setup that runs no task on a timer (`Counter.within_served`, of the runs the model check
+  searches: `Proofs/Checked.lean`).
 - An increment below the limit adds one and changes nothing else
   (`Counter.increment_adds_one`); one at the limit is refused (`Counter.increment_refused_at_limit`).
 - A write from another origin runs no handler (`Counter.Web.router_enforces_csrf`), a method a

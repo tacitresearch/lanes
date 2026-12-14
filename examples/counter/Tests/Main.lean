@@ -42,7 +42,7 @@ def getHome : Http.Request := Web.Routes.home.request () ()
 def postIncrement (origin := testOrigin) : Http.Request :=
   Web.Routes.increment.request () () [("origin", origin)]
 
-/-- `GET` of the server's `/metrics`, the operator's counters: not a route of the router. -/
+/-- `GET` of the server's `/metrics`, the operator's metrics: not a route of the router. -/
 def getMetrics : Http.Request :=
   { method := .get, path := (server.ops.metricsPath.map Testing.segments).getD [] }
 
@@ -188,87 +188,91 @@ def onSqlite : IO (List (String × Bool)) := do
   let path := (dir / "counter_sqlite.db").toString
   try
     let sq1 ← Sqlite.Database.open path (Db.Migration.sqliteFiles migrations)
-    let ps1 ← (sq1.prepareSchema CounterDb.schema).block
-    unless ps1.isEmpty do
-      sq1.close
-      return [(s!"counter: sqlite prepareSchema: {ps1}", false)]
-    let srv1 ← serve (sq1.store CounterDb CounterError CounterDb.schema.liveTables)
-    let (r1, r2, r3, counted) ← try
-      pure (← Http.Client.fetch srv1.port postIncrement, ← Http.Client.fetch srv1.port postIncrement,
-        ← Http.Client.fetch srv1.port postIncrement, ← Http.Client.fetch srv1.port getHome)
-    finally
-      Lanes.block srv1.stop
-      sq1.close
+    let (ps1, r1, r2, r3, counted) ← try
+      let ps1 ← (sq1.prepareSchema CounterDb.schema).block
+      let srv1 ← serve (sq1.store CounterDb CounterError CounterDb.schema.liveTables)
+      try
+        pure (ps1, ← Http.Client.fetch srv1.port postIncrement,
+          ← Http.Client.fetch srv1.port postIncrement, ← Http.Client.fetch srv1.port postIncrement,
+          ← Http.Client.fetch srv1.port getHome)
+      finally Lanes.block srv1.stop
+    finally sq1.close
     let sq2 ← Sqlite.Database.open path (Db.Migration.sqliteFiles migrations)
-    let ps2 ← (sq2.prepareSchema CounterDb.schema).block
-    let srv2 ← serve (sq2.store CounterDb CounterError CounterDb.schema.liveTables)
-    let kept ← try Http.Client.fetch srv2.port getHome finally
-      Lanes.block srv2.stop
-      sq2.close
+    let (ps2, kept) ← try
+      let ps2 ← (sq2.prepareSchema CounterDb.schema).block
+      let srv2 ← serve (sq2.store CounterDb CounterError CounterDb.schema.liveTables)
+      try pure (ps2, ← Http.Client.fetch srv2.port getHome)
+      finally Lanes.block srv2.stop
+    finally sq2.close
     return [
       ("counter: sqlite server increments to 2, aborts the third with 422, and keeps the count across a restart",
-        ps2.isEmpty && r1.status == 303 && r2.status == 303 && r3.status == 422
+        ps1.isEmpty && ps2.isEmpty && r1.status == 303 && r2.status == 303 && r3.status == 422
           && shows (text counted) "Count: 2" && shows (text kept) "Count: 2") ]
   finally
     IO.FS.removeDirAll dir
 
 /-! ## The server on PostgreSQL: two instances sharing a live query -/
 
+/-- What `onPostgres` asks of instances A and B, which share only the database and the live key:
+a page on A, a subscription made on A and watched on B while A increments, the page on B, two more
+increments on A, and A's metrics. -/
+def twoInstances (srvA srvB : Http.Running) :
+    IO (Bool × Http.Response × Http.Response × Http.Response × String) := do
+  let rCountA ← Http.Client.fetch srvA.port getHome
+  let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
+  let sub ← Testing.Live.subscribe srvA.port testOrigin [watchTok]
+  let eventsB ← match sub with
+    | some sub => sub.watch srvB.port (discard <| Http.Client.fetch srvA.port postIncrement)
+    | none => pure []
+  let afterB ← Http.Client.fetch srvB.port getHome
+  let inc2 ← Http.Client.fetch srvA.port postIncrement
+  let inc3 ← Http.Client.fetch srvA.port postIncrement
+  let metrics ← Http.Client.fetch srvA.port getMetrics
+  let liveOk := !watchTok.isEmpty && sub.isSome
+    && eventsB.any (·.event == some "watching")
+    && eventsB.any (·.event == some "changed")
+  return (liveOk, inc2, inc3, afterB, text metrics)
+
 /-- The server on PostgreSQL: two instances sharing a live query, the limit, `/metrics`, and the
-count kept across a restart. -/
+count kept across a restart. Each database and server is closed by the `finally` of the `try` it
+is opened in front of. -/
 def onPostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withServer "counter on PostgreSQL" fun pg => do
     let postgresMigrations := Db.Migration.postgresFiles migrations
     let resetErrs ← (Postgres.Database.once pg (Postgres.reset CounterDb.schema (postgresMigrations.map (·.1)))).block
     unless resetErrs.isEmpty do
       return [(s!"counter: postgres reset failed: {resetErrs}", false)]
-    -- Instances A and B: their own pools and servers, sharing only PostgreSQL and the live key.
     let countsA ← Db.Counts.new
     let dbA ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
         counts := some countsA, live := { poll_ms := 30 } }
-    let prepared ← (dbA.prepareSchema CounterDb.schema CounterDb.schema.liveTables).block
-    unless prepared.isEmpty do
-      Lanes.block dbA.close
-      return [(s!"counter: postgres prepareSchema: {prepared}", false)]
-    let dbB ← Postgres.Database.open
-      { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
-        live := { poll_ms := 30 } }
-    let srvA ← serve (dbA.store CounterDb CounterError CounterDb.schema.liveTables)
-      (liveOptions { listen := dbA.listen } countsA.metrics)
-    let srvB ← serve (dbB.store CounterDb CounterError CounterDb.schema.liveTables)
-      (liveOptions { listen := dbB.listen })
-    let (liveOk, inc2, inc3, afterB, metricsText) ←
+    let (prepared, liveOk, inc2, inc3, afterB, metricsText) ← try
+      let prepared ← (dbA.prepareSchema CounterDb.schema CounterDb.schema.liveTables).block
+      let dbB ← Postgres.Database.open
+        { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
+          live := { poll_ms := 30 } }
       try
-        let rCountA ← Http.Client.fetch srvA.port getHome
-        let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
-        -- Subscribed on A, watched on B, which shares only the database and the live key.
-        let sub ← Testing.Live.subscribe srvA.port testOrigin [watchTok]
-        let eventsB ← match sub with
-          | some sub => sub.watch srvB.port (discard <| Http.Client.fetch srvA.port postIncrement)
-          | none => pure []
-        let afterB ← Http.Client.fetch srvB.port getHome
-        let inc2 ← Http.Client.fetch srvA.port postIncrement
-        let inc3 ← Http.Client.fetch srvA.port postIncrement
-        let metrics ← Http.Client.fetch srvA.port getMetrics
-        let liveOk := !watchTok.isEmpty && sub.isSome
-          && eventsB.any (·.event == some "watching")
-          && eventsB.any (·.event == some "changed")
-        pure (liveOk, inc2, inc3, afterB, text metrics)
-      finally
-        Lanes.block srvA.stop
-        Lanes.block srvB.stop
-        Lanes.block dbA.close
-        Lanes.block dbB.close
+        let srvA ← serve (dbA.store CounterDb CounterError CounterDb.schema.liveTables)
+          (liveOptions { listen := dbA.listen } countsA.metrics)
+        try
+          let srvB ← serve (dbB.store CounterDb CounterError CounterDb.schema.liveTables)
+            (liveOptions { listen := dbB.listen })
+          try
+            let (liveOk, inc2, inc3, afterB, metricsText) ← twoInstances srvA srvB
+            pure (prepared, liveOk, inc2, inc3, afterB, metricsText)
+          finally Lanes.block srvB.stop
+        finally Lanes.block srvA.stop
+      finally Lanes.block dbB.close
+    finally Lanes.block dbA.close
     -- A new instance reads the count the others left in PostgreSQL.
     let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-    let srvC ← serve (dbC.store CounterDb CounterError CounterDb.schema.liveTables)
-    let kept ←
+    let kept ← try
+      let srvC ← serve (dbC.store CounterDb CounterError CounterDb.schema.liveTables)
       try Http.Client.fetch srvC.port getHome
-      finally
-        Lanes.block srvC.stop
-        Lanes.block dbC.close
+      finally Lanes.block srvC.stop
+    finally Lanes.block dbC.close
     return [
+      ("counter: postgres prepareSchema on the reset database", prepared.isEmpty),
       ("counter: 2-instance stateless live query (subscribe on A -> SSE on B -> mutate on A -> B pushes changed)",
         liveOk && shows (text afterB) "Count: 1"),
       ("counter: on PostgreSQL, increments cap at limit 2 and the third aborts with 422",
@@ -291,8 +295,8 @@ def served : IO (List (String × Bool)) := do
   let exit ← App.run
     { Serve.app { env, config } with
       waitForStop := some fun srv => do
-        answer.set (some (← Http.Client.fetch srv.port postIncrement.fromHtmx))
-        Lanes.block srv.stop }
+        try answer.set (some (← Http.Client.fetch srv.port postIncrement.fromHtmx))
+        finally Lanes.block srv.stop }
     ["--memory", "0"]
   let counted := (← answer.get).map fun r => r.status == 200 && shows (text r) "Count: 1"
   return [("counter: Serve.app, as main runs it, serves --memory and counts an increment",

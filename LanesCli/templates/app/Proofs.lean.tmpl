@@ -39,7 +39,8 @@ theorem within_always (config : Config) : (writes config).Always (Within config)
 
 /-- **No request through the router takes the count past the limit.** In every state
 `Check.Service.model` reaches of any setup from the empty database whose every task is a request
-through `Web.router` (`route`): under every interleaving of their steps, with crashes and store
+through `Web.router` (`route`) and that runs no task on a timer (`taskAt = none`): under every
+interleaving of their steps, with crashes and store
 calls failed or not answered that commit late or never. -/
 theorem within_served {X R D OE : Type} [BEq X] (config : Config) (origin : String)
     (app : Service.Setup X {{Name}}Db {{Name}}Error Unit Unit R D OE) (hdb : app.db = {{Name}}Db.empty)
