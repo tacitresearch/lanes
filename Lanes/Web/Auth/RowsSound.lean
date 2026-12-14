@@ -384,6 +384,16 @@ theorem wp_claim {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow
         (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
   TableRef.wp_insert _ _ _ _ _
 
+theorem wpTotal_claim {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (state : String) (expires_ms : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (claim (E := E) ref state expires_ms).wpTotal post m db ↔
+      let row : OAuthStateRow := { state, expires_ms }
+      if ref.clashes (ref.getMap db) row then post false db
+      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+  TableRef.wpTotal_insert _ _ _ _ _
+
 theorem wp_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
     (cutoff_ms : Int64)
     (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
@@ -396,6 +406,19 @@ theorem wp_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthSt
         (ref.setMap db
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
+
+theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).wpTotal post m db ↔
+      post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
+  TableRef.wpTotal_deleteWhereCount _ _ _ _ _
 
 /-- A row of failed log-ins is stored under its user. -/
 @[simp, db_wp_simps] theorem Failures.keyOf_tableCodec (cfg : Failures.Config) (r : AttemptsRow) :
@@ -455,7 +478,8 @@ attribute [db_wp_simps]
   Sessions.wp_create Sessions.wp_close Sessions.wp_holder Sessions.wp_ofUser
   Failures.wpTotal_readRow Failures.wpTotal_locked Failures.wpTotal_failed Failures.wpTotal_succeeded
   Failures.wpTotal_unlock Sessions.wpTotal_create Sessions.wpTotal_close
-  OAuthStates.wp_claim OAuthStates.wp_pruneBefore
+  OAuthStates.wp_claim OAuthStates.wpTotal_claim OAuthStates.wp_pruneBefore
+  OAuthStates.wpTotal_pruneBefore
 
 /-- Any `claim` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
 unchanged. -/

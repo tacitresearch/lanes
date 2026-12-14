@@ -435,6 +435,12 @@ def claimTests : List (String × Bool) :=
           == some { iss := "i", sub := "s", aud := ["a"], exp := 5 }
         && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":[\"a\",\"b\"],\"exp\":5,\"nonce\":\"n\",\
             \"email\":\"e\",\"email_verified\":true}").any (·.aud == ["a", "b"])),
+    ("id token: the hosted domain `hd` is read into the identity, and is none when absent",
+      (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"hd\":\"example.com\"}").any
+          (·.identity.hostedDomain == some "example.com")
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5}").any
+          (·.identity.hostedDomain.isNone)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"hd\":7}").isNone),
     ("id token: claims of other types, a fractional time or an empty subject are refused",
       [ "{\"iss\":\"i\",\"sub\":\"\",\"aud\":\"a\",\"exp\":5}",
         "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5.5}",
