@@ -141,7 +141,7 @@ def apiChangeTxn (at_s : Int64) (n : String) (m : Member) (seq : Int64) (op : Ac
     return reply) .reusedSeq
 
 def apiTxn (at_s : Int64) (n : String) (token seq : Int64) (op : Action) : TxnM RookeryDb RookeryError ActReply := do
-  match ← bearerQuery n token with
+  match ← bearerQuery (E := RookeryError) n token with
   | none => DbM.abort .badToken
   | some m =>
     if seq < m.lastSeq then DbM.abort .staleSeq
