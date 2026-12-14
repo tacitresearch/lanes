@@ -578,6 +578,23 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
         && Seams.stripAttrsAndMods "@[inline, expose] local scoped meta def classify : Nat"
           == ["def", "classify", ":", "Nat"])]
 
+/-- An application whose lakefile puts its modules under `srcDir`: its slots, and the files in no
+slot they import, are read there. -/
+def srcDirTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "TRUST.md" "| Shell | `Shell.lean`, 1 lines |\n"
+  write root "Shell.lean" "-- ok\n"
+  write root "app/lakefile.toml" "name = \"app\"\nsrcDir = \"./src/\" # the modules\n"
+  write root "app/src/App/Domain.lean" "import App.Schema\nimport App.Util\n"
+  write root "app/src/App/Util.lean" "import App.Web\n"
+  write root "app/src/App/Web.lean" "import App.Domain\n"
+  write root "app/src/App/Schema.lean" "import App.Web\n"
+  let found := (← lint root).findings.filter (·.rule == "layering") |>.map fun f =>
+    (f.file.toString, f.line, f.message)
+  return [("lint app slots: a package's `srcDir` is where its modules, and their slots, are",
+    found.map (fun f => (f.1, f.2.1)) == [("app/src/App/Domain.lean", 2), ("app/src/App/Schema.lean", 1)]
+      && found.any fun f => f.2.2 ==
+        "through `App.Util`, in no slot: a `Domain` module may not import `Web` (docs/APP_LAYOUT.md)")]
+
 def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "Shell.lean" "-- ok\n"
   write root "README.md" "Run `lake exe lanes stats` to check trusted lines.\n"
@@ -782,6 +799,7 @@ def tests : IO (List (String × Bool)) := do
   let fifteenth ← LanesTests.Live.scratch "lint-13"
   let sixteenth ← LanesTests.Live.scratch "lint-14"
   let seventeenth ← LanesTests.Live.scratch "lint-15"
+  let eighteenth ← LanesTests.Live.scratch "lint-16"
   try
     write sixteenth "Lanes/Db/Pure.lean"
       ("public import Std.Async\npublic import Lanes.Web.IO.Client\n"
@@ -798,7 +816,7 @@ def tests : IO (List (String × Bool)) := do
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
       ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
-      ++ (← mechanizedProseTests seventeenth)
+      ++ (← mechanizedProseTests seventeenth) ++ (← srcDirTests eighteenth)
       ++ (← blockTests)
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",
@@ -822,7 +840,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

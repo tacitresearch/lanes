@@ -130,7 +130,10 @@ def main():
     # As at the first `lanes dev` of an application `lanes new` made: no manifest, which its build
     # then writes.
     manifest = os.path.join(app, "lake-manifest.json")
+    kept = None
     if os.path.exists(manifest):
+        with open(manifest, "rb") as f:
+            kept = f.read()
         os.remove(manifest)
     dev = Dev([lanes, "dev", "--", port], app)
     try:
@@ -160,6 +163,10 @@ def main():
         with open(main_lean, "w") as f:
             f.write(source)
         dev.kill()
+        # The application's manifest, as it was, so that its checkout is left unchanged.
+        if kept is not None:
+            with open(manifest, "wb") as f:
+                f.write(kept)
     # `lake exe` runs `lanes dev` as its child and passes no signal on: `lanes dev` sees `lake`
     # exit and stops.
     dev = Dev(["lake", "exe", "lanes", "dev", "--", port], app)

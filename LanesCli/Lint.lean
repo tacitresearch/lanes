@@ -7,6 +7,7 @@ import Std.Data.HashSet
 import LanesCli.Generated
 import LanesCli.Layers
 import LanesCli.Seams
+import LanesCli.Toml
 import LanesCli.Twins
 
 /-!
@@ -450,12 +451,12 @@ def appLayerViolation (src : AppLayer) (dst : Option AppLayer) (line : String) :
         else some s!"a `{src.name}` module may not import `{dst.name}` (docs/APP_LAYOUT.md)"
       | none => none
 
-/-- The import lines that a module of the package in `root / pkg` reaches through `module`, a
-module of that package in no slot, with the chain of modules to each: a file in no slot
+/-- The import lines that a module of the package whose modules are under `base` reaches through
+`module`, a module of that package in no slot, with the chain of modules to each: a file in no slot
 (`MyApp/Util.lean`) is part of each slot that imports it, so its imports, and those of the
 modules in no slot it imports, are checked as the importer's. Each module is read once, so an
 import cycle ends. -/
-def throughNoSlot (root : System.FilePath) (pkg module : String) :
+def throughNoSlot (base : System.FilePath) (module : String) :
     IO (List (String × List String)) := do
   let mut visited : Std.HashSet String := {}
   let mut work : List (String × List String) := [(module, [module])]
@@ -467,24 +468,24 @@ def throughNoSlot (root : System.FilePath) (pkg module : String) :
       work := rest
       if visited.contains cur then continue
       visited := visited.insert cur
-      let code := stripCommentsAndStrings (← IO.FS.readFile (root / pkg / modulePath cur))
+      let code := stripCommentsAndStrings (← IO.FS.readFile (base / modulePath cur))
       for text in code.splitOn "\n" do
         let t := text.trimAscii.toString
         unless isImportLine t do continue
         found := found.push (t, chain)
-        if let some next ← ownNoSlot? root pkg t then
+        if let some next ← ownNoSlot? base t then
           unless visited.contains next do work := work ++ [(next, chain ++ [next])]
   return found.toList
 where
   /-- The module an import `line` names when it is of the package and in no slot, and not of
   Lanes, a proof or a test (each of which is checked at the import itself). -/
-  ownNoSlot? (root : System.FilePath) (pkg line : String) : IO (Option String) := do
+  ownNoSlot? (base : System.FilePath) (line : String) : IO (Option String) := do
     let some module := importedModule? line | return none
     let path := modulePath module
     if module == "Lanes" || module.startsWith "Lanes." || (importedAppLayer? module).isSome
         || isProofFile path || isTestFile path then
       return none
-    return if ← (root / pkg / path).pathExists then some module else none
+    return if ← (base / path).pathExists then some module else none
 
 /-- The lines of `code`, the text of the file `path` without comments, where a catch-all is in a
 seam (`**/IO/**`). -/
@@ -678,6 +679,15 @@ def packageDir (root : System.FilePath) (relative : String) : IO String := do
       return dir
   return ""
 
+/-- The directory, relative to the package at `dir`, its modules are in: the `srcDir` its
+`lakefile.toml` gives, `""` for none (and for a `lakefile.lean`, whose Lean `lanes` does not read). -/
+def srcDirOf (dir : System.FilePath) : IO String := do
+  let some text ← Generated.readIfExists (dir / "lakefile.toml") | return ""
+  let given := (Toml.tables text).head?.bind fun (header, keys) =>
+    if header.isEmpty then keys.lookup "srcDir" else none
+  let parts := ((given.getD "").splitOn "/").filter fun p => !p.isEmpty && p != "."
+  return "/".intercalate parts
+
 /-- `trusted` is the files `TRUST.md` lists with a line count. With the findings, the lines of
 the file's catch-alls at a seam. -/
 def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRepo : Bool := false) :
@@ -700,13 +710,17 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
   let unproved := inFile ["sorry", "admit", "sorryAx"]
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
   let pkg ← packageDir root relative
+  let src ← srcDirOf (root / pkg)
+  -- The path of the file as a module's, under its package's `srcDir`.
   let inPackage := if pkg.isEmpty then relative else (relative.drop (pkg.length + 1)).toString
+  let inPackage := if src.isEmpty then inPackage else (inPackage.dropPrefix s!"{src}/").toString
+  let base := root / pkg / src
   let layer := appLayerOf inPackage
   -- The slot of an imported module of this package; a module of another package has none.
   let ownLayer := fun (t : String) => do
     match importedModule? t with
     | some module =>
-      if ← (root / pkg / modulePath module).pathExists then return importedAppLayer? module
+      if ← (base / modulePath module).pathExists then return importedAppLayer? module
       else return none
     | none => return none
   let checkPureIo := isPureCheckedModule relative layer
@@ -769,9 +783,9 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
         else if let some src := layer then
           if let some msg := appLayerViolation src (← ownLayer t) t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
-          else if let some module ← throughNoSlot.ownNoSlot? root pkg t then
+          else if let some module ← throughNoSlot.ownNoSlot? base t then
             -- The first import the module in no slot leads to that the slot may not make.
-            for (reached, chain) in ← throughNoSlot root pkg module do
+            for (reached, chain) in ← throughNoSlot base module do
               if let some msg := appLayerViolation src (← ownLayer reached) reached then
                 findings := ⟨relative, line, "layering",
                   s!"through `{" → ".intercalate chain}`, in no slot: {msg}"⟩ :: findings

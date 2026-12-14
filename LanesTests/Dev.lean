@@ -113,6 +113,13 @@ def tests : List (String × Bool) :=
         && New.packageName "name = \"bad\" trailing\n" == none
         && New.packageName "name = \"\"\"x\"\"\"\n" == none
         && New.packageName "moreLeanArgs = [\n  [\"-D\", \"x\"],\n]\nname = \"demo\"\n" == some "demo"),
+    ("lanes dev: it watches its parent only when that is `lake`, and stops at once when run by `lake exe` and the parent is pid 1",
+      parentWatch true 4242 (some "lake\n") == .watch 4242
+        && parentWatch false 4242 (some "/home/u/.elan/toolchains/t/bin/lake\n") == .watch 4242
+        && parentWatch true 1 (some "lake") == .watch 1
+        && parentWatch true 1 (some "systemd\n") == .gone && parentWatch true 1 none == .gone
+        && parentWatch true 300 (some "bash\n") == .none && parentWatch true 300 none == .none
+        && parentWatch false 1 (some "init\n") == .none && parentWatch false 300 (some "lakeshore") == .none),
     ("lanes dev: the build's own write of lake-manifest.json is no change, and any other file's is",
       let before := [("Main.lean", 1), ("lakefile.toml", 1)]
       let after := [("Main.lean", 2), ("lake-manifest.json", 5), ("lakefile.toml", 1)]

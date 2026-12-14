@@ -33,8 +33,9 @@ it does. The loop (`run`) only looks, sleeps, builds and starts.
 - **The walk** enters no directory whose name starts with `.` and no link to a directory, and stops
   past `Config.filesMax` entries or `Config.depthMax` levels, saying which; nothing is served then.
 - **Stopping** sends the application SIGTERM, lets it drain for `Config.stopMs`, then kills it.
-  SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0. Under `lake exe`, which
-  passes no signal on, so does the exit of `lake` (`watchParent`).
+  SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0. Run by `lake exe`, which
+  passes no signal on, so does the exit of `lake` (`parentWatch`); run otherwise, it may outlive
+  what started it.
 -/
 
 namespace Lanes.Cli.Dev
@@ -83,7 +84,7 @@ termination_by old new => old.length + new.length
 /-- The names of the executables a `lakefile.toml` declares (`[[lean_exe]]`), in order: the
 targets `lake` builds, whatever their binaries are called (`exeName`). -/
 def exeNames (lakefile : String) : List String :=
-  (New.Toml.tables lakefile).filterMap fun (header, keys) =>
+  (Toml.tables lakefile).filterMap fun (header, keys) =>
     if header == "[[lean_exe]]" then keys.lookup "name" else none
 
 /-- The watched files after a build: as before it, so that a change made while it ran is built
@@ -347,37 +348,69 @@ def loop (cfg : Config) (flag : IO.Ref Bool) (current : IO.Ref (Option Child))
     action := action'
   return 0
 
-/-- Set `flag` once the process that started `lanes dev` has exited, looked at every
+/-- Whether `lanes dev` stops at its parent's exit, as `parentWatch` decides at its start. -/
+inductive ParentWatch where
+  /-- Not watched: `lanes dev` was not started by `lake exe`, so it may outlive what started it,
+  as a command put in the background does. -/
+  | none
+  /-- `lake`, this process, ran it: it stops when its parent is another. -/
+  | watch (pid : UInt64)
+  /-- It was run by `lake exe` (`LAKE` is set) and its parent is already pid 1: `lake` exited
+  before it looked. -/
+  | gone
+  deriving DecidableEq, Repr
+
+/-- Whether to watch the parent, from whether `LAKE` is set (`lake exe` sets it, and so does
+`lake env`, whose shell is no `lake`), the parent's pid, and the name of its command, when `ps`
+said it. Only a parent that is `lake` is watched. -/
+def parentWatch (lakeEnv : Bool) (parent : UInt64) (command : Option String) : ParentWatch :=
+  let name := command.map fun c => ((c.trimAscii.toString.splitOn "/").getLast?.getD "")
+  if name == some "lake" || name == some "lake.exe" then .watch parent
+  else if lakeEnv && parent == 1 then .gone
+  else .none
+
+/-- The command of the process `pid`, as `ps` says it; `none` without `ps` (Windows). -/
+def commandOf (pid : UInt64) : IO (Option String) := do
+  let out ← try IO.Process.output { cmd := "ps", args := #["-o", "comm=", "-p", toString pid] }
+    catch _ => return none
+  return if out.exitCode == 0 then some out.stdout else none
+
+/-- Set `flag` at once for `.gone`, and for `.watch` once the parent is another, looked at every
 `Config.pollMs`: `lake exe lanes dev` does not pass a signal on, so a SIGTERM to `lake` would
 otherwise leave `lanes dev` and the application running. -/
-def watchParent (cfg : Config) (flag : IO.Ref Bool) : IO Unit := do
-  let parent ← Std.IO.Process.getParentId
-  discard <| IO.asTask (prio := .dedicated) do
+def watchParent (cfg : Config) (flag : IO.Ref Bool) : ParentWatch → IO Unit
+  | .none => pure ()
+  | .gone => do
+    flag.set true
+    try say (error := true) "lanes dev: `lake`, which ran it, already exited" catch _ => pure ()
+  | .watch parent => discard <| IO.asTask (prio := .dedicated) do
     while !(← flag.get) do
       IO.sleep cfg.pollMs.toUInt32
-      if (← Std.IO.Process.getParentId) != parent then
+      if (← Std.IO.Process.getParentId).toUInt64 != parent then
         flag.set true
         -- The parent may have held the other end of stderr; the stop does not wait on saying so.
-        try say (error := true) s!"lanes dev: the process that started it (pid {parent.toUInt64}) exited"
+        try say (error := true) s!"lanes dev: `lake`, which ran it (pid {parent}), exited"
         catch _ => pure ()
 
 /-- `lanes dev` in `root`, serving the executable `exe` with `args` after `--memory`. Whatever ends
-the loop, a signal or an error, the application is stopped before `lanes dev` exits. With
-`underLake`, run by `lake exe`, which passes no signal on, it also ends when `lake` exits
-(`watchParent`); run by itself it may outlive what started it, as a command put in the background. -/
+the loop, a signal, an error, or the exit of `lake` that ran it (`lakeEnv`: `LAKE` is set; see
+`parentWatch`), the application is stopped before `lanes dev` exits. -/
 def run (cfg : Config) (root : System.FilePath) (exe : String) (args : List String)
-    (underLake : Bool) : IO UInt32 := do
+    (lakeEnv : Bool) : IO UInt32 := do
   let flag ← catchStop
-  if underLake then watchParent cfg flag
+  let parent := (← Std.IO.Process.getParentId).toUInt64
+  watchParent cfg flag (parentWatch lakeEnv parent (← commandOf parent))
   let current ← IO.mkRef none
-  let status ← try loop cfg flag current root exe args catch e => do
-    say (error := true) s!"lanes dev: {e}"
-    pure 1
-  -- What still waits on the flag (`watchParent`) ends, however the loop did.
-  flag.set true
-  if let some c ← current.get then
-    try stop cfg c catch e => say (error := true) s!"lanes dev: stopping the application: {e}"
-  say "lanes dev: stopped"
-  return status
+  let looped : IO UInt32 := do
+    try loop cfg flag current root exe args catch e => do
+      try say (error := true) s!"lanes dev: {e}" catch _ => pure ()
+      pure 1
+  -- However the loop ended, what waits on the flag (`watchParent`) ends and the application stops.
+  tryFinally looped do
+    flag.set true
+    if let some c ← current.get then
+      try stop cfg c catch e =>
+        try say (error := true) s!"lanes dev: stopping the application: {e}" catch _ => pure ()
+    try say "lanes dev: stopped" catch _ => pure ()
 
 end Lanes.Cli.Dev
