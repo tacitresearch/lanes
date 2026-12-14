@@ -201,7 +201,7 @@ def httpTests : List (String × Bool) :=
       && setCookie page "u" == none),
     ("kit http: the status, the location and the text, and none without a response",
       status page == 200 && location page == "/v/3" && shows page "&lt;x&gt;"
-        && status none == 0 && text none == ""),
+        && status none == 0 && text (none : Option Http.Response) == ""),
     ("kit http: a URL's query, decoded, and a path's segments",
       queryOf "https://a.example/p?x=1&y=a%20b" == [("x", "1"), ("y", "a b")] && segments "/v/3/" == ["v", "3"]) ]
 
@@ -299,9 +299,36 @@ def runnerTests : IO (List (String × Bool)) := do
     ("kit runner: a proof module that does not build is a failure of kind proof, with Lake's message",
       missing.kind == .proof && missing.status == .failed && !missing.detail.isEmpty) ]
 
+def note : Static.Asset := Static.Asset.ofText ["note.txt"] "a note"
+
+/-- A router of one asset under a rate limit of two requests: what it answers shows whether a
+session's requests each see the state the ones before left. -/
+def noteRouter : Router Unit String Db.NoCmd :=
+  Router.of [({ name := "notes", endpoints := [.static "note" [note]] } :
+    SubRouter Unit String Db.NoCmd).mount]
+    (rateLimit := some {
+      config := { bucket := { count := 1, period_ms := 600000, burst := 2 }, keys_max := 8,
+                  sweep_ms := 600000 }
+      keyOf := fun _ _ => some "all" })
+
+open Loopback (fetch peek) in
+def sessionTests : List (String × Bool) :=
+  let (statuses, bodies) := (Loopback.ofUnit noteRouter).session do
+    let first ← fetch note.request
+    let peeked ← peek fun lb => (lb.send note.request).2
+    let second ← fetch note.request
+    let third ← fetch note.request
+    return ([first.status, peeked.status, second.status, third.status], [text first, text peeked])
+  [ ("kit loopback: a session sends each request on the state the ones before left, and `peek` keeps it",
+      statuses == [200, 200, 200, 429] && bodies == ["a note", "a note"]),
+    ("kit http: `text` and `shows` read a page's text, a response and an answer that may not come",
+      shows "a note" "note" && !shows "a note" "page"
+        && text (Response.text "a note" 200) == "a note"
+        && shows (Response.text "a note" 200) "note" && shows (some (Response.text "a note" 200)) "note") ]
+
 def tests : List (String × Bool) :=
   s3Tests ++ formTests ++ browserTests ++ httpTests ++ pageFormTests ++ providerTests
-    ++ runTests
+    ++ runTests ++ sessionTests
 
 /-- The browser against a site of `listen` that sets a cookie, clears it, and has a form. -/
 def live : Async (List (String × Bool)) := do

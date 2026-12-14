@@ -29,6 +29,12 @@ and views in `Counter/Web.lean`, the application as the model check runs it in
 inside its place (`Counter/Domain/*.lean`). `lanes lint` checks what each imports; the tests
 import no proof, so `lake test` runs while a proof is broken.
 
+A page or a form is added in `Counter/Web.lean` alone: its route in `Routes`, its view, its
+handler, and its endpoint in `subRouter`. No proof names an endpoint, so none changes; the receipt
+lists the new route, so write it again. A test makes each request from its route
+(`Web.Routes.home.request () ()`) in a `Http.Loopback.session`, so a request added renumbers
+nothing and a route renamed moves the requests with it.
+
 `SPEC.md` is what is proved of this application: its commands, migrations, routes and the
 statements of its gated theorems. `lanesReach --app .` fails when it is not what the build says,
 and `--receipt --write` rewrites it: review its diff like code. Write it once after `lanes new`,

@@ -13,12 +13,23 @@ PostgreSQL (including 2-instance stateless live query invalidation when `LANES_P
 -/
 
 open Lanes Counter Std.Async
+open Lanes.Testing (text shows)
 
 def config : Config := { limit := 2 }
 
 def testOrigin : String := "http://127.0.0.1"
 
 def sharedLiveKey : ByteArray := "counter-shared-live-key-thirty-two-bytes!".toUTF8
+
+/-- `GET /`, the page. -/
+def getHome : Http.Request := Web.Routes.home.request () ()
+
+/-- `GET /count`, the live fragment. -/
+def getCount : Http.Request := Web.Routes.count.request () ()
+
+/-- `POST /increment` from `origin`, the page's own unless given, with `headers`. -/
+def postIncrement (headers : List (String × String) := []) (origin := testOrigin) : Http.Request :=
+  Web.Routes.increment.request () () (("origin", origin) :: headers)
 
 /-! ## Typed counterexample search (`Find.Db`) -/
 
@@ -59,64 +70,49 @@ def modelCheck : Testing.Result :=
 
 /-! ## Pure `Loopback` front-end tests -/
 
-def text (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
-
-def shows (page needle : String) : Bool := (page.splitOn needle).length > 1
-
+open Http.Loopback (fetch) in
 def loopback : List (String × Bool) :=
   let origin := "http://127.0.0.1:8080"
-  let lb0 := Http.Loopback.ofSchema (Web.router origin) (cmdHandler config).run CounterDb.empty
-  let (lb1, home) := lb0.send { method := .get, path := [] }
-  let (lb2, r1) := lb1.send {
-    method := .post, path := ["increment"]
-    headers := [("hx-request", "true"), ("origin", origin)] }
-  let (lb3, crossOrigin) := lb2.send {
-    method := .post, path := ["increment"]
-    headers := [("origin", "https://evil.example")] }
-  let (lb4, crossSite) := lb3.send {
-    method := .post, path := ["increment"]
-    headers := [("sec-fetch-site", "cross-site")] }
-  let (lb5, noOrigin) := lb4.send { method := .post, path := ["increment"] }
-  let (lb6, wrongMethod) := lb5.send {
-    method := .delete, path := ["increment"]
-    headers := [("origin", origin)] }
-  let (lb7, r2) := lb6.send {
-    method := .post, path := ["increment"]
-    headers := [("origin", origin)] }
-  let (lb8, r3) := lb7.send {
-    method := .post, path := ["increment"]
-    headers := [("origin", origin)] }
-  let (lb9, frag) := lb8.send { method := .get, path := ["count"] }
-  let (lb10, htmx) := lb9.send { method := .get, path := ["_lanes", "htmx.js"] }
-  let (_, missing) := lb10.send { method := .get, path := ["missing"] }
-  [ ("counter: GET / renders Count: 0, live region, and default security headers",
-      home.status == 200 && shows (text home) "Count: 0"
-        && shows (text home) "data-lanes-live=\"/count\""
-        && shows (text home) "/_lanes/live.js"
-        && home.header? "x-content-type-options" == some "nosniff"
-        && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
-    ("counter: cross-site or originless POST /increment is refused with 403",
-      crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
-    ("counter: DELETE /increment returns 405 with Allow header",
-      wrongMethod.status == 405 && (wrongMethod.header? "allow").isSome),
-    ("counter: the page's form posts to /increment, by htmx where it loads, and the page loads the htmx it serves",
-      shows (text home) ("<form method=\"post\" action=\"/increment\" hx-post=\"/increment\" "
-          ++ "hx-target=\"#counter\" hx-swap=\"innerHTML\">")
-        && shows (text home) "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
-        && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
-    ("counter: POST /increment renders htmx fragment and full page on form posts",
-      r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
-        && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),
-    ("counter: third increment aborts cleanly with 422 and GET /count stays at 2",
-      r3.status == 422 && shows (text r3) "at its limit"
-        && frag.status == 200 && shows (text frag) "Count: 2"),
-    ("counter: unknown route returns 404", missing.status == 404) ]
+  let lb := Http.Loopback.ofSchema (Web.router origin) (cmdHandler config).run CounterDb.empty
+  lb.session do
+    let home ← fetch getHome
+    let r1 ← fetch (postIncrement [("hx-request", "true")] origin)
+    let crossOrigin ← fetch (postIncrement (origin := "https://evil.example"))
+    let crossSite ← fetch (Web.Routes.increment.request () () [("sec-fetch-site", "cross-site")])
+    let noOrigin ← fetch (Web.Routes.increment.request () ())
+    let wrongMethod ← fetch { postIncrement (origin := origin) with method := .delete }
+    let r2 ← fetch (postIncrement (origin := origin))
+    let r3 ← fetch (postIncrement (origin := origin))
+    let frag ← fetch getCount
+    let htmx ← fetch Hx.script.request
+    let missing ← fetch { method := .get, path := ["missing"] }
+    return [ ("counter: GET / renders Count: 0, live region, and default security headers",
+        home.status == 200 && shows (text home) "Count: 0"
+          && shows (text home) "data-lanes-live=\"/count\""
+          && shows (text home) "/_lanes/live.js"
+          && home.header? "x-content-type-options" == some "nosniff"
+          && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
+      ("counter: cross-site or originless POST /increment is refused with 403",
+        crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
+      ("counter: DELETE /increment returns 405 with Allow header",
+        wrongMethod.status == 405 && (wrongMethod.header? "allow").isSome),
+      ("counter: the page's form posts to /increment, by htmx where it loads, and the page loads the htmx it serves",
+        shows (text home) ("<form method=\"post\" action=\"/increment\" hx-post=\"/increment\" "
+            ++ "hx-target=\"#counter\" hx-swap=\"innerHTML\">")
+          && shows (text home) "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
+          && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
+      ("counter: POST /increment renders htmx fragment and full page on form posts",
+        r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
+          && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),
+      ("counter: third increment aborts cleanly with 422 and GET /count stays at 2",
+        r3.status == 422 && shows (text r3) "at its limit"
+          && frag.status == 200 && shows (text frag) "Count: 2"),
+      ("counter: unknown route returns 404", missing.status == 404) ]
 
 /-! ## Live HTTP helpers -/
 
-def fetch (port : UInt16) (method : Http.Method) (path : List String)
-    (headers : List (String × String) := []) : IO Http.Response :=
-  Http.Client.fetch port { method, path, headers }
+/-- `GET /metrics`, the operator's counters: not a route of the application's router. -/
+def getMetrics : Http.Request := { method := .get, path := ["metrics"] }
 
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response :=
   Http.Client.fetch port {
@@ -157,7 +153,7 @@ def inMemory : IO (List (String × Bool)) := do
   IO.sleep 100
   -- Two-tab test: Tab 1 loads `GET /` with its live region, Tab 2 watches `/_lanes/live`,
   -- Tab 1 clicks `POST /increment` (HX-Request innerHTML swap), and Tab 2 receives `changed`.
-  let tab1Home ← fetch port .get []
+  let tab1Home ← Http.Client.fetch port getHome
   let tab1Tok := (tab1Home.header? Http.Live.tokenHeader).getD ""
   let subRes ← postLiveSub port (.create [{ id := 0, token := tab1Tok }])
   let subCookie := ((subRes.header? "set-cookie").getD "").splitOn ";" |>.headD ""
@@ -173,13 +169,13 @@ def inMemory : IO (List (String × Bool)) := do
       (timeout_ms := 5000) (onEvent := fun e => do
         if e.event == some "watching" && !(← wrote.get) then
           wrote.set true
-          let r ← fetch port .post ["increment"] [("origin", testOrigin), ("hx-request", "true")]
+          let r ← Http.Client.fetch port (postIncrement [("hx-request", "true")])
           r1Ref.set r)
   let r1 ← r1Ref.get
-  let r2 ← fetch port .post ["increment"] [("origin", testOrigin)]
-  let r3 ← fetch port .post ["increment"] [("origin", testOrigin)]
-  let counted ← fetch port .get ["count"]
-  let metrics ← fetch port .get ["metrics"]
+  let r2 ← Http.Client.fetch port postIncrement
+  let r3 ← Http.Client.fetch port postIncrement
+  let counted ← Http.Client.fetch port getCount
+  let metrics ← Http.Client.fetch port getMetrics
   Lanes.block running.stop
   let liveSurvivesSwap :=
     shows (text tab1Home) "id=\"counter\"" && shows (text tab1Home) "data-lanes-live="
@@ -196,7 +192,7 @@ def inMemory : IO (List (String × Bool)) := do
   discard <| freshMem.declareSchema CounterDb.schema
   let fresh ← App.start (writes config) (Web.router testOrigin)
       (freshMem.store CounterDb CounterError liveTables) server
-  let lost ← fetch fresh.port .get ["count"]
+  let lost ← Http.Client.fetch fresh.port getCount
   Lanes.block fresh.stop
   -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
   let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
@@ -212,7 +208,7 @@ def inMemory : IO (List (String × Bool)) := do
     { app with
       waitForStop := some fun srv => do
         IO.sleep 50
-        let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+        let r ← Http.Client.fetch srv.port postIncrement
         appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
         Lanes.block srv.stop }
     ["--memory", "0"]
@@ -231,7 +227,7 @@ def inMemory : IO (List (String × Bool)) := do
         env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
         waitForStop := some fun srv => do
           IO.sleep 50
-          let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+          let r ← Http.Client.fetch srv.port postIncrement
           appRunSqOk.set (r.status == 200 && shows (text r) "Count: 1")
           Lanes.block srv.stop }
       ["0"]
@@ -268,14 +264,14 @@ def inMemory : IO (List (String × Bool)) := do
 /-! ## `Loopback` and the server answer alike -/
 
 def parityRequests : List Http.Request := [
-  { method := .get, path := [] },
-  { method := .post, path := ["increment"], headers := [("hx-request", "true"), ("origin", testOrigin)] },
-  { method := .post, path := ["increment"], headers := [("origin", "https://evil.example")] },
-  { method := .delete, path := ["increment"], headers := [("origin", testOrigin)] },
-  { method := .post, path := ["increment"], headers := [("origin", testOrigin)] },
-  { method := .post, path := ["increment"], headers := [("origin", testOrigin)] },
-  { method := .get, path := ["count"] },
-  { method := .get, path := [] },
+  getHome,
+  postIncrement [("hx-request", "true")],
+  postIncrement (origin := "https://evil.example"),
+  { postIncrement with method := .delete },
+  postIncrement,
+  postIncrement,
+  getCount,
+  getHome,
   { method := .get, path := ["missing"] } ]
 
 def parity : IO (List (String × Bool)) := do
@@ -306,17 +302,17 @@ def onSqlite : IO (List (String × Bool)) := do
     let server : Http.ServerConfig := { port := 0, cores := 1, poll_ms := 20 }
     let srv1 ← App.start (writes config) (Web.router testOrigin)
         (sq1.store CounterDb CounterError liveTables) server
-    let r1 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
-    let r2 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
-    let r3 ← fetch srv1.port .post ["increment"] [("origin", testOrigin)]
-    let counted ← fetch srv1.port .get ["count"]
+    let r1 ← Http.Client.fetch srv1.port postIncrement
+    let r2 ← Http.Client.fetch srv1.port postIncrement
+    let r3 ← Http.Client.fetch srv1.port postIncrement
+    let counted ← Http.Client.fetch srv1.port getCount
     Lanes.block srv1.stop
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema CounterDb.schema).block
     let srv2 ← App.start (writes config) (Web.router testOrigin)
         (sq2.store CounterDb CounterError liveTables) server
-    let kept ← fetch srv2.port .get ["count"]
+    let kept ← Http.Client.fetch srv2.port getCount
     Lanes.block srv2.stop
     sq2.close
     cleanup
@@ -365,7 +361,7 @@ def onPostgres : IO (List (String × Bool)) :=
     let (liveOk, inc2, inc3, afterB, metricsText) ←
       try
         IO.sleep 300
-        let rCountA ← fetch srvA.port .get ["count"]
+        let rCountA ← Http.Client.fetch srvA.port getCount
         let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
         let subRes ← postLiveSub srvA.port (.create [{ id := 0, token := watchTok }])
         let setCookie := (subRes.header? "set-cookie").getD ""
@@ -383,11 +379,11 @@ def onPostgres : IO (List (String × Bool)) :=
             (timeout_ms := 5000) (onEvent := fun e => do
               if e.event == some "watching" && !(← wrote.get) then
                 wrote.set true
-                discard <| fetch srvA.port .post ["increment"] [("origin", testOrigin)])
-        let afterB ← fetch srvB.port .get ["count"]
-        let inc2 ← fetch srvA.port .post ["increment"] [("origin", testOrigin)]
-        let inc3 ← fetch srvA.port .post ["increment"] [("origin", testOrigin)]
-        let metrics ← fetch srvA.port .get ["metrics"]
+                discard <| Http.Client.fetch srvA.port postIncrement)
+        let afterB ← Http.Client.fetch srvB.port getCount
+        let inc2 ← Http.Client.fetch srvA.port postIncrement
+        let inc3 ← Http.Client.fetch srvA.port postIncrement
+        let metrics ← Http.Client.fetch srvA.port getMetrics
         let liveOk := !watchTok.isEmpty && subRes.status == 200 && cookieScoped
           && eventsB.any (·.event == some "watching")
           && eventsB.any (·.event == some "changed")
@@ -407,7 +403,7 @@ def onPostgres : IO (List (String × Bool)) :=
     let srvC ← App.start (writes config) (Web.router testOrigin)
         (dbC.store CounterDb CounterError liveTables) serverCfg
     let kept ←
-      try fetch srvC.port .get ["count"]
+      try Http.Client.fetch srvC.port getCount
       finally
         Lanes.block srvC.stop
         Lanes.block dbC.close

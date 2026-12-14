@@ -234,6 +234,10 @@ jobs:
           cd "$RUNNER_TEMP/demo-app"
           lake build
           lake test
+      - name: A routine change (a page and a form added) keeps the proofs and the tests
+        run: |
+          lake exe lanes new routine-app --dir "$RUNNER_TEMP/routine-app" --lanes-path "$GITHUB_WORKSPACE"
+          python3 scripts/routine_change.py "$RUNNER_TEMP/routine-app"
       - name: lanes dev serves, restarts at a change, and stops at SIGTERM
         run: |
           python3 scripts/dev_restart.py "$GITHUB_WORKSPACE/.lake/build/bin/lanes" \

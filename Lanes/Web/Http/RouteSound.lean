@@ -376,6 +376,12 @@ theorem normalize_of_clean (policy : TrailingSlashPolicy) (segs : List String)
         · rename_i heq; cases heq; exact absurd rfl hlast
         · rfl
 
+/-- The strict trailing-slash policy, the default, redirects nothing. -/
+@[simp] theorem redirectTarget?_strict (req : Request) :
+    TrailingSlashPolicy.strict.redirectTarget? req = none := by
+  unfold redirectTarget?
+  rfl
+
 theorem redirectTarget?_of_clean (policy : TrailingSlashPolicy) (req : Request)
     (hc : ∀ s ∈ req.path, Segment.Clean s) : policy.redirectTarget? req = none := by
   cases policy with
