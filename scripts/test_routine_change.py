@@ -20,15 +20,15 @@ class RoutineChange(unittest.TestCase):
                       '.read "about" Routes.about .anon fun _ => about,',
                       '.write "bump" Routes.bump .anon fun r => bump r.request,'):
             self.assertIn(added, changed)
-        # `bump` answers into the element htmx swaps, as `increment` does.
-        self.assertEqual(changed.count('Page <div id="counter">{v}</div>) view status'), 2)
+        # `bump` answers as `increment` does, into the element htmx swaps.
+        self.assertIn("Http.Response :=\n  increment request\n", changed)
 
     def test_the_change_applies_to_the_template(self):
         template = TEMPLATE.read_text().replace("{{Name}}", "Demo").replace("{{name}}", "demo")
         changed = routine_change.change(template)
         self.assertIn("def about : Http.ReadHandlerM DemoDb DemoError Http.Response", changed)
         # What the added handlers call is the template's own.
-        for name in ("def Page ", "def incrementView ", "| increment"):
+        for name in ("def Page ", "def increment ", "| increment"):
             self.assertIn(name, template + (ROOT / "LanesCli" / "templates" / "app" /
                                             "Domain.lean.tmpl").read_text(), name)
 
