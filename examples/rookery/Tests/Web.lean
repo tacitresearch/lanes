@@ -40,12 +40,12 @@ def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookies : Li
 /-- A browser's page of `route`, as the session `cookie` signs it in, if any. -/
 def getPage {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Option String)
     (more : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  request route a b ((cookie.map ((sessionCookie, ·))).toList ++ more) (arrived_ms := arrived_ms)
+  request route a b ((cookie.map ((settings.sessionCookie, ·))).toList ++ more) (arrived_ms := arrived_ms)
 
 /-- A browser's form posted to `route`, encoded as a browser encodes it. -/
 def webPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String)
     (extraHeaders : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  request route () () (cookie.map ((sessionCookie, ·))).toList
+  request route () () (cookie.map ((settings.sessionCookie, ·))).toList
     (("content-type", "application/x-www-form-urlencoded") :: extraHeaders)
     (Http.encodeForm fields) arrived_ms
 
@@ -120,7 +120,7 @@ def tests : List (String × Bool) :=
     (request Routes.login () () [(settings.flash.cookie, signUpFlash)])
   let (lbS3, logInResp) := lbS2.send
     (webPost Routes.logIn [("name", "bob"), ("password", "bob password")] none)
-  let bobCk := (Lanes.Testing.setCookie (some logInResp) sessionCookie).getD ""
+  let bobCk := (Lanes.Testing.setCookie (some logInResp) settings.sessionCookie).getD ""
   let bobSid := match lbS3.db.sessions.entries.head? with | some (k, _) => k | none => 0
   let bobCsrf := Auth.formToken settings.keys (numbered bobSid bob)
   let (lbS4, tokResp) := lbS3.send
@@ -174,6 +174,23 @@ def tests : List (String × Bool) :=
   let bobSlug : Slug := ⟨"bob", by decide⟩
   let (_, notFollowing) := lbBob.send (getPage Routes.profile bobSlug none annCk)
   let (_, following) := lbFollowed.send (getPage Routes.profile bobSlug none annCk)
+  -- A session logged out lets no one in on any route, with the cookie kept
+  let (lbOut, loggedOut) := lbBob.send (webPost Routes.logOut [("csrf", csrf)] annCk)
+  let (_, profileOut) := lbOut.send (getPage Routes.profile bobSlug none annCk)
+  let (_, loginOut) := lbOut.send (getPage Routes.login () () annCk)
+  -- The login page gives its forms the token bound to the kept cookie (`openCsrf`), so a log-in
+  -- with that cookie passes the router's check, and one without it is checked as anyone's
+  let (_, logInAgain) := lbOut.send
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none)
+  let (_, logInStale) := lbOut.send
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough"), ("csrf", csrf)] annCk)
+  -- A store that fails: pages that need no session are still served, as to no one
+  let failing : Loopback RookeryDb RookeryError Cmd :=
+    { lbBob with runQuery := fun _ _ _ => .failed .unavailable }
+  let (_, loginFailing) := failing.send (getPage Routes.login () () annCk)
+  let (_, timelineFailing) := failing.send (getPage Routes.timeline () none annCk)
+  let (lbLoginFailing, loginPostFailing) := failing.send
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough"), ("csrf", csrf)] annCk)
   -- A profile no account has is not found, on the page and in the API
   let zedSlug : Slug := ⟨"zed", by decide⟩
   let (_, noAccount) := lbBob.send (getPage Routes.profile zedSlug none annCk)
@@ -251,6 +268,19 @@ def tests : List (String × Bool) :=
         && !contains notFollowing.body ">Unfollow<"
         && following.status == 200 && contains following.body ">Unfollow<"
         && !contains following.body ">Follow<"),
+    ("loopback: after log-out the kept cookie lets no one in: the profile has no Follow and no form token",
+      loggedOut.status == 303 && lbOut.db.sessions.get 7 == none
+        && notFollowing.status == 200 && contains notFollowing.body s!"value=\"{csrf}\""
+        && profileOut.status == 200 && !contains profileOut.body ">Follow<"
+        && !contains profileOut.body csrf
+        && loginOut.status == 200 && !contains loginOut.body "Log out"
+        && logInAgain.status == 303 && logInStale.status == 303),
+    ("loopback: with the store failing, GET /login with a session cookie is served (200) as to no one; /timeline and a POST to /login are 503, nothing committed",
+      loginFailing.status == 200 && timelineFailing.status == 503
+        && loginPostFailing.status == 503 && lbLoginFailing.commits == failing.commits),
+    ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
+      { settings with secure := true }.sessionCookie == "__Host-rookery_session"
+        && settings.sessionCookie == "rookery_session"),
     ("loopback: a profile no account has is answered 404, on the page and in the API",
       noAccount.status == 404 && contains noAccount.body "No such account."
         && !contains noAccount.body ">Follow<"

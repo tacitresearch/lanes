@@ -64,7 +64,7 @@ def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Typ
   name := name
   method := route.method
   allowHead := true
-  auth := access.authMode
+  auth := access.readMode
   policy := policy
   authz := access.authz
   pathPattern := route.path.pattern
@@ -140,7 +140,7 @@ def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
     (name : String) (assets : List Static.Asset) : Endpoint S E Cmd U Env C A where
   name := name
   method := .get
-  auth := .any
+  auth := .anon
   policy := some { csrf := false, securityHeaders := false, flash := false }
   pathPattern := .staticPaths (assets.map (·.path))
   matchPath segs := assets.any (·.path == segs)
@@ -459,8 +459,10 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
           match q.runQuery m db with
           | .ok b => k (.ok b) = .done (.response (postProcess req (onUnauthenticated req)))
           | .error e => k (.aborted e) = .done (.response (postProcess req (onUnauthenticated req)))) ∧
-        (∀ why, k (.failed why) = .done (.response (postProcess req (onDbFailed req)))) ∧
-        (∀ why, k (.unknown why) = .done (.response (postProcess req (onDbUnknown req))))
+        (auth ≠ .anyRead →
+          ∀ why, k (.failed why) = .done (.response (postProcess req (onDbFailed req)))) ∧
+        (auth ≠ .anyRead →
+          ∀ why, k (.unknown why) = .done (.response (postProcess req (onDbUnknown req))))
 
 namespace MountedEndpoint
 
@@ -530,10 +532,12 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
     verifyOk := fun req => sub.auth.verifyOk req
     csrfOk := fun req => sub.auth.checkCsrf req (sub.auth.extract req)
     authzOk := fun req =>
+      -- A route that reads no credential is not asked about it.
+      (sub.auth.resolve.isDb && ep.auth == .anon) ||
       match sub.auth.authenticate req with
       | some a => ep.authz a.user
       | none => false
-    hasCheckDb := sub.auth.resolve.isDb
+    hasCheckDb := sub.auth.resolve.isDb && ep.auth != .anon
     checkDbVerdict := fun db m req =>
       match sub.auth.resolve with
       | .db q =>
@@ -607,14 +611,19 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
       | none => simp [h] at hm
       | some fn =>
         cases hres : sub.auth.resolve with
-        | db _ => simp [AuthResolver.isDb, hres] at hdb
+        | db _ =>
+          -- Only a route that reads no credential is not checked against the database, and its
+          -- `authzOk` holds.
+          have hanon : ep.auth = .anon := by simpa [AuthResolver.isDb, hres] using hdb
+          simp [hres, AuthResolver.isDb, hanon] at hdeny
         | pure toUser =>
           have hauthEq : sub.auth.authenticate req = (sub.auth.extract req).bind (·.narrow toUser) := by
             simp [AuthScheme.authenticate, AuthScheme.resolvePure, hres]
           cases ha : (sub.auth.extract req).bind (·.narrow toUser) with
           | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, ha] at hv
           | some a =>
-            have haDeny : ep.authz a.user = false := by simpa [hauthEq, ha] using hdeny
+            have haDeny : ep.authz a.user = false := by
+              simpa [hauthEq, ha, hres, AuthResolver.isDb] using hdeny
             simp only [Option.map_some, Option.some.injEq]
             rw [guard_authz sub.auth ep.auth effPolicy ep.authz sub.formatError _ _ _ hres ha haDeny hbody
               (fun hcp hmp => by simpa [AuthScheme.context] using hcsrf hcp hmp)]
@@ -626,6 +635,8 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
         cases hres : sub.auth.resolve with
         | pure _ => simp [AuthResolver.isDb, hres] at hdb
         | db q =>
+          have hnotAnon : ep.auth ≠ .anon := by
+            intro h; simp [AuthResolver.isDb, hres, h] at hdb
           cases hex : sub.auth.extract req with
           | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, hex] at hv
           | some a =>
@@ -637,7 +648,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
                   fn sub.formatError (sub.auth.context cfg req sub.env) auth
             obtain ⟨hg, hforb, hrev, hfail, hunk⟩ :=
               guard_authz_checkDb sub.auth ep.auth effPolicy ep.authz sub.formatError
-                (sub.auth.context cfg req sub.env) runEp hres hbody
+                (sub.auth.context cfg req sub.env) runEp hres hnotAnon hbody
                 (fun hcp hmp => by simpa [AuthScheme.context, hex] using hcsrf hcp hmp)
             refine ⟨Option U, q a.user a.source,
               fun o => (guard.afterDbCheck sub.auth ep.auth effPolicy ep.authz sub.formatError
@@ -675,13 +686,13 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
                 | some u =>
                   simp only [hrun] at hverd
                   split at hverd <;> cases hverd
-            · intro why
+            · intro hreq why
               dsimp only
-              rw [hfail why]
+              rw [hfail hreq why]
               rfl
-            · intro why
+            · intro hreq why
               dsimp only
-              rw [hunk why]
+              rw [hunk hreq why]
               rfl }
 
 /-- A sub-router as a router holds it: its name, and its endpoints with `U`, `Cred` and `Env`
