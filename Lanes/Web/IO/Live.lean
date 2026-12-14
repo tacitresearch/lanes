@@ -76,8 +76,7 @@ private def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseI
 (retaining its `conns_max` slot) until the timer delivers `.gone c` blocking. -/
 private def deferGone (r : Shell) (c : Nat) : BaseIO Unit := do
   if ← r.inbox.trySend (.gone c) then
-    let now ← IO.monoMsNow
-    r.streams.modify (·.told c now)
+    r.streams.modify (·.told c)
 
 /-- Keep an output for its stream and immediately wake the stream's core loop via wake pipe (#647). -/
 private def take (r : Shell) (out : Out) : BaseIO Unit := do
@@ -136,10 +135,8 @@ If `announcements.listen` throws, stops and joins both background threads before
       let deferred := (← r.streams.get).gone.toArray
       for c in deferred do
         if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
-          let now ← IO.monoMsNow
-          r.streams.modify (·.told c now)
+          r.streams.modify (·.told c)
       let now ← IO.monoMsNow
-      r.streams.modify (·.expireDetached opts.grace_ms now)
       if rechecked_ms + opts.recheck_ms ≤ now then
         if ← inbox.trySend .recheck then rechecked_ms := now
       discard <| inbox.trySend .tick
@@ -171,7 +168,7 @@ If `announcements.listen` throws, stops and joins both background threads before
         for item in renew do leases := heapPush leases item
         for c in stale do
           if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
-            r.streams.modify (·.told c now)
+            r.streams.modify (·.told c)
     if let some t := authTask? then discard <| IO.wait t
   let timerTask ← IO.asTask timer (prio := .dedicated)
   let r := { r with machineTask := some machineTask, timerTask := some timerTask }
@@ -204,15 +201,13 @@ def stop (r : Shell) : BaseIO Unit := do
 /-- Whom `req`'s stream is counted against (`clientOf`), warning once when a proxy the router does
 not list passed it on, so that its clients share no address. -/
 def clientOfReq (r : Shell) (req : Request) : BaseIO Client := do
-  -- The flag is read only for a request an unlisted proxy passed on, so the warning is given on the
-  -- first of those, not spent on the first request of any kind.
-  if unlistedProxy r.proxy req then
+  -- The flag is read only for a request an unlisted proxy passed on and with no session, the one
+  -- counted by the peer's address, so the warning is not spent on a request it does not describe.
+  if (r.opts.sessionOf req).isNone && unlistedProxy r.proxy req then
     if !(← r.warned.modifyGet fun w => (w, true)) then
-      ({} : Log.Logger).warn ("live: a request was passed on by a peer not listed in Router.proxy.trustedCidrs; "
-        ++ (match r.opts.forwarded with
-          | .unknown => "its clients are held only to conns_max and watches_max, not conns_per_client_max: "
-          | .peer => "its clients share the peer's conns_per_client_max: ")
-        ++ "list the proxy's addresses so each client is read from X-Forwarded-For")
+      ({} : Log.Logger).warn ("live: a request says it was passed on by a peer not listed in "
+        ++ "Router.proxy.trustedCidrs; it is counted by that peer's address, so the clients behind it "
+        ++ "share conns_per_peer_max: list the proxy's addresses so each client is read from X-Forwarded-For")
         [("peer", .str ((req.peerAddr.map Ip.print).getD ""))]
   return clientOf r.opts r.proxy req
 
@@ -248,8 +243,7 @@ private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
   match ← r.streams.modifyGet
       (·.hydrateStateless r.opts.cfg c sub session k now now_s r.opts.token_s headId registerHandle) with
   | .ok => pure ()
-  | .full => return .error (event 0 0 "full" "conns_max")
-  | .share => return .error (event 0 0 "full" "conns_per_client_max")
+  | .over why => return .error (event 0 0 "full" why.name)
   | .taken => return .error (event 0 0 "busy" "handle")
   r.tellOpened c k (sub.watches.map fun sw => (sw.id, sw.watch)) now
 
@@ -292,8 +286,8 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     let k ← r.clientOfReq req
     match ← r.streams.modifyGet (·.createSub r.opts.cfg c handle session k now expires_s watchMap) with
     | .ok => pure ()
-    | .share => return SubResponse.toHttpResponse 429 (.err "limit" "conns_per_client_max")
-    | .full => return SubResponse.toHttpResponse 503 (.err "full" "conns_max")
+    | .over .conns_max => return SubResponse.toHttpResponse 503 (.err "full" "conns_max")
+    | .over why => return SubResponse.toHttpResponse 429 (.err "limit" why.name)
     | .taken => return SubResponse.toHttpResponse 503 (.err "busy" "handle")
     unless ← r.inbox.trySend (.opened c k) do
       r.streams.modify (·.rollbackSub c handle)
@@ -316,16 +310,14 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     | .error (evicted?, resp) =>
       if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
       return resp
-    | .ok (c?, count) =>
-      -- A detached handle tells the machine nothing: its stream takes its watches up on opening.
-      if let some c := c? then
-        let mut sentIds : List Nat := []
-        for (id, w, _) in verified do
-          unless ← r.inbox.trySend (.watch c id w.spans w.version) do
-            for sid in sentIds do discard <| r.inbox.trySend (.unwatch c sid)
-            if let some (_, _, undo) := snap? then r.streams.modify (·.undoUpsert undo sentIds)
-            return SubResponse.toHttpResponse 503 (.err "busy" "inbox_max")
-          sentIds := id :: sentIds
+    | .ok (c, count) =>
+      let mut sentIds : List Nat := []
+      for (id, w, _) in verified do
+        unless ← r.inbox.trySend (.watch c id w.spans w.version) do
+          for sid in sentIds do discard <| r.inbox.trySend (.unwatch c sid)
+          if let some (_, _, undo) := snap? then r.streams.modify (·.undoUpsert undo sentIds)
+          return SubResponse.toHttpResponse 503 (.err "busy" "inbox_max")
+        sentIds := id :: sentIds
       let (tok?, cookie?) := match snap? with
         | some (sub, exp, _) => mintSubToken r now_s exp sub session
         | none => (none, none)
@@ -337,9 +329,8 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     | .error (evicted?, resp) =>
       if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
       return resp
-    | .ok (c?, count) =>
-      if let some c := c? then
-        for id in ids do discard <| r.inbox.trySend (.unwatch c id)
+    | .ok (c, count) =>
+      for id in ids do discard <| r.inbox.trySend (.unwatch c id)
       let (tok?, cookie?) := match snap? with
         | some (sub, exp) => mintSubToken r now_s exp sub session
         | none => (none, none)
@@ -358,10 +349,7 @@ private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat)
 
 private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Nat)
     (session : Option String) (headId : Option ReqId) : BaseIO Stream.Part := do
-  let fresh ← r.nextConn.modifyGet fun n => (n, n + 1)
-  let now ← IO.monoMsNow
-  let k ← r.clientOfReq head
-  let outcome ← r.streams.modifyGet (·.attachSub r.opts.cfg handle session k fresh now now_s headId)
+  let outcome ← r.streams.modifyGet (·.attachSub handle session (← IO.monoMsNow) now_s headId)
   match outcome with
   | .missing =>
     match subCookie? head with
@@ -369,15 +357,11 @@ private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Na
       match StatelessSub.ofToken? r.keys now_s tok session with
       | some sub =>
         if sub.handle == handle then
-          r.openedStateless sub now_s session k headId true
+          r.openedStateless sub now_s session (← r.clientOfReq head) headId true
         else return event 0 0 "denied" "subscription handle mismatch"
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "unknown subscription handle"
-  | .reopened c k' watches =>
-    match ← r.tellOpened c k' watches now with
-    | .ok c => return event c 1 "watching" (toString watches.length)
-    | .error part => return part
-  | .revoked _ | .denied _ | .ok _ _ _ | .refused _ =>
+  | .revoked _ | .denied _ | .ok _ _ _ =>
     let (evicted?, part) := outcome.response
     if let some c := evicted? then r.newConns.modify (·.erase c); r.deferGone c
     return part
@@ -424,8 +408,8 @@ def pull (r : Shell) (head : Request) (headId : ReqId) (index : Nat) (after : Op
   else return some (← r.pulled head after (some headId))
 
 /-- Immediate disconnect cleanup when a live SSE client disconnects (`Conn.step .ended`, #647):
-its connection is let go at once, and a POST handle kept detached for `grace_ms` once `.gone` is
-sent, still counted against its client, until the timer forgets it. -/
+its stream is let go at once, handle and all, and counts against its client no more once `.gone`
+is sent. -/
 @[no_expose] def disconnect (r : Shell) (headId : ReqId) : BaseIO Unit := do
   if let some c ← r.streams.modifyGet (·.disconnect headId) then
     r.newConns.modify (·.erase c)

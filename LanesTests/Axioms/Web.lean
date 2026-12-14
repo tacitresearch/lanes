@@ -951,17 +951,8 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Live.StreamTable.disconnect_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_releases
 
-/-- info: 'Lanes.Http.Live.StreamTable.disconnect_parks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.disconnect_parks
-
 /-- info: 'Lanes.Http.Live.StreamTable.evict_absent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.evict_absent
-
-/-- info: 'Lanes.Http.Live.StreamTable.told_detaches' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.told_detaches
-
-/-- info: 'Lanes.Http.Live.StreamTable.reopen_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.reopen_refused
 
 /-- info: 'Lanes.Http.Live.StreamTable.told_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.told_releases

@@ -161,7 +161,7 @@ def across := room [.say "hi"] 2 2 {} { restarts := 1 }
 client's share, and is sent again until there is room. -/
 def crowded :=
   { room [.say "hi"] 2 1 {} {} with
-    machine := { watches_per_client_max := 1 }, client := fun _ => .session "one" }
+    machine := { watches_per_session_max := 1 }, client := fun _ => .session "one" }
 
 def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=

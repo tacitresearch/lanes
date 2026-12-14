@@ -129,7 +129,7 @@ structure Served (X S : Type) [DbState S] (E Q A R D OE : Type) where
   subs : List (X × Nat)
   instances : Nat := 1
   machine : Db.Live.Config := {}
-  /-- Whom each subscriber's connections are counted against (`Db.Live.Config.conns_per_client_max`). -/
+  /-- Whom each subscriber's connections are counted against (`Db.Live.Config.connsShare`). -/
   client : Nat → Db.Live.Client := subscriber
   opts : Live.Options := {}
   keys : Auth.Keys

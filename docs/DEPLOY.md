@@ -276,13 +276,12 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
   tabs multiplex over a single connection, disable proxy buffering on `/_lanes/live` (e.g. nginx
   `proxy_buffering off`), and keep upstream read timeouts above `ServerConfig.heartbeat_ms` (15 s).
 - **List the proxy as trusted (`Router.proxy`):** each client holds at most
-  `conns_per_client_max` (16) live streams, counted by its session or else its address
-  (`docs/LIVE.md`). A request a peer that `TrustedProxyConfig.trustedCidrs` does not list says it
-  passed on (a proxy, load balancer or CDN left out, on any address) is of no known client: only
-  `conns_max` and `watches_max` hold it, and the server warns once. List the proxy's addresses so
-  each client is read from `X-Forwarded-For`, as rate limits read it, and held to its share. With
-  no proxy in front, set `Live.Options.forwarded := .peer`, so a client that sends forwarding
-  headers itself is still held to the share of its address.
+  `conns_per_session_max` (16) live streams by its session, or else `conns_per_peer_max` (64) by
+  its address (`docs/LIVE.md`). A request that a peer `TrustedProxyConfig.trustedCidrs` does not
+  list says it passed on (a proxy, load balancer or CDN left out, on any address) is counted by
+  that peer's address, and the server warns once: until the proxy is listed, all its clients share
+  one `conns_per_peer_max`. List the proxy's addresses so each client is read from
+  `X-Forwarded-For`, as rate limits read it, and held to its own share.
 - **WebSocket routes behind a proxy:** forward the `Upgrade` and `Connection` headers on HTTP/1.1,
   keep the proxy's idle timeout above `WebSocket.Session.Config.ping_ms` (20 s), and set
   `LANES_ORIGIN`: a browser's upgrade from another origin is refused (`docs/LIVE.md`).

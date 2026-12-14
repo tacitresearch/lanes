@@ -357,11 +357,15 @@ theorem next_share {p rest : Pending} {e : String × String} {q : Nat} (hq : q �
 
 /-- A pull with something waiting sends an event. -/
 theorem next_some {p : Pending}
-    (h : p.full ∨ p.resync ∨ p.refused ≠ [] ∨ p.share ≠ [] ∨ p.changed ≠ []) :
+    (h : p.full.isSome ∨ p.resync ∨ p.refused ≠ [] ∨ p.share ≠ [] ∨ p.changed ≠ []) :
     p.next.isSome := by
   unfold Pending.next
-  by_cases hf : p.full <;> by_cases hr : p.resync <;> simp_all <;>
-    by_cases hd : p.refused = [] <;> simp_all <;>
-    by_cases hs : p.share = [] <;> simp_all
+  cases hf : p.full with
+  | some _ => rfl
+  | none =>
+    simp only [hf, Option.isSome_none, Bool.false_eq_true, false_or] at h
+    by_cases hr : p.resync <;> simp_all <;>
+      by_cases hd : p.refused = [] <;> simp_all <;>
+      by_cases hs : p.share = [] <;> simp_all
 
 end Lanes.Http.Live

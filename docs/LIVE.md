@@ -223,39 +223,35 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 | `share` | watch ids | over the client's share of watches: keeps their tokens and sends them again, each route backing off from 500 ms to 30 s until a change told for it |
 | `denied` | why | drops tokens, refetches routes, and re-subscribes |
 | `expired` | redirect URL or reason | closes stream, dispatches cancelable `lanes:expired`, and reloads/redirects |
-| `full`, `busy` | `conns_max` or `conns_per_client_max`, `inbox_max` or `handle` | retries subscription with exponential backoff |
+| `full`, `busy` | `conns_max`, `conns_per_session_max` or `conns_per_peer_max`; `inbox_max` or `handle` | retries subscription with exponential backoff |
 
 - A stream not pulled for `lease_ms` (30 s) expires and releases its watches. When a client
-  disconnects, `Shell.disconnect` lets go of its connection at once, and the live machine is told
-  it is gone. A POST subscription keeps its handle detached for `grace_ms` (5 s) from then: an
-  `upsert` or `remove` on it changes the watches it keeps, and a stream that opens on it
-  (`GET /_lanes/live?sub=<handle>`) takes them up again on a new connection if there is room, or
-  else is answered `full` and the handle kept. A detached handle still counts against its client
-  and `conns_max`, so closing and opening streams in a loop holds no more than the share. After the
-  grace the handle is gone, and an `upsert` or `remove` on it is answered `404`, on which
-  `live.js` subscribes again.
-- **Each client's share.** One client holds at most `conns_per_client_max` (16) streams and
-  `watches_per_client_max` (256) watches on an instance (`Db.Live.Config`), so no one client fills
-  `conns_max` or `watches_max` and stops live updates for everyone else
-  (`Lanes.Db.Live.opened_of_room`, `Lanes.Db.Live.watch_of_room`). A client is its session, where
-  `Live.Options.sessionOf` finds one, else the address the request came from, read through the
-  router's trusted proxies (`Router.proxy`; an IPv6 address counts by its `/64`, an IPv4-mapped
-  one as IPv4). A request with no known address is of no known client (`Db.Live.Client.unknown`),
-  which only `conns_max` and `watches_max` hold. So is a request that says it was passed on
-  (`X-Forwarded-For`, `Forwarded`, `X-Real-IP` or `Via`) by a peer the router does not list,
-  whatever the peer's address: behind a proxy or CDN left out of `Router.proxy`, every client would
-  otherwise share the proxy's few addresses and one share. The server warns once, naming the
-  setting. A server clients reach directly, with no proxy in front, should set
-  `Live.Options.forwarded := .peer`: a client can send those headers itself, and with the default
-  it escapes its share by doing so.
+  disconnects, `Shell.disconnect` lets go of its stream at once, handle and all, and the live
+  machine is told it is gone. An `upsert` or `remove` on that handle is then answered `404`, on
+  which `live.js` subscribes again.
+- **Each client's share.** One client holds at most a share of the streams and watches on an
+  instance (`Db.Live.Config`), so no one client fills `conns_max` or `watches_max` and stops live
+  updates for everyone else (`Lanes.Db.Live.opened_of_room`, `Lanes.Db.Live.watch_of_room`). A
+  client is its session, where `Live.Options.sessionOf` finds one, held to
+  `conns_per_session_max` (16) streams and `watches_per_session_max` (256) watches; else the
+  address the request came from, read through the router's trusted proxies (`Router.proxy`; an
+  IPv6 address counts by its `/64`, an IPv4-mapped one as IPv4), held to the larger
+  `conns_per_peer_max` (64) and `watches_per_peer_max` (1024), since clients behind one NAT share
+  an address. A request that says it was passed on (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`
+  or `Via`) by a peer the router does not list is counted by that peer's own address: the
+  forwarding headers are not believed, so a client cannot escape its share by sending them. Behind
+  a proxy or CDN left out of `Router.proxy`, every client so shares the proxy's address and one
+  share; the server warns once, naming `TrustedProxyConfig.trustedCidrs` (`Router.proxy`). Only a request with no known
+  address is of no known client (`Db.Live.Client.unknown`), which only `conns_max` and
+  `watches_max` hold.
 - One past a share: a `create` is answered `429` with
-  `{"code":"limit","message":"conns_per_client_max"}`, a stream opened from the cookie ends with
-  `full`, and a watch past `watches_per_client_max` is answered `share`. The client backs off and
-  tries again, and is let in when one of its own streams or watches ends. A new stream is refused
-  rather than the client's oldest dropped, so clients that share an address cannot take each
-  other's streams. A client's streams are counted until the live machine is told they are gone,
-  and a detached handle until its grace ends (`StreamTable.accounted`), so the machine never
-  refuses a stream the server let in.
+  `{"code":"limit","message":"conns_per_session_max"}` (or `conns_per_peer_max`), a stream opened
+  from the cookie ends with `full` naming the limit (`Db.Live.Limit`), and a watch past the
+  client's watch share is answered `share`. The client backs off and tries again, and is let in
+  when one of its own streams or watches ends. A new stream is refused rather than the client's
+  oldest dropped, so clients that share an address cannot take each other's streams. A client's
+  streams are counted until the live machine is told they are gone
+  (`StreamTable.accounted`), so the machine never refuses a stream the server let in.
   `TRUST.md` has what is left: shares are per instance, and a crowd of clients still fills the
   instance.
 - What waits for a pull is kept once per kind and per route, and a pull sends one event: a

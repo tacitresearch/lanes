@@ -33,17 +33,7 @@ theorem upsertSub_undo_other {st st' : StreamTable} {watches_max token_s now now
   rw [undoUpsert_other _ _ _ _ h]
   unfold upsertSub at hrun
   split at hrun
-  · -- A detached handle: only it changes.
-    split at hrun
-    · simp at hrun
-    · split at hrun
-      · simp at hrun
-      · dsimp only at hrun
-        split at hrun
-        · simp at hrun
-        · simp only [Prod.mk.injEq, Option.some.injEq] at hrun
-          obtain ⟨⟨-, -, -, rfl⟩, rfl⟩ := hrun
-          rfl
+  · simp at hrun
   · rename_i c0 _
     split at hrun
     · simp at hrun
@@ -66,61 +56,40 @@ theorem undoUpsert_index (st : StreamTable) (u : UpsertUndo) (sent : List Nat) :
   unfold undoUpsert
   split <;> exact ⟨rfl, rfl, rfl⟩
 
-/-- A stream whose socket closed is let go at once: its connection waits in `gone` for `.gone`. -/
+/-- A stream whose socket closed is let go at once, handle and all: its connection waits in `gone`
+for `.gone`. -/
 theorem disconnect_releases (st : StreamTable) (headId : ReqId) (c : Nat) (slot : StreamSlot)
     (hHead : st.byHead[headId]? = some c) (hAct : st.active[c]? = some slot) :
     (st.disconnect headId).1 = some c ∧ ((st.disconnect headId).2).gone.contains c = true ∧
       ((st.disconnect headId).2).active[c]? = none ∧
-      ((st.disconnect headId).2).byHead[headId]? = none := by
-  simp only [disconnect, Std.HashMap.get?_eq_getElem?, hHead]
-  simp only [hAct]
-  split <;> simp [evict, Std.HashMap.get?_eq_getElem?, hAct] <;> split <;> simp
-
-/-- A POST subscription's handle is parked with its connection, to be kept detached once `.gone`
-is sent. -/
-theorem disconnect_parks (st : StreamTable) (headId : ReqId) (c : Nat) (slot : StreamSlot) (h : String)
-    (hHead : st.byHead[headId]? = some c) (hAct : st.active[c]? = some slot)
-    (hHandle : slot.handle = some h) (hLive : slot.revoked = false) :
-    (((st.disconnect headId).2).parked[c]?).map (·.1) = some h := by
-  simp [disconnect, Std.HashMap.get?_eq_getElem?, hHead, hAct, hHandle, hLive]
+      ((st.disconnect headId).2).byHead[headId]? = none ∧
+      (slot.handle.all fun h => !((st.disconnect headId).2).handles.contains h) := by
+  have hc : st.active.contains c = true := by simp [Std.HashMap.contains_eq_isSome_getElem?, hAct]
+  simp only [disconnect, Std.HashMap.get?_eq_getElem?, hHead, hc, ↓reduceIte]
+  simp only [evict, Std.HashMap.get?_eq_getElem?, hAct]
+  refine ⟨trivial, by simp, by simp, ?_, ?_⟩
+  · split <;> simp
+  · cases slot.handle <;> simp
 
 /-- `.gone` is sent for a connection at most once: one not active is not let go again. -/
 theorem evict_absent (st : StreamTable) (c : Nat) (h : st.active[c]? = none) : st.evict c = st := by
   simp [evict, Std.HashMap.get?_eq_getElem?, h]
 
-/-- `.gone c` sent: `c` is not waited on, and the machine holds it no more. -/
-theorem told_releases (st : StreamTable) (c now : Nat) :
-    (st.told c now).owners[c]? = none ∧ (st.told c now).gone.contains c = false := by
-  unfold told
+/-- `.gone c` sent: `c` is not waited on, the machine holds it no more, and it counts against its
+client no more. -/
+theorem told_releases (st : StreamTable) (c : Nat) :
+    (st.told c).owners[c]? = none ∧ (st.told c).gone.contains c = false ∧
+      ∀ k, st.owners[c]? = some k → (st.told c).clientConns k = st.clientConns k - 1 := by
+  unfold told disown clientConns
   dsimp only
   cases hk : st.owners[c]? with
   | none => simp [hk]
   | some k =>
-    cases hp : st.parked[c]? with
-    | none => simp [release]
-    | some p =>
-      obtain ⟨h, d⟩ := p
-      dsimp only
-      split <;> simp [release]
-
-/-- A parked handle is kept detached once `.gone` is sent, still counted against its client. -/
-theorem told_detaches (st : StreamTable) (c now : Nat) (k : Client) (h : String) (d : Detached)
-    (hk : st.owners[c]? = some k) (hp : st.parked[c]? = some (h, d))
-    (hFree : st.handles.contains h = false) (hNew : st.detached.contains h = false) :
-    (st.told c now).detached[h]? = some { d with at_ms := now } ∧ (st.told c now).held = st.held := by
-  simp [told, hk, hp, hFree, hNew]
-
-/-- A detached handle with no room to open again, once its own stream is taken from its client's
-count, is refused and kept as it was. -/
-theorem reopen_refused {st : StreamTable} {cfg : Db.Live.Config} {handle : String} {d : Detached}
-    {c : Nat} {k : Client} {now : Nat} {headId : Option ReqId}
-    (hroom : (st.dropDetached handle).room cfg k ≠ .ok) :
-    st.reopen cfg handle d c k now headId = (.refused ((st.dropDetached handle).room cfg k), st) := by
-  unfold reopen
-  dsimp only
-  cases hr : (st.dropDetached handle).room cfg k with
-  | ok => exact absurd hr hroom
-  | full | share | taken => rfl
+    refine ⟨by simp, by simp, fun k' hk' => ?_⟩
+    cases hk'
+    by_cases hn : st.held.getD k 0 ≤ 1
+    · simp [hn]
+    · simp [hn]
 
 theorem startKey_postgres_watched_refused :
     ∃ why, startKey .postgres true false = .refused why :=
@@ -155,33 +124,45 @@ theorem takeOut_absent_noop (st : StreamTable) (out : Out)
 /-- A stream is let in only under `conns_max` and its client's share. -/
 theorem room_ok {st : StreamTable} {cfg : Db.Live.Config} {k : Client} (h : st.room cfg k = .ok) :
     st.size < cfg.conns_max ∧
-      (k.shared → st.clientConns k < cfg.conns_per_client_max) := by
+      (∀ cap why, cfg.connsShare k = some (cap, why) → st.clientConns k < cap) := by
   unfold room at h
   split at h
   · cases h
-  · split at h
+  · next hfull =>
+    refine ⟨by omega, fun cap why hs => ?_⟩
+    rw [hs] at h
+    dsimp only at h
+    split at h
     · cases h
-    · next h1 h2 =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, not_and, Nat.not_le] at h2
-      exact ⟨by omega, h2⟩
+    · omega
 
 /-- **One client cannot stop another**: a client under its share is let in whatever others hold,
 while the instance is under `conns_max`. -/
 theorem room_of_under {st : StreamTable} {cfg : Db.Live.Config} {k : Client}
-    (hall : st.size < cfg.conns_max) (hk : st.clientConns k < cfg.conns_per_client_max) :
+    (hall : st.size < cfg.conns_max)
+    (hk : ∀ cap why, cfg.connsShare k = some (cap, why) → st.clientConns k < cap) :
     st.room cfg k = .ok := by
-  simp [room, Nat.not_le.mpr hall, Nat.not_le.mpr hk]
+  unfold room
+  simp only [Nat.not_le.mpr hall, ↓reduceIte]
+  cases hs : cfg.connsShare k with
+  | none => rfl
+  | some p =>
+    obtain ⟨cap, why⟩ := p
+    have := hk cap why hs
+    simp [Nat.not_le.mpr this]
 
-/-- A client whose shares are applied, at its share, is answered `share`. -/
-theorem room_share {st : StreamTable} {cfg : Db.Live.Config} {k : Client} (hs : k.shared = true)
-    (hall : st.size < cfg.conns_max) (hk : cfg.conns_per_client_max ≤ st.clientConns k) :
-    st.room cfg k = .share := by
-  simp [room, Nat.not_le.mpr hall, hk, hs]
+/-- A client at its share is answered with the limit it is at. -/
+theorem room_share {st : StreamTable} {cfg : Db.Live.Config} {k : Client} {cap : Nat}
+    {why : Db.Live.Limit} (hs : cfg.connsShare k = some (cap, why))
+    (hall : st.size < cfg.conns_max) (hk : cap ≤ st.clientConns k) :
+    st.room cfg k = .over why := by
+  simp [room, Nat.not_le.mpr hall, hs, hk]
 
 theorem createSub_bounded {st st' : StreamTable} {cfg : Db.Live.Config} {c now expires_s : Nat}
     {handle : String} {session : Option String} {k : Client} {watchMap : Std.HashMap Nat (Watch × Nat)}
     (h : st.createSub cfg c handle session k now expires_s watchMap = (.ok, st')) :
-    st.size < cfg.conns_max ∧ (k.shared → st.clientConns k < cfg.conns_per_client_max) ∧
+    st.size < cfg.conns_max ∧
+      (∀ cap why, cfg.connsShare k = some (cap, why) → st.clientConns k < cap) ∧
       st.handles.contains handle = false ∧
       st'.handles[handle]? = some c ∧
       (st'.active[c]?).isSome = true := by
@@ -193,8 +174,7 @@ theorem createSub_bounded {st st' : StreamTable} {cfg : Db.Live.Config} {c now e
     · next hfree =>
       simp only [Prod.mk.injEq, true_and] at h
       subst h
-      simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hfree
-      exact ⟨(room_ok hroom).1, (room_ok hroom).2, hfree.1, by simp [own, hold], by simp [own, hold]⟩
+      exact ⟨(room_ok hroom).1, (room_ok hroom).2, by simpa using hfree, by simp [own], by simp [own]⟩
   · next refused hne =>
     simp only [Prod.mk.injEq] at h
     exact absurd h.1 hne
@@ -202,14 +182,15 @@ theorem createSub_bounded {st st' : StreamTable} {cfg : Db.Live.Config} {c now e
 theorem hydrateStateless_bounded {st st' : StreamTable} {cfg : Db.Live.Config} {c now now_s token_s : Nat}
     {sub : StatelessSub} {session : Option String} {k : Client} {headId : Option ReqId} {reg : Bool}
     (h : st.hydrateStateless cfg c sub session k now now_s token_s headId reg = (.ok, st')) :
-    st.size < cfg.conns_max ∧ (k.shared → st.clientConns k < cfg.conns_per_client_max) ∧
+    st.size < cfg.conns_max ∧
+      (∀ cap why, cfg.connsShare k = some (cap, why) → st.clientConns k < cap) ∧
       (st'.active[c]?).isSome = true := by
   unfold hydrateStateless at h
   split at h
   · next hroom =>
     simp only [Prod.mk.injEq, true_and] at h
     subst h
-    exact ⟨(room_ok hroom).1, (room_ok hroom).2, by simp [own, hold]⟩
+    exact ⟨(room_ok hroom).1, (room_ok hroom).2, by simp [own]⟩
   · next refused hne =>
     simp only [Prod.mk.injEq] at h
     exact absurd h.1 hne
