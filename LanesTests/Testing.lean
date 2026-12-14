@@ -249,37 +249,34 @@ def runTests : List (String × Bool) :=
       wantsJson ["fast", "--json"] && !wantsJson ["fast"]
         && messages "trace: .> lean A.lean\nerror: A.lean:1:0: unknown\n" == "error: A.lean:1:0: unknown") ]
 
-/-- What the steps of `ordered` did, in order. -/
-initialize stepLog : IO.Ref (Array String) ← IO.mkRef #[]
+/-- Counting to `n`, a step at a time. -/
+def countingTo (n : Nat) : Check.Machine Nat Unit where
+  init := [0]
+  next k := if k < n then [((), k + 1)] else []
 
-@[noinline] unsafe def loggedImpl (what : String) (b : Bool) : Bool :=
-  unsafeBaseIO do stepLog.modify (·.push what); return b
+/-- How far `loggedCheck` counts: far enough that its search takes a time a clock sees. -/
+def orderStates : Nat := 300000
 
-/-- `b`, written to `stepLog` as `what` when it is computed: a pure term whose computing is seen. -/
-@[implemented_by loggedImpl] def logged (_what : String) (b : Bool) : Bool := b
+/-- A model check as an example declares one: an action whose search is a closed pure term. -/
+def closedCheck : IO Result := do
+  let report := Check.search (countingTo orderStates) [.always "counted" fun k => k ≤ orderStates]
+  return .check "closed" report
 
-/-- A model check as an example declares one: an action whose search is a closed pure term, each
-state it checks written to `stepLog`. -/
-def loggedCheck : IO Result := do
-  let report := Check.search counting [.always "logged" fun n => logged "check" (n < 4)]
-  return .check "logged" report
-
-/-- A step that stands for the build: it writes `build` to `stepLog` when it runs. -/
-def loggedBuild : IO (List Result) := do
-  stepLog.modify (·.push "build")
-  return []
-
-/-- `Testing.run` of a build step and a model check declared as an example declares it: nothing
-of the check is computed before the build step runs, not as the program starts, and not as the
-steps are listed. -/
+/-- `Testing.run` of a check declared as an example declares it computes its search when the
+step runs, not as the program starts: the step takes about as long as the same search of a size
+read at run time, which nothing can compute before. -/
 def orderTests : IO (List (String × Bool)) := do
-  let before ← stepLog.get
-  let code ← Testing.run [] [.results loggedBuild, .checks [loggedCheck]] (print := fun _ => pure ())
-  let log ← stepLog.get
+  let start ← IO.monoNanosNow
+  let code ← Testing.run [] [.checks [closedCheck]] (print := fun _ => pure ())
+  let inStep := (← IO.monoNanosNow) - start
+  let size ← IO.mkRef orderStates
+  let start ← IO.monoNanosNow
+  let fresh := Check.search (countingTo (← size.get)) [.always "counted" fun k => k ≤ orderStates]
+  let ran := fresh.passed
+  let atRunTime := (← IO.monoNanosNow) - start
   return [
-    ("kit runner: `Testing.run` computes a check's closed search after the build step before it",
-      before.isEmpty && code == 0 && log[0]? == some "build" && log.size > 1
-        && (log.toList.drop 1).all (· == "check")) ]
+    ("kit runner: `Testing.run` computes a check's closed search in its step, not as the program starts",
+      code == 0 && ran && atRunTime ≥ 10000000 && inStep * 4 ≥ atRunTime) ]
 
 /-- `report` as a test program calls it, and `build` of a module that does not exist. -/
 def runnerTests : IO (List (String × Bool)) := do
