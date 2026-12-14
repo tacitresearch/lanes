@@ -87,9 +87,9 @@ command and row-changing migration with its theorems, each route with its method
 serves (anonymous, a login optional or required, a role checked) and, for a method that changes
 data, whether its CSRF check is on, and the statement of each gated theorem. `lake exe lanesReach --app .`
 fails when it differs from the build. Commit it with the change that moved it and review its diff.
-Statements wrap at 100 columns with the application's name counted as wide as `Counter`, so a
-renamed application's receipt differs only in its name, and `lanes new` writes the one its first
-build has.
+Statements wrap at 100 columns with the application's name, in its own identifiers, counted as wide
+as `Counter`, so a renamed application's receipt differs only in its name, and `lanes new` writes
+the one its first build has. A name longer than `Counter` makes some lines longer than 100 columns.
 
 ## `.env.example`
 

@@ -216,25 +216,54 @@ def mapText (f : String → String) : Format → Format
   | .tag t x => .tag t (mapText f x)
   | other => other
 
-/-- The marks the application's names stand as while a statement is laid out: one per name, each
-as wide as `Counter`, a name of a character no statement prints. -/
-def nameMarks : List String :=
-  ['\uE000', '\uE001'].map fun c => String.ofList (List.replicate 7 c)
+/-- What the application's name stands as while a statement is laid out: as wide as `Counter`, of
+a character no statement prints. -/
+def nameMark : String := String.ofList (List.replicate 7 '\uE000')
 
-/-- A layout as text, wrapped at 100 columns, with each of `names` (the application's, as its code
-and its package write it) counted as wide as `Counter`: an application named otherwise has the
-same lines with its name in place, so the receipt of a new application is the template's with its
-name filled in (`lanes new`). -/
-def prettyNamed (names : List String) (f : Format) : String :=
-  let pairs := names.zip nameMarks |>.filter (!·.1.isEmpty)
-  let marked := mapText (fun s => pairs.foldl (fun s (name, mark) => s.replace name mark) s) f
-  pairs.foldl (fun s (name, mark) => s.replace mark name) (marked.pretty (width := 100))
+/-- Whether `c` is in an identifier as a statement prints it. -/
+def identChar (c : Char) : Bool :=
+  c.isAlphanum || isLetterLike c || isSubScriptAlnum c || "_.'!?".contains c
 
-/-- A kernel term as text, laid out by `prettyNamed names`. -/
-private def ppType (env : Environment) (names : List String) (e : Expr) : IO String := do
+/-- `token`, an identifier, with `name` at the start of each of its components (`Counter`,
+`CounterDb`, but not `Counters`) as `nameMark`, when `own` says the identifier is the
+application's. -/
+def markToken (name : String) (own : Lean.Name → Bool) (token : String) : String :=
+  if name.isEmpty || !own token.toName then token else
+  ".".intercalate ((token.splitOn ".").map fun part =>
+    match (part.dropPrefix? name).map (·.toString) with
+    | some rest => if rest.isEmpty || (rest.front.isUpper) then nameMark ++ rest else part
+    | none => part)
+
+/-- `text` with each identifier in it through `markToken`. -/
+def markText (name : String) (own : Lean.Name → Bool) (text : String) : String :=
+  let flush := fun (out token : String) => out ++ markToken name own token
+  let (out, token) := text.foldl (init := ("", "")) fun (out, token) c =>
+    if identChar c then (out, token.push c) else (flush out token |>.push c, "")
+  flush out token
+
+/-- A layout as text, wrapped at 100 columns, with the application's name `name` (as its code writes
+it) counted as wide as `Counter` in each identifier `own` says is the application's: an application
+named otherwise has the same lines with its name in place, so the receipt of a new application is
+the template's with its name filled in (`lanes new`). A longer name makes longer lines. -/
+def prettyNamed (name : String) (own : Lean.Name → Bool) (f : Format) : String :=
+  let marked := mapText (markText name own) f
+  (marked.pretty (width := 100)).replace nameMark name
+
+/-- Whether an identifier, or the longest part of it that names a declaration, is declared outside
+Lean and Lanes: in the application. -/
+def ownIdent (env : Environment) (n : Lean.Name) : Bool := Id.run do
+  let mut cur := n
+  for _ in [0:n.getNumParts] do
+    if env.contains cur then
+      return (moduleOf env cur).any fun m => ![`Init, `Std, `Lean, `Lake, `Lanes].contains m.getRoot
+    cur := cur.getPrefix
+  return false
+
+/-- A kernel term as text, laid out by `prettyNamed name`. -/
+private def ppType (env : Environment) (name : String) (e : Expr) : IO String := do
   let act : MetaM String :=
     withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
-      return prettyNamed names (← Meta.ppExpr e)
+      return prettyNamed name (ownIdent env) (← Meta.ppExpr e)
   return (← runMeta env act).getD (toString e)
 
 /-- The keys a delaborator of a subterm of `e` may have: its kind as Lean's delaborator names it
@@ -502,8 +531,7 @@ private def codeBlock (text : String) : List String :=
 def render (trusted : Option String) (appName : String) (gated : List Name)
     (facts : Facts) (analysis : Analysis) : IO String := do
   let env := facts.env
-  -- Its name as its code writes it first: a package named as its code is is one name.
-  let names := [New.moduleName appName, appName]
+  let appModule := New.moduleName appName
   let mut out : Array String := (header appName).toArray
   let bypasses := facts.writeBypasses gated
   let unproved := facts.unprovedWrites analysis gated
@@ -589,7 +617,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     | none => out := out.push s!"- `{t}`: **in no module that was read**"
     | some info =>
       out := out.push s!"- `{t}`{← docOf t}"
-      out := out ++ codeBlock (← ppType env names info.type)
+      out := out ++ codeBlock (← ppType env appModule info.type)
       printed := info.type.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
       kinds := (← termKinds info.type).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
       for inv in referencedInvariants facts info.type do
@@ -605,7 +633,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     next := next + 1
     let some (.defnInfo d) := env.find? inv | continue
     out := out.push s!"- `{inv}`{← docOf inv}"
-    out := out ++ codeBlock (← ppType env names d.value)
+    out := out ++ codeBlock (← ppType env appModule d.value)
     printed := d.value.foldConsts printed fun c acc => if acc.contains c then acc else acc.push c
     kinds := (← termKinds d.value).foldl (fun acc k => if acc.contains k then acc else acc.push k) kinds
     for named in referencedInvariants facts d.value do

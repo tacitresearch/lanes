@@ -616,16 +616,24 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                   : Receipt.RouteLine).text == "? `?`: access not read, CSRF not read"),
         ("receipt: a statement is laid out with the application's name as wide as `Counter`, so "
           ++ "another name moves no line break and a new application's receipt is the template's",
-          let names := fun (name : String) =>
+          -- The application's identifiers, and the library's and bound names that hold its name
+          -- inside them, which keep their width.
+          let idents := fun (name : String) =>
+            (List.range 12).flatMap fun i => [s!"{name}.f{i}", s!"{name}.{name}Db.e{i}"]
+          let statement := fun (name : String) =>
             Std.Format.group (behavior := .fill) <| Std.Format.joinSep
-              ((List.range 24).map fun i => Std.Format.text s!"{name}.f{i} \"{name.toLower}\"")
+              ((idents name).flatMap fun i => [Std.Format.text s!"({i} a Lanes.Db.DbM)",
+                Std.Format.text s!"Lanes.Web.Html Always List.map"])
               Std.Format.line
-          let counter := Receipt.prettyNamed ["Counter", "counter"] (names "Counter")
-          let renamed := (counter.replace "Counter" "MyApp").replace "counter" "myapp"
+          let laid := fun (name : String) =>
+            Receipt.prettyNamed name (fun n => (idents name).contains n.toString) (statement name)
+          let counter := laid "Counter"
           (counter.splitOn "\n").length > 2
-            && Receipt.prettyNamed ["MyApp", "myapp"] (names "MyApp") == renamed
-            && (names "MyApp").pretty (width := 100) != renamed
-            && counter == (names "Counter").pretty (width := 100)),
+            && counter == (statement "Counter").pretty (width := 100)
+            && ["MyApp", "Db", "Web", "A", "List", "InventoryService"].all (fun name =>
+              laid name == counter.replace "Counter" name)
+            && (statement "InventoryService").pretty (width := 100)
+              != counter.replace "Counter" "InventoryService"),
         ("receipt: `SPEC.md` is stale at its first line that differs, past either end too, and "
           ++ "when there is none",
           Receipt.firstDifference "a\nb\n" "a\nb\n" == none

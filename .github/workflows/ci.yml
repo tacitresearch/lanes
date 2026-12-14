@@ -228,8 +228,8 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
-      # Named so that its name is not as long as `counter`'s, whose receipt the template's `SPEC.md` is:
-      # a receipt that wrapped its lines by the name's length would fail its gate.
+      # `my-app` is deliberately not as long as `counter`, whose receipt the template's `SPEC.md` is:
+      # its gate checks that a receipt does not depend on the length of the application's name.
       - name: Generated app builds and passes its checks
         run: |
           lake exe lanes new my-app --dir "$RUNNER_TEMP/my-app" --lanes-path "$GITHUB_WORKSPACE"
