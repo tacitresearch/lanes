@@ -104,7 +104,8 @@ MUTANTS = [
      "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 0 }",
      "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 1 }"),
     ("counter router: a post from another origin is let through", "examples/counter/Counter/Web.lean",
-     "  auth := { origin := some origin }", "  auth := {}"),
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
     ("counter router: a wrong method is answered 404", "examples/counter/Counter/Web.lean",
      "  Http.Router.of [(subRouter origin).mount]",
      "  { Http.Router.of [(subRouter origin).mount] with\n"
@@ -426,7 +427,8 @@ MUTANTS = [
      "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
      "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
     ("site router: a post from another origin is let through", "examples/site/Site/Web.lean",
-     "  auth := { origin := some s.origin }", "  auth := {}"),
+     "  auth := { origin := some s.origin }",
+     "  auth := { origin := some s.origin, customCheckCsrf := some fun _ _ => true }"),
     ("site router: a wrong method is answered 404", "examples/site/Site/Web.lean",
      "  Http.Router.of [(subRouter s).mount]",
      "  { Http.Router.of [(subRouter s).mount] with\n"

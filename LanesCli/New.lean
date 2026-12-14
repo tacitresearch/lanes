@@ -159,6 +159,7 @@ def files : List (String × String) :=
     ("Tests/Main.lean", include_str "templates/app/Check.lean.tmpl"),
     ("Tests/Service.lean", include_str "templates/app/Service.lean.tmpl"),
     ("Main.lean", include_str "templates/app/Main.lean.tmpl"),
+    ("README.md", include_str "templates/app/README.md.tmpl"),
     ("AGENTS.md", include_str "templates/app/AGENTS.md.tmpl"),
     ("TRUST.md", include_str "templates/app/TRUST.md.tmpl"),
     ("SPEC.md", include_str "templates/app/SPEC.md.tmpl"),

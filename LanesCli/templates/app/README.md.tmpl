@@ -1,0 +1,44 @@
+# {{name}}
+
+A count that a page shows live and a button adds one to, up to a limit. It is a
+[Lanes](https://github.com/tacitresearch/lanes) application: its writes are proved to keep the
+count within the limit, its router is proved to refuse writes from other origins, and its tests
+run it in memory, on SQLite and on PostgreSQL.
+
+```bash
+lake test                                   # proofs, the router, the server on each store, the model check
+lake exe {{name}} --memory 8080                # serves http://localhost:8080; the count ends with the process
+DATABASE_URL=sqlite:{{name}}.db lake exe {{name}} 8080   # keeps the count in a file
+```
+
+`lake exe lanes dev` serves it in memory and builds and serves it again when a file changes.
+`AGENTS.md` lists the rest of the commands, PostgreSQL among them.
+
+## Settings
+
+`{{name}}` reads the variables every Lanes binary reads (`LANES_ORIGIN`, `LANES_HOST`,
+`DATABASE_URL`, `LANES_LIVE_KEY` and the rest; `docs/DEPLOY.md` in Lanes) and one of its own:
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `{{NAME}}_LIMIT` | `1000` | The most the count reaches: an increment at it is refused. A whole number below 2^63. |
+
+`lake exe {{name}} --env-example` prints them all (`.env.example`); a copy filled in as `.env` is
+read beside the process's environment, where the process wins.
+
+## What is proved
+
+`SPEC.md` holds the statement of each theorem, written from the build. In short:
+
+- The count never passes the limit, whatever runs as SQL (`{{Name}}.within_always`) and
+  whatever requests reach the router, with crashes and store calls failed or not answered
+  (`{{Name}}.within_served`, of the runs the model check searches: `Proofs/Checked.lean`).
+- An increment below the limit adds one and changes nothing else
+  (`{{Name}}.increment_adds_one`); one at the limit is refused (`{{Name}}.increment_refused_at_limit`).
+- A write from another origin runs no handler (`{{Name}}.Web.router_enforces_csrf`), a method a
+  path does not allow is answered `405` (`{{Name}}.Web.router_405_on_wrong_method`), and no two
+  routes answer one request (`{{Name}}.Web.router_routesDisjoint`).
+- The page shows the count that is stored, in a region that refreshes live
+  (`{{Name}}.Web.home_shows`).
+
+`TRUST.md` lists the code of this application outside the proofs: none yet.
