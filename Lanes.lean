@@ -91,6 +91,7 @@ public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Router
 public import Lanes.Web.Http.Flash
+public import Lanes.Web.Http.SealedCookie
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
