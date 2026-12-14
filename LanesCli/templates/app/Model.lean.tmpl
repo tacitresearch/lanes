@@ -31,15 +31,12 @@ def service (config : Config) (origin : String) (requests : List Http.Request)
 /-- A state of `service`'s runs. -/
 abbrev State := Service.State Http.Request {{Name}}Db Unit Nat Unit
 
-/-- The count in `s`, `0` when none is stored. -/
-def value (s : State) : Int64 := ((s.db.counts.get mainKey).map (·.value)).getD 0
-
 /-- What the model check searches for: `within` in every state, and states where the count
 reaches the limit, an increment at the limit is refused, and a request from another origin is
 refused, so that the search is seen to reach each. -/
 def properties (config : Config) : List (Check.Property State) :=
   [ (within config.limit).always (·.db),
-    .sometimes "the count reaches the limit" fun s => value s == config.limit,
+    .sometimes "the count reaches the limit" fun s => countOf s.db == config.limit,
     .sometimes "an increment at the limit is refused" fun s => s.results.any (·.2 == 422),
     .sometimes "a request from another origin is refused" fun s => s.results.any (·.2 == 403) ]
 

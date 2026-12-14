@@ -23,6 +23,9 @@ inductive {{Name}}Error where
 application grown from this one adds counts under names of its own. -/
 def mainKey : String := "main"
 
+/-- The count `db` holds under `mainKey`, `0` when none is stored yet: what `readCount` reads. -/
+def countOf (db : {{Name}}Db) : Int64 := ((db.counts.get mainKey).map (·.value)).getD 0
+
 /-- The count under `mainKey`, `0` when none is stored yet. It cannot abort. -/
 def readCount : QueryM {{Name}}Db Empty Count := do
   let value := ((← {{Name}}Db.countsRef.get mainKey).map (·.value)).getD 0
