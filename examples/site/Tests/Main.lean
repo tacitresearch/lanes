@@ -65,8 +65,8 @@ open Http.Loopback (fetch peek) in
 /-- The router in `Loopback`: the pages, the stylesheet and its cache check, the theme form from
 another origin and from the site's, the cookie it sets read back, sent tampered with, and set
 over HTTPS, and a cookie too long to set. -/
-def loopbackTests : List (String × Bool) :=
-  (Http.Loopback.ofUnit (Web.router settings)).session do
+def loopbackTests : IO (List (String × Bool)) :=
+  return (Http.Loopback.ofUnit (Web.router settings)).session do
     let home ← fetch (pageRequest .home)
     let about ← fetch (pageRequest .about)
     let post ← fetch (pageRequest (.post lorem))
@@ -214,7 +214,8 @@ def exportTests : IO (List (String × Bool)) := do
   finally
     IO.FS.removeDirAll tmpDir
 
-def main (args : List String) : IO UInt32 := do
-  Testing.report args
-    ([← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-      ++ Testing.Result.tests (loopbackTests ++ (← liveTests) ++ (← exportTests)))
+/-- The proofs built, then the tests (D7), each when its turn comes. -/
+def main (args : List String) : IO UInt32 :=
+  Testing.run args
+    [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
+      .tests [loopbackTests, liveTests, exportTests] ]

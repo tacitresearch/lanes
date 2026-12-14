@@ -249,6 +249,35 @@ def runTests : List (String × Bool) :=
       wantsJson ["fast", "--json"] && !wantsJson ["fast"]
         && messages "trace: .> lean A.lean\nerror: A.lean:1:0: unknown\n" == "error: A.lean:1:0: unknown") ]
 
+/-- Counting to `n`, a step at a time. -/
+def countingTo (n : Nat) : Check.Machine Nat Unit where
+  init := [0]
+  next k := if k < n then [((), k + 1)] else []
+
+/-- How far `loggedCheck` counts: far enough that its search takes a time a clock sees. -/
+def orderStates : Nat := 300000
+
+/-- A model check as an example declares one: an action whose search is a closed pure term. -/
+def closedCheck : IO Result := do
+  let report := Check.search (countingTo orderStates) [.always "counted" fun k => k ≤ orderStates]
+  return .check "closed" report
+
+/-- `Testing.run` of a check declared as an example declares it computes its search when the
+step runs, not as the program starts: the step takes about as long as the same search of a size
+read at run time, which nothing can compute before. -/
+def orderTests : IO (List (String × Bool)) := do
+  let start ← IO.monoNanosNow
+  let code ← Testing.run [] [.checks [closedCheck]] (print := fun _ => pure ())
+  let inStep := (← IO.monoNanosNow) - start
+  let size ← IO.mkRef orderStates
+  let start ← IO.monoNanosNow
+  let fresh := Check.search (countingTo (← size.get)) [.always "counted" fun k => k ≤ orderStates]
+  let ran := fresh.passed
+  let atRunTime := (← IO.monoNanosNow) - start
+  return [
+    ("kit runner: `Testing.run` computes a check's closed search in its step, not as the program starts",
+      code == 0 && ran && atRunTime ≥ 10000000 && inStep * 4 ≥ atRunTime) ]
+
 /-- `report` as a test program calls it, and `build` of a module that does not exist. -/
 def runnerTests : IO (List (String × Bool)) := do
   let printed ← IO.mkRef ""
@@ -264,7 +293,7 @@ def runnerTests : IO (List (String × Bool)) := do
   skips.set before
   let text ← printed.get
   let missing ← build "missing" ["LanesTests.NoSuchModule"]
-  return [
+  return (← orderTests) ++ [
     ("kit runner: a test program prints the results as asked and exits as `exitCode` says",
       code == 0 && json.startsWith "{\"passed\":1," && bounded == 2
         && text == "BOUNDED (check) cut\n0 passed, 1 bounded, 0 skipped, 0 failed"),

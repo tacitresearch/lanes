@@ -65,7 +65,7 @@ def tooLong : String := String.ofList (List.replicate (line_max + 1) 'x')
 def saidKept (config : Config) : Check.Property State :=
   .always "a line answered as said is stored, or deleted as the oldest of a full room" fun s =>
     s.results.all fun
-      | (.say text, 303) => holds s text || (stored s).length == config.kept.val
+      | (.say text, 303) => holds s text || (stored s).length == config.kept
       | _ => true
 
 /-- What the model check searches for: `valid` in every state and `saidKept`, and states where

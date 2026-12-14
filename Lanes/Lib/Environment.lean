@@ -9,6 +9,15 @@ public import Lanes.Data.Secret
 /-!
 # The environment
 
+Use it for an application's settings: one `Reader` (`setup` in `<App>/Config.lean`) that reads
+every variable once at start, through `Environment.get`, `Environment.need`, `Environment.opt`,
+`Environment.secret`, `Environment.key` and their rules (`Rule.atLeast`, `Rule.atMost`,
+`Rule.within`, `Environment.distinct`, `Environment.pairOrNeither`), beside the variables every
+Lanes binary reads (`App.envReader`). `main` runs it with `Environment.load`, which reads `.env`
+too and prints every problem at once, and `--env-example` prints `.env.example` from it.
+Instead of: `IO.getEnv` where a value is needed, a parse or bounds check by hand, a secret in a
+log or an error message, or an `.env.example` written by hand.
+
 What a process is told at start in its environment variables, as a platform model, and a typed
 reader that turns them into the application's `Config` once.
 
@@ -355,7 +364,7 @@ def problemsOf {α : Type} (clashed : List (String × String)) (next : Reader α
 /-- Each of `secrets` set to the same bytes as one before it is a problem with its name, which
 says which it repeats and never the bytes (`distinct_problems`); so a run of it with no problem
 has every two set differ (`clashes_eq_nil`). Each says it differs from the others, for
-`describe`. -/
+`describe`. Use it instead of comparing secrets by hand, where a message could show one. -/
 def distinct (secrets : List (String × Option ByteArray)) : Reader Unit :=
   let names := (secrets.map (·.1)).eraseDups
   names.foldr (fun name next =>
@@ -366,7 +375,8 @@ def distinct (secrets : List (String × Option ByteArray)) : Reader Unit :=
 
 /-- The two variables read as `a` and `b`: both when both are set, none when neither is, and a
 problem with the one unset when only one is (`pairOrNeither_ok`), naming no value. Each says it
-is set with the other, for `describe`. -/
+is set with the other, for `describe`. Use it instead of checking by hand that two variables are set
+together. -/
 def pairOrNeither {α β : Type} (a : String × Option α) (b : String × Option β) :
     Reader (Option (α × β)) :=
   .says a.1 s!"set with {b.1}, or neither" <| .says b.1 s!"set with {a.1}, or neither" <|

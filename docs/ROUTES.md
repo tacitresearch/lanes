@@ -5,6 +5,9 @@ path whose captures are an `α`, and query parameters read as a `β`. A link pri
 is matched by that route with the value it was printed from (`Http.Route.match?_link`), and two
 different values print two different links (`Http.Route.link_injective`).
 
+The API: [`Lanes.Web.Http.Route`](https://tacitresearch.github.io/lanes/Lanes/Web/Http/Route.html), and the requests a test makes
+from routes, [`Lanes.Testing.Route`](https://tacitresearch.github.io/lanes/Lanes/Testing/Route.html).
+
 ## Paths
 
 A path is written as its URL reads. `"posts" /> p` puts a fixed segment before `p`, `p </ "edit"`

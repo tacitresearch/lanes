@@ -27,6 +27,11 @@ before exchanging the code with the provider.
 A provider is OpenID Connect (an ID token, checked by `IdToken.verify`) or OAuth 2.0 alone, whose
 user is known by calling its API with the access token (`Source.userApi`). Endpoints are given
 explicitly, as a discovery document gives them: none is fetched.
+
+Use it to sign users in with Google, GitHub or any OpenID Connect provider: `OAuth.subRouter`
+(`Lanes.Web.Auth.Callback`) mounts the sign-in and callback endpoints, and the application says what
+a signed-in identity becomes. Instead of: the authorization code flow, PKCE, `state` or ID-token
+checks written by hand.
 -/
 
 @[expose] public section

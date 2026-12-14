@@ -10,7 +10,12 @@ public import Lanes.Testing.Run
 
 /-! PostgreSQL's test kit, which no binary that serves links: a migration's SQL against its
 function (`Postgres.runMigration`), the server a test runs against (`Postgres.Testing.withServer`),
-and that server cleared of an application's tables and migrations first (`Postgres.Testing.withReset`). -/
+and that server cleared of an application's tables and migrations first (`Postgres.Testing.withReset`).
+
+Use `Postgres.Testing.withReset` for an application's tests on PostgreSQL. Instead of: `withServer`
+with a reset of the tables, the id sequence and the migrations' records copied into each
+application.
+-/
 
 @[expose] public section
 
@@ -68,7 +73,8 @@ def withServer (name : String) (test : Client.Config → IO (List (String × Boo
 /-- `test` against the server `LANES_POSTGRES` names (`withServer`), cleared first for an
 application of `schema` and `migrations`: their tables and the id sequence dropped and the
 migrations forgotten (`Postgres.reset`), so a `Database.open` of the test runs every migration
-afresh. A reset that fails fails the test `name`. -/
+afresh. A reset that fails fails the test `name`. Use it instead of `withServer` with a reset of the
+tables, the id sequence and the migrations' records copied into each application's tests. -/
 def withReset (name : String) (schema : Db.Sql.Schema) (migrations : List Db.Migration)
     (test : Client.Config → IO (List (String × Bool))) : IO (List (String × Bool)) :=
   withServer name fun cfg => do

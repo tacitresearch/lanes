@@ -117,14 +117,14 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
 **2. Pure transaction → millisecond counterexample → proof (`examples/counter`):**
 
 ```lean
-def increment (config : Config) : TxnM CounterDb CounterError Count := do
+def increment (limit : Limit) : TxnM CounterDb CounterError Count := do
   let c ← readCount
-  if c.value.toInt < (config.limit.val : Int) then
-    let next : Count := { name := mainKey, value := c.value + 1 }
+  if c.value < limit then
+    let next := { c with value := c.value + 1 }
     CounterDb.countsRef.upsert_ next
     return next
   else
-    DbM.abort (.atLimit c.value config.limit)
+    DbM.abort (.atLimit c.value limit)
 ```
 
 Write `≤` instead of `<` and `Find.Db` prints a shrunk counterexample in milliseconds — before any
@@ -145,8 +145,8 @@ committed transactions and database crashes of its SQL model; that concurrent tr
 as such a sequence is the database's `SERIALIZABLE`, which is assumed:
 
 ```lean
-theorem within_always (config : Config) : (writes config).Always (Within config) :=
-  App.Writes.always CounterDb.stores_empty (first_keeps config)
+theorem within_always (config : Config) : (writes config).Always (Within config.limit) :=
+  App.Writes.always CounterDb.stores_empty (first_keeps config.limit)
     (.of_commands rfl rfl (cmd_preserves config))
 ```
 
@@ -303,6 +303,12 @@ lake exe my-app --env-example > .env.example         # after the variables read 
 ---
 
 ## Documentation
+
+**API reference: <https://tacitresearch.github.io/lanes/>.** Before writing a helper, search the
+API docs. Every module of `import Lanes`, `Lanes.Testing`, the services and the proofs has a page
+with each declaration's docstring, rebuilt from `main`. The `Lanes` page indexes the areas, and
+each module it lists opens with an overview: what it gives, when to use it, what it replaces. The
+search box finds a declaration by name. `docs/api/README.md` builds the same pages locally.
 
 | Document | Contents |
 | :--- | :--- |

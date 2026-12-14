@@ -24,6 +24,11 @@ an application that lets users log in keeps must not be:
   `Sessions` keeps a row per open session, which a log-out deletes, and so does a refusal for
   its age, so that a session closed or over stays so across a restart
   (`Sessions.close_refuses`).
+
+Use it for an application with sign-in: `Sessions.create` at sign-in, `Sessions.accepts` in the auth
+scheme, `Sessions.close` at sign-out, `Failures.locked`/`failed`/`succeeded` around a password
+check, and `OAuthStates` for OAuth callbacks. Instead of: sessions or failed attempts kept in
+process memory.
 -/
 
 @[expose] public section

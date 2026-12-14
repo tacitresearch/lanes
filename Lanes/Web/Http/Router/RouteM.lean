@@ -26,7 +26,30 @@ public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.Http.Wire
 
-/-! Route programs (`RouteM`, `ReadRouteM`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), pull streams, store faults (`StoreFault`), and the handler's program (`HandlerM`, `ReadHandlerM`), whose store faults the endpoint answers. -/
+/-!
+# Handlers and live pages: `HandlerM`, `<Live>`
+
+A handler is a `HandlerM` program (`ReadHandlerM` for an `Endpoint.read`, which has no commands),
+written with `do`, whose steps the server, `Loopback` and the model check all perform:
+
+- `HandlerM.query q`: a `QueryM`, its rows or the application's abort; `HandlerM.total q` for
+  a `QueryM … Empty`, which cannot abort, so there is no abort to match;
+- `HandlerM.cmd c`: one of the application's commands, its result or its abort;
+- `HandlerM.live request q k` and `HandlerM.liveTotal`: a query the page watches, handing on its
+  rows and the page's `LiveToken`, which the `<Live of={live} id={…}>` component (`Lanes.Live`)
+  turns into a region that `live.js` refreshes when a commit changes what the query read
+  (`docs/LIVE.md`);
+- `HandlerM.call`, `HandlerM.randomBytes`, `HandlerM.compute`: a modelled outside call, random
+  bytes, and pure work off the core's loop.
+
+A store fault ends the handler, and the endpoint answers it (`503` when nothing took effect,
+`504` after a commit or an outside call), so a handler matches only its own outcomes. Instead
+of: matching a store fault in each handler, an abort type kept only to be matched away
+(`HandlerM.total`), a page that polls, or a handler that runs `IO`.
+
+Beneath `HandlerM` are the route programs it is built on (`RouteM`, `ReadRouteM`), their terminal
+results, pull streams, and the store faults an endpoint answers (`StoreFault`).
+-/
 
 @[expose] public section
 
@@ -560,7 +583,8 @@ def query {β : Type} (q : QueryM S E β) : HandlerM.Of S E Cmd C A (Except E β
   mk (.query q fun o => .done (ofOutcome o))
 
 /-- Run a query that cannot abort: its rows, with no abort to match. It is read at the
-application's error type, whatever that is. -/
+application's error type, whatever that is. Use it instead of `HandlerM.query` on a query mapped to
+the application's error type, with an arm for an abort that cannot happen. -/
 def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A β :=
   mk (.query q fun
     | .ok a => .done (.ok a)
@@ -593,7 +617,8 @@ def live {β : Type} (request : Request) (q : QueryM S E β)
     | .unknown _ => .done (.error .unknown))
 
 /-- Run a live query that cannot abort and go on with its rows and the page's handle, with no
-abort to match. It is `live` on the query read at the application's error type. -/
+abort to match. It is `live` on the query read at the application's error type. Use it instead of
+`HandlerM.live` with an arm for an abort that cannot happen. -/
 def liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
     (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
     HandlerM.Of S E Db.NoCmd C A Response :=

@@ -7,8 +7,21 @@ namespace {{Name}}
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Check
 
+/-- A count from zero and below the limit, plus one, is from zero to the limit: the limit is an
+`Int64`, so adding one does not wrap. -/
+theorem add_one_within {v : Int64} {limit : Limit} (h0 : 0 ≤ v) (hlt : v < limit) :
+    0 ≤ v + 1 ∧ v + 1 ≤ limit := by
+  have hmax : v < Int64.maxValue :=
+    Int64.lt_of_lt_of_le hlt (Int64.le_iff_toInt_le.mpr (Int64.toInt_le _))
+  rw [Int64.le_iff_toInt_le, Int64.le_iff_toInt_le, Int64.toInt_add_one_of_lt hmax]
+  rw [Int64.le_iff_toInt_le] at h0
+  rw [Int64.lt_iff_toInt_lt] at hlt
+  simp only [Int64.toInt_zero] at h0 ⊢
+  omega
+
 /-- Every command keeps every count within the limit. -/
-theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (Within config) := by
+theorem cmd_preserves (config : Config) :
+    CmdPreserves (cmdHandler config).run (Within config.limit) := by
   intro _ cmd m db hinv
   cases cmd <;> unfold cmdHandler
   -- A command that reads and writes nothing keeps every count as it found it.
@@ -17,26 +30,20 @@ theorem cmd_preserves (config : Config) : CmdPreserves (cmdHandler config).run (
   db_wp
   intro hlt
   -- The count read is from zero: `0` when none is stored, else by `hinv`.
-  have h0 : 0 ≤ ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value.toInt := by
+  have h0 : 0 ≤ ((db.counts.get mainKey).map (·.value)).getD 0 := by
     cases hg : db.counts.get mainKey with
     | none => decide
     | some row => exact (hinv _ ((TableMap.get_some_iff_mem _ _ _).mp hg)).1
-  -- Below the limit, which is below `2 ^ 63`, adding one does not wrap.
-  have h1 : (1 : Int64).toInt = 1 := rfl
-  have hadd := Int64.toInt_add_of_bounds
-    (a := ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value) (b := 1)
-    (by omega) (by have := config.limit.isLt; omega)
-  exact TableMap.every_upsert hinv ⟨by dsimp; omega, by dsimp; omega⟩
-
+  exact TableMap.every_upsert hinv (add_one_within h0 hlt)
 
 /-- The empty database, which the application starts from, has every count within the limit. -/
-theorem first_keeps (config : Config) : Within config {{Name}}Db.empty := TableMap.every_empty _
+theorem first_keeps (limit : Limit) : Within limit {{Name}}Db.empty := TableMap.every_empty _
 
 /-- **The count never passes the limit.** Every raw database the store reaches, running as SQL
 any transaction the application writes (`writes`) with retries, aborts, commits not answered and
 crashes, stores a `{{Name}}Db` with every count within the limit. -/
-theorem within_always (config : Config) : (writes config).Always (Within config) :=
-  App.Writes.always {{Name}}Db.stores_empty (first_keeps config)
+theorem within_always (config : Config) : (writes config).Always (Within config.limit) :=
+  App.Writes.always {{Name}}Db.stores_empty (first_keeps config.limit)
     (.of_commands rfl rfl (cmd_preserves config))
 
 /-- **No request through the router takes the count past the limit.** In every state
@@ -48,8 +55,8 @@ theorem within_served {X R D OE : Type} [BEq X] (config : Config) (origin : Stri
     (app : Service.Setup X {{Name}}Db {{Name}}Error Unit Unit R D OE) (hdb : app.db = {{Name}}Db.empty)
     (htask : ∀ x, ∃ observe request, app.task x = route config origin observe request)
     (htaskAt : app.taskAt = none := by rfl) :
-    (Service.model app).toSpec.Invariant fun s => Within config s.db :=
-  Service.invariant app (hdb ▸ first_keeps config) (fun x => by
+    (Service.model app).toSpec.Invariant fun s => Within config.limit s.db :=
+  Service.invariant app (hdb ▸ first_keeps config.limit) (fun x => by
     obtain ⟨observe, request, h⟩ := htask x
     rw [h]
     exact (routes config).task_preserves _ (cmd_preserves config) _)
@@ -57,12 +64,10 @@ theorem within_served {X R D OE : Type} [BEq X] (config : Config) (origin : Stri
 
 /-- **An increment below the limit adds one.** It commits, answers the count of `mainKey` plus
 one, stores that answer under `mainKey`, and leaves every other row as it was. -/
-theorem increment_adds_one (config : Config) {m : Moment} {db : {{Name}}Db}
-    (hlt : ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value.toInt
-      < config.limit.val) :
-    (increment config).wpTotal (fun r db' =>
-      r = { name := mainKey,
-            value := ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value + 1 } ∧
+theorem increment_adds_one (limit : Limit) {m : Moment} {db : {{Name}}Db}
+    (hlt : ((db.counts.get mainKey).map (·.value)).getD 0 < limit) :
+    (increment limit).wpTotal (fun r db' =>
+      r = { name := mainKey, value := ((db.counts.get mainKey).map (·.value)).getD 0 + 1 } ∧
       db'.counts.get mainKey = some r ∧
       ∀ k, k ≠ mainKey → db'.counts.get k = db.counts.get k) m db := by
   unfold increment readCount
@@ -71,14 +76,12 @@ theorem increment_adds_one (config : Config) {m : Moment} {db : {{Name}}Db}
 
 /-- **An increment at the limit is refused**: it aborts with `atLimit`, the count it read and the
 limit, and so commits nothing. -/
-theorem increment_refused_at_limit (config : Config) {m : Moment} {db : {{Name}}Db}
-    (hge : config.limit.val
-      ≤ ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value.toInt) :
-    (increment config).wpResult (fun _ _ => False)
-      (· = .atLimit ((db.counts.get mainKey).getD { name := mainKey, value := 0 }).value
-        config.limit) m db := by
+theorem increment_refused_at_limit (limit : Limit) {m : Moment} {db : {{Name}}Db}
+    (hge : limit ≤ ((db.counts.get mainKey).map (·.value)).getD 0) :
+    (increment limit).wpResult (fun _ _ => False)
+      (· = .atLimit (((db.counts.get mainKey).map (·.value)).getD 0) limit) m db := by
   unfold increment readCount
   db_wp
-  simp [Int.not_lt.mpr hge]
+  simp [Int64.not_lt.mpr hge]
 
 end {{Name}}

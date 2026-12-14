@@ -21,6 +21,10 @@ Runs plain TCP, direct TLS, and HTTPS tunneled via HTTP `CONNECT` proxy over IPv
 on `Std.Async` using `Net.Transport`, cancellable `Deadline.Slot`, and `IO.Ref Response.Reader`
 (no per-request dedicated OS threads). Pure request/response wire framing lives in
 `Lanes/Web/Http/Wire.lean`, `Lanes/Web/Http/Proxy.lean`, and `Lanes/Web/Http/Client.lean`.
+
+Use it where an application's `call` adapter or a test performs a `Call` (`Http.Client.exchange`,
+`Http.Client.Pool.exchange`; `Http.Client.fetch` in a test). Instead of: a socket or an HTTP client
+of the application's own.
 -/
 
 public section

@@ -19,6 +19,13 @@ failure or a unique violation, which the driver retries, and the retry finds the
 keys are rows rather than in-memory state, a restart forgets none.
 
 `Lanes/Db/IdempotencySound.lean` proves both (`Keys.once_replay`, `Keys.once_mismatch`).
+
+Use it for a request a client may send again (a payment, an order) under an `Idempotency-Key`
+header: parse the header with `IdempotencyKeys.Key.parse`, which refuses a key that is empty, longer
+than 255 characters or not visible ASCII, and wrap the command's transaction in
+`IdempotencyKeys.once`. Delete old keys with `IdempotencyKeys.pruneBefore`. Instead of: a table
+of seen keys checked and written by hand, or a cache of seen requests in memory, which a restart
+or a second instance does not share.
 -/
 
 @[expose] public section
@@ -159,7 +166,9 @@ def record {E : Type} (key requestHash : String) (answer : A) (now_ms : Int64) :
   running `body`;
 - if `key` was already recorded with a different `requestHash`, aborts with `onMismatch`;
 - if `key` is fresh, runs `body` and records `(key, requestHash, answer)` atomically in the same
-  `SERIALIZABLE` transaction. -/
+  `SERIALIZABLE` transaction.
+
+Use it instead of `check` and `record` written out in each command. -/
 def once {E : Type} (key requestHash : String) (body : TxnM Db E A) (onMismatch : E) :
     TxnM Db E A := do
   match ← k.check key requestHash with

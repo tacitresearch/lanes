@@ -5,6 +5,9 @@ route read may have changed, and the client fetches the route again (or dispatch
 `lanes:changed` event for HTMX). The server pushes no data of its own: a refetch goes through
 the same `Router` endpoint, session check, and encoding as the first fetch.
 
+The API: `HandlerM.live` and the `<Live>` component in
+[`Lanes.Web.Http.Router.RouteM`](https://tacitresearch.github.io/lanes/Lanes/Web/Http/Router/RouteM.html).
+
 The server tells clients over Server-Sent Events. Nothing in a live route runs over a WebSocket.
 
 ## Live routes or WebSocket routes

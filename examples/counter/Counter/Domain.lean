@@ -23,20 +23,21 @@ inductive CounterError where
 application grown from this one adds counts under names of its own. -/
 def mainKey : String := "main"
 
-/-- Read the count, `0` when none is stored yet. It cannot abort. -/
-def readCount : QueryM CounterDb Empty Count :=
-  return (← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 0 }
+/-- The count under `mainKey`, `0` when none is stored yet. It cannot abort. -/
+def readCount : QueryM CounterDb Empty Count := do
+  let value := ((← CounterDb.countsRef.get mainKey).map (·.value)).getD 0
+  return { name := mainKey, value }
 
-/-- Add one to the count while it is below `config.limit`; at the limit, abort with
+/-- Add one to the count while it is below `limit`; at the limit, abort with
 `CounterError.atLimit`. -/
-def increment (config : Config) : TxnM CounterDb CounterError Count := do
+def increment (limit : Limit) : TxnM CounterDb CounterError Count := do
   let c ← readCount
-  if c.value.toInt < (config.limit.val : Int) then
-    let next : Count := { name := mainKey, value := c.value + 1 }
+  if c.value < limit then
+    let next := { c with value := c.value + 1 }
     CounterDb.countsRef.upsert_ next
     return next
   else
-    DbM.abort (.atLimit c.value config.limit)
+    DbM.abort (.atLimit c.value limit)
 
 /-- What the application writes: the router's routes issue these, and the store runs them. -/
 lanes_data inductive Cmd : Type → Type where
@@ -46,19 +47,19 @@ lanes_data inductive Cmd : Type → Type where
 /-- Each command as the transaction the store runs. -/
 def cmdHandler (config : Config) : CmdHandler CounterDb CounterError Cmd where
   run
-    | .increment => increment config
+    | .increment => increment config.limit
 
 /-- Everything the application writes with: its commands, and no worker or prune task. -/
 def writes (config : Config) : App.Writes CounterDb CounterError Cmd where
   commands := cmdHandler config
 
 /-- Every count in `CounterDb` is from zero to the limit. -/
-def Within (config : Config) (db : CounterDb) : Prop :=
-  db.counts.Every fun c => 0 ≤ c.value.toInt ∧ c.value.toInt ≤ (config.limit.val : Int)
+def Within (limit : Limit) (db : CounterDb) : Prop :=
+  db.counts.Every fun (c : Count) => 0 ≤ c.value ∧ c.value ≤ limit
   deriving Decidable
 
 /-- `Within` as the model check and the counterexample search check it. -/
-def within (config : Config) : Invariant CounterDb :=
-  { name := "every count is within the limit", holds := Within config }
+def within (limit : Limit) : Invariant CounterDb :=
+  { name := "every count is within the limit", holds := Within limit }
 
 end Counter

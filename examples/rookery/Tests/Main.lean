@@ -23,13 +23,15 @@ def liveEmbedded : IO (List (String × Bool)) := do
 def livePostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withReset "rookery on PostgreSQL" RookeryDb.schema migrations Rookery.Live.run
 
-/-- `lake test`, or `lake exe check find` for the search alone. -/
+/-- `lake test`: the proofs built, then the tests, then the model checks and the search (D7), each
+when its turn comes; or `lake exe check find` for the search alone. -/
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
-  Testing.report args
-    ([← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Testing.Result.tests (RouterTests.tests ++ (← liveEmbedded) ++ (← livePostgres))
-    ++ ServiceTests.results ++ searches.map (·.result))
+  Testing.run args
+    [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
+      .tests (RouterTests.tests ++ [liveEmbedded, livePostgres]),
+      .checks modelChecks,
+      .searches searches ]
 
 end Rookery.Check
 

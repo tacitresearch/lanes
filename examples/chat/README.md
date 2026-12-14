@@ -5,6 +5,9 @@ process and on every instance on the same PostgreSQL. The page is server-rendere
 lines is a live region (`<Live>`, refreshed over `/_lanes/live`), and the form to say a line is
 submitted by htmx, or posted plainly where htmx is not loaded.
 
+Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+application uses: search them before writing a helper.
+
 ```bash
 # The proofs, the room over Loopback and served in memory and on SQLite, then the model checks:
 lake test

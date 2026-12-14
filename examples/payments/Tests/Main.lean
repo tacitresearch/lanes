@@ -47,7 +47,7 @@ def two : OrderId := ⟨2, by decide⟩
 
 open Http.Loopback (fetch) in
 /-- The routes on a database in memory: each request on the state the ones before it left. -/
-def webTests : List (String × Bool) :=
+def webTests : IO (List (String × Bool)) := pure <|
   let lb := { Http.Loopback.ofSchema (Web.router config) cmdHandler.run ShopDb.empty with
     now_ms := 1000 * 1000 }
   lb.session do
@@ -138,7 +138,7 @@ def webTests : List (String × Bool) :=
         says swapped Web.Said.unsigned 400) ]
 
 /-- How the worker reads Stripe's answers (`classify`), on answers as Stripe writes them. -/
-def classifyTests : List (String × Bool) :=
+def classifyTests : IO (List (String × Bool)) := pure <|
   let verdict (status : Nat) (body : String) := classify (Stripe.interpret { status, body := body.toUTF8 })
   [ ("payments: a 401 fails a charge at once, its note what Stripe answered",
       verdict 401 "{\"error\":{\"type\":\"invalid_request_error\"}}" == .fatal "401 invalid_request_error"),
@@ -192,7 +192,7 @@ def refuses (vars : Environment.Vars) (problems : List String) : Bool :=
   | .ok _ => false
 
 /-- The reader's defaults, and each rule it keeps. -/
-def setupTests : List (String × Bool) :=
+def setupTests : IO (List (String × Bool)) := pure <|
   [ ("payments setup: with only the required variables set, the shop charges in usd at Stripe's API as shop",
       match setupOf required with
       | .ok s => s.config.currency.val == "usd" && s.config.name == appName
@@ -229,7 +229,7 @@ def setupTests : List (String × Bool) :=
 /-! ## What is not enqueued, and what each cause is answered -/
 
 /-- The transaction's aborts, and their answers. -/
-def enqueueErrorTests : List (String × Bool) :=
+def enqueueErrorTests : IO (List (String × Bool)) := pure <|
   let order : OrderId := ⟨5, by decide⟩
   let ran {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) :=
     t.run {} (fun _ => 0) 0 db
@@ -517,18 +517,22 @@ def opsTests : IO (List (String × Bool)) := do
     finally Lanes.block stripe.stop
   finally IO.FS.removeDirAll dir
 
+/-- Whether the migrations make the tables `ShopDb` declares. -/
+def migrationTests : IO (List (String × Bool)) :=
+  pure [("payments: the migrations make the declared tables",
+    Lanes.Testing.migrationsDeclare migrations ShopDb.schema)]
+
 /-- `lake test` (`-- --large` searches the larger scenarios too): the proofs built, then the
-tests, then the model checks. -/
+tests, then the model checks (D7), each when its turn comes. -/
 def main (args : List String) : IO UInt32 := do
-  let proofs ← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked"
-    ["Proofs.Axioms", "Proofs.Checked"]
-  let served := (← parity) ++ (← opsTests) ++ (← live)
-  let scenarios := if args.contains "--large" then Shop.ServiceTests.small ++ Shop.ServiceTests.large
+  let large := args.contains "--large"
+  let scenarios := if large then Shop.ServiceTests.small ++ Shop.ServiceTests.large
     else Shop.ServiceTests.small
-  Lanes.Testing.report args <|
-    [proofs] ++ Lanes.Testing.Result.tests (webTests ++ classifyTests ++ setupTests ++ enqueueErrorTests
-      ++ [("payments: the migrations make the declared tables",
-        Lanes.Testing.migrationsDeclare migrations ShopDb.schema)] ++ served)
-    ++ Shop.ServiceTests.results scenarios
-    ++ [Shop.ServiceTests.dst (if args.contains "--large" then 500 else 120)]
-    ++ Shop.ExpiryTests.results
+  Lanes.Testing.run args
+    [ .build "the proofs, their axiom gate, and the theorems applied to the runs checked"
+        ["Proofs.Axioms", "Proofs.Checked"],
+      .tests [webTests, classifyTests, setupTests, enqueueErrorTests, migrationTests, parity,
+        opsTests, live],
+      .results (Shop.ServiceTests.results scenarios),
+      .checks [Shop.ServiceTests.dst (if large then 500 else 120)],
+      .results Shop.ExpiryTests.results ]

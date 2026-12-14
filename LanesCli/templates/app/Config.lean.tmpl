@@ -12,13 +12,15 @@ namespace {{Name}}
 
 open Lanes
 
-/-- How high the count goes: below `2 ^ 63`, so a count under the limit has a next one that an
-`Int64` column holds, and an increment never wraps. -/
-abbrev Limit := Fin (2 ^ 63)
+/-- How high the count goes: an `Int64` from zero, as a count is, so that the two compare directly
+and a count below the limit has a next one that does not wrap. -/
+abbrev Limit := { n : Int64 // 0 ≤ n }
 
 /-- A limit is read as a whole number below `2 ^ 63`; any other text is refused at start. -/
 instance : Environment.Value Limit :=
-  .refine (fun s => s.toNat?.bind fun n => if h : n < 2 ^ 63 then some ⟨n, h⟩ else none)
+  .refine (fun s => s.toNat?.bind fun n =>
+      if h : n < 2 ^ 63 then some ⟨.ofNat n, Int64.le_iff_toInt_le.mpr (by
+        rw [Int64.toInt_ofNat_of_lt h]; simp)⟩ else none)
     (toString ·.val) "a whole number below 2^63"
 
 /-- What the domain is configured with. -/
@@ -36,7 +38,7 @@ has a store whose table `/_lanes/live` watches, so it reads `DATABASE_URL` and `
 (`App.Uses.live`); `App.run` refuses to start when that is not what its `App.Config` uses. -/
 def setup : Reader Setup := do
   let env ← App.envReader .live
-  let limit ← get "{{NAME}}_LIMIT" (1000 : Limit)
+  let limit ← get "{{NAME}}_LIMIT" (⟨1000, by decide⟩ : Limit)
     (doc := "The most the count reaches: an increment at it is refused.")
   return { env, config := { limit } }
 

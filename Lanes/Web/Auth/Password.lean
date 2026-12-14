@@ -19,6 +19,11 @@ mixed via Argon2id's `secret` parameter (empty pepper matches standard unpeppere
 A new hash has a salt of 16 random bytes (`Password.hash`). Verifying needs the stored hash, so
 it is done where both it and the password are, outside any step: an adapter's handler, or a
 request's own task.
+
+Use it for stored passwords: `Password.hash` with a fresh salt at sign-up (`HandlerM.randomBytes`,
+`HandlerM.compute`), `Password.verify` at sign-in, storing again when it answers `Verdict.rehash`.
+Instead of: a password hashed with a fast digest, a hash without its cost and salt, or a comparison
+of hashes that is not constant time.
 -/
 
 @[expose] public section

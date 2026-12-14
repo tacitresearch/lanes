@@ -11,7 +11,7 @@ open Lanes Lanes.Check Counter
 
 /-- `Counter.within_served` is of the runs the model check searches: its requests are tasks of
 the router's. -/
-example : (Service.model checked).toSpec.Invariant fun s => Within config s.db :=
+example : (Service.model checked).toSpec.Invariant fun s => Within config.limit s.db :=
   within_served config testOrigin checked rfl fun _ => ⟨_, _, rfl⟩
 
 end Counter.ServiceTests

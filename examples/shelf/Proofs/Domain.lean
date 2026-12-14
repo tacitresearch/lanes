@@ -54,9 +54,9 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
 
 /-- **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits,
 answers `full`, and leaves the database as it was. -/
-theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
-    (hfull : config.maxFiles ≤ db.uploads.size) :
-    (begin config who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
+theorem begin_full (maxFiles : MaxFiles) (who : Member) {m : Moment} {db : ShelfDb}
+    (hfull : maxFiles ≤ db.uploads.size) :
+    (begin maxFiles who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
   unfold begin count
   db_wp
   exact fun h => absurd (by simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using hfull) h
@@ -66,9 +66,9 @@ theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
 that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that
 upload pending, leaving every other upload and the sign-in states as they were; or it aborts
 because the id drawn is taken. -/
-theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
-    (hroom : db.uploads.size < config.maxFiles) :
-    (begin config who).wpResult (fun a db' =>
+theorem begin_stores (maxFiles : MaxFiles) (who : Member) {m : Moment} {db : ShelfDb}
+    (hroom : db.uploads.size < maxFiles) :
+    (begin maxFiles who).wpResult (fun a db' =>
       ∃ id, a = .form id ∧ (∀ k u, db.uploads.get k = some u → u.id ≠ id) ∧
         db'.uploads.get (who, id) =
           some { owner := who, id, state := .pending, begun_ms := Int64.ofNat m.now_ms } ∧

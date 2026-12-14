@@ -12,6 +12,14 @@ Typed routes. A `Route α` is one description of a URL shape that both prints li
 requests, so the two cannot drift apart: `Route.match?_link` proves a link printed by a route is
 matched by that route, with the value it was printed from. Views take their links from routes,
 so a link to a route that does not exist does not compile.
+
+Use it for every URL an application serves or prints: declare each route once
+(`Route.get`, `Route.post` and the rest over a `Path`: `Path.root`, `Path.seg`, `Path.slug`,
+`Path.nat`, `Path.int64`, `Path.refine` for a refined id, `Path.map` to name several captures),
+add query parameters with `Route.params`, and take links from `Route.link`, forms from the `Form`
+component, redirects from `Response.redirectFor`, and test requests from `Route.request` and
+`Route.formRequest` (`Lanes.Testing.Route`). Instead of: path strings, `s!"/posts/{id}"`, or
+splitting `request.path` in a handler (`docs/ROUTES.md`).
 -/
 
 @[expose] public section
@@ -414,7 +422,8 @@ set_option linter.unusedVariables false in
 `OrderId`. A segment `of?` refuses (`-1`) matches no route, so it is answered `404` as any unknown
 path is, before a handler runs. `of?` and `val` agree (`back`, `forth`): a link reads back as its
 value (`Path.sound`), and a `β` has one URL (`refine_parse_eq_some`). Where every capture is a `β`,
-`Path.map` is the one to use. -/
+`Path.map` is the one to use. Use it instead of a capture read as an `Int64` or text and checked in
+the handler. -/
 def refine {α β : Type} (of? : α → Option β) (val : β → α) (p : Path α)
     (back : ∀ b, of? (val b) = some b) (forth : ∀ a b, of? a = some b → val b = a) : Path β where
   print b := p.print (val b)

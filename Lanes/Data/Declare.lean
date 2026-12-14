@@ -28,6 +28,11 @@ them, as `import Lanes` does.
 
 A deriving handler needs `Lean.Elab`, which an application must not link, and a macro sees only
 syntax: so the declaration is written inside the command, which reads the fields from it.
+
+Use it for every type an application stores, sends as JSON or names in a route: a row type with its
+`table` line (`docs/SCHEMA.md`), a sum type of commands or errors, a request or reply body. Instead
+of: `ToJson`/`FromJson` instances, a row codec or a `BEq` written by hand, or `Json.mkObj` in a
+handler.
 -/
 
 @[expose] public section

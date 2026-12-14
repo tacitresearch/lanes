@@ -8,7 +8,22 @@ public import Lanes.Db.Basic
 public import Lanes.Db.Ddl
 public import Lanes.Db.MigrationText
 
-/-! A migration as a step on the rows that exist: typed `MigrationOp` AST compiling to PostgreSQL SQL, SQLite SQL, and pure Lean `Sql.State` transitions, plus `Migration.Keeps` and `Migration.plan`. -/
+/-!
+# Migrations
+
+A migration as a step on the rows that exist: typed `MigrationOp` AST compiling to PostgreSQL SQL,
+SQLite SQL, and pure Lean `Sql.State` transitions, plus `Migration.Keeps` and `Migration.plan`.
+
+Use it for an application's list of migrations, which the store applies at start, refusing to
+start when one that ran has changed (`Migration.plan`, `docs/DEPLOY.md`): pin the
+first tables with `Migration.ofOps` and literal tables, and add each later change as a new
+migration after it (`Migration.addColumn`, or `ofOps` with its operations). A test checks that
+the list makes the schema the code declares (`Testing.migrationsDeclare`), and
+`Migration.Keeps` states what a migration keeps true of the rows, for a proof. Instead of: SQL
+files written by hand, or `Migration.ofSchema` for a migration that is applied, which changes
+whenever the schema does (`docs/SCHEMA.md`). `Migration.ofRawSql` is the escape hatch for what
+no `MigrationOp` says.
+-/
 
 @[expose] public section
 
