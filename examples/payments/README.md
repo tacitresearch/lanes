@@ -95,7 +95,7 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   `Shop.pruneTasks`, and the pure `Shop.writes` (`App.Writes`). `Config.create` builds the
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
+- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.decodeJson`,
   and saying each outcome by one table (`Web.Said`), which the CLI prints too: `409` on
   `Idempotency-Key` payload mismatch and on a charge taken, and `422` for a job too large to
   queue, which an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw

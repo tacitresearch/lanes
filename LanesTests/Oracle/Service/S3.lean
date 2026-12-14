@@ -189,7 +189,7 @@ def oracle : Oracle where
   name := "s3"
   reference := "moto"
   envVar := "LANES_MOTO"
-  live := run
+  live spec := hostPort "LANES_MOTO" spec run
   replay := replay
 
 end LanesTests.Oracle.Service.S3

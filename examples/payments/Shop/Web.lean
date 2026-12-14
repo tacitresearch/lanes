@@ -70,8 +70,9 @@ def error : ShopError → Said
   | .jobTooLarge => .refused 422 "the job is too large to queue"
 
 /-- A store call's answer, said by `say`, or its domain abort. A store fault never reaches it:
-the endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with
-the sub-router's `formatError`, and the CLI says so itself. -/
+the endpoint answers `503` (the request changed nothing) or `504` (it may have taken effect, an
+earlier step's commit or outside call included) with the sub-router's `formatError`, and the CLI
+says so itself. -/
 def outcome {α : Type} (say : α → Said) : Except ShopError α → Said
   | .ok a => say a
   | .error e => error e
@@ -85,9 +86,14 @@ end Said
 private def placeMsg : String :=
   "an Idempotency-Key, and a JSON body of an order not negative and an amount above zero"
 
+/-- The key and order of a place request, or the answer that refuses it. Its refusals come before
+any store call and are not `Said`'s: a body not declared JSON is `415` (`JsonRefusal`), anything
+else missing or malformed `400`. -/
 def placeParams (r : Request) : Except Response (String × OrderId × Amount) := do
   let key ← (r.header? "idempotency-key").elim (.error (Response.jsonError placeMsg 400)) .ok
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (Response.jsonError placeMsg 400)) .ok
+  let body ← (r.decodeJson (α := PlaceOrderBody)).mapError fun
+    | .unsupportedMediaType => Response.jsonError JsonRefusal.unsupportedMediaType.message 415
+    | .malformed => Response.jsonError placeMsg 400
   return (key, body.order, body.amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
