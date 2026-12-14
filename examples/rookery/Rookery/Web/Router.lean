@@ -77,9 +77,6 @@ def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
 def viewer (me : (Access.required (U := BrowserUser)).Cap) : Viewer :=
   { csrf := me.csrfToken, name := me.user.name.val }
 
-def renderTimelineFragment (s : Settings) (viewer : Viewer) : Option (List Post) → Http.Response
-  | some posts => fragment (Feed posts (some viewer))
-  | none => sessionGone s
 
 /-- Where the next page of a feed starts: the time and number of the last post shown. -/
 lanes_data structure NextCursor where
@@ -93,11 +90,27 @@ lanes_data structure FeedPage where
   next_cursor : Option NextCursor := none
   deriving ToJson, FromJson
 
-/-- A page of `posts`, with where the next starts when the page is full (as `olderLink` links it). -/
+/-- Where the page after a full page of `posts` starts: the time and number of its last post. -/
+def olderCursor (config : Config) (posts : List Post) : Option TimelineCursor :=
+  if posts.length < config.timelineMax then none
+  else posts.getLast?.map fun q => { posted_s := q.posted_s, id := q.id }
+
+/-- A page of `posts`, with where the next starts when the page is full (`olderCursor`). -/
 def feedJson (config : Config) (posts : List Post) : Http.Response :=
-  let next := if posts.length < config.timelineMax then none
-    else posts.getLast?.map fun q => ⟨q.posted_s, q.id⟩
+  let next := (olderCursor config posts).map fun c => ⟨c.posted_s, c.id⟩
   Http.Response.ofJson { posts, next_cursor := next : FeedPage }
+
+/-- The link to the home timeline's page after a full page of `posts`. -/
+def olderHome (config : Config) (posts : List Post) : Option String :=
+  (olderCursor config posts).map fun c => Routes.home.linkWithParams () (some c)
+
+/-- A page of the timeline as `GET /timeline` answers it, or the log-in page when its session
+ended. Its older link goes to the home page's next page (`olderHome`), a whole page, not to the
+fragment. -/
+def renderTimelineFragment (config : Config) (s : Settings) (viewer : Viewer) :
+    Option (List Post) → Http.Response
+  | some posts => fragment (TimelineFeed posts viewer (olderHome config posts))
+  | none => sessionGone s
 
 def jsonOk (fields : List (String × Json)) (status : Nat := 200) : Http.Response :=
   Http.Response.json (Json.mkObj fields).compress status
@@ -199,7 +212,8 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     HandlerM.live r.request
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
       fun res => res |> orAnswer fun
-      | (some posts, live) => return page (HomePage me.csrfToken me.user.name posts live r.flash)
+      | (some posts, live) =>
+        return page (HomePage me.csrfToken me.user.name posts live r.flash (olderHome r.env.config posts))
       | (none, _) =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
           (cookie r.env.settings "")
@@ -232,27 +246,25 @@ def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
       | some reply => return encodeActPrg r reply
       | none => return sessionGone r.env.settings
 
-def olderLink (config : Config) (whom : Slug) (posts : List Post) : Option String :=
-  if posts.length < config.timelineMax then none
-  else posts.getLast?.map fun q =>
-    Routes.profile.linkWithParams whom (some { posted_s := q.posted_s, id := q.id })
-
 def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   let who : Option Viewer := r.me.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
   match Name.ofString? r.captures.text with
-  | none => return page (ProfilePage r.captures [] who) 404
+  | none => return page (NoAccountPage r.captures who) 404
   | some name =>
     (← HandlerM.query (DbM.both (profileQuery r.env.config name.val r.params)
-        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun ((_, posts), row) =>
-      let change : FollowChange := if row.isSome then .unfollow else .follow
-      return page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts))
+        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun
+      | ((none, _), _) => return page (NoAccountPage r.captures who) 404
+      | ((some _, posts), row) =>
+        let change : FollowChange := if row.isSome then .unfollow else .follow
+        return page (ProfilePage r.captures posts who change ((olderCursor r.env.config posts).map fun c =>
+          Routes.profile.linkWithParams r.captures (some c)))
 
 def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   (← HandlerM.query
     (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
-    orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
+    orAnswer fun res => return renderTimelineFragment r.env.config r.env.settings (viewer r.me) res
 
 def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
@@ -314,7 +326,8 @@ def apiProfileHandle (r : BotIn Slug (Option TimelineCursor) .anon) :
   | none => return Http.Response.jsonError "no such account" 404
   | some name =>
     match ← HandlerM.query (profileQuery r.env.config name.val r.params) with
-    | .ok (_, posts) => return feedJson r.env.config posts
+    | .ok (none, _) => return Http.Response.jsonError "no such account" 404
+    | .ok (some _, posts) => return feedJson r.env.config posts
     | .error e => return encodeApiError e
 
 def apiSubRouter (config : Config) (s : Settings) :
