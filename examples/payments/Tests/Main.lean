@@ -152,6 +152,35 @@ def classifyTests : List (String × Bool) :=
               == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
             && otherShop.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == none) ]
 
+/-! ## What the shop is started with (`Shop.setup`) -/
+
+/-- What `setup` reads of the two required secrets and `extra`. -/
+def setupOf (extra : Environment.Vars := []) : Except (List String) Setup :=
+  (Environment.read setup (extra ++
+    [("STRIPE_SECRET_KEY", "sk_test_key"), ("STRIPE_WEBHOOK_SECRET", "whsec_secret")])).mapError
+    (·.map (·.render))
+
+/-- The reader's defaults, and each rule it keeps. -/
+def setupTests : List (String × Bool) :=
+  [ ("payments setup: with only the secrets set, the shop charges in usd at Stripe's API as shop",
+      match setupOf with
+      | .ok s => s.currency.val == "usd" && s.name == appName && s.stripe.host == "api.stripe.com"
+          && (Serve.config s).webhookSecret.reveal == "whsec_secret"
+      | .error _ => false),
+    ("payments setup: STRIPE_URL names where the client calls",
+      match setupOf [("STRIPE_URL", "http://127.0.0.1:12111")] with
+      | .ok s => s.stripe.host == "127.0.0.1" && s.stripe.port == 12111 && s.stripe.scheme == .http
+      | .error _ => false),
+    ("payments setup: a STRIPE_URL that is no origin is refused",
+      (setupOf [("STRIPE_URL", "https://api.stripe.com/v1")]).toOption.isNone),
+    ("payments setup: a currency not three lower-case letters is refused",
+      (setupOf [("SHOP_CURRENCY", "USD")]).toOption.isNone),
+    ("payments setup: a name with a colon is refused", (setupOf [("STRIPE_NAME", "a:b")]).toOption.isNone),
+    ("payments setup: a webhook secret the same as the account's key is refused without either being shown",
+      match Environment.read setup [("STRIPE_SECRET_KEY", "same"), ("STRIPE_WEBHOOK_SECRET", "same")] with
+      | .error ps => ps.map (·.render) == ["STRIPE_WEBHOOK_SECRET: the same as STRIPE_SECRET_KEY: they must differ"]
+      | .ok _ => false) ]
+
 /-! ## What is not enqueued, and what each cause is answered -/
 
 /-- The transaction's aborts, and their answers. -/
@@ -459,6 +488,6 @@ def main (args : List String) : IO UInt32 := do
   else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
     ++ Shop.ExpiryTests.results
     ++ [← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"]]
-    ++ Lanes.Testing.Result.tests (webTests ++ classifyTests ++ enqueueErrorTests
+    ++ Lanes.Testing.Result.tests (webTests ++ classifyTests ++ setupTests ++ enqueueErrorTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)]
       ++ (← parity) ++ (← opsTests) ++ (← live)))

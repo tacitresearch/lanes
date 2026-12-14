@@ -13,7 +13,7 @@ my-app/
 │   ├── Domain.lean       # QueryM queries, TxnM transactions, Cmd, cmdHandler, App.Writes
 │   ├── Web.lean          # routes, views, the router
 │   └── Model.lean        # the application as Check.Service.model runs it
-├── Main.lean             # environment and flags → App.run with the database drivers
+├── Main.lean             # Environment.load → App.Config → App.run, with the database drivers
 ├── assets/               # stylesheets and scripts, embedded with include_str
 ├── Proofs/
 │   ├── Domain.lean       # the theorems
@@ -29,7 +29,7 @@ This is what `lake exe lanes new` writes (`examples/counter`).
 
 | Slot | Holds | May import |
 | --- | --- | --- |
-| `Config` | a typed configuration read once at start | `Config` |
+| `Config` | what the application is started with (`Setup`) and its `Environment.Reader` (`Shop/Config.lean`) | `Config` |
 | `Schema` | `lanes_data` tables and schema; refined types they hold (`Chat.Line`) | `Config`, `Schema`, `Services` |
 | `Migrations` | the `Db.Migration`s | `Schema` |
 | `Services` | clients of outside services (`Shop/Services/Stripe.lean`) | `Config`, `Schema`, `Services` |
@@ -69,7 +69,7 @@ imports the tests.
 | `chat` | `Chat/{Schema,Migrations,Domain,Web,Model}.lean` | `Domain`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
 | `shelf` | `Shelf/{Schema,Migrations,Domain,Web,Serve}.lean` | `Domain`, `Axioms` | `Main` |
 | `site` | `Site/{Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Domain`, `Axioms` | `Main` |
-| `payments` | `Shop/{Schema,Migrations,Domain,Jobs,Web,Serve}.lean`, `Shop/Services/Stripe.lean`, `Shop/Model/{Stripe,Expiry,Service}.lean` | `Invariants`, `Stripe`, `Charged`, `Service`, `Leases`, `Spec`, `Expiry`, `Domain`, `Checked`, `Axioms` | `Main`, `Setup`, `Service`, `Expiry`, `Fakes/Stripe` |
+| `payments` | `Shop/{Config,Schema,Migrations,Domain,Jobs,Web,Serve}.lean`, `Shop/Services/Stripe.lean`, `Shop/Model/{Stripe,Expiry,Service}.lean` | `Invariants`, `Stripe`, `Charged`, `Service`, `Leases`, `Writes`, `Expiry`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Setup`, `Service`, `Expiry`, `Fakes/Stripe` |
 | `rookery` | `Rookery/{Schema,Migrations,Model,Serve}.lean`, `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean`, `Rookery/Web/{Auth,Views,Router}.lean` | `Invariants`, `Steps`, `Domain`, `Commits`, `Fresh`, `Web`, `Service`, `Axioms` | `Main`, `Model`, `Web`, `Service`, `Live` |
 
 A file that grows is split inside its slot: `Rookery/Domain.lean` imports `Rookery/Domain/*.lean`.
