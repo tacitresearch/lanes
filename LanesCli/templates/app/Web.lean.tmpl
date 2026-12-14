@@ -49,12 +49,6 @@ def Page (body : Html) (live : Option Http.LiveToken := none) : Html :=
     </body>
   </html>
 
-/-- What an increment answers: the count it reached, or the count at the limit with why. -/
-def incrementView : Except {{Name}}Error Count → Html × Nat
-  | .ok c => ({{Name}}View c.value, 200)
-  | .error (.outOfBounds cur lim) =>
-    ({{Name}}View cur (some s!"The {{name}} is at its limit ({lim})."), 422)
-
 /-- The count, read live, rendered by `render` with the token to watch it by. -/
 def serveCount (render : Html → Option Http.LiveToken → Http.Response) :
     Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
@@ -67,14 +61,18 @@ def home : Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
 def count : Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
   serveCount fun view _ => .html view.render
 
-/-- Add one: to htmx, the count it reached; a form posted without htmx is sent back to the page
-(`303`), so reloading it does not post again. At the limit both are answered why (`422`). -/
+/-- Add one: to htmx, the count it reached; a form posted without htmx goes back to the page
+(`303`), so reloading it does not post again. At the limit both are answered `422` with why, the
+count read live as `home` reads it, so a page without htmx keeps its live region. -/
 def increment (request : Http.Request) : Http.HandlerM {{Name}}Db {{Name}}Error Cmd Http.Response := do
-  match ← Http.HandlerM.cmd Cmd.increment, request.isHtmx with
-  | .ok _, false => return Http.Response.redirect (Routes.home.link ())
-  | result, _ =>
-    let (view, status) := incrementView result
-    return Http.Response.view request (Page ·) view status
+  match ← Http.HandlerM.cmd Cmd.increment with
+  | .ok c =>
+    if request.isHtmx then return Http.Response.view request (Page ·) ({{Name}}View c.value)
+    else return Http.Response.redirectFor request Routes.home ()
+  | .error (.outOfBounds _ lim) =>
+    Http.HandlerM.liveTotal readCount (Routes.count.link ()) fun c tok? =>
+      return Http.Response.view request (Page · tok?)
+        ({{Name}}View c.value (some s!"The {{name}} is at its limit ({lim}).")) 422
 
 abbrev Router :=
   Http.Router {{Name}}Db {{Name}}Error Cmd

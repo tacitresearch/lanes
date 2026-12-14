@@ -136,11 +136,12 @@ def Response.hxRedirect {α β : Type} (r : Response) (route : Route α β) (a :
   r.withHeader "hx-redirect" (route.link a)
 
 /-- Redirect to `location`: sends `HX-Redirect` (`200`) for htmx requests and a standard redirect
-(`303` by default) for full browser navigations. -/
+(`303` by default) for full browser navigations, each with `Vary: HX-Request`, since which one is
+sent depends on that header, as `Response.view`'s answers do. -/
 def Response.redirectPathFor (request : Request) (location : String) (status : Nat := 303) :
     Response :=
-  if request.isHtmx then (Response.empty 200).withHeader "hx-redirect" location
-  else Response.redirect location status
+  (if request.isHtmx then (Response.empty 200).withHeader "hx-redirect" location
+   else Response.redirect location status).withHeader "vary" "HX-Request"
 
 /-- Redirect to a typed `route`: sends `HX-Redirect` for htmx requests and `303` otherwise. -/
 def Response.redirectFor {α β : Type} (request : Request) (route : Route α β) (a : α)

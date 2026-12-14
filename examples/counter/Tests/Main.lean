@@ -83,11 +83,12 @@ def loopback : List (String × Bool) :=
   let (lb7, r2) := lb6.send {
     method := .post, path := ["increment"]
     headers := [("origin", origin)] }
+  let (_, afterForm) := lb7.send { method := .get, path := ["count"] }
   let (lb8, r3) := lb7.send {
     method := .post, path := ["increment"]
     headers := [("origin", origin)] }
   let (lb9, frag) := lb8.send { method := .get, path := ["count"] }
-  let (_, htmxFull) := lb8.send {
+  let (_, htmxAtLimit) := lb8.send {
     method := .post, path := ["increment"]
     headers := [("hx-request", "true"), ("origin", origin)] }
   let (lb10, htmx) := lb9.send { method := .get, path := ["_lanes", "htmx.js"] }
@@ -109,12 +110,13 @@ def loopback : List (String × Bool) :=
         && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
     ("counter: POST /increment renders the htmx fragment, and sends a form post back to the page (303)",
       r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
-        && r2.status == 303 && r2.header? "location" == some "/"),
+        && r2.status == 303 && r2.header? "location" == some "/"
+        && r2.header? "vary" == some "HX-Request" && shows (text afterForm) "Count: 2"),
     ("counter: third increment aborts cleanly with 422, the page saying why, and GET /count stays at 2",
       r3.status == 422 && shows (text r3) "at its limit" && shows (text r3) "<!DOCTYPE html>"
         && frag.status == 200 && shows (text frag) "Count: 2"
-        && htmxFull.status == 422 && shows (text htmxFull) "at its limit"
-        && !shows (text htmxFull) "<!DOCTYPE html>"),
+        && htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit"
+        && !shows (text htmxAtLimit) "<!DOCTYPE html>"),
     ("counter: unknown route returns 404", missing.status == 404) ]
 
 /-! ## Live HTTP helpers -/
@@ -260,12 +262,13 @@ def inMemory : IO (List (String × Bool)) := do
       memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
         && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2
         && appRunBadPortNoStore == 2),
-    ("counter: memory Site.serve increments to 2 and aborts third with 422",
-      r1.status == 200 && r2.status == 303 && r3.status == 422 && shows (text counted) "Count: 2"),
+    ("counter: memory Site.serve increments to 2 and aborts third with 422, its page live",
+      r1.status == 200 && r2.status == 303 && r3.status == 422 && shows (text counted) "Count: 2"
+        && shows (text r3) "data-lanes-token="),
     ("counter: live region survives HX innerHTML increment swap and pushes to second tab",
       liveSurvivesSwap),
-    ("counter: memory /metrics counts store calls",
-      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+    ("counter: memory /metrics counts store calls (two increments, and the count read with the third, at the limit)",
+      shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"
         && shows (text metrics) "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
     ("counter: memory refuses a table differing from the declared schema", refused),
     ("counter: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
@@ -424,7 +427,7 @@ def onPostgres : IO (List (String × Bool)) :=
       ("counter: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
         inc2.status == 303 && inc3.status == 422 && shows (text inc3) "at its limit"),
       ("counter: /metrics counts PostgreSQL store calls",
-        shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
+        shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"
           && shows metricsText "lanes_store_calls_ended_total{kind=\"count\",outcome=\"committed\"} 1\n"),
       ("counter: PostgreSQL refuses to start on a table differing from CounterDb.schema",
         !driftErrs.isEmpty),
