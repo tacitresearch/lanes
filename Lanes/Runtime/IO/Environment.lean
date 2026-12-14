@@ -31,10 +31,11 @@ structure DotenvFile where
 def exampleFlag : String := "--env-example"
 
 /-- At most `limit + 1` bytes of `handle`, so that a larger file is known to be larger without
-being read whole. -/
+being read whole. A short read is read on from, to the end. -/
 def readAtMost (handle : IO.FS.Handle) (limit : Nat) : IO ByteArray := do
   let mut bytes := ByteArray.empty
-  for _ in [0:limit / 4096 + 2] do
+  -- Each turn reads a byte or more, or ends: `limit + 2` turns reach the end or the bound.
+  for _ in [0:limit + 2] do
     if bytes.size > limit then break
     let chunk ← handle.read (min 4096 (limit + 1 - bytes.size)).toUSize
     if chunk.isEmpty then break
@@ -43,14 +44,19 @@ def readAtMost (handle : IO.FS.Handle) (limit : Nat) : IO ByteArray := do
 
 /-- The variables of the file at `path`, none when there is none, or why it is refused, which
 shows no value. Only a regular file is read, and no more of it than `limits.fileBytes` and a byte,
-so a device or a pipe named `.env` is refused rather than read without end. -/
+so a device or a pipe named `.env` is refused rather than read without end. A file that cannot be
+read (its mode, a race) is refused with the system's reason. -/
 def readDotenv (path : System.FilePath) (limits : Dotenv.Limits) : IO (Except String (Option Vars)) := do
   unless ← path.pathExists do return .ok none
-  unless (← path.metadata).type == .file do return .error s!"{path}: not a regular file"
-  let bytes ← IO.FS.withFile path .read fun handle => readAtMost handle limits.fileBytes
-  match Dotenv.parse bytes limits with
-  | .ok vars => return .ok (some vars)
-  | .error e => return .error (e.render path.toString)
+  let read : IO (Except String (Option Vars)) := do
+    unless (← path.metadata).type == .file do return .error s!"{path}: not a regular file"
+    let bytes ← IO.FS.withFile path .read fun handle => readAtMost handle limits.fileBytes
+    match Dotenv.parse bytes limits with
+    | .ok vars => return .ok (some vars)
+    | .error e => return .error (e.render path.toString)
+  match ← read.toBaseIO with
+  | .ok result => return result
+  | .error e => return .error s!"{path}: {e}"
 
 /-- The variables of `names` the process's environment sets, read once, for a pure reader of
 `Vars` such as `SigV4.credentialsOf?`. The `.env` file is not read. -/

@@ -698,6 +698,9 @@ def envExampleFindings (root : System.FilePath) (dir name : String) (analysis : 
   let child ← IO.Process.spawn
     { cmd := (← IO.FS.realPath binary).toString, args := #["--env-example"], cwd := some (root / dir)
       stdin := .null, stdout := .piped, stderr := .piped }
+  -- Its output is read as it is written, so that a full pipe does not stop it.
+  let out ← IO.asTask child.stdout.readToEnd
+  let err ← IO.asTask child.stderr.readToEnd
   let mut exited : Option UInt32 := none
   for _ in [0:200] do
     exited ← child.tryWait
@@ -705,11 +708,12 @@ def envExampleFindings (root : System.FilePath) (dir name : String) (analysis : 
     IO.sleep 50
   let some code := exited
     | child.kill
+      discard child.wait
       return [finding s!"`{exe} --env-example` did not end in 10 s: `main` reads its arguments \
         before `Environment.load`"]
-  let out ← child.stdout.readToEnd
+  let out ← IO.ofExcept out.get
   if code != 0 then
-    return [finding s!"`{exe} --env-example` ended with {code}: {← child.stderr.readToEnd}"]
+    return [finding s!"`{exe} --env-example` ended with {code}: {← IO.ofExcept err.get}"]
   return (Receipt.envExampleHint exe committed out).map finding |>.toList
 
 /-- The gate on the application in `dir`. -/

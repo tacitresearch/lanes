@@ -616,7 +616,7 @@ Assumed of every C file (`native/`):
 
 ### Reading the environment
 
-`Lanes/Runtime/IO/Environment.lean`, 97 lines
+`Lanes/Runtime/IO/Environment.lean`, 103 lines
 
 - **Assumed:** `IO.getEnv` gives the value the process was started with. Nothing sets a
   variable while it reads. `IO.FS.Handle.read` gives the `.env` file's bytes; a file that grows
