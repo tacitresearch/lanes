@@ -70,10 +70,6 @@ class Dev:
             fail(f"no line matched {waiting_for!r} within the time given", self.lines)
         if line is not None:
             self.lines.append(line)
-            # The first build of an application writes `lake-manifest.json`, which is watched:
-            # `lanes dev` builds once all the same.
-            if line == "lanes dev: lake-manifest.json changed":
-                fail("the build's own write of lake-manifest.json started another build", self.lines)
         return line
 
     def until(self, pattern, seconds):
@@ -92,6 +88,21 @@ class Dev:
         deadline = time.monotonic() + seconds
         while self.next(deadline - time.monotonic(), "the end of the output") is not None:
             pass
+
+    def quiet(self, seconds):
+        """Wait `seconds`, through which nothing is built: with no change, `lanes dev` builds
+        nothing more, though the first build wrote `lake-manifest.json`, which is watched."""
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                line = self.seen.get(timeout=left)
+            except queue.Empty:
+                return
+            if line is None:
+                fail("`lanes dev` ended while nothing changed", self.lines)
+            self.lines.append(line)
+            if line.startswith("lanes dev: building") or line.endswith(" changed"):
+                fail("`lanes dev` built again with no change", self.lines)
 
     def serving(self, port, seconds):
         pid = int(self.until(STARTED.pattern, seconds).group(1))
@@ -116,9 +127,15 @@ def main():
     main_lean = os.path.join(app, "Main.lean")
     with open(main_lean) as f:
         source = f.read()
+    # As at the first `lanes dev` of an application `lanes new` made: no manifest, which its build
+    # then writes.
+    manifest = os.path.join(app, "lake-manifest.json")
+    if os.path.exists(manifest):
+        os.remove(manifest)
     dev = Dev([lanes, "dev", "--", port], app)
     try:
         first = dev.serving(port, 900)
+        dev.quiet(3)
         # A change of time alone: Lake has nothing to rebuild, and `lanes dev` starts it again.
         os.utime(main_lean)
         dev.until(r"^lanes dev: Main\.lean changed$", 10)

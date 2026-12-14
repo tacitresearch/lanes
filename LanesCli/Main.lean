@@ -113,7 +113,8 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln s!"lanes dev: ./lakefile.toml declares no executable `{exe}` (it declares \
           {", ".intercalate (exes.map (s!"`{·}`"))}); give one with --exe"
         return 1
-    Dev.run {} "." exe cfg.appArgs
+    -- `lake exe` sets `LAKE` in the environment of what it runs.
+    Dev.run {} "." exe cfg.appArgs (underLake := (← IO.getEnv "LAKE").isSome)
   | .ok (.check false) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }
     return (← child.wait)

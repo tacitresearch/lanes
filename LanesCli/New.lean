@@ -139,10 +139,17 @@ def keyString? (line : String) : Option (String × String) := do
   guard (!key.isEmpty && after.all blank)
   return (key, value)
 
-/-- The header of a line that starts a table, without its blanks or comment (`[[lean_exe]]`). -/
+/-- The header of a line that is a table's, `[name]` or `[[name]]`, without its blanks or comment
+(`[[lean_exe]]`); a line of an array that starts with `[` is none. -/
 def header? (line : String) : Option String :=
   let chars := ((uncomment line).toList.filter (!blank ·))
-  if chars.head? == some '[' then some (String.ofList chars) else none
+  let name := chars.filter (· != '[') |>.filter (· != ']')
+  let brackets := chars.length - name.length
+  let opens := chars.takeWhile (· == '[') |>.length
+  if (opens == 1 || opens == 2) && brackets == 2 * opens && chars.drop (chars.length - opens) == List.replicate opens ']'
+      && !name.isEmpty && name.all (fun c => c.isAlphanum || c == '_' || c == '-' || c == '.') then
+    some (String.ofList chars)
+  else none
 
 /-- Each table of a lakefile, by its header (`""` for the keys before the first), with the keys
 in it that have string values, in order. -/

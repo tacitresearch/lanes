@@ -111,7 +111,8 @@ def tests : List (String × Bool) :=
         && New.packageName "# name = \"no\"\nversion = \"0.1.0\"\n[[lean_exe]]\nname = \"x\"\n" == none
         && New.packageName "name = 'a=b'\n" == some "a=b"
         && New.packageName "name = \"bad\" trailing\n" == none
-        && New.packageName "name = \"\"\"x\"\"\"\n" == none),
+        && New.packageName "name = \"\"\"x\"\"\"\n" == none
+        && New.packageName "moreLeanArgs = [\n  [\"-D\", \"x\"],\n]\nname = \"demo\"\n" == some "demo"),
     ("lanes dev: the build's own write of lake-manifest.json is no change, and any other file's is",
       let before := [("Main.lean", 1), ("lakefile.toml", 1)]
       let after := [("Main.lean", 2), ("lake-manifest.json", 5), ("lakefile.toml", 1)]

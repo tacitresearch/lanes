@@ -33,8 +33,8 @@ it does. The loop (`run`) only looks, sleeps, builds and starts.
 - **The walk** enters no directory whose name starts with `.` and no link to a directory, and stops
   past `Config.filesMax` entries or `Config.depthMax` levels, saying which; nothing is served then.
 - **Stopping** sends the application SIGTERM, lets it drain for `Config.stopMs`, then kills it.
-  SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0. So does the exit of the
-  process that started it (`watchParent`): `lake exe lanes dev` passes no signal on.
+  SIGINT and SIGTERM stop the application and `lanes dev`, which exits 0. Under `lake exe`, which
+  passes no signal on, so does the exit of `lake` (`watchParent`).
 -/
 
 namespace Lanes.Cli.Dev
@@ -276,16 +276,14 @@ system's extension), so it is not guessed. -/
 def build (cfg : Config) (flag : IO.Ref Bool) (root : System.FilePath) (exe : String) :
     IO (Option (Option System.FilePath)) := do
   say s!"lanes dev: building {exe}"
-  -- The log goes to stderr, as it comes; stdout is the executable's path alone, a line.
+  -- The log goes to stderr, as it comes; stdout is the executable's path alone, a line, which
+  -- the pipe holds until `lake` has exited. A build stopped leaves it unread: the compilers
+  -- `lake` started may hold it open.
   let child ← IO.Process.spawn
     { cmd := "lake", args := #["query", exe], cwd := root, stdout := .piped }
-  let out ← IO.asTask child.stdout.readToEnd .dedicated
   let some code ← await cfg flag child | return none
-  let path := match out.get with
-    | .ok text => queried text
-    | .error _ => none
   if code == 0 then
-    if let some path := path then return some (some path)
+    if let some path := queried (← child.stdout.readToEnd) then return some (some path)
     say (error := true) s!"lanes dev: `lake query {exe}` gave no executable; is `{exe}` a `[[lean_exe]]`?"
     return some none
   say (error := true) s!"lanes dev: the build failed (exit {code}); fix it and save: nothing is served \
@@ -358,18 +356,25 @@ def watchParent (cfg : Config) (flag : IO.Ref Bool) : IO Unit := do
     while !(← flag.get) do
       IO.sleep cfg.pollMs.toUInt32
       if (← Std.IO.Process.getParentId) != parent then
-        say (error := true) s!"lanes dev: the process that started it (pid {parent.toUInt64}) exited"
         flag.set true
+        -- The parent may have held the other end of stderr; the stop does not wait on saying so.
+        try say (error := true) s!"lanes dev: the process that started it (pid {parent.toUInt64}) exited"
+        catch _ => pure ()
 
 /-- `lanes dev` in `root`, serving the executable `exe` with `args` after `--memory`. Whatever ends
-the loop, a signal or an error, the application is stopped before `lanes dev` exits. -/
-def run (cfg : Config) (root : System.FilePath) (exe : String) (args : List String) : IO UInt32 := do
+the loop, a signal or an error, the application is stopped before `lanes dev` exits. With
+`underLake`, run by `lake exe`, which passes no signal on, it also ends when `lake` exits
+(`watchParent`); run by itself it may outlive what started it, as a command put in the background. -/
+def run (cfg : Config) (root : System.FilePath) (exe : String) (args : List String)
+    (underLake : Bool) : IO UInt32 := do
   let flag ← catchStop
-  watchParent cfg flag
+  if underLake then watchParent cfg flag
   let current ← IO.mkRef none
   let status ← try loop cfg flag current root exe args catch e => do
     say (error := true) s!"lanes dev: {e}"
     pure 1
+  -- What still waits on the flag (`watchParent`) ends, however the loop did.
+  flag.set true
   if let some c ← current.get then
     try stop cfg c catch e => say (error := true) s!"lanes dev: stopping the application: {e}"
   say "lanes dev: stopped"

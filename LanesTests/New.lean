@@ -128,7 +128,7 @@ def tests : IO (List (String × Bool)) := do
         && !validName "type" && !validName "prop" && !validName "sort" && !validName "migrations"
         && !validName "bad-" && !validName "bad_" && !validName "bad--app"),
     ("lanes new: an application may not take a name the template's lakefile gives, or a module of Lanes",
-      templateNames == ["Proofs", "Tests", "assets", "check", "Tests"]
+      templateNames == ["Proofs", "Tests", "assets", "Main", "check", "Tests"]
         && ["check", "assets", "proofs", "tests", "lanes-cli", "lanes-reach", "lanes-tests", "lanes_web"].all
           (!validName ·)
         && validName "checker" && validName "lanesville" && validName "my-lanes"),
