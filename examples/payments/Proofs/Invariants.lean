@@ -1,34 +1,30 @@
 import Shop.Domain
 
-/-! What the proofs say holds of the shop's tables: every order charged once under its own key,
-and a paid order stays paid. -/
+/-! The shop's invariant (`ShopInv`, in `Shop/Domain.lean`) read row by row, and what the proofs
+say of two states: a paid order stays paid. -/
 
 namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-/-- The job is under its order's key, and runs once. -/
-def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
+/-- `AllKeyed`, read row by row. -/
+theorem allKeyed_iff {db : ShopDb} :
+    AllKeyed db ↔ ∀ id r, db.charges.get id = some r →
+      r.id = id ∧ ∀ j, charges.decodeJobRow r = some j → Keyed j ∧ j.id = id ∧ j.work.order.val = id := by
+  unfold AllKeyed
+  rw [TableMap.everyEntry_iff_get]
+  rfl
 
-instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _ ∧ _ = _))
-
-/-- Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under
-its order's key, runs once, and carries its own order/table id. -/
-def AllKeyed (db : ShopDb) : Prop :=
-  ∀ id r, db.charges.get id = some r →
-    r.id = id ∧ ∀ j, charges.decodeJobRow r = some j → Keyed j ∧ j.id = id ∧ j.work.order.val = id
-
-/-- Every order in `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id. -/
-def Charged (db : ShopDb) : Prop :=
-  ∀ id o, db.orders.get id = some o →
-    ∃ r j, db.charges.get id.val = some r ∧ charges.decodeJobRow r = some j ∧
-      j.id = id.val ∧ j.work.order = id
-
-/-- Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a
-database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over
-every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored
-pre-state (known-limit #1207). -/
-def OrdersKeyed (db : ShopDb) : Prop := ShopDb.ordersRef.Keyed db
+/-- `Charged`, read order by order. -/
+theorem charged_iff {db : ShopDb} :
+    Charged db ↔ ∀ id o, db.orders.get id = some o →
+      ∃ r j, db.charges.get id.val = some r ∧ charges.decodeJobRow r = some j ∧
+        j.id = id.val ∧ j.work.order = id := by
+  unfold Charged
+  rw [TableMap.everyEntry_iff_get]
+  simp only [Option.mem_def]
+  exact ⟨fun h id o hg => let ⟨r, hr, j, hj, hid⟩ := h id o hg; ⟨r, j, hr, hj, hid⟩,
+    fun h id o hg => let ⟨r, j, hr, hj, hid⟩ := h id o hg; ⟨r, hr, j, hj, hid⟩⟩
 
 /-- `OrdersKeyed`, read order by order. -/
 theorem ordersKeyed_iff {db : ShopDb} :

@@ -8,11 +8,12 @@ The shop's pure transactions on `ShopDb`:
   (`IdempotencyKeys.once`): it adds the order and enqueues its charge in one transaction, and the
   key used again for another order or amount aborts (`ShopError.keyPayloadMismatch`).
 - **A webhook** (`webhookTxn`) settles the order its payment was made for: paid, which nothing
-  undoes, or declined while not paid.
+  undoes, or declined while not paid; it says which (`Settled`).
 - **Reading an order's status** (`statusQuery`) cannot fail.
 
-`Cmd` and `cmdHandler` are the commands the router and the CLI issue. The charge worker and
-`writes` are in `Shop/Jobs.lean`.
+`Cmd` and `cmdHandler` are the commands the router and the CLI issue, and `ShopInv` is the
+invariant every write keeps, written once for the checks (`shopInv`). The charge worker and
+`writes` are in `Shop/Jobs.lean`. No IO, no HTTP and no theorems.
 -/
 
 namespace Shop
@@ -30,16 +31,27 @@ def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := char
 
 @[simp] theorem charges_ref : charges.ref = ShopDb.chargesRef := rfl
 
-/-- The customers' idempotency keys, each with whether its order was placed. -/
-def placed : IdempotencyKeys ShopDb Bool := { ref := ShopDb.placedRef, payload := Payload.bool }
+/-- What placing an order answers, and what its idempotency key records. -/
+lanes_data inductive Placed where
+  /-- The order is placed, with its charge. -/
+  | placed
+  /-- The order was placed already, under another key. -/
+  | refused
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+
+/-- The customers' idempotency keys, each with what its request was answered. -/
+def placed : IdempotencyKeys ShopDb Placed := { ref := ShopDb.placedRef, payload := Payload.json }
 
 @[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
 
 /-- What a verified webhook says to the shop: the PaymentIntent Stripe made for a charge of the
 shop's, and the status it entered. -/
 structure Webhook where
+  /-- The PaymentIntent the event is about. -/
   intent : Stripe.IntentId
+  /-- The status the PaymentIntent entered. -/
   status : Stripe.Status
+  /-- The charge the shop made the PaymentIntent for, by its metadata (`Config.charge?`). -/
   charge : Charge
   deriving DecidableEq, Repr, Hashable
 
@@ -60,36 +72,29 @@ def chargeError (order : OrderId) : Queue.EnqueueError → ShopError
   | .idTaken => .chargeTaken order
   | .noHeadroom => .jobTooLarge
 
-/-- What placing an order answers. -/
-inductive Placed where
-  | placed
-  /-- The order was placed already, under another key. -/
-  | refused
-  deriving DecidableEq, Repr, Hashable
-
 /-- What an idempotency key records of a request, to tell another payload under it apart. -/
 def placeHash (order : OrderId) (amount : Amount) : String :=
   s!"{order.val.toInt}:{amount.val.toInt}"
 
 /-- Add the order and its charge, the job of the order's id due when it is placed, unless the
 order is there. A charge that cannot be added aborts the transaction. -/
-def addOrder (now_ms : Int64) (order : OrderId) (amount : Amount) : TxnM ShopDb ShopError Bool := do
+def addOrder (now_ms : Int64) (order : OrderId) (amount : Amount) :
+    TxnM ShopDb ShopError Placed := do
   if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed } then
     match ← charges.enqueueWithId
         { id := order.val, key := chargeKey order
           work := { order, amount, placed_ms := now_ms }
           due_ms := now_ms, created_at_ms := now_ms } (chargeError order) with
-    | .added _ => pure true
+    | .added _ => pure .placed
     | .already _ => DbM.abort (.chargeTaken order)
-  else pure false
+  else pure .refused
 
 /-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
 def placeOrder (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) :
-    TxnM ShopDb ShopError Placed := do
-  let added ← placed.once key.val (placeHash order amount)
+    TxnM ShopDb ShopError Placed :=
+  placed.once key.val (placeHash order amount)
     (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
     (.keyPayloadMismatch key)
-  return if added then .placed else .refused
 
 /-- What a webhook about the PaymentIntent `intent` of `amount` makes of order `o`: nothing
 unless the order is of that amount; paid once the payment succeeded, which nothing undoes;
@@ -104,14 +109,24 @@ def settle (o : Order) (amount : Amount) (status : Stripe.Status) (intent : Stri
     | _ => none
   else none
 
-/-- Settle the order the webhook's charge is for (`settle`), if it is stored. -/
-def webhookTxn (w : Webhook) : TxnM ShopDb ShopError Unit := do
+/-- What a webhook did to the order its charge is for. -/
+inductive Settled where
+  /-- The order entered `status`: paid, or declined. -/
+  | entered (status : Status)
+  /-- The order is as it was: not stored, of another amount, already in what the payment says,
+  or the payment's status is one the shop does not act on. -/
+  | unchanged
+  deriving DecidableEq, Repr, Hashable
+
+/-- Settle the order the webhook's charge is for (`settle`), if it is stored, and say what it
+did. -/
+def webhookTxn (w : Webhook) : TxnM ShopDb ShopError Settled := do
   match ← ShopDb.ordersRef.get w.charge.order with
   | some o =>
     match settle o w.charge.amount w.status w.intent with
-    | some o' => ShopDb.ordersRef.replace_ o'
-    | none => pure ()
-  | none => pure ()
+    | some o' => do ShopDb.ordersRef.replace_ o'; return .entered o'.status
+    | none => return .unchanged
+  | none => return .unchanged
 
 /-- The status of an order, if it is placed. -/
 def statusQuery (order : OrderId) : QueryM ShopDb Empty (Option Status) := do
@@ -121,7 +136,7 @@ def statusQuery (order : OrderId) : QueryM ShopDb Empty (Option Status) := do
 The charge worker's are `Lease.Cmd`'s. -/
 lanes_data inductive Cmd : Type → Type where
   | place (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) : Cmd Placed
-  | webhook (w : Webhook) : Cmd Unit
+  | webhook (w : Webhook) : Cmd Settled
   deriving CmdKind
 
 /-- The transaction of each command. -/
@@ -134,5 +149,40 @@ def cmdHandler : CmdHandler ShopDb ShopError Cmd where
 every order keeps its charge (`Charged`). -/
 def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
   [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
+
+/-! ## The invariant every write keeps -/
+
+/-- The job is under its order's key, and runs once. -/
+def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
+  deriving Decidable
+
+/-- Every row of `ShopDb.charges` is stored under its own id, and every job that decodes from one
+is under its order's key, runs once, and has the row's id, its order's. -/
+def AllKeyed (db : ShopDb) : Prop :=
+  db.charges.EveryEntry fun id r =>
+    r.id = id ∧ ∀ j ∈ charges.decodeJobRow r, Keyed j ∧ j.id = id ∧ j.work.order.val = id
+  deriving Decidable
+
+/-- Every order of `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id. -/
+def Charged (db : ShopDb) : Prop :=
+  db.orders.EveryEntry fun id _ =>
+    ∃ r ∈ db.charges.get id.val, ∃ j ∈ charges.decodeJobRow r, j.id = id.val ∧ j.work.order = id
+  deriving Decidable
+
+/-- Every order of `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state
+a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over
+every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored
+pre-state (known-limit #1207). -/
+def OrdersKeyed (db : ShopDb) : Prop := ShopDb.ordersRef.Keyed db
+  deriving Decidable
+
+/-- The shop's invariant: every charge row is keyed by its order and runs once, every order has
+its charge, and every order is stored under its own id. -/
+def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db ∧ OrdersKeyed db
+  deriving Decidable
+
+/-- `ShopInv`, as the model check and the counterexample search check it. -/
+def shopInv : Invariant ShopDb :=
+  { name := "every order has its charge, under its own key, run once", holds := ShopInv }
 
 end Shop

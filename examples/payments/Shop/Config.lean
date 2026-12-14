@@ -16,8 +16,8 @@ open Lanes
 namespace Stripe
 
 /-- What an application is called at its Stripe account: at most 200 characters, none a colon.
-It comes before a job's id in an idempotency key, which Stripe keeps by the account, so two
-databases that charge one account take two names. -/
+It comes before a job's run in an idempotency key (`Jobs.Run.key`), which Stripe keeps by the
+account, so two databases that charge one account take two names. -/
 abbrev Name := {s : String // s.length ≤ 200 ∧ ∀ c ∈ s.toList, c ≠ ':'}
 
 /-- The name `s` is, if it is one. -/
@@ -27,13 +27,42 @@ def Name.of? (s : String) : Option Name :=
 instance : Environment.Value Name :=
   .refine Name.of? (·.val) "a name of at most 200 characters with no colon"
 
+/-- The name as the library's job keys take it: text with no colon (`Jobs.KeyName`). -/
+def Name.toKeyName (n : Name) : Db.Jobs.KeyName := ⟨n.val, n.property.2⟩
+
+/-- Where Stripe's API is: an `https` origin, or an `http` one on a loopback address (a fake
+Stripe in the tests), so that the secret key never crosses a network in clear text. -/
+structure Origin where
+  host : String
+  port : UInt16
+  scheme : Http.Client.Scheme
+  deriving DecidableEq, Repr
+
+/-- Stripe's own API. -/
+def Origin.api : Origin := { host := "api.stripe.com", port := 443, scheme := .https }
+
+/-- The origin `url` names (`Http.Client.Call.at`), unless it is `http` to a host that is no
+loopback address. -/
+def Origin.parse? (url : String) : Option Origin := do
+  let c ← Http.Client.Call.at url { method := .post, path := [] }
+  if c.scheme == .https || (Ip.parse c.host).any (·.isLoopback) then
+    some { host := c.host, port := c.port, scheme := c.scheme }
+  else none
+
+/-- The origin as a URL, as `Origin.parse?` reads it. -/
+def Origin.text (o : Origin) : String :=
+  let call : Http.Client.Call :=
+    { host := o.host, port := o.port, scheme := o.scheme, request := { method := .post, path := [] } }
+  s!"{if o.scheme == .https then "https" else "http"}://{call.authority}"
+
+instance : Environment.Value Origin :=
+  .refine Origin.parse? Origin.text "an origin, https://host[:port], or http:// to a loopback address"
+
 /-- The Stripe account a shop charges, and where its API is. -/
 structure Account where
   /-- The account's secret key, `sk_test_…` or `sk_live_…`. -/
   secret : Secret
-  host : String := "api.stripe.com"
-  port : UInt16 := 443
-  scheme : Http.Client.Scheme := .https
+  origin : Origin := .api
   deriving DecidableEq, Repr
 
 /-- How long Stripe keeps an idempotency key. A repeat after it is a payment of its own. -/
@@ -76,8 +105,9 @@ structure Config where
   /-- The currency of every order. -/
   currency : Currency := ⟨"usd", by decide⟩
   /-- The payment method every order is charged to, where a shop that keeps its customers'
-  methods would name each order's. -/
-  method : String := "pm_card_visa"
+  methods would name each order's. It has no default: a test method charged with a live key
+  fails every charge, where a method missing stops the shop at start. -/
+  method : String
   /-- The customer the method is saved to. -/
   customer : Option String := none
   /-- The secret of the webhook's endpoint at Stripe, `whsec_…`. -/
@@ -89,8 +119,11 @@ structure Config where
 /-- What the shop reads from its environment at start: the library's settings (`App.envReader`),
 its domain's `Config`, and the Stripe account its charge worker calls. -/
 structure Setup where
+  /-- The settings every Lanes binary reads: where it listens and its database. -/
   env : App.EnvConfig
+  /-- The domain's configuration. -/
   config : Config
+  /-- The account the charge worker calls. -/
   stripe : Stripe.Account
 
 open Environment in
@@ -104,24 +137,18 @@ def setup : Environment.Reader Setup := do
     (doc := "The secret of the webhook's endpoint at Stripe, whsec_…, for POST /stripe/webhook.")
   distinct [("STRIPE_SECRET_KEY", some key.reveal.toUTF8),
     ("STRIPE_WEBHOOK_SECRET", some webhookSecret.reveal.toUTF8)]
-  let url : Environment.Var :=
-    { name := "STRIPE_URL", doc := "Stripe's origin: override only for tests."
-      default := some "https://api.stripe.com" }
-  let at_ ← field url fun url =>
-    (Http.Client.Call.at url { method := .post, path := [] }).elim
-      (.error "not an origin, https://host[:port]") .ok
+  let origin ← get "STRIPE_URL" Stripe.Origin.api
+    (doc := "Stripe's origin: override only for tests, with a fake Stripe on a loopback address.")
   let name ← get "STRIPE_NAME" appName
     (doc := "What the shop is called at the account: before a charge's id in its idempotency \
       key and in its payments' metadata. One for each database that charges the account.")
   let currency ← get "SHOP_CURRENCY" (⟨"usd", by decide⟩ : Currency)
     (doc := "The currency of every order, as Stripe names it.")
-  let method ← get "SHOP_PAYMENT_METHOD" "pm_card_visa"
-    (doc := "The payment method every order is charged to: a test method, or one saved to \
-      SHOP_CUSTOMER.")
+  let method ← need "SHOP_PAYMENT_METHOD"
+    (doc := "The payment method every order is charged to: one saved to SHOP_CUSTOMER, or with \
+      an sk_test_ key a test method, as pm_card_visa.")
   let customer ← opt "SHOP_CUSTOMER" (doc := "The customer the payment method is saved to.")
-  let stripe : Stripe.Account := match at_ with
-    | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
-    | none => { secret := key }
-  return { env, stripe, config := { name, currency, method, customer, webhookSecret } }
+  return { env, stripe := { secret := key, origin }
+           config := { name, currency, method, customer, webhookSecret } }
 
 end Shop

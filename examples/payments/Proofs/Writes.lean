@@ -35,7 +35,7 @@ theorem writes_preserves (config : Config) :
 transaction the shop writes (`writes`: its commands, its charge worker's and its pruner's) with
 retries, aborts, commits not answered and crashes, stores a `ShopDb` satisfying `ShopInv`. -/
 theorem shopInv_always (config : Config) : (writes config).Always ShopInv :=
-  App.Writes.always ShopDb.stores_empty shopInv_empty (writes_preserves config)
+  App.Writes.always ShopDb.stores_empty first_keeps (writes_preserves config)
 
 /-- Pruning touches only `placed`, leaving `.paid` orders untouched. -/
 theorem pruneTasks_stepPreserve_paid (config : Config) :
@@ -68,7 +68,7 @@ theorem paid_step_sql (config : Config) :
         ∃ db db' : ShopDb,
           DbState.Stores raw.db db ∧ DbState.Stores raw'.db db' ∧
           ShopInv db ∧ ShopInv db' ∧ PaidMonotonic db db') :=
-  App.Writes.stepInvariant_sql ShopDb.stores_empty shopInv_empty
+  App.Writes.stepInvariant_sql ShopDb.stores_empty first_keeps
     (writes_preserves config)
     (writes_stepPreserves_paid config)
     (hcrashT := fun s _ => paidMonotonic_refl s)
