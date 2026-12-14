@@ -161,8 +161,8 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
 /-! ## Per-route read confidentiality
 
 Each route's theorem gives `Loopback.read_confidential` the rows the route's query reads, and, on
-the browser's routes, the row of the session the request's cookie names, which the scheme reads
-before the route (`Web.sessionUserQuery`). The two stores may fail or not answer a read, by one
+the browser's routes that read a credential, the row of the session the request's cookie names,
+which the scheme reads before the route (`Web.sessionUserQuery`). The two stores may fail or not answer a read, by one
 rule of the moment, the query and its outcome (`Loopback.FaultsBy`). `GET /` and
 `GET /timeline/live` ask a live query, whose token carries the store's commit count, and have no
 theorem here. -/
@@ -308,7 +308,7 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
   refine Loopback.read_confidential alike hmem slug req hmethod hpath
     (fun auth cursor? _ hauth hres => ?_)
-    (hscheme := browser_scheme_alike config s faults₁ faults₂ _ fun raw h => (hviewer raw h).1)
+    (hscheme := fun q raw _ => browser_scheme_alike config s faults₁ faults₂ _ (fun raw h => (hviewer raw h).1) q raw)
   cases hres
   dsimp only [Web.profileHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
@@ -417,7 +417,7 @@ theorem timeline_confidential (config : Config) (s : Web.Settings)
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
   refine Loopback.read_confidential alike hmem () req hmethod hpath
     (fun auth cursor? me hauth hres => ?_)
-    (hscheme := browser_scheme_alike config s faults₁ faults₂ _ fun raw h => (hsee raw h).1)
+    (hscheme := fun q raw _ => browser_scheme_alike config s faults₁ faults₂ _ (fun raw h => (hsee raw h).1) q raw)
   cases auth with
   | none => cases hres
   | some me' =>
@@ -500,10 +500,10 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
     exact faults₁.runQuery_eq faults₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
 
 /-- **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The
-fragment of `slug`'s posts depends on those posts alone, and on the row of the session the
-request's cookie names, which the browser's scheme reads on every route: if the two databases agree
-on them, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, their
-stores faulting by one rule (`Loopback.FaultsBy`). -/
+fragment of `slug`'s posts depends on those posts alone — the route reads no credential, so the
+browser's scheme reads no session for it: if the two databases agree on them, `Loopback.send`
+produces the exact same `Http.Response`, whatever else differs, their stores faulting by one rule
+(`Loopback.FaultsBy`). -/
 theorem profile_posts_confidential (config : Config) (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
     (slug : Slug) (req : Http.Request)
@@ -514,17 +514,14 @@ theorem profile_posts_confidential (config : Config) (s : Web.Settings)
     (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
     (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
-      lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val))
-    (hsession : ∀ raw : AuthenticatedAs Web.SessionCred,
-      (Web.browserAuth config s).extract (Loopback.arriving lb₁.now_ms req) = some raw →
-      lb₁.db.sessions.get raw.user.user.session = lb₂.db.sessions.get raw.user.user.session) :
+      lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hmem : (Web.browserSubRouter config s).mountEndpoint
       (.read "profile-posts" Web.Routes.profilePosts .anon Web.profilePostsHandle) ∈
       (Web.router config s).endpoints :=
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
   refine Loopback.read_confidential alike hmem slug req hmethod hpath
-    (fun _ cursor? _ _ _ => ?_) (hscheme := browser_scheme_alike config s faults₁ faults₂ _ hsession)
+    (fun _ cursor? _ _ _ => ?_) (hscheme := fun _ _ h => absurd rfl h)
   dsimp only [Web.profilePostsHandle, AuthScheme.context_env, Web.browserSubRouter]
   cases hn : Name.ofString? slug.text with
   | none => exact ⟨trivial, trivial⟩

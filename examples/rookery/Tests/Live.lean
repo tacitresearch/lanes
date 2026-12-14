@@ -374,9 +374,13 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let annHome ← ann.get []
   let annCsrf := (field annHome "csrf").getD ""
   let profileIn ← kept.once .get ["u", "bob"] [] [] []
+  let keptHdr := ((← kept.cookie sessionCookie).map fun c =>
+    [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
+  let liveIn ← postLiveSub port (.create []) keptHdr
   let loggedOut ← ann.once .post ["logout"] [("csrf", annCsrf)] [] []
   let afterLogOut ← kept.once .get ["timeline"] [] [] []
   let profileOut ← kept.once .get ["u", "bob"] [] [] []
+  let liveOut ← postLiveSub port (.create []) keptHdr
   stop server
   -- Killed with SIGKILL, restarted at a higher Argon2id cost: everything persists in PostgreSQL.
   let firstHash ← storedHash pg "ann"
@@ -433,6 +437,8 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: a session logged out is logged out on every route: the profile a kept cookie asks for is the one anyone sees",
       (field profileIn "csrf").isSome && status profileOut == 200 && (field profileOut "csrf").isNone
         && !contains (text profileOut) "Log out"),
+    ("live: a session logged out is refused a live subscription (401), as it was not before",
+      liveIn.status != 401 && liveOut.status == 401),
     ("live: after SIGKILL and a restart, posts, follows and sessions persist",
       ids bobAgain == newestFirst known [b, c, d] && annAgain && shows taken "That name is taken"),
     ("live: a session closed before the restart stays closed",

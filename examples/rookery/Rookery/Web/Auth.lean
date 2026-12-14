@@ -124,6 +124,17 @@ def sessionUserQuery (config : Config) (c : SessionCred) :
   (fun holder => if holder == some c.user.name.val then some c.user else none) <$>
     Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.user.session c.at_s
 
+/-- Whether the session a live stream was opened under (its cookie's `numbered` key) is still
+open and live now: the router asks it of each stream's session (`Router.liveCheckSession`), so a
+session logged out, closed or expired has its streams ended and a new subscription refused. -/
+def liveSessionQuery (config : Config) (key : String) : QueryM RookeryDb RookeryError Bool :=
+  match numbered? key with
+  | none => return false
+  | some (sid, name) => do
+    let now_s := (← DbM.nowMs) / 1000
+    return (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid now_s) ==
+      some name.val
+
 /-- The browser's sessions: a cookie whose signature verifies names a session, and the session's
 row decides whether it lets anyone in (`sessionUserQuery`), on every route, so that a session
 logged out is logged out everywhere. -/

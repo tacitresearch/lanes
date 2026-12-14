@@ -366,7 +366,8 @@ When a matched endpoint uses `AuthResolver.db` (`hasCheckDb = true`, `verifyOk =
 body-size and CSRF checks), `router.decide req` issues only the single read-only session query `q`
 and its continuation immediately returns `onForbidden` (`403`) whenever `checkDbVerdict = .forbidden`,
 `onUnauthenticated` (`401`) whenever `checkDbVerdict = .revoked` under `auth = .required`,
-and `503`/`504` on store `.failed`/`.unknown`, never running the handler or any write command. -/
+and `503`/`504` on store `.failed`/`.unknown` under `auth = .required`, never running the handler or
+any write command. Under `auth = .any` a store that fails runs the handler as no one. -/
 theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Request)
     {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
     (hf : router.findEndpoint req = some (ep, eff))
@@ -395,9 +396,9 @@ theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Reque
             (ep.postProcess (router.normalizeReq req) (ep.onUnauthenticated (router.normalizeReq req)))))
         | .error e => k (.aborted e) = .done (.response (Cors.applyOpt router.cors req
             (ep.postProcess (router.normalizeReq req) (ep.onUnauthenticated (router.normalizeReq req)))))) ∧
-      (∀ why, k (.failed why) = .done (.response (Cors.applyOpt router.cors req
+      (ep.auth = .required → ∀ why, k (.failed why) = .done (.response (Cors.applyOpt router.cors req
         (ep.postProcess (router.normalizeReq req) (ep.onDbFailed (router.normalizeReq req)))))) ∧
-      (∀ why, k (.unknown why) = .done (.response (Cors.applyOpt router.cors req
+      (ep.auth = .required → ∀ why, k (.unknown why) = .done (.response (Cors.applyOpt router.cors req
         (ep.postProcess (router.normalizeReq req) (ep.onDbUnknown (router.normalizeReq req)))))) := by
   have hm : ep.matchesReq (router.normalizeReq req) = true := by
     rw [← ep.run_some_iff router.proxy, hdirect]; rfl
@@ -421,10 +422,10 @@ theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Reque
     cases hrun : q.runQuery m db with
     | ok b => simp only [hrun] at h; dsimp only; rw [h]; cases router.cors <;> rfl
     | error e => simp only [hrun] at h; dsimp only; rw [h]; cases router.cors <;> rfl
-  · intro why
-    dsimp only; rw [hfail why]; cases router.cors <;> rfl
-  · intro why
-    dsimp only; rw [hunk why]; cases router.cors <;> rfl
+  · intro hreq why
+    dsimp only; rw [hfail hreq why]; cases router.cors <;> rfl
+  · intro hreq why
+    dsimp only; rw [hunk hreq why]; cases router.cors <;> rfl
 
 /-- **Principal → command write authorization across all mounted sub-routers (`Router.commands_allowed`).**
 If every mounted endpoint in `router` produces an effect satisfying `RouteM.CommandsHold Allowed`

@@ -311,8 +311,8 @@ private def pathsOf (pattern : Expr) : MetaM (Option (List String)) := do
   | _, _ => return none
 
 /-- The constructor of the `Access` an `auth` field was written with (`Access.authMode acc`),
-found by unfolding it one step at a time before it reduces to an `AuthMode`, which `.anon` and
-`.optional` both reduce to `.any`. At most `fuel` steps. -/
+found by unfolding it one step at a time before it reduces to an `AuthMode`, which `.optional`
+and a static route's `auth` both reduce to `.any`. At most `fuel` steps. -/
 private def accessOf (fuel : Nat) (e : Expr) : MetaM (Option Name) := do
   match fuel with
   | 0 => return none
@@ -352,6 +352,7 @@ private def routeOf (endpoint : Expr) : MetaM RouteLine := do
     | _ => pure <| match ← constOf `auth with
       | some `Lanes.Http.AuthMode.required => some .required
       | some `Lanes.Http.AuthMode.any => some .any
+      | some `Lanes.Http.AuthMode.anon => some .anon
       | _ => none
   let paths := (← (← field? endpoint `pathPattern).bindM pathsOf).getD ["?"]
   let csrf ← match ← field? endpoint `policy with

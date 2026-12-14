@@ -736,7 +736,7 @@ Commands (the top-level write transactions):
                         (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
                   (lb₁.send req).snd = (lb₂.send req).snd
   ```
-- `Rookery.profile_posts_confidential`: **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The fragment of `slug`'s posts depends on those posts alone, and on the row of the session the request's cookie names, which the browser's scheme reads on every route: if the two databases agree on them, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, their stores faulting by one rule (`Loopback.FaultsBy`).
+- `Rookery.profile_posts_confidential`: **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The fragment of `slug`'s posts depends on those posts alone — the route reads no credential, so the browser's scheme reads no session for it: if the two databases agree on them, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, their stores faulting by one rule (`Loopback.FaultsBy`).
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -759,13 +759,7 @@ Commands (the top-level write transactions):
                     Rookery.Name.ofString? slug.text = some name →
                       ((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == name.val) =
                         (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
-                  (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.SessionCred),
-                      (Rookery.Web.browserAuth config s).extract
-                            (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
-                          some raw →
-                        (lb₁.db Empty Empty).sessions.get raw.user.user.session =
-                          (lb₂.db Empty Empty).sessions.get raw.user.user.session) →
-                    (lb₁.send req).snd = (lb₂.send req).snd
+                  (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.browser_session_open`: **A session logged out lets no one in (`Rookery.browser_session_open`).** Whoever the browser's scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and the session the request's cookie names, and that session's row is stored, the member's, and live at the time the request arrived: a session logged out, closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those that only show more to one (`GET /u/<slug>`, `GET /login`).
   ```lean

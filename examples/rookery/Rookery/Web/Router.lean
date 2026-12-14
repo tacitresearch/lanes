@@ -189,19 +189,18 @@ def logIn (ctx : Ctx AppEnv) (csrf : Option String) :
 
 abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser AppEnv α β access
 
-/-- A page of a route open to anyone: when no one is let in but the request carries a session
-cookie, its session ended (logged out, closed or expired) or the cookie was never good, and the
-cookie is cleared, so that the browser's next form is checked as anyone's, not against the ended
-session's form token. -/
-def openPage {α β : Type} (r : BrowserIn α β .optional) (resp : Http.Response) : Http.Response :=
-  match r.me, r.request.cookie? r.env.settings.sessionCookie with
-  | none, some _ => resp.clearCookie (cookie r.env.settings "")
-  | _, _ => resp
+/-- The form token of a page open to anyone: its session's when one is let in; else, when the
+request carries a session cookie whose session ended or could not be read, the token bound to that
+cookie, which the router checks the next form against (`AuthScheme.extract`), so that a log-in
+from it passes; else none, and the forms are checked by their origin. -/
+def openCsrf {α β : Type} (r : BrowserIn α β .optional) : Option String :=
+  (r.me.map (·.csrfToken)).orElse fun _ =>
+    ((browserAuth r.env.config r.env.settings).extract r.request).map (·.csrfToken)
 
 def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response :=
   match r.me with
-  | none => return openPage r (page (LoginPage (r.flash.map fun m => <span>{m}</span>)))
+  | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (openCsrf r))
   | some me =>
     HandlerM.live
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
@@ -248,13 +247,12 @@ def profileHandle (r : BrowserIn Slug (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   let who : Option Viewer := r.me.map fun me => { csrf := me.csrfToken, name := me.user.name.val }
   match Name.ofString? r.captures.text with
-  | none => return openPage r (page (ProfilePage r.captures [] who) 404)
+  | none => return page (ProfilePage r.captures [] who) 404
   | some name =>
     (← HandlerM.query (DbM.both (postsOf r.env.config name.val r.params)
         (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun (posts, row) =>
       let change : FollowChange := if row.isSome then .unfollow else .follow
-      return openPage r
-        (page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts)))
+      return page (ProfilePage r.captures posts who change (olderLink r.env.config r.captures posts))
 
 def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
@@ -288,9 +286,9 @@ def browserSubRouter (config : Config) (s : Settings) :
       Endpoint.static "assets" assets,
       .read "home" Routes.home .optional home,
       .read "login-page" Routes.login .optional fun r =>
-        return openPage r (page (LoginPage (r.flash.map fun m => <span>{m}</span>) (r.me.map (·.csrfToken)))),
-      .write "signup" Routes.signUp .optional fun r => signUp r (r.me.map (·.csrfToken)),
-      .write "login" Routes.logIn .optional fun r => logIn r (r.me.map (·.csrfToken)),
+        return page (LoginPage (r.flash.map fun m => <span>{m}</span>) (openCsrf r)),
+      .write "signup" Routes.signUp .optional fun r => signUp r (openCsrf r),
+      .write "login" Routes.logIn .optional fun r => logIn r (openCsrf r),
       .write "logout" Routes.logOut .required logOut,
       .write "token" Routes.token .required newToken,
       .read "timeline" Routes.timeline .required timelineHandle,
@@ -353,5 +351,6 @@ def apiSubRouter (config : Config) (s : Settings) :
 
 def router (config : Config) (s : Settings) : Router :=
   Http.Router.of [(browserSubRouter config s).mount, (apiSubRouter config s).mount]
+    (liveCheckSession := some (liveSessionQuery config))
 
 end Rookery.Web

@@ -627,9 +627,10 @@ private theorem answer_eq_map_answered (fmt : Request → Nat → String → Res
   congr 1; funext x; cases x <;> rfl
 
 /-- On a request that changes nothing, the guard answers itself, runs the handler as whoever a
-scheme that resolves without the database authenticates the request as, or asks the scheme's query
-of the credential the request carries and then answers itself or runs the handler as whoever the
-query's answer admits (`AuthenticatedAs.resolved`). -/
+scheme that resolves without the database authenticates the request as (or as no one), or, on a
+route that reads a credential, asks the scheme's query of the credential the request carries and
+then answers itself or runs the handler as whoever the query's answer admits
+(`guard_db_admits`). -/
 private theorem guard_read_shape {U Cred Env : Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy)
     (authz : U → Bool) (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
@@ -640,69 +641,42 @@ private theorem guard_read_shape {U Cred Env : Type}
     (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
       guard scheme authMode policy authz formatErr ctx extracted run =
         RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) ∨
-    (∃ q raw k, scheme.resolve = .db q ∧ extracted = some raw ∧
+    (∃ q raw k, scheme.resolve = .db q ∧ authMode ≠ .anon ∧ extracted = some raw ∧
       guard scheme authMode policy authz formatErr ctx extracted run =
         .query (q raw.user raw.source) k ∧
       ∀ o, (∃ resp, k o = .done (.response resp)) ∨
         (∃ auth, (∀ u, auth = some u → raw.resolved o = some u) ∧
           k o = RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth))) := by
-  have hafter : ∀ raw o,
-      (∃ resp, guard.afterDbCheck scheme authMode policy authz formatErr ctx run raw o =
-        .done (.response resp)) ∨
-      (∃ auth, (∀ u, auth = some u → raw.resolved o = some u) ∧
-        guard.afterDbCheck scheme authMode policy authz formatErr ctx run raw o =
-          RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
-    intro raw o
-    unfold guard.afterDbCheck
-    rcases o with (_ | u) | _ | _ | _
-    · cases authMode
-      · exact .inr ⟨none, (fun _ h => nomatch h), rfl⟩
+  cases hr : scheme.resolve with
+  | db q =>
+    rcases guard_db_admits scheme authMode policy authz formatErr ctx extracted run hr with
+      h | h | ⟨raw, k, hanon, hraw, hg, hk⟩
+    · exact .inl h
+    · exact .inr (.inl ⟨none, (fun _ h => nomatch h), h⟩)
+    · exact .inr (.inr ⟨q, raw, k, rfl, hanon, hraw, hg, hk⟩)
+  | pure toUser =>
+    have hcheck : (∃ resp, guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
+          .done (.response resp)) ∨
+        (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
+          guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
+            RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
+      unfold guard.checkAuth AuthScheme.resolvePure
+      simp only [hget, Bool.and_false, hr]
+      split
       · exact .inl ⟨_, rfl⟩
-    · dsimp only
-      by_cases hz : authz u = true
-      · exact .inr ⟨some _, fun _ h => by cases h; rfl, by simp only [hz, ↓reduceIte]; rfl⟩
-      · exact .inl ⟨_, by simp only [Bool.not_eq_true] at hz; simp only [hz]; rfl⟩
-    · cases authMode
-      · exact .inr ⟨none, (fun _ h => nomatch h), rfl⟩
-      · exact .inl ⟨_, rfl⟩
-    · exact .inl ⟨_, rfl⟩
-    · exact .inl ⟨_, rfl⟩
-  have hcheck : (∃ resp, guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-        .done (.response resp)) ∨
-      (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
-        guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-          RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) ∨
-      (∃ q raw k, scheme.resolve = .db q ∧ extracted = some raw ∧
-        guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-          .query (q raw.user raw.source) k ∧
-        ∀ o, (∃ resp, k o = .done (.response resp)) ∨
-          (∃ auth, (∀ u, auth = some u → raw.resolved o = some u) ∧
-            k o = RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth))) := by
-    unfold guard.checkAuth AuthScheme.resolvePure
-    simp only [hget, Bool.and_false]
-    split
-    · exact .inl ⟨_, rfl⟩
-    · cases hr : scheme.resolve with
-      | pure toUser =>
-        dsimp only
-        cases extracted.bind (·.narrow toUser) with
-        | none => exact .inr (.inl ⟨none, fun _ h => h, rfl⟩)
+      · cases extracted.bind (·.narrow toUser) with
+        | none => exact .inr ⟨none, fun _ h => h, rfl⟩
         | some u =>
           dsimp only
           by_cases hz : authz u.user = true
-          · exact .inr (.inl ⟨some u, fun _ h => h, by rw [hz]; rfl⟩)
+          · exact .inr ⟨some u, fun _ h => h, by rw [hz]; rfl⟩
           · exact .inl ⟨_, by rw [Bool.not_eq_true] at hz; rw [hz]; rfl⟩
-      | db q =>
-        dsimp only
-        cases extracted with
-        | none => exact .inr (.inl ⟨none, (fun _ h => nomatch h), rfl⟩)
-        | some raw => exact .inr (.inr ⟨q, raw, _, rfl, rfl, rfl, hafter raw⟩)
-  unfold guard
-  split
-  · split
-    · exact .inl ⟨_, rfl⟩
-    · exact hcheck
-  · exact hcheck
+    unfold guard
+    split
+    · split
+      · exact .inl ⟨_, rfl⟩
+      · exact hcheck.imp_right Or.inl
+    · exact hcheck.imp_right Or.inl
 
 private theorem RouteM.mapResponse_query {β : Type} (q : Db.QueryM S E β)
     (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) (f : Response → Response) :
@@ -744,10 +718,10 @@ theorem read_confidential {U Env Cred α β : Type}
           { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
             captures := a, params := b, me := cap })))
     (hget : route.method = .get := by rfl)
-    (hscheme : ∀ q raw, sub.auth.resolve = .db q →
+    (hscheme : ∀ q raw, access.authMode ≠ .anon → sub.auth.resolve = .db q →
       sub.auth.extract (arriving lb₁.now_ms req) = some raw →
       lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
-        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ h; cases h)
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ _ h; cases h)
     (hdisj : router.routesDisjoint = true := by rfl)
     (hrate : router.rateLimit = none := by rfl)
     (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true := by rfl) :
@@ -779,7 +753,7 @@ theorem read_confidential {U Env Cred α β : Type}
     unfold AuthScheme.resolvePure at h
     unfold AuthScheme.admittedBy AuthScheme.authenticate AuthScheme.resolvePure
     split <;> simp_all
-  obtain ⟨resp, hg⟩ | ⟨auth, hauth, hg⟩ | ⟨q, raw, k, hq, hraw, hg, hk⟩ :=
+  obtain ⟨resp, hg⟩ | ⟨auth, hauth, hg⟩ | ⟨q, raw, k, hq, hanon, hraw, hg, hk⟩ :=
     guard_read_shape sub.auth access.authMode
       ((policy.or sub.defaultPolicy).getD {}) access.authz sub.formatError
       (sub.auth.context router.proxy preq sub.env) (sub.auth.extract preq) _ hmut
@@ -804,7 +778,7 @@ theorem read_confidential {U Env Cred α β : Type}
   · -- The scheme's query, answered alike by both stores; then the guard as it answers.
     have hsame : lb₂.runQuery lb₂.moment lb₂.db (q raw.user raw.source) =
         lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) := by
-      rw [hmoment]; exact (hscheme q raw hq hraw).symm
+      rw [hmoment]; exact (hscheme q raw hanon hq hraw).symm
     have hwith : ∀ u, raw.resolved (lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source)) = some u →
         sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q) preq = some u := by
       intro u h

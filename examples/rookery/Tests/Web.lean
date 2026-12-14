@@ -176,7 +176,12 @@ def tests : List (String × Bool) :=
   let (_, logInAgain) := lbOut.send
     (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none)
   let (_, logInStale) := lbOut.send
-    (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] annCk)
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough"), ("csrf", csrf)] annCk)
+  -- A store that fails: pages that need no session are still served, as to no one
+  let failing : Loopback RookeryDb RookeryError Cmd :=
+    { lbBob with runQuery := fun _ _ _ => .failed .unavailable }
+  let (_, loginFailing) := failing.send (getPage Routes.login () () annCk)
+  let (_, timelineFailing) := failing.send (getPage Routes.timeline () none annCk)
   [ ("migrations: pinned Migration.ofSchema compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
       migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
         && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
@@ -243,10 +248,10 @@ def tests : List (String × Bool) :=
         && notFollowing.status == 200 && contains notFollowing.body s!"value=\"{csrf}\""
         && profileOut.status == 200 && !contains profileOut.body ">Follow<"
         && !contains profileOut.body csrf
-        && loginOut.status == 200 && !contains loginOut.body csrf
-        && (Lanes.Testing.setCookie (some loginOut) settings.sessionCookie) == some ""
-        && (Lanes.Testing.setCookie (some profileOut) settings.sessionCookie) == some ""
-        && logInAgain.status == 303 && logInStale.status == 403),
+        && loginOut.status == 200 && !contains loginOut.body "Log out"
+        && logInAgain.status == 303 && logInStale.status == 303),
+    ("loopback: with the store failing, GET /login with a session cookie is served (200) as to no one; /timeline is 503",
+      loginFailing.status == 200 && timelineFailing.status == 503),
     ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
       { settings with secure := true }.sessionCookie == "__Host-rookery_session"
         && settings.sessionCookie == "rookery_session"),
