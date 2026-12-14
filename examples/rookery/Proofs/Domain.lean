@@ -14,13 +14,8 @@ variable (config : Config)
 
 /-- The empty database, which rookery starts from, is `Valid`. -/
 theorem first_keeps : Valid config RookeryDb.empty :=
-  (valid_iff_get config _).mpr
-    ⟨⟨fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
-      fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩,
-     fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
-     fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
-     fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
-     fun _ _ h => by simp [RookeryDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
+  ⟨⟨TableMap.every_empty _, TableMap.every_empty _⟩, TableMap.every_empty _,
+    TableMap.every_empty _, nofun, nofun⟩
 
 /-- Every command keeps `Valid`. -/
 theorem cmd_preserves : CmdPreserves (cmdHandler config).run (Valid config) :=
