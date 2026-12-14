@@ -22,12 +22,8 @@ def testOrigin : String := "http://127.0.0.1:8080"
 /-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
 def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
 
-/-- A browser's post of the form, without htmx. -/
-def formHeaders : List (String × String) :=
-  [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
-
 def Ask.request : Ask → Http.Request
-  | .say text => Web.Routes.say.request () () formHeaders (Http.encodeForm [("line", text)]).toUTF8
+  | .say text => Web.Routes.say.formRequest () () [("line", text)] [("origin", testOrigin)]
   | .lines => Web.Routes.lines.request () none
   | .watch _ => Web.Routes.home.request () ()
 
