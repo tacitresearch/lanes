@@ -70,7 +70,7 @@ imports the tests.
 | `shelf` | `Shelf/{Schema,Migrations,Domain,Web,Serve}.lean` | `Domain`, `Axioms` | `Main` |
 | `site` | `Site/{Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Domain`, `Axioms` | `Main` |
 | `payments` | `Shop/{Schema,Migrations,Domain,Jobs,Web,Serve}.lean`, `Shop/Services/Stripe.lean`, `Shop/Model/{Stripe,Expiry,Service}.lean` | `Invariants`, `Stripe`, `Charged`, `Service`, `Leases`, `Spec`, `Expiry`, `Domain`, `Checked`, `Axioms` | `Main`, `Setup`, `Service`, `Expiry`, `Fakes/Stripe` |
-| `rookery` | `Rookery/{Config,Schema,Migrations,Model,Serve}.lean`, `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean`, `Rookery/Web/{Auth,Views,Router}.lean` | `Invariants`, `Steps`, `Domain`, `Commits`, `Fresh`, `Web`, `Service`, `Axioms` | `Main`, `Fixtures`, `Web`, `Service`, `Live` |
+| `rookery` | `Rookery/{Config,Schema,Migrations,Model,Serve}.lean`, `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean`, `Rookery/Web/{Auth,Views,Router}.lean` | `Invariants`, `Steps`, `Domain`, `Commits`, `Fresh`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Fixtures`, `Web`, `Service`, `Live` |
 
 A file that grows is split inside its slot: `Rookery/Domain.lean` imports `Rookery/Domain/*.lean`.
 

@@ -82,37 +82,49 @@ private theorem close_stepOk {config} (n : Name) (sid : Int64) (m : Moment) {db 
   have hkne : k ≠ sid := fun heq => hne (hown r (heq ▸ hget))
   simp [beq_eq_false_iff_ne.mpr hkne, hget]
 
+/-- A live session's row touched at `at_s` keeps the step, and the session still the member's. -/
+private theorem touch_stepOk {config} (n : Name) (sid at_s : Int64) {db : RookeryDb}
+    (h : Valid.Get config db) (hown : ∀ r, db.sessions.get sid = some r → r.user = n)
+    (r : Auth.Rows.SessionRow) (hget : (RookeryDb.sessionsRef.getMap db).get sid = some r) :
+    StepOk config n db (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).update
+        (RookeryDb.sessionsRef.codec.keyOf { r with used_s := max at_s r.used_s })
+        (fun _ => { r with used_s := max at_s r.used_s })).2) ∧
+      ∀ s', (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).update
+        (RookeryDb.sessionsRef.codec.keyOf { r with used_s := max at_s r.used_s })
+        (fun _ => { r with used_s := max at_s r.used_s })).2).sessions.get sid = some s' →
+        s'.user = n := by
+  have hget' : db.sessions.get sid = some r := hget
+  have hrid : r.id = sid := h.2.2.2.2 sid r hget'
+  have hid : RookeryDb.sessionsRef.codec.keyOf { r with used_s := max at_s r.used_s } = sid := hrid
+  have hrn : r.user = n := hown r hget'
+  rw [hid]
+  refine ⟨⟨⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => ?_⟩, fun _ ha => ha,
+    { sessionsFwd := fun k s hs hne => ?_
+      sessionsBwd := fun k s' hs' hne => ?_ }⟩, fun s' hs' => ?_⟩
+  · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd] at hs
+    by_cases hk : k = sid
+    · subst hk; simp [hget'] at hs; exact hs ▸ hrid
+    · simp only [beq_eq_false_iff_ne.mpr hk, Bool.false_eq_true, ↓reduceIte] at hs
+      exact h.2.2.2.2 k s hs
+  · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd]
+    have hk : k ≠ sid := fun heq => hne (hown s (heq ▸ hs))
+    simp [beq_eq_false_iff_ne.mpr hk, hs]
+  · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd] at hs'
+    by_cases hk : k = sid
+    · subst hk; simp [hget'] at hs'; exact absurd (hs' ▸ hrn) hne
+    · simpa [beq_eq_false_iff_ne.mpr hk] using hs'
+  · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd,
+      beq_self_eq_true, ↓reduceIte, hget', Option.map_some, Option.some.injEq] at hs'
+    exact hs' ▸ hrn
+
 private theorem accepts_stepOk {config} (n : Name) (sid at_s : Int64) (m : Moment) {db : RookeryDb}
     (h : Valid.Get config db) (hown : ∀ r, db.sessions.get sid = some r → r.user = n) :
     (Auth.Rows.Sessions.accepts (E := RookeryError) config.sessions RookeryDb.sessionsRef sid at_s).wp
       (fun _ db₁ => StepOk config n db db₁ ∧ ∀ r, db₁.sessions.get sid = some r → r.user = n) m db := by
   refine Auth.Rows.Sessions.wp_accepts config.sessions RookeryDb.sessionsRef sid at_s _ m db
     (fun _ => ⟨stepOk_refl n h, hown⟩)
-    (fun r hget _ => ⟨⟨stepOk_refl n h, hown⟩, fun _ => ?_⟩)
+    (fun r hget _ => ⟨⟨stepOk_refl n h, hown⟩, fun _ => touch_stepOk n sid at_s h hown r hget⟩)
     (fun _ _ _ => ?_)
-  · have hget' : db.sessions.get sid = some r := hget
-    have hrid : r.id = sid := h.2.2.2.2 sid r hget'
-    have hid : RookeryDb.sessionsRef.codec.keyOf { r with used_s := max at_s r.used_s } = sid := hrid
-    have hrn : r.user = n := hown r hget'
-    rw [hid]
-    refine ⟨⟨⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => ?_⟩, fun _ ha => ha,
-      { sessionsFwd := fun k s hs hne => ?_
-        sessionsBwd := fun k s' hs' hne => ?_ }⟩, fun s' hs' => ?_⟩
-    · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd] at hs
-      by_cases hk : k = sid
-      · subst hk; simp [hget'] at hs; exact hs ▸ hrid
-      · simp only [beq_eq_false_iff_ne.mpr hk, Bool.false_eq_true, ↓reduceIte] at hs
-        exact h.2.2.2.2 k s hs
-    · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd]
-      have hk : k ≠ sid := fun heq => hne (hown s (heq ▸ hs))
-      simp [beq_eq_false_iff_ne.mpr hk, hs]
-    · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd] at hs'
-      by_cases hk : k = sid
-      · subst hk; simp [hget'] at hs'; exact absurd (hs' ▸ hrn) hne
-      · simpa [beq_eq_false_iff_ne.mpr hk] using hs'
-    · simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_update_snd,
-        beq_self_eq_true, ↓reduceIte, hget', Option.map_some, Option.some.injEq] at hs'
-      exact hs' ▸ hrn
   · have hclose : StepOk config n db
         (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).deleteReturning sid).2) := by
       have := close_stepOk n sid m h hown
@@ -146,6 +158,27 @@ private theorem sessionTxn_stepOk {config} (at_s : Int64) (n : Name) (sid : Int6
     (sessionTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db :=
   DbM.wp_mono (sessionTxn_owner_stepOk at_s n sid m h) fun _ _ h₁ => h₁.1
 
+/-- A new session of the member's, under an id no session holds, keeps the step. -/
+private theorem insertSession_stepOk {config} (n : Name) (id at_s : Int64) {db : RookeryDb}
+    (h : Valid.Get config db) :
+    StepOk config n db (RookeryDb.sessionsRef.setMap db
+      (db.sessions.insert id { id, user := n, started_s := at_s, used_s := at_s }).2) := by
+  refine ⟨⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => ?_⟩, fun _ ha => ha,
+    { sessionsFwd := fun sid r hget hne => ?_
+      sessionsBwd := fun sid r' hget' hne => ?_ }⟩
+  · rcases TableMap.get_insert_mem hs with ⟨rfl, rfl⟩ | hold
+    · rfl
+    · exact h.2.2.2.2 k s hold
+  · simp only [RookeryDb.sessionsRef_setMap, TableMap.get_insert_snd]
+    split
+    · exact hget
+    · next hnot =>
+      have hne_id : sid ≠ id := fun heq => hnot (heq ▸ (TableMap.contains_iff_exists_get _ _).mpr ⟨r, hget⟩)
+      simp [beq_eq_false_iff_ne.mpr hne_id, hget]
+  · rcases TableMap.get_insert_mem hget' with ⟨_, rfl⟩ | hold
+    · exact absurd rfl hne
+    · exact hold
+
 private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n db db') m db := by
   unfold openSessionTxn
@@ -153,22 +186,7 @@ private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : Name) (m : Mo
   intro id _
   let row : Auth.Rows.SessionRow := { id, user := n, started_s := at_s, used_s := at_s }
   let db₁ := RookeryDb.sessionsRef.setMap db (db.sessions.insert id row).2
-  have h1 : StepOk config n db db₁ := by
-    refine ⟨⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => ?_⟩, fun _ ha => ha,
-      { sessionsFwd := fun sid r hget hne => ?_
-        sessionsBwd := fun sid r' hget' hne => ?_ }⟩
-    · rcases TableMap.get_insert_mem hs with ⟨rfl, rfl⟩ | hold
-      · rfl
-      · exact h.2.2.2.2 k s hold
-    · simp only [db₁, RookeryDb.sessionsRef_setMap, TableMap.get_insert_snd]
-      split
-      · exact hget
-      · next hnot =>
-        have hne_id : sid ≠ id := fun heq => hnot (heq ▸ (TableMap.contains_iff_exists_get _ _).mpr ⟨r, hget⟩)
-        simp [beq_eq_false_iff_ne.mpr hne_id, hget]
-    · rcases TableMap.get_insert_mem hget' with ⟨_, rfl⟩ | hold
-      · exact absurd rfl hne
-      · exact hold
+  have h1 : StepOk config n db db₁ := insertSession_stepOk n id at_s h
   let I (d : RookeryDb) : Prop :=
     StepOk config n db d ∧ ∀ k r, d.sessions.get k = some r → db₁.sessions.get k = some r
   refine DbM.wp_mono (DbM.wp_forM _ _ I m db₁ ⟨h1, fun _ _ hg => hg⟩ fun s hs db' ⟨hstep, hsub⟩ => ?_)
