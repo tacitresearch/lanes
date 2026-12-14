@@ -96,6 +96,20 @@ theorem Writes.always {writes : Writes S E Cmd} {initDb : S} {I : S → Prop}
     writes.Always I :=
   Writes.invariant_sql hrep hinit h hcrash
 
+/-- **What every stored state has holds always**: `I` of each state the database stores, such as
+`TableRef.Keyed` (`TableRef.keyed_of_stores`), with no transaction to preserve it. -/
+theorem Writes.always_of_stores {writes : Writes S E Cmd} {initDb : S} {I : S → Prop}
+    (hrep : DbState.Stores (Sql.State.empty (DbState.schema S)) initDb)
+    (h : ∀ {raw : Sql.State} {s : S}, DbState.Stores raw s → I s) : writes.Always I := by
+  have hall : writes.Always fun _ => True :=
+    Writes.always hrep trivial
+      { commands := fun _ _ _ _ => DbM.wp_true _ _ _
+        workers := fun _ _ _ _ _ _ _ => DbM.wp_true _ _ _
+        prunes := fun _ _ _ _ _ _ => DbM.wp_true _ _ _ }
+  intro w hw
+  obtain ⟨s, hs, -⟩ := hall w hw
+  exact ⟨s, hs, h hs⟩
+
 /-! ### Two-state transition obligations (`Writes.StepPreserves`, `Writes.stepInvariant_sql`) -/
 
 /-- Each of a worker's transactions satisfies `StepPreserves I T`. -/

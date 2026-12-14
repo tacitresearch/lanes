@@ -176,82 +176,11 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : In
   by_cases hc : db.oauthStates.contains state = true <;>
     simp [hc, TableMap.insert]
 
-/-- Every upload row is stored under its own `(owner, id)` primary key. -/
-def UploadsKeyed (db : ShelfDb) : Prop :=
-  ∀ k u, db.uploads.get k = some u → (u.owner, u.id) = k
-
-private theorem begin_preserves_keyed (config : Config) (who : Member) :
-    DbM.Preserves (begin config who) UploadsKeyed := by
-  intro m db hinv
-  unfold begin onShelf
-  db_wp
-  refine ⟨fun _ => hinv, fun _ id _ _ k u hget => ?_⟩
-  simp only [TableMap.get_insert_snd] at hget
-  by_cases hkeq : k = (who, id)
-  · subst hkeq
-    simp only [beq_self_eq_true, ↓reduceIte] at hget
-    split at hget
-    · exact hinv _ _ hget
-    · simp only [Option.some.injEq] at hget; subst hget; rfl
-  · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte, ite_self] at hget
-    exact hinv k u hget
-
-private theorem seen_preserves_keyed (who : Member) (file : Int64) (size : Option Nat) :
-    DbM.Preserves (seen who file size) UploadsKeyed := by
-  intro m db hinv
-  cases size with
-  | none =>
-    unfold seen; db_wp; exact hinv
-  | some n =>
-    unfold seen; db_wp
-    have hupd : UploadsKeyed (ShelfDb.uploadsRef.setMap db
-        ((ShelfDb.uploadsRef.getMap db).update
-          (ShelfDb.uploadsRef.codec.keyOf { owner := who, id := file, size := some (Int64.ofNat n) })
-          (fun _ => { owner := who, id := file, size := some (Int64.ofNat n) })).2) := by
-      intro k u hget
-      simp only [ShelfDb.uploadsRef_setMap, ShelfDb.uploadsRef_codec,
-        uploads.keyOf_eq, TableMap.get_update_snd] at hget
-      by_cases hkeq : k = (who, file)
-      · subst hkeq
-        simp only [beq_self_eq_true, ↓reduceIte] at hget
-        cases hg : db.uploads.get (who, file) <;> simp [hg] at hget
-        subst hget; rfl
-      · simp only [beq_eq_false_iff_ne.mpr hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-        exact hinv k u hget
-    exact ⟨fun _ => hupd, fun _ => hupd⟩
-
-private theorem delete_preserves_keyed (who : Member) (file : Int64) :
-    DbM.Preserves (delete who file) UploadsKeyed := by
-  intro m db hinv
-  unfold delete; db_wp
-  have hdel : UploadsKeyed (ShelfDb.uploadsRef.setMap db
-      ((ShelfDb.uploadsRef.getMap db).deleteReturning (who, file)).2) := by
-    intro k u hget
-    simp only [ShelfDb.uploadsRef_getMap] at hget
-    exact hinv k u (TableMap.get_deleteReturning_mem hget)
-  exact ⟨fun _ => hdel, fun _ => hdel⟩
-
-/-- **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state
-prune task in `Shelf.writes`. -/
-theorem keyed_always (config : Config) : (writes config).Always UploadsKeyed := by
-  refine App.Writes.always ShelfDb.stores_empty
-    (fun _ _ h => by simp [ShelfDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h)
-    { commands := fun cmd => ?_, workers := fun _ hw => (by cases hw), prunes := fun p hp => ?_ }
-  · cases cmd with
-    | begin who => exact begin_preserves_keyed config who
-    | seen who file size => exact seen_preserves_keyed who file size
-    | delete who file => exact delete_preserves_keyed who file
-    | claimOAuthState state expires_ms =>
-      intro m db hinv
-      unfold writes cmdHandler Auth.Rows.OAuthStates.claim
-      db_wp
-      exact hinv
-  · simp only [writes, List.mem_singleton] at hp
-    subst hp
-    intro cutoff m db hinv
-    unfold Auth.Rows.OAuthStates.pruneTask Auth.Rows.OAuthStates.pruneBefore
-    db_wp
-    exact hinv
+/-- **Every upload row is keyed by `(owner, id)` in every stored state**, so in every state
+`Shelf.writes` reaches: a fact of each stored table (`TableRef.keyed_of_stores`), whatever the
+commands do. -/
+theorem keyed_always (config : Config) : (writes config).Always ShelfDb.uploadsRef.Keyed :=
+  App.Writes.always_of_stores ShelfDb.stores_empty ShelfDb.uploadsRef.keyed_of_stores
 
 /-- **No route shadowing in Shelf**: every endpoint in `Shelf.router` (including the mounted
 `OAuth.subRouter` routes) is pairwise disjoint. -/
