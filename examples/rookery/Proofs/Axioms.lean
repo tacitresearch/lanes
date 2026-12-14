@@ -50,11 +50,7 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.router_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.router_requires_auth
 
-/-- info: 'Rookery.router_protected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Rookery.router_protected
 
-/-- info: 'Rookery.router_protected_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Rookery.router_protected_requires_auth
 
 /-- info: 'Rookery.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.router_enforces_csrf
@@ -116,8 +112,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.api_profile_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.api_profile_confidential
 
-/-- info: 'Rookery.profile_posts_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Rookery.profile_posts_confidential
 
 /-- info: 'Rookery.browser_session_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.browser_session_open
+
+/-- info: 'Rookery.api_admits_token_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.api_admits_token_member

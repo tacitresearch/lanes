@@ -1,78 +1,78 @@
+import Rookery.Migrations
 import Rookery.Web
 
-/-! # Serving rookery: what it reads from its environment (`Setup`), and `Web.router` on per-core loops -/
+/-! # Serving rookery: the secrets it starts with for the store chosen (`secrets`), and the
+`App.Config` that `Main` runs (`appConfig`), built from `Setup` by pure functions the tests call
+too -/
 
 namespace Rookery.Serve
 
 open Lanes Lanes.Http Lanes.Db
 
-/-- What `rookery` reads from its environment at start, before the store is chosen: each secret
-as the environment gives it. -/
-structure Setup where
-  env : App.EnvConfig
-  key : Option Hmac.Key
-  pepper : Option Secret.Bytes
-  cost : Argon2id
-  config : Config
+/-- The secrets rookery serves with: the key its sessions, tokens and forms are signed with, and
+the pepper its password hashes are made under. -/
+structure Secrets where
+  key : Hmac.Key
+  pepper : Secret.Bytes
 
-/-- The secrets `rookery` starts with, by what its store does with what it holds. -/
-inductive Secrets where
-  /-- A store that keeps what it holds has the key its sessions are signed with and the pepper its
-  password hashes are made under: with either made at start, a restart would end every session or
-  every password. -/
-  | kept (key : Hmac.Key) (pepper : Secret.Bytes)
-  /-- The store in memory ends with the process, as a secret made at its start does. -/
+/-- What the store chosen needs of the secrets `s` gives. A store that keeps what it holds needs
+both given (`kept`): with either made at start, a restart would end every session or every
+password. The store in memory ends with the process, as a secret made at its start does (`lost`),
+so each one not given may be made. -/
+inductive Needs where
+  | kept (secrets : Secrets)
   | lost (key : Option Hmac.Key) (pepper : Option Secret.Bytes)
 
-/-- The secrets for the store chosen, or each one a store that keeps what it holds lacks. -/
-def Setup.secrets (s : Setup) (choice : Db.Choice) : Except (List Environment.Problem) Secrets :=
+/-- What the store chosen needs of `s`'s secrets, or each one it lacks. -/
+def needs (s : Setup) (choice : Db.Choice) : Except (List Environment.Problem) Needs :=
   match choice, s.key, s.pepper with
   | .memory, key, pepper | .none, key, pepper => .ok (.lost key pepper)
-  | .sqlite _, some key, some pepper | .postgres, some key, some pepper => .ok (.kept key pepper)
+  | .sqlite _, some key, some pepper | .postgres, some key, some pepper => .ok (.kept ⟨key, pepper⟩)
   | .sqlite _, key, pepper | .postgres, key, pepper =>
     let lacks (name : String) (given : Bool) : List Environment.Problem :=
       if given then [] else [{ name, why := .refused "not set, and a store that keeps what it holds needs it" }]
     .error (lacks "ROOKERY_KEY" key.isSome ++ lacks "ROOKERY_PEPPER" pepper.isSome)
 
-/-- The Argon2id cost of `kib` KiB of memory, at two passes; `setup`'s rule keeps `kib` from 8 to
-`Argon2id.maxMem_kib`, and a value outside, which it never reads, is the default's. -/
-def costOf (kib : Nat) : Argon2id :=
-  if h : 8 ≤ kib.toUInt32 ∧ kib.toUInt32 ≤ Argon2id.maxMem_kib ∧ kib < 2 ^ 32 then
-    { ops := 2, mem_kib := kib.toUInt32, mem_min := h.1, mem_max := h.2.1 }
-  else { ops := 2, mem_kib := 19456 }
+/-- The handlers' settings at `origin`, under `secrets`. -/
+def settings (s : Setup) (secrets : Secrets) (origin : String) : Web.Settings :=
+  { config := s.config, keys := .of secrets.key
+    password := { cost := s.cost, pepper := secrets.pepper.val }, origin }
 
-open Environment in
-/-- The reader of `Setup`: `describe setup` lists the variables. -/
-def setup : Reader Setup := do
-  let base ← App.envReader
-  let origin ← opt "ROOKERY_ORIGIN" (doc := "The origin pages are served from (else LANES_ORIGIN).")
-  let key ← key? "ROOKERY_KEY" (doc := "Signing key for sessions, API tokens and forms: at least 32 \
-    bytes of text, required on SQLite and PostgreSQL. Changing it signs everyone out.")
-  let pepper ← secretBytes? "ROOKERY_PEPPER" (doc := "Secret mixed into every password hash: at \
-    least 32 bytes of text, required on SQLite and PostgreSQL. Changing it invalidates every \
-    password, so it is not the signing key and is never rotated with it.")
-  let mem_kib ← get "ROOKERY_ARGON2_MEM_KIB" 19456 (rules := [.within 8 Argon2id.maxMem_kib.toNat])
-    (doc := "Argon2id memory for a password hash, in KiB.")
-  -- A count of posts fits the column.
-  let maxPerWindow ← get "ROOKERY_POSTS_PER_WINDOW" 10 (rules := [.atMost (2 ^ 63 - 1)])
-    (doc := "Posts an account may make in each minute.")
-  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])
-    (doc := "Seconds an account is locked after too many wrong passwords.")
-  distinct [("ROOKERY_KEY", key.map (·.bytes)), ("ROOKERY_PEPPER", pepper.map (·.val))]
-  return { env := { base with origin := origin.orElse fun _ => base.origin }
-           key, pepper
-           cost := costOf mem_kib
-           config := { maxPerWindow := Int64.ofNat maxPerWindow, lockout_s } }
-
-def routerOptions (config : Config) (s : Web.Settings) (base : Http.RouterOptions := {}) :
-    Http.RouterOptions :=
+/-- The router's options beyond `App.run`'s: live tokens signed with the session key when no
+`LANES_LIVE_KEY` is given, and each live stream bound to the session that opened it. -/
+def routerOptions (ws : Web.Settings) (base : Http.RouterOptions := {}) : Http.RouterOptions :=
   { base with
     live :=
       { base.live with
-        keys := if base.live.keys.isEmpty then s.keys.current :: s.keys.previous else base.live.keys
-        origin := base.live.origin.orElse fun _ => some s.origin
-        cookieSecure := base.live.cookieSecure || s.secure
-        sessionOf := fun req =>
-          ((Web.browserAuth config s).extract req).bind (·.sessionKey?) } }
+        keys := if base.live.keys.isEmpty then ws.keys.current :: ws.keys.previous else base.live.keys
+        sessionOf := fun req => ((Web.browserAuth ws).extract req).bind (·.sessionKey?) } }
+
+/-- Rookery as `App.run` serves it on `stores`, under `secrets`. -/
+def appConfig (s : Setup) (secrets : Secrets) (stores : List (App.LinkedStore RookeryDb RookeryError)) :
+    App.Config RookeryDb RookeryError Cmd :=
+  { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config, stores
+    env := some s.env
+    router := fun origin => Web.router (settings s secrets origin)
+    options := fun ctx base => routerOptions (settings s secrets ctx.origin) base }
+
+/-- The secrets for the store `args` choose among `stores`: those given, and for the store in
+memory one made at this start for each not given, said on stderr. -/
+def secrets (s : Setup) (stores : List (App.LinkedStore RookeryDb RookeryError))
+    (args : List String) : IO (Except (List String) Secrets) := do
+  let base : App.Config RookeryDb RookeryError Cmd :=
+    { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config, stores }
+  match ← base.choice s.env args with
+  | .error why => return .error [why]
+  | .ok choice =>
+    match needs s choice with
+    | .error problems => return .error (problems.map (·.render))
+    | .ok (.kept secrets) => return .ok secrets
+    | .ok (.lost key pepper) =>
+      let key ← App.keyOrFresh "rookery" "ROOKERY_KEY" key
+      let pepper ← match pepper with
+        | some pepper => pure pepper
+        -- A fresh key's bytes are random and at least as long as a pepper must be.
+        | none => let made ← Hmac.Key.fresh; pure ⟨made.bytes, made.long⟩
+      return .ok ⟨key, pepper⟩
 
 end Rookery.Serve

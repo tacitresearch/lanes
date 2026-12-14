@@ -8,51 +8,55 @@ open Lanes Lanes.Db Lanes.Db.DbM
 
 variable (config : Config)
 
+/-- The order feeds show posts in: newest first, then by number. -/
 def postOrder : OrderBy posts :=
   posts.col.posted_s.desc ++ posts.col.id.desc
 
-def storedHashQuery (n : String) : QueryM RookeryDb RookeryError (Option String) := do
+/-- The password hash stored for `n`, if `n` has an account. -/
+def storedHashQuery (n : String) : QueryM RookeryDb Empty (Option String) := do
   return (← RookeryDb.membersRef.get n).map (·.hash)
 
-def bearerQuery (n : String) (token : Int64) : QueryM RookeryDb RookeryError (Option Member) := do
+/-- `n`'s row while `token` is its current API token. -/
+def bearerQuery {E : Type} (n : String) (token : Int64) : QueryM RookeryDb E (Option Member) := do
   return (← RookeryDb.membersRef.get n).filter fun m => m.token ≠ 0 ∧ token = m.token
 
-def postsOf (n : String) (cursor? : Option TimelineCursor := none) : QueryM RookeryDb RookeryError (List Post) :=
-  let keyset? := cursor?.map fun c =>
-    KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
-  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder keyset? config.timelineMax
+/-- The keyset a feed's page after `c` starts below, in `postOrder`. -/
+def TimelineCursor.keyset (c : TimelineCursor) : KeysetCursor posts :=
+  KeysetCursor.of2 posts.col.posted_s c.before_s posts.col.id c.before_id .desc
 
-def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : QueryM RookeryDb RookeryError (List Post) := do
+/-- A page of `n`'s posts, newest first, after `cursor?`. -/
+def postsOf (n : String) (cursor? : Option TimelineCursor := none) : QueryM RookeryDb Empty (List Post) :=
+  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder (cursor?.map (·.keyset))
+    config.timelineMax
+
+/-- A page of `n`'s timeline, newest first, after `cursor?`: the posts of `n` and of whom `n`
+follows. -/
+def timelineQuery (n : String) (cursor? : Option TimelineCursor := none) : QueryM RookeryDb Empty (List Post) := do
   let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed
   let authors := n :: following.map (·.followee)
-  let keyset? := cursor?.map fun c =>
-    KeysetCursor.of2 posts.col.posted_s c.posted_s posts.col.id c.id .desc
-  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder keyset? config.timelineMax
+  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (cursor?.map (·.keyset))
+    config.timelineMax
 
 /-- Whether `n` has an account, and its posts: what a profile shows. Of the member's row it reads
 only that it is there, so nothing of its hash, token or API counter reaches a profile. -/
 def profileQuery (n : String) (cursor? : Option TimelineCursor := none) :
-    QueryM RookeryDb RookeryError (Bool × List Post) :=
+    QueryM RookeryDb Empty (Bool × List Post) :=
   DbM.both (RookeryDb.membersRef.contains n) (postsOf config n cursor?)
 
 /-- `viewer`'s follow row of `n`, if they follow `n`; none when no one is logged in. -/
-def followsQuery (viewer : Option String) (n : String) : QueryM RookeryDb RookeryError (Option Follow) :=
+def followsQuery (viewer : Option String) (n : String) : QueryM RookeryDb Empty (Option Follow) :=
   match viewer with
   | none => return none
   | some v => RookeryDb.followsRef.get (v, n)
 
-/-- Reads the session with `holder`, which leaves its row as it was. -/
+/-- The timeline of `n`, or `none` when session `sid` is not `n`'s open, live session at `at_s`.
+It reads the session with `holder`, which leaves its row as it was, so the live page that asks it
+writes nothing. -/
 def watchTimelineQuery (at_s : Int64) (n : String) (sid : Int64)
-    (cursor? : Option TimelineCursor := none) : QueryM RookeryDb RookeryError (Option (List Post)) := do
+    (cursor? : Option TimelineCursor := none) : QueryM RookeryDb Empty (Option (List Post)) := do
   if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid at_s) == some n then
     return some (← timelineQuery config n cursor?)
   else
     return none
-
-def apiTimelineQuery (n : String) (token : Int64)
-    (cursor? : Option TimelineCursor := none) : QueryM RookeryDb RookeryError (List Post) := do
-  match ← bearerQuery n token with
-  | none => DbM.abort .badToken
-  | some _ => timelineQuery config n cursor?
 
 end Rookery
