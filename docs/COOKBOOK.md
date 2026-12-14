@@ -430,8 +430,6 @@ theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
 - Every write transaction (`TxnM`) needs a gated commit theorem (`DbM.wpTotal`,
   `DbM.wpTotalFresh`, or `DbM.commits`); every migration that alters or drops rows needs a gated
   `Migration.Keeps` theorem.
-- Use `.lake/packages/lanes/scripts/lean-goals --daemon Proofs/Domain.lean <LINE>` for fast
-  millisecond LSP goal inspection while proving.
 
 ---
 

@@ -45,23 +45,33 @@ and run it:
 
 ```bash
 lake update
-lake exe lanes new my-app --rev v0.1.0       # scaffolds ./my-app
+lake exe lanes new my-app --rev v0.1.0
 cd my-app
-lake test                                    # unit, property, live, and model-check suites
-lake exe lanes dev                           # serves on --memory, rebuilt and restarted on save
-lake exe lanes routes                        # lists each route: method, path, name, access, CSRF check
+
+# Run unit, property, live, and model-check suites
+lake test
+
+# Serve on --memory, rebuilt and restarted on save
+lake exe lanes dev
+
+# List each route (method, path, name, access, CSRF check)
+lake exe lanes routes
 ```
 
 - **Imports:** `Lanes` (production, zero proof/checker code),
   `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` (opt-in drivers), `Lanes.Testing` (fakes &
   `Find.Db`), `Lanes.Proofs` (theorems, `db_wp`, `Lanes.Check`).
-- **Agent loop** (local docs and `docs/COOKBOOK.md` ship inside `.lake/packages/lanes/`):
+- **Verification loop** (`docs/COOKBOOK.md` and `Lanes.lean` ship inside `.lake/packages/lanes/`):
 
 ```bash
-lake test                                            # fast: Tests/ imports no proofs
-.lake/packages/lanes/scripts/lean-goals --daemon Proofs/Domain.lean 42  # millisecond LSP proof goals
+# Fast: Tests/ imports no proofs
+lake test
+
+# Build proofs, run static checks, and verify SPEC.md & write-set gates
 lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
-lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md when guarantees change
+
+# Rewrite SPEC.md when routes, commands, or theorems change
+lake exe lanesReach --app . --receipt --write
 ```
 
 ---
