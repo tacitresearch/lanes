@@ -1,7 +1,7 @@
 import Lanes.Check
 import Lanes.Testing
 import Rookery.Model
-import Tests.Web
+import Tests.Fixtures
 
 /-!
 # Rookery's routes between their steps (`Check.Service.model`)
@@ -15,15 +15,16 @@ again, which makes the other's check stale. Posts, a sign-up, a follow and faile
 
 namespace Rookery.Check.ServiceTests
 
-open Lanes Lanes.Db Lanes.Check Rookery Rookery.Web Rookery.Check.RouterTests
+open Lanes Lanes.Db Lanes.Check Rookery Rookery.Web
 
-def config : Config := { Rookery.Check.config with maxSessions := 2 }
+/-- Two sessions an account, so that both log-ins can be let in. -/
+def twoSessions : Web.Settings := { settings with config := { config with maxSessions := 2 } }
 
 def start : RookeryDb :=
-  seed (signUpTxn config "ann" storedOther false)
+  seed (signUpTxn twoSessions.config "ann" storedOther false)
 
 def logIn : Http.Request :=
-  webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none (arrived_ms := 3000 * 1000)
+  formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (arrived_ms := 3000 * 1000)
 
 abbrev St := Service.State Nat RookeryDb Unit Nat Unit
 
@@ -32,7 +33,7 @@ instance : BEq St := instBEqOfDecidableEq
 def app (db : RookeryDb) (now_ms : Nat) (requests : List Http.Request) (faults : Service.Faults) :
     Service.Closed Nat RookeryDb RookeryError Nat where
   task i := match requests[i]? with
-    | some request => route config settings (·.status) request [salt]
+    | some request => route twoSessions (·.status) request [salt]
     | none => .done 0
   db
   todo := List.range requests.length
@@ -80,13 +81,12 @@ def faulty :=
 def now_ms : Nat := 1500 * 1000
 
 def asAnn (route : Http.Route Unit) (fields : List (String × String)) : Http.Request :=
-  webPost route (fields ++ [("csrf", Auth.formToken settings.keys (numbered 7 ann))])
-    (some (cookieOf ann 7)) (arrived_ms := now_ms)
+  formPost route (fields ++ [("csrf", csrfOf ann 7)]) (some (cookieOf ann 7)) (arrived_ms := now_ms)
 
 def anonymous (route : Http.Route Unit) (fields : List (String × String)) : Http.Request :=
-  webPost route fields none (arrived_ms := now_ms)
+  formPost route fields (arrived_ms := now_ms)
 
-def valid : List (Check.Property St) := (invariants config).map (·.always (·.db))
+def valid : List (Check.Property St) := (invariants twoSessions.config).map (·.always (·.db))
 
 def faults : Service.Faults := { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
@@ -98,7 +98,7 @@ def posts :=
       faults))
     (valid ++ [
       .sometimes "the window is full, and a third post was refused" fun s =>
-        idle s && answered s 303 == 3 && s.db.posts.entries.length == 2
+        idle s && answered s 303 == 2 && answered s 429 == 1 && s.db.posts.entries.length == 2
           && (s.db.windows.get "ann").map (·.count) == some 2 ])
     { states_max := 500000 } Service.Label.kind
 
@@ -130,7 +130,7 @@ def failed :=
 `maxSessions := 2`. -/
 def afterThree : TableMap Int64 Auth.Rows.SessionRow :=
   ([1, 2, 3].foldl (fun db (k : Nat) =>
-    seed (openSessionTxn config (Int64.ofNat k) "ann") db (firstId := k)) start).sessions
+    seed (openSessionTxn twoSessions.config (Int64.ofNat k) "ann") db (firstId := k)) start).sessions
 
 def tests : List (String × Bool) :=
   [ ("rookery: a log-in past maxSessions closes the oldest session and keeps the newer ones",

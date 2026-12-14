@@ -3,6 +3,7 @@ import Rookery.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Testing
+import Tests.Fixtures
 
 /-!
 Live HTTP tests for rookery on `Site.serve`:
@@ -16,32 +17,36 @@ Live HTTP tests for rookery on `Site.serve`:
 -/
 
 open Lanes Lanes.Http Lanes.Testing Std Std.Async
+open Rookery.Check (jsonOf postBody seqOf)
 
 namespace Rookery.Live
 
+/-- The origin the servers are told they are served from (`LANES_ORIGIN`). -/
 def origin : String := "http://rookery.test"
 
-def sessionCookie : String := "rookery_session"
+/-- The session cookie's name over `http:`. -/
+def sessionCookie : String := hostCookie "rookery_session" false
 
-def api (port : UInt16) (method : Method) (p : String) (token : String) (body : Option Json := none) :
-    IO Http.Response :=
+/-- The path of a route of no captures. -/
+def at_ (r : Route Unit β) : List String := r.path.print ()
+
+/-- A bot's call of `route` under `/api` with `token` and the JSON body `body`. -/
+def api {α β : Type} (port : UInt16) (route : Route α β) (a : α) (b : β) (token : String)
+    (body : Option Json := none) : IO Http.Response :=
   Http.Client.fetch port
-    { method, path := segments p
-      headers := ("Authorization", s!"Bearer {token}") ::
-        (body.map fun _ => ("Content-Type", "application/json")).toList
-      body := ((body.map (·.compress)).getD "").toUTF8 }
+    (route.under ["api"] |>.request a b (("authorization", s!"Bearer {token}") ::
+      (body.map fun _ => ("content-type", "application/json")).toList)
+      ((body.map (·.compress)).getD "").toUTF8)
 
-/-- A bot's change numbered `seq`. -/
-def change (seq : Int64) (text : String := "") (id : Option Int64 := none) : Json :=
-  toJson ({ seq, text := Body.ofString? text, id } : Web.Change)
-
-/-- The JSON body of a response, decoded. -/
-def jsonOf {α : Type} [FromJson α] (r : Http.Response) : Option α :=
-  (String.fromUTF8? r.body).bind fun t => (Json.parse t).toOption.bind fun j => (fromJson? j).toOption
+/-- A bot's delete of post `id`, numbered `seq`, when `id` is a post's number. -/
+def deleteBody (seq : Seq) (id : Nat) : Option Json :=
+  if h : 0 ≤ Int64.ofNat id then some (toJson ({ seq, id := ⟨_, h⟩ } : Web.DeleteBody)) else none
 
 /-- The number of the post an API call made. -/
-def postedId (r : Http.Response) : Nat :=
-  ((jsonOf r : Option Json).bind fun j => (j.getObjValAs? Nat "id").toOption).getD 0
+def postedId (r : Http.Response) : Option Nat :=
+  match (jsonOf r : Option ActReply) with
+  | some (.posted id) => some id.toInt.toNat
+  | _ => none
 
 /-- The posts of a page the API answered. -/
 def postsOf (r : Http.Response) : List Post :=
@@ -55,29 +60,25 @@ def newestFirst (rows : List Post) (want : List Nat) : List Nat :=
 
 def body (r : Http.Response) : String := text (some r)
 
-def contains (s part : String) : Bool :=
-  (s.splitOn part).length > 1
-
-def hxRedirect (r : Option Http.Response) : Option String :=
-  r.bind (·.headers.lookup "hx-redirect")
-
 def browser (port : UInt16) : IO Browser := do
   return { ← Browser.new port origin with redirects := 4 }
 
 def logIn (b : Browser) (name password : String) : Async Bool := do
-  discard <| b.post ["login"] [("name", name), ("password", password)]
+  discard <| b.post (at_ Web.Routes.logIn) [("name", name), ("password", password)]
   return (← b.cookie sessionCookie).isSome
 
 def signUp (b : Browser) (name password : String) (bot := false) : Async Bool := do
-  let up ← b.post ["signup"]
+  let up ← b.post (at_ Web.Routes.signUp)
     ([("name", name), ("password", password)] ++ if bot then [("bot", "yes")] else [])
   return shows up "Signed up" && (← logIn b name password)
 
-def send (b : Browser) (p : String) (fields : List (String × String)) : Async String := do
-  return text (← b.submit (← b.get []) (segments p) fields)
+/-- A form of the home page posted to `route`, with the page's form token. -/
+def send (b : Browser) (route : Route Unit) (fields : List (String × String)) : Async String := do
+  return text (← b.submit (← b.get (at_ Web.Routes.home)) (at_ route) fields)
 
-def get (b : Browser) (p : String) : Async String := do
-  return text (← b.get (segments p))
+/-- The home page as `b` sees it. -/
+def home (b : Browser) : Async String := do
+  return text (← b.get (at_ Web.Routes.home))
 
 /-- The home page, fetched as `live.js` fetches it again. -/
 def homePage (b : Browser) : IO Http.Response := do
@@ -121,13 +122,18 @@ abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr :=
 def portOf (line : String) : Option UInt16 :=
   ((line.trimAscii.toString.splitOn ":").getLast?.bind String.toNat?).map (·.toUInt16)
 
-/-- The built binary, and an empty directory to run it in: a test's server reads its environment
-from the test alone, never from a `.env` beside the tests. -/
+/-- The built binary, and an empty directory of its own to run it in, which holds no `.env`: a
+test's server reads its environment from the test alone. -/
 def binary : IO (String × System.FilePath) :=
   return ((← IO.FS.realPath ".lake/build/bin/rookery").toString, ← IO.FS.createTempDir)
 
+/-- A test's server: the process, and the directory it runs in, removed when it stops. -/
+structure Server where
+  child : Process
+  dir : System.FilePath
+
 def startProc (args : Array String) (env : Array (String × Option String)) :
-    Async (Option (Process × UInt16 × String)) := do
+    Async (Option (Server × UInt16 × String)) := do
   let (cmd, cwd) ← binary
   let child : Process ← IO.Process.spawn
     { cmd, args, env, cwd
@@ -143,8 +149,8 @@ def startProc (args : Array String) (env : Array (String × Option String)) :
   match (said.bind (·.toOption)).bind portOf with
   | some port =>
     let how ← Async.race (some <$> await first.result!) (do Async.sleep 5000; return none)
-    return some (child, port, how.getD "")
-  | none => child.kill; return none
+    return some (⟨child, cwd⟩, port, how.getD "")
+  | none => child.kill; discard child.wait; IO.FS.removeDirAll cwd; return none
 
 /-- The secrets every start of a test's server has, so that a restart reads the sessions and the
 passwords of the start before. -/
@@ -155,20 +161,20 @@ def secrets : Array (String × Option String) :=
 /-- `rookery` on the server `pg` names, as the test reaches it: its address, user, database,
 password and TLS mode. -/
 def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000)
-    (lockout_s : Nat := 300) : Async (Option (Process × UInt16 × String)) :=
+    (lockout_s : Nat := 300) : Async (Option (Server × UInt16 × String)) :=
   startProc #["0"]
     (secrets ++ #[("DATABASE_URL", none), ("PGHOST", some pg.host), ("PGPORT", some (toString pg.port)),
       ("PGUSER", some pg.conn.user), ("PGDATABASE", some pg.conn.database),
       ("PGSSLMODE", some (match pg.sslmode with
         | .disable => "disable" | .verifyCa => "verify-ca" | .verifyFull => "verify-full")),
-      ("PGPASSWORD", pg.conn.password.map (·.reveal)), ("ROOKERY_ORIGIN", some origin),
+      ("PGPASSWORD", pg.conn.password.map (·.reveal)), ("LANES_ORIGIN", some origin),
       ("ROOKERY_ARGON2_MEM_KIB", some (toString mem_kib)), ("ROOKERY_POSTS_PER_WINDOW", some "2"),
       ("ROOKERY_LOCKOUT_S", some (toString lockout_s))])
 
 def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option String) := secrets) :
-    Async (Option (Process × UInt16 × String)) :=
+    Async (Option (Server × UInt16 × String)) :=
   startProc #["0"]
-    (secrets ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("ROOKERY_ORIGIN", some origin),
+    (secrets ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("LANES_ORIGIN", some origin),
       ("ROOKERY_ARGON2_MEM_KIB", some "64"), ("ROOKERY_POSTS_PER_WINDOW", some "5"),
       ("ROOKERY_LOCKOUT_S", some "60")])
 
@@ -176,11 +182,13 @@ def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option St
 def refusal (args : Array String) (env : Array (String × Option String)) : IO (UInt32 × String) := do
   let (cmd, cwd) ← binary
   let out ← IO.Process.output { cmd, args, env, cwd, stdin := .null }
+  IO.FS.removeDirAll cwd
   return (out.exitCode, out.stderr)
 
-def stop (p : Process) : IO Unit := do
-  p.kill
-  discard p.wait
+def stop (s : Server) : IO Unit := do
+  s.child.kill
+  discard s.child.wait
+  IO.FS.removeDirAll s.dir
 
 /-- The numbers of the posts a page shows, in its order: the `id` attribute of each `article`. -/
 def ids (page : String) : List Nat :=
@@ -204,23 +212,25 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let mem ← Db.Memory.Database.new (counts := some counts) (migrations := migrations)
   if let .error ps ← mem.declareSchema RookeryDb.schema then
     return [(s!"live (memory): declareSchema failed: {ps}", false)]
-  let config : Config := { maxPerWindow := 5 }
-  let settings : Web.Settings :=
-    { keys := .of (.of "memory-test-key, thirty-two bytes or more of it".toUTF8)
-      password := { cost := { ops := 1, mem_kib := 8 }, pepper := "pepper".toUTF8 }
-      origin, secure := false }
-  let srv ← App.start (writes config) (Web.router config settings)
-    (mem.store RookeryDb RookeryError RookeryDb.schema.liveTables)
+  -- The settings `rookery` builds at start, of the variables a test's server is given.
+  let .ok s := Environment.read setup ((secrets.toList.filterMap fun (k, v) => v.map (k, ·)) ++
+      [("ROOKERY_POSTS_PER_WINDOW", "5")])
+    | return [("live (memory): the test's variables are read", false)]
+  let some key := s.key | return [("live (memory): the test's key is read", false)]
+  let some pepper := s.pepper | return [("live (memory): the test's pepper is read", false)]
+  let settings := Serve.settings s ⟨key, pepper⟩ origin
+  let srv ← App.start (writes s.config) (Web.router settings)
+    (mem.store RookeryDb RookeryError (Serve.appConfig s ⟨key, pepper⟩ []).liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
-    (Serve.routerOptions config settings
+    (Serve.routerOptions settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })
   let (memOk, memDiag) ← try
       let b ← browser srv.port
       let up ← signUp b "ann" "ann password"
-      let posted ← send b "/post" [("body", "hello memory")]
-      let tl ← get b "/timeline"
-      let ok := up && contains posted "Posted #" && contains tl "hello memory"
-      pure (ok, s!"up={up} posted={contains posted "Posted #"} tl={contains tl "hello memory"}")
+      let posted ← send b Web.Routes.post [("body", "hello memory")]
+      let tl ← home b
+      let ok := up && shows posted "Posted #" && shows tl "hello memory"
+      pure (ok, s!"up={up} posted={shows posted "Posted #"} tl={shows tl "hello memory"}")
     finally
       srv.stop
   -- 2. Subprocess SQLite backend (`DATABASE_URL=sqlite:...`) with SIGKILL restart persistence
@@ -231,13 +241,13 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
               ("live (sqlite): rookery starts on SQLite", false)]
   let b1 ← browser port1
   let s1 ← signUp b1 "ada" "ada password"
-  let p1Text ← send b1 "/post" [("body", "persisted in sqlite")]
+  let p1Text ← send b1 Web.Routes.post [("body", "persisted in sqlite")]
   stop p1
   let some (p2, port2, _) ← startSqlite dbPath
     | return [(if memOk then "live (memory): PRG + flash + timeline over Site.serve"
                else s!"live (memory): {memDiag}", memOk),
               ("live (sqlite): rookery restarts on SQLite", false)]
-  let tl2 ← get (b1.at port2) "/timeline"
+  let tl2 ← home (b1.at port2)
   stop p2
   -- The key and the pepper are the ones given: under another key the session is no session, and
   -- under another pepper the password is wrong.
@@ -245,57 +255,49 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let otherPepper := #[secrets[0]!, ("ROOKERY_PEPPER", some "another rookery pepper, thirty-two bytes or more")]
   let some (p3, port3, _) ← startSqlite dbPath otherKey
     | return [("live (sqlite): rookery restarts on SQLite under another key", false)]
-  let tl3 ← get (b1.at port3) "/timeline"
+  let tl3 ← home (b1.at port3)
   let again3 ← logIn (← browser port3) "ada" "ada password"
   stop p3
   let some (p4, port4, _) ← startSqlite dbPath otherPepper
     | return [("live (sqlite): rookery restarts on SQLite under another pepper", false)]
   let again4 ← logIn (← browser port4) "ada" "ada password"
   stop p4
-  -- 3. What it reads at start: named variables, each problem reported, no silent default. A
-  -- `.env` beside the tests, as a developer makes one, is not read by the servers they start:
-  -- one is written here when there is none, and the refusals below are as they are without it.
-  let dotenv : System.FilePath := ".env"
-  let wrote ← if ← dotenv.pathExists then pure false else do
-    IO.FS.writeFile dotenv ("ROOKERY_KEY=a .env key beside the tests, thirty-two bytes\n" ++
-      "ROOKERY_PEPPER=a .env pepper beside the tests, thirty-two bytes\nLANES_HOST=not-a-host\n")
-    pure true
+  -- 3. What it reads at start: named variables, each problem reported, no silent default.
   let unset : Array (String × Option String) := #[("ROOKERY_KEY", none), ("ROOKERY_PEPPER", none)]
   let (noKeyCode, noKeySaid) ← refusal #["0"]
-    (unset ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("ROOKERY_ORIGIN", some origin)])
+    (unset ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("LANES_ORIGIN", some origin)])
   let (badCode, badSaid) ← refusal #["--memory", "0"]
-    (unset ++ #[("ROOKERY_ORIGIN", some origin), ("ROOKERY_ARGON2_MEM_KIB", some "lots"),
+    (unset ++ #[("LANES_ORIGIN", some origin), ("ROOKERY_ARGON2_MEM_KIB", some "lots"),
       ("ROOKERY_POSTS_PER_WINDOW", some "-1"), ("ROOKERY_LOCKOUT_S", some "soon"),
       ("ROOKERY_KEY", some "hunter2")])
-  let warned ← match ← startProc #["--memory", "0"] (unset ++ #[("ROOKERY_ORIGIN", some origin)]) with
-    | some (p, _, said) => stop p; pure (contains said "ROOKERY_KEY is not set: using a key made at this start")
+  let warned ← match ← startProc #["--memory", "0"] (unset ++ #[("LANES_ORIGIN", some origin)]) with
+    | some (p, _, said) => stop p; pure (shows said "ROOKERY_KEY is not set: using a key made at this start")
     | none => pure false
-  if wrote then IO.FS.removeFile dotenv
   let (noStoreCode, noStoreSaid) ← refusal #["0"]
     (unset ++ #[("DATABASE_URL", none), ("PGHOST", none), ("PGDATABASE", none), ("PGUSER", none),
-      ("ROOKERY_ORIGIN", some origin)])
-  let setupOf (vars : Environment.Vars) := Environment.read Serve.setup vars
+      ("LANES_ORIGIN", some origin)])
+  let setupOf (vars : Environment.Vars) := Environment.read setup vars
   let secretsOf (vars : Environment.Vars) (choice : Db.Choice) :=
     match setupOf vars with
-    | .ok s => s.secrets choice
+    | .ok s => Serve.needs s choice
     | .error ps => .error ps
   let given : Environment.Vars :=
     [("ROOKERY_KEY", "rookery-live-test-key, thirty-two bytes or more"),
      ("ROOKERY_PEPPER", "rookery-live-test-pepper, thirty-two bytes or more")]
   return [
     ("live (sqlite): under another ROOKERY_KEY the session is refused and the password still logs in",
-      contains tl2 "persisted in sqlite" && !contains tl3 "persisted in sqlite" && again3),
+      shows tl2 "persisted in sqlite" && !shows tl3 "persisted in sqlite" && again3),
     ("live (sqlite): under another ROOKERY_PEPPER the password is wrong", !again4),
     ("live (sqlite): without ROOKERY_KEY and ROOKERY_PEPPER it refuses to start, naming both",
-      noKeyCode != 0 && contains noKeySaid "ROOKERY_KEY: not set"
-        && contains noKeySaid "ROOKERY_PEPPER: not set"),
+      noKeyCode != 0 && shows noKeySaid "ROOKERY_KEY: not set"
+        && shows noKeySaid "ROOKERY_PEPPER: not set"),
     ("live: with no store and no secrets it is the store it says is missing",
-      noStoreCode != 0 && contains noStoreSaid "no store is given" && !contains noStoreSaid "ROOKERY_KEY"),
+      noStoreCode != 0 && shows noStoreSaid "no store is given" && !shows noStoreSaid "ROOKERY_KEY"),
     ("live (memory): values that do not parse are each reported, and a short key is not shown",
-      badCode != 0 && contains badSaid "ROOKERY_ARGON2_MEM_KIB=\"lots\": not a whole number"
-        && contains badSaid "ROOKERY_POSTS_PER_WINDOW=\"-1\": not a whole number"
-        && contains badSaid "ROOKERY_LOCKOUT_S=\"soon\": not a whole number"
-        && contains badSaid "ROOKERY_KEY: shorter than 32 bytes" && !contains badSaid "hunter2"),
+      badCode != 0 && shows badSaid "ROOKERY_ARGON2_MEM_KIB=\"lots\": not a whole number"
+        && shows badSaid "ROOKERY_POSTS_PER_WINDOW=\"-1\": not a whole number"
+        && shows badSaid "ROOKERY_LOCKOUT_S=\"soon\": not a whole number"
+        && shows badSaid "ROOKERY_KEY: shorter than 32 bytes" && !shows badSaid "hunter2"),
     ("live (memory): without ROOKERY_KEY it starts and says its key ends with the process", warned),
     ("setup: a lockout of 0 seconds and 1 second, and a pepper the same as the key, without showing it",
       (match setupOf (given ++ [("ROOKERY_LOCKOUT_S", "0")]) with
@@ -313,8 +315,8 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
         | .error _ => false)
         && (secretsOf [] .memory matches .ok (.lost none none))
         && (secretsOf given .memory matches .ok (.lost (some _) (some _)))
-        && (secretsOf given (.sqlite "x.db") matches .ok (.kept _ _))
-        && (secretsOf given .postgres matches .ok (.kept _ _))
+        && (secretsOf given (.sqlite "x.db") matches .ok (.kept _))
+        && (secretsOf given .postgres matches .ok (.kept _))
         && (match secretsOf [] .postgres with
           | .error ps => ps.map (·.name) == ["ROOKERY_KEY", "ROOKERY_PEPPER"]
           | .ok _ => false)
@@ -323,20 +325,20 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
           | .ok _ => false)
         && (match setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "64"),
               ("ROOKERY_POSTS_PER_WINDOW", "5"), ("ROOKERY_LOCKOUT_S", "60"),
-              ("LANES_ORIGIN", "http://lanes"), ("ROOKERY_ORIGIN", "http://rookery")]) with
+              ("LANES_ORIGIN", "http://lanes")]) with
           | .ok s => s.cost.mem_kib == 64 && s.config.maxPerWindow == 5 && s.config.lockout_s == 60
-              && s.env.origin == some "http://rookery"
+              && s.env.origin == some "http://lanes"
           | .error _ => false)
         && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "7")])).toOption.isNone
         && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "4294967304")])).toOption.isNone),
     (if memOk then "live (memory): PRG + flash + timeline over Site.serve"
      else s!"live (memory): {memDiag}", memOk),
     ("live (sqlite): signup, PRG post, SIGKILL restart preserves data and session",
-      s1 && contains p1Text "Posted #" && contains tl2 "persisted in sqlite") ]
+      s1 && shows p1Text "Posted #" && shows tl2 "persisted in sqlite") ]
 
 /-- Full live HTTP + PostgreSQL 16 test suite on `Site.serve`. -/
 def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let migNames := "0001_rookery.sql" :: (Db.Migration.postgresFiles migrations).map (·.1)
+  let migNames := (Db.Migration.postgresFiles migrations).map (·.1)
   let errors ← Postgres.Database.once pg (Postgres.reset RookeryDb.schema migNames [{}])
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← startPg pg | return [("live: rookery starts", false)]
@@ -345,14 +347,14 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   unless ← signUp ann "ann" "ann password" do stop server; return [("live: ann signs up", false)]
   unless ← signUp bob "bob" "bob password" (bot := true) do
     stop server; return [("live: bob signs up", false)]
-  let first ← send ann "/post" [("body", "hello, rookery")]
-  let second ← send ann "/post" [("body", "a second post <b>escaped</b>")]
-  let follows ← send bob "/follow" [("name", "ann")]
-  let bobTimeline ← get bob "/timeline"
-  let issued ← bob.submit (← bob.get []) ["token"] []
+  let first ← send ann Web.Routes.post [("body", "hello, rookery")]
+  let second ← send ann Web.Routes.post [("body", "a second post <b>escaped</b>")]
+  let follows ← send bob Web.Routes.follow [("name", "ann")]
+  let bobTimeline ← home bob
+  let issued ← bob.submit (← bob.get (at_ Web.Routes.home)) (at_ Web.Routes.token) []
   let some token := between issued "Authorization: Bearer " "<"
     | stop server; return [("live: bob gets a token", false)]
-  let rows₁ := postsOf (← api port .get "/api/timeline" token)
+  let rows₁ := postsOf (← api port Web.Routes.timeline () none token)
   let idOf (text : String) : Nat :=
     ((rows₁.find? (·.body == text)).map (·.id.toInt.toNat)).getD 0
   let (a, b) := (idOf "hello, rookery", idOf "a second post <b>escaped</b>")
@@ -368,75 +370,80 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     | _ => stolenSub.status == 403 || stolenSub.status == 401
   let (subOk, events) ← watchLive bob watchToken do
     if (← posted.get).isNone then
-      let beep ← api port .post "/api/post" token (change 1 "beep")
-      let retried ← api port .post "/api/post" token (change 1 "beep")
+      let beep ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
+      let retried ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
       posted.set (some (beep, retried))
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
-  let c := postedId beep
+  let c := (postedId beep).getD 0
   let after ← homePage bob
-  let rows₂ := postsOf (← api port .get "/api/timeline" token)
-  discard <| send ann "/follow" [("name", "bob")]
-  let annTimeline ← get ann "/timeline"
-  let deleted ← send ann "/delete" [("id", toString a)]
-  let bobAfterDelete ← get bob "/timeline"
-  let annProfile ← api port .get "/api/u/ann" token
-  let notHers ← api port .post "/api/delete" token (change 2 (id := some (Int64.ofNat b)))
-  let annStill ← get bob "/timeline"
-  let more ← api port .post "/api/post" token (change 3 "boop")
-  let d := postedId more
-  let rows₃ := postsOf (← api port .get "/api/timeline" token)
+  let rows₂ := postsOf (← api port Web.Routes.timeline () none token)
+  discard <| send ann Web.Routes.follow [("name", "bob")]
+  let annTimeline ← home ann
+  let deleted ← send ann Web.Routes.delete [("id", toString a)]
+  let bobAfterDelete ← home bob
+  let annProfile ← api port Web.Routes.profile ⟨"ann", by decide⟩ none token
+  let notHers ← api port Web.Routes.delete () () token (deleteBody (seqOf 2) b)
+  let annStill ← home bob
+  let more ← api port Web.Routes.post () () token (postBody (seqOf 3) ⟨"boop", rfl⟩)
+  let d := (postedId more).getD 0
+  let rows₃ := postsOf (← api port Web.Routes.timeline () none token)
   -- Every post the test made, with the time it was stamped, to order them as the query does.
   let known := rows₂ ++ rows₃.filter (!rows₂.contains ·)
-  let limited ← api port .post "/api/post" token (change 4 "one too many")
-  let reused ← api port .post "/api/post" token (change 4 "another")
-  let stale ← api port .post "/api/post" token (change 2 "old")
-  let forged ← api port .get "/api/timeline" (String.ofList (token.toList.set 0
+  let limited ← api port Web.Routes.post () () token (postBody (seqOf 4) ⟨"one too many", rfl⟩)
+  let reused ← api port Web.Routes.post () () token (postBody (seqOf 4) ⟨"another", rfl⟩)
+  let stale ← api port Web.Routes.post () () token (postBody (seqOf 2) ⟨"old", rfl⟩)
+  let forged ← api port Web.Routes.timeline () none (String.ofList (token.toList.set 0
     (if token.front == 'f' then 'e' else 'f')))
-  let noToken ← ann.post ["post"] [("body", "no form token")]
-  let beforeKill ← get bob "/timeline"
+  let noToken ← ann.post (at_ Web.Routes.post) [("body", "no form token")]
+  let beforeKill ← home bob
   -- A browser that kept ann's cookie after she logged out.
   let kept ← browser port
   if let some c ← ann.cookie sessionCookie then kept.keep { name := sessionCookie, value := c }
-  let annHome ← ann.get []
+  let annHome ← ann.get (at_ Web.Routes.home)
   let annCsrf := (field annHome "csrf").getD ""
-  let profileIn ← kept.once .get ["u", "bob"] [] [] []
+  let profileIn ← kept.once .get (Web.Routes.profile.path.print ⟨"bob", by decide⟩) [] [] []
   let keptHdr := ((← kept.cookie sessionCookie).map fun c =>
     [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
   let liveIn ← postLiveSub port (.create []) keptHdr
-  let loggedOut ← ann.once .post ["logout"] [("csrf", annCsrf)] [] []
-  let afterLogOut ← kept.once .get ["timeline"] [] [] []
-  let profileOut ← kept.once .get ["u", "bob"] [] [] []
+  let loggedOut ← ann.once .post (at_ Web.Routes.logOut) [("csrf", annCsrf)] [] []
+  let afterLogOut ← kept.once .get (at_ Web.Routes.home) [] [] []
+  let profileOut ← kept.once .get (Web.Routes.profile.path.print ⟨"bob", by decide⟩) [] [] []
   let liveOut ← postLiveSub port (.create []) keptHdr
   stop server
   -- Killed with SIGKILL, restarted at a higher Argon2id cost: everything persists in PostgreSQL.
   let firstHash ← storedHash pg "ann"
   let some (again, port, _) ← startPg pg (mem_kib := 2000)
     | return [("live: rookery starts again", false)]
-  let bobAgain ← get (bob.at port) "/timeline"
+  let bobAgain ← home (bob.at port)
   let annAgain ← logIn (ann.at port) "ann" "ann password"
   let secondHash ← storedHash pg "ann"
-  let annStillOut ← (kept.at port).once .get ["timeline"] [] [] []
-  let taken ← (← browser port).post ["signup"] [("name", "ann"), ("password", "another one")]
-  let retriedAgain ← api port .post "/api/post" token (change 1 "beep")
+  let annStillOut ← (kept.at port).once .get (at_ Web.Routes.home) [] [] []
+  let taken ← (← browser port).post (at_ Web.Routes.signUp) [("name", "ann"), ("password", "another one")]
+  let retriedAgain ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
   stop again
   -- Lockout of 2 seconds: 5 wrong passwords lock, right password refused (429), then lifts.
   let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := 2)
     | return [("live: rookery starts with a short lock", false)]
   let guess ← browser port
-  for _ in [0:5] do discard <| guess.post ["login"] [("name", "ann"), ("password", "wrong guess")]
-  let whileLocked ← guess.post ["login"] [("name", "ann"), ("password", "ann password")]
-  Async.sleep 2100
-  let afterLock ← logIn guess "ann" "ann password"
+  for _ in [0:5] do discard <| guess.post (at_ Web.Routes.logIn) [("name", "ann"), ("password", "wrong guess")]
+  -- The lock is stamped in whole seconds: from the fifth failure at T it holds past T + 1 s and
+  -- lifts by T + 2 s, so it is asked again at 0.9 s and must lift within 3 s (latency included).
+  let lockedAt ← IO.monoMsNow
+  let whileLocked ← guess.post (at_ Web.Routes.logIn) [("name", "ann"), ("password", "ann password")]
+  Async.sleep (.ofNat (900 - min 900 ((← IO.monoMsNow) - lockedAt)))
+  let stillLocked ← guess.post (at_ Web.Routes.logIn) [("name", "ann"), ("password", "ann password")]
+  let lifted ← waitFor 2100 (logIn guess "ann" "ann password") (every_ms := 100)
+  let afterLock := lifted && (← IO.monoMsNow) - lockedAt ≤ 3000
   stop locking
   return [
     ("live: rookery is served on per-core loops via Site.serve",
       served.startsWith "lanes: serving on " && served.trimAscii.toString.endsWith " loops"),
     ("live: ann posts twice via PRG + flash, each under its own id",
-      contains first "Posted #" && contains second "Posted #" && 0 < a && 0 < b && a != b),
+      shows first "Posted #" && shows second "Posted #" && 0 < a && 0 < b && a != b),
     ("live: bob follows ann and sees her posts, newest first, in the page and through the API",
-      contains follows "Following" && ids bobTimeline == newestFirst rows₁ [a, b]
+      shows follows "Following" && ids bobTimeline == newestFirst rows₁ [a, b]
         && rows₁.map (·.id.toInt.toNat) == newestFirst rows₁ [a, b]),
-    ("live: a post's text is escaped", contains bobTimeline "&lt;b&gt;escaped&lt;/b&gt;"),
+    ("live: a post's text is escaped", shows bobTimeline "&lt;b&gt;escaped&lt;/b&gt;"),
     ("live: bob, a bot, posts through the API with a token", beep.status == 201),
     ("live: bob's live timeline updates over /_lanes/live SSE when bob posts",
       subOk && ids (body before) == newestFirst rows₁ [a, b]
@@ -446,7 +453,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: a post retried with the same seq is posted once, with the same id",
       retried.status == 201 && body retried == body beep && 0 < c && ![a, b].contains c),
     ("live: ann follows bob and sees his post with hers", ids annTimeline == newestFirst known [a, b, c]),
-    ("live: ann deletes her first post", contains deleted "Deleted"),
+    ("live: ann deletes her first post", shows deleted "Deleted"),
     ("live: the deleted post is in no timeline and no read",
       ids bobAfterDelete == newestFirst known [b, c]
         && annProfile.status == 200 && !(postsOf annProfile).any (·.id.toInt.toNat == a)),
@@ -459,22 +466,24 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: a form without its CSRF token is refused (403)", status noToken == 403),
     ("live: bob's timeline has the posts left, newest first", ids beforeKill == newestFirst known [b, c, d]),
     ("live: after logging out the cookie opens nothing",
-      status loggedOut == 303 && hxRedirect afterLogOut == some "/login"),
+      status loggedOut == 303 && status afterLogOut == 200 && !shows afterLogOut "id=\"timeline\""
+        && shows afterLogOut "action=\"/login\""),
     ("live: a session logged out is logged out on every route: the profile a kept cookie asks for is the one anyone sees",
       (field profileIn "csrf").isSome && status profileOut == 200 && (field profileOut "csrf").isNone
-        && !contains (text profileOut) "Log out"),
+        && !shows (text profileOut) "Log out"),
     ("live: a session logged out is refused a live subscription (401), as it was not before",
-      liveIn.status != 401 && liveOut.status == 401),
+      liveIn.status == 200 && (parseSubResp liveIn matches some (.subscribed ..))
+        && liveOut.status == 401),
     ("live: after SIGKILL and a restart, posts, follows and sessions persist",
       ids bobAgain == newestFirst known [b, c, d] && annAgain && shows taken "That name is taken"),
     ("live: a session closed before the restart stays closed",
-      hxRedirect annStillOut == some "/login"),
+      status annStillOut == 200 && !shows annStillOut "id=\"timeline\""),
     ("live: a post retried with its seq after restart is not posted again",
-      retriedAgain.status == 409 || body retriedAgain == body beep),
+      retriedAgain.status == 409),
     ("live: password is checked against stored hash and rehashed at new Argon2id cost",
-      firstHash.any (contains · "m=1000,") && secondHash.any (contains · "m=2000,")),
+      firstHash.any (shows · "m=1000,") && secondHash.any (shows · "m=2000,")),
     ("live: five wrong passwords lock the account (429), right password refused while locked",
-      status whileLocked == 429),
-    ("live: the lock lifts after its time", afterLock) ]
+      status whileLocked == 429 && status stillLocked == 429),
+    ("live: the lock holds to its time and lifts within a second of it", afterLock) ]
 
 end Rookery.Live

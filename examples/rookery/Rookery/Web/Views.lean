@@ -1,31 +1,28 @@
 import Rookery.Web.Auth
 
-/-! # HTML views and stylesheet for rookery (`Form`, a `Live` region, `Flash` notices) -/
+/-! # Rookery's pages: log-in and sign-up, the home timeline (a `<Live>` region), profiles, and
+the stylesheet. A refused form is shown again with why beside its field (`Form.fieldError`). -/
 
 namespace Rookery.Web
 
 open Lanes Lanes.Http
 open scoped Lanes.Html
 
-def style : String :=
-  include_str "../../assets/style.css"
+/-- The stylesheet, embedded at build time and served with an `ETag`. -/
+def stylesheet : Static.Asset :=
+  Static.Asset.ofText ["style.css"] (include_str "../../assets/style.css")
 
-def assets : List Static.Asset :=
-  [Static.Asset.ofText ["style.css"] style]
-
+/-- The document around a page's `children`. -/
 def Layout (title : String) (children : List Html) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <title>{title ++ " · rookery"}</title>
-      <link rel="stylesheet" href={Routes.style.link ()}/>
+      <link rel="stylesheet" href={stylesheet.url}/>
     </head>
     <body>{children}</body>
   </html>
-
-def Error (text : String) : Html :=
-  <span class="error">{text}</span>
 
 /-- The page's notice, which a screen reader reads out when it changes. -/
 def noticeId : Html.Id := .lit "notice"
@@ -33,47 +30,63 @@ def noticeId : Html.Id := .lit "notice"
 /-- The timeline: the live region of the home page. -/
 def timelineId : Html.Id := .lit "timeline"
 
-/-- The post with the key `id`: `post-<id>`. -/
+/-- The post numbered `id`: `post-<id>`. -/
 def postId (id : Int64) : Html.Id := (Html.Id.lit "post").index id.toInt
 
+/-- What the last form did, shown once (`Flash`): none when there is nothing to say. -/
 def Notice (text? : Option String) : Html :=
   match text? with
   | none => Html.empty
   | some msg => <p id={noticeId} role="status">{msg}</p>
 
-def LoginPage (notice : Option Html := none) (csrf : Option String := none) : Html :=
-  -- Someone logged in who opens this page has a session, and their forms its token.
+/-- A form with no submission yet. -/
+def blank : Form.Data := .ofFields []
+
+/-- The log-in and sign-up page. Each form shows its own refused submission (`logIn`, `signUp`):
+the name given again, and why beside the field. `csrf` is the form token of the session the
+request's cookie names, when it names one; with none the forms are checked by their origin. -/
+def LoginPage (csrf : Option String) (notice : Option String := none)
+    (logIn : Form.Data := blank) (signUp : Form.Data := blank) : Html :=
   let how : Form.Csrf := (csrf.map .token).getD .originOnly
   Layout "Log in" [
     <main class="entry">
       <h1>"rookery"</h1>
       <p class="lede">"Short posts, by people and their bots."</p>
-      <p id={noticeId} role="status">{notice}</p>
+      {Notice notice}
       <Form route={Routes.logIn} csrf={how}>
         <h2>"Log in"</h2>
-        <label>"Name" <input name="name" autocomplete="username" required/></label>
+        <label>"Name" <input name="name" value={logIn.value "name"} maxlength={toString Name.max} autocomplete="username" required/></label>
+        {Form.fieldError logIn "name"}
         <label>"Password" <input name="password" type="password" autocomplete="current-password" required/></label>
+        {Form.fieldError logIn "password"}
         <button type="submit">"Log in"</button>
       </Form>
       <Form route={Routes.signUp} csrf={how}>
         <h2>"New here? Sign up"</h2>
-        <label>"Name" <input name="name" autocomplete="username" required/></label>
+        <label>"Name" <input name="name" value={signUp.value "name"} maxlength={toString Name.max} autocomplete="username" required/></label>
+        {Form.fieldError signUp "name"}
         <label>"Password" <input name="password" type="password" autocomplete="new-password" required/></label>
+        {Form.fieldError signUp "password"}
         <label class="check"><input type="checkbox" name="bot" value="yes"/>"This account is a bot"</label>
         <button type="submit">"Sign up"</button>
       </Form>
     </main>]
 
+/-- The profile of the member named `n`; home when `n` is no path segment, which a stored name
+always is (`Name.valid`). -/
 def profileLink (n : String) : String :=
   ((Slug.ofString? n).map Routes.profile.link).getD (Routes.home.link ())
 
+/-- A member's initial, as their picture. -/
 def Avatar (name : String) : Html :=
   <span class="avatar" aria-hidden="true">{(name.take 1).toString.toUpper}</span>
 
+/-- Who is looking at a page while logged in: their name, and their session's form token. -/
 structure Viewer where
   csrf : String
   name : String
 
+/-- What a viewer can do to a post: delete it when it is theirs, else stop following its author. -/
 def PostAction (viewer : Viewer) (q : Post) : Html :=
   if q.author == viewer.name then
     <Form route={Routes.delete} csrf={.token viewer.csrf}>
@@ -86,6 +99,7 @@ def PostAction (viewer : Viewer) (q : Post) : Html :=
       <button type="submit">"Unfollow"</button>
     </Form>
 
+/-- Posts, newest first, each with what `viewer` can do to it when someone is logged in. -/
 def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
   if posts.isEmpty then <p class="empty">"No posts yet."</p>
   else
@@ -101,6 +115,13 @@ def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
         </article>}
     </div>
 
+/-- The link to the page of older posts, when there is one. -/
+def OlderLink (older : Option String) : Html :=
+  match older with
+  | some href => <a class="older" href={href}>"Older posts"</a>
+  | none => Html.empty
+
+/-- The links every page has, and the viewer's account when someone is logged in. -/
 def Sidebar (viewer : Option Viewer) : Html :=
   <nav>
     <a class="brand" href={Routes.home.link ()}>"rookery"</a>
@@ -120,40 +141,39 @@ def Sidebar (viewer : Option Viewer) : Html :=
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
 
-/-- A page of the timeline, and the link to the page after it when there is one. -/
-def TimelineFeed (posts : List Post) (viewer : Viewer) (older : Option String) : Html :=
-  <>
-    {Feed posts (some viewer)}
-    {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
-  </>
-
-/-- The home page: its timeline is a region live on the page itself, so a page of older posts
-(`?before_s=…&before_id=…`) stays that page when it refreshes. `older` links the page after this
-one, inside the region, so it moves with the posts shown. -/
-def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken)
-    (notice : Option String := none) (older : Option String := none) : Html :=
+/-- The home page of `viewer`. Its timeline is a region live on the page itself when `live` is
+given, so a page of older posts (`?before_s=…&before_id=…`) stays that page when it refreshes,
+and `older` links the page after it from inside the region. A refused form (`refused`) is shown
+again on a page that is not live, with why beside its field: the post's text, the name to follow,
+or the post to delete. -/
+def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
+    (notice : Option String := none) (older : Option String := none)
+    (refused : Form.Data := blank) : Html :=
+  let feed := <>{Form.fieldError refused "id"}{Feed posts (some viewer)}{OlderLink older}</>
   Layout "Home" [
-    <Sidebar viewer={some { csrf, name := name.val }}/>,
+    <Sidebar viewer={some viewer}/>,
     <main>
       {Notice notice}
-      <Form route={Routes.post} csrf={.token csrf}>
-        <textarea name="body" rows="3" maxlength="280" required placeholder="What is happening?" aria-label="Post"></textarea>
+      <Form route={Routes.post} csrf={.token viewer.csrf}>
+        <textarea name="body" rows="3" maxlength={toString Body.max} required placeholder="What is happening?" aria-label="Post">{refused.value "body"}</textarea>
+        {Form.fieldError refused "body"}
         <button type="submit">"Post"</button>
       </Form>
-      <Live of={live} id={timelineId}>
-        {TimelineFeed posts { csrf, name := name.val } older}
-      </Live>
+      {match live with
+       | some token => <Live of={token} id={timelineId}>{feed}</Live>
+       | none => <div id={timelineId}>{feed}</div>}
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>
-      <Form route={Routes.follow} csrf={.token csrf}>
-        <input name="name" required placeholder="Their name" aria-label="Name"/>
+      <Form route={Routes.follow} csrf={.token viewer.csrf}>
+        <input name="name" value={refused.value "name"} maxlength={toString Name.max} required placeholder="Their name" aria-label="Name"/>
+        {Form.fieldError refused "name"}
         <button type="submit">"Follow"</button>
         <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
       </Form>
       <h2>"Bots"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <Form route={Routes.token} csrf={.token csrf}>
+      <Form route={Routes.token} csrf={.token viewer.csrf}>
         <button type="submit">"New token"</button>
       </Form>
     </aside>]
@@ -164,31 +184,33 @@ inductive FollowChange where
   | unfollow
 
 /-- The button that follows `whom`, or unfollows them. -/
-def FollowButton (viewer : Viewer) (whom : String) : FollowChange → Html
-  | .follow =>
-    <Form route={Routes.follow} csrf={.token viewer.csrf}>
-      <input type="hidden" name="name" value={whom}/>
-      <button type="submit">"Follow"</button>
-    </Form>
-  | .unfollow =>
-    <Form route={Routes.unfollow} csrf={.token viewer.csrf}>
-      <input type="hidden" name="name" value={whom}/>
-      <button type="submit">"Unfollow"</button>
-    </Form>
+def FollowButton (viewer : Viewer) (whom : String) (change : FollowChange) : Html :=
+  let (route, label) := (match change with
+    | .follow => (Routes.follow, "Follow")
+    | .unfollow => (Routes.unfollow, "Unfollow"))
+  (<Form route={route} csrf={.token viewer.csrf}>
+    <input type="hidden" name="name" value={whom}/>
+    <button type="submit">{label}</button>
+  </Form>)
 
+/-- The profile of `whom` and a page of their posts. A viewer sees the button that changes
+whether they follow `whom` (`change`), and on their own profile a delete button on each post; a
+follow or unfollow goes here, with its notice. -/
 def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := none)
-    (change : FollowChange := .follow) (older : Option String := none) : Html :=
+    (change : FollowChange := .follow) (older : Option String := none)
+    (notice : Option String := none) : Html :=
   let own := viewer.filter (·.name == whom.text)
   Layout whom.text [
     <Sidebar viewer={viewer}/>,
     <main>
+      {Notice notice}
       <header class="profile">
         <Avatar name={whom.text}/>
         <h1>{whom.text}</h1>
         {if own.isSome then none else viewer.map (FollowButton · whom.text change)}
       </header>
       {Feed posts own}
-      {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
+      {OlderLink older}
     </main>]
 
 /-- The page of a profile no account has. -/
@@ -200,10 +222,21 @@ def NoAccountPage (whom : Slug) (viewer : Option Viewer := none) : Html :=
       <p class="empty">"No such account."</p>
     </main>]
 
-def page (html : Html) (status : Nat := 200) : Http.Response :=
-  (Http.Response.html html.document status).noStore.noFraming
+/-- The page of something rookery could not do, and why. -/
+def ErrorPage (viewer : Option Viewer) (why : String) : Html :=
+  Layout "Not done" [
+    <Sidebar viewer={viewer}/>,
+    <main><p class="error" role="alert">{why}</p></main>]
 
-def fragment (html : Html) : Http.Response :=
-  (Http.Response.html html.render).noStore.noFraming
+/-- A page that says `text` once, for a notice too long for its cookie (`Flash`). -/
+def NoticePage (viewer : Option Viewer) (text : String) : Html :=
+  Layout "Done" [
+    <Sidebar viewer={viewer}/>,
+    <main>{Notice (some text)}</main>]
+
+/-- A page as a response. Every page shows what one browser may see, a form token at least, so
+no cache keeps it; the router's policy adds the other security headers. -/
+def page (html : Html) (status : Nat := 200) : Http.Response :=
+  (Http.Response.html html.document status).noStore
 
 end Rookery.Web

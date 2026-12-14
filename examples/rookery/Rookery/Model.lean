@@ -15,9 +15,9 @@ def routes (config : Config) (draws : List ByteArray := []) :
   draws := draws
 
 /-- A request to rookery as a task: the router's own decision. -/
-def route {R : Type} (config : Config) (settings : Web.Settings)
+def route {R : Type} (settings : Web.Settings)
     (observe : Http.Response → R) (request : Http.Request) (draws : List ByteArray := []) :
     Workflow RookeryDb RookeryError Unit Unit R :=
-  (routes config draws).decide (Web.router config settings) observe request
+  (routes settings.config draws).decide (Web.router settings) observe request
 
 end Rookery

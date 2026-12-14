@@ -54,27 +54,52 @@ import mutants
 from mutants import INFRASTRUCTURE, LEAN_ERROR, mutated, sh
 
 MUTANTS = [
-    # examples/chat: the command `say`, and the migration that adds `channel`.
+    # examples/chat: the command `say`, the room's edge, and the migration that adds `channel`.
     ("chat say: the line stored has another text", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := \"\" }"),
-    ("chat say: the line is stored in another channel", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := line.val, channel := \"random\" }"),
+     "  let row : ChatLine := { id, body := line.val }",
+     "  let row : ChatLine := { id, body := \"\" }"),
     ("chat say: nothing is stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if !(← ChatDb.linesRef.contains row.id) then\n    return row"),
+     "  ChatDb.linesRef.upsert_ row\n", ""),
     ("chat say: the answer is not the line stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if ← ChatDb.linesRef.insert row then\n    return { row with id := nextId + 1 }"),
-    ("chat say: a line whose id is taken is written over", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row\n  else\n    DbM.abort (.idTaken nextId)",
-     "  ChatDb.linesRef.upsert_ row\n  return row"),
-    ("chat say: the next line takes the id of the last", "examples/chat/Chat/Domain.lean",
-     "  | last :: _ => last.id + 1", "  | last :: _ => last.id"),
-    ("chat say: an empty line is said", "examples/chat/Chat/Schema.lean",
-     "        if text.isEmpty then .error .empty",
-     "        if false then .error .empty"),
+     "  ChatDb.linesRef.upsert_ row\n  return row",
+     "  ChatDb.linesRef.upsert_ row\n  return { row with body := line.val ++ \"!\" }"),
+    ("chat say: the id is picked after the oldest line, not the latest", "examples/chat/Chat/Domain.lean",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1"),
+    ("chat say: a full room keeps one line more", "examples/chat/Chat/Domain.lean",
+     "  if config.kept.val ≤ (← ChatDb.linesRef.countWhere .true_) then",
+     "  if config.kept.val < (← ChatDb.linesRef.countWhere .true_) then"),
+    ("chat say: a room with no id left wraps around to the first id", "examples/chat/Chat/Domain.lean",
+     "    else none", "    else some ⟨1, by decide⟩"),
+    ("chat say: a full room does not delete its oldest line", "examples/chat/Chat/Domain.lean",
+     "      ChatDb.linesRef.delete_ oldest.id", "      ChatDb.linesRef.delete_ id"),
+    ("chat say: the delete takes the newest line, not the oldest", "examples/chat/Chat/Domain.lean",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1 then"),
+    ("chat line: an empty line is a line", "examples/chat/Chat/Schema.lean",
+     'def ValidText (s : String) : Prop :=\n  s ≠ "" ∧ s.utf8ByteSize ≤ line_max ∧ s.contains \'\\n\' = false ∧ s.contains \'\\x00\' = false\n  deriving Decidable\n\n/-- A line\'s text, valid by its type: what the form\'s field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hempty : text = "" then .error .empty\n  else if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains \'\\n\' = false then\n      if hnul : text.contains \'\\x00\' = false then .ok ⟨text, hempty, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong',
+     "def ValidText (s : String) : Prop :=\n  s.utf8ByteSize ≤ line_max ∧ s.contains '\\n' = false ∧ s.contains '\\x00' = false\n  deriving Decidable\n\n/-- A line's text, valid by its type: what the form's field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains '\\n' = false then\n      if hnul : text.contains '\\x00' = false then .ok ⟨text, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong"),
+    ("chat web: two routes answer one request", "examples/chat/Chat/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
+    ("chat web: a post from another origin is not refused", "examples/chat/Chat/Web.lean",
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
+    ("chat web: a wrong method is answered 404", "examples/chat/Chat/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
+     "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
+    ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",
+     "    return if request.isHtmx then Response.view request id SayForm",
+     "    return if false then Response.view request id SayForm"),
+    ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 500"),
+    ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
+     "  | .error data => refuse request (SayForm data) 422",
+     "  | .error data => refuse request (SayForm data) 200"),
     ("chat migration 0002: lines already stored get another channel",
      "examples/chat/Chat/Migrations.lean",
      "{ name := \"channel\", ty := .text } (.text \"general\")",
@@ -432,26 +457,28 @@ MUTANTS = [
     ("rookery api: another action under a number used is answered as the first",
      "examples/rookery/Rookery/Domain/Txns.lean",
      "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
+    ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
+     "    (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>",
+     "    ((none : Option SessionClaim)).map fun c =>"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
      "  (fun holder => if holder == some c.user.name.val then some c.user else none) <$>",
      "  (fun _ => some c.user) <$>"),
     ("rookery browser: a cookie is let in without its session's row",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  resolve := .db fun c _ => sessionUserQuery config c",
+     "  resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim",
      "  resolve := .db fun c _ => pure (some c.user)"),
     ("rookery browser: a session is read at another time than the request's",
      "examples/rookery/Rookery/Web/Auth.lean",
      "at_s := Int64.ofNat now_s }", "at_s := 0 }"),
     ("rookery profile: the page depends on the member's password hash",
      "examples/rookery/Rookery/Web/Router.lean",
-     "        (followsQuery (r.me.map (·.user.name.val)) name.val))) |> orAnswer fun",
-     "        (RookeryDb.membersRef.get name.val >>= fun m => followsQuery (m.map (·.hash)) name.val)))\n"
-     "        |> orAnswer fun"),
+     "        (followsQuery (r.me.map (·.user.name.val)) name.val)) with",
+     "        (RookeryDb.membersRef.get name.val >>= fun m => followsQuery (m.map (·.hash)) name.val)) with"),
     ("rookery api profile: the answer depends on the member's token",
      "examples/rookery/Rookery/Web/Router.lean",
-     "    match ← HandlerM.query (profileQuery r.env.config name.val r.params) with",
-     "    match ← HandlerM.query (RookeryDb.membersRef.get name.val >>= fun m =>\n"
+     "    match ← HandlerM.total (profileQuery r.env.config name.val r.params) with",
+     "    match ← HandlerM.total (RookeryDb.membersRef.get name.val >>= fun m =>\n"
      "        profileQuery r.env.config (if (m.map (·.token)) == some 0 then name.val else \"\") r.params) with"),
     ("rookery profile: a profile reads the member's row, not only that it is there",
      "examples/rookery/Rookery/Domain/Queries.lean",
@@ -460,6 +487,44 @@ MUTANTS = [
     ("rookery api: a change is recorded under another account's key",
      "examples/rookery/Rookery/Domain/Txns.lean",
      "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf \"\" seq) op.text (do"),
+
+    ("rookery csrf: the browser's forms are let through whatever their origin and token",
+     "examples/rookery/Rookery/Web/Auth.lean",
+     "  flash := some s.flash\n",
+     "  flash := some s.flash\n  customCheckCsrf := some fun _ _ => true\n"),
+    ("rookery csrf: the browser's forms are not checked", "examples/rookery/Rookery/Web/Router.lean",
+     "    defaultPolicy := some { body_max := some s.config.maxBody_bytes }",
+     "    defaultPolicy := some { body_max := some s.config.maxBody_bytes, csrf := false }"),
+    ("rookery api: a change is made as another account than the bot's",
+     "examples/rookery/Rookery/Web/Router.lean",
+     "    (← HandlerM.cmd ⟨r.me.user.name, .api r.now_s r.me.user.generation seq.val act⟩) |>",
+     "    (← HandlerM.cmd ⟨⟨\"root\", rfl⟩, .api r.now_s r.me.user.generation seq.val act⟩) |>"),
+    ("rookery api: a token is let in without the member's row",
+     "examples/rookery/Rookery/Web/Auth.lean",
+     "    bearerQuery c.name.val c.generation",
+     "    (pure (some { name := c.name.val, hash := \"\", bot := true, token := 1, lastSeq := 0 }) :\n"
+     "      QueryM RookeryDb Empty (Option Member))"),
+    ("rookery signUp: the hash stored is of no password", "examples/rookery/Rookery/Web/Router.lean",
+     "      (r.env.password.hash salt.val salt.property password).map Auth.Phc.encode",
+     "      (r.env.password.hash salt.val salt.property \"\").map Auth.Phc.encode"),
+    ("rookery logIn: a hash stored again is of no password", "examples/rookery/Rookery/Web/Auth.lean",
+     "    | .rehash => .right hash ((s.password.hash salt h password).map Auth.Phc.encode)",
+     "    | .rehash => .right hash ((s.password.hash salt h \"\").map Auth.Phc.encode)"),
+    ("rookery logIn: the check is not against the hash read", "examples/rookery/Rookery/Web/Router.lean",
+     "    check r.env salt.val salt.property password stored",
+     "    check r.env salt.val salt.property password none"),
+    ("rookery timeline: a timeline shows every account's posts",
+     "examples/rookery/Rookery/Domain/Queries.lean",
+     "  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (cursor?.map (·.keyset))",
+     "  RookeryDb.postsRef.scanKeyset .true_ postOrder (cursor?.map (·.keyset))"),
+    ("rookery api timeline: a bot reads another account's timeline",
+     "examples/rookery/Rookery/Web/Router.lean",
+     "    (← HandlerM.total (timelineQuery r.env.config r.me.user.name.val r.params))",
+     "    (← HandlerM.total (timelineQuery r.env.config \"ann\" r.params))"),
+    ("rookery logIn: the form checks the rule for new passwords", "examples/rookery/Rookery/Web/Router.lean",
+     "  let password ← Form.present \"password\" \"A password is required.\"\n",
+     "  let password ← Form.present \"password\" \"A password is required.\"\n"
+     "  Form.check \"password\" (16 ≤ password.length) \"too short\"\n"),
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
@@ -478,6 +543,15 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "chat web: a line said to htmx reloads the page":
+        "which answer a said line gets is a view's markup and a header, which no theorem states: "
+        "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",
+    "chat web: a room with no id left is answered as a server fault":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
+        "says a line in a room whose latest id is `Int64.maxValue` and asks for `422` and why",
+    "chat web: a refused line is answered as said":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
+        "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",
@@ -502,6 +576,13 @@ TESTED = {
         "`placeOrder_payload_mismatch` assumes the two fingerprints differ: that `placeHash` "
         "tells two payloads apart is that two decimal numbers around a colon can be split, a "
         "proof about text longer than any the shop has",
+    "rookery logIn: the form checks the rule for new passwords":
+        "what a form reads is not stated by a theorem: the test logs a member in after the rule "
+        "for new passwords is raised past their password",
+    "rookery browser: no session cookie lets anyone in":
+        "the session theorems are of safety, whom a cookie may let in, which letting no one in "
+        "keeps: that a live session's cookie opens until its expiry is a run, which the expiry "
+        "test makes",
     "rookery logIn: the newest session is closed, not the oldest":
         "`logIn_commits` leaves open which sessions a log-in at the limit closes: "
         "the order is a merge sort of a scan, with no lemma about either",
