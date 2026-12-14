@@ -57,7 +57,8 @@ namespace Hint
         (had, { s with waiters := s.waiters.filter (·.1 != id) })
       removed.set stillThere
   -- If `id` was already popped by `give` before `finally`, a hint arrived for us even if the timer raced.
-  return came.isSome || !(← removed.get)
+  let stillThere ← removed.get
+  return came.isSome || !stillThere
 
 /-- Whether at least one task is currently waiting on `h`. -/
 @[no_expose] def hasWaiter (h : Hint) : BaseIO Bool := do

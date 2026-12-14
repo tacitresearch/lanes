@@ -185,11 +185,12 @@ def gated : IO (List (String × Bool)) := do
     let served ← get port "abort"
     server.stop.block
     let after ← (get port "abort").toBaseIO
+    let made ← calls.get
     return [
       ("cores: a call that ends at a later tick is answered with its result",
         answer (.ok first) == some (200, "7\n")),
       ("cores: a request the gate refuses is answered 503, and no call is made for it",
-        refused.status == 503 && inFlight == 1 && (← calls.get).take 2 == [true, false]),
+        refused.status == 503 && inFlight == 1 && made.take 2 == [true, false]),
       ("cores: a call that ends at once is answered with its result",
         answer (.ok atOnce) == some (504, "unknown\n")),
       ("cores: a request the router does not match is answered 404", missing.status == 404),
@@ -375,7 +376,8 @@ def fullPipe : IO (List (String × Bool)) := do
     let woke ← wakeUntil a (return (← refusedCount a) == i + 1)
     let closed ← (endsWithin socket 2000).block
     socket.close
-    refused := refused && woke && (← a.feeds[0].held) == 0 && closed
+    let held ← a.feeds[0].held
+    refused := refused && woke && held == 0 && closed
   for _ in [0:filled] do discard <| Loop.receive reading
   let kept ← (connect port).block
   let taken ← wakeUntil a (return (← a.feeds[0].held) == 1)
@@ -429,7 +431,8 @@ def unaccepted : IO (List (String × Bool)) := do
   let second ← b.wake
   let page ← b.ops.page
     { stopping := false, connections := 0, inflight := 0 }
-  let once := logged.isSome && (← b.logged_ms.get) == logged
+  let loggedAgain ← b.logged_ms.get
+  let once := logged.isSome && loggedAgain == logged
   Loop.close (pipe >>> 32).toUInt32
   shut b reading
   Loop.close a.listener
@@ -467,12 +470,14 @@ def stopPiped : IO (List (String × Bool)) := do
     discard <| IO.wait waiting
     let mut closed := true
     for socket in sockets do
-      closed := closed && (← (Std.Async.Async.race
+      let shut ← (Std.Async.Async.race
         (do try return (← socket.recv? 16).isNone catch _ => return true)
-        (do Std.Async.sleep 2000; return false)).block)
+        (do Std.Async.sleep 2000; return false)).block
+      closed := closed && shut
+    let connections ← server.connections
     return [
       ("cores: connections in a core's pipe when the server stops are closed, and the stop ends",
-        piped && waits && ended.toBool && closed && (← server.connections) == #[0]) ]
+        piped && waits && ended.toBool && closed && connections == #[0]) ]
 
 /-- A core that has seen the stop, then finds a connection in its pipe. On a thread of its own,
 which `Cores.start` pins. -/
@@ -532,11 +537,15 @@ def haltedGate : IO (List (String × Bool)) := do
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let id ← core.enterPrepared { method := .get, path := ["held"] }
       fun id response => answers.modify ((id, response.status) :: ·)
-    let waits := (← core.pending.get).contains id && (← core.deadlineAt.get).contains id
+    let pending ← core.pending.get
+    let deadlineAt ← core.deadlineAt.get
+    let waits := pending.contains id && deadlineAt.contains id
     core.shared.phase.set .stopping
     core.tick
-    let forgot := (← core.pending.get).isEmpty && (← core.deadlineAt.get).isEmpty
-      && (← core.deadlines.get).nextDue?.isNone
+    let pending ← core.pending.get
+    let deadlineAt ← core.deadlineAt.get
+    let deadlines ← core.deadlines.get
+    let forgot := pending.isEmpty && deadlineAt.isEmpty && deadlines.nextDue?.isNone
     Loop.close core.loop
     Cores.releaseWake core.holders core.wake core.waker
     return (waits, forgot, (← answers.get) == [(id, 503)], (← cancelled.get) == [id])

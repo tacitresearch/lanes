@@ -288,9 +288,10 @@ def hiddenTest : Async (List (String × Bool)) := do
   let encoded ← ask elsewhere "/%6Detrics"
   let alive ← ask elsewhere "/healthz"
   let here ← ask loopback "/%6D%65trics"
+  let handedCount ← handed.get
   return [
     ("ops: from elsewhere, the metrics page is not found, written plainly or percent-encoded",
-      plain.status == 404 && encoded.status == 404 && (← handed.get) == 0
+      plain.status == 404 && encoded.status == 404 && handedCount == 0
         && !(String.fromUTF8! plain.body).contains "lanes_"),
     ("ops: from elsewhere, liveness answers; from the loopback address, the page does",
       alive.status == 200 && here.status == 200
@@ -462,9 +463,10 @@ def droppedLogTest : Async (List (String × Bool)) := do
   let page ← LanesTests.Web.fetch port "/metrics"
   release.resolve ()
   server.stop
+  let keptCount ← kept.get
   return [
     ("ops: logRing_max saturation increments lanes_http_access_log_dropped_total",
-      valueOf page "lanes_http_access_log_dropped_total" == some 2 && (← kept.get) == 2) ]
+      valueOf page "lanes_http_access_log_dropped_total" == some 2 && keptCount == 2) ]
 
 def live : Async (List (String × Bool)) := do
   return (← readyTest) ++ (← hiddenTest) ++ (← logTest) ++ (← droppedLogTest) ++ (← refusalTest)

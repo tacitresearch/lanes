@@ -10,7 +10,8 @@ open Lanes
 is left in it: `1` and nothing written when `dir` holds something or a page is not served. -/
 def exportToDir (dir : System.FilePath) : IO UInt32 := do
   if ← dir.pathExists then
-    if !(← dir.isDir) || !(← dir.readDir).isEmpty then
+    let empty ← if ← dir.isDir then (·.isEmpty) <$> dir.readDir else pure false
+    if !empty then
       IO.eprintln s!"site: not exported: {dir} is not an empty directory"
       return 1
   match Web.exportFiles with

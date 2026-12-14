@@ -71,8 +71,9 @@ def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
 def offloadExpired (ops : Ops) : BaseIO Unit := do
   if ops.config.counting then ops.stats.modify (·.offloadExpire)
 
-def health (ops : Ops) (probe : Probe) : BaseIO Health :=
-  return { stopping := probe.stopping || (← ops.draining.get) }
+def health (ops : Ops) (probe : Probe) : BaseIO Health := do
+  let draining ← ops.draining.get
+  return { stopping := probe.stopping || draining }
 
 /-- The server's counts, then what `OpsConfig.metrics` reads. -/
 def metrics (ops : Ops) (probe : Probe) : BaseIO (List Metrics.Family) := do

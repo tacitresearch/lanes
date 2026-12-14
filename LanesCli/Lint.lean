@@ -77,6 +77,9 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   `input_dir` plus `@/` `needs` in its enclosing `lakefile`.
 - `vacuity-witness`: every proof or test file declaring a model-check `always` property also
   declares at least one `.sometimes` vacuity witness.
+- `eager-lift`: no `(← …)` inside `do` in the right operand of `&&`/`||` or in a branch of a
+  term-level `if`/`match`, where it is lifted to the start of the statement and runs before the
+  guard on its left is checked (`eagerLifts`).
 - `bounded-check-search`: downstream application test files calling `Check.search` pass an explicit
   `states_max` bound.
 
@@ -675,8 +678,8 @@ def packageDir (root : System.FilePath) (relative : String) : IO String := do
   let parts := relative.splitOn "/"
   for k in (List.range parts.length).reverse do
     let dir := "/".intercalate (parts.take k)
-    if (← (root / dir / "lakefile.toml").pathExists) || (← (root / dir / "lakefile.lean").pathExists) then
-      return dir
+    if ← (root / dir / "lakefile.toml").pathExists then return dir
+    if ← (root / dir / "lakefile.lean").pathExists then return dir
   return ""
 
 /-- The directory, relative to the package at `dir`, its modules are in: the `srcDir` its
@@ -769,6 +772,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
       let t := text.trimAscii.toString
       let downstream := !(relative == "Lanes.lean" || relative.startsWith "Lanes/")
       if isImportLine t then
+        let tLayer ← ownLayer t
         if importsForbidden t then
           findings := ⟨relative, line, "layering",
             "Mathlib and CSLib may only be imported from proof files"⟩ :: findings
@@ -781,7 +785,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
             "a test module imported from executable code links tests into the binary"⟩
               :: findings
         else if let some src := layer then
-          if let some msg := appLayerViolation src (← ownLayer t) t then
+          if let some msg := appLayerViolation src tLayer t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
           else if let some module ← throughNoSlot.ownNoSlot? base t then
             -- The first import the module in no slot leads to that the slot may not make.
@@ -792,7 +796,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
                 break
         else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
             && !relative.startsWith "LanesReach/"
-            && (← ownLayer t) == some .model then
+            && tLayer == some .model then
           findings := ⟨relative, line, "layering",
             "only proofs and tests may import `Model`: the binary would link it (docs/APP_LAYOUT.md)"⟩
               :: findings
@@ -807,7 +811,9 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
 
 /-- Whether `root` is the Lanes repository itself (as opposed to a downstream application). -/
 def isLanesRepo (root : System.FilePath) : IO Bool := do
-  return (← (root / "Lanes.lean").pathExists) && (← (root / "LanesCli" / "Layers.lean").pathExists)
+  let lanes ← (root / "Lanes.lean").pathExists
+  let layers ← (root / "LanesCli" / "Layers.lean").pathExists
+  return lanes && layers
 
 /-- `seams`: every catch-all at an `IO/` seam is a finding. -/
 def checkSeams (found : List (String × List Nat)) : List Finding :=
@@ -980,7 +986,8 @@ def existsExactly (base : System.FilePath) (path : String) : IO Bool := do
   let mut dir := base
   for part in path.splitOn "/" do
     if part.isEmpty || part == "." then continue
-    unless part == ".." || (← dir.readDir).any (·.fileName == part) do return false
+    if part != ".." then
+      unless (← dir.readDir).any (·.fileName == part) do return false
     dir := dir / part
   return true
 
@@ -997,7 +1004,9 @@ def citedPaths (bases : List System.FilePath) (span : String) : IO (List String)
   let first := (span.splitOn "/").headD ""
   if first.isEmpty || first == "." || first == ".." || first == ".git"
       || (span.splitOn "/").contains ".lake" || first.contains '{'
-      || !(← bases.anyM (existsExactly · first)) then
+      then
+    return []
+  unless ← bases.anyM (existsExactly · first) do
     return []
   return paths
 
@@ -1024,7 +1033,9 @@ def citationBases (root : System.FilePath) (file : String) : IO (List System.Fil
   let mut dir := (root / file).parent.getD root
   for _ in [0:(file.splitOn "/").length] do
     if dir.toString.length ≤ rootLen then break
-    if (← (dir / "lakefile.lean").pathExists) || (← (dir / "lakefile.toml").pathExists) then
+    let lean ← (dir / "lakefile.lean").pathExists
+    let toml ← (dir / "lakefile.toml").pathExists
+    if lean || toml then
       return [root, dir]
     dir := dir.parent.getD root
   return [root]
@@ -1525,12 +1536,194 @@ private def extractIncludeStrs (uncommented code : String) : List (Nat × String
         if !inner.isEmpty then out := out.push (k + 1, inner)
   return out.toList
 
-/-- Per-file checks for `include-str-tracked`, `vacuity-witness`, and `bounded-check-search`. -/
+/-! ### `eager-lift`
+
+Inside `do`, Lean lifts `(← a)` out to just before the statement it sits in, so `a` runs before
+anything in that statement is checked: in the right operand of `&&`/`||` or in a branch of a
+term-level `if`/`match` it runs whatever the operand on the left or the condition says. The check
+reads tokens of code (comments and strings stripped), walking back from each `(←` through the
+groups around it to the start of its statement. A lift in a nested `do`, a statement-level `if`
+or `match` (whose branches are statements of their own), or the left operand is not lifted past
+a guard and is not found. Text, not Lean's syntax tree: parsing a file needs the environment of
+its imports (the HTML and SQL syntax), that is a build, and `lanes lint` runs without one. -/
+
+/-- A token of code: a word, a bracket, or a run of other symbols. -/
+structure LiftTok where
+  text : String
+  /-- Its line, from 0. -/
+  line : Nat
+  /-- Whether it is the first token of its line. -/
+  first : Bool
+  deriving Inhabited
+
+private def liftOpener (s : String) : Bool := s == "(" || s == "[" || s == "{" || s == "⟨"
+private def liftCloser (s : String) : Bool := s == ")" || s == "]" || s == "}" || s == "⟩"
+private def liftBracket (c : Char) : Bool := "([{⟨)]}⟩".contains c
+/-- A word, a quote of a string literal (which stands for a value) among them. -/
+private def liftWordChar (c : Char) : Bool := isWordChar c || c == '"'
+private def liftWord (s : String) : Bool := liftWordChar s.front
+
+/-- The tokens of `code`, and the indentation of each of its lines. -/
+def liftTokens (code : String) : Array LiftTok × Array Nat := Id.run do
+  let lines := (code.splitOn "\n").toArray
+  let mut toks : Array LiftTok := #[]
+  let mut indents : Array Nat := #[]
+  for h : n in [0:lines.size] do
+    let cs := lines[n].toList
+    indents := indents.push (cs.takeWhile (· == ' ')).length
+    let mut rest := cs
+    let mut first := true
+    for _ in [0:cs.length] do
+      match rest with
+      | [] => break
+      | c :: more =>
+        if c.isWhitespace then rest := more
+        else
+          let (tok, after) :=
+            if liftBracket c then ([c], more)
+            else if liftWordChar c then (rest.takeWhile liftWordChar, rest.dropWhile liftWordChar)
+            else
+              let sym := fun d => !(d.isWhitespace || liftWordChar d || liftBracket d)
+              (rest.takeWhile sym, rest.dropWhile sym)
+          toks := toks.push { text := String.ofList tok, line := n, first }
+          first := false
+          rest := after
+  return (toks, indents)
+
+/-- The indentation of the line of token `k`. -/
+private def liftIndent (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Nat :=
+  indents[toks[k]!.line]!
+
+/-- Whether walking back from token `k` (the first of its line) into the line before stays in one
+statement: that line ends in a symbol or an opener, or this one starts with a symbol (an `|`
+starts a match arm) or is indented deeper. -/
+private def liftContinues (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Bool :=
+  let here := toks[k]!
+  let prev := toks[k - 1]!
+  (!liftWord prev.text && !liftCloser prev.text)
+    || ["then", "else", "do", "with"].contains prev.text
+    || (!liftWord here.text && !liftOpener here.text && !liftCloser here.text && here.text != "|")
+    || here.text == "then" || here.text == "else"
+    || liftIndent toks indents k > liftIndent toks indents (k - 1)
+
+/-- The `if` that the `then` or `else` at `k` belongs to: the nearest one back at its level, past
+the ones each nearer `then`/`else` of the same word takes; when the word starts its line, only
+ones on lines indented no deeper. -/
+def liftIfOf (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Option Nat := Id.run do
+  let word := toks[k]!.text
+  let guard := if toks[k]!.first then some (liftIndent toks indents k) else none
+  let mut depth := 0
+  let mut pending := 0
+  for step in [0:k] do
+    let j := k - 1 - step
+    let t := toks[j]!.text
+    let within := guard.all (liftIndent toks indents j ≤ ·)
+    if liftCloser t then depth := depth + 1
+    else if liftOpener t then
+      if depth == 0 then return none
+      depth := depth - 1
+    else if depth == 0 && within then
+      if t == word then pending := pending + 1
+      else if t == "if" then
+        if pending == 0 then return some j
+        pending := pending - 1
+  return none
+
+/-- The `match` that the arm `=>` at `k` belongs to, or none for a `fun`'s `=>`: back at its level
+past the arm's `|`, the nearest `match` on a line indented no deeper than that `|`'s. -/
+def liftMatchOf (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Option Nat := Id.run do
+  let mut depth := 0
+  let mut guard : Option (Option Nat) := none
+  for step in [0:k] do
+    let j := k - 1 - step
+    let t := toks[j]!.text
+    if liftCloser t then depth := depth + 1
+    else if liftOpener t then
+      if depth == 0 then return none
+      depth := depth - 1
+    else if depth == 0 then
+      match guard with
+      | none =>
+        if t == "fun" || t == "λ" then return none
+        else if t == "|" then
+          guard := some (if toks[j]!.first then some (liftIndent toks indents j) else none)
+        else if t == "match" then return some j
+      | some g =>
+        if t == "match" && g.all (liftIndent toks indents j ≤ ·) then return some j
+  return none
+
+/-- Whether the `if` or `match` at `k` is a term (its arms are terms, whose lifts leave them),
+not a statement of a `do` (whose arms are statements): what is before it is an operator, an
+opener, `return`, or a term's branch. -/
+def liftTermAt (toks : Array LiftTok) (indents : Array Nat) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, k =>
+    if k == 0 then false
+    else
+      let p := toks[k - 1]!.text
+      if p == "then" || p == "else" then
+        match liftIfOf toks indents (k - 1) with
+        | some i => liftTermAt toks indents fuel i
+        | none => false
+      else if p == "=>" then
+        match liftMatchOf toks indents (k - 1) with
+        | some i => liftTermAt toks indents fuel i
+        | none => true
+      else if p == "do" || p == "←" || p == "<-" || p == "|" then false
+      else if p == "return" then !toks[k]!.first
+      else !liftWord p && !liftCloser p
+
+/-- Whether the lift whose `(` is token `k` runs past a guard: walking back to the start of its
+statement through the groups around it, a `&&`/`||` on its left at its level, or a `then`,
+`else` or `=>` of a term-level `if`/`match`. -/
+def liftGuarded (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Bool := Id.run do
+  let mut depth := 0
+  -- Past a `,` or `:=` at this level, what is left of it is a sibling, not an operand.
+  let mut sibling := false
+  for step in [0:k] do
+    let j := k - 1 - step
+    if toks[j + 1]!.first && depth == 0 && !liftContinues toks indents (j + 1) then return false
+    let t := toks[j]!.text
+    if liftCloser t then depth := depth + 1
+    else if liftOpener t then
+      if depth > 0 then depth := depth - 1
+      else
+        sibling := false
+        if t == "(" && (toks[j + 1]!.text == "←" || toks[j + 1]!.text == "<-") then return false
+    else if depth == 0 then
+      if (t.startsWith "&&" || t.startsWith "||") && !sibling then return true
+      else if t == "then" || t == "else" then
+        return (liftIfOf toks indents j).any (liftTermAt toks indents (k + 1))
+      else if t == "=>" then
+        return (liftMatchOf toks indents j).any (liftTermAt toks indents (k + 1))
+      else if ["do", "←", "<-", "fun", "λ"].contains t then return false
+      else if [",", ":=", "|", ";", "with"].contains t then sibling := true
+  return false
+
+/-- `eager-lift`: the lines, from 1, of each `(← …)` in `code` (comments and strings stripped)
+that runs before a guard on its left is checked. -/
+def eagerLifts (code : String) : List Nat := Id.run do
+  let (toks, indents) := liftTokens code
+  let mut found := #[]
+  for k in [0:toks.size] do
+    let next := toks[k + 1]?.map (·.text)
+    if toks[k]!.text == "(" && (next == some "←" || next == some "<-")
+        && liftGuarded toks indents k then
+      found := found.push (toks[k]!.line + 1)
+  return found.toList
+
+/-- Per-file checks for `eager-lift`, `include-str-tracked`, `vacuity-witness`, and
+`bounded-check-search`. -/
 def checkFileExtras (root file : System.FilePath) : IO (List Finding) := do
   let src ← IO.FS.readFile file
   let relative := relativeTo root file
   let srcBytes := src.toUTF8
   let mut findings : List Finding := []
+  if Generated.occursIn "(←".toUTF8 srcBytes || Generated.occursIn "(<-".toUTF8 srcBytes then
+    for line in eagerLifts (stripCommentsAndStrings src) do
+      findings := findings ++ [⟨relative, line, "eager-lift",
+        "`(← …)` here runs before the guard on its left is checked (it is lifted to the start "
+          ++ "of the statement): bind it with `let x ← …` on the line before and use `x`"⟩]
   if Generated.occursIn "include_str".toUTF8 srcBytes then
     let uncommented := stripLeanComments src
     let code := stripCommentsAndStrings src

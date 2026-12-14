@@ -675,17 +675,22 @@ def psqlTests : IO (List (String × Bool)) := do
   core.cancel 10
   let sentCancel := !(← core.cancels.get).isEmpty
   for (socket, _) in (← core.cancels.get).toList do Loop.close socket
-  let marked (job : Core.Job) : BaseIO Bool := return (← job.rstate.get).cancelled
-  let retired (id : Nat) : BaseIO Bool := return (← core.lines.get)[id]?.any (·.cancelled)
-  let cancelMarksOk := (← marked waitingJob) && (← marked keyedJob) && (← marked keylessJob)
-    && !(← marked otherJob)
+  let marked (job : Core.Job) : IO Bool := return (← job.rstate.get).cancelled
+  let retired (id : Nat) : IO Bool := return (← core.lines.get)[id]?.any (·.cancelled)
+  let marks ← [waitingJob, keyedJob, keylessJob, otherJob].mapM marked
+  let cancelMarksOk := marks == [true, true, true, false]
   -- Retired exactly when a `CancelRequest` was started for it; never the line with no key, nor
   -- another request's.
-  let cancelRetiresOk := (← retired 7) == sentCancel && !(← retired 8) && !(← retired 9)
+  let retires ← [7, 8, 9].mapM retired
+  let cancelRetiresOk := retires == [sentCancel, false, false]
   core.ended waitingJob .dropped (pure ())
-  let endedOnce := (← failed.get) == 1 && (← core.retries.get).isEmpty
+  let failedOnce ← failed.get
+  let retriesOnce ← core.retries.get
+  let endedOnce := failedOnce == 1 && retriesOnce.isEmpty
   core.ended otherJob .dropped (pure ())
-  let cancelEndsCoreOk := endedOnce && (← failed.get) == 1 && (← core.retries.get).size == 1
+  let failedTwice ← failed.get
+  let retriesTwice ← core.retries.get
+  let cancelEndsCoreOk := endedOnce && failedTwice == 1 && retriesTwice.size == 1
   let twoLines : Std.HashMap Nat (Core.LineOf Tls.Session) :=
     (Std.HashMap.emptyWithCapacity.insert 7 { wire := wire true }).insert 8 { wire := wire true }
   let retireOk := (Core.retire [7] twoLines)[7]?.any (!·.poolable)

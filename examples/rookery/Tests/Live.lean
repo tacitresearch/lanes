@@ -71,7 +71,8 @@ def logIn (b : Browser) (name password : String) : Async Bool := do
 def signUp (b : Browser) (name password : String) (bot := false) : Async Bool := do
   let up ← b.post ["signup"]
     ([("name", name), ("password", password)] ++ if bot then [("bot", "yes")] else [])
-  return shows up "Signed up" && (← logIn b name password)
+  let loggedIn ← logIn b name password
+  return shows up "Signed up" && loggedIn
 
 def send (b : Browser) (p : String) (fields : List (String × String)) : Async String := do
   return text (← b.submit (← b.get []) (segments p) fields)

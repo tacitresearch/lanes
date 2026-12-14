@@ -130,7 +130,8 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
       headers := [("cookie", cookiePair)] }
     (fun es => es.any (·.event == some "changed")) (timeout_ms := 5000)
     (onEvent := fun e => do
-      if e.event == some "watching" && !(← said.get) then
+      let already ← said.get
+      if e.event == some "watching" && !already then
         said.set true
         discard <| say a s)
   let told := events.any (·.event == some "changed")

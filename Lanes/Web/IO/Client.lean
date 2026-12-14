@@ -104,7 +104,8 @@ private def readLoop {α : Type} (transport : Net.Transport) (limit : Nat)
       gotAny := true
       pending := piece :: pending
       total := total + piece.size
-    let ended := arrived.isNone || (← transport.isTlsClosed)
+    let tlsClosed ← transport.isTlsClosed
+    let ended := arrived.isNone || tlsClosed
     if !canDefer reader.seen ended total limit then
       let received := joinChunks reader.received pending total
       pending := []
@@ -159,7 +160,8 @@ def exchange (call : Call) (config : Config) : Async (Except Failure Response) :
     return answer
   let late ← deadline.finish
   let finalTransport ← transportRef.get
-  match res, late || (← timedOut.get) with
+  let timedOut ← timedOut.get
+  match res, late || timedOut with
   | _, true =>
     finalTransport.closeSocket
     return .error .timedOut
@@ -229,7 +231,8 @@ private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledCon
     (min cfg.maxResponseBytes Proxy.connectMaxHeadBytes) cfg.timeout_ms
     fun leftover => do base.upgradeTrusted (← loadTrusted pool) key.host leftover
   let late ← deadline.finish
-  match opened, late || (← timedOut.get) with
+  let timedOut ← timedOut.get
+  match opened, late || timedOut with
   | .ok transport, false =>
     let now ← IO.monoMsNow
     return some {
@@ -284,7 +287,8 @@ private inductive ExchangeOutcome where
 private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
     (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
   let reused := (← conn.uses.get) > 0
-  if reused && !(← conn.reusable.get) then
+  let reusable ← conn.reusable.get
+  if reused && !reusable then
     return .expiredIdle
   if remaining_ms == 0 then
     return .err .timedOut
@@ -301,7 +305,8 @@ private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
     conn.transport.send wireBytes
     readResponseKeepAlive conn.transport body cfg.maxResponseBytes
   let late ← deadline.finish
-  let expired := late || (← timedOut.get)
+  let timedOut ← timedOut.get
+  let expired := late || timedOut
   match res with
   | .ok (some (resp, keep), _) =>
     let finished_ms ← IO.monoMsNow

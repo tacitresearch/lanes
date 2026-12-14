@@ -269,12 +269,12 @@ Assumed of every C file (`native/`):
 ### The server on loops
 
 `Lanes/Web/CoresTypes.lean`, 146 lines\
-`Lanes/Web/IO/Cores.lean`, 256 lines\
+`Lanes/Web/IO/Cores.lean`, 258 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 179 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 181 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
-`Lanes/Web/IO/Cores/Acceptor.lean`, 116 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1006 lines\
+`Lanes/Web/IO/Cores/Acceptor.lean`, 117 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1012 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
 `native/loop.c`, 1283 lines
@@ -374,11 +374,11 @@ Assumed of every C file (`native/`):
 
 `Lanes/Db/IO/Counts.lean`, 44 lines\
 `Lanes/Db/IO/Backend.lean`, 188 lines\
-`Lanes/Runtime/IO/Runner.lean`, 226 lines\
+`Lanes/Runtime/IO/Runner.lean`, 229 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 36 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 423 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 425 lines\
 `Lanes/Web/IO/App.lean`, 304 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
@@ -483,7 +483,7 @@ Assumed of every C file (`native/`):
 
 ### A hint to wake one waiter
 
-`Lanes/Lib/Net/IO/Hint.lean`, 68 lines
+`Lanes/Lib/Net/IO/Hint.lean`, 69 lines
 
 - **Does:** The store in memory, PostgreSQL's listener, S3 credential refresh, jobs workers, and
   Redis subscribers give a hint, and a waiter waits for it or for a cancellable timeout.
@@ -532,7 +532,7 @@ Assumed of every C file (`native/`):
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 159 lines
+`Lanes/Web/IO/Ops.lean`, 160 lines
 
 - **Assumed:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -540,7 +540,7 @@ Assumed of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 410 lines
+`Lanes/Web/IO/Client.lean`, 415 lines
 
 - **Assumed:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -640,7 +640,7 @@ Assumed of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 421 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 423 lines
 
 Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -790,9 +790,9 @@ the store `main` chooses.
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 170 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 171 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 68 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 179 lines
+`Lanes/Services/Redis/IO/Subscriber.lean`, 180 lines
 
 - **Does:** A TCP socket wrapped in `Net.Transport` (TLS through `Tls.Session` when
   `TlsMode.trustFor` returns a trust: plaintext on loopback, system TLS on remote hosts by
@@ -1512,6 +1512,8 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - Pure `Lanes/` modules outside `**/IO/**` and `Testing` (except the 9 shell-handle interface and OS crypto binding files in `LanesCli/Lint.lean`) import neither `Std.Async` nor `IO/` modules and hold no `IO` (other than `IO.Error`), `BaseIO`, `EIO`, `Async`, `Mutex`, or `Promise` values; non-test modules outside the runtime/service concurrency allowlist in `LanesCli/Lint.lean` spawn no `.dedicated` tasks and use no `CloseableChannel`, `Std.Sync.Channel`, or `Std.Channel`; and `Lanes/` modules outside `Testing` define no `:= ... pure .unknown` silent adapter defaults. enforced: lint `pure-no-io`, `concurrency-surface`, `no-silent-adapter`
 - No `.block` is made a `toBaseIO` or a `toIO'`, or caught by a handler that gives `()` on its line or the next: the shapes whose wait the compiler can drop when the value goes unused (#583). Some it flags wait: a `toBaseIO` whose result is used, and a `try` whose wait inlining kept. enforced: lint `block-discarded`, the tests `block-discarded: …` of `LanesTests/Lint.lean`
 - limit: The check reads text, not types. It does not see `EIO.toBaseIO (x.block)`, `ETask.block t` called as a function, a `.block` more than a line below its `try`, or a `.block` passed to a function that drops it. The `catch` it reads is the first in the three lines after the `.block`, which may be another `try`'s
+- No `(← …)` inside `do` sits in the right operand of `&&`/`||` or in a branch of a term-level `if`/`match`, where Lean lifts it to the start of the statement and runs it before the guard on its left is checked. enforced: lint `eager-lift`, the tests `eager-lift: …` of `LanesTests/Lint.lean`
+- limit: The check reads tokens, not Lean's syntax tree, which needs a build of each file's imports for its syntax (HTML, SQL). It tells a term-level `if`/`match` from a statement by the token before it and pairs `then`/`else` and arms with their `if`/`match` by level and indentation; a lift on a line that continues an application from the line before without an operator is not seen.
 - A seam, which is a file in a directory `IO`, has no arm and no `catch` (not ending in `throw e`) that takes every case (`LanesCli/Seams.lean`). `let some x := y | …` and `if let` are not seen. enforced: lint `seams`
 - The core imports no service, nothing executable imports the proof layer, and the library uses no Mathlib. enforced: lint `layering`, `LanesCli/Layers.lean`
 - A line of a `def`, other than a statement (`Prop`), that drops a record update, a `push`, an `erase` or an `insert`, or moves a bound by one, in a file whose theorems a claim names, is reported when no proof and no test fails on it; a failed build counts as a kill only at a Lean error at a line, and a timeout, a signal or a machine's failure is an error of the run. The report fails on an error or a missing shard, never on a survivor. checked nightly: `scripts/mutants.py --generated`, `.github/workflows/mutants.yml`

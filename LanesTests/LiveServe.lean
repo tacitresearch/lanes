@@ -136,7 +136,8 @@ def serving (label : String)
   let other ← get port ["notes", "2"] [(Live.watchingHeader, token)]
   let wrote ← IO.mkRef false
   let told ← subWatch port [token] (fun es => !(named "changed" es).isEmpty) fun e => do
-    if e.event == some "watching" && !(← wrote.get) then
+    let already ← wrote.get
+    if e.event == some "watching" && !already then
       wrote.set true
       discard <| get port ["write", "1", "b"]
   -- `told` may have been told of write "a", heard after its watch; `token` did not see "b", so a watch under it is told once "b" is heard.
@@ -145,7 +146,8 @@ def serving (label : String)
   let nine := ((← get port ["notes", "9"]).header? Live.tokenHeader).getD ""
   let wroteNine ← IO.mkRef false
   let apart ← subWatch port [fresh, nine] (fun es => !(named "changed" es).isEmpty) fun e => do
-    if e.event == some "watching" && !(← wroteNine.get) then
+    let already ← wroteNine.get
+    if e.event == some "watching" && !already then
       wroteNine.set true
       discard <| get port ["write", "9", "z"]
   -- POST subscription handle API: create, attach via ?sub=<handle>, in-place upsert without SSE teardown, remove, close.
@@ -159,7 +161,8 @@ def serving (label : String)
   let subUpsertOk ← IO.mkRef false
   let subEvents ← if subHandle.isEmpty then pure [] else
     subStream port subHandle (fun es => !(named "changed" es).isEmpty) fun e => do
-      if e.event == some "watching" && !(← subUpserted.get) then
+      let already ← subUpserted.get
+      if e.event == some "watching" && !already then
         subUpserted.set true
         let upRes ← postSub port (.upsert subHandle [{ id := 1, token := subTok2 }])
         subUpsertOk.set (upRes.status == 200)
@@ -203,7 +206,8 @@ def serving (label : String)
   let capFull ← IO.mkRef ([] : List String)
   let capDone ← IO.mkRef false
   discard <| subStream capPort capHandle (fun _ => false) (timeout_ms := 600) fun e => do
-    if e.event == some "watching" && !(← capDone.get) then
+    let already ← capDone.get
+    if e.event == some "watching" && !already then
       capDone.set true
       let postFull ← postSub capPort (.create [{ id := 0, token := capTok }])
       let second ← Client.events capPort
@@ -258,7 +262,8 @@ def serving (label : String)
   let revFlipped ← IO.mkRef false
   let revEvents ← if revHandle.isEmpty then pure [] else
     subStream revPort revHandle (fun es => !(named "expired" es).isEmpty) (timeout_ms := 3000) fun e => do
-      if e.event == some "watching" && !(← revFlipped.get) then
+      let already ← revFlipped.get
+      if e.event == some "watching" && !already then
         revFlipped.set true
         discard <| (store.txn "revoke" (← Moment.read) (writeTxn (-99) "sess-rev")).block
   let revPostAfter ← postSub revPort (.create [{ id := 0, token := revTok }])
@@ -551,7 +556,8 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     let gotAt ← IO.mkRef 0
     let wrote ← IO.mkRef false
     let events ← subStream port handle (fun es => es.any (·.event == some "changed")) fun e => do
-      if e.event == some "watching" && !(← wrote.get) then
+      let already ← wrote.get
+      if e.event == some "watching" && !already then
         wrote.set true
         let t0 ← IO.monoMsNow
         wroteAt.set t0
@@ -572,9 +578,10 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
       { method := .get, path := Live.streamPath, headers := [("cookie", cookiePair)] }
       (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
     server.stop.block
+    let gotAtMs ← gotAt.get
     return [
       (s!"live push: DB commit delivers SSE changed event in < 50ms with 5s tick_ms (#647, actual={elapsed_ms}ms)",
-        events.any (·.event == some "changed") && (← gotAt.get) > 0 && elapsed_ms < 50),
+        events.any (·.event == some "changed") && gotAtMs > 0 && elapsed_ms < 50),
       ("live push: SSE disconnect keeps POST handle valid for upsert/reattach and frees stateless cookie-only conns_max=1 slot immediately",
         upAfterDisc.status == 200 && reattachEvents.any (·.event == some "watching")
           && closeRes.status == 200
@@ -667,7 +674,8 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
         headers := [("cookie", cookiePair)] }
       (fun es => !(named "changed" es).isEmpty)
       (timeout_ms := 4000) (onEvent := fun e => do
-        if e.event == some "watching" && !(← wrote.get) then
+        let already ← wrote.get
+        if e.event == some "watching" && !already then
           wrote.set true
           discard <| get portA ["write", "1", "from-instance-a"])
     let upsertB ← Client.fetch portB {

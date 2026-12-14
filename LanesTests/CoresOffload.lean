@@ -159,11 +159,12 @@ def overdue : IO (List (String × Bool)) := do
       | .error _ => ""
     let hasExpiredMetric := (metricsText.splitOn "lanes_http_offload_expired_total 1").length > 1
     server.stop.block
+    let made ← calls.get
     return [
       ("offload: a request whose work runs past requestTimeout_ms is answered 504 near it, and the "
         ++ "late result is dropped: nothing reaches the store",
         says answer 504 "the system did not answer in time\n" && took - before < 2000
-          && entered.isEmpty && says after 504 "unknown\n" && (← calls.get) == [false]),
+          && entered.isEmpty && says after 504 "unknown\n" && made == [false]),
       ("offload: Gate 504 timeout increments lanes_http_offload_expired_total",
         hasExpiredMetric) ]
 
@@ -179,7 +180,8 @@ def across : IO (List (String × Bool)) := do
     let began ← untilStarted started 1
     let mut refused := true
     for _ in [0:4] do
-      refused := refused && says (← (get port "abort").toBaseIO) 503 "the system is busy\n"
+      let answer ← (get port "abort").toBaseIO
+      refused := refused && says answer 503 "the system is busy\n"
     held.resolve ()
     let first ← IO.wait first
     server.stop.block
@@ -228,12 +230,14 @@ def pooled : IO (List (String × Bool)) := do
       let began ← untilStarted started 1
       let second ← IO.asTask (prio := .dedicated) (get port "slow")
       let queued ← untilOffloading server 2
-      let waited := queued && (← started.get) == 1
+      let startedNow ← started.get
+      let waited := queued && startedNow == 1
       let first ← IO.wait first
       let second ← IO.wait second
       held.resolve ()
       let drained ← (Lanes.Testing.waitFor 30000 do return (← server.offloading) == 0).block
-      let skipped := drained && (← started.get) == 1
+      let startedNow ← started.get
+      let skipped := drained && startedNow == 1
       let holding ← IO.asTask (prio := .dedicated) (get port "wait")
       -- The one thread took the skipped call before this one, so its place is back once this runs.
       let holds ← untilStarted started 2
@@ -259,6 +263,7 @@ def pooled : IO (List (String × Bool)) := do
     let waiting ← IO.wait waiting
     held.resolve ()
     let drained ← (Lanes.Testing.waitFor 30000 do return (← server.offloading) == 0).block
+    let startedAtStop ← started.get
     return [
       ("offload: with one offload thread a second call waits for it while the first's work runs",
         began && waited),
@@ -272,7 +277,7 @@ def pooled : IO (List (String × Bool)) := do
         holds && roomQueued && says holding 504 "unknown\n" && says room 504 "unknown\n"),
       ("offload: at a stop a call that waits for the thread is answered 503, and its work never runs",
         runs && bothTaken && drained && says running 503 "the system is busy\n" && says waiting 503 "the system is busy\n"
-          && (← started.get) == 1) ]
+          && startedAtStop == 1) ]
 
 /-- `Cores.JobQueue` caps concurrent worker spawns at `maxWorkers` and rejects past `cap`. -/
 def jobQueueBounds : IO (List (String × Bool)) := do

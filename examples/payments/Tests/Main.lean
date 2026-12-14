@@ -285,8 +285,8 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   stripe.silence 1
   discard <| place "k3" 3 900
   let lost ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
-    return ((← stripe.keys).filter (· == (← stripe.keys).getLast?.getD "")).length ≥ 2
-      && (← stripe.keys).length ≥ 5
+    let seen ← stripe.keys
+    return (seen.filter (· == seen.getLast?.getD "")).length ≥ 2 && seen.length ≥ 5
   let charged3 ← once 3 900
   let declined ← tell "pi_2" .requiresPaymentMethod
   let order2 ← status 2
@@ -307,7 +307,8 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let after ← askAt port2 (statusRequest 1)
   again2.running.stop
   again2.db.close
-  let restarted := allDone && polled && unclaimed && (← stripe.keys).length == keys.length
+  let keysAfter ← stripe.keys
+  let restarted := allDone && polled && unclaimed && keysAfter.length == keys.length
   let .ok old ← startShop pg { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
     | return [("payments on postgres: the shop starts a third time", false)]
   let port3 := old.running.port
@@ -318,6 +319,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   old.running.stop
   old.db.close
   let intents ← stripe.intents
+  let keysAtEnd ← stripe.keys
   return [
     ("payments on postgres: an order placed twice under its key is charged once, and payload mismatch returns 409",
       placed == (200, statusJson "placed") && again == (200, statusJson "placed") && mismatch.1 == 409 && charged1
@@ -335,7 +337,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     ("payments on postgres: after a restart the orders are as they were and nothing is charged again",
       after == (200, statusJson "paid") && restarted),
     ("payments on postgres: a charge past its key's time is not sent",
-      late == (200, statusJson "placed") && gaveUp && (← stripe.keys).length == keys.length) ]
+      late == (200, statusJson "placed") && gaveUp && keysAtEnd.length == keys.length) ]
 
 /-- The pinned migrations make the declared tables and compile to PostgreSQL and SQLite DDL. -/
 def migrationsDeclared : Bool :=

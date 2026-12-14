@@ -185,7 +185,9 @@ def busy : IO (List (String × Bool)) := do
 
 def tied : IO (List (String × Bool)) := do
   let mut ok := true
-  for seed in [0:10] do ok := ok && (← ties seed 60)
+  for seed in [0:10] do
+    let tiesOk ← ties seed 60
+    ok := ok && tiesOk
   return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what Sql.Op.exec answers, ties ordered by the key", ok)]
 
 def overflow : IO (List (String × Bool)) := do

@@ -235,7 +235,8 @@ def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
     | .ok p => do
       let start ← IO.monoMsNow
       let ended := (← p.until fun _ => false).isEmpty
-      pure (ended && (← IO.monoMsNow) - start < 4000)
+      let now ← IO.monoMsNow
+      pure (ended && now - start < 4000)
     | .error _ => pure false
   let noAlpn ← match ← dial port trust (alpn := []) with
     | .ok p => do

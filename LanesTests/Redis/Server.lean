@@ -13,8 +13,9 @@ open Lanes Std Std.Async
 /-- `redis-server`, and `redis-cli`, which the tests make faults with. -/
 def hasRedis : IO Bool := do
   try
-    return (← IO.Process.output { cmd := "redis-server", args := #["--version"] }).exitCode == 0
-      && (← IO.Process.output { cmd := "redis-cli", args := #["--version"] }).exitCode == 0
+    let server ← IO.Process.output { cmd := "redis-server", args := #["--version"] }
+    let cli ← IO.Process.output { cmd := "redis-cli", args := #["--version"] }
+    return server.exitCode == 0 && cli.exitCode == 0
   catch _ => return false
 
 structure Server where

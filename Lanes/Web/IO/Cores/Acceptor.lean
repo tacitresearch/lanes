@@ -98,7 +98,8 @@ supported (Linux/macOS). Returns `none` on platforms without `SO_REUSEPORT` (e.g
 cleaning up any partially opened listeners on error with zero leaks. -/
 def openReusePortListeners (ipv4 : UInt32) (port : UInt16) (cores : Nat)
     (backlog : UInt32 := 1024) : IO (Option (UInt16 × Array UInt32)) := do
-  if cores == 0 || !(← Loop.supportsReusePort) then return none
+  if cores == 0 then return none
+  if !(← Loop.supportsReusePort) then return none
   let first ← Loop.listenReusePort ipv4 port backlog
   if first == Loop.failed then return none
   let actualPort ← Loop.port first

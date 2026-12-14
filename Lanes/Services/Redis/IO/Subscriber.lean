@@ -92,7 +92,8 @@ partial def listen (cfg : Config) (state : IO.Ref State) (deliver : Delivery →
     repeat
       notices
       discard <| s.replies.modifyGet fun rs => ((), ([] : List (Nat × Conn.Reply)))
-      if (← s.closed) || (← restart.get) then break
+      if ← s.closed then break
+      if ← restart.get then break
       -- Drain any decrypted bytes already buffered in TLS before waiting on the socket.
       if s.transport.tls.isSome then
         let used := (← s.conn.get).buffer.size

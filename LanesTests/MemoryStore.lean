@@ -348,12 +348,14 @@ private def storelessUnit : IO (List (String × Bool)) := do
     argsRef.set client.args
     qClientRef.set (some (← client.query (pure 42)))
     return 0
+  let choice ← choiceRef.get
+  let args ← argsRef.get
+  let qClient ← qClientRef.get
   return [
     ("storeless: Store.withUnit evaluates pure queries, preserves aborts, and refuses write txns",
       qOk && qAbort && txRefused),
     ("storeless: App.withStore with Writes.unit and zero tables selects Choice.none automatically",
-      exitCode == 0 && (← choiceRef.get) == some .none && (← argsRef.get) == ["8080"]
-        && (← qClientRef.get) == some (.ok 42)) ]
+      exitCode == 0 && choice == some .none && args == ["8080"] && qClient == some (.ok 42)) ]
 
 def live : IO (List (String × Bool)) :=
   return (← tables) ++ (← ids) ++ (← served) ++ (← tallyAndWatch) ++ (← pruner)

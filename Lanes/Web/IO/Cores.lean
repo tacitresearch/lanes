@@ -218,7 +218,9 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
     let listener ← match bindIp with
       | .v4 address => Loop.listen address.val.toUInt32 config.port 1024
       | .v6 _ => Loop.listenAddr bindIp.toBytes config.port 1024
-    if listener == Loop.failed || loop == Loop.failed || !(← Loop.add loop listener) then
+    let added ← if listener == Loop.failed || loop == Loop.failed then pure false
+      else Loop.add loop listener
+    if !added then
       let err := if listener == Loop.failed then
           IO.userError s!"lanes: cannot listen on {config.host}:{config.port}"
         else IO.userError "lanes: the acceptor has no loop"

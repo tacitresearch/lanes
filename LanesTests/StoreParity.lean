@@ -463,7 +463,8 @@ def dbmParityLive : IO (List (String × Bool)) := do
       | .ok (some a, v, spans) =>
         a == { a1 with balance := 120 } && v.xmax > 1 && spans == [Db.Span.key dbm_accounts.table.name [.int 101]]
       | _ => false
-    let eventsOk := gotEvents && ((← heard.get).toList.head? matches some (.lost _))
+    let heardAll ← heard.get
+    let eventsOk := gotEvents && (heardAll.toList.head? matches some (.lost _))
     return (trace, watchOk && eventsOk)
 
   let liveTables := [dbm_accounts.table.name]
