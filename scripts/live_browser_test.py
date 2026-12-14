@@ -130,7 +130,7 @@ def main():
         page_errors = []
         live_js_status = None
         live_js_set_cookie = None
-        lines_rewatch_headers = []
+        page_rewatch_headers = []
 
         with sync_playwright() as p:
             browser = launch_browser(p)
@@ -150,8 +150,9 @@ def main():
                     if resp.url.endswith("/_lanes/live.js"):
                         live_js_status = resp.status
                         live_js_set_cookie = resp.headers.get("set-cookie")
-                    elif resp.url.endswith("/lines"):
-                        lines_rewatch_headers.append(resp.headers.get("lanes-rewatch"))
+                    elif resp.url == url and resp.request.resource_type == "fetch":
+                        # live.js fetches the page again: its region refreshes from the page it is on.
+                        page_rewatch_headers.append(resp.headers.get("lanes-rewatch"))
 
                 page.on("response", on_response)
 
@@ -182,8 +183,8 @@ def main():
                 assert page.evaluate("() => document.activeElement && document.activeElement.id") == "line", \
                     "input lost focus during live morph"
                 assert page.input_value("#line") == "draft-in-progress", "input value lost during live morph"
-                assert lines_rewatch_headers and lines_rewatch_headers[0] == "0", \
-                    f"expected lanes-rewatch: 0 on first SSR-hydrated refresh, got {lines_rewatch_headers!r}"
+                assert page_rewatch_headers and page_rewatch_headers[0] == "0", \
+                    f"expected lanes-rewatch: 0 on first SSR-hydrated refresh of the page, got {page_rewatch_headers!r}"
 
                 # 3. Second POST /say renders monotonically in order, preserving existing keyed DOM node identity.
                 page.evaluate("() => { window.__firstLi = document.querySelector('#lines li'); }")

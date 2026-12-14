@@ -54,7 +54,7 @@ theorem router_routesDisjoint (config : Config) (s : Web.Settings) :
 /-- The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the
 timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls. -/
 def protectedRoutes : List String :=
-  ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow", "unfollow",
+  ["logout", "token", "timeline", "post", "delete", "follow", "unfollow",
     "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"]
 
 /-- Rookery's router requires a logged-in user on exactly the endpoints `protectedRoutes` names:
@@ -161,8 +161,7 @@ theorem api_commands_as_caller (config : Config) (s : Web.Settings) (req : Http.
 /-! ## Per-route read confidentiality
 
 Each route's theorem gives `Loopback.read_confidential` the rows the route's query reads. `GET /`
-and `GET /timeline/live` ask a live query, whose token carries the store's commit count, and have
-no theorem here. -/
+asks a live query, whose token carries the store's commit count, and has no theorem here. -/
 
 private theorem postsOf_runQuery_congr (config : Config) (name : String)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}

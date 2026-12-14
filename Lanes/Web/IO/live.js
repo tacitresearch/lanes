@@ -1,7 +1,9 @@
 // The client of live routes (docs/LIVE.md): lanesLive.watch(url, render) and lanesLive.unwatch(url).
 // Uses POST /_lanes/live subscription handles (off the URL) with in-place watch mutations,
 // MutationObserver DOM cleanup, session-expiry navigation, and `lanes:changed` events for HTMX.
+// A page with several live regions has the script once per region (`Lanes.Live`): it runs once.
 (() => {
+  if (window.lanesLive) return;
   const SUB_WATCHES_MAX = 64;
   const version = s => {
     const [lo, hi, ip] = (s || '').split(':');
@@ -586,11 +588,24 @@
     morph: morphHtml,
   };
 
-  // An element with `data-lanes-live="<url>"` morphs the route's HTML in place (preserving input
-  // focus and re-activating htmx attributes), or sets textContent for non-HTML responses.
+  // An element with `data-lanes-live="<url>"` (`Lanes.Live`) is a region of the page at <url>: told
+  // it may have changed, the page is fetched again, and the children of the element of the same
+  // id in it are morphed into this one (preserving input focus and re-activating htmx
+  // attributes). A page that no longer has the region is another page now (a session ended, say):
+  // live updates stop and it is loaded in full, as on expiry. A response that is not HTML sets
+  // textContent.
+  const regionIn = (el, html) => {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    return el.id ? tpl.content.getElementById(el.id) : null;
+  };
   const show = el => (body, res) => {
     if ((res.headers.get('content-type') || '').toLowerCase().startsWith('text/html')) {
-      morphHtml(el, body);
+      const region = regionIn(el, body);
+      if (region) morphChildren(el, region);
+      else if (typeof document === 'undefined' || typeof document.createElement !== 'function') el.innerHTML = body;
+      else { handleExpired(null); return; }
       if (window.htmx && typeof window.htmx.process === 'function') window.htmx.process(el);
       if (typeof el.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         el.dispatchEvent(new CustomEvent('lanes:updated', { bubbles: true }));
@@ -599,12 +614,17 @@
       el.textContent = body;
     }
   };
-  window.lanesLive.bind = (root = document) => root.querySelectorAll('[data-lanes-live]').forEach(el =>
+  // Binding is safe to repeat: an element already watched is not watched again.
+  const bound = new WeakSet();
+  window.lanesLive.bind = (root = document) => root.querySelectorAll('[data-lanes-live]').forEach(el => {
+    if (bound.has(el)) return;
+    bound.add(el);
     window.lanesLive.watch(el.dataset.lanesLive, show(el), {
       token: el.dataset.lanesToken,
       version: el.dataset.lanesVersion,
       el,
-    }));
+    });
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => window.lanesLive.bind());
   else window.lanesLive.bind();
 })();

@@ -84,7 +84,7 @@ def router (live : Bool) : Http.Router BenchDb String BenchCmd :=
         return renderOutcome (← Http.HandlerM.cmd .hello),
       if live then
         .read "read" readRoute .anon (policy := p) fun r =>
-          Http.HandlerM.live (readQ r.captures) (readRoute.link r.captures) fun res _ =>
+          Http.HandlerM.live r.request (readQ r.captures) fun res _ =>
             return renderOutcome res
       else
         .read "read" readRoute .anon (policy := p) fun r => do

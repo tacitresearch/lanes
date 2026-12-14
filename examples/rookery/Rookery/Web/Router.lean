@@ -194,10 +194,10 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
   match r.me with
   | none => return page (LoginPage (r.flash.map fun m => <span>{m}</span>))
   | some me =>
-    HandlerM.live
+    HandlerM.live r.request
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
-      (Routes.timelineLive.link ()) fun res tok? => res |> orAnswer fun
-      | some posts => return page (HomePage me.csrfToken me.user.name posts r.flash tok?)
+      fun res live => res |> orAnswer fun
+      | some posts => return page (HomePage me.csrfToken me.user.name posts live r.flash)
       | none =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
           (cookie r.env.settings "")
@@ -252,13 +252,6 @@ def timelineHandle (r : BrowserIn Unit (Option TimelineCursor) .required) :
     (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)) |>
     orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
 
-def timelineLive (r : BrowserIn Unit (Option TimelineCursor) .required) :
-    ReadHandlerM RookeryDb RookeryError Http.Response :=
-  HandlerM.live
-    (watchTimelineQuery r.env.config r.now_s r.me.user.name.val r.me.user.session r.params)
-    (Routes.timelineLive.link ())
-    fun res _ => res |> orAnswer fun res => return renderTimelineFragment r.env.settings (viewer r.me) res
-
 def profilePostsHandle (r : BrowserIn Slug (Option TimelineCursor) .anon) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
   match Name.ofString? r.captures.text with
@@ -284,7 +277,6 @@ def browserSubRouter (config : Config) (s : Settings) :
       .write "logout" Routes.logOut .required logOut,
       .write "token" Routes.token .required newToken,
       .read "timeline" Routes.timeline .required timelineHandle,
-      .read "timeline-live" Routes.timelineLive .required timelineLive,
       .write "post" Routes.post .required (act bodyForm),
       .write "delete" Routes.delete .required (act deleteForm),
       .write "follow" Routes.follow .required (act (nameForm .follow)),

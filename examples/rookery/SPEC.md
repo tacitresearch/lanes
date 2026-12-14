@@ -34,7 +34,6 @@ Commands (the top-level write transactions):
   - POST `/logout` (`logout`): login required, CSRF checked
   - POST `/token` (`token`): login required, CSRF checked
   - GET `/timeline` (`timeline`): login required
-  - GET `/timeline/live` (`timeline-live`): login required
   - POST `/post` (`post`): login required, CSRF checked
   - POST `/delete` (`delete`): login required, CSRF checked
   - POST `/follow` (`follow`): login required, CSRF checked
@@ -770,8 +769,8 @@ Commands (the top-level write transactions):
   ```
 - `Rookery.protectedRoutes`: The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls.
   ```lean
-  ["logout", "token", "timeline", "timeline-live", "post", "delete", "follow", "unfollow",
-    "api-timeline", "api-post", "api-delete", "api-follow", "api-unfollow"]
+  ["logout", "token", "timeline", "post", "delete", "follow", "unfollow", "api-timeline", "api-post",
+    "api-delete", "api-follow", "api-unfollow"]
   ```
 - `Rookery.SessionsKeyed`: Every session row is stored under its own `id`.
   ```lean
