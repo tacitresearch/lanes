@@ -6,6 +6,9 @@ worker beside the application (`Lanes/Db/Lease.lean`) makes it at Stripe
 (`Shop/Services/Stripe.lean`) under the job's run as the idempotency key. An order is paid when
 Stripe's webhook, signed with the endpoint's secret, says its payment succeeded.
 
+Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+application uses: search them before writing a helper.
+
 ```bash
 cd examples/payments
 lake build --wfail    # the application, its proofs, and its tests

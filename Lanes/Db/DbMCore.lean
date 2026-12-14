@@ -11,6 +11,33 @@ public import Lanes.Db.Columns
 public import Lanes.Db.TableMap
 
 /-!
+# Queries and transactions: `DbM`, `QueryM`, `TxnM`
+
+Every read and write of an application's database is a value: a read-only query is a
+`QueryM Db E α`, a `SERIALIZABLE` transaction is a `TxnM Db E α`, and `E` is the application's
+typed abort (`DbM.abort e` rolls the transaction back; `Empty` when nothing aborts). A store runs
+them in memory, on SQLite or on PostgreSQL; the model check and the tests run the same values over
+typed state (`DbM.run`); proofs step through them with `db_wp` (`Lanes/Db/DbMSound.lean`).
+
+Use it for:
+
+- a table's rows: the `TableRef` that `lanes_data schema` generates for each table
+  (`<S>.<f>Ref`, `docs/SCHEMA.md`) and its steps in `Lanes.Db.DbM` (`get`, `scanWhere`,
+  `insert`, `upsert`, `patch`, `modify`, `deleteWhere` and the rest), filtered and ordered by
+  typed `Column` clauses (`Column.eq`, `Column.lt`, `WhereClause.and`, `Column.desc`);
+- a query inside a transaction: `DbM.liftQuery`, which is also the `MonadLift` instance, so a
+  `QueryM Db E α` is read with `←` in a `TxnM Db E`; `DbM.mapError` changes an abort's type;
+- several reads in one round trip: `DbM.both`, `DbM.both3`, `DbM.both4`;
+- the time and a new id: `DbM.nowMs` and `DbM.freshId` (which keeps its value when the
+  transaction is retried);
+- the commands an application writes with: a `CmdHandler`, each command its `TxnM`.
+
+Instead of: SQL text, a transaction or retry loop of your own, the `IO` clock, or a counter for
+ids. Acting once per request is `Lanes.Db.Idempotency`; work done after the commit is
+`Lanes.Db.Jobs`.
+
+## The parts
+
 Production single effect-indexed database monad `DbM (.read | .write) Db E α` (`QueryM`, `TxnM`)
 over a state stored as tables (`Tables`), whose steps (`ReadOp`, `WriteOp`) carry the proof that
 their SQL agrees with their Lean semantics (`ReadSpec.Sound`, `WriteSpec.Sound`); typed SQL clause

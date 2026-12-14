@@ -10,6 +10,35 @@ public import Lanes.Web.Http.Router.Endpoint
 public import Lanes.Web.Http.Router.Loopback
 
 /-!
+# The router: routes, endpoints, handlers
+
+An application's HTTP surface is one pure value, a `Router`, which the server serves
+(`App.run`), `Loopback` runs in a test with no socket, the model check explores, and the proofs
+state what it answers. Build it as the `lanes new` template does:
+
+- each URL shape once, as a typed `Route` (`Lanes.Web.Http.Route`, `docs/ROUTES.md`), which both
+  matches requests and prints links;
+- each route an `Endpoint`: `Endpoint.read` (`GET`/`HEAD`, a `ReadHandlerM` that cannot write),
+  `Endpoint.write` (a `HandlerM` that issues the application's commands), `Endpoint.writeGet`
+  (a state-changing `GET`, such as a sign-in callback), `Endpoint.static` (assets) and
+  `Endpoint.ws`, each with its `Access` (`.anon`, `.required`, `.optional`);
+- endpoints grouped in a `SubRouter`, which owns their `AuthScheme` (session, origin check,
+  CSRF), policy, CORS, rate limit and error formatter, and `Router.of` over the mounted
+  sub-routers (`SubRouter.mount`);
+- a handler reads its captures, parameters and caller from one record (`In`: `r.captures`,
+  `r.params`, `r.me`, `r.env`) and runs in `HandlerM` (`Lanes.Web.Http.Router.RouteM`):
+  `HandlerM.query`, `HandlerM.total`, `HandlerM.cmd`, `HandlerM.live`, `HandlerM.liveTotal`;
+- an answer is a `Response`: `Response.view` (the fragment to htmx, the page otherwise),
+  `Response.redirectFor` (to a typed route), `Response.json`, `Response.html`.
+
+The router answers what no handler should: `405` with `Allow`, a store fault as `503`/`504`, a
+malformed typed parameter as `400`, a write that fails the scheme's CSRF check (another origin, no
+token) with `AuthScheme.onForbidden` (`403` by default), and the security headers. Instead of:
+matching `request.path` by hand, a handler that checks the origin or the session itself, an `IO`
+action in a handler, or a status for a store fault written by the application.
+
+## The parts
+
 Unified HTTP router (`Lanes.Http`):
 - Capability-typed authentication (`AuthenticatedAs`, `Access`, `Auth.Source`, `Auth.Verified`),
   `AnonCsrf`, fail-closed `RoutePolicy`, `RateLimitPolicy`, auth-free request context (`Ctx`),

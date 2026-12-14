@@ -17,7 +17,8 @@ each with its columns, key and indexes, and each compiles to PostgreSQL and SQLi
 code declares and no migration makes, or one a migration makes and the code no longer declares,
 fails it. Whether a table is `live` is not compared: no migration says it, the code alone does.
 Not checked: the sequence ids come from, and what the SQL says beyond being there; a store
-checks both as it starts (`Postgres.Database.prepareSchema`). -/
+checks both as it starts (`Postgres.Database.prepareSchema`). Use it instead of comparing the
+migrations' tables with the schema in an application's own tests. -/
 def migrationsDeclare (migrations : List Db.Migration) (schema : Db.Sql.Schema) : Bool :=
   let stored (s : Db.Sql.Schema) := s.map ({ · with live := false })
   let made := stored (Db.Migration.runSchema migrations)

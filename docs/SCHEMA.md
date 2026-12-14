@@ -2,6 +2,9 @@
 
 `lanes_data` declares row types (`lanes_data structure`), finite enums / sum types (`lanes_data inductive`), and database schemas (`lanes_data schema`) without linking `Lean.Elab`. Every generated declaration carries a hover docstring.
 
+The API: [`Lanes.Data.Declare`](https://tacitresearch.github.io/lanes/Lanes/Data/Declare.html),
+[`Lanes.Db.DbMCore`](https://tacitresearch.github.io/lanes/Lanes/Db/DbMCore.html) and [`Lanes.Db.Migration`](https://tacitresearch.github.io/lanes/Lanes/Db/Migration.html).
+
 ## Row types and tables
 
 ```lean

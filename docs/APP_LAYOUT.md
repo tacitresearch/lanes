@@ -31,6 +31,10 @@ my-app/
 
 This is what `lake exe lanes new` writes (`examples/counter`).
 
+What a slot calls is in the API docs, <https://tacitresearch.github.io/lanes/>: each module's page
+says what it gives, when to use it, and what it replaces. Before writing a helper in a slot,
+search them; the `Lanes` page indexes the areas.
+
 ## Slots
 
 | Slot | Holds | May import |

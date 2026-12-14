@@ -18,6 +18,11 @@ lake exe chat --env-example > .env.example
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
 finishing.
 
+Before writing a helper, search the API docs: <https://tacitresearch.github.io/lanes/>. Each
+module's page says what it gives, when to use it, and what it replaces, and the `Lanes` page
+indexes them, `Lanes.Testing` and the services included. A query, cookie, form, request or test
+helper the library has is used from it, not written again here.
+
 Each file has one place: settings in `Chat/Config.lean`, the table and what a valid line is in
 `Chat/Schema.lean`, migrations in `Chat/Migrations.lean`, queries, the command and the invariant
 in `Chat/Domain.lean`, routes and views in `Chat/Web.lean`, the `App.Config` that `Main` runs in

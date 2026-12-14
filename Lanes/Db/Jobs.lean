@@ -46,6 +46,13 @@ whose work does not read.
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
 transactions only read and write rows, and the worker (`Lanes/Db/Lease.lean`) only carries
 them. Every limit is in `Config`.
+
+Use it for work that must happen after a commit and survive a restart: an outside call, an
+email, a charge, a task on a schedule. Declare the table as a `Queue`, `enqueue` the work in the
+transaction that decides it, and run it with an `App.Worker` in the application's `App.Writes`
+(`workers`), whose calls over HTTP carry each run's idempotency key (`Jobs.http`). Instead of:
+an outside call made inside a handler or a transaction, a queue in process memory, or a loop with
+a sleep.
 -/
 
 @[expose] public section

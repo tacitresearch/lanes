@@ -247,7 +247,8 @@ def Browser.post (b : Browser) (path : List String) (form : List (String × Stri
   b.call .post path form (headers := headers)
 
 /-- `call` of the route with path values `a` and query values `b`, with `form` unless its method is
-`GET`: the request a link or a `<Form>` of the route makes. -/
+`GET`: the request a link or a `<Form>` of the route makes. Use it instead of `Browser.call`,
+`Browser.get` or `Browser.post` with a path written as strings. -/
 def Browser.send {α β : Type} (b : Browser) (r : Route α β) (a : α) (q : β)
     (form : List (String × String) := []) (headers : List (String × String) := []) :
     Async (Option Response) :=

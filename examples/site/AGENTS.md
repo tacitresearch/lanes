@@ -15,6 +15,11 @@ lake exe site --env-example > .env.example
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
 finishing.
 
+Before writing a helper, search the API docs: <https://tacitresearch.github.io/lanes/>. Each
+module's page says what it gives, when to use it, and what it replaces, and the `Lanes` page
+indexes them, `Lanes.Testing` and the services included. A query, cookie, form, request or test
+helper the library has is used from it, not written again here.
+
 The site has no database: its posts are values in `Site/Web/Posts.lean` (`posts`), and it serves on
 `Db.Choice.none`, with no `--memory` and no `DATABASE_URL`. Each file has one place: settings in
 `Site/Config.lean`, the posts in `Site/Web/Posts.lean`, routes, views and handlers in

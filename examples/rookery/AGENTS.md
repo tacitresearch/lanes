@@ -20,6 +20,11 @@ finishing, and from the repository's root `python3 scripts/app_mutants.py rooker
 changing a command, a guard or a theorem: each line it mutates is an exact source line, so a line
 edited needs its entry updated.
 
+Before writing a helper, search the API docs: <https://tacitresearch.github.io/lanes/>. Each
+module's page says what it gives, when to use it, and what it replaces, and the `Lanes` page
+indexes them, `Lanes.Testing` and the services included. A query, cookie, form, request or test
+helper the library has is used from it, not written again here.
+
 Each file has one place: limits and settings in `Rookery/Config.lean`, tables and their value
 types (`Name`, `Body`, `PasswordHash`, and the ids `PostId`, `Seq`, `SessionId`, `Generation`) in
 `Rookery/Schema.lean`, migrations in

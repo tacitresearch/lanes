@@ -5,6 +5,9 @@ router on `Db.Choice.none` (`App.Writes.unit`: no `--memory` and no `DATABASE_UR
 pages are written to disk by `--export <dir>` for a static host. The theme a reader picks is kept
 in an encrypted cookie: a `lanes_data` value sealed with `Auth.Box`, a `__Host-` cookie over HTTPS.
 
+Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+application uses: search them before writing a helper.
+
 ```bash
 # The proofs, the router, the served site, and the export:
 lake test

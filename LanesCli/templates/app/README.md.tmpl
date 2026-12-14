@@ -5,6 +5,9 @@ A count that a page shows live and a button adds one to, up to a limit. It is a
 count within the limit, its router is proved to refuse writes from other origins, and its tests
 run it in memory, on SQLite and on PostgreSQL.
 
+Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+application uses: search them before writing a helper.
+
 ```bash
 # The proofs, the router, the server on each store, and the model check:
 lake test

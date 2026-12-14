@@ -7,6 +7,15 @@ module
 public import Lanes.Web.Http.Wire
 
 /-!
+# Cookies
+
+Use it for a cookie a response sets and a request carries: a `Cookie` record, whose every
+attribute is named (`Response.setCookie`, `Response.clearCookie`), named with `Http.hostCookie`
+(`__Host-` over HTTPS, decided by `Origin.isSecure` of the public origin), and read with
+`Request.cookie?`. A value that must not be read or forged is sealed with `Auth.Box`
+(`Lanes.Web.Auth.Token`). Instead of: a `Set-Cookie` header written as text, a `Cookie` header
+split by hand, or `startsWith "https:"`.
+
 Cookies (RFC 6265) as data: reading the `Cookie` header of a request, and a `Set-Cookie` header
 built from a `Cookie` whose every attribute is named. A cookie whose name or value the header
 cannot carry is not set, so a value made from user data cannot add an attribute.
@@ -144,14 +153,16 @@ end Request
 
 /-- Whether the public origin `origin` (`scheme://host[:port]`, as `LANES_ORIGIN` sets it and
 `App.publicOrigin` gives it) is served over HTTPS: the one test of it, for a cookie's `Secure` and
-its name (`hostCookie`). A scheme is read in any case (RFC 3986, 3.1), so `HTTPS://` is secure. -/
+its name (`hostCookie`). A scheme is read in any case (RFC 3986, 3.1), so `HTTPS://` is secure. Use
+it instead of `origin.startsWith "https:"`, which misses `HTTPS://`. -/
 def Origin.isSecure (origin : String) : Bool :=
   (origin.take 8).toString.toLower == "https://"
 
 /-- A cookie's name, with the `__Host-` prefix when the cookie is `Secure`: a browser then keeps
 it only if it was set over HTTPS with `Path=/` and no `Domain`, so no subdomain and no page over
 plain HTTP can set it in its place. Over plain HTTP, for a test, a browser would drop a cookie of
-that name, so the prefix is left off. -/
+that name, so the prefix is left off. Use it instead of adding `__Host-` by hand; `secure` is
+`Origin.isSecure` of the public origin. -/
 def hostCookie (name : String) (secure : Bool) : String :=
   if secure then "__Host-" ++ name else name
 

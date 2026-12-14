@@ -6,6 +6,9 @@ files straight to S3 from the browser (`S3.Post.form`), and download them by lin
 The shelf asks S3 whether it holds a file (`HandlerM.call`, a `HEAD`) before listing it. The
 router checks every write's session, its CSRF token and its origin.
 
+Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
+application uses: search them before writing a helper.
+
 ```bash
 cd examples/shelf
 lake build --wfail    # the application, its proofs, and its tests

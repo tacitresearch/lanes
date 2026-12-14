@@ -12,6 +12,17 @@ public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json.Text
 
 /-!
+# Signed and sealed tokens: `Auth.Keys`, `Auth.Box`
+
+Use it for anything the server hands a client and reads back: a session, a preference, a
+sign-in's ticket. Read the server's key from the environment (`Environment.key`) into
+`Auth.Keys.of key` (`Keys.rotate` adds the next while the one before is still accepted), name a
+purpose with an `Auth.Box α` per kind of value, seal a value with `Box.box` and open it with
+`Box.unbox?`, which gives it back only before its expiry and only for its purpose and scope. A
+form's CSRF token is `Auth.formToken`, which the router checks. Instead of: an id or a JSON
+value in a cookie in plain text, fields joined with `.` and an HMAC computed by hand, or a
+lookup of a table to read what a sealed token can carry.
+
 Signed tokens: a payload and its HMAC-SHA-256 tag under a server key, for a named purpose, so a
 token made for one purpose (a session cookie) is no token for another (a form). The bridge of a
 web application verifies a token where a request enters and hands the system what it carried,
@@ -527,7 +538,8 @@ purpose it was sealed for, so what a box seals opens as its `α` or not at all, 
 box shares its purpose's name: the type does not enforce that, the names do. The library's own
 purposes are named `lanes-…` (`Http.Flash.box`, `OAuth.Ticket.box`, the live tokens), a prefix an
 application leaves to it. The scope a token is bound to, such as a session, is given where it is
-made and opened. -/
+made and opened. Use it instead of a token or cookie value built by hand, such as an id in plain
+text or fields joined with `.`. -/
 structure Box (α : Type) where
   purpose : Purpose
 

@@ -1,15 +1,22 @@
 # API docs
 
-The reference of `import Lanes` and of the soundness theorems, `import Lanes.Proofs`: every
-module and declaration with its docstring and a link to its source, built with
-[doc-gen4](https://github.com/leanprover/doc-gen4). This directory is a Lake package of its
-own, so the library and its manifest do not depend on doc-gen4. It requires Lanes from this
-clone and doc-gen4 at the tag of the toolchain in `lean-toolchain`.
+The reference of `import Lanes`, of the soundness theorems (`import Lanes.Proofs`), of the test kit
+(`import Lanes.Testing`) and of the services with their test kits: every module with its overview
+(what it gives, when to use it, what it replaces) and every declaration with its docstring and a
+link to its source, built with [doc-gen4](https://github.com/leanprover/doc-gen4). Before writing
+a helper, search them.
 
-From the clone, once Lanes builds (`lake build`):
+They are published at <https://tacitresearch.github.io/lanes/>, rebuilt on each push to main
+(`.github/workflows/docs.yml`). The `Lanes` page, `Lanes.html`, indexes the areas, and a
+module's page is its name as a path: `Lanes.Db.DbM` is `Lanes/Db/DbM.html`.
+
+This directory is a Lake package of its own, so the library and its manifest do not depend on
+doc-gen4. It requires Lanes from this clone and doc-gen4 at the tag of the toolchain in
+`lean-toolchain`. From the clone, once Lanes builds (`lake build`), the targets CI builds:
 
 ```bash
-cd docs/api && lake build +Lanes.Proofs:docs
+cd docs/api && lake build +Lanes.Proofs:docs +Lanes.Testing:docs +Lanes.Services:docs \
+  +Lanes.Services.Sqlite:docs +Lanes.Services.Postgres.Testing:docs +Lanes.Services.S3.Testing:docs
 ```
 
 The pages are in `docs/api/.lake/build/doc`. Serve them to read them
@@ -17,10 +24,10 @@ The pages are in `docs/api/.lake/build/doc`. Serve them to read them
 does not load from `file://`. CI builds them on every push to main and every pull request that
 changes `Lanes/` (`.github/workflows/docs.yml`), as the artifact `api-docs`.
 
-`+Lanes.Proofs:docs` documents that module and what it imports: the API, the soundness theorems,
-and Lean's `Init`, `Std`, `Lean` and `Lake`, which doc-gen4 always documents. `+Lanes:docs` is
-the API alone. The first build takes about ten minutes, most of it Lean's own modules; after it,
-about a minute: the modules that changed and the pages.
+`+M:docs` documents the module `M` and what it imports, and Lean's `Init`, `Std`, `Lean` and
+`Lake`, which doc-gen4 always documents; `+Lanes:docs` is the API alone. The first build takes
+about ten minutes, most of it Lean's own modules; after it, about a minute: the modules that
+changed and the pages.
 
 Lanes requires no package, so Lake fetches only doc-gen4 and its dependencies, into
 `docs/api/.lake/packages`. Never run `lake update` here. When the toolchain changes, write

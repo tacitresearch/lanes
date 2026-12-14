@@ -163,13 +163,15 @@ def Response.redirectPathFor (request : Request) (location : String) (status : N
   (if request.isHtmx then (Response.empty 200).withHeader "hx-redirect" location
    else Response.redirect location status).withHeader "vary" "HX-Request"
 
-/-- Redirect to a typed `route`: sends `HX-Redirect` for htmx requests and `303` otherwise. -/
+/-- Redirect to a typed `route`: sends `HX-Redirect` for htmx requests and `303` otherwise. Use it
+instead of `Response.redirect` with a path written by hand, or a branch on `request.isHtmx`. -/
 def Response.redirectFor {α β : Type} (request : Request) (route : Route α β) (a : α)
     (status : Nat := 303) : Response :=
   Response.redirectPathFor request (route.link a) status
 
 /-- Render `fragment` directly for htmx requests, or wrapped in `layout` as a full HTML document
-for normal browser navigation, with default security headers attached. -/
+for normal browser navigation, with default security headers attached. Use it instead of a branch on
+`request.isHtmx` in each handler. -/
 def Response.view (request : Request) (layout : Html → Html) (fragment : Html)
     (status : Nat := 200) : Response :=
   let body := if request.isHtmx then fragment.render else (layout fragment).document

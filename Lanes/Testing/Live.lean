@@ -68,7 +68,8 @@ def watches (tokens : List String) : List Http.Live.SubWatch :=
   tokens.zipIdx.map fun (token, id) => { id, token }
 
 /-- Subscribes, on the server at `port`, to the routes `tokens` (their `lanes-live` headers) are
-of, from `origin` with `cookies`. -/
+of, from `origin` with `cookies`. Use it instead of posting to `/_lanes/live` and reading the handle
+out of the body by hand: a subscription the server did not make is `none`, never `""`. -/
 def subscribe (port : UInt16) (origin : String) (tokens : List String)
     (cookies : List (String × String) := []) : IO (Option Sub) := do
   return Sub.answered cookies (← post port origin (.create (watches tokens)) cookies)
