@@ -552,6 +552,27 @@ def ReadFault.answer {E β : Type} (f : Option ReadFault) (r : Except E β) : Db
     | .ok a => .ok a
     | .error e => .aborted e
 
+/-- **What a store faulting by a rule answers is an answer a store may give** (`RouteM.Answers`):
+the read's outcome on a state, or the fault. -/
+theorem ReadFault.answer_answers {S E β : Type} [Db.DbState S] (f : Option ReadFault)
+    (q : Db.QueryM S E β) (m : Moment) (db : S) :
+    RouteM.Answers q (ReadFault.answer f (q.runQuery m db)) := by
+  rcases f with _ | (_ | _)
+  · unfold ReadFault.answer
+    cases h : q.runQuery m db with
+    | ok a => exact ⟨m, db, h⟩
+    | error e => exact ⟨m, db, h⟩
+  · trivial
+  · trivial
+
+/-- **A `Loopback` built over the schema answers every read as a store may** (`RouteM.Answers`):
+by the query's semantics on its database. -/
+theorem ofSchema_runQuery_answers {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
+    (router : Router S E Cmd C A) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
+    (runCall : Nat → C → Nat → Rpc.Reply A) (m : Moment) (db : S) (q : Db.QueryM S E β) :
+    RouteM.Answers q ((Loopback.ofSchema router runCmd init runCall).runQuery m db q) :=
+  ReadFault.answer_answers none q m db
+
 /-- When a store faults a read, by a rule of the moment, the query and the query's outcome by its
 semantics on the store's database; `none` answers that outcome. -/
 abbrev FaultRule (S E : Type) [Db.DbState S] : Type 1 :=

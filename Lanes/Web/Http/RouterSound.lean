@@ -1276,8 +1276,10 @@ theorem stripPrefix_of_matchesReq {e : Endpoint S E Cmd U Env C A} {req : Reques
 /-- **A mounted endpoint issues the commands of its handler and no other**, the handler run on
 the request's own context: when the handler's program holds `Allowed` as run under `sub`'s
 prefix, on the `Ctx` `sub`'s scheme makes of the request (`AuthScheme.context`: its request, the
-time it arrived), as whoever the scheme authenticates the request as, so does what the mounted
-endpoint runs. For a guard the handler checks on the request itself, as a signature. -/
+time it arrived), as whoever the scheme authenticates the request as (for a scheme resolved by a
+query, a user that query answers for the request's credential, `AuthScheme.Resolves`), so does
+what the mounted endpoint runs. For a guard the handler checks on the request itself, as a
+signature. -/
 theorem mountEndpoint_commandsHold_ctx (e : Endpoint S E Cmd U Env C A)
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
     {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
@@ -1285,6 +1287,8 @@ theorem mountEndpoint_commandsHold_ctx (e : Endpoint S E Cmd U Env C A)
     (hfn : ∀ rest fn auth',
       Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
       (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
+      (∀ q a, sub.auth.resolve = .db q → auth' = some a →
+        AuthScheme.Resolves q (sub.auth.extract r) a) →
       e.match? { r with path := rest } = some fn →
       RouteM.CommandsHold Allowed (fn sub.formatError (sub.auth.context cfg r sub.env) auth')) :
     RouteM.CommandsHold Allowed eff := by
@@ -1292,14 +1296,15 @@ theorem mountEndpoint_commandsHold_ctx (e : Endpoint S E Cmd U Env C A)
   simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
   obtain ⟨fn, ⟨r', ⟨rest, hstrip, rfl⟩, hm⟩, rfl⟩ := hrun
   exact RouteM.CommandsHold.mapResponse _
-    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ => by
+    (guard_commandsHold _ _ _ _ _ _ _ _ Allowed fun auth' hdb _ _ hres => by
       split
       · trivial
-      · exact hfn rest fn auth' hstrip hdb hm)
+      · exact hfn rest fn auth' hstrip hdb hres hm)
 
 /-- **A mounted endpoint issues the commands of its handler and no other**: when the handler's
 program holds `Allowed` as run under `sub`'s prefix as whoever `sub`'s scheme authenticates the
-request as, on any context, so does what the mounted endpoint runs
+request as (for a scheme resolved by a query, a user that query answers for the request's
+credential, `AuthScheme.Resolves`), on any context, so does what the mounted endpoint runs
 (`mountEndpoint_commandsHold_ctx`, which gives the handler the request's own context). -/
 theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
@@ -1308,6 +1313,8 @@ theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
     (hfn : ∀ rest fn ctx auth',
       Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
       (sub.auth.resolve.isDb = false → auth' = sub.auth.authenticate r) →
+      (∀ q a, sub.auth.resolve = .db q → auth' = some a →
+        AuthScheme.Resolves q (sub.auth.extract r) a) →
       e.match? { r with path := rest } = some fn →
       RouteM.CommandsHold Allowed (fn sub.formatError ctx auth')) :
     RouteM.CommandsHold Allowed eff :=

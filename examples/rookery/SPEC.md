@@ -225,7 +225,7 @@ Commands (the top-level write transactions):
                 answers)).toSpec.Invariant
         fun s ↦ Rookery.Valid settings.config s.db
   ```
-- `Rookery.api_commands_as_caller`: **A bot commands as itself alone (`Rookery.api_commands_as_caller`).** Each endpoint of the API, run as the bot `a` its scheme lets in, issues every command as `a`: a read issues none, and each change names the bot that made it, never one named in its body. Whom the scheme lets in is the member its token names (`api_admits_token_member`).
+- `Rookery.api_commands_as_caller`: **A bot commands as itself alone (`Rookery.api_commands_as_caller`).** Each endpoint of the API, run as the bot `a` its scheme lets in, issues every command as `a`, past every answer a store may give a read (`RouteM.Answers`): a read issues none, and each change names the bot that made it, never one named in its body. Whom the scheme lets in is the member its token names (`api_admits_token_member`).
   ```lean
   ∀ (s : Rookery.Web.Settings) (a : Lanes.Http.AuthenticatedAs Rookery.Web.BotUser)
     (e :

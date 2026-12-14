@@ -36,7 +36,8 @@ private theorem handlers_as_caller (config : Config) (s : Settings) (a : Authent
 
 /-- **Every command the shelf's own routes issue is made as the member signed in.** For any request
 outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command
-`Shelf.Web.router` issues for it is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a
+`Shelf.Web.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), is
+made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a
 `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of,
 is the caller, never a member named by the request. -/
 theorem commands_as_caller (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
@@ -57,7 +58,7 @@ theorem commands_as_caller (config : Config) (s : Settings) (signIn : OAuth.Sign
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
   rcases hsub with rfl | rfl <;> obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep <;>
     intro hrun
-  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb hm => ?_
+  · refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ hdb _ hm => ?_
     rw [(hdb rfl).trans hrauth]
     exact handlers_as_caller config s a e he _ fn ctx hm
   · -- No route of the sign-in lives outside `Routes.signInAt`.
