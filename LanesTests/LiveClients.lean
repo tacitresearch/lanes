@@ -14,8 +14,10 @@ the shares as large as the instance's limits finds a run where one client stops 
 check is not vacuous; and the indexed machine answers as the list one on every run.
 
 Then the stream table (`Http.Live.StreamTable`) and the machine together, as `Live.Shell` drives
-them through an inbox of one: streams let in, attached, their sockets closed, their handles closed
-and expired, with `.gone` deferred while the inbox is full. The table counts a client's
+them through an inbox of one: streams let in by `POST` or from the cookie, their `.opened` or
+`.watch` finding the inbox full, attached, their sockets closed, their handles closed and expired,
+with `.gone` deferred while the inbox is full and sent by request threads and the timer, each a
+step of its own, so they race as the shell's threads do. The table counts a client's
 connections as the machine may still hold them (`StreamTable.accounted`), so the machine never
 answers a stream the table let in `full`. -/
 
@@ -154,8 +156,24 @@ namespace Table
 
 open Lanes.Http
 
+/-- A sender of `.gone c` on its way (`Live.Shell.tellGone`): a request's (`deferGone`, which does
+not wait for room) or the timer's (which does), before or after it claims `c`. -/
+structure Sender where
+  c : Nat
+  blocking : Bool
+  claimed : Bool := false
+  deriving Repr, BEq, Inhabited
+
+/-- What the timer has yet to do in its turn, in order: send a `.gone` waiting, or end leases. -/
+inductive TimerStep where
+  | gone (s : Sender)
+  | expire
+  deriving Repr, BEq
+
 /-- The table, the machine, the machine's inbox of at most one input, the next connection id, the
-clock, and the connections `.gone` was sent for. -/
+clock, the connections `.gone` was sent for; the requests' senders of `.gone`, the connections
+whose `.opened` went in and whose `.watch` is yet to be sent, and the timer's turn. Each is its own
+step, so the search interleaves them as the shell's threads may. -/
 structure World where
   st : Live.StreamTable := {}
   m : State := {}
@@ -163,31 +181,54 @@ structure World where
   next : Nat := 0
   now : Nat := 0
   sent : List Nat := []
+  senders : List Sender := []
+  watching : List Nat := []
+  timer : List TimerStep := []
 
 /-- What the search tells worlds apart by: the table's streams, waits, owners and handles, sorted. -/
 def World.key (w : World) : String :=
   let sorted {α} (l : List (Nat × α)) := l.mergeSort (fun x y => x.1 ≤ y.1)
   let slots := sorted (w.st.active.toList.map fun (c, sl) => (c, reprStr sl.client, sl.headId, sl.handle))
-  let gone := w.st.gone.toList.mergeSort (· ≤ ·)
+  let gone := sorted (w.st.gone.toList.map fun (c, t) => (c, reprStr t))
   let owners := sorted (w.st.owners.toList.map fun (c, k) => (c, reprStr k))
   let held := (w.st.held.toList.map fun (k, n) => (reprStr k, n)).mergeSort (fun x y => x.1 ≤ y.1)
-  reprStr (slots, gone, owners, held, w.m, w.inbox, w.next, w.now, w.sent)
+  let senders := (w.senders.map reprStr).mergeSort (· ≤ ·)
+  reprStr (slots, gone, owners, held, w.m, w.inbox, w.next, w.now, w.sent, senders,
+    w.watching.mergeSort (· ≤ ·), w.timer)
 
-def cfg : Config := { conns_max := 3, conns_per_session_max := 1, conns_per_peer_max := 1 }
+def cfg : Config := { conns_max := 2, conns_per_session_max := 1, conns_per_peer_max := 1 }
 
-def ids_max : Nat := 4
-def lease_ms : Nat := 4
+def ids_max : Nat := 2
+def lease_ms : Nat := 2
 
-/-- Whether the shell tells the table `.gone` was sent (`told`); a shell that only takes `c` from
-`gone` is the refutation. -/
-abbrev Faithful := Bool
+/-- How the shell sends `.gone`: as it does (claiming `c` first, and telling the table once sent);
+or, for the refutations, telling the table nothing (`forgetful`), or not claiming, so that a sender
+that saw `c` waiting sends it whoever else does (`unclaimed`). -/
+inductive Shell where
+  | faithful
+  | forgetful
+  | unclaimed
+  deriving BEq
 
-/-- Send `.gone c` if the inbox has room; else `c` waits in `gone` for the timer. -/
-def deferGone (ok : Faithful) (w : World) (c : Nat) : World :=
-  if w.inbox.isEmpty then
-    let st := if ok then w.st.told c else { w.st with gone := w.st.gone.erase c }
-    { w with inbox := [.gone c], st, sent := c :: w.sent }
-  else w
+/-- One step of sender `s`: `none` while it waits for room in the inbox; else the world after it,
+and the sender if it has more to do. -/
+def Sender.step (sh : Shell) (w : World) (s : Sender) : Option (World × Option Sender) :=
+  if !s.claimed then
+    if sh == .unclaimed then
+      if w.st.gone.contains s.c then some (w, some { s with claimed := true }) else some (w, none)
+    else
+      match w.st.claim s.c with
+      | (true, st) => some ({ w with st }, some { s with claimed := true })
+      | (false, _) => some (w, none)
+  else if w.inbox.isEmpty then
+    let st := if sh == .forgetful then { w.st with gone := w.st.gone.erase s.c } else w.st.told s.c
+    some ({ w with inbox := [.gone s.c], st, sent := s.c :: w.sent }, none)
+  else if s.blocking then none
+  else some ({ w with st := w.st.unclaim s.c }, none)
+
+/-- Let go of `c` on a request, which then sends `.gone` if it can (`deferGone`). -/
+def letGo (w : World) (c : Nat) : World :=
+  { w with senders := w.senders ++ [{ c, blocking := false }] }
 
 structure Seen where
   share : Bool := false
@@ -195,27 +236,54 @@ structure Seen where
   closed : Bool := false
   deferred : Bool := false
   expired : Bool := false
+  /-- A stream let in whose `.opened` or `.watch` found the inbox full, and was let go. -/
+  busy : Bool := false
+  /-- A sender that found `c` claimed or told by another. -/
+  raced : Bool := false
   deriving Repr
 
 def Seen.nothing : Seen := {}
 
 def Seen.or (x y : Seen) : Seen :=
   ⟨x.share || y.share, x.disconnected || y.disconnected, x.closed || y.closed,
-    x.deferred || y.deferred, x.expired || y.expired⟩
+    x.deferred || y.deferred, x.expired || y.expired, x.busy || y.busy, x.raced || y.raced⟩
 
-/-- Every step: a client's subscription let in (or refused), a stream attached, its socket
-closed, its handle closed by its client, the timer, and the machine taking its input. -/
-def steps (ok : Faithful) (w : World) : List (World × Seen) :=
-  let creates := if w.next < ids_max then [a, b].map fun k =>
+/-- `.opened c k` sent for a stream let in, and its `.watch` waits its turn; or, the inbox full,
+the stream let go (`Live.Shell.tellOpened`). -/
+def tellOpened (w : World) (c : Nat) (k : Client) : World × Seen :=
+  if w.inbox.isEmpty then ({ w with inbox := [.opened c k], watching := w.watching ++ [c] }, Seen.nothing)
+  else (letGo { w with st := w.st.evict c } c, { busy := true })
+
+/-- Every step: a client's subscription let in (or refused) by `POST` or from its cookie, a
+stream's `.watch` sent or, the inbox full, the stream let go, a stream attached, its socket
+closed, its handle closed by its client, each sender of `.gone`, the timer, and the machine taking
+its input. -/
+def steps (sh : Shell) (w : World) : List (World × Seen) :=
+  let refused (c : Nat) : Live.Shell.Room → World × Seen
+    | .over .conns_max => ({ w with next := c + 1 }, Seen.nothing)
+    | .over _ => ({ w with next := c + 1 }, { share := true })
+    | .ok => ({ w with next := c + 1 }, Seen.nothing)
+  let creates := if w.next < ids_max then [a, b].flatMap fun k =>
       let c := w.next
-      match w.st.createSub cfg c s!"h{c}" none k w.now 100 {} with
-      | (.ok, st) =>
-        if w.inbox.isEmpty then ({ w with st, inbox := [.opened c k], next := c + 1 }, Seen.nothing)
-        else ({ w with st := st.rollbackSub c s!"h{c}", next := c + 1 }, Seen.nothing)
-      | (.over .conns_max, _) => ({ w with next := c + 1 }, Seen.nothing)
-      | (.over _, _) => ({ w with next := c + 1 }, { share := true })
-      | _ => ({ w with next := c + 1 }, Seen.nothing)
+      let posted := match w.st.createSub cfg c s!"h{c}" none k w.now 100 {} with
+        | (.ok, st) =>
+          if w.inbox.isEmpty then
+            ({ w with st, inbox := [.opened c k], next := c + 1, watching := w.watching ++ [c] },
+              Seen.nothing)
+          else ({ w with st := st.rollbackSub c s!"h{c}", next := c + 1 }, { busy := true })
+        | (.over why, _) => refused c (.over why)
+        | (.taken, _) => ({ w with next := c + 1 }, Seen.nothing)
+      let cookie := match w.st.hydrateStateless cfg c { handle := s!"h{c}", watches := [] } none k
+          w.now 0 100 (some c) (registerHandle := false) with
+        | (.ok, st) => tellOpened { w with st, next := c + 1 } c k
+        | (.over why, _) => refused c (.over why)
+      [posted, cookie]
     else []
+  let watches := w.watching.map fun c =>
+    let w := { w with watching := w.watching.erase c }
+    if w.inbox.isEmpty then ({ w with inbox := [.watch c 0 span (ver 0)] }, Seen.nothing)
+    else if w.st.active.contains c then (letGo { w with st := w.st.evict c } c, { busy := true })
+    else (w, Seen.nothing)
   let perSlot := w.st.active.toList.flatMap fun (c, slot) =>
     let handle := slot.handle.getD ""
     (if slot.headId.isNone then
@@ -223,24 +291,41 @@ def steps (ok : Faithful) (w : World) : List (World × Seen) :=
       else [])
     ++ (if slot.headId.isSome then
       match w.st.disconnect c with
-      | (some c', st) => [(deferGone ok { w with st } c', { disconnected := true })]
+      | (some c', st) => [(letGo { w with st } c', { disconnected := true })]
       | (none, _) => []
       else [])
     ++ (match w.st.closeSub handle none with
-      | (some c', st) => [(deferGone ok { w with st } c', { closed := true })]
+      | (some c', st) => [(letGo { w with st } c', { closed := true })]
       | (none, _) => [])
-  -- The timer: the clock moves on, leases end, and `.gone` waiting is sent.
-  let tick :=
-    let w1 := { w with now := w.now + 1 }
-    let ((stale, _), st) := w1.st.expireCandidates (w1.st.active.toList.map (·.1)).toArray lease_ms w1.now
-    let w2 := { w1 with st }
-    let w3 := stale.foldl (deferGone ok) w2
-    let w4 := w3.st.gone.toList.foldl (deferGone ok) w3
-    [(w4, { expired := !stale.isEmpty, deferred := !w.st.gone.isEmpty })]
+  let senders := (List.range w.senders.length).filterMap fun i =>
+    let s := w.senders[i]!
+    let rest := w.senders.eraseIdx i
+    (s.step sh w).map fun (w', more) =>
+      let raced := !s.claimed && more.isNone
+      ({ w' with senders := rest ++ more.toList }, { raced := raced })
+  -- The timer's turn: the clock moves on and it sees what waits for `.gone`; then it sends each,
+  -- blocking, and ends leases, sending `.gone` for each ended. It starts again once done.
+  let timer := match w.timer with
+    | [] =>
+      if w.now < 4 then
+        let waiting := w.st.waiting
+        [({ w with now := w.now + 1
+                   timer := waiting.map (fun c => .gone { c, blocking := true }) ++ [.expire] },
+          { deferred := !waiting.isEmpty })]
+      else []
+    | .expire :: rest =>
+      let ((stale, _), st) := w.st.expireCandidates (w.st.active.toList.map (·.1)).toArray lease_ms w.now
+      [({ w with st, timer := stale.toList.map (fun c => .gone { c, blocking := true }) ++ rest },
+        { expired := !stale.isEmpty })]
+    | .gone s :: rest =>
+      match s.step sh w with
+      | some (w', more) =>
+        [({ w' with timer := (more.map TimerStep.gone).toList ++ rest }, { raced := !s.claimed && more.isNone })]
+      | none => []
   let machine := match w.inbox with
     | x :: rest => [({ w with m := (step cfg footprint w.m x).1, inbox := rest }, Seen.nothing)]
     | [] => []
-  creates ++ perSlot ++ (if w.now < 5 then tick else []) ++ machine
+  creates ++ watches ++ perSlot ++ senders ++ timer ++ machine
 
 /-- What must hold of every world: the table accounts for each stream once (`accounted`); `.gone`
 was sent for each connection at most once; and the machine, once it takes what waits in its
@@ -256,7 +341,7 @@ structure Result where
   bad : Option (String × World) := none
   seen : Seen := {}
 
-def explore (ok : Faithful := true) : Result := Id.run do
+def explore (sh : Shell := .faithful) : Result := Id.run do
   let mut visited : Std.HashSet String := {}
   let start : World := {}
   visited := visited.insert start.key
@@ -265,7 +350,7 @@ def explore (ok : Faithful := true) : Result := Id.run do
   while !frontier.isEmpty do
     let mut next := []
     for w in frontier do
-      for (w', seen) in steps ok w do
+      for (w', seen) in steps sh w do
         r := { r with seen := r.seen.or seen }
         let full := match w.inbox with
           | x :: _ => (step cfg footprint w.m x).2.any (· matches .full ..)
@@ -289,7 +374,8 @@ def tests (_ : Unit) : List (String × Bool) :=
   let unknown := explore { cfg := single, clients := [u], ids := wide, isolated := false }
   let open_ := explore { cfg := uncapped, clients := [a], ids := wide }
   let table := Table.explore
-  let forgetful := Table.explore (ok := false)
+  let forgetful := Table.explore .forgetful
+  let unclaimed := Table.explore .unclaimed
   [(s!"live clients: client a alone, with connections dropped and notifications lost, never passes its share, "
       ++ s!"and client b holding nothing still opens and watches ({alone.states} states)",
       alone.overShare.isNone && alone.blocked.isNone && alone.apart.isNone && alone.sharesHit),
@@ -302,14 +388,19 @@ def tests (_ : Unit) : List (String × Bool) :=
     (s!"live clients: with shares as large as the instance's limits, client a alone stops client b "
       ++ s!"(refuted after {open_.states} states)",
       open_.blocked.isSome && open_.apart.isNone),
-    (s!"live clients: the stream table and the machine through an inbox of one, with streams opened, attached, "
-      ++ s!"their sockets closed, their handles closed, expired and `.gone` deferred: the table accounts for each "
-      ++ s!"stream once against one client, `.gone` is sent at most once, and the machine never holds more of a "
-      ++ s!"client than the table counts nor answers a stream it let in full ({table.states} states)",
+    (s!"live clients: the stream table and the machine through an inbox of one, with streams let in by POST "
+      ++ s!"and from the cookie, their `.opened` or `.watch` finding the inbox full and let go, attached, their "
+      ++ s!"sockets closed, their handles closed, expired, and `.gone` deferred and sent by requests and the "
+      ++ s!"timer racing: the table accounts for each stream once against one client, `.gone` is sent at most "
+      ++ s!"once, and the machine never holds more of a client than the table counts nor answers a stream it "
+      ++ s!"let in full ({table.states} states)",
       table.bad.isNone && table.seen.share && table.seen.disconnected && table.seen.closed
-        && table.seen.deferred && table.seen.expired),
+        && table.seen.deferred && table.seen.expired && table.seen.busy && table.seen.raced),
     (s!"live clients: a shell that sends `.gone` and does not tell the table breaks its accounting "
       ++ s!"(refuted after {forgetful.states} states)",
-      forgetful.bad.any (·.1 == "unsound"))]
+      forgetful.bad.any (·.1 == "unsound")),
+    (s!"live clients: a shell whose senders of `.gone` do not claim the connection first sends it twice "
+      ++ s!"(refuted after {unclaimed.states} states)",
+      unclaimed.bad.any (·.1 == "unsound"))]
 
 end LanesTests.LiveClients

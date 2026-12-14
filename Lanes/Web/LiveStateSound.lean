@@ -91,6 +91,15 @@ theorem told_releases (st : StreamTable) (c : Nat) :
     · simp [hn]
     · simp [hn]
 
+/-- `.gone c` has one sender: once a sender claims `c`, no other claims it until it is told or
+unclaimed. -/
+theorem claim_once (st : StreamTable) (c : Nat) (h : (st.claim c).1 = true) :
+    ((st.claim c).2.claim c).1 = false := by
+  unfold claim at h ⊢
+  cases hc : st.gone[c]? with
+  | none => simp [hc] at h
+  | some t => cases t <;> simp [hc] at h ⊢
+
 theorem startKey_postgres_watched_refused :
     ∃ why, startKey .postgres true false = .refused why :=
   ⟨_, rfl⟩
@@ -175,9 +184,7 @@ theorem createSub_bounded {st st' : StreamTable} {cfg : Db.Live.Config} {c now e
       simp only [Prod.mk.injEq, true_and] at h
       subst h
       exact ⟨(room_ok hroom).1, (room_ok hroom).2, by simpa using hfree, by simp [own], by simp [own]⟩
-  · next refused hne =>
-    simp only [Prod.mk.injEq] at h
-    exact absurd h.1 hne
+  · simp only [Prod.mk.injEq, reduceCtorEq, false_and] at h
 
 theorem hydrateStateless_bounded {st st' : StreamTable} {cfg : Db.Live.Config} {c now now_s token_s : Nat}
     {sub : StatelessSub} {session : Option String} {k : Client} {headId : Option ReqId} {reg : Bool}

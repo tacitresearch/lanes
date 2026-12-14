@@ -297,7 +297,7 @@ private theorem mem_addNew {l : List Nat} {q p : Nat} : p ∈ addNew l q ↔ p �
 /-- A change waiting for a stream is told by the event its pull sends, or waits for the next. -/
 theorem next_changed {p rest : Pending} {e : String × String} {q : Nat} (hq : q ∈ p.changed)
     (h : p.next = some (e, rest)) :
-    e.1 = "full" ∨ e.1 = "resync" ∨ e.1 = "changed" ∨ q ∈ p.refused ∨ q ∈ p.share ∨ q ∈ rest.changed := by
+    e.1 = "full" ∨ e.1 = "resync" ∨ e.1 = "changed" ∨ q ∈ p.refused ∨ q ∈ rest.changed := by
   unfold Pending.next at h
   split at h
   · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inl (by rw [← h.1])
@@ -308,17 +308,13 @@ theorem next_changed {p rest : Pending} {e : String × String} {q : Nat} (hq : q
         obtain ⟨-, rfl⟩ := h
         by_cases hr : q ∈ p.refused
         · exact .inr (.inr (.inr (.inl hr)))
-        · refine .inr (.inr (.inr (.inr (.inr ?_))))
+        · refine .inr (.inr (.inr (.inr ?_)))
           simp only [List.mem_filter, hq, true_and, Bool.not_eq_true']
           simpa using hr
       · split at h
         · simp only [Option.some.injEq, Prod.mk.injEq] at h
           obtain ⟨-, rfl⟩ := h
-          by_cases hr : q ∈ p.share
-          · exact .inr (.inr (.inr (.inr (.inl hr))))
-          · refine .inr (.inr (.inr (.inr (.inr ?_))))
-            simp only [List.mem_filter, hq, true_and, Bool.not_eq_true']
-            simpa using hr
+          exact .inr (.inr (.inr (.inr hq)))
         · split at h
           · simp only [Option.some.injEq, Prod.mk.injEq] at h; exact .inr (.inr (.inl (by rw [← h.1])))
           · simp at h

@@ -275,13 +275,35 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
   HTTP/1.1 connections per origin at 6 (one `EventSource` per tab). Terminate HTTP/2 upstream so
   tabs multiplex over a single connection, disable proxy buffering on `/_lanes/live` (e.g. nginx
   `proxy_buffering off`), and keep upstream read timeouts above `ServerConfig.heartbeat_ms` (15 s).
-- **List the proxy as trusted (`Router.proxy`):** each client holds at most
-  `conns_per_session_max` (16) live streams by its session, or else `conns_per_peer_max` (64) by
-  its address (`docs/LIVE.md`). A request that a peer `TrustedProxyConfig.trustedCidrs` does not
-  list says it passed on (a proxy, load balancer or CDN left out, on any address) is counted by
-  that peer's address, and the server warns once: until the proxy is listed, all its clients share
-  one `conns_per_peer_max`. List the proxy's addresses so each client is read from
-  `X-Forwarded-For`, as rate limits read it, and held to its own share.
+- **List the proxy as trusted (`Router.proxy`), and have it forward `X-Forwarded-For`:** each
+  client holds at most `conns_per_session_max` (16) live streams by its session, or else
+  `conns_per_peer_max` (64) by its address (`docs/LIVE.md`), read from `X-Forwarded-For` as rate
+  limits read it. `TrustedProxyConfig.trustedCidrs` lists the host's own addresses by default
+  (`Ip.Prefix.loopback`: `127.0.0.0/8`, `::1`), so a proxy on the same host is trusted once it
+  forwards the header; nginx does not by default:
+
+  ```nginx
+  location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Host $host;
+  }
+  location /_lanes/live {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    proxy_read_timeout 60s;
+  }
+  ```
+
+  A proxy on another host (a load balancer, a CDN) is listed by its addresses. A request that a
+  peer not listed says it passed on is counted by that peer's address, its headers not believed,
+  and the server warns once; and a stream refused at `conns_per_peer_max` for a peer on the host
+  or a private network is warned of once, naming the setting: until the proxy is listed and
+  forwards the header, all its clients share one `conns_per_peer_max`.
 - **WebSocket routes behind a proxy:** forward the `Upgrade` and `Connection` headers on HTTP/1.1,
   keep the proxy's idle timeout above `WebSocket.Session.Config.ping_ms` (20 s), and set
   `LANES_ORIGIN`: a browser's upgrade from another origin is refused (`docs/LIVE.md`).

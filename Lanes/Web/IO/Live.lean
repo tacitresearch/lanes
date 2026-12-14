@@ -51,6 +51,9 @@ structure Shell where
   proxy : TrustedProxyConfig := {}
   /-- Whether a request through an unlisted proxy was warned of: once per start. -/
   warned : IO.Ref Bool
+  /-- Whether an address share refused to a peer on the host or a private network was warned of:
+  once per start. -/
+  warnedShare : IO.Ref Bool
   checkSession : Option (String → IO Bool) := none
   /-- Dedicated machine thread handle, joined in `Shell.stop`. -/
   machineTask : Option (Task (Except IO.Error Unit)) := none
@@ -72,11 +75,19 @@ private def sleepInterruptible (stopping : IO.Ref Bool) (total_ms : Nat) : BaseI
     IO.sleep (clampUInt32 step)
     rem := rem - step
 
+/-- Send `.gone c` if this sender claims it (`StreamTable.claim`), blocking or not: told once
+sent; waiting again for the timer if not. Another sender's claim leaves it to that sender. -/
+private def tellGone (r : Shell) (c : Nat) (blocking : Bool) : BaseIO Unit := do
+  unless ← r.streams.modifyGet (·.claim c) do return
+  let sent ← if blocking then
+      pure ((← (r.inbox.sync.send (.gone c)).toBaseIO) matches .ok ())
+    else r.inbox.trySend (.gone c)
+  r.streams.modify fun st => if sent then st.told c else st.unclaim c
+
 /-- Try to tell the machine that `c` is gone; if its inbox is full, `c` stays in `streams.gone`
 (retaining its `conns_max` slot) until the timer delivers `.gone c` blocking. -/
-private def deferGone (r : Shell) (c : Nat) : BaseIO Unit := do
-  if ← r.inbox.trySend (.gone c) then
-    r.streams.modify (·.told c)
+private def deferGone (r : Shell) (c : Nat) : BaseIO Unit :=
+  r.tellGone c (blocking := false)
 
 /-- Keep an output for its stream and immediately wake the stream's core loop via wake pipe (#647). -/
 private def take (r : Shell) (out : Out) : BaseIO Unit := do
@@ -101,7 +112,7 @@ If `announcements.listen` throws, stops and joins both background threads before
                      nextConn := ← IO.mkRef ((← Random.randomNat 4) + 1)
                      stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ())
                      onWake := ← IO.mkRef (fun _ => pure ()), opts, keys, proxy, checkSession
-                     warned := ← IO.mkRef false }
+                     warned := ← IO.mkRef false, warnedShare := ← IO.mkRef false }
   let machine : IO Unit := do
     let mut s : IndexedState := {}
     repeat
@@ -132,10 +143,8 @@ If `announcements.listen` throws, stops and joins both background threads before
       let jitter := (← Random.randomNat 2) % (opts.jitter_ms + 1)
       sleepInterruptible r.stopping (opts.tick_ms + jitter)
       if ← r.stopping.get then break
-      let deferred := (← r.streams.get).gone.toArray
-      for c in deferred do
-        if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
-          r.streams.modify (·.told c)
+      for c in (← r.streams.get).waiting do
+        r.tellGone c (blocking := true)
       let now ← IO.monoMsNow
       if rechecked_ms + opts.recheck_ms ≤ now then
         if ← inbox.trySend .recheck then rechecked_ms := now
@@ -167,8 +176,7 @@ If `announcements.listen` throws, stops and joins both background threads before
         let (stale, renew) ← r.streams.modifyGet (·.expireCandidates candidates opts.lease_ms now)
         for item in renew do leases := heapPush leases item
         for c in stale do
-          if (← (inbox.sync.send (.gone c)).toBaseIO) matches .ok () then
-            r.streams.modify (·.told c)
+          r.tellGone c (blocking := true)
     if let some t := authTask? then discard <| IO.wait t
   let timerTask ← IO.asTask timer (prio := .dedicated)
   let r := { r with machineTask := some machineTask, timerTask := some timerTask }
@@ -211,6 +219,18 @@ def clientOfReq (r : Shell) (req : Request) : BaseIO Client := do
         [("peer", .str ((req.peerAddr.map Ip.print).getD ""))]
   return clientOf r.opts r.proxy req
 
+/-- A stream refused at its address's share (`conns_per_peer_max`) whose peer is the host itself or
+on a private network: likely a proxy in front that is not listed, or one that does not forward
+`X-Forwarded-For`, so every client behind it shares its share. Warned once, at the refusal. -/
+def warnShare (r : Shell) (peer : Option Ip.Addr) (k : Client) : BaseIO Unit := do
+  let local_ := peer.any fun a => a.isLoopback || a.isPrivate
+  if (k matches .peer _) && local_ then
+    if !(← r.warnedShare.modifyGet fun w => (w, true)) then
+      ({} : Log.Logger).warn ("live: a stream was refused at conns_per_peer_max for a peer on this "
+        ++ "host or a private network, likely a proxy: list it in Router.proxy.trustedCidrs and have "
+        ++ "it forward X-Forwarded-For, so each client behind it is held to its own share")
+        [("peer", .str ((peer.map Ip.print).getD ""))]
+
 private def mintSubToken (r : Shell) (now_s expires_s : Nat) (sub : StatelessSub)
     (session : Option String) : Option String × Option Cookie :=
   match sub.token r.keys expires_s session with
@@ -236,15 +256,17 @@ private def tellOpened (r : Shell) (c : Nat) (k : Client) (watches : List (Nat �
   return .ok c
 
 private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : Option String) (k : Client) (headId : Option ReqId) (registerHandle : Bool := true) :
+    (session : Option String) (k : Client) (peer : Option Ip.Addr) (headId : Option ReqId)
+    (registerHandle : Bool := true) :
     BaseIO (Except Stream.Part Nat) := do
   let c ← r.nextConn.modifyGet fun n => (n, n + 1)
   let now ← IO.monoMsNow
   match ← r.streams.modifyGet
       (·.hydrateStateless r.opts.cfg c sub session k now now_s r.opts.token_s headId registerHandle) with
   | .ok => pure ()
-  | .over why => return .error (event 0 0 "full" why.name)
-  | .taken => return .error (event 0 0 "busy" "handle")
+  | .over why =>
+    r.warnShare peer k
+    return .error (event 0 0 "full" why.name)
   r.tellOpened c k (sub.watches.map fun sw => (sw.id, sw.watch)) now
 
 /-- Handle `POST /_lanes/live`: create, update, remove watches on, or close a subscription off the
@@ -287,7 +309,9 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     match ← r.streams.modifyGet (·.createSub r.opts.cfg c handle session k now expires_s watchMap) with
     | .ok => pure ()
     | .over .conns_max => return SubResponse.toHttpResponse 503 (.err "full" "conns_max")
-    | .over why => return SubResponse.toHttpResponse 429 (.err "limit" why.name)
+    | .over why =>
+      r.warnShare req.peerAddr k
+      return SubResponse.toHttpResponse 429 (.err "limit" why.name)
     | .taken => return SubResponse.toHttpResponse 503 (.err "busy" "handle")
     unless ← r.inbox.trySend (.opened c k) do
       r.streams.modify (·.rollbackSub c handle)
@@ -340,10 +364,11 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
       r.newConns.modify (·.erase c); r.deferGone c
     return SubResponse.toHttpResponse 200 (.closed handle) (some (clearSubCookie r.opts.cookieSecure))
 
-private def openedStateless (r : Shell) (sub : StatelessSub) (now_s : Nat)
-    (session : Option String) (k : Client) (headId : Option ReqId) (registerHandle : Bool := true) :
+private def openedStateless (r : Shell) (head : Request) (sub : StatelessSub) (now_s : Nat)
+    (session : Option String) (headId : Option ReqId) (registerHandle : Bool := true) :
     BaseIO Stream.Part := do
-  match ← hydrateStatelessConn r sub now_s session k headId registerHandle with
+  let k ← r.clientOfReq head
+  match ← hydrateStatelessConn r sub now_s session k head.peerAddr headId registerHandle with
   | .error part => return part
   | .ok c => return event c 1 "watching" (toString sub.watches.length)
 
@@ -357,7 +382,7 @@ private def openedSub (r : Shell) (head : Request) (handle : String) (now_s : Na
       match StatelessSub.ofToken? r.keys now_s tok session with
       | some sub =>
         if sub.handle == handle then
-          r.openedStateless sub now_s session (← r.clientOfReq head) headId true
+          r.openedStateless head sub now_s session headId true
         else return event 0 0 "denied" "subscription handle mismatch"
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "unknown subscription handle"
@@ -381,7 +406,7 @@ stateless cookie. Fails closed with `denied` if neither is present. -/
     match subCookie? head with
     | some tok =>
       match StatelessSub.ofToken? r.keys now_s tok session with
-      | some sub => r.openedStateless sub now_s session (← r.clientOfReq head) headId false
+      | some sub => r.openedStateless head sub now_s session headId false
       | none => return event 0 0 "denied" "subscription token does not verify"
     | none => return event 0 0 "denied" "missing live subscription handle or cookie"
 

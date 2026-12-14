@@ -136,6 +136,13 @@ structure StreamSlot where
   /-- Owning HTTP stream `headId` on its core loop, used for <1ms push wake-pipe delivery (#647). -/
   headId : Option ReqId := none
 
+/-- A connection let go of, whose `.gone` is not yet sent: waiting to be sent it, or claimed by the
+one sender sending it (`StreamTable.claim`), so `.gone` is sent once however senders interleave. -/
+inductive Telling where
+  | waiting
+  | sending
+  deriving DecidableEq, Repr
+
 /-- Active streams, POST handle index, HTTP headId reverse index, and connections awaiting `.gone`
 delivery to `Db.Live`, held in one reference so `active.size + gone.size ≤ conns_max` and handles
 never leak. -/
@@ -143,8 +150,8 @@ structure StreamTable where
   active : Std.HashMap Nat StreamSlot := {}
   handles : Std.HashMap String Nat := {}
   byHead : Std.HashMap ReqId Nat := {}
-  /-- Connections let go of whose `.gone` is not yet sent. -/
-  gone : Std.HashSet Nat := ∅
+  /-- Connections let go of whose `.gone` is not yet sent, and whether a sender has claimed it. -/
+  gone : Std.HashMap Nat Telling := {}
   /-- Each connection the live machine may still hold, with its client: those `active` and those
   `gone`. The machine hears `.gone` before any later opening, so it never holds more of a client's
   connections than these. -/
@@ -239,7 +246,14 @@ def needsFlush (x : In) (s : IndexedState) : Bool :=
   | .commit .. | .lost _ => !s.dirtySet.isEmpty || s.lost
   | .opened .. | .watch .. | .unwatch .. | .gone _ | .tick | .recheck => false
 
-/-- Whether a stream is let in, or why not. -/
+/-- Whether there is room for a client's new stream, or the limit it is at. -/
+inductive Room where
+  | ok
+  /-- At this limit: the instance's `conns_max`, or its client's share. -/
+  | over (why : Db.Live.Limit)
+  deriving DecidableEq, Repr
+
+/-- Whether a POST subscription is let in, or why not. -/
 inductive Admit where
   | ok
   /-- At this limit: the instance's `conns_max`, or its client's share. -/
@@ -325,7 +339,7 @@ def size (st : StreamTable) : Nat := st.active.size + st.gone.size
 
 /-- Whether a new stream of client `k` is let in: under `conns_max` streams (`size`), and under the
 client's share of connections (`Db.Live.Config.connsShare`), counted as the machine counts them. -/
-def room (st : StreamTable) (cfg : Db.Live.Config) (k : Client) : Admit :=
+def room (st : StreamTable) (cfg : Db.Live.Config) (k : Client) : Room :=
   if cfg.conns_max ≤ st.size then .over .conns_max
   else match cfg.connsShare k with
     | some (cap, why) => if cap ≤ st.clientConns k then .over why else .ok
@@ -350,6 +364,25 @@ def disown (st : StreamTable) (c : Nat) : StreamTable :=
 def told (st : StreamTable) (c : Nat) : StreamTable :=
   ({ st with gone := st.gone.erase c }).disown c
 
+/-- Claim waiting connection `c` for sending `.gone`: `true` for the one sender that takes it, so
+two senders (the timer and a request's `deferGone`) never both send it. -/
+def claim (st : StreamTable) (c : Nat) : Bool × StreamTable :=
+  match st.gone[c]? with
+  | some .waiting => (true, { st with gone := st.gone.insert c .sending })
+  | some .sending | none => (false, st)
+
+/-- A claimed `.gone c` not sent (the inbox full or closed): it waits again, for the timer. -/
+def unclaim (st : StreamTable) (c : Nat) : StreamTable :=
+  match st.gone[c]? with
+  | some .sending => { st with gone := st.gone.insert c .waiting }
+  | some .waiting | none => st
+
+/-- The connections waiting for `.gone`, not claimed by a sender. -/
+def waiting (st : StreamTable) : List Nat :=
+  st.gone.fold (init := []) fun l c t => match t with
+    | .waiting => c :: l
+    | .sending => l
+
 /-- Let go of active connection `c`: it waits in `gone` for `.gone` to be sent. A connection not
 active is left as it is, so `.gone` is sent for each at most once. -/
 def evict (st : StreamTable) (c : Nat) : StreamTable :=
@@ -362,7 +395,7 @@ def evict (st : StreamTable) (c : Nat) : StreamTable :=
     let bh := match slot.headId with
       | some hid => st.byHead.erase hid
       | none => st.byHead
-    { st with active := st.active.erase c, handles := hs, byHead := bh, gone := st.gone.insert c }
+    { st with active := st.active.erase c, handles := hs, byHead := bh, gone := st.gone.insert c .waiting }
 
 /-- Each stream is counted once, against one client: no connection both active and gone; the
 machine may hold exactly the connections active or gone (`owners`); and each client's count is its
@@ -372,7 +405,7 @@ def accounted (st : StreamTable) : Bool :=
     m.insert k (m.getD k 0 + 1)
   st.active.keys.all (!st.gone.contains ·)
     && st.owners.keys.all (fun c => st.active.contains c || st.gone.contains c)
-    && st.active.keys.all st.owners.contains && st.gone.toList.all st.owners.contains
+    && st.active.keys.all st.owners.contains && st.gone.keys.all st.owners.contains
     && expected.toList.all (fun (k, n) => st.held.getD k 0 == n)
     && st.held.toList.all (fun (k, n) => expected.getD k 0 == n)
 
@@ -430,7 +463,7 @@ def createSub (st : StreamTable) (cfg : Db.Live.Config) (c : Nat) (handle : Stri
         lastPulled_ms := now, lastEvent := 0, client := k, session, expires_s,
         handle := some handle, watches := watchMap }
       (.ok, ({ st with active := st.active.insert c slot, handles := st.handles.insert handle c }).own c k)
-  | refused => (refused, st)
+  | .over why => (.over why, st)
 
 /-- Undo a `createSub` whose opening the machine did not take: it never held `c`. -/
 def rollbackSub (st : StreamTable) (c : Nat) (handle : String) : StreamTable :=
@@ -440,7 +473,7 @@ def rollbackSub (st : StreamTable) (c : Nat) (handle : String) : StreamTable :=
 `room` (zero shared RAM across replicas). -/
 def hydrateStateless (st : StreamTable) (cfg : Db.Live.Config) (c : Nat) (sub : StatelessSub)
     (session : Option String) (k : Client) (now now_s token_s : Nat) (headId : Option ReqId)
-    (registerHandle : Bool := true) : Admit × StreamTable :=
+    (registerHandle : Bool := true) : Room × StreamTable :=
   match st.room cfg k with
   | .ok =>
     let watchMap := sub.watches.foldl (init := ({} : Std.HashMap Nat (Watch × Nat)))

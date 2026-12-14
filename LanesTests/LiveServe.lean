@@ -520,7 +520,9 @@ def tests : List (String × Bool) :=
       conns_per_peer_max, each refused one past it with its limit, while another client is let in; an unknown \
       client is counted only against conns_max; an IPv6 client is counted by its /64, an IPv4-mapped one by its \
       IPv4 address, and a session before its address; a peer the router does not list is counted by its own \
-      address whatever it says it passed on; a listed proxy's forwarded address is the client's",
+      address whatever it says it passed on; a listed proxy's forwarded address is the client's, and by \
+      default a proxy on the host itself (127.0.0.0/8, ::1, IPv4-mapped loopback) is listed and no other; \
+      Ip.Addr.isPrivate holds of private, shared and link-local networks and not one address past them",
       let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
       let cfg : Db.Live.Config := { conns_max := 16, conns_per_session_max := 1, conns_per_peer_max := 2 }
       let addr (t : String) : Ip.Addr := (Ip.parse t).getD Ip.Addr.localhost
@@ -542,6 +544,7 @@ def tests : List (String × Bool) :=
       let from_ (peer : String) (h : List (String × String)) : Request :=
         { method := .post, path := Live.streamPath, headers := h, peerAddr := Ip.parse peer }
       let listed : TrustedProxyConfig := { trustedCidrs := [⟨Ip.Addr.localhost, 32, by decide⟩] }
+      let none_ : TrustedProxyConfig := { trustedCidrs := [] }
       let xff := [("x-forwarded-for", "198.51.100.7")]
       s1 == .ok && s2 == .over .conns_per_session_max && st2.clientConns s == 1
         && r1 == .ok && r2 == .ok && r3 == .over .conns_per_peer_max && st5.clientConns a == 2 && r4 == .ok
@@ -553,11 +556,23 @@ def tests : List (String × Bool) :=
         && Live.clientOf opts {} { method := .get, path := Live.streamPath } == .unknown
         && Live.clientOf opts {} (from_ "203.0.113.1" xff) == a
         && Live.clientOf opts {} (from_ "203.0.113.1" [("via", "x")]) == a
-        && Live.clientOf opts {} (from_ "127.0.0.1" xff) == .peer Ip.Addr.localhost
+        && Live.clientOf opts none_ (from_ "127.0.0.1" xff) == .peer Ip.Addr.localhost
+        && Live.clientOf opts {} (from_ "127.0.0.1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts {} (from_ "::1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts {} (from_ "::ffff:127.0.0.1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts {} (from_ "127.0.0.1" []) == .peer Ip.Addr.localhost
+        && Live.clientOf opts {} (from_ "128.0.0.1" xff) == .peer (addr "128.0.0.1")
+        && Live.clientOf opts {} (from_ "::2" xff) == .peer (Live.peerKey (addr "::2"))
+        && ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255",
+            "169.254.1.1", "fd00::1", "fc00::1", "fe80::1", "::ffff:10.1.2.3"].all (fun a => (addr a).isPrivate)
+        && !["9.255.255.255", "11.0.0.1", "172.15.255.255", "172.32.0.1", "192.169.0.1", "100.63.255.255",
+            "100.128.0.1", "203.0.113.1", "fe00::1", "fec0::1", "2001:db8::1", "::ffff:203.0.113.1",
+            "127.0.0.1"].any (fun a => (addr a).isPrivate)
         && Live.clientOf opts listed (from_ "127.0.0.1" xff) == .peer (addr "198.51.100.7")
         && Live.clientOf opts listed (from_ "203.0.113.1" xff) == a
         && Live.unlistedProxy {} (from_ "203.0.113.1" xff) && Live.unlistedProxy {} (from_ "203.0.113.1" [("via", "x")])
-        && !Live.unlistedProxy listed (from_ "127.0.0.1" xff) && !Live.unlistedProxy {} (from_ "203.0.113.1" []))]
+        && !Live.unlistedProxy listed (from_ "127.0.0.1" xff) && !Live.unlistedProxy {} (from_ "203.0.113.1" [])
+        && !Live.unlistedProxy {} (from_ "127.0.0.1" xff) && Live.unlistedProxy none_ (from_ "127.0.0.1" xff))]
 
 def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
   let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
@@ -665,51 +680,46 @@ def clientShare : IO (List (String × Bool)) := do
     cfg := { conns_max := 3, conns_per_peer_max := 2 }
     recheck_ms := 600000 }
   let proxied := { router with proxy := { trustedCidrs := [⟨Ip.Addr.localhost, 32, by decide⟩] } }
-  let server ← Http.serve
-    (Site.serve proxied (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
+  let serveWith (r : Router LiveNotesDb String (TxnM LiveNotesDb String)) := Http.serve
+    (Site.serve r (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
       (opts := { live := liveOpts, announcements := some mem.announcements }))
     { port := 0, cores := 1, poll_ms := 20 }
-  let port := server.port
-  try
-    let first ← get port ["notes", "1"]
-    let tok := (first.header? Live.tokenHeader).getD ""
-    let from_ (ip : String) := [("x-forwarded-for", ip)]
-    let create (ip : String) := postSub port (.create [{ id := 0, token := tok }]) (from_ ip)
-    let a1 ← create "203.0.113.1"
-    let a2 ← create "203.0.113.1"
-    let a3 ← create "203.0.113.1"
-    let b1 ← create "203.0.113.2"
-    let c1 ← create "203.0.113.3"
-    let aBody := match parseSubResp a3 with | some (.err code msg) => (code, msg) | _ => ("", "")
-    -- A stream of the client at its share, attached: it is answered as any other.
-    let aHandle := match parseSubResp a1 with | some (.subscribed h _ _ _) => h | _ => ""
-    let aStream ← subStream port aHandle (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
-      (headers := from_ "203.0.113.1")
-    server.stop.block
-    -- The same server with the proxy not listed: what it says it passed on is not believed, so its
-    -- clients are counted by its own address, failing closed.
-    let unlisted ← Http.serve
-      (Site.serve router (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
-        (opts := { live := liveOpts, announcements := some mem.announcements }))
-      { port := 0, cores := 1, poll_ms := 20 }
-    let createU := postSub unlisted.port (.create [{ id := 0, token := tok }]) (from_ "203.0.113.1")
-    let u1 ← createU
-    let u2 ← createU
-    let u3 ← createU
-    let u4 ← createU
-    unlisted.stop.block
-    return [
-      ("live share: a client is let in at conns_per_peer_max and answered 429 limit one past it, another \
-        client is let in while it is at its share, and one past conns_max is answered 503",
-        a1.status == 200 && a2.status == 200 && a3.status == 429
-          && aBody == ("limit", "conns_per_peer_max") && b1.status == 200 && c1.status == 503
-          && aStream.any (·.event == some "watching")),
-      ("live share: behind a proxy the router does not list, what it says it passed on is not believed: its \
-        clients share the proxy's address's share, and one past it is answered 429",
-        u1.status == 200 && u2.status == 200 && u3.status == 429 && u4.status == 429) ]
-  catch e =>
-    server.stop.block
-    throw e
+  let server ← serveWith proxied
+  let (tok, a1, a2, a3, b1, c1, aStream) ← try
+      let port := server.port
+      let first ← get port ["notes", "1"]
+      let tok := (first.header? Live.tokenHeader).getD ""
+      let create (ip : String) := postSub port (.create [{ id := 0, token := tok }]) [("x-forwarded-for", ip)]
+      let a1 ← create "203.0.113.1"
+      let a2 ← create "203.0.113.1"
+      let a3 ← create "203.0.113.1"
+      let b1 ← create "203.0.113.2"
+      let c1 ← create "203.0.113.3"
+      -- A stream of the client at its share, attached: it is answered as any other.
+      let aHandle := match parseSubResp a1 with | some (.subscribed h _ _ _) => h | _ => ""
+      let aStream ← subStream port aHandle (fun es => es.any (·.event == some "watching")) (timeout_ms := 1500)
+        (headers := [("x-forwarded-for", "203.0.113.1")])
+      pure (tok, a1, a2, a3, b1, c1, aStream)
+    finally
+      server.stop.block
+  let aBody := match parseSubResp a3 with | some (.err code msg) => (code, msg) | _ => ("", "")
+  -- The same server with no proxy listed, not even the host's own: what a peer says it passed on is
+  -- not believed, so its clients are counted by its own address, failing closed.
+  let unlisted ← serveWith { router with proxy := { trustedCidrs := [] } }
+  let (u1, u2, u3, u4) ← try
+      let createU := postSub unlisted.port (.create [{ id := 0, token := tok }]) [("x-forwarded-for", "203.0.113.1")]
+      pure (← createU, ← createU, ← createU, ← createU)
+    finally
+      unlisted.stop.block
+  return [
+    ("live share: a client is let in at conns_per_peer_max and answered 429 limit one past it, another \
+      client is let in while it is at its share, and one past conns_max is answered 503",
+      a1.status == 200 && a2.status == 200 && a3.status == 429
+        && aBody == ("limit", "conns_per_peer_max") && b1.status == 200 && c1.status == 503
+        && aStream.any (·.event == some "watching")),
+    ("live share: behind a proxy the router does not list, what it says it passed on is not believed: its \
+      clients share the proxy's address's share, and one past it is answered 429",
+      u1.status == 200 && u2.status == 200 && u3.status == 429 && u4.status == 429) ]
 
 /-- `Live.Options.origin` enforces `Request.sameOrigin` on `POST /_lanes/live`. -/
 def liveOriginEnforcement : IO (List (String × Bool)) := do
@@ -813,16 +823,28 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     let partDone ← shell.pulled { method := .get, path := Live.streamPath } none (some 1)
     -- The warning of an unlisted proxy is kept for the first request one passed on, not spent on
     -- the first request of any kind.
-    let peer := Ip.parse "127.0.0.1"
+    let peer := Ip.parse "203.0.113.9"
     discard <| shell.clientOfReq { method := .get, path := Live.streamPath, peerAddr := peer }
     let warnedPlain ← shell.warned.get
     discard <| shell.clientOfReq
+      { method := .get, path := Live.streamPath, peerAddr := Ip.parse "127.0.0.1", headers := [("x-forwarded-for", "198.51.100.7")] }
+    let warnedLoopback ← shell.warned.get
+    discard <| shell.clientOfReq
       { method := .get, path := Live.streamPath, peerAddr := peer, headers := [("x-forwarded-for", "198.51.100.7")] }
     let warnedForwarded ← shell.warned.get
+    -- A share refused to a public address is not warned of; one refused to the host's own is.
+    let pub := (Ip.parse "203.0.113.9").getD Ip.Addr.localhost
+    shell.warnShare (some pub) (.peer pub)
+    let sharePublic ← shell.warnedShare.get
+    shell.warnShare (some Ip.Addr.localhost) (.session "s")
+    let shareSession ← shell.warnedShare.get
+    shell.warnShare (some Ip.Addr.localhost) (.peer Ip.Addr.localhost)
+    let shareLoopback ← shell.warnedShare.get
     shell.stop
     let directPartsOk := partMiss == none
       && (partDenied matches .event { event := some "denied", .. })
-      && partDone == .finish && !warnedPlain && warnedForwarded
+      && partDone == .finish && !warnedPlain && !warnedLoopback && warnedForwarded
+      && !sharePublic && !shareSession && shareLoopback
     srvA.stop.block
     srvB.stop.block
     return [

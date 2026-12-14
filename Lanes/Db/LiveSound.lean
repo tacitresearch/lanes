@@ -311,14 +311,15 @@ theorem opened_of_room {s : State} {c : Nat} {k : Client} (hc : clientOf s c = n
     simp [Nat.not_le.mpr this]
 
 /-- **One client cannot stop another's watch**: a new watch on an open connection of client `k` is
-held whatever other clients hold, while the connection and `k` are under their shares and the
+held (the post-state holds the watch for `(c, q)`, and nothing is answered) whatever other clients hold, while the connection and `k` are under their shares and the
 instance under `watches_max`. -/
 theorem watch_of_room {s : State} {c q : Nat} {k : Client} {reads : List Span} {v : Version}
     (hnew : s.watches.any (Watch.is c q) = false) (hc : clientOf s c = some k)
     (hheld : held s c < cfg.watches_per_conn_max)
     (hk : ∀ cap, cfg.watchesShare k = some cap → watchesOf s k < cap)
     (hall : s.watches.length < cfg.watches_max) :
-    (watch cfg fp s c q reads v).2 = [] := by
+    watch cfg fp s c q reads v =
+      ({ s with watches := s.watches ++ [⟨c, q, reads, missed fp s reads v⟩] }, []) := by
   have hany : (cfg.watchesShare k).any (· ≤ watchesOf s k) = false := by
     cases hs : cfg.watchesShare k with
     | none => rfl

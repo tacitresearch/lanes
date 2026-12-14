@@ -511,7 +511,8 @@ private def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l
 def indexes (qs : List Nat) : String := " ".intercalate (qs.map toString)
 
 /-- The event a pull is answered with, and what waits for the next: a connection refused ends the
-rest; a resync covers what changed; a refusal or a share, the changes of the queries it names. -/
+rest; a resync covers what changed; a refusal, the changes of the queries it names, which it stops.
+A share stops nothing, so the changes of the queries it names wait for the next pull. -/
 def Pending.next (p : Pending) : Option ((String × String) × Pending) :=
   match p.full with
   | some why => some (("full", why.name), {})
@@ -520,7 +521,7 @@ def Pending.next (p : Pending) : Option ((String × String) × Pending) :=
     else if !p.refused.isEmpty then
       some (("refused", indexes p.refused), { p with refused := [], changed := p.changed.filter (!p.refused.contains ·) })
     else if !p.share.isEmpty then
-      some (("share", indexes p.share), { p with share := [], changed := p.changed.filter (!p.share.contains ·) })
+      some (("share", indexes p.share), { p with share := [] })
     else if !p.changed.isEmpty then some (("changed", indexes p.changed), {})
     else none
 

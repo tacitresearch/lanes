@@ -957,6 +957,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Live.StreamTable.told_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.told_releases
 
+/-- info: 'Lanes.Http.Live.StreamTable.claim_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.StreamTable.claim_once
+
 /-- info: 'Lanes.Http.Live.StreamTable.room_of_under' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.room_of_under
 

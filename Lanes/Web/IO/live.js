@@ -137,7 +137,6 @@
   let syncAt = Infinity;
   let syncing = false;
   let syncAgain = false;
-  let needsRefetchOnWatch = false;
   let expired = false;
   let observer = null;
   const pendingRemove = new Set();
@@ -195,12 +194,14 @@
     }
   };
 
-  const dropSub = (scheduleRetry, refetchAll) => {
+  // Let go of the subscription; the next sync creates another with the tokens the routes hold.
+  // Nothing is fetched again for it: a watch whose token is older than a commit that touched what
+  // it read is told `changed` at once (`Db.Live.missed`), so only routes that changed refetch.
+  const dropSub = scheduleRetry => {
     if (source) { source.close(); source = null; }
     subHandle = null;
     pendingRemove.clear();
     for (const r of routes) r.syncedToken = null;
-    if (refetchAll) needsRefetchOnWatch = true;
     if (scheduleRetry && !expired) {
       syncSoon(retry_ms);
       retry_ms = Math.min(2 * retry_ms, 30000);
@@ -348,24 +349,19 @@
     });
     const later = () => {
       if (source !== s) return;
-      dropSub(true, true);
+      dropSub(true);
     };
     s.addEventListener('watching', () => {
       if (source !== s || expired) return;
       retry_ms = 500;
-      const shouldRefetch = needsRefetchOnWatch;
-      needsRefetchOnWatch = false;
-      if (shouldRefetch) {
-        routes.forEach(r => {
-          if (r.hydrated) { r.hydrated = false; return; }
-          notifyRoute(r);
-        });
-      } else {
-        routes.forEach(r => { if (r.hydrated) r.hydrated = false; });
-      }
+      // A new stream: its watches start over, and so does each route's share backoff.
+      routes.forEach(r => { r.share_ms = 0; });
     });
     s.addEventListener('changed', e => { rewatch_ms = 0; each(e.data, r => { r.share_ms = 0; notifyRoute(r); }); });
-    s.addEventListener('resync', () => { rewatch_ms = 0; routes.forEach(notifyRoute); });
+    s.addEventListener('resync', () => {
+      rewatch_ms = 0;
+      routes.forEach(r => { r.share_ms = 0; notifyRoute(r); });
+    });
     s.addEventListener('refused', e => {
       console.warn('lanes live: refused', e.data);
       let dropped = false;
@@ -381,8 +377,9 @@
       if (dropped) syncSoon(0);
     });
     // Over the client's share of watches: nothing was kept of them; send them again once there
-    // may be room. Each route backs off on its own (500 ms doubling to 30 s) until a change told
-    // for it shows its watch is held.
+    // may be room. Each route backs off on its own (500 ms doubling to 30 s) until a change or a
+    // resync told for it, or a new stream, shows its watch is held. An upsert answered `ok` does
+    // not: the share is the live machine's to decide, after the answer.
     s.addEventListener('share', e => {
       if (source !== s) return;
       let wait = 0;
@@ -400,7 +397,7 @@
     });
     s.addEventListener('denied', e => {
       console.warn('lanes live: denied', e.data);
-      dropSub(true, true);
+      dropSub(true);
       routes.forEach(r => { r.token = null; r.syncedToken = null; fetchRoute(r); });
     });
     s.addEventListener('full', later);
@@ -478,7 +475,7 @@
           return;
         }
         if (res.status === 404) {
-          dropSub(false, true);
+          dropSub(false);
           syncAgain = true;
           return;
         }
@@ -504,7 +501,7 @@
           return;
         }
         if (res.status === 404) {
-          dropSub(false, true);
+          dropSub(false);
           syncAgain = true;
           return;
         }
@@ -600,7 +597,7 @@
       if (bound) { els.add(initial.el); ensureObserver(); }
       const r = {
         id, url, renders: new Map([[initial && initial.el ? initial.el : null, render]]),
-        version: ver, token, syncedToken: null, hydrated,
+        version: ver, token, syncedToken: null,
         refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null, share_ms: 0,
         els, bound,
       };
