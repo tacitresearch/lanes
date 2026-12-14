@@ -278,12 +278,18 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
 - **List the proxy as trusted (`Router.proxy`), and have it forward `X-Forwarded-For`:** each
   client holds at most `conns_per_session_max` (16) live streams by its session, or else
   `conns_per_peer_max` (64) by its address (`docs/LIVE.md`), read from `X-Forwarded-For` as rate
-  limits read it. `TrustedProxyConfig.trustedCidrs` lists the host's own addresses by default
-  (`Ip.Prefix.loopback`: `127.0.0.0/8`, `::1`), so a proxy on the same host is trusted, and must
-  set the header itself, appending the address it was reached from. nginx does not by default: it
-  passes on the client's own `X-Forwarded-For`, which the server then believes, so a client could
-  choose the address its rate limits and live share are counted by. Set it, as here, or list no
-  proxy (`trustedCidrs := []`):
+  limits read it. `TrustedProxyConfig.trustedCidrs` lists no proxy by default, so forwarded
+  headers are believed of none. List the proxy, a proxy on the same host by `127.0.0.1` (or
+  `Ip.Prefix.loopback`, also `::1`), and have it set the header itself, appending the address it
+  was reached from: the server takes the first address from the right that is not listed, so what
+  a client wrote before it is never read. nginx does not set it by default: it passes on the
+  client's own `X-Forwarded-For`, so a client could choose the address its rate limits and live
+  share are counted by. A tunnel to the host's own address (ssh, cloudflared, ngrok) is a proxy
+  there too, and listing loopback believes it.
+
+  ```lean
+  def served := { router with proxy := { trustedCidrs := [⟨Ip.Addr.localhost, 32, by decide⟩] } }
+  ```
 
   ```nginx
   location / {
@@ -303,8 +309,7 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
   ```
 
   A proxy on another host (a load balancer, a CDN) is listed by its addresses, and must append to
-  the header as well. A tunnel to the host's own address (ssh, cloudflared, ngrok) is a proxy on
-  the host too. A request that a peer not listed says it passed on is counted by that peer's
+  the header as well. A request that a peer not listed says it passed on is counted by that peer's
   address, its headers not believed, and the server warns once; and a stream counted by its peer's
   own address, the peer on the host or a private network, refused at `conns_per_peer_max`, is
   warned of once, naming the setting: until the proxy is listed and sets the header, all its

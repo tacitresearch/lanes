@@ -237,9 +237,8 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
   updates for everyone else (`Lanes.Db.Live.opened_of_room`, `Lanes.Db.Live.watch_of_room`). A
   client is its session, where `Live.Options.sessionOf` finds one, held to
   `conns_per_session_max` (16) streams and `watches_per_session_max` (256) watches; else the
-  address the request came from, read through the router's trusted proxies (`Router.proxy`, by
-  default a proxy on the host itself, `Ip.Prefix.loopback`; an IPv6 address counts by its `/64`,
-  an IPv4-mapped one as IPv4), held to the larger
+  address the request came from, read through the router's trusted proxies (`Router.proxy`, none by
+  default; an IPv6 address counts by its `/64`, an IPv4-mapped one as IPv4), held to the larger
   `conns_per_peer_max` (64) and `watches_per_peer_max` (1024), since clients behind one NAT share
   an address. A request that says it was passed on (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`
   or `Via`) by a peer the router does not list is counted by that peer's own address: the

@@ -16,12 +16,11 @@ Trusted reverse-proxy CIDR resolution for `X-Forwarded-For`, `X-Forwarded-Proto`
 
 namespace Lanes.Http
 
-/-- Configuration of trusted reverse proxies whose `X-Forwarded-*` headers may be read. By default
-only a proxy on the host itself is trusted (`Ip.Prefix.loopback`), so a local reverse proxy that
-forwards the headers is read as it is, and a client reaching the server directly cannot be taken
-for one; an empty `trustedCidrs` list ignores all forwarded headers. -/
+/-- Configuration of trusted reverse proxies whose `X-Forwarded-*` headers may be read. An empty
+`trustedCidrs` list (the default) ignores all forwarded headers: a proxy is trusted only when listed,
+the host's own by `Ip.Prefix.loopback`, as a proxy or tunnel there may pass on what a client sent. -/
 structure TrustedProxyConfig where
-  trustedCidrs : List Ip.Cidr := Ip.Prefix.loopback
+  trustedCidrs : List Ip.Cidr := []
   trustForwardedProto : Bool := true
   trustForwardedHost : Bool := false
   deriving DecidableEq, Repr

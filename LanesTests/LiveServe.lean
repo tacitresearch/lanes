@@ -520,8 +520,9 @@ def tests : List (String × Bool) :=
       conns_per_peer_max, each refused one past it with its limit, while another client is let in; an unknown \
       client is counted only against conns_max; an IPv6 client is counted by its /64, an IPv4-mapped one by its \
       IPv4 address, and a session before its address; a peer the router does not list is counted by its own \
-      address whatever it says it passed on; a listed proxy's forwarded address is the client's, and by \
-      default a proxy on the host itself (127.0.0.0/8, ::1, IPv4-mapped loopback) is listed and no other; \
+      address whatever it says it passed on, the host's own too unless listed; a listed proxy's forwarded \
+      address is the client's, the first from the right not listed, so hops a client forges before its own \
+      are never read; Ip.Prefix.loopback lists 127.0.0.0/8, ::1 and IPv4-mapped loopback and no more; \
       Ip.Addr.isPrivate holds of private, shared and link-local networks and not one address past them",
       let ws := Live.Shell.watchExpiryMap [(0, watch, 100)]
       let cfg : Db.Live.Config := { conns_max := 16, conns_per_session_max := 1, conns_per_peer_max := 2 }
@@ -544,7 +545,7 @@ def tests : List (String × Bool) :=
       let from_ (peer : String) (h : List (String × String)) : Request :=
         { method := .post, path := Live.streamPath, headers := h, peerAddr := Ip.parse peer }
       let listed : TrustedProxyConfig := { trustedCidrs := [⟨Ip.Addr.localhost, 32, by decide⟩] }
-      let none_ : TrustedProxyConfig := { trustedCidrs := [] }
+      let loop : TrustedProxyConfig := { trustedCidrs := Ip.Prefix.loopback }
       let xff := [("x-forwarded-for", "198.51.100.7")]
       s1 == .ok && s2 == .over .conns_per_session_max && st2.clientConns s == 1
         && r1 == .ok && r2 == .ok && r3 == .over .conns_per_peer_max && st5.clientConns a == 2 && r4 == .ok
@@ -556,13 +557,22 @@ def tests : List (String × Bool) :=
         && Live.clientOf opts {} { method := .get, path := Live.streamPath } == .unknown
         && Live.clientOf opts {} (from_ "203.0.113.1" xff) == a
         && Live.clientOf opts {} (from_ "203.0.113.1" [("via", "x")]) == a
-        && Live.clientOf opts none_ (from_ "127.0.0.1" xff) == .peer Ip.Addr.localhost
-        && Live.clientOf opts {} (from_ "127.0.0.1" xff) == .peer (addr "198.51.100.7")
-        && Live.clientOf opts {} (from_ "::1" xff) == .peer (addr "198.51.100.7")
-        && Live.clientOf opts {} (from_ "::ffff:127.0.0.1" xff) == .peer (addr "198.51.100.7")
-        && Live.clientOf opts {} (from_ "127.0.0.1" []) == .peer Ip.Addr.localhost
-        && Live.clientOf opts {} (from_ "128.0.0.1" xff) == .peer (addr "128.0.0.1")
-        && Live.clientOf opts {} (from_ "::2" xff) == .peer (Live.peerKey (addr "::2"))
+        && Live.clientOf opts {} (from_ "127.0.0.1" xff) == .peer Ip.Addr.localhost
+        && Live.clientOf opts loop (from_ "127.0.0.1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts loop (from_ "::1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts loop (from_ "::ffff:127.0.0.1" xff) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts loop (from_ "127.0.0.1" []) == .peer Ip.Addr.localhost
+        && Live.clientOf opts loop (from_ "128.0.0.1" xff) == .peer (addr "128.0.0.1")
+        && Live.clientOf opts loop (from_ "::2" xff) == .peer (Live.peerKey (addr "::2"))
+        -- A client that sends its own X-Forwarded-For through a proxy that appends its address
+        -- (`$proxy_add_x_forwarded_for`): the walk from the right stops at the first hop not
+        -- listed, the client's real address, never the hops it forged before it.
+        && Live.clientOf opts loop (from_ "127.0.0.1" [("x-forwarded-for", "10.9.9.9, 127.0.0.1, 198.51.100.7")])
+          == .peer (addr "198.51.100.7")
+        && Live.clientOf opts loop (from_ "127.0.0.1"
+            [("x-forwarded-for", "10.9.9.9"), ("x-forwarded-for", "198.51.100.7")]) == .peer (addr "198.51.100.7")
+        && Live.clientOf opts loop (from_ "127.0.0.1" [("x-forwarded-for", "10.9.9.9, 198.51.100.7, 127.0.0.2")])
+          == .peer (addr "198.51.100.7")
         && ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255",
             "169.254.1.1", "fd00::1", "fc00::1", "fe80::1", "::ffff:10.1.2.3"].all (fun a => (addr a).isPrivate)
         && !["9.255.255.255", "11.0.0.1", "172.15.255.255", "172.32.0.1", "192.169.0.1", "100.63.255.255",
@@ -572,7 +582,7 @@ def tests : List (String × Bool) :=
         && Live.clientOf opts listed (from_ "203.0.113.1" xff) == a
         && Live.unlistedProxy {} (from_ "203.0.113.1" xff) && Live.unlistedProxy {} (from_ "203.0.113.1" [("via", "x")])
         && !Live.unlistedProxy listed (from_ "127.0.0.1" xff) && !Live.unlistedProxy {} (from_ "203.0.113.1" [])
-        && !Live.unlistedProxy {} (from_ "127.0.0.1" xff) && Live.unlistedProxy none_ (from_ "127.0.0.1" xff))]
+        && Live.unlistedProxy {} (from_ "127.0.0.1" xff) && !Live.unlistedProxy loop (from_ "127.0.0.1" xff))]
 
 def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
   let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
@@ -703,9 +713,9 @@ def clientShare : IO (List (String × Bool)) := do
     finally
       server.stop.block
   let aBody := match parseSubResp a3 with | some (.err code msg) => (code, msg) | _ => ("", "")
-  -- The same server with no proxy listed, not even the host's own: what a peer says it passed on is
-  -- not believed, so its clients are counted by its own address, failing closed.
-  let unlisted ← serveWith { router with proxy := { trustedCidrs := [] } }
+  -- The same server with no proxy listed: what a peer says it passed on is not believed, so its
+  -- clients are counted by its own address, failing closed.
+  let unlisted ← serveWith router
   let (u1, u2, u3, u4) ← try
       let createU := postSub unlisted.port (.create [{ id := 0, token := tok }]) [("x-forwarded-for", "203.0.113.1")]
       pure (← createU, ← createU, ← createU, ← createU)
@@ -827,9 +837,6 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     discard <| shell.clientOfReq { method := .get, path := Live.streamPath, peerAddr := peer }
     let warnedPlain ← shell.warned.get
     discard <| shell.clientOfReq
-      { method := .get, path := Live.streamPath, peerAddr := Ip.parse "127.0.0.1", headers := [("x-forwarded-for", "198.51.100.7")] }
-    let warnedLoopback ← shell.warned.get
-    discard <| shell.clientOfReq
       { method := .get, path := Live.streamPath, peerAddr := peer, headers := [("x-forwarded-for", "198.51.100.7")] }
     let warnedForwarded ← shell.warned.get
     -- A share refused to a public address is not warned of; one refused to the host's own is.
@@ -848,7 +855,7 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     shell.stop
     let directPartsOk := partMiss == none
       && (partDenied matches .event { event := some "denied", .. })
-      && partDone == .finish && !warnedPlain && !warnedLoopback && warnedForwarded
+      && partDone == .finish && !warnedPlain && warnedForwarded
       && !sharePublic && !shareSession && !shareForwarded && !shareFull && shareLoopback
     srvA.stop.block
     srvB.stop.block
