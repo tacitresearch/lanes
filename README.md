@@ -304,7 +304,8 @@ lake exe my-app --env-example > .env.example         # after the variables read 
 
 ## Documentation
 
-**API reference: <https://tacitresearch.github.io/lanes/>.** Before writing a helper, search the
+**API reference: <https://tacitresearch.github.io/lanes/Lanes.html>.** Before writing a helper,
+read `docs/COOKBOOK.md` and `Lanes.lean` locally (inside `.lake/packages/lanes/`) or search the
 API docs. Every module of `import Lanes`, `Lanes.Testing`, the services and the proofs has a page
 with each declaration's docstring, rebuilt from `main`. The `Lanes` page indexes the areas, and
 each module it lists opens with an overview: what it gives, when to use it, what it replaces. The
@@ -312,6 +313,7 @@ search box finds a declaration by name. `docs/api/README.md` builds the same pag
 
 | Document | Contents |
 | :--- | :--- |
+| `docs/COOKBOOK.md` | Task-oriented idioms: tables, queries, transactions, routes, forms, `<Live>`, `Loopback` tests, and `db_wp` proofs |
 | `docs/APP_LAYOUT.md` | An application's files: its slots, what each may import, and the examples' layouts |
 | `docs/ROUTES.md` | Typed routes: paths that read like their URLs, captures by name, query parameters |
 | `docs/FORMS.md` | The `Form` component, its CSRF field, and htmx |
