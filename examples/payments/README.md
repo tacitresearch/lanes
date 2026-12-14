@@ -134,7 +134,8 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   `Shop.charged_sql_always`, `Shop.shopInv_ofApp`). Once an order is `paid`, no SQL commit or database crash ever
   deletes it, changes its `paid` status, or alters its amount (`Shop.writes_stepPreserves_paid`,
   `Shop.paid_step_sql`, `Shop.paid_monotonic_sql`). Replaying `placeOrder` with the same key
-  and payload is idempotent (`Shop.placeOrder_idempotent`), reusing a key with a different payload
+  and payload, on the database its first commit left, is idempotent (`Shop.placeOrder_idempotent`;
+  a replay after other commits is not covered), reusing a key with a different payload
   aborts with `ShopError.keyPayloadMismatch` (`Shop.placeOrder_payload_mismatch`), and an abort in
   `onChargeFinished` rolls back the enclosing job finish atomically (`Shop.onChargeFinished_atomic`).
   Each write command commits under stated preconditions, and stores what it says, leaving every

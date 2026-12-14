@@ -24,7 +24,7 @@ Commands (the top-level write transactions):
   - GET `/` (`home`): anonymous
   - GET `/lines` (`lines`): anonymous
   - POST `/say` (`say`): anonymous, CSRF checked
-  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): no login required
+  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous
   - Auth scheme in `Chat.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
@@ -87,7 +87,7 @@ Commands (the top-level write transactions):
         autoParam (lv.app.taskAt = none) Chat.valid_live._auto_1 →
           (Lanes.Check.Service.Live.model lv).toSpec.Invariant fun s ↦ Chat.ValidDb s.base.db
   ```
-- `Chat.migration_0002_keeps`: **Day-2 migration preserves valid lines.** Adding `channel` defaulted to `"general"` keeps every existing valid line body intact and populates the new column.
+- `Chat.migration_0002_keeps`: **Day-2 migration preserves valid lines.** Adding `channel` defaulted to `"general"` keeps every existing valid line body intact and populates the new column. It speaks of the raw rows of `lines` before and after the migration only: it is not composed with `valid_always`, which starts from the empty database, so a database upgraded from Day 1 has no end-to-end theorem. Composing them (`App.Writes.invariant_sql_after_migration`) needs the Day-1 tables as a typed schema with their `App.Writes`, which chat no longer keeps.
   ```lean
   Chat.migration0002.Keeps Chat.ValidV1Sql Chat.ValidV2Sql
   ```

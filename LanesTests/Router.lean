@@ -383,7 +383,7 @@ theorem checkDbRouter_enforces_authz_checkDb :
   have hcors : checkDbRouter.cors = none := rfl
   have hnorm : checkDbRouter.normalizeReq checkDbReq = checkDbReq := rfl
   simp only [hcors, hnorm, Cors.applyOpt] at hforb hrev hfail hunk
-  refine ⟨β, q, k, hdec, ?_, ?_, ?_, hfail, hunk⟩
+  refine ⟨β, q, k, hdec, ?_, ?_, ?_, hfail (fun h => nomatch h), hunk (fun h => nomatch h)⟩
   · intro m
     have h := hforb (.active "bob" false) m (hvForb m)
     cases hq : q.runQuery m (.active "bob" false) <;> simpa [hq] using h
@@ -923,6 +923,37 @@ def subRouterNameTests : List (String × Bool) :=
       && (Router.of [(sub "a" one).mount, (sub "b" two).mount, (sub "b" one).mount, (sub "a" two).mount,
             (sub "b" two).mount] : Router Unit String (TxnM Unit String)).repeatedSubRouters == ["a", "b"]
       && (Router.of [] : Router Unit String (TxnM Unit String)).subRoutersDistinct) ]
+
+/-- A session scheme resolved against the database, and two routes where a login is optional: a
+page, and a `GET` that writes (`Endpoint.writeGet`). -/
+def sessionFaultSub : SubRouter NotesDb String (TxnM NotesDb String) String Unit where
+  name := "sessions"
+  auth := {
+    verify := fun _ req => (req.header? "x-session").map fun s => { cred := s, source := .cookie s }
+    resolve := .db fun s _ => pure (some s) }
+  endpoints := [
+    Endpoint.read "page" (.get (.seg "page")) .optional fun r =>
+      return Response.text (match r.me with | some me => s!"as:{me.user}" | none => "as:none"),
+    Endpoint.writeGet "callback" (.get (.seg "callback")) .optional fun r => do
+      discard <| HandlerM.cmd (addTxn ((r.me.map (·.user)).getD "none") "via get")
+      return Response.text "done" ]
+
+/-- A store that fails the session read: the page is served as to no one, the `GET` that writes is
+refused, not run as no one. -/
+def sessionFaultTests : List (String × Bool) :=
+  let r : Router NotesDb String (TxnM NotesDb String) := Router.of [sessionFaultSub.mount]
+  let healthy := Loopback.ofSchema r id NotesDb.empty
+  let failing : Loopback NotesDb String (TxnM NotesDb String) :=
+    { healthy with runQuery := fun _ _ _ => .failed .unavailable }
+  let withSession (p : String) : Request :=
+    { method := .get, path := [p], headers := [("x-session", "ann")] }
+  let (_, page) := failing.send (withSession "page")
+  let (lbW, cb) := failing.send (withSession "callback")
+  let (lbOk, cbOk) := healthy.send (withSession "callback")
+  [ ("guard: with the session read failing, an optional-login page is served as to no one (200), and a GET that writes is answered 503 and commits nothing",
+      page.status == 200 && bodyText page == "as:none" && cb.status == 503 && lbW.commits == 0
+        && cbOk.status == 200 && lbOk.commits == 1
+        && lbOk.db.notes.entries.map (·.2.author) == ["ann"]) ]
 
 def tests : List (String × Bool) :=
   let lb0 := startNotesLb appRouter (now_ms := 200_000)
@@ -1817,7 +1848,7 @@ where
         let (_, optAlice) := lb.send { method := .get, path := ["opt"], headers := [("x-user", "alice")] }
         let (_, anonUnauth) := lb.send { method := .get, path := ["anon"] }
         let (_, anonAlice) := lb.send { method := .get, path := ["anon"], headers := [("x-user", "alice")] }
-        (sub.mount.endpoints.map (·.auth)) == [.required, .required, .any, .any]
+        (sub.mount.endpoints.map (·.auth)) == [.required, .required, .anyRead, .anon]
           && reqUnauth.status == 401
           && reqAlice.status == 200 && bodyText reqAlice == "req:alice:true"
           && roleUnauth.status == 401

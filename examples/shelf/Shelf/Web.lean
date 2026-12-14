@@ -180,9 +180,9 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
   | 504 => page (Message "Not known" msg) status
   | _ => Http.formatError req status msg
 
-def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
-    Http.Router ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
-  let sub : Http.SubRouter ShelfDb ShelfError ShelfCmd Member Unit ShelfCall ShelfReply := {
+/-- The shelf's own routes: its pages, its uploads and its assets. -/
+def shelfSub (s : Settings) (config : Config) :
+    Http.SubRouter ShelfDb ShelfError ShelfCmd Member Unit ShelfCall ShelfReply := {
     name := "shelf"
     auth := shelfAuth s
     formatError := faultPage
@@ -212,7 +212,11 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
       .static "assets" [stylesheet, uploadScript]
     ]
   }
-  let authSub := (OAuth.subRouter signIn Routes.signInAt
+
+/-- The sign-in, mounted at `Routes.signInAt`: its session cookie names the member it verified. -/
+def signInSub (s : Settings) (signIn : OAuth.SignIn.Config) :
+    Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=
+  (OAuth.subRouter signIn Routes.signInAt
     (claimState := ShelfCmd.claimOAuthState)
     (formatError := faultPage)
     (onSignedIn := fun _ who ctx => do
@@ -222,6 +226,9 @@ def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {})
     fun
       | .answer (.oauth r) => .answer r
       | .answer (.headObject _) | .unknown => .unknown
-  Http.Router.of [sub.mount, authSub.mount]
+
+def router (s : Settings) (signIn : OAuth.SignIn.Config) (config : Config := {}) :
+    Http.Router ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
+  Http.Router.of [(shelfSub s config).mount, (signInSub s signIn).mount]
 
 end Shelf
