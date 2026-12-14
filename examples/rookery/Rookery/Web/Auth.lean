@@ -35,8 +35,6 @@ def logOut : Route Unit := .post (.seg "logout")
 def token : Route Unit := .post (.seg "token")
 def timeline : Route Unit (Option TimelineCursor) :=
   (Route.get (.seg "timeline")).params cursorQuery
-def timelineLive : Route Unit (Option TimelineCursor) :=
-  (Route.get ("timeline" /> .seg "live")).params cursorQuery
 def post : Route Unit := .post (.seg "post")
 def delete : Route Unit := .post (.seg "delete")
 def follow : Route Unit := .post (.seg "follow")

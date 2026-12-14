@@ -37,7 +37,7 @@ structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
 
 def execOffloadIO {β : Type} (mint : String → Db.Version → List Db.Span → IO LiveToken) :
     OffloadOp β → IO β
-  | .liveToken topic v spans => mint topic v spans
+  | .liveToken route v spans => mint route v spans
   | .randomBytes n => Random.randomBytesExact n
   | .compute f => do
     let () ← pure ()
@@ -54,12 +54,12 @@ partial def evalPullStepIO {C A S : Type}
     let () ← pure ()
     evalPullStepIO runCall (k (f ()))
 
-def mintLiveToken (liveRunner : Option Live.Shell) (req : Request) (topic : String)
+def mintLiveToken (liveRunner : Option Live.Shell) (req : Request) (route : String)
     (v : Db.Version) (spans : List Db.Span) : IO LiveToken := do
   match liveRunner with
-  | none => return RouteM.defaultMint topic v spans
+  | none => return RouteM.defaultMint route v spans
   | some runner =>
     let now_ms ← if req.arrived_ms != 0 then pure req.arrived_ms else Clock.wallMs
-    return Live.Shell.mint runner.opts runner.keys (now_ms / 1000) req topic v spans
+    return Live.Shell.mint runner.opts runner.keys (now_ms / 1000) req route v spans
 
 end Lanes.Http

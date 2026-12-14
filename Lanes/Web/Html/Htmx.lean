@@ -111,14 +111,6 @@ extension, whose script the page loads). -/
 def events {α β : Type} (route : Route α β) (a : α) : List Html.Attr :=
   [⟨"hx-ext", some "sse"⟩, ⟨"sse-connect", some (route.link a)⟩, ⟨"sse-swap", some "message"⟩]
 
-/-- Mark a container as a live-updating region backed by `route`, optionally carrying the initial
-watch token and snapshot version from SSR so `live.js` subscribes without an extra initial fetch. -/
-def liveRegion {α β : Type} (route : Route α β) (a : α)
-    (token : Option String := none) (version : Option String := none) : List Html.Attr :=
-  ⟨"data-lanes-live", some (route.link a)⟩
-    :: (token.map fun t => ⟨"data-lanes-token", some t⟩).toList
-    ++ (version.map fun v => ⟨"data-lanes-version", some v⟩).toList
-
 end Lanes.Hx
 
 namespace Lanes.Http
