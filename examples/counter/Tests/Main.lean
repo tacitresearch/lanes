@@ -287,7 +287,8 @@ def parityRequests : List Http.Request := [
   { method := .get, path := ["missing"] } ]
 
 def parity : IO (List (String × Bool)) := do
-  let mem ← Db.Memory.Database.new (migrations := migrations)
+  -- Its live versions from zero, as `Http.Loopback` numbers them.
+  let mem ← Db.Memory.Database.new (migrations := migrations) (liveBase := some 0)
   let .ok () ← mem.declareSchema CounterDb.schema
     | return [("counter: parity schema declared", false)]
   let running ← App.start (writes config) (Web.router testOrigin)

@@ -16,9 +16,11 @@ performs.
 - **Two tables of the store's own**, which belong to no schema and `tablesDiff` leaves out:
   `lanes_migrations`, the migrations run with the hash of each one's text (`migrationSteps`, which
   refuses a start when a migration that ran has changed), and `lanes_ids`, the store's one source of ids.
-- **Ids.** `lanes_ids` holds one row: the first id no call was given. `take` moves it past a
-  block in a transaction of its own, which commits before any id of the block is given, so no
-  block is given twice in any life of a file. A database in memory begins it where `seed` says.
+- **Ids.** `lanes_ids` holds the first id no call was given, in its row keyed `0`. `take` moves
+  it past a block in a transaction of its own, which commits before any id of the block is given,
+  so no block is given twice in any life of a file. A database in memory begins it where `seed`
+  says. Its row keyed `1` numbers the boots of the file (`boot`), each one's above the last and at
+  least the clock's milliseconds when it began.
 - **The tables.** `catalogQuery` reads each table's columns, in order, with their types, whether
   they may be `NULL`, and their places in the primary key. `tablesDiff` compares them with the
   tables a program declares, as PostgreSQL's are compared (`Postgres.Sql.tablesDiff`): columns
@@ -163,6 +165,21 @@ there, or when the ids would pass `Int64.maxValue`. -/
         pure row.next.toInt.toNat
       else DbM.abort "the source of ids was not moved"
     else DbM.abort "the source of ids is spent"
+
+/-- Number a boot of the file that begins at `now_ms`: the row keyed `1` holds the last boot's
+number, and this one's is the greater of the next and `now_ms`, stored and answered. Each boot of a
+file is numbered above every earlier one's, and, while the clock goes forward, above every boot
+that began before it, of a file deleted or put back, or of a store in memory, whose live versions
+begin at the clock (`HeardRing.base`). It aborts when the number would pass `Int64.maxValue`. -/
+@[no_expose] def boot (now_ms : Nat) : TxnM IdsDb String Nat := do
+  let last ← match ← ids.get 1 with
+    | none => pure 0
+    | some row => pure row.next.toInt.toNat
+  let this := max (last + 1) now_ms
+  if this ≤ Int64.maxValue.toInt.toNat then
+    discard <| ids.upsert { id := 1, next := Int64.ofNat this }
+    pure this
+  else DbM.abort "the number of boots is spent"
 
 /-! ## The tables -/
 

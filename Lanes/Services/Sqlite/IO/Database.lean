@@ -192,6 +192,9 @@ private def publish (db : Database) (liveTables : List String) (changes : List C
   let didAnnounce ← db.live.modifyGet fun r => r.record db.cfg.heard_max filtered
   if didAnnounce then db.listeners.wake
 
+/-- Where this boot's live versions begin (`HeardRing.base`), drawn by `prepareSchema`. -/
+def liveBase (db : Database) : BaseIO Nat := return (← db.live.get).base
+
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/
 def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : BaseIO Nat :=
@@ -279,9 +282,9 @@ private def runDbM {eff : Effect} {S E α : Type} [DbState S] (db : Database) (q
 /-- The version is read before `BEGIN DEFERRED`, so the snapshot is at least it. -/
 private def watchQuery {S E α : Type} [DbState S] (db : Database) (moment : Moment) (q : QueryM S E α)
     (liveTables : List String) (kind : String) : Async (Outcome E (α × Version × List Span)) := do
-  let ver := (← db.live.get).commits
+  let ring ← db.live.get
   return liveChecked liveTables <|
-    (← db.runDbM true moment q kind []).map fun (a, spans) => (a, Version.ofCount ver, spans)
+    (← db.runDbM true moment q kind []).map fun (a, spans) => (a, ring.version ring.commits, spans)
 
 /-- Each statement of `sqls`, stopping at the first error. -/
 private def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) : IO (List String) := do
@@ -349,7 +352,10 @@ def checkTables (s : Session) (schema : Schema) (allowExtraColumns : Bool := fal
   | .error message _ => return [s!"the catalog: {message}"]
 
 /-- Run pending migrations, verify `schema` (tables, indexes, foreign keys, collations, options),
-and seed `lanes_ids`. Returns `[]` on success or the list of startup problems. -/
+seed `lanes_ids`, and number this boot there (`Store.boot`), which begins its live versions
+(`HeardRing.base`): past those of every earlier boot on the file, and at least the clock's
+milliseconds (for a database in memory, the clock's milliseconds). Returns
+`[]` on success or the list of startup problems. -/
 def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
   let prepared ← db.onConnection fun s => do
     let errors ← db.prepareTables s schema
@@ -358,7 +364,18 @@ def prepareSchema (db : Database) (schema : Schema) : Async (List String) := do
   let problems := prepared.getD ["no connection was free to prepare the tables"]
   unless problems.isEmpty do return problems
   match ← db.runNoIdsTxn (Store.seed db.first) with
-  | .ok () => return []
+  | .ok () =>
+    -- A database in memory ends with its process, and its ids begin at random: its boot is the
+    -- clock's milliseconds, as the store in memory's is.
+    let now_ms ← Lanes.Clock.wallMs
+    let boot ← if memory db.path then pure (.ok now_ms) else db.runNoIdsTxn (Store.boot now_ms)
+    match boot with
+    | .ok boot =>
+      db.live.modify fun r => { r with base := boot * HeardRing.span }
+      return []
+    | .aborted why => return [s!"the boot could not be numbered: {why}"]
+    | .failed why => return [s!"the boot could not be numbered: {why.describe}"]
+    | .unknown why => return [s!"the boot could not be numbered: {why}"]
   | .aborted _ | .failed _ | .unknown _ => return ["the source of ids could not be made"]
 
 /-- Close the database's connection pool and active live listeners so idle handles are released and

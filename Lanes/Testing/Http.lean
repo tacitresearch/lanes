@@ -254,7 +254,9 @@ universe v
 /-- The requests of `requests` that `Loopback`, sent them in order from `lb`, and the server on
 `port`, sent them in order, answer apart: by status, body, or a header `kept` names. Each is
 given with its index and both responses. The connection adds `X-Content-Type-Options` to every
-response (`Conn.nosniff`), so it is not kept by default. -/
+response (`Conn.nosniff`), so it is not kept by default. `Loopback` numbers live versions from
+zero: a store in memory compared with it is made with `liveBase := some 0`
+(`Db.Memory.Database.new`), else `lanes-version` and the pages' `data-lanes-version` differ. -/
 def parity {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
     (lb : Loopback S E Cmd C A) (port : UInt16) (requests : List Request)
     (kept : List String := ["content-type", "location", "allow", "lanes-version",
