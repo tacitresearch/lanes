@@ -335,14 +335,14 @@ Commands (the top-level write transactions):
   ```
 
 ## 5. The propositions those statements name
-- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one.
+- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. Every other command, the sign-in's claim among them, is made as no one.
   ```lean
   fun {R} x x_1 ↦
     match R, x, x_1 with
     | .(Shelf.Begun), Shelf.ShelfCmd.begin who, m => who = m
     | .(Shelf.Seen), Shelf.ShelfCmd.seen who file head, m => who = m
     | .(Shelf.Deleted), Shelf.ShelfCmd.delete who file, m => who = m
-    | .(Bool), Shelf.ShelfCmd.claimOAuthState state expires_ms, x => False
+    | R, x, x_2 => False
   ```
 - `Shelf.ShelfCmd.OnlyAs`: `c` is made as no one but `who`: a `begin`, `seen` or `delete` names `who`, and the sign-in's claim, made as no one, holds of every member.
   ```lean
