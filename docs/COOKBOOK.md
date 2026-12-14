@@ -198,10 +198,12 @@ def home (request : Http.Request) : Http.ReadHandlerM AppDb AppError Http.Respon
 def increment (request : Http.Request) : Http.HandlerM AppDb AppError Cmd Http.Response := do
   match ← Http.HandlerM.cmd Cmd.increment with
   | .ok c =>
-    if request.isHtmx then return Http.Response.view request Page (CounterView c.value)
+    if request.isHtmx then return Http.Response.view request regionPage (CounterView c.value)
     else return Http.Response.redirectFor request Routes.home ()
   | .error (.atLimit count _) =>
-    return Http.Response.view request Page (CounterView count) 422
+    return Http.Response.view request regionPage (CounterView count) 422
+where
+  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>
 
 def subRouter (origin : String) : Http.SubRouter AppDb AppError Cmd where
   name := "app"
@@ -240,6 +242,8 @@ def router (s : Settings) : Http.Router AppDb AppError Cmd :=
 - Handlers receive one record (`r.captures`, `r.params`, `r.me`, `r.env`, `r.csrf`, `r.request`).
 - Store faults (`503`/`504`), `405 Method Not Allowed`, CSRF refusals (`403`), and security
   headers are handled by the router; do not re-implement them in handlers.
+- Parse and validate HTML forms with `Form.run` (and `Form.fieldError` for `422` field errors; see
+  `docs/FORMS.md` and `examples/chat/Chat/Web.lean`).
 
 ---
 
@@ -309,7 +313,9 @@ def writes (config : Config) : App.Writes AppDb AppError Cmd where
 ```
 
 Pair each pure worker with its IO call in `Serve.lean` (`App.Config`); `App.Config` checks the
-pairing against `writes` by `rfl`.
+pairing against `writes` by `rfl`. Derive outbound idempotency keys from `Db.Jobs.Run.key` (proved
+injective), and deduplicate incoming write requests with `Db.IdempotencyKeys.once` (`examples/payments`,
+`examples/rookery`).
 
 ---
 
@@ -348,9 +354,10 @@ def checkRouter : IO (List (String × Bool)) := do
 - Build requests from typed routes (`Route.request`, `Route.formRequest`, `Request.fromHtmx`) so
   renaming a route updates tests with it.
 - Inspect HTML structurally with `Testing.page` (`Page.byId`, `Page.formFor?`, `Page.elements`,
-  `Page.missingTargets`) instead of substring checks on raw HTML.
+  `Element.field?`, `Page.missingTargets`) instead of substring checks on raw HTML.
 - For live HTTP tests against a running server, use `Testing.Browser` (`Browser.send`,
-  `Browser.submit`), `Testing.parity`, and `Testing.waitFor` (`Lanes.Testing`).
+  `Browser.submit`), `Testing.parity`, and `Testing.waitFor` (`Lanes.Testing`); for PostgreSQL
+  tests, wrap with `Postgres.Testing.withReset`.
 
 ---
 
@@ -407,7 +414,7 @@ theorem router_enforces_csrf (origin : String) (req : Http.Request)
   simp only [List.mem_singleton] at hsub; subst hsub
   rw [Http.Router.normalizeReq_strict (router origin) req] at hm ⊢
   exact .inr (Http.SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (by simp [subRouter, Http.AuthScheme.checkCsrf, Http.AuthScheme.extract, Http.defaultCheckCsrf, hbad]))
+    (Http.AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
 ```
 
 For protected routes (`.required`), use `Http.Router.forall_protected_routes` (see
