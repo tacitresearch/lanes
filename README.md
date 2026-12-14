@@ -78,26 +78,7 @@ lake exe lanesReach --app . --receipt --write
 
 ## What it looks like
 
-**1. Fail-closed routes:** `Http.Endpoint.read` cannot write the database by type, `Http.Access`
-has no default (every route explicitly chooses `.required`, `.optional`, or `.anon`), handlers
-receive one typed record (`r.me`, `r.captures`, `r.params`, `r.env`), and the router handles auth,
-CSRF, `405`, and store faults (`503`/`504`):
-
-```lean
-def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
-  name := "api"
-  prefixSegs := ["api"]
-  auth := bearerAuth origin
-  defaultPolicy := some .api
-  endpoints := [
-    Http.Endpoint.read "get-profile" Routes.profile .required fun r => do
-      match ← Http.HandlerM.query (loadProfile r.me.user r.captures) with
-      | .ok p    => return Http.Response.ofJson p
-      | .error _ => return Http.Response.jsonError "no such profile" 404,
-    Http.Endpoint.write "create-post" Routes.createPost .required fun r => ... ]
-```
-
-**2. Pure transaction → millisecond counterexample → proof (`examples/counter`):**
+**1. Pure transaction → millisecond counterexample → proof (`examples/counter`):**
 
 ```lean
 def increment (limit : Limit) : TxnM CounterDb CounterError Count := do
@@ -134,6 +115,25 @@ theorem within_always (config : Config) : (writes config).Always (Within config.
 
 An invariant alone only says what never happens, so `Counter.increment_adds_one` also proves what
 the command does when it commits: below the limit it stores `count + 1` and changes no other row.
+
+**2. Fail-closed routes:** `Http.Endpoint.read` cannot write the database by type, `Http.Access`
+has no default (every route explicitly chooses `.required`, `.optional`, or `.anon`), handlers
+receive one typed record (`r.me`, `r.captures`, `r.params`, `r.env`), and the router handles auth,
+CSRF, `405`, and store faults (`503`/`504`):
+
+```lean
+def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
+  name := "api"
+  prefixSegs := ["api"]
+  auth := bearerAuth origin
+  defaultPolicy := some .api
+  endpoints := [
+    Http.Endpoint.read "get-profile" Routes.profile .required fun r => do
+      match ← Http.HandlerM.query (loadProfile r.me.user r.captures) with
+      | .ok p    => return Http.Response.ofJson p
+      | .error _ => return Http.Response.jsonError "no such profile" 404,
+    Http.Endpoint.write "create-post" Routes.createPost .required fun r => ... ]
+```
 
 ---
 
