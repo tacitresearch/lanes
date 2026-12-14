@@ -16,8 +16,8 @@ example : (Service.model checked).toSpec.Invariant fun s => Valid config s.db :=
 /-- The theorems are of the live runs the tests check: `Chat.valid_live`, and of every application
 served live, `Service.Live.recorded`. -/
 example (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
-    (Service.Live.model (room config testOrigin asks windows instances faults live)).toSpec.Invariant fun s =>
-      Valid config s.base.db ∧ Service.Live.Recorded (room config testOrigin asks windows instances faults live) s :=
+    (Service.Live.model (room config testOrigin Ask.request asks windows instances faults live)).toSpec.Invariant fun s =>
+      Valid config s.base.db ∧ Service.Live.Recorded (room config testOrigin Ask.request asks windows instances faults live) s :=
   fun s hs => ⟨(valid_live config testOrigin _ rfl (fun _ => ⟨_, _, _, rfl⟩)) s hs, Service.Live.recorded _ s hs⟩
 
 end Chat.ServiceTests

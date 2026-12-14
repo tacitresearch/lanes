@@ -1,5 +1,4 @@
 import Lanes.Check
-import Lanes.Testing.Route
 import Chat.Web
 
 /-! The room as `Check.Service.model` runs it, each task a request through its router, and the
@@ -26,18 +25,11 @@ inductive Ask where
   | watch (window : Nat)
   deriving DecidableEq, Hashable, Repr
 
-/-- The request a window sends from `origin`: a say is the form posted without htmx. -/
-def Ask.request (origin : String) : Ask → Http.Request
-  | .say text => Web.Routes.say.request () ()
-      [("origin", origin), ("content-type", "application/x-www-form-urlencoded")]
-      (Http.encodeForm [("line", text)]).toUTF8
-  | .watch _ => Web.Routes.home.request () ()
-
-/-- The room as `Check.Service.model` runs it: each ask a request through `Web.router`, answered
-with the response's status. -/
-def service (config : Config) (origin : String) (asks : List Ask) (faults : Service.Faults := {}) :
-    Service.Closed Ask ChatDb ChatError Nat where
-  task ask := route config origin (·.status) (ask.request origin)
+/-- The room as `Check.Service.model` runs it: each ask the request `request` makes of it, through
+`Web.router`, answered with the response's status. -/
+def service (config : Config) (origin : String) (request : Ask → Http.Request) (asks : List Ask)
+    (faults : Service.Faults := {}) : Service.Closed Ask ChatDb ChatError Nat where
+  task ask := route config origin (·.status) (request ask)
   db := ChatDb.empty
   todo := asks
   faults
@@ -106,10 +98,10 @@ open Lanes.Check.Service (Live.Served Live.Faults)
 def keys : Auth.Keys := .of (Hmac.Key.of "the chat's model key, thirty-two bytes or more of it".toUTF8)
 
 /-- The room with windows that show its lines live, each on an instance. -/
-def room (config : Config) (origin : String) (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
+def room (config : Config) (origin : String) (request : Ask → Http.Request) (asks : List Ask) (windows instances : Nat) (faults : Service.Faults) (live : Service.Live.Faults) :
     Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Response Unit Empty where
   app :=
-    { task := fun ask => route config origin id (ask.request origin) (some keys)
+    { task := fun ask => route config origin id (request ask) (some keys)
       keep := fun ask => ask matches .say _
       db := ChatDb.empty
       raw := some ChatDb.toSqlState

@@ -15,10 +15,17 @@ def config : Config := { kept := ⟨2, by decide⟩ }
 /-- The origin the tests' server is configured with and their requests come from. -/
 def testOrigin : String := "http://127.0.0.1:8080"
 
+/-- The request a window sends: a say is the form posted without htmx from `testOrigin`. -/
+def Ask.request : Ask → Http.Request
+  | .say text => Web.Routes.say.request () ()
+      [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
+      (Http.encodeForm [("line", text)]).toUTF8
+  | .watch _ => Web.Routes.home.request () ()
+
 /-- What the model check runs: two lines and one on two lines said, and a read of the page, with
 a crash and a store call failed and one not answered. -/
 def checked : Service.Closed Ask ChatDb ChatError Nat :=
-  service config testOrigin [.say "hi", .say "yo", .say twoLines, .watch 0]
+  service config testOrigin Ask.request [.say "hi", .say "yo", .say twoLines, .watch 0]
     { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
 /-- The model check of `checked` against `properties`. -/
@@ -32,7 +39,7 @@ def modelCheck : Lanes.Testing.Result :=
 past the two the room keeps, without faults to multiply their steps. -/
 def refused : Lanes.Testing.Result :=
   let report := Check.search
-    (Service.model (service config testOrigin
+    (Service.model (service config testOrigin Ask.request
       [.say "hi", .say twoLines, .say tooLong, .say "yo", .say "hey"]))
     (refusals config) { states_max := 250000 } Service.Label.kind
   .check "chat in the service model: a line that is not valid is refused with the form's errors, and a full room deletes its oldest"
@@ -64,14 +71,14 @@ def searches : List Find.Search :=
 /-! ## The windows' live lines -/
 
 /-- Two says and a window, with a crash and store calls failed and not answered. -/
-def twoSays := room config testOrigin [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}
+def twoSays := room config testOrigin Ask.request [.say "hi", .say "yo"] 1 1 { crashes := 1, storeFails := 1, storeUnknowns := 1 } {}
 
 /-- A say and a window, with its stream cut, its instance started again, an announcement lost
 and one dropped, and a re-check. -/
-def told := room config testOrigin [.say "hi"] 1 1 {} { cuts := 1, restarts := 1, losses := 1, drops := 1, rechecks := 1 }
+def told := room config testOrigin Ask.request [.say "hi"] 1 1 {} { cuts := 1, restarts := 1, losses := 1, drops := 1, rechecks := 1 }
 
 /-- A say and two windows, each on an instance of its own, one of which starts again. -/
-def across := room config testOrigin [.say "hi"] 2 2 {} { restarts := 1 }
+def across := room config testOrigin Ask.request [.say "hi"] 2 2 {} { restarts := 1 }
 
 def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=
@@ -110,9 +117,9 @@ def liveResults : List Lanes.Testing.Result :=
     [ .sometimes "a line said is shown by the windows of both instances" fun s =>
         showsAt s 0 "hi" 1 && showsAt s 1 "hi" 1 && s.faults.restarts == 0 ]
   -- No drop: an announcement dropped is told only by a re-check, which no fair run owes.
-  let fair := room config testOrigin [.say "hi"] 1 1 { crashes := 1, storeUnknowns := 1 } { cuts := 1, restarts := 1, losses := 1 }
+  let fair := room config testOrigin Ask.request [.say "hi"] 1 1 { crashes := 1, storeUnknowns := 1 } { cuts := 1, restarts := 1, losses := 1 }
   let live := Check.live (Service.Live.model fair) (Service.Live.fairness fair) [Service.Live.catchesUp fair 0]
-  let silent := room config testOrigin [.say "hi"] 1 1 {} { drops := 1 }
+  let silent := room config testOrigin Ask.request [.say "hi"] 1 1 {} { drops := 1 }
   let starved := Check.live (Service.Live.model silent) (Service.Live.fairness silent)
     [Service.Live.catchesUp silent 0]
   [ .check "chat's live lines in the service model: a window shows the room at the version shown, with a crash and store calls failed and not answered"
