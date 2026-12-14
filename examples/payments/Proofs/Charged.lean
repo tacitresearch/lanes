@@ -3,27 +3,26 @@ import Shop.Jobs
 import Proofs.Stripe
 import Proofs.Invariants
 
-/-! Every command of the shop keeps each charge row under its order and each order with its charge, and keeps every job of the charges table. -/
+/-! Every command of the shop keeps `ShopInv` (each charge row under its order, each order with
+its charge) and every job of the charges table. -/
 
 namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.DbM Lanes.Db.Jobs
 
 instance : charges.payload.Lawful := inferInstanceAs (Payload.json (W := Charge)).Lawful
-instance : placed.payload.Lawful := inferInstanceAs Payload.bool.Lawful
-
-/-- Combined database invariant: every charge row is keyed by its own order id and runs once,
-every placed order has its corresponding charge row, and every order row is keyed by its own id. -/
-def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db ∧ OrdersKeyed db
+instance : placed.payload.Lawful := inferInstanceAs (Payload.json (W := Placed)).Lawful
 
 /-- A charge job for `(run, work)` is present in `db.charges` and decodes cleanly. -/
 def HasCharge (run : Jobs.Run) (work : Charge) (db : ShopDb) : Prop :=
   ∃ r j, db.charges.get run.job = some r ∧ charges.decodeJobRow r = some j ∧
     j.id = run.job ∧ j.work = work ∧ j.runs = run.number
 
+/-- Every state is `PaidMonotonic` to itself. -/
 theorem paidMonotonic_refl (db : ShopDb) : PaidMonotonic db db :=
   fun _ o hget hpaid => ⟨o, hget, hpaid, rfl⟩
 
+/-- `PaidMonotonic` composes. -/
 theorem paidMonotonic_trans {a b c : ShopDb}
     (hab : PaidMonotonic a b) (hbc : PaidMonotonic b c) : PaidMonotonic a c := by
   intro id o hget hpaid
@@ -31,8 +30,9 @@ theorem paidMonotonic_trans {a b c : ShopDb}
   obtain ⟨o₂, hget₂, hpaid₂, hamt₂⟩ := hbc id o₁ hget₁ hpaid₁
   exact ⟨o₂, hget₂, hpaid₂, hamt₂.trans hamt₁⟩
 
+/-- Under `AllKeyed`, every charge row is stored under its own id. -/
 theorem idWell_of_allKeyed {db : ShopDb} (hK : AllKeyed db) : Queue.IdWell charges db :=
-  fun id raw h => (hK id raw (by simpa [charges_ref] using h)).1
+  fun id raw h => (allKeyed_iff.mp hK id raw (by simpa [charges_ref] using h)).1
 
 private def StepPost (db db' : ShopDb) : Prop :=
   ShopInv db' ∧
@@ -51,9 +51,10 @@ private theorem replace_orders_stepPost {db : ShopDb} {k : OrderId} {o o' : Orde
     (hpaid : o.status = .paid → o'.status = .paid ∧ o'.amount = o.amount) :
     (ShopDb.ordersRef.replace_ (E := ShopError) o').wp (fun _ db' => StepPost db db') m db := by
   obtain ⟨hK, hC, hO⟩ := hInv
+  have hC := charged_iff.mp hC
   have hO := ordersKeyed_iff.mp hO
   db_wp
-  refine ⟨⟨hK, ?_, ordersKeyed_iff.mpr ?_⟩, fun _ _ h => h, ?_⟩
+  refine ⟨⟨hK, charged_iff.mpr ?_, ordersKeyed_iff.mpr ?_⟩, fun _ _ h => h, ?_⟩
   · intro id ox hg
     rw [TableMap.get_update_snd] at hg
     by_cases hkeq : id = o'.id
@@ -107,7 +108,9 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
     (m : Moment) (db : ShopDb)
     (hInv : ShopInv db) :
     (addOrder now_ms order amount).wp (fun _ db' => StepPost db db') m db := by
-  obtain ⟨hK, hC, hO₀⟩ := hInv
+  obtain ⟨hK₀, hC₀, hO₀⟩ := hInv
+  have hK := allKeyed_iff.mp hK₀
+  have hC := charged_iff.mp hC₀
   have hO := ordersKeyed_iff.mp hO₀
   unfold addOrder
   db_wp
@@ -115,7 +118,7 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
   | some _ =>
     simp only [TableMap.insert_of_get_some hget, Bool.false_eq_true, false_implies,
       not_false_eq_true, true_implies, true_and]
-    exact stepPost_refl ⟨hK, hC, hO₀⟩
+    exact stepPost_refl ⟨hK₀, hC₀, hO₀⟩
   | none =>
     simp only [TableMap.insert_of_get_none hget, true_implies, not_true_eq_false, false_implies,
       and_true]
@@ -127,7 +130,7 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
       cases hg : db.charges.get order.val with
       | none => rfl
       | some _ => simp [TableMap.contains, hg] at hcon
-    refine ⟨⟨?_, ?_, ordersKeyed_iff.mpr ?_⟩, ?_, ?_⟩
+    refine ⟨⟨allKeyed_iff.mpr ?_, charged_iff.mpr ?_, ordersKeyed_iff.mpr ?_⟩, ?_, ?_⟩
     · intro id r hg
       rw [TableMap.get_upsert] at hg
       by_cases heq : id = order.val
@@ -169,14 +172,12 @@ private theorem placeOrder_preserves_all (key : IdempotencyKeys.Key) (order : Or
     (m : Moment) (db : ShopDb) (hInv : ShopInv db) :
     (placeOrder key order amount).wp (fun _ db' => StepPost db db') m db := by
   unfold placeOrder
-  rw [DbM.bind_eq, DbM.wp_bind]
   refine placed.wp_once key.val (placeHash order amount) _ (ShopError.keyPayloadMismatch key) _ m db
-    (fun _ _ _ _ _ => by simp only [DbM.pure_eq, DbM.wp_pure]; exact stepPost_refl hInv) ?_
+    (fun _ _ _ _ _ => stepPost_refl hInv) ?_
   intro _
   rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs]
   refine DbM.wp_mono (addOrder_preserves_all (Int64.ofNat m.now_ms) order amount m db hInv) ?_
   intro _ db₁ hpost _ _ _
-  simp only [placed_ref, DbM.pure_eq, DbM.wp_pure]
   exact hpost
 
 private theorem settle_some {o o' : Order} {amount : Amount} {status : Stripe.Status}
@@ -214,8 +215,12 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
     | some o' =>
       dsimp only
       obtain ⟨hid, hnotpaid⟩ := settle_some hset
-      exact replace_orders_stepPost hInv hget (hid.trans (ordersKeyed_iff.mp hInv.2.2 _ _ hget))
-        (fun hp => absurd hp hnotpaid)
+      rw [DbM.bind_eq, DbM.wp_bind]
+      refine DbM.wp_mono (replace_orders_stepPost (m := m) hInv hget
+        (hid.trans (ordersKeyed_iff.mp hInv.2.2 _ _ hget)) (fun hp => absurd hp hnotpaid)) ?_
+      intro _ _ h
+      rw [DbM.pure_eq, DbM.wp_pure]
+      exact h
 
 /-- **Every router or CLI command of the shop keeps its invariant, every charge, and paid orders.** -/
 private theorem cmd_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
@@ -230,6 +235,8 @@ orders. -/
 private theorem reworked_stepPost {db : ShopDb} {t' : TableMap Int64 JobRow} (hInv : ShopInv db)
     (h : charges.Reworked db.charges t') : StepPost db { db with charges := t' } := by
   obtain ⟨hK, hC, hO⟩ := hInv
+  have hK := allKeyed_iff.mp hK
+  have hC := charged_iff.mp hC
   obtain ⟨id, raw, r', hget, hrid, rfl, hrel⟩ := h
   have hfwd : ∀ j, charges.decodeJobRow raw = some j →
       ∃ j', charges.decodeJobRow r' = some j' ∧ j.Same j' := by
@@ -248,7 +255,7 @@ private theorem reworked_stepPost {db : ShopDb} {t' : TableMap Int64 JobRow} (hI
     intro k
     rw [TableMap.get_update_snd]
     by_cases hk : k = id <;> simp [hk, hget]
-  refine ⟨⟨fun k r hg => ?_, fun k o hg => ?_, hO⟩,
+  refine ⟨⟨allKeyed_iff.mpr fun k r hg => ?_, charged_iff.mpr fun k o hg => ?_, hO⟩,
     fun run work ⟨r₀, j₀, hg, hdec, hid, hwork, hruns⟩ => ?_, fun k o hg hp => ⟨o, hg, hp, rfl⟩⟩
   · change (db.charges.update id fun _ => r').2.get k = some r at hg
     rw [hgetu] at hg
@@ -322,9 +329,12 @@ theorem cmdHandler_stepPreserves_paid :
   fun cmd m db hInv =>
     DbM.wp_mono (cmd_preserves_all cmd m db hInv) fun _ _ h => h.2.2
 
-theorem shopInv_empty : ShopInv ShopDb.empty :=
-  ⟨fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
-   fun _ _ h => by simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
+/-- **The first state keeps the invariant**: no order, no charge. -/
+theorem first_keeps : ShopInv ShopDb.empty :=
+  ⟨allKeyed_iff.mpr fun _ _ h => by
+     simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
+   charged_iff.mpr fun _ _ h => by
+     simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h,
    ordersKeyed_iff.mpr fun _ _ h => by
      simp [ShopDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h⟩
 
@@ -337,7 +347,7 @@ theorem has_iff {db : ShopDb} (hK : AllKeyed db) (run : Jobs.Run) (work : Charge
   simp only [Queue.Has, HasCharge, charges_ref]
   constructor
   · rintro ⟨raw, j, hget, hdec, hid, hwork, -, honce⟩
-    have hev := ((hK _ raw hget).2 j hdec).1.2
+    have hev := ((allKeyed_iff.mp hK _ raw hget).2 j hdec).1.2
     exact ⟨raw, j, hget, hdec, hid, hwork, honce (by rw [hev]; decide)⟩
   · rintro ⟨raw, j, hget, hdec, hid, hwork, hruns⟩
     exact ⟨raw, j, hget, hdec, hid, hwork, by rw [hruns]; exact Int64.le_refl _, fun _ => hruns⟩

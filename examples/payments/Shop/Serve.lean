@@ -4,8 +4,9 @@ import Shop.Web
 /-!
 How the shop runs: its `App.Config` made from what the environment set (`app`, pure), its
 charge worker bound to Stripe (`workers`), and its one-shot commands (`cli`). `App.run` serves
-it, as a worker-only replica too (`--worker-only`). This file decides nothing: `stripePerform`
-reads the clock and performs what `Config.send` says.
+it, as a worker-only replica too (`--worker-only`). It decides no policy: `stripePerform` reads
+the clock and performs what `Config.send` says, and `cli` parses its arguments at the edge, as a
+route does, then prints what `Web.Said` says.
 -/
 
 namespace Shop.Serve
@@ -22,8 +23,7 @@ def stripeExchange (a : Stripe.Account) (key : String) (c : Stripe.Create)
 def stripePerform (config : Config) (a : Stripe.Account) (http : Client.Config := {}) :
     Db.Lease.Call Charge → Nat → Async (Rpc.Reply Stripe.Answer) :=
   fun call deadline_ms => do
-    let now ← Std.Time.Timestamp.now
-    match config.send call now.toMillisecondsSinceUnixEpoch.toInt.toNat with
+    match config.send call (← Lanes.Clock.wallMs) with
     | .send key create =>
       let answer ← stripeExchange a key create
         { http with timeout_ms := min http.timeout_ms deadline_ms }
@@ -37,7 +37,8 @@ def workers (config : Config) (stripe : Stripe.Account) (http : Client.Config :=
   [{ worker := Shop.chargeWorker config, call := stripePerform config stripe http }]
 
 /-- Prints what the shop says of a store call's outcome (`Web.Said`, the table the HTTP routes
-answer by), and exits `0` when it is done or read. -/
+answer by), and exits `0` when it is done or read: `placed`, an order's status, or a webhook's
+reply as its JSON. -/
 private def printOutcome {α : Type} (out : String → IO Unit) (say : α → Web.Said) :
     Db.Outcome ShopError α → IO UInt32
   | .ok a => said (say a)
@@ -46,14 +47,16 @@ private def printOutcome {α : Type} (out : String → IO Unit) (say : α → We
   | .unknown _ => out "outcome unknown" *> pure 1
 where
   said : Web.Said → IO UInt32
-    | .ok reply => out (TagName.tagName reply) *> pure 0
+    | .placed _ => out "placed" *> pure 0
+    | .read status => out (TagName.tagName status) *> pure 0
+    | .took reply => out (toJson reply).compress *> pure 0
     | .refused _ text => out text *> pure 1
 
 /-- The shop's one-shot commands, `shop cli (status <order> | place <key> <order> <amount>)`,
 on a sealed store handle: only read-only queries and `Shop.Cmd` commands, which keep `ShopInv`
 (`Shop.cmd_preserves`). Each prints what the HTTP route answers and exits as `printOutcome`
 says, or `2` on arguments it does not take. -/
-def cli (out : String → IO Unit := IO.println) (client : App.StoreHandle ShopDb ShopError Cmd) :
+def cli (out : String → IO Unit) (client : App.StoreHandle ShopDb ShopError Cmd) :
     IO UInt32 :=
   match client.args with
   | ["status", rawOrder] =>
@@ -61,13 +64,13 @@ def cli (out : String → IO Unit := IO.println) (client : App.StoreHandle ShopD
     -- `GET /orders/<order>` with it.
     match (Http.Path.parseInt64? rawOrder).bind OrderId.of? with
     | some order =>
-      client.query ((statusQuery order).mapError nofun) >>= printOutcome out Web.Said.status
+      client.query ((statusQuery order).mapError nofun) >>= printOutcome out Web.Said.order
     | none => out "usage: shop cli status <order>, the order not negative" *> pure 2
   | ["place", rawKey, rawOrder, rawAmount] =>
     match IdempotencyKeys.Key.parse rawKey, (Http.Path.parseInt64? rawOrder).bind OrderId.of?,
         (Http.Path.parseInt64? rawAmount).bind Amount.of? with
     | .ok key, some order, some amount =>
-      client.command (.place key order amount) >>= printOutcome out Web.Said.placed
+      client.command (.place key order amount) >>= printOutcome out (Web.Said.place order)
     | .error why, _, _ => out why.message *> pure 2
     | _, _, _ =>
       out "usage: shop cli place <key> <order> <amount>, the order not negative and the amount above zero"

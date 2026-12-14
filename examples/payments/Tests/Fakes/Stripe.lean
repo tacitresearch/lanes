@@ -107,7 +107,7 @@ def serve (secret : Secret) (s : State) (r : Request) : State × Option Response
   else if r.method != .post || r.path != Stripe.path then
     (s, some (failure 404 "invalid_request_error" "resource_missing"))
   else
-    let key := r.header? keyHeader
+    let key := r.header? "idempotency-key"
     let s := { s with keys := s.keys ++ [key.getD ""] }
     if s.refusing > 0 then
       ({ s with refusing := s.refusing - 1 }, some (failure 429 "invalid_request_error" "rate_limit"))
@@ -146,7 +146,7 @@ def Fake.start (secret : Secret := ⟨"sk_test_fake"⟩) (hold_ms : Nat := 5000)
   let state ← IO.mkRef ({} : State)
   let (server, port) ← Lanes.Testing.serve (hold_ms := hold_ms) fun i =>
     state.modifyGet fun s => let (s, answer) := serve secret s i.request; (answer, s)
-  return { server, state, account := { secret, host := "127.0.0.1", port, scheme := .http } }
+  return { server, state, account := { secret, origin := { host := "127.0.0.1", port, scheme := .http } } }
 
 /-- The payments the fake made, in order. -/
 def Fake.intents (f : Fake) : IO (List Intent) := return (← f.state.get).intents

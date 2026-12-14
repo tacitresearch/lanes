@@ -28,8 +28,8 @@ globs = ["Tests.+"]
 name = "shop"
 root = "Main"
 
-# `lake test`: the model checks, then the proofs built, then the shop over HTTP, its CLI and a
-# worker-only replica, and on PostgreSQL beside a fake Stripe when one is given.
+# `lake test`: the proofs built, then the shop over HTTP, its CLI and a worker-only replica, and on
+# PostgreSQL beside a fake Stripe when one is given, then the model checks.
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"

@@ -13,13 +13,13 @@ open Lanes Lanes.Db Lanes.Db.Jobs
 /-- A payment made, in whatever status, is the charge done: what it comes to, a webhook tells.
 A refusal is a repeat while the first is being handled: try again, as after a `429` and an
 answer that leaves the payment uncertain. Any other rejection no attempt will mend. The note of
-all but a payment made is the status and Stripe's code. -/
+all but a payment made is the status and Stripe's code (`Stripe.note`). -/
 def classify : Stripe.Answer → Verdict
   | .made _ _ => .ok
-  | .refused status code => .retry s!"{status} {code}"
+  | .refused status code => .retry (Stripe.note status code)
   | .rejected status code =>
-    if status = 429 then .retry s!"{status} {code}" else .fatal s!"{status} {code}"
-  | .uncertain status code => .retry s!"{status} {code}"
+    if status = 429 then .retry (Stripe.note status code) else .fatal (Stripe.note status code)
+  | .uncertain status code => .retry (Stripe.note status code)
 
 /-- The charge worker's lease: the outbox's tuning, how long an attempt waits, and `classify`. -/
 def Config.lease (config : Config) : Lease.Config Stripe.Answer :=
@@ -37,6 +37,7 @@ def Config.create (config : Config) (c : Charge) : Stripe.Create :=
 /-- What an attempt of a charge does: sends the payment under a key, or answers without
 sending. -/
 inductive Send where
+  /-- Ask Stripe for the payment `create` under the idempotency key `key`. -/
   | send (key : String) (create : Stripe.Create)
   /-- No request is made, and the attempt is answered `answer`. -/
   | giveUp (answer : Stripe.Answer)
@@ -44,14 +45,14 @@ inductive Send where
 
 /-- The answer of an attempt not sent because Stripe may have forgotten its key: a rejection,
 which fails the charge at once (`classify`). -/
-def expired : Stripe.Answer := .rejected 400 "idempotency_key_expired"
+def expired : Stripe.Answer := .rejected 400 (some "idempotency_key_expired")
 
 /-- What an attempt of a charge does at `now_ms` by the worker's clock: within `key_ms` of when
 the order was placed it sends the payment under the run's idempotency key, and after that it
 gives up, since Stripe may have forgotten the key and would take a repeat for a new payment. -/
 def Config.send (config : Config) (call : Lease.Call Charge) (now_ms : Nat) : Send :=
   if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms then
-    .send (Stripe.jobKey config.name call.run) (config.create call.work)
+    .send (call.run.key config.name.toKeyName) (config.create call.work)
   else .giveUp expired
 
 /-- The charge a payment was made for, if this shop made it: by its metadata and its amount. -/

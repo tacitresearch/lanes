@@ -12,7 +12,7 @@ open Lanes Lanes.Http Shop Shop.Testing.Stripe
 the service model few, and two attempts under a short lease, which keep a run short. -/
 def config : Shop.Config :=
   { jobs := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
-    attempt_ms := 50, webhookSecret := ⟨"whsec_test"⟩ }
+    attempt_ms := 50, method := "pm_card_visa", webhookSecret := ⟨"whsec_test"⟩ }
 
 /-- `POST /orders` (`Web.Routes.placeOrder`) with the JSON `body`, under `key` if there is one:
 a body of any text, so that a test can send what the route refuses. -/
@@ -20,10 +20,15 @@ def placeRequest (key : Option String) (body : String) : Request :=
   Web.Routes.placeOrder.request () ()
     (("content-type", "application/json") :: (key.map ("idempotency-key", ·)).toList) body.toUTF8
 
+/-- The JSON body of an order of `order` for `amount`, as `Web.PlaceOrderBody` writes it. -/
+def orderBody (order amount : Int64) (horder : 0 ≤ order := by decide)
+    (hamount : 0 < amount := by decide) : String :=
+  (toJson (Web.PlaceOrderBody.mk ⟨order, horder⟩ ⟨amount, hamount⟩)).compress
+
 /-- `POST /orders` of `order` for `amount` under `key`. -/
 def place (key : String) (order amount : Int64) (horder : 0 ≤ order := by decide)
     (hamount : 0 < amount := by decide) : Request :=
-  placeRequest key (toJson (Web.PlaceOrderBody.mk ⟨order, horder⟩ ⟨amount, hamount⟩)).compress
+  placeRequest key (orderBody order amount horder hamount)
 
 /-- `GET /orders/<order>` (`Web.Routes.orderStatus`). The id is not checked, so a test can name
 one the route refuses: `Path.int64` prints it as the route's capture reads it. -/

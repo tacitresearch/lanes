@@ -38,7 +38,7 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
   intro s hs order
   obtain ⟨⟨hK, -⟩, -, hholds⟩ :=
     (Lease.calls_claimed (q := charges) (cfg := config.lease) ShopInv
-      shopInv_empty (idWell_of_allKeyed shopInv_empty.1)
+      first_keeps (idWell_of_allKeyed first_keeps.1)
       ((Outside.Idempotent.slotted _ _).read _)
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)
       (fun limit => workerHandler_preserves config (.claim limit))
@@ -54,9 +54,9 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
     obtain ⟨raw, j, hget, hdec, hid, hw, hruns⟩ := (has_iff hK run work).mp hhas
     obtain ⟨raw₀, j₀, hget₀, hdec₀, hid₀, hw₀, hruns₀⟩ := (has_iff hK run₀ slot₀.request).mp hhas₀
     have hjob : run.job = order.val := by
-      rw [← hwork, ← hw]; exact ((hK _ raw hget).2 j hdec).2.2.symm
+      rw [← hwork, ← hw]; exact ((allKeyed_iff.mp hK _ raw hget).2 j hdec).2.2.symm
     have hjob₀ : run₀.job = order.val := by
-      rw [← horder₀, ← hw₀]; exact ((hK _ raw₀ hget₀).2 j₀ hdec₀).2.2.symm
+      rw [← horder₀, ← hw₀]; exact ((allKeyed_iff.mp hK _ raw₀ hget₀).2 j₀ hdec₀).2.2.symm
     rw [hjob] at hget
     rw [hjob₀, hget, Option.some.injEq] at hget₀
     subst hget₀

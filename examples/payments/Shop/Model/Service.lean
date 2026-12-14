@@ -71,14 +71,13 @@ def paid (s : State F R) (order : OrderId := ⟨0, by decide⟩) : Bool :=
 
 end State
 
-/-- What the model check finds in every state: the lease's invariants, no order charged twice,
-every order with its charge job, and an order paid only by a payment that succeeded. -/
+/-- What the model check finds in every state: the shop's invariant (`shopInv`, the one
+`Shop.shopInv_always` proves), the lease's invariants, no order charged twice, and an order paid
+only by a payment that succeeded. -/
 def properties {F R : Type} : List (Check.Property (State F R)) :=
-  Lease.invariants State.view ++
+  shopInv.always (·.db) :: Lease.invariants State.view ++
   [ .always "no order is charged twice" fun s =>
       (State.orders s).all fun o => (s.outside.slots.filter (·.request.order == o.id)).length ≤ 1,
-    .always "every order has its charge job" fun s =>
-      (State.orders s).all fun o => (State.jobs s).any fun j => j.id == o.id.val && j.work.order == o.id,
     .always "an order paid has a payment that succeeded" fun s =>
       (State.orders s).all fun o => o.status != Status.paid || (State.resources s).any fun t =>
         t.params.order == o.id && t.state == .succeeded ]
