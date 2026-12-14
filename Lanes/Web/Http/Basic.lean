@@ -400,6 +400,19 @@ def html (body : String) (status : Nat := 200) : Response :=
 def json (body : String) (status : Nat := 200) : Response :=
   ofText "application/json" body status
 
+@[simp] theorem ofText_status (contentType body : String) (status : Nat) :
+    (ofText contentType body status).status = status := rfl
+@[simp] theorem ofText_body (contentType body : String) (status : Nat) :
+    (ofText contentType body status).body = body.toUTF8 := rfl
+@[simp] theorem ofText_headers (contentType body : String) (status : Nat) :
+    (ofText contentType body status).headers = [("content-type", contentType)] := rfl
+@[simp] theorem text_status (body : String) (status : Nat) : (text body status).status = status := rfl
+@[simp] theorem text_body (body : String) (status : Nat) : (text body status).body = body.toUTF8 := rfl
+@[simp] theorem html_status (body : String) (status : Nat) : (html body status).status = status := rfl
+@[simp] theorem html_body (body : String) (status : Nat) : (html body status).body = body.toUTF8 := rfl
+@[simp] theorem json_status (body : String) (status : Nat) : (json body status).status = status := rfl
+@[simp] theorem json_body (body : String) (status : Nat) : (json body status).body = body.toUTF8 := rfl
+
 /-- Serialize any `ToJson` value into a compact `application/json` response. -/
 def ofJson {α : Type} [ToJson α] (v : α) (status : Nat := 200) : Response :=
   json (toJson v).compress status

@@ -340,6 +340,10 @@ def supersededCases : List (String × String × String) := [
     "  match ← Lanes.Async.within 5000 work with\n  let r ← Async.race a b\n  Async.sleep 10\n"),
   ("wall-clock", "  let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch\n",
     "  let now ← Lanes.Clock.wallMs\n"),
+  ("job-key", "def keyPayload : Db.Jobs.Payload (Name × Db.Jobs.Run) :=\n",
+    "  .send (j.run.key config.name) body\n  def p : Db.Jobs.Payload Name := x\n"),
+  ("utf8-bound", "    have := Char.utf8Size_le_four c\n",
+    "    have := utf8ByteSize_ofList_le cs\n  c.utf8Size\n"),
   ("split-path", "  (link.splitOn \"/\").filter (· != \"\")\n",
     "  Testing.segments link\n  (line.splitOn \",\")\n")]
 

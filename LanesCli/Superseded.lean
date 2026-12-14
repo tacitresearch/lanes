@@ -175,6 +175,15 @@ def rows : List Row := [
   { name := "wall-clock", pattern := [.name "Std.Time.Timestamp.now"]
     use := "`Lanes.Clock.wallMs`"
     why := "one clock is read one way, and tests replace it" },
+  { name := "job-key", pattern := [.name "Payload", .is "(", .gap, .name "Jobs.Run", .is ")"]
+    use := "`Db.Jobs.Run.key run name`"
+    why := "a job's key is one encoding of its run and name, proved injective (`Run.key_inj`)"
+    scope := .all },
+  { name := "utf8-bound", pattern := [.name "Char.utf8Size_le_four"]
+    use := "`Lanes.utf8ByteSize_ofList_le` (`Lanes/Lib/Encoding/Utf8.lean`), or `S3.Key.numbered` "
+      ++ "for a key with a number"
+    why := "a string's UTF-8 size is bounded by its characters once, in the library"
+    scope := .all },
   { name := "split-path", pattern := [.field "splitOn", .is "\"/\""]
     use := "the typed routes (`Route.path.print`, `Endpoint.request`), or in a test `Testing.segments`"
     why := "a route prints and parses its own path" }]
