@@ -101,8 +101,13 @@ test's server reads its environment from the test alone. -/
 def binary : IO (String × System.FilePath) :=
   return ((← IO.FS.realPath ".lake/build/bin/rookery").toString, ← IO.FS.createTempDir)
 
+/-- A test's server: the process, and the directory it runs in, removed when it stops. -/
+structure Server where
+  child : Process
+  dir : System.FilePath
+
 def startProc (args : Array String) (env : Array (String × Option String)) :
-    Async (Option (Process × UInt16 × String)) := do
+    Async (Option (Server × UInt16 × String)) := do
   let (cmd, cwd) ← binary
   let child : Process ← IO.Process.spawn
     { cmd, args, env, cwd
@@ -118,8 +123,8 @@ def startProc (args : Array String) (env : Array (String × Option String)) :
   match (said.bind (·.toOption)).bind portOf with
   | some port =>
     let how ← Async.race (some <$> await first.result!) (do Async.sleep 5000; return none)
-    return some (child, port, how.getD "")
-  | none => child.kill; return none
+    return some (⟨child, cwd⟩, port, how.getD "")
+  | none => child.kill; discard child.wait; IO.FS.removeDirAll cwd; return none
 
 /-- The secrets every start of a test's server has, so that a restart reads the sessions and the
 passwords of the start before. -/
@@ -130,7 +135,7 @@ def secrets : Array (String × Option String) :=
 /-- `rookery` on the server `pg` names, as the test reaches it: its address, user, database,
 password and TLS mode. -/
 def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000)
-    (lockout_s : Nat := 300) : Async (Option (Process × UInt16 × String)) :=
+    (lockout_s : Nat := 300) : Async (Option (Server × UInt16 × String)) :=
   startProc #["0"]
     (secrets ++ #[("DATABASE_URL", none), ("PGHOST", some pg.host), ("PGPORT", some (toString pg.port)),
       ("PGUSER", some pg.conn.user), ("PGDATABASE", some pg.conn.database),
@@ -141,7 +146,7 @@ def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000)
       ("ROOKERY_LOCKOUT_S", some (toString lockout_s))])
 
 def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option String) := secrets) :
-    Async (Option (Process × UInt16 × String)) :=
+    Async (Option (Server × UInt16 × String)) :=
   startProc #["0"]
     (secrets ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("LANES_ORIGIN", some origin),
       ("ROOKERY_ARGON2_MEM_KIB", some "64"), ("ROOKERY_POSTS_PER_WINDOW", some "5"),
@@ -151,11 +156,13 @@ def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option St
 def refusal (args : Array String) (env : Array (String × Option String)) : IO (UInt32 × String) := do
   let (cmd, cwd) ← binary
   let out ← IO.Process.output { cmd, args, env, cwd, stdin := .null }
+  IO.FS.removeDirAll cwd
   return (out.exitCode, out.stderr)
 
-def stop (p : Process) : IO Unit := do
-  p.kill
-  discard p.wait
+def stop (s : Server) : IO Unit := do
+  s.child.kill
+  discard s.child.wait
+  IO.FS.removeDirAll s.dir
 
 /-- The numbers of the posts a page shows, in its order: the `id` attribute of each `article`. -/
 def ids (page : String) : List Nat :=
@@ -395,8 +402,14 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     | return [("live: rookery starts with a short lock", false)]
   let guess ← browser port
   for _ in [0:5] do discard <| guess.send Web.Routes.logIn () () [("name", "ann"), ("password", "wrong guess")]
+  -- The lock is stamped in whole seconds: from the fifth failure at T it holds past T + 1 s and
+  -- lifts by T + 2 s, so it is asked again at 0.9 s and must lift within 3 s (latency included).
+  let lockedAt ← IO.monoMsNow
   let whileLocked ← guess.send Web.Routes.logIn () () [("name", "ann"), ("password", "ann password")]
-  let afterLock ← waitFor 10000 (logIn guess "ann" "ann password") (every_ms := 250)
+  Async.sleep (.ofNat (900 - min 900 ((← IO.monoMsNow) - lockedAt)))
+  let stillLocked ← guess.send Web.Routes.logIn () () [("name", "ann"), ("password", "ann password")]
+  let lifted ← waitFor 2100 (logIn guess "ann" "ann password") (every_ms := 100)
+  let afterLock := lifted && (← IO.monoMsNow) - lockedAt ≤ 3000
   stop locking
   return [
     ("live: rookery is served on per-core loops via Site.serve",
@@ -432,8 +445,9 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
       shows loggedOut "Logged out." && status afterLogOut == 200
         && page afterLogOut fun p => (p.byId Web.timelineId).isNone && (p.formFor? Web.Routes.logIn ()).isSome),
     ("live: a session logged out is logged out on every route: the profile a kept cookie asks for is the one anyone sees",
-      (page profileIn fun p => (p.formFor? Web.Routes.follow ()).isSome) && status profileOut == 200
-        && page profileOut fun p => (p.formFor? Web.Routes.follow ()).isNone && (p.formFor? Web.Routes.logOut ()).isNone),
+      (page profileIn fun p => (p.formFor? Web.Routes.unfollow ()).isSome) && status profileOut == 200
+        && page profileOut fun p => (p.formFor? Web.Routes.follow ()).isNone
+          && (p.formFor? Web.Routes.unfollow ()).isNone && (p.formFor? Web.Routes.logOut ()).isNone),
     ("live: a session logged out is refused a live subscription (401), as it was not before",
       liveIn.isSome && liveOut.status == 401),
     ("live: after SIGKILL and a restart, posts, follows and sessions persist",
@@ -445,7 +459,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: password is checked against stored hash and rehashed at new Argon2id cost",
       firstHash.any (shows ·.val "m=1000,") && secondHash.any (shows ·.val "m=2000,")),
     ("live: five wrong passwords lock the account (429), right password refused while locked",
-      status whileLocked == 429),
-    ("live: the lock lifts after its time", afterLock) ]
+      status whileLocked == 429 && status stillLocked == 429),
+    ("live: the lock holds to its time and lifts within a second of it", afterLock) ]
 
 end Rookery.Live

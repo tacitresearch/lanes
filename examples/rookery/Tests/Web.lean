@@ -196,7 +196,7 @@ def refusals : List (String × Bool) :=
   let (lbForged, forgedResp) := lb.send (formPost Routes.post [("body", "hello"), ("csrf", annCsrf)] (some forged))
   let (lbBadCsrf, badCsrf) := lb.send (formPost Routes.post [("body", "hello"), ("csrf", csrfOf ann 8)] annCookie)
   let (lbCross, cross) := lb.send
-    (formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (headers := [("origin", "https://evil.example")]))
+    (formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (sentFrom := "https://evil.example"))
   let hello := postBody (seqOf 4) ⟨"hello", rfl⟩
   let (_, apiCookie) := lbBot.send (apiCall Routes.post () () (cookieOf bob 8) hello)
   let (_, apiNoSeq) := lbBot.send (apiCall Routes.post () () (tokenOf bob 1) (Json.mkObj [("text", "hello")]))
@@ -223,6 +223,18 @@ def refusals : List (String × Bool) :=
     ("loopback: a post number of 2^63 or more is refused by the form and by the API body (400)",
       (Form.run deleteForm (asAnn Routes.delete [("id", toString big)])).toOption.isNone
         && apiBigDel.status == 400) ]
+
+/-- A follow refused for an account that is there is answered on that account's profile, where
+its button is, with why as the page's notice. -/
+def followLimit : List (String × Bool) :=
+  let followees := (List.range maxFollowed).filterMap fun i => (Name.parse s!"m{i}").toOption
+  let full := seed (followees.forM fun n => RookeryDb.followsRef.insert_ { follower := ann, followee := n })
+    (seed (signUpTxn config bob stored .bot) seededDb)
+  let (_, refused) := (mkLoopback full).send (asAnn Routes.follow [("name", "bob")])
+  [ ("loopback: a follow past the limit is refused (422) on the profile it was asked from, why its notice",
+      followees.length == maxFollowed && refused.status == 422 && page refused fun p =>
+        noticeOf p == some s!"You can follow at most {maxFollowed} accounts."
+          && (p.elements "h1").any (·.text == "bob") && (p.formFor? Routes.follow ()).isSome) ]
 
 /-- A profile shows the one button that changes whether its viewer follows it, and a follow goes
 to that profile with its notice. -/
@@ -254,9 +266,9 @@ def profiles : List (String × Bool) :=
         followNobody.status == 422 && page followNobody fun p =>
           errorOf p Routes.follow == some "No such account."
             && ((p.formFor? Routes.follow ()).bind (fieldIn · "name")) == some "zed"),
-      ("loopback: following oneself is refused (422), not answered as followed",
+      ("loopback: following oneself is refused (422) on one's own profile, why its notice",
         followSelf.status == 422 && page followSelf fun p =>
-          errorOf p Routes.follow == some "Your timeline has your own posts already.") ]
+          noticeOf p == some "Your timeline has your own posts already.") ] ++ followLimit
 
 /-- A session logged out is logged out on every route, its cookie kept or not. -/
 def loggingOut : List (String × Bool) :=

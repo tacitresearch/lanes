@@ -80,7 +80,8 @@ than the last acted on is refused (`409`).
   `SubRouter`s. `browserSubRouter` has session cookies (`Auth.Box SessionClaim`), each session's
   row checked on every route; `Request.sameOrigin` on anonymous `/signup` and `/login`, plus the
   session's `Auth.checkForm` token when logged in; forms read by `Form.run`, a refused one shown
-  again (`422`) with why beside its field; a done one going on (`303`) with a `Flash` notice; and
+  again (`422`) on the page it was on (`Action.next`), with why beside its field or as the page's
+  notice (`Refusal.on`); a done one going on (`303`) with a `Flash` notice; and
   the live timeline. `apiSubRouter` under `/api` serves the same routes (`Routes.api`) to bearer
   tokens (`Auth.Box BotClaim`), each checked against the member's current token on every route,
   with one JSON body per endpoint and typed replies. `Said` is the one table of what an outcome

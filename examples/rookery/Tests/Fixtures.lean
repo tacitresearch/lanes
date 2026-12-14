@@ -77,18 +77,20 @@ def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) (s : Web.Setti
 def csrfOf (name : Name) (session : Int64) : String :=
   Auth.formToken settings.keys (Web.SessionClaim.key { session, name })
 
-/-- `route`'s request from this site's origin, with the session cookie `cookie` when given. -/
+/-- `route`'s request from the origin `sentFrom` (this site's unless given), with the session
+cookie `cookie` when given. -/
 def request {α β : Type} (route : Route α β) (a : α) (b : β) (cookie : Option String := none)
-    (headers : List (String × String) := []) (body : String := "") (arrived_ms : Nat := 0) :
+    (headers : List (String × String) := []) (body : String := "") (arrived_ms : Nat := 0)
+    (sentFrom : String := origin) : Http.Request :=
+  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
+  { route.request a b (("origin", sentFrom) :: cookies ++ headers) body.toUTF8 with arrived_ms }
+
+/-- A form posted to `route` as a browser encodes it, from the origin `sentFrom`. -/
+def formPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String := none)
+    (headers : List (String × String) := []) (arrived_ms : Nat := 0) (sentFrom : String := origin) :
     Http.Request :=
   let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
-  { route.request a b (("origin", origin) :: cookies ++ headers) body.toUTF8 with arrived_ms }
-
-/-- A form posted to `route` as a browser encodes it, from this site's origin. -/
-def formPost (route : Route Unit) (fields : List (String × String)) (cookie : Option String := none)
-    (headers : List (String × String) := []) (arrived_ms : Nat := 0) : Http.Request :=
-  let cookies := (cookie.map fun c => [("cookie", Http.cookieHeader [(settings.sessionCookie, c)])]).getD []
-  { route.formRequest () () fields (("origin", origin) :: cookies ++ headers) with arrived_ms }
+  { route.formRequest () () fields (("origin", sentFrom) :: cookies ++ headers) with arrived_ms }
 
 /-- A bot's call of `route` under `/api`, with `token` and the JSON body `body`. -/
 def apiCall {α β : Type} (route : Route α β) (a : α) (b : β) (token : String)
