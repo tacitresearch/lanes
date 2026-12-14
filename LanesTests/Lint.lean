@@ -371,8 +371,15 @@ def supersededLintTests (root : System.FilePath) : IO (List (String × Bool)) :=
   let downstream := root / "app"
   write downstream "App/Domain.lean" form
   let inApp := ((← lint downstream).findings.filter (·.rule == "superseded")).map (·.file.toString)
+  write downstream "Proofs/Domain.lean" "import Lanes.Proofs\nimport App.Domain\n"
+  write downstream "Proofs/Axioms.lean" "import Proofs.Domain\n"
+  write downstream "Proofs/Loose.lean" "import Lanes.Db\n-- import Lanes.Proofs\n"
+  let unlinted := ((← lint downstream).findings.filter (·.rule == "proof-unfolds-library")).map
+    (·.file.toString)
   return [("lint superseded: in Lanes, examples are read and the library is not; a downstream project is read",
-    inLanes == ["examples/shop/Shop/Domain.lean"] && inApp == ["App/Domain.lean"])]
+    inLanes == ["examples/shop/Shop/Domain.lean"] && inApp == ["App/Domain.lean"]),
+    ("lint proof-unfolds-library: a proof that imports neither `Lanes.Proofs` nor another proof is found",
+      unlinted == ["Proofs/Loose.lean"])]
 
 def gateTests : List (String × Bool) :=
   let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"

@@ -52,8 +52,8 @@ theorem verified_signed {secret : Secret} {tolerance_s now_s : Nat} {header : St
 /-- The commands a request may issue: an order placed (its key guards it), and a webhook only
 when Stripe signed the request. -/
 def SignedHooks (config : Config) (req : Request) : {β : Type} → Cmd β → Prop
-  | _, .place .. => True
   | _, .webhook _ => Signed config req
+  | _, _ => True
 
 /-- A webhook request read as an event was signed. -/
 theorem webhookEvent_signed {config : Config} {req : Request} {w : Webhook}

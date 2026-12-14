@@ -24,6 +24,26 @@ to run it by hand.
   or listed in the script's `TESTED` with the reason no theorem is asked; one nothing kills is a
   theorem or a test to write.
 
+Beside them, `scripts/app_extensions.py` does the inverse: it adds a harmless endpoint to each
+sub-router of an example and a harmless command to its command type, and every proof must still
+build. A proof that counts endpoints or commands (`rcases h with rfl | rfl | rfl`), or reads one by
+its place in a list, fails it: such a proof is written over every endpoint (`SubRouter.mem_mount`)
+or with a case that closes a command that reads and writes nothing.
+
+## Canonical forms
+
+Two checks keep application code on the library's one way of doing a thing.
+
+- `lanes lint`'s `superseded` reads application code (`examples/`, and every downstream project)
+  for the hand-rolled forms `LanesCli/Superseded.lean` lists, and names the helper that replaces
+  each. A library change that adds a helper replacing a hand-rolled form adds its row there, with
+  a test that fires and a near miss that does not, in the same pull request.
+- `proof-unfolds-library` (`Lanes/Proof/UnfoldsLibrary.lean`) is an error in an application's
+  proofs (`Proofs.…`) at `unfold`, `delta`, `rw` or a `simp` with a library definition, and names
+  the lemmas to use. Where none says what the proof needs, add the lemma to the library;
+  `unfoldExempt` is the short list, each entry with its reason, of definitions meant to be
+  unfolded.
+
 ## How a change is made
 
 - Work is trunk-based: `main` is the only long-lived branch. Make one branch per change, from

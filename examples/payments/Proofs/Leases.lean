@@ -40,9 +40,11 @@ theorem webhookTxn_charges (w : Webhook) (m : Moment) (db : ShopDb) :
 theorem request_grew {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t)
     (m : Moment) (db : ShopDb) : t.wp (fun _ db' => charges.Grew db db') m db := by
   obtain ⟨cmd, rfl⟩ := h
-  cases cmd with
-  | place key order amount => exact placeOrder_grew key order amount m db
-  | webhook w => exact DbM.wp_mono (webhookTxn_charges w m db) fun _ _ h => grew_of_charges h
+  cases cmd <;> unfold cmdHandler
+  case place key order amount => exact placeOrder_grew key order amount m db
+  case webhook w => exact DbM.wp_mono (webhookTxn_charges w m db) fun _ _ h => grew_of_charges h
+  -- A command that reads and writes nothing keeps the charges as they were.
+  all_goals db_wp; exact grew_of_charges rfl
 
 /-- A command a request issues keeps the charges' ids, their keys apart and every lease. -/
 theorem request_leaseKeeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest t) :

@@ -20,7 +20,7 @@ their `simp`/`simp_all`/`simpa`/`dsimp only`/`rwa` forms with `d` a definition o
 equation lemmas, `d.eq_1`, `d.eq_def`) are an error that names the lemmas to use.
 
 Where no lemma says what the proof needs, that is a gap of the library: add the lemma beside the
-definition, with its `#print axioms` gate. `unfoldExempt` is the short list of definitions meant
+definition. `unfoldExempt` is the short list of definitions meant
 to be unfolded, each with why; an entry needs as strong a reason as a line of `TRUST.md`.
 
 The check runs as a linter in every module that imports `Lanes.Proofs`, as each application's
@@ -147,8 +147,8 @@ def inApplicationProofs (mainModule : Name) (opts : Options) : Bool :=
 
 def message (tactic : String) (d : Name) (lemmas : List Name) (db : Bool) : MessageData :=
   let use := match lemmas with
-    | [] => m!"no lemma of the library states what it does yet: add one beside it, with its \
-        `#print axioms` gate, rather than unfolding it here"
+    | [] => m!"no lemma of the library states what it does yet: add one beside the definition \
+        rather than unfolding it here"
     | ls => m!"use what the library proves of it instead, such as \
         {", ".intercalate (ls.map fun l => s!"`{l}`")}"
   let wp := if db then m!" (`db_wp` applies the weakest-precondition lemmas of a transaction)" else m!""

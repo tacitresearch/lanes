@@ -226,9 +226,11 @@ private theorem webhookTxn_preserves_all (w : Webhook) (m : Moment) (db : ShopDb
 private theorem cmd_preserves_all {R : Type} (cmd : Cmd R) (m : Moment)
     (db : ShopDb) (hInv : ShopInv db) :
     (cmdHandler.run cmd).wp (fun _ db' => StepPost db db') m db := by
-  cases cmd with
-  | place key order amount => exact placeOrder_preserves_all key order amount m db hInv
-  | webhook w => exact webhookTxn_preserves_all w m db hInv
+  cases cmd <;> unfold cmdHandler
+  case place key order amount => exact placeOrder_preserves_all key order amount m db hInv
+  case webhook w => exact webhookTxn_preserves_all w m db hInv
+  -- A command that reads and writes nothing keeps the shop as it found it.
+  all_goals db_wp; exact stepPost_refl hInv
 
 /-- A charge row written again in place keeps the shop's invariant, every charge and paid
 orders. -/
