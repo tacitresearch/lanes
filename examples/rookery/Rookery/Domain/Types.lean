@@ -1,3 +1,4 @@
+import Rookery.Config
 import Rookery.Schema
 
 /-! Rookery's configuration, typed errors, the actions an account asks for, and the replies. -/
@@ -6,26 +7,13 @@ namespace Rookery
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
+/-- The number a bot gives each change it makes through the API, never negative: a change
+numbered below the account's last is stale, and one numbered as the last is a retry. -/
+abbrev Seq := { n : Int64 // 0 ≤ n }
+
 /-- Key of an account's API change numbered `seq`. -/
 def keyOf (n : String) (seq : Int64) : String :=
   n ++ "/" ++ toString seq.toInt
-
-structure Config where
-  maxAccounts : Nat := 1000
-  maxSessions : Nat := 4
-  maxFailures : Int64 := 5
-  maxPerWindow : Int64 := 10
-  timelineMax : Nat := 50
-  window_s : Nat := 60
-  lockout_s : Nat := 300
-  idle_s : Nat := 86400
-  absolute_s : Nat := 2592000
-
-def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
-  { limit := config.maxFailures, lockout_s := config.lockout_s }
-
-def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
-  { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
 -- Leaves one slot for the viewer in `Column.anyOf`'s `Sql.Scan.in_max` (512) author filter.
 def maxFollowed : Nat := Sql.Scan.in_max - 1
@@ -49,27 +37,12 @@ def RookeryError.transient : RookeryError → Bool
   | .staleHash | .idCollision => true
   | _ => false
 
-/-- What an abort is answered with: its status, and what it says. -/
-def RookeryError.status : RookeryError → Nat
-  | .badToken => 401
-  | .staleSeq | .nameTaken => 409
-  | .reusedSeq => 422
-  | .locked => 429
-  | .accountsFull | .staleHash | .idCollision => 503
-
-def RookeryError.message : RookeryError → String
-  | .badToken => "a token is missing or does not verify"
-  | .staleSeq => "a request with a later seq was already acted on"
-  | .reusedSeq => "this seq was already used for another request"
-  | .nameTaken => "that name is taken"
-  | .accountsFull => "no more accounts can be made"
-  | .locked => "account is locked"
-  | .staleHash | .idCollision => "temporary conflict; try again"
-
-structure TimelineCursor where
-  posted_s : Int64
-  id : Int64
-  deriving DecidableEq, Repr, Hashable
+/-- Where a page of a feed starts: below the post at `before_s` numbered `before_id`, the last of
+the page before, in the order feeds show posts (`postOrder`). -/
+lanes_data structure TimelineCursor where
+  before_s : Int64
+  before_id : Int64
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
 
 lanes_data inductive Action where
   | post (body : Body)

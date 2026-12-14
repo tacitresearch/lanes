@@ -1,4 +1,4 @@
-import Tests.Model
+import Tests.Fixtures
 import Tests.Web
 import Tests.Service
 import Tests.Live
@@ -11,12 +11,11 @@ namespace Rookery.Check
 
 open Lanes Lanes.Db Rookery
 
+/-- The embedded live tests, in a directory of their own that is removed after. -/
 def liveEmbedded : IO (List (String × Bool)) := do
-  let dir : System.FilePath := ".lake/live-embedded"
-  if ← dir.pathExists then IO.FS.removeDirAll dir
-  IO.FS.createDirAll dir
-  -- Absolute: the servers the tests start run in an empty directory of their own.
-  Rookery.Live.runEmbedded (← IO.FS.realPath dir)
+  let dir ← IO.FS.createTempDir
+  try Rookery.Live.runEmbedded dir
+  finally IO.FS.removeDirAll dir
 
 def livePostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withServer "rookery on PostgreSQL" Rookery.Live.run

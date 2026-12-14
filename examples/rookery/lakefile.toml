@@ -35,7 +35,7 @@ globs = ["Tests.+"]
 name = "check"
 root = "Tests.Main"
 
-# The web application: `rookery [--memory] [port]`, its settings read from variables (`Serve.setup`).
+# The web application: `rookery [--memory] [port]`, its settings read from variables (`Rookery.setup`).
 [[lean_exe]]
 name = "rookery"
 root = "Main"
