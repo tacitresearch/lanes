@@ -164,7 +164,7 @@ def occurrences (haystack needle : String) : Nat := (haystack.splitOn needle).le
 def formTests : List (String × Bool) :=
   let hiddenField := "<input type=\"hidden\" name=\"csrf\" value=\"tok\">"
   let plain : Html := <Form route={Routes.save} csrf={.token "tok"}><button type="submit">"Save"</button></Form>
-  let viaHtmx : Html := <Form route={Routes.save} csrf={.token "tok"} htmx {Hx.target "#out"}/>
+  let viaHtmx : Html := <Form route={Routes.save} csrf={.token "tok"} htmx {Hx.target (.id (.lit "out"))}/>
   let noSession : Html := <Form route={Routes.save} csrf={.originOnly}/>
   let search : Html := <Form route={Routes.find}><input name="q"/></Form>
   let searchGiven : Html := <Form route={Routes.find} csrf={.token "tok"} htmx/>
