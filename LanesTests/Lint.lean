@@ -462,6 +462,9 @@ def liftTests : List (String × Bool) := [
       && liftLines "  return\n    if c then 0 else (← a)\n" == [2]
       && liftLines "def f : IO Nat :=\n  match o with\n  | some n => return n\n  | none => return (← eff)\n"
         == []),
+  ("eager-lift: an `if` lifted by `(← if …)` is a term, and one after `;` a statement",
+    liftLines "  foo (← if c then pure 1 else (← b))\n" == [1]
+      && liftLines "  x := 1; if c then foo (← a) else bar\n" == []),
   ("eager-lift: `(←` in a string or a comment is not code",
     liftLines "  let s := a && \"(← b)\" == t -- c && (← d)\n" == []
       && liftLines "  /- a && (← b) -/ pure ()\n" == [])]
