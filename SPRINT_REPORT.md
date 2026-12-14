@@ -6,7 +6,7 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
 
 ## Merged PRs
 
-*(Updated as PRs land on `sprint/flight-2026-12`.)*
+- **PR #1250 (`#1182`)** — *test: fix macOS live CI flakes in TLS 600-request loop and DNS deadline bounds.* Fixed two concrete test bugs: `Peer.until` looping `[0:256]` for 600 pipelined TLS responses (raised to `4096`), and `deadlineTest` asserting `90 ≤ lookup_ms < 2000` on a 100 ms libuv timer (now tracks `slowDone` directly with 200 ms deadline and `[100, 4000)` bounds). CI green + Codex LGTM.
 
 ---
 
@@ -33,7 +33,7 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
   - **H (Unified `Instant`/`Duration` time types)**: **Deferred** — XL blast radius across 245+ lines of `DbMSound.lean`, `JobsSound`, `Auth/RowsSound`, and all 6 examples (and several cited conversions in `rookery`/`payments` are counts/amounts, not times). Deserves its own dedicated milestone PR.
   - **J (Invariant macro / elaborator)**: **Skipped** — reading `docStringExt` in an elaborator is fragile (multi-line docstrings, markdown, partial applications) and adds metaprogramming surface to save ~9 short strings.
 - **#1239** (*`lanes dev`: browser refresh, assets from disk, and fingerprinted asset URLs*) — **Split by item:**
-  - **Fingerprinted asset URLs**: **Implementing** (clean S win; makes `Asset.immutable` safe).
+  - **Fingerprinted asset URLs**: **Implementing** (clean S win; replaces unhashed immutable assets with content-hashed URLs).
   - **`include_dir` elaborator**: **Skipped** — examples have 1–2 assets each and embedding a directory as `List Asset` loses compile-time typed `Asset` bindings for `.url` in HTML views.
   - **Serving `assets/` from disk under a dev flag**: **Skipped** — `Asset` and `Endpoint.static` are pure data with `EndpointSound` proofs; adding a dev-only disk IO bypass introduces dev/prod divergence for negligible gain over Lake incremental rebuilds.
 - **#1086** (*Setup: `lanes new` needs a host project and has no options*) — **Narrowed:**
