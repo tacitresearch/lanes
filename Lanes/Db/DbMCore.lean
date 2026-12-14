@@ -936,6 +936,27 @@ theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
     t₁.getMap (t₂.setMap db m) = t₁.getMap db :=
   hd db m
 
+/-- Every row of `t` in `db` is stored under its own primary key, `t.codec.keyOf` of the row.
+Every state a database stores has it (`keyed_of_stores`), so no transaction need preserve it:
+`App.Writes.always_of_stores` makes it an `App.Writes.Always` headline. -/
+def Keyed (t : TableRef Db K V) (db : Db) : Prop :=
+  (t.getMap db).EveryEntry fun k v => t.codec.keyOf v = k
+
+instance [DecidableEq K] (t : TableRef Db K V) : DecidablePred t.Keyed := fun db =>
+  TableMap.decidableEveryEntry _ (t.getMap db)
+
+/-- **Every stored state is keyed**: the raw rows of `t`'s table represent `t.getMap db`
+(`TableRef.stores_get`), and a representation keeps each row under its own key
+(`TableCodec.Represents.keysMatch`). -/
+theorem keyed_of_stores (t : TableRef Db K V) {raw : Sql.State} {db : Db}
+    (h : DbState.Stores raw db) : t.Keyed db :=
+  fun kv hkv => ((t.stores_get raw db h).keysMatch kv hkv).symm
+
+/-- A row a keyed table holds under `k` has the key `k`. -/
+theorem Keyed.get [BEq K] [LawfulBEq K] {t : TableRef Db K V} {db : Db} (h : t.Keyed db)
+    {k : K} {v : V} (hg : (t.getMap db).get k = some v) : t.codec.keyOf v = k :=
+  (TableMap.everyEntry_iff_get _ _).mp h k v hg
+
 /-! ### Unique secondary-index conflict helpers (collapse to `false` when no unique index exists) -/
 
 /-- Whether writing `v` into `m` would collide with another row's primary key on any declared

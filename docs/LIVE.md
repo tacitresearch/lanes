@@ -99,7 +99,7 @@ def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Htt
 .read "home" Routes.home .anon fun r => home r.request
 
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
-let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
+let liveTables := AppDb.schema.liveTables
 let opts : Http.RouterOptions :=
   { live := { keys := [⟨1, key⟩] }  -- `key : Hmac.Key`, as `Environment.key` reads one
     announcements := some { listen := db.listen } }
@@ -108,7 +108,8 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 ```
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
-  `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
+  `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`
+  (`Db.Sql.Schema.liveTables`).
 - A page becomes live by calling `HandlerM.live request q k` (or `HandlerM.liveTotal`, for a
   query of `QueryM S Empty` that cannot abort, with no abort to match) in a read handler. It
   attaches the minted `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its

@@ -36,7 +36,7 @@ def main (args : List String) : IO UInt32 := do
     { keys := .of key
       password := { cost := s.cost, pepper := pepper.val }
       origin
-      secure := origin.startsWith "https://" }
+      secure := Http.Origin.isSecure origin }
   App.run
     { base with
       router := fun origin => Web.router s.config (mkSettings origin)

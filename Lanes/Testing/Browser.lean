@@ -65,7 +65,7 @@ def isLoopback (host : String) : Bool :=
   host == "localhost" || host.endsWith ".localhost" || host.startsWith "127." || host == "[::1]"
 
 def secureOrigin (origin : String) : Bool :=
-  origin.startsWith "https://" || isLoopback (siteOf origin)
+  Http.Origin.isSecure origin || isLoopback (siteOf origin)
 
 structure Browser where
   host : String := "127.0.0.1"
