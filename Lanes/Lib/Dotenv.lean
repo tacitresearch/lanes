@@ -21,7 +21,8 @@ are ignored. A line is one of:
 
 - blank;
 - a comment: `#` and anything after it;
-- an assignment: `NAME=value` or `export NAME=value`, where `NAME` is `[A-Za-z_][A-Za-z0-9_]*`.
+- an assignment: `NAME=value` or `export NAME=value`, where `NAME` is `[A-Za-z_][A-Za-z0-9_]*`
+  (`export = 1` and `export=1` set a variable named `export`).
 
 A value is one of:
 
@@ -153,8 +154,13 @@ def value : List Char → Except Why String
 def dropExport (line : List Char) : List Char :=
   match line.dropWhile isNameChar with
   | c :: after =>
-    if line.takeWhile isNameChar == "export".toList && isBlank c then after.dropWhile isBlank
-    else line
+    -- `export` is a word before a name, and a name otherwise: `export = 1` sets `export`.
+    match after.dropWhile isBlank with
+    | n :: _ =>
+      if line.takeWhile isNameChar == "export".toList && isBlank c && isNameStart n then
+        after.dropWhile isBlank
+      else line
+    | [] => line
   | [] => line
 
 /-- One line: none when blank or a comment, else its name and value. -/
@@ -417,7 +423,7 @@ theorem parseLine_line (name v : String) (h : validName name.toList = true) :
   have hstart := start_ne hv.1
   have hexport : dropExport (name.toList ++ '=' :: (quote v).toList)
       = name.toList ++ '=' :: (quote v).toList := by
-    rw [dropExport, hdropName]; simp [isBlank]
+    rw [dropExport, hdropName]; simp only [isBlank]; split <;> simp
   have hdrop : (name.toList ++ '=' :: (quote v).toList).dropWhile isBlank
       = name.toList ++ '=' :: (quote v).toList := by
     rw [hn]; simp [hstart.1]
