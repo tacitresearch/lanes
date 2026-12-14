@@ -322,9 +322,9 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
       (n.text.dropPrefix? "Authorization: Bearer ").map (·.toString)
     | stop server; return [("live: bob gets a token", false)]
   let rows₁ := postsOf (← api port Web.Routes.timeline () none token)
-  let idOf (text : String) : Nat :=
-    ((rows₁.find? (·.body.val == text)).map (·.id.toInt.toNat)).getD 0
-  let (a, b) := (idOf "hello, rookery", idOf "a second post <b>escaped</b>")
+  let idOf (text : String) : Option Nat := (rows₁.find? (·.body.val == text)).map (·.id.toInt.toNat)
+  let (some a, some b) := (idOf "hello, rookery", idOf "a second post <b>escaped</b>")
+    | stop server; return [("live: ann's posts are on bob's timeline", false)]
   -- Live timeline via v0.1 `/_lanes/live`: stolen watch token without Bob's session is denied;
   -- Bob's own session receives `watching`, posts + retries, and receives `changed`.
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
@@ -344,7 +344,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     | none => pure []
   let subOk := sub?.isSome
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
-  let c := (postedId beep).getD 0
+  let some c := postedId beep | stop server; return [("live: bob's post has an id", false)]
   let after ← homePage bob
   let rows₂ := postsOf (← api port Web.Routes.timeline () none token)
   discard <| send ann Web.Routes.follow [("name", "bob")]
@@ -355,7 +355,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let notHers ← api port Web.Routes.delete () () token (deleteBody (seqOf 2) b)
   let annStill ← home bob
   let more ← api port Web.Routes.post () () token (postBody (seqOf 3) ⟨"boop", rfl⟩)
-  let d := (postedId more).getD 0
+  let some d := postedId more | stop server; return [("live: bob's second post has an id", false)]
   let rows₃ := postsOf (← api port Web.Routes.timeline () none token)
   -- Every post the test made, with the time it was stamped, to order them as the query does.
   let known := rows₂ ++ rows₃.filter (!rows₂.contains ·)
