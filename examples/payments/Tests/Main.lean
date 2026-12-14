@@ -56,6 +56,7 @@ def webTests : List (String × Bool) :=
     let free ← fetch (placeRequest "k3" "{\"order\":3,\"amount\":0}")
     let negOrder ← fetch (placeRequest "kneg" "{\"order\":-1,\"amount\":500}")
     let negAmount ← fetch (placeRequest "kneg2" "{\"order\":5,\"amount\":-500}")
+    let plain ← fetch { place "kplain" 5 500 with headers := [("idempotency-key", "kplain")] }
     let _ ← fetch (place "k4" 2 700)
     let before ← fetch (statusRequest 1)
     let missing ← fetch (statusRequest 3)
@@ -88,10 +89,12 @@ def webTests : List (String × Bool) :=
       ("payments web: an order without a key is refused, saying so", says keyless (Web.Said.problem .noKey)),
       ("payments web: a key with a space is refused, saying so",
         says spaced (Web.Said.problem (.badKey .notVisible))),
-      ("payments web: an order of nothing is refused as a bad body", says free (Web.Said.problem .badBody)),
-      ("payments web: an order of a negative id is refused as a bad body", says negOrder (Web.Said.problem .badBody)),
+      ("payments web: an order of nothing is refused as a bad body", says free (Web.Said.problem (.badBody .malformed))),
+      ("payments web: an order of a negative id is refused as a bad body", says negOrder (Web.Said.problem (.badBody .malformed))),
       ("payments web: an order of a negative amount is refused as a bad body",
-        says negAmount (Web.Said.problem .badBody)),
+        says negAmount (Web.Said.problem (.badBody .malformed))),
+      ("payments web: an order whose body is not declared JSON is refused 415",
+        says plain (Web.Said.problem (.badBody .unsupportedMediaType))),
       ("payments web: an order placed reads placed", says before (.ok .placed)),
       ("payments web: an order not placed is not found", says missing (Web.Said.status none)),
       ("payments web: a negative id is no order", says negMissing (Web.Said.status none)),

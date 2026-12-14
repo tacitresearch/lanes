@@ -72,7 +72,7 @@ inductive Said where
 inductive PlaceProblem where
   | noKey
   | badKey (why : IdempotencyKeys.KeyError)
-  | badBody
+  | badBody (why : JsonRefusal)
   deriving DecidableEq, Repr
 
 /-- What a request to `POST /stripe/webhook` is. -/
@@ -101,12 +101,15 @@ def status : Option Status → Said
 def noted : Unit → Said
   | () => .ok .noted
 
-/-- What a request to `POST /orders` that is no order answers: `400`, saying which part is
-wrong. -/
+/-- What a request to `POST /orders` that is no order answers, saying which part is wrong: `415`
+for a body not declared JSON, else `400`. -/
 def problem : PlaceProblem → Said
   | .noKey => .refused 400 "an Idempotency-Key header is required"
   | .badKey why => .refused 400 why.message
-  | .badBody => .refused 400 "the body is not JSON of an order not negative and an amount above zero"
+  | .badBody .unsupportedMediaType =>
+    .refused JsonRefusal.unsupportedMediaType.status JsonRefusal.unsupportedMediaType.message
+  | .badBody .malformed =>
+    .refused 400 "the body is not JSON of an order not negative and an amount above zero"
 
 /-- What a webhook Stripe did not sign answers. -/
 def unsigned : Said := .refused 400 "the signature does not verify"
@@ -120,8 +123,9 @@ def error : ShopError → Said
   | .jobTooLarge => .refused 422 "the job is too large to queue"
 
 /-- A command's answer, said by `say`, or its domain abort. A store fault never reaches it: the
-endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with the
-sub-router's `formatError`, and the CLI says so itself. -/
+endpoint answers `503` (the request changed nothing) or `504` (it may have taken effect, an
+earlier step's commit or outside call included) with the sub-router's `formatError`, and the CLI
+says so itself. -/
 def outcome {α : Type} (say : α → Said) : Except ShopError α → Said
   | .ok a => say a
   | .error e => error e
@@ -137,7 +141,7 @@ end Said
 def placeParams (r : Request) : Except PlaceProblem (IdempotencyKeys.Key × OrderId × Amount) := do
   let raw ← (r.header? "idempotency-key").elim (.error .noKey) .ok
   let key ← (IdempotencyKeys.Key.parse raw).mapError .badKey
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error .badBody) .ok
+  let body ← (r.decodeJson (α := PlaceOrderBody)).mapError .badBody
   return (key, body.order, body.amount)
 
 /-- What a request to the webhook is: verified against the raw body and the time the server
@@ -146,7 +150,7 @@ def webhookEvent (config : Config) (request : Request) : Hook :=
   let signature := (request.header? "stripe-signature").getD ""
   if Stripe.verified config.webhookSecret config.tolerance_s (request.arrived_ms / 1000) signature
       request.body then
-    match ((request.json? (α := Json)).bind Stripe.event?).bind config.hook? with
+    match ((request.decodeJson (α := Json)).toOption.bind Stripe.event?).bind config.hook? with
     | some w => .event w
     | none => .ignored
   else .unsigned

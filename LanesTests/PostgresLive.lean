@@ -12,7 +12,9 @@ The client against a real PostgreSQL server, when one is there: `LANES_POSTGRES=
 names it, set up as `scripts/postgres-test-server` sets one up (a database `lanes_test`, and
 users `lanes_trust`, `lanes_md5` with password `md5-pw` stored as MD5, `lanes_scram` with
 `scram-pw` stored as SCRAM, `lanes_clear` with `clear-pw` asked in cleartext). Without it the
-tests are skipped (`Testing.skip`). `scripts/with-postgres` makes such a server and runs a command
+tests are skipped (`Testing.skip`). `LANES_POSTGRES` may be any form `Postgres.Testing.config`
+reads; the checks run on its configuration as given, the fixture's users on its server, database
+and TLS, and the checks of the wire, of `localhost` and of libpq's variables at its host and port. `scripts/with-postgres` makes such a server and runs a command
 against it; CI runs them so nightly (`.github/workflows/services.yml`).
 
 Authentication by each method, and a wrong password refused; `localhost` by name, and the
@@ -34,21 +36,28 @@ def run (db : Database) {eff : Db.Effect} {S E α : Type} [Db.DbState S] (kind :
   | .read, q => (db.store S E).query kind moment q
   | .write, t => (db.store S E).txn kind moment t
 
-/-- The address of the server `LANES_POSTGRES` names, read as `Postgres.Testing.config` reads it;
-`none` when it names none. A value it cannot read throws, which fails the group: it is not a skip. -/
-def server : IO (Option (String × UInt16)) := do
+/-- The server `LANES_POSTGRES` names, read as `Postgres.Testing.config` reads it, the whole
+configuration kept; `none` when it names none. A value it cannot read throws, which fails the
+group: it is not a skip. -/
+def server : IO (Option Client.Config) := do
   let spec := (← IO.getEnv "LANES_POSTGRES").getD ""
   if spec.isEmpty then return none
   match ← Postgres.Testing.config spec with
-  | .ok c => return some (c.host, c.port)
+  | .ok c => return some c
   | .error why => throw (IO.userError why)
 
-/-- `legacy` lets the server skip SCRAM and ask for MD5, as `lanes_md5` and `lanes_clear` need. -/
-def config (host : String) (port : UInt16) (user : String) (password : Option String)
+/-- `base` as `user` with `password`, on the server, database and TLS of `base`. `legacy` lets
+the server skip SCRAM and ask for MD5, as `lanes_md5` and `lanes_clear` need. -/
+def config (base : Client.Config) (user : String) (password : Option String)
     (allowCleartext : Bool := false) (legacy : Bool := false) : Client.Config :=
-  { host, port, sslmode := .disable,
-    conn := { user, database := "lanes_test", password := password.map Secret.mk, allowCleartext,
-              allowMd5 := legacy, requireScram := !legacy } }
+  { base with
+    conn :=
+      { base.conn with
+        user := user
+        password := password.map Secret.mk
+        allowCleartext := allowCleartext
+        allowMd5 := legacy
+        requireScram := !legacy } }
 
 /-- What `s` answers on a database of one connection opened on `cfg` for it alone, each call
 tried once; else why its connection closed, if one did. -/
@@ -317,23 +326,25 @@ def cancelAndByteaLive (cfg : Client.Config) : IO (List (String × Bool)) := do
       victimPid.isSome && reply == .unknown && cancelled) ]
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" .postgres
-  let trust := config host port "lanes_trust" none
-  match ← onOne trust (Script.statement { sql := "SELECT 1" }) with
+  let some base ← server | return ← Lanes.Testing.skip "postgres live" .postgres
+  let host := base.host
+  let port := base.port
+  match ← onOne base (Script.statement { sql := "SELECT 1" }) with
   | .error none => return [(s!"postgres live: a server answers at {host}:{port}", false)]
-  | .error (some _) => return [(s!"postgres live: the server at {host}:{port} refused lanes_trust", false)]
+  | .error (some _) =>
+    return [(s!"postgres live: the server at {host}:{port} refused {base.conn.user}", false)]
   | .ok _ => pure ()
-  let scram ← opens (config host port "lanes_scram" (some "scram-pw"))
-  let md5 ← opens (config host port "lanes_md5" (some "md5-pw") (legacy := true))
-  let md5Refused ← opens (config host port "lanes_md5" (some "md5-pw"))
-  let clear ← opens (config host port "lanes_clear" (some "clear-pw") (allowCleartext := true)
+  let scram ← opens (config base "lanes_scram" (some "scram-pw"))
+  let md5 ← opens (config base "lanes_md5" (some "md5-pw") (legacy := true))
+  let md5Refused ← opens (config base "lanes_md5" (some "md5-pw"))
+  let clear ← opens (config base "lanes_clear" (some "clear-pw") (allowCleartext := true)
     (legacy := true))
-  let clearRefused ← opens (config host port "lanes_clear" (some "clear-pw") (legacy := true))
-  let wrong ← onOne (config host port "lanes_scram" (some "wrong")) (Script.statement { sql := "SELECT 1" })
+  let clearRefused ← opens (config base "lanes_clear" (some "clear-pw") (legacy := true))
+  let wrong ← onOne (config base "lanes_scram" (some "wrong")) (Script.statement { sql := "SELECT 1" })
   let wrongRefused := match wrong with
     | .error (some (.server fields)) => fields.any (·.value == "28P01")
     | _ => false
-  let answered ← onOne trust do
+  let answered ← onOne base do
     let rows ← Script.statement { sql := "SELECT $1::text AS a, NULL::int AS b, 'é' AS c", params := [some "x"] }
     let boom ← Script.statement { sql := "SELECT 1 / 0" }
     discard <| Script.exec (.begin .readCommitted)
@@ -343,11 +354,11 @@ def live : IO (List (String × Bool)) := do
   let .ok (rows, boom, failedCommit) := answered | return [("postgres live: connects", false)]
   let named ← byName port
   let withOptions ← options port
-  let timed ← deadlines trust
+  let timed ← deadlines base
   let batched ← batches host port
   let prepared ← prepares host port
   let stale ← stales host port
-  let cancelBytea ← cancelAndByteaLive trust
+  let cancelBytea ← cancelAndByteaLive base
   let zero := match boom with
     | .error fields => fields.any (·.value == "22012")
     | _ => false

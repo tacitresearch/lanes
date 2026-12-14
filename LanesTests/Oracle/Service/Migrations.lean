@@ -106,8 +106,7 @@ def replayLine (j : Json) : Except String (String × List String) := do
   let got := c.after.map fun t => (t, after.lookup t.name)
   return (name, Postgres.Migration.differs c.migration { tables := before } got)
 
-def live (host : String) (port : UInt16) : IO (List (String × Bool) × List Json) := do
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+def live (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool) × List Json) := do
   let pg ← Lanes.Postgres.Database.open { pool := ← Lanes.Postgres.Pool.new cfg { max := 1 } }
   let mut checks := []
   let mut lines := []
@@ -170,7 +169,7 @@ def oracle : Oracle where
   name := "migrations"
   reference := "postgres"
   envVar := "LANES_POSTGRES"
-  live := live
+  live spec := postgres spec live
   replay := replay
 
 end LanesTests.Oracle.Service.Migrations
