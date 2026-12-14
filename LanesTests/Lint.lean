@@ -464,7 +464,9 @@ def liftTests : List (String × Bool) := [
         == []),
   ("eager-lift: an `if` lifted by `(← if …)` is a term, and one after `;` a statement",
     liftLines "  foo (← if c then pure 1 else (← b))\n" == [1]
-      && liftLines "  x := 1; if c then foo (← a) else bar\n" == []),
+      && liftLines "  x := 1; if c then foo (← a) else bar\n" == []
+      && liftLines "  foo (← match x with | a => pure 1 | b => (← c))\n" == [1]
+      && liftLines "  let x ← if c then pure 1 else (← b)\n" == []),
   ("eager-lift: `(←` in a string or a comment is not code",
     liftLines "  let s := a && \"(← b)\" == t -- c && (← d)\n" == []
       && liftLines "  /- a && (← b) -/ pure ()\n" == [])]

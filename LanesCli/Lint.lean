@@ -1652,7 +1652,9 @@ def liftMatchOf (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Option 
 
 /-- Whether the `if` or `match` at `k` is a term (its arms are terms, whose lifts leave them),
 not a statement of a `do` (whose arms are statements): what is before it is an operator, an
-opener, `return`, or a term's branch. -/
+opener, `return` on its line, the `←` of a lift (`(← if …)`, a term), or a term's branch. One at
+the start of a statement is a statement: after a line that ends one, `do`, `;`, an arm's `|`,
+the `←` of a statement (`let x ← if …`), or a statement's branch. -/
 def liftTermAt (toks : Array LiftTok) (indents : Array Nat) : Nat → Nat → Bool
   | 0, _ => false
   | fuel + 1, k =>
