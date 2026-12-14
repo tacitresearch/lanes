@@ -150,6 +150,35 @@ MUTANTS = [
      "examples/counter/Counter/Web.lean",
      "    return .html (Page <Live of={live} id={countId}>{CounterView c.value}</Live>).document",
      "    return .html (Page <Live of={live} id={countId}>{CounterView (c.value + 1)}</Live>).document"),
+    # examples/tutorial: the command `signUp`, and the router and page of `Potluck/Web.lean`.
+    ("tutorial signUp: a full table seats one more", "examples/tutorial/Potluck/Domain.lean",
+     "  if (← PotluckDb.guestsRef.countWhere .true_) < config.seats.val then",
+     "  if (← PotluckDb.guestsRef.countWhere .true_) ≤ config.seats.val then"),
+    ("tutorial signUp: nothing is stored", "examples/tutorial/Potluck/Domain.lean",
+     "    PotluckDb.guestsRef.upsert_ guest\n", ""),
+    ("tutorial signUp: the answer is not the guest stored", "examples/tutorial/Potluck/Domain.lean",
+     "    PotluckDb.guestsRef.upsert_ guest\n    return guest",
+     "    PotluckDb.guestsRef.upsert_ guest\n    return { guest with dish := guest.name }"),
+    ("tutorial signUp: a full table commits instead of aborting", "examples/tutorial/Potluck/Domain.lean",
+     "    DbM.abort (.full config.seats)", "    return guest"),
+    ("tutorial signUp: a refused sign-up is answered as done", "examples/tutorial/Potluck/Web.lean",
+     "  return .html (Page <ul id={guestsId}>{GuestsView guests}</ul> (SignUpForm data)).document 422",
+     "  return .html (Page <ul id={guestsId}>{GuestsView guests}</ul> (SignUpForm data)).document 200"),
+    ("tutorial signUp: a full table's refusal says nothing beside the name", "examples/tutorial/Potluck/Web.lean",
+     "  | .error e => refuse config ((Form.Data.ofRequest request).addError \"name\" (PotluckError.message e))",
+     "  | .error e => refuse config (Form.Data.ofRequest request)"),
+    ("tutorial router: a post from another origin is let through", "examples/tutorial/Potluck/Web.lean",
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
+    ("tutorial router: a wrong method is answered 404", "examples/tutorial/Potluck/Web.lean",
+     "  Http.Router.of [(subRouter config origin).mount]",
+     "  { Http.Router.of [(subRouter config origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("tutorial router: two routes answer one request", "examples/tutorial/Potluck/Web.lean",
+     "    .static \"assets\" [stylesheet]",
+     "    .static \"assets\" [stylesheet],\n    .read \"again\" Routes.home .anon fun r => home config r.request"),
+    ("tutorial page: the page lists no one", "examples/tutorial/Potluck/Web.lean",
+     "{GuestsView guests}</Live>", "{GuestsView []}</Live>"),
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
@@ -619,6 +648,12 @@ TESTED = {
     "counter increment: the page answered at the limit to a browser without htmx is not a page":
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
+    "tutorial signUp: a refused sign-up is answered as done":
+        "no theorem states a handler's status: the loopback test reads the 422 of each refusal, "
+        "a blank form, a text too long and a full table",
+    "tutorial signUp: a full table's refusal says nothing beside the name":
+        "a view's markup has no theorem: the loopback test reads the error beside the name on "
+        "the page a full table answers",
     "site theme: the preferences are never sealed":
         "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
         "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",

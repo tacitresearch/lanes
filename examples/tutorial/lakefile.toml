@@ -1,0 +1,41 @@
+name = "potluck"
+version = "0.1.0"
+defaultTargets = ["Potluck", "Proofs", "potluck"]
+testDriver = "check"
+# Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
+# every project on this machine, and hard-linked into `.lake/build`.
+enableArtifactCache = true
+restoreAllArtifacts = true
+
+[[require]]
+name = "lanes"
+path = "../.."
+
+[[lean_lib]]
+name = "Potluck"
+globs = ["Potluck.+"]
+needs = ["@/assets"]
+
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[input_dir]]
+name = "assets"
+path = "assets"
+text = true
+
+# The application.
+[[lean_exe]]
+name = "potluck"
+root = "Main"
+
+# `lake test`: the model checks, then the proofs built with warnings as errors. Check before you
+# prove.
+[[lean_exe]]
+name = "check"
+root = "Tests.Main"

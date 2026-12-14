@@ -72,6 +72,7 @@ imports the tests.
 | Example | Application | Proofs | Tests |
 | --- | --- | --- | --- |
 | `counter` | `Counter/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
+| `tutorial` | `Potluck/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean`, built step by step in `docs/TUTORIAL.md` | `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
 | `chat` | `Chat/{Config,Schema,Migrations,Domain,Web,Serve,Model}.lean` | `Domain`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
 | `shelf` | `Shelf/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Invariants`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
 | `site` | `Site/{Config,Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Web`, `Axioms` | `Main` |

@@ -87,6 +87,7 @@ Every package in `examples/` is standalone (`lake build --wfail && lake test`, o
 | :--- | :--- | :--- |
 | **Store-less, session-cookie, or static site** | Zero database (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
 | **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db` search, `Check.Service` model check, kernel invariant proof | `examples/counter` |
+| **A first application, step by step** | `docs/TUTORIAL.md`: one table, one `<Form>` answered `422` or `303`, one invariant proved of every write and killed by a mutant | `examples/tutorial` |
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, a bounded table, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
 | **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
@@ -273,6 +274,9 @@ lake exe lanes dev                           # serves on --memory, rebuilt and r
 lake exe lanes routes                        # each route: method, path, name, access, CSRF check
 ```
 
+`docs/TUTORIAL.md` builds a first application from there in about thirty minutes: one table, one
+form, and one proof that every write keeps an invariant (`examples/tutorial`).
+
 An existing Lake project requires Lanes in its `lakefile.toml` instead (`lake update` then downloads
 the prebuilt artifacts of a tagged release):
 
@@ -301,6 +305,7 @@ lake exe my-app --env-example > .env.example         # after the variables read 
 
 | Document | Contents |
 | :--- | :--- |
+| `docs/TUTORIAL.md` | A first application from `lanes new`: one table, one form, one proof |
 | `docs/APP_LAYOUT.md` | An application's files: its slots, what each may import, and the examples' layouts |
 | `docs/ROUTES.md` | Typed routes: paths that read like their URLs, captures by name, query parameters |
 | `docs/FORMS.md` | The `Form` component, its CSRF field, and htmx |

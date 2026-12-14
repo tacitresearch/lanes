@@ -43,6 +43,9 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   Markdown file at the root or under `docs/`, in every `README.md`, and in the comments of every
   Lean file. A file in a package of its own (an example) may also name paths from that package's
   directory.
+- `quoted`: a code block of one of those Markdown files whose opening fence names a file after its
+  language (```` ```lean examples/tutorial/Potluck/Schema.lean ````) is a run of consecutive lines
+  of that file, so a doc that quotes code cannot drift from it.
 - `claims`: every axiom gate (`#guard_msgs in #print axioms` outside comments and before any
   `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`) expects, in the docstring
   `#guard_msgs` reads, Lean's answer about its name with only the three standard axioms, and its
@@ -1057,6 +1060,51 @@ def checkLinks (root : System.FilePath) (files : Array System.FilePath) : IO (Li
           findings := ⟨file, line, "links", s!"`{path}` does not exist"⟩ :: findings
   return findings.reverse
 
+/-! ## Code blocks that docs quote -/
+
+/-- The fenced blocks of Markdown text whose opening fence names, after the block's language, the
+file they quote (```` ```lean examples/tutorial/Potluck/Domain.lean ````): each with the line of
+its fence, the path, and the block's lines. A block whose fence names no file is not one. -/
+def quotedBlocks (text : String) : List (Nat × String × List String) := Id.run do
+  let mut blocks : Array (Nat × String × List String) := #[]
+  -- The block open: its fence's line and path, if it names one, and its lines so far.
+  let mut current : Option (Nat × Option String × Array String) := none
+  for (line, k) in (text.splitOn "\n").zipIdx do
+    let fence := line.trimAsciiStart.toString
+    match current with
+    | none =>
+      if fence.startsWith "```" then
+        let path := match ((fence.drop 3).toString.splitOn " ").filter (!·.isEmpty) with
+          | [_, path] => some path
+          | _ => none
+        current := some (k + 1, path, #[])
+    | some (start, path, acc) =>
+      if fence.startsWith "```" then
+        if let some path := path then blocks := blocks.push (start, path, acc.toList)
+        current := none
+      else current := some (start, path, acc.push line)
+  return blocks.toList
+
+/-- Whether `part` is a run of consecutive lines of `whole`. -/
+def isRunOf (part whole : List String) : Bool :=
+  (List.range (whole.length + 1)).any fun i => (whole.drop i).take part.length == part
+
+/-- `quoted`: every code block of a doc of `citingDocs` that names the file it quotes is a run of
+consecutive lines of that file, read from the doc's `citationBases`, so the doc cannot drift from
+the code it shows. -/
+def checkQuoted (root : System.FilePath) : IO (List Finding) := do
+  let mut findings : List Finding := []
+  for doc in ← citingDocs root do
+    let bases ← citationBases root doc
+    for (line, path, lines) in quotedBlocks (← IO.FS.readFile (root / doc)) do
+      match ← bases.findM? (existsExactly · path) with
+      | none => findings := ⟨doc, line, "quoted", s!"`{path}` does not exist"⟩ :: findings
+      | some base =>
+        unless isRunOf lines ((← IO.FS.readFile (base / path)).splitOn "\n") do
+          findings := ⟨doc, line, "quoted",
+            s!"the block is not a run of lines of `{path}`: copy it from the file again"⟩ :: findings
+  return findings.reverse
+
 /-! ## The claims -/
 
 def standardAxioms : List String :=
@@ -1828,6 +1876,7 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     findings := findings ++ (← checkTwins root files)
   findings := findings ++ (← checkLayers root files)
   findings := findings ++ (← checkLinks root files)
+  findings := findings ++ (← checkQuoted root)
   findings := findings ++ (← checkClaims root files)
   findings := findings ++ (← checkOracles root)
   return ⟨findings, fixed, files.size⟩

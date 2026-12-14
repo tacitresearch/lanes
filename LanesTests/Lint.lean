@@ -102,8 +102,14 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "examples/app/lakefile.toml" ""
   write root "examples/app/App/Main.lean" "-- `App/Main.lean`, `App/Lost.lean`, `Lanes/A.lean`\n"
   write root "notes/README.md" "`lanes/A.lean`, `Lanes/a.lean`, `Lanes/A.lean`\n"
-  write root "examples/app/README.md" "`App/Main.lean`, `examples/app/App/Main.lean`, `App/Gone.lean`\n"
+  write root "examples/app/App/Shown.lean" "def a := 1\n\ndef b := 2\ndef c := 3\n"
+  write root "docs/QUOTE.md" ("```lean examples/app/App/Shown.lean\ndef b := 2\ndef c := 3\n```\n"
+    ++ "```lean examples/app/App/Shown.lean\ndef a := 1\ndef b := 2\n```\n"
+    ++ "```lean\nnot quoted\n```\n```lean examples/app/App/Gone.lean\n```\n")
+  write root "examples/app/README.md" ("`App/Main.lean`, `examples/app/App/Main.lean`, `App/Gone.lean`\n"
+    ++ "```lean App/Shown.lean\ndef a := 1\n\ndef b := 2\n```\n")
   let report ← lint root { fix := true }
+  let quoted := (report.findings.filter (·.rule == "quoted")).map fun f => (f.file.toString, f.line)
   let links := report.findings.filter (·.rule == "links")
   let found := links.map fun f => (f.file.toString, f.line, f.message)
   let lean := found.filter fun (file, _, _) => file.endsWith ".lean"
@@ -127,6 +133,12 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ("lint links: a name in another case is not the entry's, in a first part or a last",
       found.filter (·.1 == "notes/README.md")
         == [("notes/README.md", 1, "`Lanes/a.lean` does not exist")]),
+    ("lint quoted: a block that names a file is a run of its lines, read from the doc's package too",
+      quoted == [("docs/QUOTE.md", 5), ("docs/QUOTE.md", 12)]),
+    ("quotedBlocks: only a fence that names a file opens a quote",
+      quotedBlocks "```lean A.lean\nx\n\n```\n```lean\ny\n```\n```text\n```" == [(1, "A.lean", ["x", ""])]),
+    ("isRunOf: consecutive lines only", isRunOf ["b", "c"] ["a", "b", "c"]
+      && !isRunOf ["a", "c"] ["a", "b", "c"] && isRunOf [] []),
     ("codeSpans: double backquotes, and spans outside fences only",
       codeSpans "a ``x ` y`` b `z`\n```\n`no`\n```\n`w`" == [(1, "x ` y"), (1, "z"), (5, "w")]),
     ("expandBraces", expandBraces "a/{b,c}/{d,e}.lean"
