@@ -7,7 +7,15 @@ module
 public import Lanes.Web.Http.Router.Policy
 public import Lanes.Web.Http.Router.WebSocket
 
-/-! Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`, `ws`), named `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` built from them by `Router.of`, with `route`, `decide`, and decidable `routesDisjoint`. -/
+/-!
+Typed `Endpoint` constructors (`read`, `write`, `writeGet`, `static`, `ws`), named `SubRouter`s (`mapCmd`, `mapCall`), and the unified `Router` built from them by `Router.of`, with `route`, `decide`, and decidable `routesDisjoint`.
+
+Use it for a router's endpoints: `Endpoint.read` for a `GET` page, `Endpoint.write` for a form or an
+API write, `Endpoint.writeGet` for a sign-in callback, `Endpoint.static` for assets and
+`Endpoint.ws` for a WebSocket, grouped in a `SubRouter` that owns their auth scheme, policy and
+error formatter, and the whole router as `Router.of [sub.mount, …]` (`Lanes.Web.Http.Router`).
+Instead of: dispatching on method and path by hand, or a `GET` that writes.
+-/
 
 @[expose] public section
 

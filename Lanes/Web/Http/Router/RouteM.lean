@@ -47,9 +47,8 @@ A store fault ends the handler, and the endpoint answers it (`503` when nothing 
 of: matching a store fault in each handler, an abort type kept only to be matched away
 (`HandlerM.total`), a page that polls, or a handler that runs `IO`.
 
-## The parts
-
-Route programs (`RouteM`, `ReadRouteM`), their terminal results, parameterless offload operations (`liveToken`, `randomBytes`, `compute`), pull streams, store faults (`StoreFault`), and the handler's program (`HandlerM`, `ReadHandlerM`), whose store faults the endpoint answers.
+Beneath `HandlerM` are the route programs it is built on (`RouteM`, `ReadRouteM`), their terminal
+results, pull streams, and the store faults an endpoint answers (`StoreFault`).
 -/
 
 @[expose] public section

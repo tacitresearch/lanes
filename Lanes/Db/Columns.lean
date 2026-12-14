@@ -22,6 +22,10 @@ row (`TableCodec.ofRow_toRow`), and a row that reads back is the row of what it 
 
 `Int` and `Nat` have no column: a column holds 64 bits, and a value that does not fit would not
 read back.
+
+Use it through `lanes_data … table …`, which derives a table's codec and its `Column` handles
+(`<t>.col.<field>`) for filters, orders and updates. Instead of: a row encoded and decoded by hand,
+or a column named by a string or an index.
 -/
 
 @[expose] public section

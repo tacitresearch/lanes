@@ -14,9 +14,9 @@ Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesRea
 finishing, and from the repository's root `python3 scripts/app_mutants.py shelf --jobs 4` after
 changing a command, a route or a theorem.
 
-Before writing a helper, search the API docs: <https://tacitresearch.github.io/lanes/>. Each
-module's page says what it gives, when to use it, and what it replaces, and the `Lanes` page
-indexes them, `Lanes.Testing` and the services included. A query, cookie, form, request or test
+Before writing a helper, search the API docs: <https://tacitresearch.github.io/lanes/>. The
+`Lanes` page indexes the library's areas, `Lanes.Testing` and the services included, and each
+module it lists says what it gives, when to use it, and what it replaces. A query, cookie, form, request or test
 helper the library has is used from it, not written again here.
 
 Each file has one place: the limits and the environment's reader in `Shelf/Config.lean`, tables

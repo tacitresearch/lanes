@@ -7,7 +7,15 @@ module
 public import Lanes.Db.Lease
 public import Lanes.Db.Prune
 
-/-! Everything an application writes, in one record (`App.Writes`): its commands, its job workers and its prune tasks, and the one alphabet of transactions they run (`Writes.alphabet`). -/
+/-!
+Everything an application writes, in one record (`App.Writes`): its commands, its job workers and its prune tasks, and the one alphabet of transactions they run (`Writes.alphabet`).
+
+Use it for an application's `writes`: its `CmdHandler` (`commands`), each `App.Worker` that works a
+jobs table (`workers`, `Lanes.Db.Jobs`) and each prune task (`prunes`). `App.run` starts nothing
+else, and a proof that every transaction keeps an invariant covers this one record
+(`Writes.Preserves`). Instead of: a worker or a timer started beside the server, outside what the
+proofs cover.
+-/
 
 @[expose] public section
 

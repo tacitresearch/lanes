@@ -1,9 +1,9 @@
 # API docs
 
 The reference of `import Lanes`, of the soundness theorems (`import Lanes.Proofs`), of the test kit
-(`import Lanes.Testing`) and of the services with their test kits: every module with its overview
-(what it gives, when to use it, what it replaces) and every declaration with its docstring and a
-link to its source, built with [doc-gen4](https://github.com/leanprover/doc-gen4). Before writing
+(`import Lanes.Testing`) and of the services with their test kits: every module and declaration with
+its docstring and a link to its source, and for each module the `Lanes` page lists, an overview of
+what it gives, when to use it, and what it replaces, built with [doc-gen4](https://github.com/leanprover/doc-gen4). Before writing
 a helper, search them.
 
 They are published at <https://tacitresearch.github.io/lanes/>, rebuilt on each push to main
@@ -17,8 +17,15 @@ doc-gen4. It requires Lanes from this clone and doc-gen4 at the tag of the toolc
 
 ```bash
 cd docs/api && lake build +Lanes.Proofs:docs +Lanes.Testing:docs +Lanes.Services:docs \
-  +Lanes.Services.Sqlite:docs +Lanes.Services.Postgres.Testing:docs +Lanes.Services.S3.Testing:docs
+  +Lanes.Services.Sqlite:docs +Lanes.Services.Postgres.Testing:docs +Lanes.Services.S3.Testing:docs \
+  +Lanes.Lib.Encoding.CsvSound:docs +Lanes.Web.Http.WebSocketSound:docs \
+  +Lanes.Web.Http.WebSocketSessionSound:docs +Lanes.Web.Html.SanitizeSound:docs \
+  +Lanes.Testing.FindSound:docs +Lanes.Testing.FindMigrationSound:docs
 ```
+
+The last six are soundness modules that none of the first six imports. A module no target
+reaches has no page, so a new module that `Lanes.Proofs`, `Lanes.Testing` or `Lanes.Services`
+does not import is added here and in the workflow.
 
 The pages are in `docs/api/.lake/build/doc`. Serve them to read them
 (`python3 -m http.server -d docs/api/.lake/build/doc`): the search reads files that a browser

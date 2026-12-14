@@ -10,7 +10,12 @@ public import Lanes.Testing.Run
 
 /-! PostgreSQL's test kit, which no binary that serves links: a migration's SQL against its
 function (`Postgres.runMigration`), the server a test runs against (`Postgres.Testing.withServer`),
-and that server cleared of an application's tables and migrations first (`Postgres.Testing.withReset`). -/
+and that server cleared of an application's tables and migrations first (`Postgres.Testing.withReset`).
+
+Use `Postgres.Testing.withReset` for an application's tests on PostgreSQL. Instead of: `withServer`
+with a reset of the tables, the id sequence and the migrations' records copied into each
+application.
+-/
 
 @[expose] public section
 

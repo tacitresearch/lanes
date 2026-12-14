@@ -10,6 +10,10 @@ Civil dates and times in the proleptic Gregorian calendar, and their day numbers
 so are `DateTime.ofUnix` and `DateTime.toUnix` on seconds. The conversions are Howard Hinnant's
 `days_from_civil` and `civil_from_days`, with the year of a 400-year era found century by
 century, then by four-year cycle, then by year, so that each step divides once.
+
+Use it for calendar arithmetic on Unix time (`DateTime.ofUnix`, `DateTime.toUnix`, `Date.weekday`);
+`Lanes.Lib.Time.Format` reads and writes them as text. Instead of: day and month arithmetic written
+by hand.
 -/
 
 @[expose] public section

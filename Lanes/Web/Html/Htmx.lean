@@ -17,6 +17,10 @@ here and nowhere else.
 Written against htmx 2. Splice the values among a tag's attributes: `<button {Hx.request
 Routes.transfer ()} {Hx.target (.id resultId)}>`, where `resultId : Html.Id` is also the `id` of
 the element the answer goes into.
+
+Use it for every htmx attribute (`Hx.request`, `Hx.target`, `Hx.swap`, `Hx.trigger`) and answer
+(`Response.view`, `Response.redirectFor`, `Response.trigger`). Instead of: `hx-*` attributes or
+`HX-*` headers written as text, or a branch on `request.isHtmx` in each handler.
 -/
 
 @[expose] public section

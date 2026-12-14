@@ -23,7 +23,8 @@ its `App.Writes` on a store a test already holds. Instead of: a `main` that open
 parses the port, or starts the server loop itself, or a variable of the application's own for its
 origin, port or database.
 
-Starting a server or CLI binary: environment settings, the linked store, sealed `App.StoreHandle` (`App.withStore`), and `App.run` (serving store-backed, worker-only and CLI shapes (`Args.parse`), and store-less `Db.Choice.none`, through one path).
+`App.run` serves every shape through one path: store-backed, worker-only, store-less
+(`Db.Choice.none`) and CLI (`Args.parse`).
 -/
 
 public section

@@ -16,6 +16,9 @@ passes `Auth.box_max` bytes, which no browser keeps: the caller answers without 
 that clears it. `SealedCookie.read_make` (`Lanes/Web/Http/SealedCookieSound.lean`) proves a cookie
 made reads back as its value until it expires, and `SealedCookie.read_make_expired` that it is
 refused from then on.
+
+Use it for any cookie whose value the client must not read or forge. Instead of: a `Cookie` built by
+hand around `Auth.Box`, or a value in a cookie in plain text.
 -/
 
 @[expose] public section

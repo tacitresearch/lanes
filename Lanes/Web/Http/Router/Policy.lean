@@ -6,7 +6,15 @@ module
 
 public import Lanes.Web.Http.Router.RouteM
 
-/-! Route policy: authentication capabilities (`AuthenticatedAs`, `Access`), `AnonCsrf`, fail-closed `RoutePolicy`, `RateLimitPolicy`, `Ctx` (carrying no auth field), `AuthScheme`, and `guard` with its theorems. -/
+/-!
+Route policy: authentication capabilities (`AuthenticatedAs`, `Access`), `AnonCsrf`, fail-closed `RoutePolicy`, `RateLimitPolicy`, `Ctx` (carrying no auth field), `AuthScheme`, and `guard` with its theorems.
+
+Use it for who may call an endpoint and how a write is checked: an `AuthScheme` on the sub-router
+(how a credential is read and verified, `resolve` to the user, `keys` and `origin` for the CSRF
+check), an `Access` on each endpoint (`.anon`, `.required`, `.optional`, or narrowed to a role) and
+a `RoutePolicy` or `RateLimitPolicy` where an endpoint needs one. `guard` applies them before any
+handler runs. Instead of: a session, role or origin checked inside a handler.
+-/
 
 @[expose] public section
 

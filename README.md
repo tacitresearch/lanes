@@ -306,9 +306,9 @@ lake exe my-app --env-example > .env.example         # after the variables read 
 
 **API reference: <https://tacitresearch.github.io/lanes/>.** Before writing a helper, search the
 API docs. Every module of `import Lanes`, `Lanes.Testing`, the services and the proofs has a page
-with its overview (what it gives, when to use it, what it replaces) and each declaration's
-docstring, rebuilt from `main`; the `Lanes` page indexes the areas, and the search box finds a
-declaration by name. `docs/api/README.md` builds the same pages locally.
+with each declaration's docstring, rebuilt from `main`. The `Lanes` page indexes the areas, and
+each module it lists opens with an overview: what it gives, when to use it, what it replaces. The
+search box finds a declaration by name. `docs/api/README.md` builds the same pages locally.
 
 | Document | Contents |
 | :--- | :--- |

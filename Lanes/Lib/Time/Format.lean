@@ -20,6 +20,10 @@ leap second (`:60`) is refused, since POSIX time has no place for it; RFC 3339's
 and `z` are read; digits of a fraction past the ninth are dropped, as Go does; an HTTP date whose
 day name is not its date's is refused; an RFC 850 two-digit year is the latest year with those
 digits at most 50 years after `nowYear` (RFC 9110 §5.6.7).
+
+Use it for a timestamp in JSON or a header: `TimeFormat.printRfc3339?`, `TimeFormat.parseRfc3339`,
+`TimeFormat.printHttpDate?`, `TimeFormat.parseHttpDate`. Instead of: a date formatted or parsed by
+hand.
 -/
 
 @[expose] public section

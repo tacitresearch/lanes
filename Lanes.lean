@@ -143,7 +143,7 @@ code. Services (`Lanes.Services.<Name>`) are imported opt-in.
 
 These pages are published at <https://tacitresearch.github.io/lanes/>, rebuilt from `main`.
 **Before writing a helper, search the API docs**: the search box finds a declaration by name, and
-each module below says what it gives, when to use it, and what it replaces. A helper the library
+each module listed below opens with what it gives, when to use it, and what it replaces. A helper the library
 has is proved or tested once; a copy in an application is neither.
 
 ## Where to look
@@ -174,9 +174,10 @@ has is proved or tested once; a copy in an application is neither.
   `App.run`): `Lanes.Web.IO.App`.
 - Calls to other services: `Lanes.Web.Http.Client`, `Lanes.Web.IO.Client`; time:
   `Lanes.Lib.Time.Civil`, `Lanes.Lib.Time.Format`.
-- Tests, `import Lanes.Testing`: `Lanes.Testing` and the router with no socket,
-  `Lanes.Web.Http.Router.Loopback`. The PostgreSQL a test runs against:
-  `Lanes.Services.Postgres.Testing`.
+- The router with no socket, for tests and proofs (`import Lanes`):
+  `Lanes.Web.Http.Router.Loopback`. Tests, `import Lanes.Testing`: `Lanes.Testing`, whose
+  `Lanes.Testing.Http` runs requests on a `Loopback` in order (`Loopback.session`). The
+  PostgreSQL a test runs against: `Lanes.Services.Postgres.Testing`.
 - Proofs, `import Lanes.Proofs`: the `db_wp` tactic (`Lanes.Db.DbMSound`) and its simp set
   (`Lanes.Proof.DbSimp`), and the soundness theorems of each module, in its `…Sound` module.
 -/

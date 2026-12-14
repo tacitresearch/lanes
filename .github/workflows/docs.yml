@@ -71,7 +71,10 @@ jobs:
         working-directory: docs/api
         run: |
           lake build +Lanes.Proofs:docs +Lanes.Testing:docs +Lanes.Services:docs +Lanes.Services.Sqlite:docs \
-            +Lanes.Services.Postgres.Testing:docs +Lanes.Services.S3.Testing:docs
+            +Lanes.Services.Postgres.Testing:docs +Lanes.Services.S3.Testing:docs \
+            +Lanes.Lib.Encoding.CsvSound:docs +Lanes.Web.Http.WebSocketSound:docs \
+            +Lanes.Web.Http.WebSocketSessionSound:docs +Lanes.Web.Html.SanitizeSound:docs \
+            +Lanes.Testing.FindSound:docs +Lanes.Testing.FindMigrationSound:docs
       - if: steps.lean.outputs.warm != 'true' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

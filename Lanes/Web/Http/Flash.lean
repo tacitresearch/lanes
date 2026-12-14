@@ -11,6 +11,10 @@ Encrypted-cookie flash messages for Post-Redirect-Get flows: one short-lived not
 a redirect without server-side session storage, a `SealedCookie` of its text. That a notice set
 reads back identically before expiry, and is refused afterwards, is `SealedCookie.read_make` and
 `SealedCookie.read_make_expired` of `Flash.Config.sealed`.
+
+Use it for a notice after a redirect ("Saved"): `Flash.set` on the answer that redirects,
+`Flash.read` on the page it leads to, with the sub-router's `AuthScheme.flash` naming the cookie so
+it is cleared once shown. Instead of: a notice in the query string, or a table of notices.
 -/
 
 @[expose] public section

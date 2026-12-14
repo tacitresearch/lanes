@@ -14,6 +14,10 @@ public import Lanes.Lib.Pool
 Pure HTTP client data types: `Call`, `Scheme` (from `Proxy`), `Failure`, `Config`, `EndpointKey`,
 and `PoolConfig`. Kept free of IO so pure service clients such as `Lanes.Services.S3.Basic` do not
 import trusted IO modules.
+
+Use it for a call to another service: a `Call` performed by a handler's `HandlerM.call` (modelled,
+so the checker explores its failures) or by a job (`Jobs.http`, `Lanes.Web.IO.Client` on a
+connection pool). Instead of: an HTTP request made from `IO` inside a handler or a transaction.
 -/
 
 @[expose] public section
