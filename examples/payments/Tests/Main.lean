@@ -385,13 +385,6 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     ("payments on postgres: a charge past its key's time is not sent",
       gaveUp && (← stripe.keys).length == keys.length) ]
 
-/-- The pinned migrations make the declared tables and compile to PostgreSQL and SQLite DDL. -/
-def migrationsDeclared : Bool :=
-  let made := migrations.foldl (fun s m => m.schema s) []
-  made.length == ShopDb.schema.length && ShopDb.schema.all made.contains
-    && (Db.Migration.postgresFiles migrations).all (fun (_, sql) => !sql.isEmpty)
-    && (Db.Migration.sqliteFiles migrations).all (fun (_, sql) => !sql.isEmpty)
-
 /-- Pinned migration SQL against `Db.Migration.ofOps` on PostgreSQL, from the database without tables. -/
 def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
   let [first] := migrations | return ["expected single initial migration"]
@@ -499,5 +492,6 @@ def main (args : List String) : IO UInt32 := do
     ++ Shop.ExpiryTests.results
     ++ [← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"]]
     ++ Lanes.Testing.Result.tests (webTests ++ classifyTests ++ setupTests ++ enqueueErrorTests
-      ++ [("payments: the migrations make the declared tables", migrationsDeclared)]
+      ++ [("payments: the migrations make the declared tables",
+        Lanes.Testing.migrationsDeclare migrations ShopDb.schema)]
       ++ (← parity) ++ (← opsTests) ++ (← live)))
