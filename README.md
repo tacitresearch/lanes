@@ -161,7 +161,8 @@ against a model of the store and its faults, not against the IO runtime or a rea
 
 1. **Types & `Http.Loopback` tests (ms):** Compile-time internal links (`Http.Route.link`) and
    read-only `GET`s; socket-free HTTP, cookie, CSRF, and HTML tests via `Http.Loopback` and
-   `Testing.Browser`.
+   `Testing.Browser`, with requests made from the typed routes (`Http.Route.request`,
+   `Http.Route.formRequest`, `Testing.Browser.send`).
 2. **Property search & DST (`Find.Db`, `Find.Migration`, `Check.dstWithRole` — ms to s):** Fuzzes DB
    states, migrations, and seeded fault schedules (store errors, late `COMMIT`s, process restarts,
    PostgreSQL crashes) with trace shrinking.

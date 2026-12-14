@@ -40,9 +40,7 @@ def nowhere : Http.Slug := ⟨"nowhere", by decide⟩
 /-- `POST /theme` from `origin`, its form returning to `back`. -/
 def postTheme (origin : String) (back : String := Web.Here.home.link)
     (headers : List (String × String) := []) : Http.Request :=
-  Web.Routes.theme.request () ()
-    (("origin", origin) :: ("content-type", "application/x-www-form-urlencoded") :: headers)
-    (Http.encodeForm [("back", back)]).toUTF8
+  Web.Routes.theme.formRequest () () [("back", back)] (("origin", origin) :: headers)
 
 open Http.Loopback (fetch peek) in
 def loopbackTests : List (String × Bool) :=
