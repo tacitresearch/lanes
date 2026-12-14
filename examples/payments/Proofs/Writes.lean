@@ -1,12 +1,8 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Charged
 import Shop.Web
 import Lanes.Check.ServiceSound
 
-/-! Everything the shop writes with keeps every order with its charge: its router's commands, its charge worker's claims and finishes with `onChargeFinished` and `onChargeAnswered`, and its pruner's tasks, in every database the store may hold. -/
+/-! Everything the shop writes with keeps every order with its charge: its router's commands, its charge worker's claims and finishes with `onChargeAnswered`, and its pruner's tasks, in every database the store may hold. -/
 
 namespace Shop
 
@@ -27,7 +23,7 @@ theorem pruneTasks_preserve (config : Config) :
 the prune task. -/
 theorem writes_preserves (config : Config) :
     (writes config).Preserves ShopInv where
-  commands := cmdHandler_preserves
+  commands := cmd_preserves
   workers := by
     intro w hw
     simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hw
@@ -35,26 +31,10 @@ theorem writes_preserves (config : Config) :
     exact workerHandler_preserves config
   prunes := pruneTasks_preserve config
 
-/-- **Every order is charged**, in every database a transaction of the shop leaves. -/
-theorem charged_preserves (config : Config)
-    {R : Type} (txn : (writes config).Txn R) :
-    ∀ m db, ShopInv db →
-      ((writes config).alphabet.run txn).wp
-        (fun _ db' => Charged db') m db :=
-  fun m db h =>
-    DbM.wp_mono (App.Writes.preserves (writes_preserves config) txn m db h)
-      fun _ _ h' => h'.2.1
-
-/-- `ShopInv` holds in every database the store reaches across every sequence of the shop's
-transactions: commands, the workers', and the pruner's. -/
-theorem charged_store_always (config : Config) :
-    (DbM.Semantics.spec (writes config).alphabet
-      ShopDb.empty).Invariant (fun w => ShopInv w.db) :=
-  App.Writes.invariant shopInv_empty (writes_preserves config)
-
-/-- Every raw database the store reaches, running every transaction of the shop as SQL, stores a
-`ShopDb` satisfying `ShopInv`. -/
-theorem charged_sql_always (config : Config) : (writes config).Always ShopInv :=
+/-- **Every order is charged.** Every raw database the store reaches, running as SQL any
+transaction the shop writes (`writes`: its commands, its charge worker's and its pruner's) with
+retries, aborts, commits not answered and crashes, stores a `ShopDb` satisfying `ShopInv`. -/
+theorem shopInv_always (config : Config) : (writes config).Always ShopInv :=
   App.Writes.always ShopDb.stores_empty shopInv_empty (writes_preserves config)
 
 /-- Pruning touches only `placed`, leaving `.paid` orders untouched. -/
@@ -102,7 +82,7 @@ theorem paid_monotonic_sql (config : Config)
     (hmtr : (DbM.Semantics.sqlSpec (writes config).alphabet
       (Db.Sql.State.empty ShopDb.schema)).MTr raw ls raw')
     {db : ShopDb} (hR : DbState.Stores raw.db db) (hI : ShopInv db)
-    {id : Int64} {o : Order} (hget : db.orders.get id = some o) (hpaid : o.status = .paid) :
+    {id : OrderId} {o : Order} (hget : db.orders.get id = some o) (hpaid : o.status = .paid) :
     ∃ db' : ShopDb, DbState.Stores raw'.db db' ∧ ShopInv db' ∧
       ∃ o' : Order, db'.orders.get id = some o' ∧ o'.status = .paid ∧ o'.amount = o.amount := by
   obtain ⟨db', hR', hI', hmono⟩ :=
@@ -116,10 +96,10 @@ theorem paid_monotonic_sql (config : Config)
       hmtr hR hI
   exact ⟨db', hR', hI', hmono id o hget hpaid⟩
 
-/-- **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_ofApp`)**: HTTP requests through
+/-- **`ShopInv` holds across `Check.Service.ofApp` (`Shop.shopInv_served`)**: HTTP requests through
 `Web.router`, the `Shop.writes` charge worker, and the `Shop.pruneTasks` pruner preserve `ShopInv`
 under arbitrary interleavings, crashes, store failures, and late `COMMIT`s. -/
-theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
+theorem shopInv_served {R D OE : Type} (config : Config)
     (initDb : ShopDb) (requests : List Http.Request) (observe : Http.Response → R)
     (scenario : Check.Service.Scenario ShopDb := {})
     (outside : Model.Rpc.Server D (Check.Service.AppCall (writes config) Empty)
@@ -127,9 +107,9 @@ theorem shopInv_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings
       by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (Check.Service.AppReply (writes config) Empty) := fun _ _ => [])
     (hinit : ShopInv initDb) :
-    (Check.Service.model (Check.Service.ofApp (writes config) (Web.router config settings)
+    (Check.Service.model (Check.Service.ofApp (writes config) (Web.router config)
       initDb requests observe scenario outside answers)).toSpec.Invariant (fun s => ShopInv s.db) :=
-  Check.Service.ofApp_invariant (writes config) (Web.router config settings) initDb requests
+  Check.Service.ofApp_invariant (writes config) (Web.router config) initDb requests
     observe scenario outside answers hinit (writes_preserves config)
 
 end Shop

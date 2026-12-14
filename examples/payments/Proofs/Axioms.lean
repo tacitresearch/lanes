@@ -1,10 +1,7 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Domain
 import Proofs.Expiry
 import Proofs.Leases
+import Proofs.Web
 import Proofs.Writes
 
 /-!
@@ -15,17 +12,14 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.charged_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.charged_at_most_once
 
-/-- info: 'Shop.charged_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.charged_preserves
-
-/-- info: 'Shop.charged_store_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.charged_store_always
-
-/-- info: 'Shop.charged_sql_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.charged_sql_always
+/-- info: 'Shop.shopInv_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.shopInv_always
 
 /-- info: 'Shop.pruneTasks_preserve' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.pruneTasks_preserve
+
+/-- info: 'Shop.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.cmd_preserves
 
 /-- info: 'Shop.writes_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.writes_preserves
@@ -72,9 +66,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.placeOrder_payload_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.placeOrder_payload_mismatch
 
-/-- info: 'Shop.onChargeFinished_atomic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_atomic
-
 /-- info: 'Shop.charges_oneLease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.charges_oneLease
 
@@ -87,9 +78,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.request_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.request_keeps
 
-/-- info: 'Shop.onChargeFinished_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_leases
-
 /-- info: 'Shop.onChargeAnswered_fenced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.onChargeAnswered_fenced
 
@@ -99,14 +87,11 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.stripe_records' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.stripe_records
 
-/-- info: 'Shop.shopInv_ofApp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.shopInv_ofApp
+/-- info: 'Shop.shopInv_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.shopInv_served
 
 /-- info: 'Shop.onChargeAnswered_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.onChargeAnswered_saves
-
-/-- info: 'Shop.onChargeFinished_saves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_saves
 
 /-- info: 'Shop.webhookTxn_pays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.webhookTxn_pays
@@ -132,11 +117,14 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.Expiry.kept_of_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.Expiry.kept_of_sent
 
-/-- info: 'Shop.onChargeFinished_keeps_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.onChargeFinished_keeps_id
-
 /-- info: 'Shop.placeOrder_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.placeOrder_refuses
 
-/-- info: 'Shop.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.router_routesDisjoint
+/-- info: 'Shop.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Web.router_routesDisjoint
+
+/-- info: 'Shop.Web.router_webhook_signed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Web.router_webhook_signed
+
+/-- info: 'Shop.Web.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.Web.router_405_on_wrong_method

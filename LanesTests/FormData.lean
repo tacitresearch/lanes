@@ -179,6 +179,22 @@ def tests : List (String × Bool) :=
         && notJson.decodeJson (α := Nat) matches .error .malformed
         && bigNum.decodeJson (α := Nat) (maxDigits := 4) matches .error .malformed
         && bigNum.decodeJson (α := Nat) (maxDigits := 6) matches .ok 123456
-        && JsonRefusal.unsupportedMediaType.status == 415 && JsonRefusal.malformed.status == 400) ]
+        && JsonRefusal.unsupportedMediaType.status == 415 && JsonRefusal.malformed.status == 400),
+    ("http: Response.json? reads an outside service's JSON within its bounds, whatever its Content-Type",
+      let r (body : String) : Response := { status := 200, body := body.toUTF8 }
+      (r "42").json? (α := Nat) == some 42
+        && (r "\"x\"").json? (α := Nat) == none
+        && (r "{").json? (α := Nat) == none
+        && (r "123456").json? (α := Nat) (maxDigits := 4) == none
+        && ({ r "[1]" with headers := [("content-type", "text/plain")] }).json? (α := List Nat)
+          == some [1]),
+    ("http: an Idempotency-Key is 1 to 255 visible ASCII characters, and says why it is not",
+      let parse := Db.IdempotencyKeys.Key.parse
+      (parse "k-1_Z~").toOption.map (·.val) == some "k-1_Z~"
+        && (parse "").toOption.isNone && (match parse "" with | .error e => e == .empty | _ => false)
+        && (match parse "a b" with | .error e => e == .notVisible | _ => false)
+        && (match parse "é" with | .error e => e == .notVisible | _ => false)
+        && (parse (String.ofList (List.replicate 255 'k'))).toOption.isSome
+        && (match parse (String.ofList (List.replicate 256 'k')) with | .error e => e == .tooLong | _ => false)) ]
 
 end LanesTests.FormData
