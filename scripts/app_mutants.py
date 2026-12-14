@@ -446,9 +446,6 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
-    "chat line: an empty line is a line":
-        "`Line` is the guarantee: with `ValidText` and `Line.parse` weakened together, every theorem "
-        "still holds of the weaker `Valid`; the Loopback test asks the empty line refused `422`",
     "chat web: a line said to htmx reloads the page":
         "which answer a said line gets is a view's markup and a header, which no theorem states: "
         "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",

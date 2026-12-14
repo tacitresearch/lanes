@@ -50,8 +50,7 @@ them, printed by `lake exe chat --env-example`.
 Each is gated in `Proofs/Axioms.lean`. `python3 scripts/app_mutants.py chat` (from the
 repository's root) breaks each of the room's own with a mutant of the code it is about;
 `Chat.valid_always`, `valid_served` and `valid_live` stop building with `cmd_preserves`, which they
-apply. The empty start `Chat.first_keeps` and `Chat.parse_ok` have none: a parse that answers
-another text, or an empty one, does not compile against `Line`.
+apply. The empty start `Chat.first_keeps` has none.
 
 - `Chat.cmd_preserves`: every command keeps the room `Valid`: every stored line is valid text
   under its own id, and there are at most `config.kept`.

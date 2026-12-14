@@ -243,13 +243,15 @@ theorem say_refused_full (config : Config) (line : Line) {m : Moment} {db : Chat
   db_wp
   simp [hscan, nextLineId, hmax]
 
-/-- **A line parsed is the text given.** -/
+/-- **A line parsed is the text given, and not empty.** -/
 theorem parse_ok {text : String} {line : Line} (h : Line.parse text = .ok line) :
-    line.val = text := by
-  unfold Line.parse at h
-  repeat' split at h
-  all_goals first | cases h | skip
-  all_goals simp_all
+    line.val = text ∧ text ≠ "" := by
+  have hval : line.val = text := by
+    unfold Line.parse at h
+    repeat' split at h
+    all_goals first | cases h | skip
+    all_goals simp_all
+  exact ⟨hval, hval ▸ line.property.1⟩
 
 /-- The empty database, which the room starts from, is `Valid`. -/
 theorem first_keeps (config : Config) : Valid config ChatDb.empty :=
