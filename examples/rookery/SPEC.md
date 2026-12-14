@@ -767,7 +767,7 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Rookery.protectedRoutes`: The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the timeline and its live route, posting, deleting, following, unfollowing, and their `/api` calls.
+- `Rookery.protectedRoutes`: The routes of `Web.router` that require a logged-in user, by name: logging out, a token, the timeline, posting, deleting, following, unfollowing, and their `/api` calls.
   ```lean
   ["logout", "token", "timeline", "post", "delete", "follow", "unfollow", "api-timeline", "api-post",
     "api-delete", "api-follow", "api-unfollow"]
