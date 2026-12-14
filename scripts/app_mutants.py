@@ -105,7 +105,7 @@ MUTANTS = [
      "{ name := \"channel\", ty := .text } (.text \"general\")",
      "{ name := \"channel\", ty := .text } (.text \"\")"),
 
-    # examples/counter: the command `increment`.
+    # examples/counter: the command `increment`, and the router and page of `Counter/Web.lean`.
     ("counter increment: the count is stored under another name",
      "examples/counter/Counter/Domain.lean",
      "    let next : Count := { name := mainKey, value := c.value + 1 }",
@@ -119,20 +119,37 @@ MUTANTS = [
      "    CounterDb.countsRef.upsert_ next\n    return next",
      "    CounterDb.countsRef.upsert_ next\n    return c"),
     ("counter increment: a count at the limit goes up", "examples/counter/Counter/Domain.lean",
-     "  if c.value < config.limit then", "  if c.value ≤ config.limit then"),
+     "  if c.value.toInt < (config.limit.val : Int) then",
+     "  if c.value.toInt ≤ (config.limit.val : Int) then"),
     ("counter increment: at the limit it commits instead of aborting",
      "examples/counter/Counter/Domain.lean",
-     "    DbM.abort (.outOfBounds c.value config.limit)", "    return c"),
+     "    DbM.abort (.atLimit c.value config.limit)", "    return c"),
     ("counter increment: a count not stored is read as one",
      "examples/counter/Counter/Domain.lean",
-     "  | none => return { name := mainKey, value := 0 }",
-     "  | none => return { name := mainKey, value := 1 }"),
+     "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 0 }",
+     "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 1 }"),
     ("counter increment: the page answered at the limit has no element the form's htmx targets",
      "examples/counter/Counter/Web.lean",
-     "(fun v => Page <div id={countId}>{v}</div>)", "(fun v => Page v)"),
+     "  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>",
+     "  regionPage (view : Html) : Html := Page view"),
     ("counter increment: the page answered at the limit to a browser without htmx is not a page",
      "examples/counter/Counter/Web.lean",
-     "(fun v => Page <div id={countId}>{v}</div>)", "(fun v => <div id={countId}>{v}</div>)"),
+     "  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>",
+     "  regionPage (view : Html) : Html := <div id={countId}>{view}</div>"),
+    ("counter router: a post from another origin is let through", "examples/counter/Counter/Web.lean",
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
+    ("counter router: a wrong method is answered 404", "examples/counter/Counter/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("counter router: two routes answer one request", "examples/counter/Counter/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
+    ("counter page: the page shows another count than the one stored",
+     "examples/counter/Counter/Web.lean",
+     "    return .html (Page <Live of={live} id={countId}>{CounterView c.value}</Live>).document",
+     "    return .html (Page <Live of={live} id={countId}>{CounterView (c.value + 1)}</Live>).document"),
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
@@ -528,17 +545,27 @@ MUTANTS = [
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
-     "      let next : SessionPrefs := { theme := cur.theme.toggle }",
-     "      let next : SessionPrefs := { theme := cur.theme }"),
+     "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }",
+     "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme }"),
     ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
-     "      return writePrefsCookie keys origin r.arrived_s next\n",
-     "      return (fun _ r => r) (writePrefsCookie keys origin r.arrived_s next)\n"),
+     "  writePrefsCookie s now_s next (back.redirect request)",
+     "  (fun _ r => r) (writePrefsCookie s now_s next) (back.redirect request)"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  match prefsBox.box keys (now_s + prefsTtl_s) prefs with",
+     "  match prefsBox.box s.keys (now_s + prefsTtl_s) prefs with",
      "  match (none : Option String) with"),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
-     "  ((req.cookie? prefsCookieName).bind (prefsBox.unbox? keys now_s)).getD {}",
-     "  ((req.cookie? prefsCookieName).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+     "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
+     "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+    ("site router: a post from another origin is let through", "examples/site/Site/Web.lean",
+     "  auth := { origin := some s.origin }",
+     "  auth := { origin := some s.origin, customCheckCsrf := some fun _ _ => true }"),
+    ("site router: a wrong method is answered 404", "examples/site/Site/Web.lean",
+     "  Http.Router.of [(subRouter s).mount]",
+     "  { Http.Router.of [(subRouter s).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("site router: two routes answer one request", "examples/site/Site/Web.lean",
+     "    .static \"assets\" [stylesheet]\n  ]",
+     "    .static \"assets\" [stylesheet],\n    .read \"again\" Routes.about .anon fun _ => return .text \"\"\n  ]"),
 ]
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
@@ -592,11 +619,6 @@ TESTED = {
     "counter increment: the page answered at the limit to a browser without htmx is not a page":
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
-    "site theme: the theme is not switched":
-        "the site has no store and no command: a theorem of `POST /theme` is a run of the "
-        "router in `Http.Loopback`, as long again as `home_renders`",
-    "site theme: the cookie is not written":
-        "as the mutant before: the cookie is set by a handler only a run of the router reaches",
     "site theme: the preferences are never sealed":
         "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
         "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",

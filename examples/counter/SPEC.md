@@ -14,7 +14,7 @@ and workers.
 - Nothing writes to the store outside an `App.Writes`.
 
 Commands (the top-level write transactions):
-- `Counter.increment`: commits by `Counter.increment_commits_below`, `Counter.increment_adds_one`
+- `Counter.increment`: commits by `Counter.increment_adds_one`
 
 ## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - No reached definition changes or drops rows in a migration.
@@ -27,16 +27,18 @@ Commands (the top-level write transactions):
   - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Counter.within_always`: **The count never passes the limit.** In every state `Check.Service.model` reaches of any requests through `Web.router`: under every interleaving of their steps, with crashes and store calls failed or not answered that commit late or never.
-  ```lean
-  ∀ (config : Counter.Config) (origin : String) (requests : List Lanes.Http.Request)
-    (faults : Lanes.Check.Service.Faults),
-    (Lanes.Check.Service.model (Counter.service config origin requests faults)).toSpec.Invariant
-      fun s ↦ Counter.Within config s.db
-  ```
-- `Counter.within_sql_always`: Every raw database the store reaches, running as SQL any transaction the application writes (`writes`), stores a `CounterDb` with every count within the limit.
+- `Counter.within_always`: **The count never passes the limit.** Every raw database the store reaches, running as SQL any transaction the application writes (`writes`) with retries, aborts, commits not answered and crashes, stores a `CounterDb` with every count within the limit.
   ```lean
   ∀ (config : Counter.Config), (Counter.writes config).Always (Counter.Within config)
+  ```
+- `Counter.within_served`: **No request through the router takes the count past the limit.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`) and that runs no task on a timer (`taskAt = none`): under every interleaving of their steps, with crashes and store calls failed or not answered that commit late or never.
+  ```lean
+  ∀ {X R D OE : Type} [inst : BEq X] (config : Counter.Config) (origin : String)
+    (app : Lanes.Check.Service.Setup X Counter.CounterDb Counter.CounterError Unit Unit R D OE),
+    app.db = Counter.CounterDb.empty →
+      (∀ (x : X), ∃ observe request, app.task x = Counter.route config origin observe request) →
+        autoParam (app.taskAt = none) Counter.within_served._auto_1 →
+          (Lanes.Check.Service.model app).toSpec.Invariant fun s ↦ Counter.Within config s.db
   ```
 - `Counter.cmd_preserves`: Every command keeps every count within the limit.
   ```lean
@@ -45,20 +47,13 @@ Commands (the top-level write transactions):
   ```
 - `Counter.first_keeps`: The empty database, which the application starts from, has every count within the limit.
   ```lean
-  ∀ {config : Counter.Config}, Counter.Within config Counter.CounterDb.empty
+  ∀ (config : Counter.Config), Counter.Within config Counter.CounterDb.empty
   ```
-- `Counter.increment_commits_below`: Below the limit, `increment` commits.
+- `Counter.increment_adds_one`: **An increment below the limit adds one.** It commits, answers the count of `mainKey` plus one, stores that answer under `mainKey`, and leaves every other row as it was.
   ```lean
-  ∀ {config : Counter.Config} {m : Lanes.Moment} {db : Counter.CounterDb},
-    ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value <
-        config.limit →
-      Lanes.Db.DbM.commits (Counter.increment config) m db
-  ```
-- `Counter.increment_adds_one`: **An increment that commits adds one.** Below the limit, `increment` commits, answers the count of `mainKey` plus one, stores that answer under `mainKey`, and leaves every other row as it was.
-  ```lean
-  ∀ {config : Counter.Config} {m : Lanes.Moment} {db : Counter.CounterDb},
-    ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value <
-        config.limit →
+  ∀ (config : Counter.Config) {m : Lanes.Moment} {db : Counter.CounterDb},
+    ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value.toInt <
+        ↑↑config.limit →
       Lanes.Db.DbM.wpTotal (Counter.increment config)
         (fun r db' ↦
           r =
@@ -71,17 +66,18 @@ Commands (the top-level write transactions):
               ∀ (k : String), k ≠ Counter.mainKey → db'.counts.get k = db.counts.get k)
         m db
   ```
-- `Counter.increment_aborts_at_limit`: At the limit, `increment` aborts with `outOfBounds`, the count it read, and the limit.
+- `Counter.increment_refused_at_limit`: **An increment at the limit is refused**: it aborts with `atLimit`, the count it read and the limit, and so commits nothing.
   ```lean
-  ∀ {config : Counter.Config} {m : Lanes.Moment} {ids : Nat → Int64} {i : Nat}
-    {db : Counter.CounterDb},
-    ¬((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value <
-          config.limit →
-      Lanes.Db.DbM.run (Counter.increment config) m ids i db =
-        Except.error
-          (Counter.CounterError.outOfBounds
-            ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
-            config.limit)
+  ∀ (config : Counter.Config) {m : Lanes.Moment} {db : Counter.CounterDb},
+    ↑↑config.limit ≤
+        ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value.toInt →
+      Lanes.Db.DbM.wpResult (Counter.increment config) (fun x x_1 ↦ False)
+        (fun x ↦
+          x =
+            Counter.CounterError.atLimit
+              ((db.counts.get Counter.mainKey).getD { name := Counter.mainKey, value := 0 }).value
+              config.limit)
+        m db
   ```
 - `Counter.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
@@ -94,17 +90,17 @@ Commands (the top-level write transactions):
       req.sameOrigin origin = false →
         Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Counter.Web.router origin) req) = true
   ```
-- `Counter.Web.router_405_on_wrong_method`: **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running any query or transaction.
+- `Counter.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without a query or a transaction.
   ```lean
   ∀ (origin : String) (req : Lanes.Http.Request),
-    req.path = ["increment"] →
-      req.method ≠ Lanes.Http.Method.post →
+    Lanes.Http.Router.allowedMethods (Counter.Web.router origin) req.path ≠ [] →
+      ¬req.method ∈ Lanes.Http.Router.allowedMethods (Counter.Web.router origin) req.path →
         ∃ resp,
           Lanes.Http.Router.decide (Counter.Web.router origin) req =
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `Counter.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `Web.countId` that watches the request's own route.
+- `Counter.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `countId` that watches the request's own route.
   ```lean
   ∀ (db : Counter.CounterDb) (request : Lanes.Http.Request),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
@@ -122,17 +118,17 @@ Commands (the top-level write transactions):
   ```
 
 ## 5. The propositions those statements name
-- `Counter.Within`: Every count in `CounterDb` is between zero and the limit.
-  ```lean
-  fun config db ↦
-    Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit.toInt) db.counts
-  ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
   fun {S E} [Lanes.Db.DbState S] {Cmd} writes I ↦
     (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
+  ```
+- `Counter.Within`: Every count in `CounterDb` is from zero to the limit.
+  ```lean
+  fun config db ↦
+    Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value.toInt ∧ c.value.toInt ≤ ↑↑config.limit) db.counts
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

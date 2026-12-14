@@ -2,9 +2,11 @@ import Lanes
 import Counter.Domain
 
 /-!
-The HTTP edge of `counter`: typed `Router`, HTML views with a `<Form>` that htmx submits
-(`Hx.Head`, `Hx.script`), a live region (`<Live>`) that refreshes from the page it is on, and an
-embedded stylesheet, served directly on per-core loops via `Http.Site.serve`.
+# Counter on the web
+
+The routes (`Routes`), the views, the handlers and the router (`router`) of `counter`: a page
+whose count is a live region (`<Live>`) that refreshes when the count changes, and a `<Form>` that
+htmx posts to add one. Serving them is `App.run`'s (`Main.lean`).
 -/
 
 namespace Counter.Web
@@ -14,11 +16,14 @@ open scoped Lanes.Html
 
 namespace Routes
 
+/-- `GET /`: the page. -/
 def home : Http.Route Unit := .get .root
+/-- `POST /increment`: add one. -/
 def increment : Http.Route Unit := .post (.seg "increment")
 
 end Routes
 
+/-- The page's stylesheet, `assets/style.css`, served from the router. -/
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
@@ -26,10 +31,16 @@ def stylesheet : Http.Static.Asset :=
 increment's answer. -/
 def countId : Html.Id := .lit "counter"
 
-def CounterView (value : Int64) (error : Option String := none) : Html :=
+/-- What a refusal says to the person who clicked. -/
+def CounterError.message : CounterError → String
+  | .atLimit _ limit => s!"The counter is at its limit ({limit})."
+
+/-- The count `value`, the form that adds one, and beside it why the last increment was refused,
+if it was. -/
+def CounterView (value : Int64) (refused : Option CounterError := none) : Html :=
   <>
     <p class="count">{s!"Count: {value}"}</p>
-    {error.map fun msg => <p class="error">{msg}</p>}
+    {refused.map fun e => <p class="error">{CounterError.message e}</p>}
     <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target (.id countId)} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
     </Form>
@@ -51,34 +62,35 @@ def Page (region : Html) : Html :=
     </body>
   </html>
 
-/-- What an increment answers: the count it reached, or the count at the limit with why. -/
-def incrementView : Except CounterError Count → Html × Nat
-  | .ok c => (CounterView c.value, 200)
-  | .error (.outOfBounds cur lim) =>
-    (CounterView cur (some s!"The counter is at its limit ({lim})."), 422)
-
 /-- The page, its count read live: when the count changes, `live.js` fetches this page again and
 shows the count it reads. -/
 def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Http.Response :=
   Http.HandlerM.liveTotal request readCount fun c live =>
-    let view := CounterView c.value
-    return .html (Page <Live of={live} id={countId}>{view}</Live>).document
+    return .html (Page <Live of={live} id={countId}>{CounterView c.value}</Live>).document
 
-/-- Add one: to htmx, the count it reached; a form posted without htmx goes back to the live page
-(`303`), so reloading it does not post again. At the limit both are answered `422` with why: to a
-browser without htmx, on a page that is not live, as chat answers a refused line. -/
+/-- What an increment answers. Done: to htmx, the count it reached (`200`), and to a form posted
+without htmx, a `303` back to the live page, so reloading it does not post again. Refused at the
+limit: `422` with the count and why, to htmx as the fragment and to a browser without htmx as the
+page (not live, so the reason stays on screen). -/
+def answer (request : Http.Request) : Except CounterError Count → Http.Response
+  | .ok c =>
+    if request.isHtmx then Http.Response.view request regionPage (CounterView c.value)
+    else Http.Response.redirectFor request Routes.home ()
+  | .error e@(.atLimit count _) =>
+    Http.Response.view request regionPage (CounterView count (some e)) 422
+where
+  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>
+
+/-- Add one, and answer what happened (`answer`). -/
 def increment (request : Http.Request) : Http.HandlerM CounterDb CounterError Cmd Http.Response := do
-  match ← Http.HandlerM.cmd Cmd.increment, request.isHtmx with
-  | .ok _, false => return Http.Response.redirectFor request Routes.home ()
-  | result, _ =>
-    let (view, status) := incrementView result
-    return Http.Response.view request (fun v => Page <div id={countId}>{v}</div>) view status
+  return answer request (← Http.HandlerM.cmd Cmd.increment)
 
+/-- The router's type: what its handlers read and write, and how they abort. -/
 abbrev Router :=
   Http.Router CounterDb CounterError Cmd
 
-/-- The one group of routes: its name is its identity in the router, which its rate limit's
-bucket, when it has one, is kept under. -/
+/-- The one group of routes, each checked against `origin` before it writes. Its name is its
+identity in the router, which its rate limit's bucket, when it has one, is kept under. -/
 def subRouter (origin : String) : Http.SubRouter CounterDb CounterError Cmd where
   name := "counter"
   auth := { origin := some origin }
@@ -88,6 +100,7 @@ def subRouter (origin : String) : Http.SubRouter CounterDb CounterError Cmd wher
     .static "assets" [stylesheet, Hx.script]
   ]
 
+/-- The application's router for the public origin `origin`. -/
 def router (origin : String) : Router :=
   Http.Router.of [(subRouter origin).mount]
 

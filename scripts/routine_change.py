@@ -69,8 +69,11 @@ def change(source: str) -> str:
         if source.count(anchor) != 1:
             sys.exit(f"routine_change: expected the line {anchor!r} once")
         if added is None:
+            # Before the anchor's docstring, when it has one, so the docstring stays on it.
             handlers = HANDLERS.format(Db=types[1], Error=types[2])
-            source = source.replace(anchor, handlers + anchor)
+            doc = re.search(r"/--(?:(?!-/).)*-/\n" + re.escape(anchor), source, re.DOTALL)
+            start = doc.start() if doc and doc.end() == source.index(anchor) + len(anchor) else source.index(anchor)
+            source = source[:start] + handlers + source[start:]
         else:
             source = source.replace(anchor, anchor + added)
     return source
