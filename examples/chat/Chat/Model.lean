@@ -52,7 +52,8 @@ def holds {R : Type} (s : Service.State Ask ChatDb Unit R Unit) (text : String) 
 def answered (s : State) (text : String) (status : Nat) : Bool := s.results.contains (.say text, status)
 
 /-- Nothing is left to ask, run, or commit late. -/
-def settled (s : State) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
+def settled {R : Type} (s : Service.State Ask ChatDb Unit R Unit) : Bool :=
+  s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
 
 /-- A text on two lines, which the form refuses. -/
 def twoLines : String := "a\nb"
@@ -129,13 +130,8 @@ instance : BEq Room := instBEqOfDecidableEq
 /-- The window `w`. -/
 def window (s : Room) (w : Nat) : Service.Live.Client Http.Response := s.clients.getD w {}
 
-/-- The window shows the line, at the version `n` commits reach. -/
-def showsAt (s : Room) (w : Nat) (text : String) (n : Nat) : Bool :=
-  (window s w).shown.any fun (v, r) =>
-    v == .ofCount n && (String.fromUTF8? r.body).any fun body => (body.splitOn s!">{text}<").length == 2
-
 /-- Nothing is left to ask, run, or commit late. -/
-def quiet (s : Room) : Bool := s.base.todo.isEmpty && s.base.tasks.isEmpty && s.base.lost.isEmpty
+def quiet (s : Room) : Bool := settled s.base
 
 /-- What waits for the window's pull on its instance. -/
 def waiting (s : Room) (w : Nat) (lv : Service.Live.Served Ask ChatDb ChatError Unit Unit Http.Response Unit Empty) :
