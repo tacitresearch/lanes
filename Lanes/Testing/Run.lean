@@ -264,8 +264,8 @@ def messages (output : String) : String :=
   "\n".intercalate ((output.trimAscii.toString.splitOn "\n").filter (!·.startsWith "trace:"))
 
 /-- Build `modules` with `lake build --wfail`, so that a `sorry`, which is only a warning, fails
-too: a result of kind `proof` named `name`. The checks run first and do not import the modules,
-so a broken proof does not stop them. -/
+too: a result of kind `proof` named `name`. A test driver builds them first, then runs its tests
+and model checks, which do not import the modules, so a broken proof does not stop them. -/
 def build (name : String) (modules : List String) (kind : Kind := .proof) : IO Result := do
   try
     let out ← IO.Process.output { cmd := "lake", args := #["build", "--wfail"] ++ modules.toArray }

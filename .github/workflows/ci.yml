@@ -72,7 +72,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # Order follows AGENTS.md, "Build and checks": build, lint, model checks and tests.
+  # Order follows AGENTS.md, "Build & Checks": build, lint, model checks and tests.
   compile:
     needs: runner
     runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
@@ -120,11 +120,11 @@ jobs:
       # Also fails on a stale generated file (the line counts of TRUST.md).
       - name: Lint
         run: lake exe lanes lint
-      # The tests of proved-runs (AGENTS.md, "What `lanesReach` checks") and of twins. The examples'
+      # The tests of proved-runs (AGENTS.md, "Build & Checks") and of twins. The examples'
       # jobs run the gate on each example.
       - name: lanesReach's own tests
         run: lake exe lanesReach --fixture
-      # AGENTS.md, "What `lanesReach` checks": `names`.
+      # AGENTS.md, "Build & Checks": `names`.
       - name: The documents name declarations that exist
         run: lake exe lanesReach --names
       - name: lanes lint --fix changes nothing

@@ -1,6 +1,6 @@
 name = "{{name}}"
 version = "0.1.0"
-defaultTargets = ["{{Name}}", "Proofs", "{{name}}"]
+defaultTargets = ["{{Name}}", "Proofs", "{{name}}", "check"]
 testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.
@@ -34,8 +34,8 @@ text = true
 name = "{{name}}"
 root = "Main"
 
-# `lake test`: the model checks, then the proofs built with warnings as errors. Check before you
-# prove.
+# `lake test`: the proofs built with warnings as errors, then the tests, then the model check. A
+# default target, so `lake build --wfail` builds the tests with warnings as errors too.
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"

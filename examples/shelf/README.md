@@ -11,7 +11,7 @@ cd examples/shelf
 lake build --wfail    # the application, its proofs, and its tests
 lake test             # the proofs built, Loopback and served tests, then the model check
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
-cp .env.example .env  # then set the two keys to `openssl rand -base64 32` each, and AWS_SECRET_ACCESS_KEY
+cp .env.example .env  # then set the two keys to `openssl rand -hex 32` each, and AWS_SECRET_ACCESS_KEY
 lake exe shelf --memory 8080
 ```
 
@@ -104,10 +104,10 @@ database (`--memory` needs nothing; drop the SQLite file, or the PostgreSQL tabl
 
 ## What is proved and checked
 
-Each theorem below is gated in `Proofs/Axioms.lean`. `python3 ../../scripts/app_mutants.py
-shelf` breaks each of the shelf's own with a mutant of the code it is about; the router's
-route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty start `Shelf.first_keeps` have
-none.
+Each theorem below is gated in `Proofs/Axioms.lean`. `python3 scripts/app_mutants.py shelf`, from
+the repository's root, breaks each of the shelf's own with a mutant of the code it is about; the
+router's route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty start
+`Shelf.first_keeps` have none.
 
 - **Isolation** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
   - `Shelf.commands_isolated`: no command changes an upload of a member it is not made as

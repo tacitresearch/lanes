@@ -7,7 +7,7 @@ in an encrypted cookie: a `lanes_data` value sealed with `Auth.Box`, a `__Host-`
 
 ```bash
 cd examples/site
-lake build                    # the site, its proofs and its executable
+lake build                    # the site, its proofs, its tests and its executable
 lake test                     # proofs, the router in Loopback, the served site, and the export
 lake exe site 8080            # serves at once, with no database
 lake exe site --export dist   # writes each page, 404.html and the stylesheet into a new or empty dist

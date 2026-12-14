@@ -9,7 +9,7 @@
 # The app opens one store at start and refuses to start with none, or with two. On SQLite and
 # PostgreSQL it also needs ROOKERY_KEY (signing) and ROOKERY_PEPPER (password hashes): each at
 # least 32 bytes of text, the same on every instance, and different from each other
-# (`openssl rand -base64 32` makes one). ROOKERY_KEY also signs live tokens on PostgreSQL unless
+# (`openssl rand -hex 32` makes one). ROOKERY_KEY also signs live tokens on PostgreSQL unless
 # LANES_LIVE_KEY is set:
 #
 #   docker run -p 8080:8080 -e DATABASE_URL=postgresql://USER@HOST/DB \

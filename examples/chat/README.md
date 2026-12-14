@@ -9,7 +9,7 @@ submitted by htmx, or posted plainly where htmx is not loaded.
 
 ```bash
 cd examples/chat
-lake build                          # the room, its proofs, and the executable
+lake build                          # the room, its proofs, its tests, and the executable
 lake exe chat --memory 8080         # the lines in memory; open http://127.0.0.1:8080/ in two windows
 lake test                           # proofs, Loopback, the room served in memory and on SQLite, model checks
 lake exe check find                 # the counterexample search alone

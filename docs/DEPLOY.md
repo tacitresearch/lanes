@@ -53,8 +53,10 @@ its directory, as `examples/counter` does, has no Lanes in the build context.
 - **`LANES_ORIGIN` (browser/cookie routes behind a proxy):** The image sets
   `http://localhost:8080`; set `LANES_ORIGIN` to the public origin (e.g. `https://example.com`)
   whenever `LANES_HOST=0.0.0.0` or TLS terminates upstream; otherwise
-  `App.run` defaults its same-origin CSRF check to `http://localhost:<port>` (a wildcard host is
-  read as `localhost`) and rejects browser `POST`s from the public origin with `403`. The origin is
+  `App.run` defaults its same-origin CSRF check to `http://<LANES_HOST>:<port>`
+  (`http://127.0.0.1:8080` unless set; a wildcard host is read as `localhost`) and rejects browser
+  `POST`s from any other origin, the public one or `http://localhost:8080` on a `127.0.0.1` host,
+  with `403`. The origin is
   `App.publicOrigin server env args`, a pure function of the server's bounds, the environment and
   the arguments: a `main` that needs it before `App.run` (OAuth redirect URLs, a cookie's `Secure`)
   calls it with the same three values, as `examples/shelf` does. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
@@ -73,12 +75,15 @@ beyond its server's settings: nothing (`.server`, no store), `DATABASE_URL` (`.s
 `App.run` refuses to start when the environment it is given was read for other `Uses` than its
 `App.Config` is (`App.Config.uses`, `App.Config.checkEnv`).
 
-- **What a value must be:** say it in the reader, not in hand-written checks after it. A `Rule`
-  bounds a number (`get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])`), `Value.refine` reads a
-  type through its `ofString?` (`examples/payments/Shop/Config.lean`), `distinct` refuses two secrets
-  set to the same bytes (a signing key and a pepper) without showing either, and `pairOrNeither`
-  reads two variables set together or not at all (an OAuth client's id and secret). Every problem
-  is reported at once, and each rule is printed in `.env.example`.
+- **What a value must be:** say it in the reader, not in hand-written checks after it. Where the
+  application relies on a bound, read the value into a refined type with `Value.refine`, so the
+  bound is in the type the domain receives (the limit in `examples/counter/Counter/Config.lean`,
+  or a parse such as `Shop.Name.of?` in `examples/payments/Shop/Config.lean`). A `Rule` bounds a
+  number that only the reader checks (`get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])`): it
+  is printed, but the value read carries no proof of it. `distinct` refuses two secrets set to the
+  same bytes (a signing key and a pepper) without showing either, and `pairOrNeither` reads two
+  variables set together or not at all (an OAuth client's id and secret). Every problem is
+  reported at once, and each rule is printed in `.env.example`.
 - **`.env`:** `Environment.load` also reads a `.env` file in the working directory when there is
   one. A variable set in the process wins over the file's, even set to the empty text, which
   unsets it (`Dotenv.get_append`). At start a line on stderr says how many of the variables read
@@ -125,7 +130,7 @@ beyond its server's settings: nothing (`.server`, no store), `DATABASE_URL` (`.s
 - **Shared secrets:** Mount cookie-signing keys, AEAD keys, or password peppers from your secret
   store identically on every replica. Read a signing key with `Environment.key` (required) or
   `Environment.key?` (optional): the key is the UTF-8 bytes of the variable's text and must be at
-  least 32 bytes, so give 32 random bytes as text (`openssl rand -base64 32`). A shorter value is
+  least 32 bytes, so give 32 random bytes as text (`openssl rand -hex 32`). A shorter value is
   reported at start as shorter than 32 bytes, without being shown. A secret that is no signing
   key, such as a password pepper, is read the same way with `Environment.secretBytes` or
   `Environment.secretBytes?`. Where a key is optional because one process may serve
@@ -143,10 +148,16 @@ beyond its server's settings: nothing (`.server`, no store), `DATABASE_URL` (`.s
   in `ServerConfig.tls`:
 
   ```lean
-  server ← Http.serve (Http.Site.serve router store run (opts := opts))
-    { host := "0.0.0.0", port := 443,
-      tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } }
+  App.run
+    { Serve.app s with
+      stores := [Postgres.App.store]
+      server := { App.serverConfig with
+        tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } } }
+    args
   ```
+
+  `LANES_HOST` and the port argument still say where it listens (`LANES_HOST=0.0.0.0`, port
+  `443`), and `LANES_ORIGIN` is its `https://` origin.
 
   - **Zero-downtime renewal:** `Running.stopOnSignal` reloads TLS files on `SIGHUP`
     (`certbot renew --deploy-hook 'pkill -HUP myapp'`), or call `Running.reloadTls` directly; active
@@ -200,7 +211,7 @@ or live SSE routes.
 
   ```lean
   App.run
-    { name := "shop", schema := ShopDb.schema, writes, router := Web.router
+    { Serve.app s with
       stores := [Postgres.App.store (pool := { max := 20, waiting_max := 200 })]
       server := { App.serverConfig with
         cores := 4, gate := { pending_max := 2048 }, offload_max := 128 } }
@@ -230,8 +241,8 @@ transactions:
 
 ### Migrations, at the start
 
-Store-backed apps apply `Db.Migration` definitions (`Db.Migration.ofSchema` or `migrations/*.sql`)
-at startup via `Postgres.Database.prepareSchema` (and SQLite's equivalent):
+Store-backed apps apply their `Db.Migration` list (`Db.Migration.ofOps` for the pinned Day-1
+tables, then `Migration.addColumn` or `Migration.ofRawSql`; `docs/SCHEMA.md`) at startup via `Postgres.Database.prepareSchema` (and SQLite's equivalent):
 
 1. Acquires an advisory lock, runs unrecorded migrations in order, and records each file's exact
    SHA-256 in `lanes_migrations` (byte-for-byte immutable once applied — any edit to an applied
@@ -268,10 +279,11 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
 - **Shared `LANES_LIVE_KEY`:** Watch tokens and the `Path=/_lanes/live`-scoped `HttpOnly`
   `__lanes_live` subscription cookie are AEAD-encrypted (`Auth.box`) so any replica can hydrate
   `GET /_lanes/live?sub=<handle>` without sticky sessions (`POST /_lanes/live` `upsert`/`remove` on
-  a non-owning replica returns `404` so `live.js` re-subscribes). `App.run` requires
-  `LANES_LIVE_KEY` on PostgreSQL whenever `liveTables` is non-empty (`Live.startKey`), and generates
-  an ephemeral key on single-process `--memory` / SQLite when unset. The key is the UTF-8 bytes of
-  the variable's text and must be at least 32 bytes (`openssl rand -base64 32` gives 44); a
+  a non-owning replica returns `404` so `live.js` re-subscribes). `App.run` requires a live key on
+  PostgreSQL whenever `liveTables` is non-empty (`Live.startKey`): `LANES_LIVE_KEY`, or keys the
+  app's `App.Config.options` gives (`examples/rookery` signs with its own key). It generates an
+  ephemeral key on single-process `--memory` / SQLite when there is none. The key is the UTF-8
+  bytes of the variable's text and must be at least 32 bytes (`openssl rand -hex 32` gives 64); a
   shorter one is refused at start, said to be short and not shown, as every signing key read with
   `Environment.key` or `Environment.key?` is (`Hmac.Key`). Rotate keys by prepending a new
   key ID in `Live.Options.keys` while retaining the previous key ID for `Live.Options.token_s` (24 h).

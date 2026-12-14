@@ -109,8 +109,8 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
   endpoints := [
     Http.Endpoint.read "get-profile" Routes.profile .required fun r => do
       match ← Http.HandlerM.query (loadProfile r.me.user r.captures) with
-      | .ok p    => return Http.Response.json (toJson p)
-      | .error _ => return Http.Response.json (jsonObj [("error", "not_found")]) 404,
+      | .ok p    => return Http.Response.ofJson p
+      | .error _ => return Http.Response.jsonError "no such profile" 404,
     Http.Endpoint.write "create-post" Routes.createPost .required fun r => ... ]
 ```
 
@@ -131,10 +131,12 @@ Write `≤` instead of `<` and `Find.Db` prints a shrunk counterexample in milli
 proof attempt:
 
 ```text
-before:  counts { name: "main", value: 2 }
-step:    increment, at 0 ms, ids []
-after:   * counts { name: "main", value: 3 }
-broken:  every count is within the limit
+before:
+  main = 2
+step: (), at 0 ms, seed 0, ids [0, 1, 2]
+after:
+  main = 3
+broken: every count is within the limit
 ```
 
 Fix it and prove that each command keeps the invariant with `db_wp` (`cmd_preserves`, about 15
@@ -289,7 +291,7 @@ rev = "v0.1.0"
 
 ```bash
 lake test                                            # Loopback, Find.Db, Check.search, live suites
-scripts/lean-goals --daemon Proofs/Domain.lean 42    # millisecond LSP proof goals
+.lake/packages/lanes/scripts/lean-goals --daemon Proofs/Domain.lean 42  # millisecond LSP proof goals
 lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md after a guarantee changed
 lake exe my-app --env-example > .env.example         # after the variables read changed

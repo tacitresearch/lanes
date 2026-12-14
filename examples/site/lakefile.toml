@@ -1,6 +1,6 @@
 name = "site"
 version = "0.1.0"
-defaultTargets = ["Site", "Proofs", "site"]
+defaultTargets = ["Site", "Proofs", "site", "check"]
 testDriver = "check"
 enableArtifactCache = true
 restoreAllArtifacts = true
