@@ -191,10 +191,11 @@ def tallyAndWatch : IO (List (String × Bool)) := do
     for i in [1:301] do
       discard <| (liveStore.txn "set" (← Moment.read) (MemDbmSchema.rowsRef.upsert (E := String)
         { name := "k", value := Int64.ofNat (i + 7) })).block
+  let base ← dbmStore.liveBase
   let mut watchesAgree := true
   for _ in [0:300] do
     match ← (liveStore.watch "watch" (← Moment.read) (MemDbmSchema.rowsRef.get (E := String) "k")).block with
-    | .ok (some r, ver, _) => watchesAgree := watchesAgree && ver == Version.ofCount (r.value.toInt.toNat - 6)
+    | .ok (some r, ver, _) => watchesAgree := watchesAgree && ver == Version.ofCount (base + r.value.toInt.toNat - 6)
     | _ => watchesAgree := false
   discard <| IO.wait writer
   let tIns := (← dbmCounts.read).get "ins"

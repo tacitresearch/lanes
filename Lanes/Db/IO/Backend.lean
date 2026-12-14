@@ -18,13 +18,28 @@ namespace Lanes.Db
 open Lanes.Db.Sql
 
 /-- Bounded `O(1)` ring buffer of numbered commit announcements `(commit, changes)` for live
-listeners (`Memory.Database`, `Sqlite.Database`). -/
+listeners (`Memory.Database`, `Sqlite.Database`). Commits are counted from the boot, and the
+version of the `k`th is `base + k` (`HeardRing.version`): a store that restarts takes a `base`
+past every version its earlier boots gave (`HeardRing.span`), so a page that shows one of them
+takes its answers. -/
 structure HeardRing where
+  /-- Where this boot's versions begin. -/
+  base : Nat := 0
   commits : Nat := 0
   heard : Array (Nat × List Change) := #[]
   heardHead : Nat := 0
 
 namespace HeardRing
+
+/-- More commits than a boot makes: a boot whose `base` is its id times this begins past every
+version of a boot with a smaller id. -/
+def span : Nat := 2 ^ 64
+
+/-- The number of the boot's `k`th commit among every boot's: past `base`. -/
+def number (r : HeardRing) (k : Nat) : Nat := r.base + k
+
+/-- The version after the boot's `k`th commit. -/
+def version (r : HeardRing) (k : Nat) : Version := Version.ofCount (r.number k)
 
 /-- Record non-empty `changes` as commit `commits + 1` in a ring capped at `cap`. -/
 def record (r : HeardRing) (cap : Nat) (changes : List Change) : Bool × HeardRing :=
@@ -35,20 +50,20 @@ def record (r : HeardRing) (cap : Nat) (changes : List Change) : Bool × HeardRi
       if cap == 0 then (#[], 0)
       else if r.heard.size < cap then (r.heard.push (k, changes), 0)
       else (r.heard.setIfInBounds r.heardHead (k, changes), (r.heardHead + 1) % cap)
-    (true, { commits := k, heard, heardHead })
+    (true, { r with commits := k, heard, heardHead })
 
 /-- Entry for commit `cursor + 1` in `r`, `.lost` if already evicted, or `none` if not yet committed. -/
 def step (r : HeardRing) (cursor : Nat) : Option (Heard × Nat) :=
   match r.heard[r.heardHead]? with
   | none => none
   | some (first, _) =>
-    if cursor + 1 < first then some (.lost (Version.ofCount r.commits), r.commits)
+    if cursor + 1 < first then some (.lost (r.version r.commits), r.commits)
     else
       let offset := cursor + 1 - first
       if offset < r.heard.size then
         match r.heard[(r.heardHead + offset) % r.heard.size]? with
         | none => none
-        | some (k, cs) => some (.commit (Version.ofCount k) cs, k)
+        | some (k, cs) => some (.commit (r.version k) cs, k)
       else none
 
 /-- Deliver each commit kept after `cursor` to `hear`, or `.lost` when evicted. -/
@@ -99,8 +114,9 @@ def listen (ls : Listeners) (readRing : BaseIO HeardRing) (hear : Heard → Base
   let taken ← ls.entries.modifyGet fun a =>
     if a.size < ls.max then (true, a.push (n, woken)) else (false, a)
   unless taken do throw (IO.userError s!"{ls.storeName} has {ls.max} listeners already")
-  let start := (← readRing).commits
-  hear (.lost (Version.ofCount start))
+  let ring ← readRing
+  let start := ring.commits
+  hear (.lost (ring.version start))
   let ready ← IO.Promise.new
   let run : IO Unit := do
     ready.resolve ()

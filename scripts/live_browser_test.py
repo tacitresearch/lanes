@@ -11,6 +11,7 @@ Verifies end-to-end in a real browser against a live Lanes HTTP server:
    and updates `#lines` without reloading the page.
 5. The page's form, by htmx: a refused line is swapped in with its error beside the field, and a
    line said goes to the page.
+6. On SQLite, a page open while the server restarts takes the restarted server's first answer.
 
 Usage:
     python3 scripts/live_browser_test.py [path/to/chat-binary]
@@ -23,6 +24,7 @@ import socket
 import subprocess
 import tempfile
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -41,12 +43,12 @@ def pick_free_port():
         return s.getsockname()[1]
 
 
-def start_chat(binary, port=0):
+def start_chat(binary, port=0, store=("--memory",), extra_env=None):
     if port == 0:
         port = pick_free_port()
-    env = dict(os.environ, LANES_LIVE_KEY=LIVE_KEY)
+    env = dict(os.environ, LANES_LIVE_KEY=LIVE_KEY, **(extra_env or {}))
     proc = subprocess.Popen(
-        [binary, "--memory", str(port)],
+        [binary, *store, str(port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -317,21 +319,19 @@ def main():
                 proc, restarted_port = start_chat(binary, port=port)
                 assert restarted_port == port, f"expected restart on port {port}, got {restarted_port}"
 
-                # Six commits on the fresh memory store bring its commit version past the pre-restart
-                # version (5), satisfying live.js's monotonic version check on resync.
-                restarted = [f"after-restart-{i}" for i in range(1, 7)]
-                for text in restarted:
-                    post_say(port, text)
+                # One commit on the fresh store: its versions begin past the earlier process's
+                # (`HeardRing.base`), so live.js takes its answer though it has made fewer commits.
+                post_say(port, "after-restart-1")
 
                 page.wait_for_function(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
-                    ".includes('after-restart-6')",
+                    ".includes('after-restart-1')",
                     timeout=15000,
                 )
                 items = page.evaluate(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
                 )
-                assert items == restarted, f"unexpected items after reconnect: {items!r}"
+                assert items == ["after-restart-1"], f"unexpected items after reconnect: {items!r}"
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "page reloaded during reconnect"
 
@@ -368,7 +368,47 @@ def main():
     finally:
         stop_chat(proc)
 
-    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, fragment, moved/swapped/canceled regions, reconnect resync, htmx form)")
+    sqlite_restart(binary)
+
+    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, fragment, moved/swapped/canceled regions, reconnect resync, htmx form, SQLite restart under an open page)")
+
+
+def sqlite_restart(binary):
+    """6. On SQLite, a page open while the server restarts takes the restarted server's answers:
+    its versions begin past the earlier process's (`HeardRing.base`), though it has made fewer
+    commits than the page has seen."""
+    tmp = tempfile.mkdtemp(prefix="lanes-live-sqlite-")
+    sqlite = {"DATABASE_URL": f"sqlite:{os.path.join(tmp, 'chat.db')}"}
+    proc, port = start_chat(binary, store=(), extra_env=sqlite)
+    try:
+        post_say(port, "sqlite-1")
+        post_say(port, "sqlite-2")
+        with sync_playwright() as p:
+            browser = launch_browser(p)
+            try:
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+                page.wait_for_function("() => document.querySelectorAll('#lines li').length === 2", timeout=10000)
+                page.evaluate("() => { window.__lanesMarker = 'no-reload'; }")
+                stop_chat(proc)
+                proc = None
+                proc, _ = start_chat(binary, port=port, store=(), extra_env=sqlite)
+                post_say(port, "sqlite-3")
+                page.wait_for_function(
+                    "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
+                    ".includes('sqlite-3')",
+                    timeout=15000,
+                )
+                items = page.evaluate(
+                    "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
+                )
+                assert items == ["sqlite-1", "sqlite-2", "sqlite-3"], f"unexpected items after the SQLite restart: {items!r}"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "page reloaded during the SQLite restart"
+            finally:
+                browser.close()
+    finally:
+        stop_chat(proc)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

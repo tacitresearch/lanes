@@ -79,11 +79,12 @@ def live : IO (List (String × Bool)) := do
   let behind ← within 5000 do return (← slow.get).toList.drop 1 |>.any (· matches .lost _)
   let past ← (ann.listen fun _ => pure ()).toBaseIO
   stop3
+  let base ← store.liveBase
   return [
     ("live store: a live query is answered with the version of the commits before it and the spans it read",
       match first, second with
       | .ok (a, v, spans), .ok (b, w, _) =>
-        a == some { id := 1, body := "a" } && b == a && v == Version.ofCount 1 && w == Version.ofCount 3
+        a == some { id := 1, body := "a" } && b == a && v == Version.ofCount (base + 1) && w == Version.ofCount (base + 3)
           && spans == [.key "notes" [.int 1]]
       | _, _ => false),
     ("live store: a live query that reads a table not named live fails",
@@ -91,12 +92,12 @@ def live : IO (List (String × Bool)) := do
     ("live store: a listener hears lost with the version now, then each commit that changed something, "
       ++ "in order with its changes, and no query",
       got && hs.toList.take 4 ==
-        [.lost (Version.ofCount 0),
-         .commit (Version.ofCount 1) [Change.ofRow notes.table [.int 1, .text "a"], Change.ofKey notes.table [.int 1]],
-         .commit (Version.ofCount 2) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofKey notes.table [.int 2]],
-         .commit (Version.ofCount 3) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofRow notes.table [.int 2, .text "b"]]]),
+        [.lost (Version.ofCount (base + 0)),
+         .commit (Version.ofCount (base + 1)) [Change.ofRow notes.table [.int 1, .text "a"], Change.ofKey notes.table [.int 1]],
+         .commit (Version.ofCount (base + 2)) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofKey notes.table [.int 2]],
+         .commit (Version.ofCount (base + 3)) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofRow notes.table [.int 2, .text "b"]]]),
     ("live store: a listener starts from the version now",
-      (← late.get).toList.take 1 == [.lost (Version.ofCount (3 + store.heard_max + 2))]),
+      (← late.get).toList.take 1 == [.lost (Version.ofCount (base + 3 + store.heard_max + 2))]),
     ("live store: a listener hears a commit within 5 s of it", entered),
     ("live store: a listener left more than heard_max commits behind hears lost", behind),
     ("live store: a listener stopped makes room for another, and one past listeners_max is refused",

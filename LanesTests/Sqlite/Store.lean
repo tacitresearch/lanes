@@ -513,29 +513,61 @@ def liveAnnouncements : IO (List (String × Bool)) := do
     return [("sqlite live serve: schema starts", false)]
   let liveStore := sqLiveStore.store LanesTests.LiveServe.LiveNotesDb String [LanesTests.LiveServe.notes.table.name]
   let serveResults ← LanesTests.LiveServe.serving "sqlite live serve" liveStore sqLiveStore.announcements 200
+  let base ← store.liveBase
   return [
     ("sqlite live: watchQuery returns answer with commit version and read spans",
       match first, second with
       | .ok (a, v, spans), .ok (b, w, _) =>
-        a == some { id := 1, body := "a" } && b == a && v == Version.ofCount 1 && w == Version.ofCount 3
+        a == some { id := 1, body := "a" } && b == a && v == Version.ofCount (base + 1) && w == Version.ofCount (base + 3)
           && spans == [.key "notes" [.int 1]]
       | _, _ => false),
     ("sqlite live: watchQuery fails for table not listed in liveTables",
       match peeked with | .aborted _ | .failed _ => true | _ => false),
     ("sqlite live: listener hears lost then each commit in order with changes, and no query",
       got && hs.toList.take 4 ==
-        [.lost (Version.ofCount 0),
-         .commit (Version.ofCount 1) [Change.ofRow LanesTests.LiveStore.notes.table [.int 1, .text "a"],
+        [.lost (Version.ofCount (base + 0)),
+         .commit (Version.ofCount (base + 1)) [Change.ofRow LanesTests.LiveStore.notes.table [.int 1, .text "a"],
                                        Change.ofKey LanesTests.LiveStore.notes.table [.int 1]],
-         .commit (Version.ofCount 2) [Change.ofRow LanesTests.LiveStore.notes.table [.int 2, .text "b"],
+         .commit (Version.ofCount (base + 2)) [Change.ofRow LanesTests.LiveStore.notes.table [.int 2, .text "b"],
                                        Change.ofKey LanesTests.LiveStore.notes.table [.int 2]],
-         .commit (Version.ofCount 3) [Change.ofRow LanesTests.LiveStore.notes.table [.int 2, .text "b"],
+         .commit (Version.ofCount (base + 3)) [Change.ofRow LanesTests.LiveStore.notes.table [.int 2, .text "b"],
                                        Change.ofKey LanesTests.LiveStore.notes.table [.int 2]]]),
     ("sqlite live: late listener starts from current version",
-      (← late.get).toList.take 1 == [.lost (Version.ofCount (3 + store.cfg.heard_max + 2))]),
+      (← late.get).toList.take 1 == [.lost (Version.ofCount (base + 3 + store.cfg.heard_max + 2))]),
     ("sqlite live: listener left past heard_max hears lost", behind),
     ("sqlite live: stopping a listener frees its slot and listeners past listeners_max are refused",
       match past with | .error _ => true | .ok _ => false) ] ++ serveResults
+
+/-- One boot of a file: its live store, a note written, and the version a live read of it was
+given; the boot closed after. -/
+def liveBoot (path : String) (body : String) :
+    IO (Option (Nat × Outcome String (Option LanesTests.LiveStore.NoteRow × Version × List Span))) := do
+  let store ← Sqlite.Database.open path
+    [("0001_notes.sql", migration LanesTests.LiveStore.notes.table ++ migration LanesTests.LiveStore.secrets.table)]
+  try
+    unless (← prepare store LanesTests.LiveStore.LiveDb.schema).isEmpty do return none
+    let liveTables := [LanesTests.LiveStore.notes.table.name]
+    discard <| ((store.store _ _ liveTables).txn "write" (← Moment.read) (LanesTests.LiveStore.writeTxn 1 body)).block
+    let read ← ((store.store _ _ liveTables).watch "watch" (← Moment.read) (LanesTests.LiveStore.readQ 1)).block
+    return some (← store.liveBase, read)
+  finally store.close
+
+/-- A page that shows a live read of a file takes the reads of the file's next boot, and of a new
+file's: each boot begins its versions past the last boot's (`HeardRing.base`, `Sqlite.Store.boot`),
+though each has made one commit. -/
+def liveAcrossRestart : IO (List (String × Bool)) := do
+  let path ← tempFile "live-restart.db"
+  let some (base₁, .ok (first, v₁, _)) ← liveBoot path "before" | return [("sqlite live restart: the first boot reads", false)]
+  let some (base₂, .ok (second, v₂, _)) ← liveBoot path "after" | return [("sqlite live restart: the second boot reads", false)]
+  -- The file replaced by a new one, which numbered no boot: its boot is at the clock, past both.
+  IO.sleep 2
+  let some (base₃, .ok (_, v₃, _)) ← liveBoot (← tempFile "live-restart.db") "new" | return [("sqlite live restart: a new file's boot reads", false)]
+  return [
+    ("sqlite live: after a restart, a live read's version is past every version of the boot before",
+      first.map (·.body) == some "before" && second.map (·.body) == some "after"
+        && base₁ < base₂ && v₂.atLeast v₁ && !v₁.atLeast v₂),
+    ("sqlite live: a new file's first boot is past the boots of the file it replaces, begun before it",
+      base₂ < base₃ && v₃.atLeast v₂ && !v₂.atLeast v₃) ]
 
 lanes_data structure SqIdItem where
   id : Int64
@@ -645,6 +677,6 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) :=
   return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops)
     ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes)
-    ++ (← dayTwoColumnAddition) ++ (← liveAnnouncements) ++ (← freshIdAcrossRetries) ++ classified
+    ++ (← dayTwoColumnAddition) ++ (← liveAnnouncements) ++ (← liveAcrossRestart) ++ (← freshIdAcrossRetries) ++ classified
 
 end LanesTests.Sqlite.Store

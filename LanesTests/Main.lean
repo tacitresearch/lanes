@@ -29,6 +29,7 @@ import LanesTests.Offload
 import LanesTests.Runner
 import LanesTests.LiveWatch
 import LanesTests.LiveClients
+import LanesTests.LiveRestart
 import LanesTests.LiveStore
 import LanesTests.LiveServe
 import LanesTests.PostgresLiveStore
@@ -176,7 +177,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
       LanesTests.WallClock.tests, LanesTests.Lasso.systemTests,
       LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.LeaseModel.tests,
-      LanesTests.LiveClients.tests ]
+      LanesTests.LiveClients.tests, LanesTests.LiveRestart.tests ]
     ++ LanesTests.Worker.pureTasks
     ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn

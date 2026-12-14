@@ -43,6 +43,13 @@ At each limit and fault:
 - **A crash between a commit and its announcement.** There is none to lose: the announcement is
   part of the commit ("On PostgreSQL"). An instance that starts again holds no watch and hears
   `lost`; its subscribers' streams end, and each opens a stream, watches and fetches again.
+- **A store in one process starts again.** On SQLite and in memory the store is the process's,
+  and a version is the boot's base (`HeardRing.base`) plus its commits since. Each boot begins
+  past the versions of earlier ones: on SQLite at the greater of the file's last boot number
+  plus one and the clock's milliseconds (`Sqlite.Store.boot`), in memory at the clock's, times
+  `HeardRing.span`. A subscriber that shows a version of an earlier boot, of the file or of a
+  store it replaced, takes the new boot's answers (`LanesTests/LiveRestart.lean`). Two processes
+  serving one SQLite file at once are not one store: each counts only its own commits.
 - **A subscriber cut off.** Its instance lets go of its watches. It opens a stream again and
   watches under the version it shows, so a commit it missed marks its watch at once
   (`Db.Live.missed`), and it fetches again.
