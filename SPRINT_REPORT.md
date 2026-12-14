@@ -1,0 +1,45 @@
+# Flight Sprint Report (`sprint/flight-2026-12`)
+
+Autonomous engineering sprint branched off `main`. **Nothing has been pushed or merged to `main`.** Every change was opened as a PR targeting `sprint/flight-2026-12`, run through GitHub CI and Codex cross-model review, audited, and merged here only after green CI.
+
+---
+
+## Merged PRs
+
+*(Updated as PRs land on `sprint/flight-2026-12`.)*
+
+---
+
+## Skeptical Triage Decisions (Skipped / Deferred / Redesigned)
+
+### Human-Decision Issues (Deferred by Plan)
+- **#96** (*Owner: tag v0.1.0 and confirm the compatibility promise*) — owner decision.
+- **#97** (*Owner: license details and contribution policy*) — owner/legal decision.
+- **#361** (*Launch: deploy a public demo and write it up*) — launch/public-facing decision.
+
+### Wave 1 (`v0.1.x`) Triage
+- **#1236** (*Router: a route mounted under a sub-router prefix can be linked without its prefix*) — **Skipped (proposed design non-viable; clean alternative noted).**
+  - *Why:* `Endpoint S E Cmd U Env C A` erases `(α, β)` so `sub.route ep` cannot recover a typed `Route α β`; `SubRouter` depends on runtime `Settings` while `Views.lean` imports `Routes.lean` before `Router.lean`; and 5 of `rookery`'s 6 API routes are intentionally mounted in both `browserSubRouter` (`[]`) and `apiSubRouter` (`["api"]`), so unprefixed `Route` values must remain linkable. Furthermore, `Route.match?_link`, `Route.under_link`, and `Router.decide_link` already prove the round-trip for `sub.under route`.
+  - *Recommended clean fix if ever pursued:* Delete `SubRouter.prefixSegs` altogether (only 2 call sites in the repo: `rookery` and `Auth/Callback.lean`, which already builds `beginRoute prefixSegs`) and pass prefixed routes directly — negative LOC, makes the bug structurally impossible.
+- **#1157** (*`.env` does not reach libpq-style, AWS and proxy variables*) — **Deferred (low ROI vs. plumbing/warning cost).**
+  - *Why:* Claim holds (and is documented in `TRUST.md` and `docs/DEPLOY.md`). However, `Environment.load` runs at the top of `main` and immediately warns on unread `.env` keys before `App.run`/Postgres/Proxy/S3 execute; `Proxy.fromEnv`, `SigV4.credentialsFromEnv`, and `S3.Credentials.find` have zero callers in `examples/` (`shelf` already reads AWS vars via `Environment.Reader`); and `DATABASE_URL` in `.env` already covers local dev. Threading `dotenv` through `Environment.load` → `App.EnvConfig` → `LinkedStore` → `Postgres.App.store` + suppressing false unread warnings touches ~12 files for a dev-only convenience.
+- **#1238** (*Examples: a `--dev` mode that runs `shelf` and `payments` on the test fakes*) — **Skipped (violates `lanes lint` boundary & fakes aren't browser-ready).**
+  - *Why:* `lanes lint` (`importsTestModule`) explicitly forbids production app modules (`Main.lean`, `Serve.lean`) from importing `Lanes.Testing.*` or `Tests.*`. Shipping fake OAuth/S3/Stripe servers inside production `Main.lean` violates clean prod/test separation, and the existing fakes are not drop-in browser dev servers (S3 fake lacks CORS headers for `upload.js`, Stripe fake doesn't auto-dispatch webhooks, OAuth fake is designed for automated test clients). If desired later, it should be a separate `Tests/` demo executable rather than a `--dev` flag in production `Main.lean`.
+- **#1241** (*DX polish: six small library gaps found by the #1088 audit*) — **Split by item:**
+  - **C (`Route.get` optional `query` + delete `Route.params`)**: **Implementing** (clean S win).
+  - **D (Keyset cursor decoupled from `OrderBy`)**: **Implementing with redesigned API** (`KeysetOrder t C` owning both `toOrderBy` and `after : C → KeysetCursor t`, rather than `order.after row`, because HTTP query-string handlers don't hold a full row `V` and `Sql.KeysetBound` requires a uniform `Order`).
+  - **G (`lanes_data schema` support for `Queue` / `IdempotencyKeys`)**: **Implementing** (clean M win).
+  - **E (Timed vendor idempotency key expiry)**: **Queued** (clean M win if kept off `Rpc.Server`).
+  - **H (Unified `Instant`/`Duration` time types)**: **Deferred** — XL blast radius across 245+ lines of `DbMSound.lean`, `JobsSound`, `Auth/RowsSound`, and all 6 examples (and several cited conversions in `rookery`/`payments` are counts/amounts, not times). Deserves its own dedicated milestone PR.
+  - **J (`Invariant.of` / `invariant%` macro)**: **Skipped** — reading `docStringExt` in an elaborator is fragile (multi-line docstrings, markdown, partial applications) and adds metaprogramming surface to save ~9 short strings.
+- **#1239** (*`lanes dev`: browser refresh, assets from disk, and fingerprinted asset URLs*) — **Split by item:**
+  - **Fingerprinted asset URLs (`Asset.fingerprinted`)**: **Implementing** (clean S win; makes `Asset.immutable` safe).
+  - **`include_dir` elaborator**: **Skipped** — examples have 1–2 assets each and embedding a directory as `List Asset` loses compile-time typed `Asset` bindings for `.url` in HTML views.
+  - **Serving `assets/` from disk under a dev flag**: **Skipped** — `Asset` and `Endpoint.static` are pure data with `EndpointSound` proofs; adding a dev-only disk IO bypass introduces dev/prod divergence for negligible gain over Lake incremental rebuilds.
+- **#1086** (*Setup: `lanes new` needs a host project and has no options*) — **Narrowed:**
+  - `lanes dev` and `lanes routes` are already implemented.
+  - **Implementing:** standalone `lanes` install/bootstrap (`scripts/install.sh` + compiled-in release version fallback) and `docs/TUTORIAL.md`.
+  - **Skipped:** combinatorial template flag matrix (`--db`/`--api`/`--fewer-tests`) which multiplies template/SPEC.md maintenance cost.
+- **#1237** (*Examples' PostgreSQL tests skip in PR CI, and `shelf`'s run nowhere*) — **Implementing** (real CI gap; note `counter` has no PG test, only `payments`, `shelf`, `chat`, and `rookery` do).
+- **#1182** (*macOS live CI flakes on core timing tests*) — **Implementing** (found two concrete bugs: `Peer.until` loops `[0:256]` for 600 responses, and `HttpClient.deadlineTest` uses a tight `90 ≤ lookup_ms < 2000` margin on a 100 ms libuv timer).
+- **#1248** (*Nightly workflow failure: Services*) — **Investigating/fixing** (`examples/payments`'s `lake exe check --large` hit the 8M-state bound and returned `BOUNDED`, exit code 2).
