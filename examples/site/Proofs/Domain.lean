@@ -1,21 +1,11 @@
 import Lanes.Proofs
 import Site.Web
 
-/-! Theorems for `Site.Web`: AEAD preference cookie round-trip, same-origin CSRF enforcement, and `Loopback.ofUnit` rendering. -/
+/-! Theorems for `Site.Web`: same-origin CSRF enforcement, and `Loopback.ofUnit` rendering of the preference an encrypted cookie carries (`Auth.Box.unbox?_box`). -/
 
 namespace Site.Web
 
 open Lanes Lanes.Http
-
-/-- Encrypting `SessionPrefs` with `boxPrefs` and decrypting with `unboxPrefs?` before expiry
-recovers the exact preferences. -/
-theorem prefs_roundtrip (keys : Auth.Keys) (now_s : Nat) (prefs : SessionPrefs) :
-    unboxPrefs? keys now_s (boxPrefs keys now_s prefs) = some prefs := by
-  have hlt : now_s < now_s + prefsTtl_s := by unfold prefsTtl_s; omega
-  have hdec : SessionPrefs.decode? prefs.encode = some prefs := by
-    rcases prefs with ⟨_ | _⟩ <;> decide
-  rw [unboxPrefs?, boxPrefs, Auth.unbox?_box keys prefsPurpose hlt prefs.encode prefsScope]
-  exact hdec
 
 /-- No two routes of the site answer one request or share a name, and its sub-router's name is
 its own: what a server checks before it starts, proved, so a route or a sub-router copied under a
@@ -75,14 +65,17 @@ private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit Stri
   · exact hresp
   · exact hif (hclr _ hresp) hresp
 
-/-- Running `GET /` in `Loopback.ofUnit` with a valid encrypted preference cookie answers `200` and
-renders `HomePage` for those preferences. -/
+/-- Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200`
+and renders `HomePage` for those preferences. -/
 theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs : SessionPrefs)
     (hm : req.method = .get) (hp : req.path = []) (hq : req.query = []) (ha : req.arrived_ms = 0)
+    {token : String}
+    (hbox : prefsBox.box keys ((Loopback.ofUnit (router keys origin)).now_ms / 1000 + prefsTtl_s)
+      prefs = some token)
     (hcookie :
       let lb := Loopback.ofUnit (router keys origin)
       (Router.prepareRequest { req with arrived_ms := lb.now_ms }).cookie? prefsCookieName =
-        some (boxPrefs keys (lb.now_ms / 1000) prefs)) :
+        some token) :
     let lb := Loopback.ofUnit (router keys origin)
     (lb.send req).2.status = 200 ∧
       (lb.send req).2.body = (HomePage prefs).document.toUTF8 := by
@@ -109,8 +102,9 @@ theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs
     { method := .get, path := [], query := [], headers := hdrs, body, arrived_ms := lb.now_ms,
       peerAddr := peer, parsedMultipart := mp }
   have hread : readPrefs keys (lb.now_ms / 1000) req₀ = prefs := by
+    have hlt : lb.now_ms / 1000 < lb.now_ms / 1000 + prefsTtl_s := by unfold prefsTtl_s; omega
     unfold readPrefs
-    rw [hcookie, Option.bind_some, prefs_roundtrip, Option.getD_some]
+    rw [hcookie, Option.bind_some, prefsBox.unbox?_box keys hlt hbox, Option.getD_some]
   have heff :
       (lb.execProgram ((lb.router.route req₀).program)).2 =
         finalizeResponse ({ origin := some origin } : AuthScheme Unit Unit String)

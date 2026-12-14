@@ -30,29 +30,30 @@ structure Setup where
 
 open Environment in
 /-- The provider `p` when `<var>_CLIENT_ID` and `<var>_CLIENT_SECRET` are set, `none` when neither
-is. One without the other is a problem, and so is a provider whose name is no path segment, which
-no sign-in route could serve. -/
+is. One without the other is a problem (`pairOrNeither`), and so is a provider whose name is no
+path segment, which no sign-in route could serve: a name in the code, not the environment. -/
 def client? (p : OAuth.Provider) (var : String) : Environment.Reader (Option Configured) := do
   let id ← opt s!"{var}_CLIENT_ID" (doc := s!"Optional {p.name} OAuth client ID.")
   let secret ← secret? s!"{var}_CLIENT_SECRET" (doc := s!"Optional {p.name} OAuth client secret.")
-  check (id.isSome == secret.isSome) s!"{var}_CLIENT_SECRET"
-    s!"set with {var}_CLIENT_ID, or neither"
-  match id, secret, Http.Slug.ofString? p.name with
-  | some id, some secret, some name => return some { provider := p, name, id, secret }
-  | some _, some _, none =>
+  match ← pairOrNeither (s!"{var}_CLIENT_ID", id) (s!"{var}_CLIENT_SECRET", secret),
+      Http.Slug.ofString? p.name with
+  | some (id, secret), some name => return some { provider := p, name, id, secret }
+  | some _, none =>
     check false s!"{var}_CLIENT_ID" s!"the provider's name {p.name} is no path segment"
     return none
-  | _, _, _ => return none
+  | none, _ => return none
 
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
 def setup : Environment.Reader Setup := do
+  let env ← App.envReader
+  let sessionKey ← key "SHELF_SESSION_KEY"
+    (doc := "Signing key for session cookies and CSRF tokens: at least 32 bytes of text.")
+  let oauthKey ← key "SHELF_OAUTH_KEY"
+    (doc := "Signing key for OAuth callback state cookies: at least 32 bytes of text.")
+  distinct [("SHELF_SESSION_KEY", some sessionKey.bytes), ("SHELF_OAUTH_KEY", some oauthKey.bytes)]
   return {
-    env := (← App.envReader)
-    sessionKey := (← key "SHELF_SESSION_KEY"
-      (doc := "Signing key for session cookies and CSRF tokens: at least 32 bytes of text."))
-    oauthKey := (← key "SHELF_OAUTH_KEY"
-      (doc := "Signing key for OAuth callback state cookies: at least 32 bytes of text."))
+    env, sessionKey, oauthKey
     bucket := {
       name := (← get "S3_BUCKET" "shelf" (doc := "S3 bucket name for uploaded files."))
       region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))

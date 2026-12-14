@@ -297,6 +297,16 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
         && contains badSaid "ROOKERY_LOCKOUT_S=\"soon\": not a whole number"
         && contains badSaid "ROOKERY_KEY: shorter than 32 bytes" && !contains badSaid "hunter2"),
     ("live (memory): without ROOKERY_KEY it starts and says its key ends with the process", warned),
+    ("setup: a lockout of 0 seconds and 1 second, and a pepper the same as the key, without showing it",
+      (match setupOf (given ++ [("ROOKERY_LOCKOUT_S", "0")]) with
+        | .error ps => ps.map (·.render) == ["ROOKERY_LOCKOUT_S=\"0\": not at least 1"]
+        | .ok _ => false)
+        && (match setupOf (given ++ [("ROOKERY_LOCKOUT_S", "1")]) with
+          | .ok s => s.config.lockout_s == 1
+          | .error _ => false)
+        && (match setupOf [given[0]!, ("ROOKERY_PEPPER", given[0]!.2)] with
+          | .error ps => ps.map (·.render) == ["ROOKERY_PEPPER: the same as ROOKERY_KEY: they must differ"]
+          | .ok _ => false)),
     ("setup: the store in memory needs no secret, one that keeps what it holds needs both, and the defaults are the documented ones",
       (match setupOf [] with
         | .ok s => s.cost.mem_kib == 19456 && s.config.maxPerWindow == 10 && s.config.lockout_s == 300

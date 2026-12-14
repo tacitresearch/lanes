@@ -83,10 +83,14 @@ def loopback : List (String × Bool) :=
   let (lb7, r2) := lb6.send {
     method := .post, path := ["increment"]
     headers := [("origin", origin)] }
+  let (_, afterForm) := lb7.send { method := .get, path := [] }
   let (lb8, r3) := lb7.send {
     method := .post, path := ["increment"]
     headers := [("origin", origin)] }
   let (lb9, after) := lb8.send { method := .get, path := [], query := [("tab", "2")] }
+  let (_, htmxAtLimit) := lb8.send {
+    method := .post, path := ["increment"]
+    headers := [("hx-request", "true"), ("origin", origin)] }
   let (lb10, htmx) := lb9.send { method := .get, path := ["_lanes", "htmx.js"] }
   let (_, missing) := lb10.send { method := .get, path := ["missing"] }
   [ ("counter: GET / renders Count: 0 in a live region on the page itself, the script after it, and default security headers",
@@ -104,13 +108,16 @@ def loopback : List (String × Bool) :=
           ++ "hx-target=\"#counter\" hx-swap=\"innerHTML\">")
         && shows (text home) "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
         && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
-    ("counter: POST /increment renders htmx fragment and full page on form posts",
+    ("counter: POST /increment renders the htmx fragment, and sends a form post back to the page (303)",
       r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
-        && r2.status == 200 && shows (text r2) "Count: 2" && shows (text r2) "<!DOCTYPE html>"),
-    ("counter: third increment aborts cleanly with 422, and the page, its query string kept in its live region, stays at 2",
-      r3.status == 422 && shows (text r3) "at its limit"
+        && r2.status == 303 && r2.header? "location" == some "/"
+        && r2.header? "vary" == some "HX-Request" && shows (text afterForm) "Count: 2"),
+    ("counter: third increment aborts cleanly with 422, the page saying why, and the page, its query string kept in its live region, stays at 2",
+      r3.status == 422 && shows (text r3) "at its limit" && shows (text r3) "<!DOCTYPE html>"
         && after.status == 200 && shows (text after) "Count: 2"
-        && shows (text after) "data-lanes-live=\"/?tab=2\""),
+        && shows (text after) "data-lanes-live=\"/?tab=2\""
+        && htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit"
+        && !shows (text htmxAtLimit) "<!DOCTYPE html>"),
     ("counter: unknown route returns 404", missing.status == 404) ]
 
 /-! ## Live HTTP helpers -/
@@ -213,7 +220,7 @@ def inMemory : IO (List (String × Bool)) := do
     { app with
       waitForStop := some fun srv => do
         IO.sleep 50
-        let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+        let r ← fetch srv.port .post ["increment"] [("origin", testOrigin), ("hx-request", "true")]
         appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
         Lanes.block srv.stop }
     ["--memory", "0"]
@@ -232,7 +239,7 @@ def inMemory : IO (List (String × Bool)) := do
         env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
         waitForStop := some fun srv => do
           IO.sleep 50
-          let r ← fetch srv.port .post ["increment"] [("origin", testOrigin)]
+          let r ← fetch srv.port .post ["increment"] [("origin", testOrigin), ("hx-request", "true")]
           appRunSqOk.set (r.status == 200 && shows (text r) "Count: 1")
           Lanes.block srv.stop }
       ["0"]
@@ -257,7 +264,7 @@ def inMemory : IO (List (String × Bool)) := do
         && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2
         && appRunBadPortNoStore == 2),
     ("counter: memory Site.serve increments to 2 and aborts third with 422",
-      r1.status == 200 && r2.status == 200 && r3.status == 422 && shows (text counted) "Count: 2"),
+      r1.status == 200 && r2.status == 303 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("counter: live region survives HX innerHTML increment swap and pushes to second tab",
       liveSurvivesSwap),
     ("counter: memory /metrics counts store calls",
@@ -323,7 +330,7 @@ def onSqlite : IO (List (String × Bool)) := do
     cleanup
     return [
       ("counter: sqlite Site.serve increments to 2, aborts third with 422, and persists across restart",
-        ps2.isEmpty && r1.status == 200 && r2.status == 200 && r3.status == 422
+        ps2.isEmpty && r1.status == 303 && r2.status == 303 && r3.status == 422
           && shows (text counted) "Count: 2" && shows (text kept) "Count: 2") ]
   catch e =>
     cleanup
@@ -418,7 +425,7 @@ def onPostgres : IO (List (String × Bool)) :=
       ("counter: 2-instance stateless live query (subscribe on A -> SSE on B -> mutate on A -> B pushes changed)",
         liveOk && shows (text afterB) "Count: 1"),
       ("counter: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
-        inc2.status == 200 && inc3.status == 422 && shows (text inc3) "at its limit"),
+        inc2.status == 303 && inc3.status == 422 && shows (text inc3) "at its limit"),
       ("counter: /metrics counts PostgreSQL store calls",
         shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
           && shows metricsText "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 1\n"),

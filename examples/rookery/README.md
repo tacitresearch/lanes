@@ -32,10 +32,10 @@ from the store chosen (`Serve.Setup.secrets`), after a missing store is reported
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ROOKERY_KEY` | required on SQLite and PostgreSQL | Signing key for sessions, API tokens and forms: at least 32 bytes of text. Changing it signs everyone out. With `--memory` and none set, a key is made at each start and a line on stderr says so. |
-| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key. |
+| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key; the same bytes as `ROOKERY_KEY` are refused (`Environment.distinct`). |
 | `ROOKERY_ARGON2_MEM_KIB` | `19456` | Argon2id memory for a password hash, in KiB (8 to `Argon2id.maxMem_kib`) |
 | `ROOKERY_POSTS_PER_WINDOW` | `10` | Posts an account may make in each minute |
-| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords |
+| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords: at least 1 (`Environment.Rule.atLeast`) |
 | `ROOKERY_ORIGIN` | `LANES_ORIGIN`, else `http://<host>:<port>` | The origin pages are served from |
 
 The secrets are text, not a file, and the port is the only argument: one after it is refused.
@@ -43,7 +43,8 @@ The secrets are text, not a file, and the port is the only argument: one after i
 A bot, once its owner has signed it up and pressed "New token" on its page:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" -d '{"text": "beep", "seq": 1}' localhost:8080/api/post
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text": "beep", "seq": 1}' localhost:8080/api/post
 curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/timeline
 ```
 
@@ -99,8 +100,8 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | The router requires a logged-in user on exactly the endpoints `protectedRoutes` names (a check computed from the router), and a request not logged in that only those match is answered before the database or the password work | `router_protected`, `router_protected_requires_auth`, `router_requires_auth` |
 | A browser `POST` failing CSRF — cross-origin (`Request.sameOrigin`) on anonymous `/signup` and `/login`, or cross-origin or missing its per-session form token (`Auth.checkForm`) when logged in — is answered before the database or the password work | `router_enforces_csrf` |
 | Every write command `.txn c` reachable in `((Web.router config s).decide req)` for a `/api` request authenticated as `a` (`Web.apiAuthScheme`) acts strictly as `a.user.name` (`RouteM.CommandsHold`) | `api_commands_as_caller` |
-| `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on `slug`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `slug` — even when `commits`, every `members` row (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
-| `GET /u/<slug>/posts` and `GET /api/u/<slug>` read confidentiality, as for `GET /u/<slug>`: the same `Http.Response` across two states agreeing on `slug`'s posts (the anonymous routes read no session) | `profile_posts_confidential`, `api_profile_confidential` |
+| `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on whether `slug` has an account, on `slug`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `slug` — even when `commits`, every `members` row but whether `slug`'s is there (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
+| `GET /u/<slug>/posts` and `GET /api/u/<slug>` read confidentiality, as for `GET /u/<slug>`: the same `Http.Response` across two states agreeing on `slug`'s posts and, for the API, whether `slug` has an account (the anonymous routes read no session) | `profile_posts_confidential`, `api_profile_confidential` |
 | `GET /timeline` and `GET /api/timeline` read confidentiality: the same `Http.Response` across two states that agree, for the session the request's cookie names (the API: the member its token names), on that session's row (the API: that member's row), on the reader's follow rows and on the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order) — whatever every other account's rows hold, the stores faulting by one rule. The live read (`GET /`) has no such theorem | `timeline_confidential`, `api_timeline_confidential` |
 | Whoever the browser's sessions let in, on any route, is the member and session the cookie names, and that session's row is stored, the member's, and live when the request arrived: a session logged out lets no kept cookie in, on `GET /u/<slug>` and `GET /login` as on the routes that need a log-in. Its live streams are ended and a new subscription refused (`Web.liveSessionQuery` as the router's `liveCheckSession`; tested, not proved). A store that fails the session read answers a page that needs no log-in as to no one | `browser_session_open` |
 

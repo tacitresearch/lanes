@@ -275,6 +275,17 @@ private theorem postsOf_runQuery_congr (config : Config) (name : String)
   refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
   rw [TableMap.filter_and, TableMap.filter_and, hposts]
 
+/-- A profile reads of `name`'s member row only whether it is there, and `name`'s posts. -/
+private theorem profileQuery_runQuery_congr (config : Config) (name : String)
+    (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
+    (haccount : db₁.members.contains name = db₂.members.contains name)
+    (hposts : db₁.posts.filter (·.author == name) = db₂.posts.filter (·.author == name)) :
+    (profileQuery config name cursor?).runQuery m db₁ =
+      (profileQuery config name cursor?).runQuery m db₂ := by
+  unfold profileQuery
+  rw [DbM.both_runQuery, DbM.both_runQuery, postsOf_runQuery_congr config name cursor? m hposts]
+  simp [haccount]
+
 private theorem followsQuery_runQuery_congr (viewer : Option String) (n : String) (m : Moment)
     {db₁ db₂ : RookeryDb} (h : ∀ v, viewer = some v → db₁.follows.get (v, n) = db₂.follows.get (v, n)) :
     (followsQuery viewer n).runQuery m db₁ = (followsQuery viewer n).runQuery m db₂ := by
@@ -288,10 +299,11 @@ private theorem followsQuery_runQuery_congr (viewer : Option String) (n : String
 /-- **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`,
 `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule
-(`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row (its hash,
+(`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash,
 token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts,
 every other session, and every follow row but the viewer's of `slug` differ arbitrarily — if
-`lb₁.db` and `lb₂.db` agree on `slug`'s posts and, for the member and session the request's cookie
+`lb₁.db` and `lb₂.db` agree on whether `slug` has an account (`members.contains`, the one thing of
+its row a profile reads), on `slug`'s posts and, for the member and session the request's cookie
 names (`AuthScheme.extract`), on that session's row and whether the member follows `slug`,
 `Loopback.send` produces the exact same `Http.Response`. -/
 theorem profile_confidential (config : Config) (s : Web.Settings)
@@ -303,6 +315,8 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
     (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
     (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
     (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
+    (haccount : ∀ name : Name, Name.ofString? slug.text = some name →
+      lb₁.db.members.contains name.val = lb₂.db.members.contains name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val))
     (hviewer : ∀ raw : AuthenticatedAs Web.SessionCred,
@@ -325,12 +339,12 @@ theorem profile_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        rcases r with _ | ⟨_, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
+        rcases r with _ | ⟨⟨_ | _, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial),
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        rcases r with _ | ⟨_, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
+        rcases r with _ | ⟨⟨_ | _, _⟩, _⟩ <;> first | trivial | (simp only [Web.orAnswer, Web.answerAbort]; split <;> trivial)⟩
     refine faults₁.runQuery_eq faults₂ _ _ ?_
     rw [DbM.both_runQuery, DbM.both_runQuery,
-      postsOf_runQuery_congr config name.val cursor? _ (hposts name hn),
+      profileQuery_runQuery_congr config name.val cursor? _ (haccount name hn) (hposts name hn),
       followsQuery_runQuery_congr _ _ _ fun v hv => ?_]
     obtain ⟨me, hme, rfl⟩ := Option.map_eq_some_iff.mp hv
     obtain ⟨raw, hraw, huser⟩ := browser_admits config s faults₁ _ (hauth me hme)
@@ -479,7 +493,8 @@ theorem api_timeline_confidential (config : Config) (s : Web.Settings)
       (apiTimelineQuery_runQuery_congr config _ _ cursor? _ hmember hsame)
 
 /-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As
-`profile_confidential`, for the JSON API: if the two databases agree on `slug`'s posts,
+`profile_confidential`, for the JSON API: if the two databases agree on whether `slug` has an
+account and on `slug`'s posts,
 `Loopback.send` produces the exact same `Http.Response`, whatever else differs, every `members`
 row included. -/
 theorem api_profile_confidential (config : Config) (s : Web.Settings)
@@ -491,6 +506,8 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
     (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
     (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
     (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
+    (haccount : ∀ name : Name, Name.ofString? slug.text = some name →
+      lb₁.db.members.contains name.val = lb₂.db.members.contains name.val)
     (hposts : ∀ name : Name, Name.ofString? slug.text = some name →
       lb₁.db.posts.filter (·.author == name.val) = lb₂.db.posts.filter (·.author == name.val)) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
@@ -504,10 +521,11 @@ theorem api_profile_confidential (config : Config) (s : Web.Settings)
   | none => exact ⟨trivial, trivial⟩
   | some name =>
     refine ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
-        cases r <;> trivial,
+        rcases r with _ | ⟨_ | _, _⟩ <;> trivial,
       Loopback.ReadQueriesAgree.handlerBind (Loopback.ReadQueriesAgree.handlerQuery _ ?_) fun r _ => by
-        cases r <;> trivial⟩
-    exact faults₁.runQuery_eq faults₂ _ _ (postsOf_runQuery_congr config name.val cursor? _ (hposts name hn))
+        rcases r with _ | ⟨_ | _, _⟩ <;> trivial⟩
+    exact faults₁.runQuery_eq faults₂ _ _
+      (profileQuery_runQuery_congr config name.val cursor? _ (haccount name hn) (hposts name hn))
 
 /-- **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The
 fragment of `slug`'s posts depends on those posts alone — the route reads no credential, so the

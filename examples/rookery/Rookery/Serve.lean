@@ -34,20 +34,12 @@ def Setup.secrets (s : Setup) (choice : Db.Choice) : Except (List Environment.Pr
       if given then [] else [{ name, why := .refused "not set, and a store that keeps what it holds needs it" }]
     .error (lacks "ROOKERY_KEY" key.isSome ++ lacks "ROOKERY_PEPPER" pepper.isSome)
 
-/-- The Argon2id cost of `text` KiB of memory, at two passes. -/
-def costOfText (text : String) : Except String Argon2id :=
-  match text.toNat? with
-  | some n =>
-    if h : 8 ≤ n.toUInt32 ∧ n.toUInt32 ≤ Argon2id.maxMem_kib ∧ n < 2 ^ 32 then
-      .ok { ops := 2, mem_kib := n.toUInt32, mem_min := h.1, mem_max := h.2.1 }
-    else .error s!"not from 8 to {Argon2id.maxMem_kib}"
-  | none => .error "not a whole number"
-
-/-- A count of posts: a whole number that fits the column. -/
-def postsOfText (text : String) : Except String Int64 :=
-  match text.toNat? with
-  | some n => if n < 2 ^ 63 then .ok (Int64.ofNat n) else .error "not below 2^63"
-  | none => .error "not a whole number"
+/-- The Argon2id cost of `kib` KiB of memory, at two passes; `setup`'s rule keeps `kib` from 8 to
+`Argon2id.maxMem_kib`, and a value outside, which it never reads, is the default's. -/
+def costOf (kib : Nat) : Argon2id :=
+  if h : 8 ≤ kib.toUInt32 ∧ kib.toUInt32 ≤ Argon2id.maxMem_kib ∧ kib < 2 ^ 32 then
+    { ops := 2, mem_kib := kib.toUInt32, mem_min := h.1, mem_max := h.2.1 }
+  else { ops := 2, mem_kib := 19456 }
 
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
@@ -59,16 +51,18 @@ def setup : Reader Setup := do
   let pepper ← secretBytes? "ROOKERY_PEPPER" (doc := "Secret mixed into every password hash: at \
     least 32 bytes of text, required on SQLite and PostgreSQL. Changing it invalidates every \
     password, so it is not the signing key and is never rotated with it.")
-  let cost ← field { name := "ROOKERY_ARGON2_MEM_KIB", default := some "19456"
-                     doc := "Argon2id memory for a password hash, in KiB." } costOfText
-  let maxPerWindow ← field { name := "ROOKERY_POSTS_PER_WINDOW", default := some "10"
-                             doc := "Posts an account may make in each minute." } postsOfText
-  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300
+  let mem_kib ← get "ROOKERY_ARGON2_MEM_KIB" 19456 (rules := [.within 8 Argon2id.maxMem_kib.toNat])
+    (doc := "Argon2id memory for a password hash, in KiB.")
+  -- A count of posts fits the column.
+  let maxPerWindow ← get "ROOKERY_POSTS_PER_WINDOW" 10 (rules := [.atMost (2 ^ 63 - 1)])
+    (doc := "Posts an account may make in each minute.")
+  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])
     (doc := "Seconds an account is locked after too many wrong passwords.")
+  distinct [("ROOKERY_KEY", key.map (·.bytes)), ("ROOKERY_PEPPER", pepper.map (·.val))]
   return { env := { base with origin := origin.orElse fun _ => base.origin }
            key, pepper
-           cost := cost.getD { ops := 2, mem_kib := 19456 }
-           config := { maxPerWindow := maxPerWindow.getD 10, lockout_s } }
+           cost := costOf mem_kib
+           config := { maxPerWindow := Int64.ofNat maxPerWindow, lockout_s } }
 
 def routerOptions (config : Config) (s : Web.Settings) (base : Http.RouterOptions := {}) :
     Http.RouterOptions :=

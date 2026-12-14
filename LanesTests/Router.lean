@@ -180,7 +180,7 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
         match ← HandlerM.cmd (addTxn r.me.user body) with
         | .ok n =>
           let resp := Response.redirectFor r.request Routes.home ()
-          return Flash.set testKeys flashCfg r.arrived_s s!"Added #{n.id.toInt}" resp
+          return (Flash.set testKeys flashCfg r.arrived_s s!"Added #{n.id.toInt}" resp).getD resp
         | .error e => return Response.text e 500,
     Endpoint.write "api-create" Routes.apiCreate .required (policy := RoutePolicy.api) fun r =>
       match r.request.text? with
@@ -192,7 +192,8 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
     Endpoint.read "user-posts" Routes.userPosts .anon fun r =>
       return Response.text s!"posts:{r.captures.text}",
     Endpoint.write "flash-go" Routes.flashGo .anon (policy := some { csrf := false }) fun r =>
-      return Flash.set testKeys flashCfg r.arrived_s "Saved!" (Response.redirectFor r.request Routes.home ()),
+      let to := Response.redirectFor r.request Routes.home ()
+      return (Flash.set testKeys flashCfg r.arrived_s "Saved!" to).getD to,
     Endpoint.write "edge-add" Routes.edgeAdd .anon (policy := some { csrf := false }) fun _ => do
       let tag ← match ← HandlerM.call RouterCall.edgeCompute 5000 with
         | .answer (.edgeCompute t) => pure t
@@ -1662,7 +1663,7 @@ where
             body := "_method=DELETE".toUTF8 }
           -- finalizeResponse adds HTML security headers and clears flash cookie on 2xx HTML
           let flashAt_s := lbTyped.now_ms / 1000
-          let signedFlashResp := Flash.set testKeys flashCfg flashAt_s "hello-flash" (Response.empty 303)
+          let signedFlashResp := (Flash.set testKeys flashCfg flashAt_s "hello-flash" (Response.empty 303)).getD (Response.empty 500)
           let signedFlashPair := ((signedFlashResp.header? "set-cookie").getD "").splitOn ";" |>.headD ""
           let (_, rPageRes) := lbTyped.send {
             method := .get, path := ["page"]

@@ -111,10 +111,18 @@ def Sidebar (viewer : Option Viewer) : Html :=
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
 
+/-- A page of the timeline, and the link to the page after it when there is one. -/
+def TimelineFeed (posts : List Post) (viewer : Viewer) (older : Option String) : Html :=
+  <>
+    {Feed posts (some viewer)}
+    {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
+  </>
+
 /-- The home page: its timeline is a region live on the page itself, so a page of older posts
-(`?before_s=…&before_id=…`) stays that page when it refreshes. -/
+(`?before_s=…&before_id=…`) stays that page when it refreshes. `older` links the page after this
+one, inside the region, so it moves with the posts shown. -/
 def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken)
-    (notice : Option String := none) : Html :=
+    (notice : Option String := none) (older : Option String := none) : Html :=
   Layout "Home" [
     <Sidebar viewer={some { csrf, name := name.val }}/>,
     <main>
@@ -124,7 +132,7 @@ def HomePage (csrf : String) (name : Name) (posts : List Post) (live : LiveToken
         <button type="submit">"Post"</button>
       </Form>
       <Live of={live} id="timeline">
-        {Feed posts (some { csrf, name := name.val })}
+        {TimelineFeed posts { csrf, name := name.val } older}
       </Live>
     </main>,
     <aside>
@@ -172,6 +180,15 @@ def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := non
       </header>
       {Feed posts own}
       {older.map fun href => <a class="older" href={href}>"Older posts"</a>}
+    </main>]
+
+/-- The page of a profile no account has. -/
+def NoAccountPage (whom : Slug) (viewer : Option Viewer := none) : Html :=
+  Layout whom.text [
+    <Sidebar viewer={viewer}/>,
+    <main>
+      <h1>{whom.text}</h1>
+      <p class="empty">"No such account."</p>
     </main>]
 
 def page (html : Html) (status : Nat := 200) : Http.Response :=

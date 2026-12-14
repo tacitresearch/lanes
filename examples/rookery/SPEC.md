@@ -262,7 +262,7 @@ Commands (the top-level write transactions):
           Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ c.name = a.user.name)
             (Lanes.Http.Router.decide (Rookery.Web.router config s) req)
   ```
-- `Rookery.profile_confidential`: **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).** Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `slug` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on `slug`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `slug`, `Loopback.send` produces the exact same `Http.Response`.
+- `Rookery.profile_confidential`: **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.profile_confidential`).** Across any two `Loopback` states serving `Web.router config s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `slug` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `slug` has an account (`members.contains`, the one thing of its row a profile reads), on `slug`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `slug`, `Loopback.send` produces the exact same `Http.Response`.
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -282,19 +282,24 @@ Commands (the top-level write transactions):
                   Rookery.profile_confidential._auto_9 →
                 (∀ (name : Rookery.Name),
                     Rookery.Name.ofString? slug.text = some name →
-                      ((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == name.val) =
-                        (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
-                  (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.SessionCred),
-                      (Rookery.Web.browserAuth config s).extract
-                            (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
-                          some raw →
-                        (lb₁.db Empty Empty).sessions.get raw.user.user.session =
-                            (lb₂.db Empty Empty).sessions.get raw.user.user.session ∧
-                          ∀ (name : Rookery.Name),
-                            Rookery.Name.ofString? slug.text = some name →
-                              (lb₁.db Empty Empty).follows.get (raw.user.user.name.val, name.val) =
-                                (lb₂.db Empty Empty).follows.get (raw.user.user.name.val, name.val)) →
-                    (lb₁.send req).snd = (lb₂.send req).snd
+                      (lb₁.db Empty Empty).members.contains name.val =
+                        (lb₂.db Empty Empty).members.contains name.val) →
+                  (∀ (name : Rookery.Name),
+                      Rookery.Name.ofString? slug.text = some name →
+                        ((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == name.val) =
+                          (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
+                    (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.SessionCred),
+                        (Rookery.Web.browserAuth config s).extract
+                              (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
+                            some raw →
+                          (lb₁.db Empty Empty).sessions.get raw.user.user.session =
+                              (lb₂.db Empty Empty).sessions.get raw.user.user.session ∧
+                            ∀ (name : Rookery.Name),
+                              Rookery.Name.ofString? slug.text = some name →
+                                (lb₁.db Empty Empty).follows.get (raw.user.user.name.val, name.val) =
+                                  (lb₂.db Empty Empty).follows.get
+                                    (raw.user.user.name.val, name.val)) →
+                      (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.router_routesDisjoint`: **No route shadowing in Rookery (`Rookery.router_routesDisjoint`)**: no two endpoints across Rookery's browser and `/api` sub-routers share a name or match the same HTTP method and URL path.
   ```lean
@@ -708,7 +713,7 @@ Commands (the top-level write transactions):
                           (lb₂.db Empty Empty)) →
                   (lb₁.send req).snd = (lb₂.send req).snd
   ```
-- `Rookery.api_profile_confidential`: **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As `profile_confidential`, for the JSON API: if the two databases agree on `slug`'s posts, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, every `members` row included.
+- `Rookery.api_profile_confidential`: **Read confidentiality on `GET /api/u/<slug>` (`Rookery.api_profile_confidential`).** As `profile_confidential`, for the JSON API: if the two databases agree on whether `slug` has an account and on `slug`'s posts, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, every `members` row included.
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -731,9 +736,13 @@ Commands (the top-level write transactions):
                   Rookery.api_profile_confidential._auto_9 →
                 (∀ (name : Rookery.Name),
                     Rookery.Name.ofString? slug.text = some name →
-                      ((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == name.val) =
-                        (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
-                  (lb₁.send req).snd = (lb₂.send req).snd
+                      (lb₁.db Empty Empty).members.contains name.val =
+                        (lb₂.db Empty Empty).members.contains name.val) →
+                  (∀ (name : Rookery.Name),
+                      Rookery.Name.ofString? slug.text = some name →
+                        ((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == name.val) =
+                          (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
+                    (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.profile_posts_confidential`: **Read confidentiality on `GET /u/<slug>/posts` (`Rookery.profile_posts_confidential`).** The fragment of `slug`'s posts depends on those posts alone — the route reads no credential, so the browser's scheme reads no session for it: if the two databases agree on them, `Loopback.send` produces the exact same `Http.Response`, whatever else differs, their stores faulting by one rule (`Loopback.FaultsBy`).
   ```lean
