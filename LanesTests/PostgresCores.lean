@@ -310,8 +310,10 @@ def pooled : IO (List (String × Bool)) := do
   -- have taken effect when its connection is closed: its call ends `unknown`, never `failed`
   -- (`Postgres.scriptMayCommit`). The waiter never had a connection: it fails.
   -- The sleep outlasts both waits below. The server sleeps on after the connection closes, so
-  -- the observer finds the statement's backend by its tag and ends it, whatever is thrown.
-  let tag := s!"lanes_held_{← IO.rand 0 1000000000}"
+  -- the observer finds the statement's backend by its exact text, tagged for this run, and
+  -- ends it, whatever is thrown.
+  let heldSql := s!"SELECT pg_sleep(30)::text || ' lanes-held-{← IO.rand 0 1000000000}'"
+  let isHeld := s!"query = '{heldSql.replace "'" "''"}'"
   let observer ← Database.open { pool := ← Pool.new cfg { max := 1 } }
   let counts ← Lanes.Db.Counts.new
   let out ← Database.open
@@ -319,9 +321,9 @@ def pooled : IO (List (String × Bool)) := do
   let heldPid ← IO.mkRef (none : Option Nat)
   let closedOut ← try
       let held ← IO.asTask (prio := .dedicated)
-        (out.script (Script.statement { sql := s!"SELECT pg_sleep(30)::text || ' {tag}'" })).block
-      let running := Script.statement { sql := s!"SELECT pid::text FROM pg_stat_activity WHERE \
-        query LIKE '%{tag}%' AND state = 'active' AND pid <> pg_backend_pid()" }
+        (out.script (Script.statement { sql := heldSql })).block
+      let running := Script.statement
+        { sql := s!"SELECT pid::text FROM pg_stat_activity WHERE {isHeld} AND state = 'active'" }
       let sent ← eventually do
         match ← (observer.script running).block with
         | .ok reply =>
@@ -341,10 +343,13 @@ def pooled : IO (List (String × Bool)) := do
         | .ok _ | .error _ => false
       pure (sent && waits && heldLost && waiterFailed && (← out.connections) == 0)
     finally
+      -- On a throw before the close above; after it, a second close does nothing.
       out.close.block
-      if let some p ← heldPid.get then
-        discard <| (observer.script (Script.statement
-          { sql := s!"SELECT pg_terminate_backend({p})::text" })).block
+      let which := match ← heldPid.get with
+        | some p => s!"pid = {p}"
+        | none => isHeld
+      discard <| (observer.script (Script.statement
+        { sql := s!"SELECT pg_terminate_backend(pid)::text FROM pg_stat_activity WHERE {which}" })).block
       observer.close.block
   let both ← Database.open { pool := ← Pool.new cfg { max := 2, waiting_max := 2 } }
   let server ← Http.serve (Site.serve asksRouter (both.store PgStoreDb String) id)

@@ -204,7 +204,7 @@ jobs:
         if: matrix.group == 'live'
         run: |
           if ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null \
-              || ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+              || { ! command -v initdb >/dev/null && ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; }; then
             sudo apt-get update -q && sudo apt-get install -yq redis-server postgresql
           fi
       - name: Test
@@ -215,7 +215,7 @@ jobs:
       - name: Test, beside PostgreSQL
         if: matrix.group == 'live'
         env:
-          LANES_REQUIRE: openssl,redis,postgres,postgres-tls
+          LANES_REQUIRE: openssl,redis,postgres,postgres-tls,postgres-prepared,psql
         run: scripts/with-postgres --tls lake test -- live
 
   app:
