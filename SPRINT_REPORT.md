@@ -38,7 +38,7 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
   - **Serving `assets/` from disk under a dev flag**: **Skipped** — `Asset` and `Endpoint.static` are pure data with `EndpointSound` proofs; adding a dev-only disk IO bypass introduces dev/prod divergence for negligible gain over Lake incremental rebuilds.
 - **#1086** (*Setup: `lanes new` needs a host project and has no options*) — **Narrowed:**
   - `lanes dev` and `lanes routes` are already implemented.
-  - **Implementing:** standalone `lanes` install/bootstrap (`scripts/install.sh` + compiled-in release version fallback) and `docs/TUTORIAL.md`.
+  - **Implementing:** standalone `lanes` install/bootstrap (install script + compiled-in release version fallback) and a first-app tutorial walkthrough.
   - **Skipped:** combinatorial template flag matrix (`--db`/`--api`/`--fewer-tests`) which multiplies template/SPEC.md maintenance cost.
 - **#1237** (*Examples' PostgreSQL tests skip in PR CI, and `shelf`'s run nowhere*) — **Implementing** (real CI gap; note `counter` has no PG test, only `payments`, `shelf`, `chat`, and `rookery` do).
 - **#1182** (*macOS live CI flakes on core timing tests*) — **Implementing** (found two concrete bugs: `Peer.until` loops `[0:256]` for 600 responses, and `HttpClient.deadlineTest` uses a tight `90 ≤ lookup_ms < 2000` margin on a 100 ms libuv timer).
