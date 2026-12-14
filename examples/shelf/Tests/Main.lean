@@ -58,8 +58,8 @@ def clearsSession (r : Response) : Bool :=
 open Http.Loopback (fetch peek) in
 /-- Every route's answers in `Loopback`, with sealed session cookies and the store's answers
 stubbed. -/
-def loopback : List (String × Bool) :=
-  (shelf (some (.stored ⟨12, by decide⟩))).session do
+def loopback : IO (List (String × Bool)) :=
+  return (shelf (some (.stored ⟨12, by decide⟩))).session do
     let signedOut ← fetch (Routes.home.request () ())
     let css ← fetch stylesheet.request
     let js ← fetch uploadScript.request
@@ -174,8 +174,8 @@ def identity (email : String) (verified : Bool := true) (hostedDomain : Option S
     hostedDomain }
 
 /-- What `setup` reads, and who `admits` lets in. -/
-def setupTests : List (String × Bool) :=
-  match Environment.read setup (vars [("SHELF_MAX_FILES", "7"),
+def setupTests : IO (List (String × Bool)) :=
+  return match Environment.read setup (vars [("SHELF_MAX_FILES", "7"),
       ("SHELF_MEMBERS", "Ann@Example.com, @Team.example")]) with
   | .error _ => [("shelf: setup reads its environment", false)]
   | .ok s =>
@@ -360,9 +360,10 @@ def live : IO (List (String × Bool)) := do
 end Shelf.Tests
 
 open Lanes.Testing Shelf.Tests in
-def main (args : List String) : IO UInt32 := do
-  let proofs ← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"]
-  let liveResults ← live
-  report args <|
-    [proofs] ++ Result.tests (loopback ++ setupTests ++ liveResults) ++ [modelCheck] ++
-    Result.tests [("shelf: the model check catches a delete that takes off whoever asks", seededCaught)]
+/-- The proofs built, then the tests, then the model checks (D7), each when its turn comes. -/
+def main (args : List String) : IO UInt32 :=
+  Lanes.Testing.run args
+    [ .build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"],
+      .tests [loopback, setupTests, live],
+      .checks [modelCheck],
+      .tests [seededCaught] ]

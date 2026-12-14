@@ -30,20 +30,20 @@ def checked : Service.Closed Ask ChatDb ChatError Nat :=
     { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
 /-- The model check of `checked` against `properties`. -/
-def modelCheck : Lanes.Testing.Result :=
+def modelCheck : IO Lanes.Testing.Result := do
   let report := Check.search (Service.model checked) (properties config) { states_max := 250000 }
     Service.Label.kind
-  .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
+  return .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
     report (report.render (fun _ => "") reprStr)
 
 /-- The model check of refusals, and of a full room: a line said, two refused, and two more said
 past the two the room keeps, without faults to multiply their steps. -/
-def refused : Lanes.Testing.Result :=
+def refused : IO Lanes.Testing.Result := do
   let report := Check.search
     (Service.model (service config testOrigin Ask.request
       [.say "hi", .say twoLines, .say tooLong, .say "yo", .say "hey"]))
     (refusals config) { states_max := 250000 } Service.Label.kind
-  .check "chat in the service model: a line that is not valid is refused with the form's errors, and a full room deletes its oldest"
+  return .check "chat in the service model: a line that is not valid is refused with the form's errors, and a full room deletes its oldest"
     report (report.render (fun _ => "") reprStr)
 
 /-- Rooms of up to three lines, valid or not, each under its own id or another. -/
@@ -95,7 +95,7 @@ def crowded :=
 /-- The model checks of the windows' live lines (`twoSays`, `told`, `across`, `crowded`), with
 the states each must reach, and the liveness checks: a window behind a commit is shown it in
 every fair run, and an announcement dropped with no re-check starves it. -/
-def liveResults : List Lanes.Testing.Result :=
+def liveResults : IO (List Lanes.Testing.Result) := do
   let search lv extra :=
     let report := Check.search (Service.Live.model lv) (promised config lv ++ extra)
       { states_max := 250000 } Service.Live.Label.kind
@@ -144,7 +144,7 @@ def liveResults : List Lanes.Testing.Result :=
   let silent := room config testOrigin Ask.request [.say "hi"] 1 1 {} { drops := 1 }
   let starved := Check.live (Service.Live.model silent) (Service.Live.fairness silent)
     [Service.Live.catchesUp silent 0]
-  [ .check "chat's live lines in the service model: a window shows the room at the version shown, with a crash and store calls failed and not answered"
+  return [ .check "chat's live lines in the service model: a window shows the room at the version shown, with a crash and store calls failed and not answered"
       r₁ d₁,
     .check "chat's live lines in the service model: with a stream cut, an instance started again, an announcement lost and one dropped"
       r₂ d₂,

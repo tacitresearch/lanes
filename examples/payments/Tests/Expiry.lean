@@ -65,13 +65,13 @@ def check (send : Lease.Call Charge → Nat → Send) (skew : Nat) (orders : Lis
 
 /-- The searches: the guard keeps each order to one payment at the bound on the skew, and does
 not one past it; without the guard an order is charged twice. -/
-def results : List Lanes.Testing.Result :=
+def results : IO (List Lanes.Testing.Result) := do
   let render (r : Check.Report World Step) := r.render reprStr reprStr
   let safe := check config.send skew_max [⟨0, by decide⟩, ⟨1, by decide⟩] claims
   let skewed := check config.send (skew_max + 1) [⟨0, by decide⟩]
     [.sometimes "an order is charged twice" twice]
   let bare := check unguarded 0 [⟨0, by decide⟩] [.sometimes "an order is charged twice" twice]
-  [ .check "payments beside a Stripe whose keys expire: no order is charged twice with the clocks six hours apart"
+  return [ .check "payments beside a Stripe whose keys expire: no order is charged twice with the clocks six hours apart"
       safe (render safe),
     .check "payments beside a Stripe whose keys expire: with the clocks a millisecond further apart an order is charged twice"
       skewed (render skewed),

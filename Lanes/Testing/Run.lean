@@ -255,9 +255,10 @@ def print (args : List String) (results : List Result) (shown : Nat := 0)
 /-- `print` the results and the tests `skip` recorded, each a failure if `LANES_REQUIRE` names
 what it needs. -/
 def report (args : List String) (results : List Result) (shown : Nat := 0)
-    (passes : Bool := true) (own : List String := []) : IO UInt32 := do
+    (passes : Bool := true) (own : List String := []) (print : String → IO Unit := IO.println) :
+    IO UInt32 := do
   let skipped := Result.ofSkips (← IO.getEnv "LANES_REQUIRE") (← skips.get).toList own
-  print args (results ++ skipped) shown passes
+  Testing.print args (results ++ skipped) shown passes print
 
 /-- What Lake printed, without its `trace:` lines, which give each command it ran. -/
 def messages (output : String) : String :=
@@ -273,5 +274,41 @@ def build (name : String) (modules : List String) (kind : Kind := .proof) : IO R
     return .ofBool kind name ok (if ok then "" else messages (out.stdout ++ out.stderr))
   catch e =>
     return .ofBool kind name false s!"`lake build` did not start: {e}"
+
+/-- A part of a test program, which `run` runs at its turn: a build, tests, or checks. It is an
+action, not a value, because Lean computes a value declared at the top level as the program
+starts, before the build that is to come first; so a test program declares its tests and checks
+as actions (`IO`), and each runs when `run` reaches it. -/
+structure Step where
+  run : IO (List Result)
+
+namespace Step
+
+/-- `build` as a step: the modules built with warnings as errors. -/
+def build (name : String) (modules : List String) (kind : Kind := .proof) : Step :=
+  ⟨return [← Testing.build name modules kind]⟩
+
+/-- Named tests, each passed or failed, run in order. -/
+def tests (tests : List (IO (List (String × Bool)))) : Step :=
+  ⟨return Result.tests (← tests.flatMapM id)⟩
+
+/-- Checks, such as model checks (`Result.check`), run in order. -/
+def checks (checks : List (IO Result)) : Step :=
+  ⟨checks.mapM id⟩
+
+/-- Results of any kind. -/
+def results (results : IO (List Result)) : Step :=
+  ⟨results⟩
+
+end Step
+
+/-- Run `steps` in order and `report` their results: the proofs built first, then the tests, then
+the model checks, so that a broken proof is said before a long search runs. A step's pure work,
+such as a search inside a check's action, is computed when the step runs: a closed term the
+compiler lifts out of an action is computed at its first use, not as the program starts
+(`LanesTests/Testing.lean` checks it). -/
+def run (args : List String) (steps : List Step) (shown : Nat := 0) (passes : Bool := true)
+    (own : List String := []) (print : String → IO Unit := IO.println) : IO UInt32 := do
+  report args (← steps.flatMapM (·.run)) shown passes own print
 
 end Lanes.Testing

@@ -113,14 +113,14 @@ def large : List Scenario :=
     placedTwice ]
 
 /-- The searches of `fs`, as test results. -/
-def results (fs : List Scenario := small) : List Lanes.Testing.Result :=
-  fs.map fun f =>
+def results (fs : List Scenario := small) : IO (List Lanes.Testing.Result) :=
+  fs.mapM fun f => do
     let report := check f
-    .check s!"payments in the service model: no order is charged twice by two charge workers, {f.name}"
+    return .check s!"payments in the service model: no order is charged twice by two charge workers, {f.name}"
       report (report.render (fun _ => "") reprStr)
 
 /-- Simulated runs of two orders with every fault at once. -/
-def dst (runs : Nat) : Lanes.Testing.Result :=
+def dst (runs : Nat) : IO Lanes.Testing.Result := do
   let f : Scenario :=
     { name := "two orders, crashes, rejections, and calls failed and not answered"
       service := { crashes := 2, storeFails := 2, storeUnknowns := 2, callUnknowns := 2 }
@@ -129,6 +129,6 @@ def dst (runs : Nat) : Lanes.Testing.Result :=
       places := [.place "k" ⟨0, by decide⟩ ⟨5, by decide⟩, .place "l" ⟨1, by decide⟩ ⟨7, by decide⟩] }
   let report := Check.dstWithRole (Service.model (app f)) (properties ++ [.sometimes "an order is paid" (State.paid ·)])
     Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
-  .dst s!"payments (simulated): {f.name}" report (report.render (fun _ => "") reprStr)
+  return .dst s!"payments (simulated): {f.name}" report (report.render (fun _ => "") reprStr)
 
 end Shop.ServiceTests
