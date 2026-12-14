@@ -442,14 +442,14 @@ theorem ownedRouter_commands_allowed (req : Request) :
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       exact RouteM.CommandsHold.mapResponse _
-        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ _ =>
           Endpoint.static_commandsHold "css" [cssAsset] _ hm _ _ auth')
     · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip { req with method := .get }] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       exact RouteM.CommandsHold.mapResponse _
-        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ _ =>
           Endpoint.static_commandsHold "css" [cssAsset] _ hm _ _ auth')
   · rcases hrun with hd | ⟨_, hd⟩
     · dsimp only [SubRouter.mountEndpoint] at hd
@@ -457,14 +457,14 @@ theorem ownedRouter_commands_allowed (req : Request) :
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       exact RouteM.CommandsHold.mapResponse _
-        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ _ =>
           Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ auth')
     · dsimp only [SubRouter.mountEndpoint] at hd
       rw [hstrip { req with method := .get }] at hd
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       exact RouteM.CommandsHold.mapResponse _
-        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ =>
+        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' _ _ _ _ =>
           Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ auth')
   · rcases hrun with hd | ⟨_, hget⟩
     · dsimp only [SubRouter.mountEndpoint] at hd
@@ -472,7 +472,7 @@ theorem ownedRouter_commands_allowed (req : Request) :
       simp only [Option.bind_some, Option.map_eq_some_iff] at hd
       obtain ⟨fn, hm, rfl⟩ := hd
       refine RouteM.CommandsHold.mapResponse _
-        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' hnoDb hreq _ => ?_)
+        (guard_commandsHold _ _ _ _ _ _ _ _ _ fun auth' hnoDb hreq _ _ => ?_)
       have hauthEq : auth' = ownedAuth.authenticate req := hnoDb rfl
       obtain ⟨a, ha, _⟩ := hreq rfl
       have hreqAuth : ownedAuth.authenticate req = some a := hauthEq.symm.trans ha
