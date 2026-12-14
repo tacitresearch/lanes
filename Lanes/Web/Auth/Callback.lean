@@ -225,16 +225,17 @@ structure SignIn.Config where
 
 namespace SignIn
 
+/-- The cookie that binds a sign-in to the browser (`OAuth.bindingCookie`). -/
+def Config.binding (cfg : SignIn.Config) : Http.SealedCookie Ticket :=
+  bindingCookie cfg.cookie cfg.secure cfg.settings
+
 /-- `Set-Cookie` header pair clearing the browser-binding ticket cookie (`Max-Age=0`). -/
 def clearCookieHeader (cfg : SignIn.Config) : String × String :=
-  let c : Http.Cookie :=
-    { name := hostCookie cfg.cookie cfg.secure, value := "", path := "/",
-      secure := cfg.secure, sameSite := .lax }
-  ("set-cookie", c.expired.header)
+  ("set-cookie", cfg.binding.clear.header)
 
 /-- Clear the browser-binding ticket cookie on `r`. -/
 def clearCookie (cfg : SignIn.Config) (r : Http.Response) : Http.Response :=
-  clearCookieResponse cfg.cookie cfg.secure r
+  clearCookieResponse cfg.binding r
 
 end SignIn
 
@@ -308,7 +309,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
             let seed ← Http.HandlerM.randomBytes 32
             match OAuth.begin cfg.settings cfg.key p c r.request.arrived_ms seed.val with
             | some (url, ticket) =>
-              return OAuth.beginResponse cfg.cookie cfg.secure cfg.settings url ticket
+              return OAuth.beginResponse cfg.binding url ticket
             | none => return Http.Response.text "sign-in cookie too large\n" 500,
       Http.Endpoint.writeGet s!"{name}.callback"
         (callbackRoute []) .anon (policy := policy)
@@ -316,7 +317,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
           match cfg.providers.find? (·.1.name == r.captures.text) with
           | none => return clear (Http.Response.text "not found\n" 404)
           | some (p, c) =>
-            let cookie := r.request.cookie? (hostCookie cfg.cookie cfg.secure)
+            let cookie := r.request.cookie? cfg.binding.cookieName
             let now_ms := r.request.arrived_ms
             match Callback.validate cfg.key p.name c now_ms cookie r.request.query with
             | .error why => return clear (onRefused p.name why r)

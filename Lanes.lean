@@ -45,6 +45,7 @@ public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Csv
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json
+public import Lanes.Lib.Encoding.Utf8
 public import Lanes.Lib.Dotenv
 public import Lanes.Lib.Environment
 public import Lanes.Lib.Log
@@ -91,6 +92,7 @@ public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Router
 public import Lanes.Web.Http.Flash
+public import Lanes.Web.Http.SealedCookie
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart

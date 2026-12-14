@@ -3,7 +3,7 @@ import Site.Web
 
 /-! The theorems of the site's routers and pages: what any request to `Web.router` is answered,
 whatever its route, the page that shows the preference an encrypted cookie carries
-(`Auth.Box.unbox?_box`), and the theme form that switches it. -/
+(`SealedCookie.read_make`), and the theme form that switches it. -/
 
 namespace Site.Web
 
@@ -46,20 +46,19 @@ theorem router_405_on_wrong_method (s : Settings) (req : Request)
 
 /-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
 `prefs`. -/
-theorem readPrefs_sealed (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
-    {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
-    (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
+theorem readPrefs_sealed (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
+    {c : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some c)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some c.value) :
     readPrefs s now_s req = prefs := by
-  unfold readPrefs
-  rw [hcookie, Option.bind_some, prefsBox.unbox?_box s.keys hlive hbox, Option.getD_some]
+  simp only [readPrefs, s.prefs.read_make hlive hmake hcookie, Option.getD_some]
 
 /-- **The home page is in the theme the reader's cookie carries**: the router mounts the home
 endpoint that answers each request with its page in the preferences `readPrefs` reads from it,
 and to a request with a cookie the site sealed for `prefs`, not yet expired, that page is the home
 page rendered for `prefs`, answered `200`. -/
-theorem home_shows (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
-    {token : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
-    (hcookie : req.cookie? (prefsCookieName s.secure) = some token) :
+theorem home_shows (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
+    {c : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some c)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some c.value) :
     (subRouter s).mountEndpoint (.read "home" Routes.home .anon fun r =>
         return Here.home.response (readPrefs s r.arrived_s r.request) .server) ∈
       (router s).endpoints ∧
@@ -69,25 +68,23 @@ theorem home_shows (s : Settings) {now_s exp : Nat} {req : Request} {prefs : Ses
     refine SubRouter.mountEndpoint_mem_of _ (List.mem_singleton_self _) ?_
     simp only [subRouter, pages]
     exact List.mem_cons_self ..
-  · rw [readPrefs_sealed s hbox hlive hcookie]
+  · rw [readPrefs_sealed s hmake hlive hcookie]
     rfl
 
 /-- **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for
 `prefs`, not yet expired, and a token for the other theme that fits a cookie (`hnext`), the handler
 answers the redirect back to the page its form names with a cookie of the site's name, which a
 later request carrying it, before it expires, reads as the other theme. -/
-theorem theme_toggles (s : Settings) {now_s exp : Nat} {req : Request} {prefs : SessionPrefs}
-    {token next : String} (hbox : prefsBox.box s.keys exp prefs = some token) (hlive : now_s < exp)
-    (hcookie : req.cookie? (prefsCookieName s.secure) = some token)
-    (hnext : prefsBox.box s.keys (now_s + prefsTtl_s) { theme := prefs.theme.toggle } = some next) :
-    ∃ c : Cookie, theme s now_s req = ((backOf req).redirect req).setCookie c ∧
-      c.name = prefsCookieName s.secure ∧
-      ∀ later (req' : Request), later < now_s + prefsTtl_s → req'.cookie? c.name = some c.value →
+theorem theme_toggles (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
+    {c next : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some c)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some c.value)
+    (hnext : s.prefs.make s.keys now_s prefsTtl_s { theme := prefs.theme.toggle } = some next) :
+    theme s now_s req = ((backOf req).redirect req).setCookie next ∧
+      next.name = s.prefs.cookieName ∧
+      ∀ later (req' : Request), later < now_s + prefsTtl_s → req'.cookie? next.name = some next.value →
         readPrefs s later req' = { theme := prefs.theme.toggle } := by
-  have hset : theme s now_s req = ((backOf req).redirect req).setCookie
-      { name := prefsCookieName s.secure, value := next, maxAge_s := some prefsTtl_s
-        secure := s.secure } := by
-    simp only [theme, readPrefs_sealed s hbox hlive hcookie, prefsCookie, hnext, Option.map_some]
-  exact ⟨_, hset, rfl, fun later req' hlater h => readPrefs_sealed s hnext hlater h⟩
+  have hname := (s.prefs.make_eq_some hnext).1
+  refine ⟨by simp only [theme, readPrefs_sealed s hmake hlive hcookie, hnext], hname,
+    fun later req' hlater h => readPrefs_sealed s hnext hlater (hname ▸ h)⟩
 
 end Site.Web

@@ -374,16 +374,26 @@ private theorem scalar_toValue_beq_null {α : Type} [Scalar α] (a : α) :
     (Scalar.toValue a == .null) = false :=
   beq_eq_false_iff_ne.mpr (Scalar.toValue_ne_null a)
 
-/-- `col IS NULL` on an `Option α` column. -/
-def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
-    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
+/-- `col IS NULL` on a column of a type stored as `Option α` is (`ColumnValue.ofOption to …`):
+the rows whose value `to` makes `none`. -/
+def isNullBy {K V α β : Type} {t : TableCodec K V} [Scalar α] (col : Column t β) (to : β → Option α)
+    (henc : col.encode = fun b => ColumnValue.toValue (to b) := by rfl) : WhereClause t where
   sql := .atom col.index .isNull
-  eval v := (col.get v).isNone
+  eval v := (to (col.get v)).isNone
   sound v := by
     simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds]
-    cases col.get v with
+    cases to (col.get v) with
     | none => rfl
     | some a => exact scalar_toValue_beq_null a
+
+@[simp] theorem isNullBy_eval {K V α β : Type} {t : TableCodec K V} [Scalar α] (col : Column t β)
+    (to : β → Option α) (henc : col.encode = fun b => ColumnValue.toValue (to b)) (v : V) :
+    (col.isNullBy to henc).eval v = (to (col.get v)).isNone := rfl
+
+/-- `col IS NULL` on an `Option α` column: `isNullBy` with nothing to convert. -/
+def isNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
+    (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t :=
+  col.isNullBy id henc
 
 /-- `col IS NOT NULL` on an `Option α` column. -/
 def isNotNull {K V α : Type} {t : TableCodec K V} [Scalar α] (col : Column t (Option α))
@@ -805,6 +815,18 @@ def liftQuery {Db E α : Type} [DbState Db] : QueryM Db E α → TxnM Db E α
 
 instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
   ⟨DbM.liftQuery⟩
+
+/-- A read that cannot abort (`QueryM Db Empty α`) as a step of a transaction of any error type:
+`let c ← readCount` in a `TxnM Db E`, by the `MonadLift` instance below. -/
+def liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) : TxnM Db E α :=
+  liftQuery (q.mapError nofun)
+
+instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db Empty) (TxnM Db E) :=
+  ⟨DbM.liftTotal⟩
+
+/-- A read that cannot abort as a read of any error type, such as a scheme's resolving query. -/
+instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db Empty) (QueryM Db E) :=
+  ⟨DbM.mapError nofun⟩
 
 /-- Read the current `Moment` (wall time and trace seed) in either `QueryM` or `TxnM`. -/
 def getMoment {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Moment :=

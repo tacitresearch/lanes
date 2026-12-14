@@ -22,10 +22,6 @@ def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 /-- The flash notices' cookie, `Secure` when the origin is. -/
 def Settings.flash (s : Settings) : Flash.Config := { secure := s.secure }
 
-/-- The session cookie's name: `__Host-` when served over `https:`, so that a sibling subdomain
-cannot set it (`hostCookie`). -/
-def Settings.sessionCookie (s : Settings) : String := hostCookie "rookery_session" s.secure
-
 
 /-! ## Who a request is: a browser's member and session, or a bot's member and token -/
 
@@ -71,29 +67,22 @@ def sessionBox : Auth.Box SessionClaim := ⟨{ name := "rookery-session" }⟩
 /-- API tokens. -/
 def apiBox : Auth.Box BotClaim := ⟨{ name := "rookery-api" }⟩
 
-/-- The session's cookie carrying `value`, sent on rookery's own navigations (`SameSite=Lax`), and
-kept by the browser as long as a session may last (`Config.session_s`). -/
-def cookieOf (s : Settings) (value : String) : Cookie :=
-  { name := s.sessionCookie, value, maxAge_s := some s.config.session_s, secure := s.secure
-    sameSite := .lax }
-
-/-- The session cookie of `claim`, made at `at_s` and sealed to verify as long as the session may
-last (`Config.session_s`); `none` past `Auth.box_max`, which a claim of a number and a name of at
-most twenty letters never reaches. -/
-def sessionCookie (s : Settings) (claim : SessionClaim) (at_s : Nat) : Option Cookie :=
-  (sessionBox.box s.keys (at_s + s.config.session_s) claim).map (cookieOf s)
+/-- The session cookie: `__Host-` when served over `https:`, so that a sibling subdomain cannot
+set it, sent on rookery's own navigations (`SameSite=Lax`), and kept until the browser closes, so
+closing it on a shared computer signs out. One is sealed to verify as long as the session may last
+(`Config.session_s`); a claim of a number and a name of at most twenty letters never passes
+`Auth.box_max`. -/
+def Settings.session (s : Settings) : SealedCookie SessionClaim :=
+  { box := sessionBox, name := "rookery_session", secure := s.secure, lifetime := .browserSession }
 
 /-- The API token of `claim`, made at `at_s` (`Config.apiToken_s`). -/
 def apiToken (s : Settings) (claim : BotClaim) (at_s : Nat) : Option String :=
   apiBox.box s.keys (at_s + s.config.apiToken_s) claim
 
-/-- The cookie that clears the session cookie (`Response.clearCookie`). -/
-def clearSession (s : Settings) : Cookie := cookieOf s ""
-
 /-- The answer to a request whose session ended after its cookie was sealed: to the log-in page,
 with the cookie cleared. -/
 def sessionGone (r : Request) (s : Settings) : Http.Response :=
-  (Response.redirectFor r Routes.login ()).clearCookie (clearSession s)
+  (Response.redirectFor r Routes.login ()).setCookie s.session.clear
 
 /-- What a session cookie carries once it opens: the member and the session it names, and when
 the request arrived, which the session's row is read at. -/
@@ -120,7 +109,7 @@ def liveSessionQuery (config : Config) (key : String) : QueryM RookeryDb Rookery
   | some c => do
     let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
     let now_s := (← DbM.nowMs) / 1000
-    return (← (sessionUserQuery config { user, at_s := now_s }).mapError Empty.elim).isSome
+    return (← sessionUserQuery config { user, at_s := now_s }).isSome
 
 /-- The browser's sessions: a cookie that opens names a session, and the session's row decides
 whether it lets anyone in (`sessionUserQuery`), on every route, so that a session logged out is
@@ -128,10 +117,10 @@ logged out everywhere. -/
 def browserAuth (s : Settings) :
     AuthScheme RookeryDb BrowserUser RookeryError SessionCred where
   verify now_s req :=
-    (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>
+    (s.session.read s.keys now_s req).map fun c =>
       let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
       { cred := { user, at_s := Int64.ofNat now_s }, source := .cookie c.key }
-  resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim
+  resolve := .db fun c _ => sessionUserQuery s.config c
   keys := some s.keys
   origin := some s.origin
   flash := some s.flash
@@ -148,7 +137,7 @@ row decides whether it is still their token (`botUserQuery`). -/
 def apiAuth (s : Settings) : AuthScheme RookeryDb BotUser RookeryError BotClaim where
   verify now_s req :=
     (req.bearer? >>= apiBox.unbox? s.keys now_s).map fun c => { cred := c, source := .header }
-  resolve := .db fun c _ => (botUserQuery c).mapError Empty.elim
+  resolve := .db fun c _ => botUserQuery c
   keys := some s.keys
   origin := some s.origin
   onUnauthenticated _ := Http.Response.jsonError "a token is missing, does not verify, or was replaced" 401

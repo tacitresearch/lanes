@@ -18,7 +18,12 @@ open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Shelf.Web
 /-- The origin the tests' shelf is configured with and their requests come from. -/
 def testOrigin : String := "http://shelf.test"
 
-def config : Config := { maxFiles := ⟨1, by decide⟩, length := ⟨1, 1024, by decide, by decide⟩ }
+/-- The tests' limits: one upload at once, of at most a kilobyte, and every verified address at
+`example.com` of an account that domain administers a member, as the fake provider's
+`googleUser`s are. -/
+def config : Config :=
+  { maxFiles := ⟨1, by decide⟩, length := ⟨1, 1024, by decide, by decide⟩
+    members := [.domain "example.com"] }
 
 /-- What the tests' shelf is set up with, as `main` reads a `Setup`: no provider, since the tests
 sign in by cookie or with the test kit's fake provider. -/
@@ -36,25 +41,32 @@ def testSetup : Setup :=
 def settings : Settings :=
   { testSetup.settings testOrigin with providers := [⟨"id", by decide⟩] }
 
+/-- The key the tests' sessions and form tokens are sealed with. -/
 def keys : Auth.Keys := settings.keys
 
 /-- The sign-in at `testOrigin`, with no provider: the Loopback and model tests sign in by cookie. -/
 def noSignIn : OAuth.SignIn.Config := testSetup.signIn testOrigin
 
-def alice : Member := Member.of "https://issuer.test" "alice"
-def bob : Member := Member.of "https://issuer.test" "bob"
+/-- The member who uploads in the tests. -/
+def alice : Member := ⟨"https://issuer.test", "alice"⟩
+/-- Another member, whose requests must not touch alice's uploads. -/
+def bob : Member := ⟨"https://issuer.test", "bob"⟩
 
-/-- The headers of a request from the shelf's page by `who`, signed in: the session's cookie and
-the shelf's origin. -/
+/-- `who`'s session token, good until far past any test. -/
+def session? (who : Member) : Option String := sessionBox.box keys 4_000_000_000 who
+
+/-- The headers of a request from the shelf's page by `who`, signed in: the session's cookie
+(`setupTests` asks that each member's seals) and the shelf's origin. -/
 def as (who : Member) (from_ : String := testOrigin) : List (String × String) :=
-  [("cookie", s!"{settings.cookieName}={(sessionBox.box keys 4_000_000_000 who).getD ""}"),
-   ("origin", from_)]
+  ((session? who).map fun token => ("cookie", Http.cookieHeader [(settings.session.cookieName, token)])).toList
+    ++ [("origin", from_)]
 
 /-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s CSRF token. -/
 def post {α β : Type} (route : Route α β) (a : α) (b : β) (who : Member) (from_ : String := testOrigin) :
     Request :=
   route.formRequest a b [("csrf", Auth.formToken keys who.key)] (as who from_)
 
+/-- The id the store draws first: the first upload's. -/
 def file1 : FileId := ⟨1⟩
 
 /-- The store's answer to every call: `head`, or none. -/
@@ -62,6 +74,8 @@ def store (head : Option Head) : Nat → ShelfCall → Nat → Rpc.Reply ShelfRe
   | _, .head _, _ => (head.map (.answer ∘ .head)).getD .unknown
   | _, .oauth _, _ => .unknown
 
+/-- The shelf in `Loopback`, from the empty database, the store answering every `HEAD` with
+`head`. -/
 def shelf (head : Option Head) : Loopback ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
   Loopback.ofSchema (router config settings noSignIn) (cmdHandler config).run ShelfDb.empty (store head)
 
@@ -70,9 +84,12 @@ def shelf (head : Option Head) : Loopback ShelfDb ShelfError ShelfCmd ShelfCall 
 instance : DecidableEq State := Check.Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 
+/-- Bob's delete of alice's file, which must never take it off. -/
 def bobDeletes : Request := post Routes.delete file1 () bob
+/-- Alice's delete of her own file. -/
 def aliceDeletes : Request := post Routes.delete file1 () alice
 
+/-- The requests the model check interleaves. -/
 def requests : List Request :=
   [post Routes.begin () () alice, post Routes.uploaded file1 () alice, bobDeletes, aliceDeletes]
 
@@ -87,9 +104,8 @@ def buggy : CmdHandler ShelfDb ShelfError ShelfCmd where
     | cmd => (cmdHandler config).run cmd
 
 /-- What the model check runs: alice begins an upload and lists it, bob deletes it, alice deletes
-it, and the pending uploads begun before `1` are pruned;
-with a crash and a call not answered, and the store answering that it holds the file or that it
-does not. -/
+it, and the pending uploads begun before `1` are pruned; with a crash and a call not answered, and
+the store answering that it holds the file or that it does not. -/
 def checked : Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty :=
   service config settings noSignIn (requests.map .request ++ [.prune 1]) [.stored ⟨12, by decide⟩, .missing]
     { crashes := 1, callUnknowns := 1 }

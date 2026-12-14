@@ -33,6 +33,8 @@ structure User where
   name : Option String := none
   email : Option String := some (subject ++ "@example.com")
   emailVerified : Bool := true
+  /-- The domain the provider says administers the account (an ID token's `hd`), if any. -/
+  hostedDomain : Option String := none
 
 /-- What the token endpoint puts in the ID token of a code. -/
 inductive Token where
@@ -110,7 +112,7 @@ def Fake.discovery (f : Fake) : String :=
     ("token_endpoint_auth_methods_supported", strs ["client_secret_post"]),
     ("scopes_supported", strs ["openid", "email", "profile"]),
     ("claims_supported", strs ["iss", "sub", "aud", "exp", "iat", "nonce", "email",
-      "email_verified", "name"])]).compress
+      "email_verified", "name", "hd"])]).compress
 
 def yes (j : Json) (key : String) : Bool := (j.getObjValAs? Bool key).toOption == some true
 
@@ -167,7 +169,8 @@ def Fake.mint (f : Fake) (dir : System.FilePath) (c : Code) : IO String := do
     s!"\{\"iss\":{str iss},\"sub\":{str sub},\"aud\":{str aud},\"azp\":{str aud},\"exp\":{exp},\
       \"iat\":{now},\"nonce\":{str nonce}"
       ++ ((u.email.map fun e => s!",\"email\":{str e},\"email_verified\":{u.emailVerified}").getD "")
-      ++ ((u.name.map fun n => s!",\"name\":{str n}").getD "") ++ "}"
+      ++ ((u.name.map fun n => s!",\"name\":{str n}").getD "")
+      ++ ((u.hostedDomain.map fun d => s!",\"hd\":{str d}").getD "") ++ "}"
   let header := match kind with
     | .algNone => "{\"alg\":\"none\",\"kid\":\"k1\"}"
     | .hs256 => "{\"alg\":\"HS256\",\"kid\":\"k1\"}"

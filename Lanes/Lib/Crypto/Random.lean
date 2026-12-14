@@ -43,9 +43,15 @@ def randomUInt64 : IO UInt64 :=
 
 end Lanes.Random
 
-/-- A key of `Key.bytes_min` bytes from the operating system's cryptographic random source, for a
-process that shares it with no other and may lose it when it ends: what it signs is refused after
-a restart and by every other replica. -/
-def Lanes.Hmac.Key.fresh : IO Lanes.Hmac.Key := do
-  let bytes ← Lanes.Random.randomBytesExact Key.bytes_min
-  return .of bytes.val (Nat.le_of_eq bytes.property.symm)
+/-- `Hmac.Key.bytes_min` secret bytes from the operating system's cryptographic random source, for
+a process that shares them with no other and may lose them when it ends: a pepper made at this
+start, under which nothing hashed before it checks. -/
+def Lanes.Secret.Bytes.fresh : IO Lanes.Secret.Bytes := do
+  let bytes ← Lanes.Random.randomBytesExact Lanes.Hmac.Key.bytes_min
+  return ⟨bytes.val, Nat.le_of_eq bytes.property.symm⟩
+
+/-- A key of `Key.bytes_min` bytes from the operating system's cryptographic random source
+(`Secret.Bytes.fresh`), for a process that shares it with no other and may lose it when it ends:
+what it signs is refused after a restart and by every other replica. -/
+def Lanes.Hmac.Key.fresh : IO Lanes.Hmac.Key :=
+  Lanes.Hmac.Key.ofBytes <$> Lanes.Secret.Bytes.fresh

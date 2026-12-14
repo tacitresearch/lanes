@@ -4,16 +4,40 @@ import Shelf.Schema
 /-!
 # A shelf of files
 
-The shelf's queries and transactions on `ShelfDb`, the commands the store runs (`ShelfCmd`,
-`cmdHandler`, `writes`), and what each answers. A member begins an upload (`begin`), the store
-is asked whether it holds the file (`seen`), and a member takes their own file off (`delete`).
-The invariant every write keeps
-(`ShelfInv`). No IO, no HTTP and no theorems.
+Who is a member (`admits`), the shelf's queries and transactions on `ShelfDb`, the commands the
+store runs (`ShelfCmd`, `cmdHandler`, `writes`), and what each answers. A member begins an upload
+(`begin`), the store is asked whether it holds the file (`seen`), and a member takes their own
+file off (`delete`). The invariant every write keeps (`ShelfInv`). No IO, no HTTP and no
+theorems.
 -/
 
 namespace Shelf
 
 open Lanes Lanes.Db Lanes.Db.DbM
+
+/-- Whether `email` is an address at `domain`, letters in any case. -/
+def atDomain (email domain : String) : Bool :=
+  match email.toLower.splitOn "@" with
+  | [_, host] => host == domain
+  | _ => false
+
+/-- Whether the entry `a` admits `who`, whose provider verified the address `email`, letters in
+any case. An address entry admits that address. A domain entry admits an address at the domain
+only from an account the provider says the domain administers (`hostedDomain`, Google's `hd`): a
+verified address alone does not show that the domain's owner still lets its holder in, since a
+personal account keeps it after they leave. So a provider that attests no domain, such as GitHub,
+is admitted by address entries only. -/
+def Admit.admits (a : Admit) (who : OAuth.Identity) (email : String) : Bool :=
+  match a with
+  | .address listed => email.toLower == listed
+  | .domain listed => atDomain email listed && who.hostedDomain.map (·.toLower) == some listed
+
+/-- Whether `who` is a member of the shelf: its provider verified its email address, and an entry
+of `members` admits it (`Admit.admits`). With no entry, no one is. -/
+def admits (members : List Admit) (who : OAuth.Identity) : Bool :=
+  who.emailVerified && match who.email with
+    | some email => members.any (·.admits who email)
+    | none => false
 
 /-- Why a write is refused, changing nothing. -/
 inductive ShelfError where
@@ -21,10 +45,6 @@ inductive ShelfError where
   another. -/
   | idTaken
   deriving DecidableEq, Repr, Hashable
-
-/-- What a member is told of an abort. -/
-def ShelfError.message : ShelfError → String
-  | .idTaken => "No file was begun; try again."
 
 /-- What a `begin` answers. -/
 inductive Begun where
@@ -64,7 +84,7 @@ def onShelf {E : Type} : QueryM ShelfDb E (List Upload) :=
   ShelfDb.uploadsRef.scanWhere .true_ .pk Sql.Scan.limit_max
 
 /-- How many uploads are on the shelf, begun or stored. -/
-def count {E : Type} : QueryM ShelfDb E Nat :=
+def count : QueryM ShelfDb Empty Nat :=
   ShelfDb.uploadsRef.countWhere .true_
 
 /-- The shelf `who` sees: every member's uploads whose file the store said it holds, and `who`'s
@@ -76,7 +96,7 @@ def listed (who : Member) : QueryM ShelfDb Empty (List Upload) := do
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
 member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : TxnM ShelfDb ShelfError Begun := do
-  if config.maxFiles.val ≤ (← DbM.liftQuery count) then return .full
+  if config.maxFiles.val ≤ (← count) then return .full
   let id := ⟨← DbM.freshId⟩
   if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken
   ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }
@@ -98,15 +118,7 @@ def delete (who : Member) (file : FileId) : TxnM ShelfDb ShelfError Deleted := d
   else return .refused
 
 /-- `state IS NULL`: the uploads still pending. -/
-def pending : WhereClause uploads where
-  sql := .atom uploads.col.state.index .isNull
-  eval u := u.state matches .pending
-  sound u := by
-    simp only [Sql.Where.holds, uploads.col.state.get_encode, Sql.Cond.holds]
-    show (ColumnValue.toValue u.state == Sql.Value.null) = _
-    cases u.state with
-    | pending => rfl
-    | stored b => exact beq_eq_false_iff_ne.mpr (Scalar.toValue_ne_null b)
+def pending : WhereClause uploads := uploads.col.state.isNullBy UploadState.bytes?
 
 /-- Take off the shelf every upload still pending that was begun before `cutoff_ms`: its form
 has expired, so its file never reaches the store. -/
@@ -153,7 +165,7 @@ def shelfInv (config : Config) : Invariant ShelfDb :=
 /-- How long a pending upload is kept after it was begun: its form's life and the grace after
 it, in milliseconds. -/
 def pendingRetention_ms (config : Config) : Nat :=
-  (config.upload_s.val + config.prune_grace_s) * 1000
+  (config.upload_s.val + config.prune_grace_s.val) * 1000
 
 /-- Everything the shelf writes with: its commands, and the tasks that prune sign-in states and
 pending uploads kept `pendingRetention_ms`. -/

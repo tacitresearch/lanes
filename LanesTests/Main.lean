@@ -107,7 +107,8 @@ model checks are a separate binary, `lanesCheck`, because their results are comp
 program starts.
 -/
 
-/-- Print the failures of the pure tests before the live ones start, unless the output is JSON. -/
+/-- Print the failures of `results`, unless the output is JSON: those of the pure tests before the
+live ones start, and those of each live group as it ends. -/
 def failures (json : Bool) (results : List (String × Bool)) : IO Unit := do
   if json then return
   for line in (Lanes.Testing.Result.tests results).filterMap (Lanes.Testing.line ·) do
@@ -122,8 +123,12 @@ def report (args : List String) (results : List (String × Bool)) (shown : Nat :
     (if Lanes.Testing.wantsJson args then 0 else shown) (passes := false)
   IO.Process.exit code.toUInt8
 
-open LanesTests.Live (safely) in
-def live : IO (List (String × Bool)) := do
+/-- The live tier, each group's failures printed as it ends: no thread of a group that hangs can be
+stopped, so the run may hang or be killed after it, and what failed before is printed already. -/
+def live (json : Bool) : IO (List (String × Bool)) := do
+  let shown := fun (results : List (String × Bool)) => do failures json results; return results
+  let safely := fun (name : String) (tests : Std.Async.Async (List (String × Bool))) => do
+    shown (← LanesTests.Live.safely name tests)
   let group (name : String) (tests : IO (List (String × Bool))) := safely name (liftM tests)
   return (← group "web" LanesTests.Web.tests)
     ++ (← safely "clock" LanesTests.Clock.live)
@@ -132,7 +137,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "signature" (liftM LanesTests.Signature.live))
     ++ (← safely "oauth" LanesTests.OAuth.live)
     ++ (← safely "jobs worker" LanesTests.Worker.live)
-    ++ (← safely "ops" LanesTests.Ops.live) ++ (← LanesTests.Crypto.live)
+    ++ (← safely "ops" LanesTests.Ops.live) ++ (← shown (← LanesTests.Crypto.live))
     ++ (← safely "environment" LanesTests.Environment.live)
     ++ (← safely "signal" LanesTests.Signal.live)
     ++ (← safely "log" LanesTests.Log.live)
@@ -227,11 +232,14 @@ def main (args : List String) : IO UInt32 := do
   | [] =>
     let pure := (← pureBounded) ++ (← impure)
     failures json pure
-    report args (pure ++ (← live)) pure.length
+    let live ← live json
+    report args (pure ++ live) (pure.length + live.length)
   | ["fast"] => report args ((← pureBounded) ++ (← impure))
   | ["pure"] => report args (← pureBounded)
   | ["impure"] => report args (← impure)
-  | ["live"] => report args (← live)
+  | ["live"] =>
+    let live ← live json
+    report args live live.length
   | _ =>
     IO.eprintln "usage: lanesTest [fast|pure|impure|live] [--json]"
     return 2

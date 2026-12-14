@@ -279,6 +279,15 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.IdempotencyKeys.wpTotal_once_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotal_once_replay
 
+/-- info: 'Lanes.Db.IdempotencyKeys.wp_once_recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wp_once_recorded
+
+/-- info: 'Lanes.Db.IdempotencyKeys.wpTotal_once_recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpTotal_once_recorded
+
+/-- info: 'Lanes.Db.IdempotencyKeys.wpResult_once_mismatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.wpResult_once_mismatch
+
 /-- info: 'Lanes.Db.IdempotencyKeys.pruneBefore_preserves_recent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.pruneBefore_preserves_recent
 
@@ -355,6 +364,33 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.CallFlow.takeId_recordId_preserved
 
 -- Lanes.Db.DbMSound
+/-- info: 'Lanes.Db.DbM.wp_liftTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_liftTotal
+
+/-- info: 'Lanes.Db.DbM.wpTotal_liftTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpTotal_liftTotal
+
+/-- info: 'Lanes.Db.DbM.wpResult_liftTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wpResult_liftTotal
+
+/-- info: 'Lanes.Db.TableRef.wp_modify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wp_modify
+
+/-- info: 'Lanes.Db.TableRef.wpTotal_modify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpTotal_modify
+
+/-- info: 'Lanes.Db.TableRef.wpResult_modify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpResult_modify
+
+/-- info: 'Lanes.Db.TableRef.wp_modifyReturning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wp_modifyReturning
+
+/-- info: 'Lanes.Db.TableRef.wpTotal_modifyReturning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpTotal_modifyReturning
+
+/-- info: 'Lanes.Db.TableRef.wpResult_modifyReturning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpResult_modifyReturning
+
 /-- info: 'Lanes.Db.DbM.runQuery_mapError' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.runQuery_mapError
 
@@ -425,6 +461,27 @@ import Lanes.Lib.Encoding.Json.PlainSound
 #guard_msgs in #print axioms Lanes.Db.DbM.run_of_runViaSql_aborted
 
 -- Lanes.Db.TableRefSql
+/-- info: 'Lanes.Db.OrderBy.scanInOrder_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.OrderBy.scanInOrder_head
+
+/-- info: 'Lanes.Db.OrderBy.before_total' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.OrderBy.before_total
+
+/-- info: 'Lanes.Db.OrderBy.before_trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.OrderBy.before_trans
+
+/-- info: 'Lanes.Db.Column.asc_before' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Column.asc_before
+
+/-- info: 'Lanes.Db.Column.desc_before' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Column.desc_before
+
+/-- info: 'Lanes.Db.Sql.Value.compare_int_ne_gt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Value.compare_int_ne_gt
+
+/-- info: 'Lanes.Db.Sql.Value.compare_int_ne_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Value.compare_int_ne_lt
+
 
 /-- info: 'Lanes.Db.TableRef.get_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.get_sql_sound

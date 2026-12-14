@@ -48,8 +48,8 @@ Commands (the top-level write transactions):
     {id : Chat.LineId},
     Chat.Valid config db →
       Chat.nextLineId
-            ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_ Chat.lines.col.id.desc
-                    1).eval
+            ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_
+                    Chat.lines.col.id.desc 1).eval
                 db).head? =
           some id →
         Lanes.Db.DbM.wpTotal (Chat.sayLine config line)
@@ -166,7 +166,8 @@ Commands (the top-level write transactions):
           config.kept.val ≤ db.lines.size ∧
             ∃ l,
               db.lines.get k = some l ∧
-                ∀ (k' : Chat.ChatDb.linesCodec.KeyType) (l' : Chat.ChatDb.linesCodec.RowType),
+                ∀ (k' : Chat.ChatDb.linesCodec.KeyType)
+                  (l' : Chat.ChatDb.linesCodec.RowType),
                   db.lines.get k' = some l' → l.id.val.toInt ≤ l'.id.val.toInt
   ```
 - `Chat.DeletesOldest`: A say in a room that held `config.kept` lines deletes the oldest: a line stored at `k`, whose id is the least of the lines stored, is not in the room it leaves.

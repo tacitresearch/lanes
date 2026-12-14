@@ -7,7 +7,7 @@ module
 public import Lanes.Web.Auth.IdToken
 public import Lanes.Web.Auth.Token
 public import Lanes.Data.Declare
-public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.SealedCookie
 public import Lanes.Web.Http.Client
 public import Lanes.Lib.Net.Url
 public import Lanes.Data.Secret
@@ -444,19 +444,20 @@ theorem Keys.claim_once {all : List (String × Keys)} {settings : Settings} {pro
     simp only [List.lookup_cons_self, Option.getD_some]
     split <;> simp_all
 
-/-- The redirect that begins a sign-in, with the cookie that binds it to the browser: sent back
-on the provider's redirect, a top-level navigation, so `SameSite=Lax`; over HTTPS a `__Host-`
-cookie (`hostCookie`), which no other site or subdomain can set. -/
-def beginResponse (cookie : String) (secure : Bool) (settings : Settings) (url ticket : String) :
-    Response :=
-  (Response.redirect url 302).setCookie
-    { name := hostCookie cookie secure, value := ticket, path := "/",
-      maxAge_s := some (settings.ttl_ms / 1000), secure, sameSite := .lax }
+/-- The cookie named `cookie` that binds a sign-in to the browser, a `SealedCookie` of its ticket
+(`Ticket.box`): sent back on the provider's redirect, a top-level navigation, so `SameSite=Lax`;
+over HTTPS a `__Host-` cookie, which no other site or subdomain can set; held for the sign-in's
+`ttl_ms`. -/
+def bindingCookie (cookie : String) (secure : Bool) (settings : Settings) : SealedCookie Ticket :=
+  { box := Ticket.box, name := cookie, secure, lifetime := .maxAge (settings.ttl_ms / 1000) }
+
+/-- The redirect that begins a sign-in, with the binding cookie of `ticket` (`Ticket.toCookie`). -/
+def beginResponse (binding : SealedCookie Ticket) (url ticket : String) : Response :=
+  (Response.redirect url 302).setCookie (binding.withValue ticket)
 
 /-- Clear the sign-in browser-binding cookie on a callback response. -/
-def clearCookieResponse (cookie : String) (secure : Bool) (r : Response) : Response :=
-  r.clearCookie
-    { name := hostCookie cookie secure, value := "", path := "/", secure, sameSite := .lax }
+def clearCookieResponse (binding : SealedCookie Ticket) (r : Response) : Response :=
+  r.setCookie binding.clear
 
 def Refusal.describe : Refusal → String
   | .unknownProvider => "unknown provider"

@@ -26,10 +26,10 @@ transactions and commands in `Shelf/Domain.lean`, routes, views and the router i
 builds and the outside calls performed in `Shelf/Serve.lean`, theorems in `Proofs/`, and checks
 in `Tests/`.
 
-A member is `Member.of` an identity's issuer and subject, and nothing else makes one; a session's
-cookie seals it (`sessionBox`). A write takes the member from `r.me`, never from the request, so
-`commands_as_caller` stays proved. A command's outcome is answered in one place,
-`Said.response`. A test makes each request from its route (`Routes.delete.request file () …`) in a
+A member is an identity's issuer and subject (`memberOf`), made only by a sign-in that `admits`
+lets in (`signedIn`); a session's cookie seals it (`sessionBox`). A write takes the member from
+`r.me`, never from the request, so `commands_as_caller` stays proved. Every write's outcome is
+answered by one table, `Said` (`Said.outcome`, `Said.response`). A test makes each request from its route (`Routes.delete.request file () …`) in a
 `Http.Loopback.session`.
 
 Settings are environment variables read once at start, from the process and from `.env` (a

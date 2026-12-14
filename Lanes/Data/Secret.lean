@@ -14,7 +14,8 @@ logged. `reveal` is the one way to the text. Equality compares bytes in constant
 `Hmac.Key` is a signing key of the server's: at least `Hmac.Key.bytes_min` bytes, by its type, so
 that no key a deployment configures is short enough to be guessed. `Key.of?` checks bytes read at
 run time, `Key.of` takes the proof (`by decide` for a literal), and `Key.fresh`
-(`Lanes/Lib/Crypto/Random.lean`) draws one.
+(`Lanes/Lib/Crypto/Random.lean`) draws one; `Secret.Bytes.fresh` draws secret bytes that are
+no key, such as a pepper.
 -/
 
 @[expose] public section
@@ -89,5 +90,9 @@ abbrev Secret.Bytes := { bytes : ByteArray // Hmac.Key.bytes_min ≤ bytes.size 
 
 /-- The signing key of secret bytes. -/
 def Hmac.Key.ofBytes (bytes : Secret.Bytes) : Hmac.Key := .of bytes.val bytes.property
+
+/-- The key of secret bytes signs with those bytes. -/
+@[simp] theorem Hmac.Key.bytes_ofBytes (bytes : Secret.Bytes) : (Hmac.Key.ofBytes bytes).bytes = bytes.val :=
+  rfl
 
 end Lanes

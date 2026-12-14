@@ -8,9 +8,10 @@ public import Lanes.Db.Idempotency
 public import Lanes.Db.DbMSound
 
 /-!
-A run under a key that committed makes every later run under it, of any body, a no-op that
-answers the same (`Keys.once_replay`), rejects payload mismatches (`Keys.once_mismatch`), and
-keeps recent keys across pruning (`Keys.pruneBefore_preserves_recent`).
+A run under a key that committed records its answer (`wp_once_recorded`), which makes every later
+run under it, of any body, a no-op that answers the same (`wpTotal_once_recorded`,
+`once_replay`) and a run of another request under it an abort (`wpResult_once_mismatch`,
+`once_mismatch`); pruning keeps recent keys (`pruneBefore_preserves_recent`).
 -/
 
 @[expose] public section
@@ -218,6 +219,45 @@ theorem wpTotal_once_replay {E : Type} (key reqHash : String) (body : TxnM S E A
   simpa [hget, hhash, hdecode, DbM.pure_eq, DbM.wpTotal_pure] using hpost
 
 attribute [db_wp_simps] wp_check wp_record wp_pruneBefore wpTotal_check wpTotal_record
+
+/-- What a run under `key` that committed leaves: the entry under `key` holds the run's request
+fingerprint `reqHash` and records its answer `a`. -/
+def Recorded (key reqHash : String) (a : A) (db : S) : Prop :=
+  ∃ entry, (k.ref.getMap db).get key = some entry ∧ entry.requestHash = reqHash ∧
+    k.payload.decode entry.answer = some a
+
+/-- **A run under a key that commits records its answer** (`Recorded`): a replay found it there,
+or the fresh run stored it. -/
+theorem wp_once_recorded [k.payload.Lawful] {E : Type} (key reqHash : String) (body : TxnM S E A)
+    (onMismatch : E) (m : Moment) (db : S) :
+    (k.once key reqHash body onMismatch).wp (fun a db' => k.Recorded key reqHash a db') m db := by
+  refine k.wp_once key reqHash body onMismatch _ m db
+    (fun entry a hget hhash hdec => ⟨entry, hget, hhash, hdec⟩) fun _ => ?_
+  refine DbM.wp_mono (DbM.wp_true body m db) fun a db₁ _ _ hc => ?_
+  let entry : Entry :=
+    { key, requestHash := reqHash, answer := k.payload.encode a, created_at_ms := Int64.ofNat m.now_ms }
+  exact ⟨entry,
+    by simp [entry, TableRef.get_set, TableMap.insert, hc, TableMap.get_upsert], rfl,
+    Jobs.Payload.decode_encode a⟩
+
+/-- **A repeat under a recorded key commits the recorded answer** and leaves the database as it
+was, whatever its body (`wpTotal_once_replay`). -/
+theorem wpTotal_once_recorded {E : Type} {key reqHash : String} {a : A} {db : S}
+    (hrec : k.Recorded key reqHash a db) (body : TxnM S E A) (onMismatch : E) (m : Moment) :
+    (k.once key reqHash body onMismatch).wpTotal (fun a' db' => a' = a ∧ db' = db) m db :=
+  let ⟨_, hget, hhash, hdec⟩ := hrec
+  k.wpTotal_once_replay key reqHash body onMismatch _ m db hget hhash hdec ⟨rfl, rfl⟩
+
+/-- **A key recorded for one request refuses another**: a run under it with a fingerprint other
+than the recorded one aborts with its `onMismatch`, whatever its body, and commits nothing. -/
+theorem wpResult_once_mismatch {E : Type} {key reqHash reqHash' : String} {a : A} {db : S}
+    (hrec : k.Recorded key reqHash a db) (hne : reqHash' ≠ reqHash) (body : TxnM S E A)
+    (onMismatch : E) (m : Moment) :
+    (k.once key reqHash' body onMismatch).wpResult (fun _ _ => False) (· = onMismatch) m db := by
+  obtain ⟨entry, hget, hhash, -⟩ := hrec
+  have hb : entry.requestHash ≠ reqHash' := hhash ▸ Ne.symm hne
+  unfold once check
+  simp [DbM.bind_eq, DbM.pure_eq, DbM.wpResult_bind, TableRef.wpResult_get, hget, hb]
 
 /-- **Idempotent replay (`DbM`).** Once `k.once key reqHash body onMismatch` commits with
 `(a, db')`, any subsequent `k.once key reqHash body' onMismatch'` on `db'` returns `a`

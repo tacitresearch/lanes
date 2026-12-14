@@ -3,7 +3,7 @@
 A blog with no database. Its posts are values in the program, its pages are served by a Lanes
 router on `Db.Choice.none` (`App.Writes.unit`: no `--memory` and no `DATABASE_URL`), and the same
 pages are written to disk by `--export <dir>` for a static host. The theme a reader picks is kept
-in an encrypted cookie: a `lanes_data` value sealed with `Auth.Box`, a `__Host-` cookie over HTTPS.
+in an encrypted cookie: a `lanes_data` value in a `SealedCookie`, a `__Host-` cookie over HTTPS.
 
 Lanes' API docs, <https://tacitresearch.github.io/lanes/>, document each library module this
 application uses: search them before writing a helper.
