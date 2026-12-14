@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Proofs.Service
 
 /-! The lease worker's invariants of the shop: one lease an attempt, and a charge done was answered. -/
@@ -18,16 +14,12 @@ theorem addOrder_grew (now_ms : Int64) (order : OrderId) (amount : Amount) (m : 
     (addOrder now_ms order amount).wp (fun _ db' => charges.Grew db db') m db := by
   unfold addOrder
   db_wp
-  split
-  · db_wp
-    exact .refl db
-  · db_wp
-    refine ⟨fun _ => charges.wp_enqueueWithId_grew charges_keyIndexed _ _ _ m _ fun e db' hg => ?_,
-      fun _ => grew_of_charges rfl⟩
-    cases e <;> db_wp
-    exact (grew_of_charges rfl).trans hg
+  refine ⟨fun _ => charges.wp_enqueueWithId_grew charges_keyIndexed _ _ _ m _ fun e db' hg => ?_,
+    fun _ => grew_of_charges rfl⟩
+  cases e <;> db_wp
+  exact (grew_of_charges rfl).trans hg
 
-theorem placeOrder_grew (key : String) (order : OrderId) (amount : Amount) (m : Moment)
+theorem placeOrder_grew (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) (m : Moment)
     (db : ShopDb) :
     (placeOrder key order amount).wp (fun _ db' => charges.Grew db db') m db := by
   unfold placeOrder
@@ -62,14 +54,6 @@ theorem request_keeps {β : Type} {t : TxnM ShopDb ShopError β} (h : IsRequest 
     charges.Keeps t ∧ charges.KeepsDone t :=
   ⟨.of_grew charges (request_grew h), .of_grew charges (request_grew h)⟩
 
-/-- Recording a charge ended keeps every lease and its bound, and records no job done. -/
-theorem onChargeFinished_leases (config : Config) (e : Ending Charge) :
-    Queue.LeaseKeeps charges (onChargeFinished config e) ∧
-      charges.KeepsDone (onChargeFinished config e) ∧
-      charges.BoundKeeps (onChargeFinished config e) :=
-  have h := onChargeFinished_grew config e
-  ⟨.of_grew charges charges_keyIndexed h, .of_grew charges h, .of_grew charges h⟩
-
 /-- Recording Stripe's answer on the order keeps every lease and its bound, and records no job done. -/
 theorem onChargeAnswered_leases (j : Job Charge) (a : Stripe.Answer) (v : Jobs.Verdict) :
     Queue.LeaseKeeps charges (onChargeAnswered j a v) ∧
@@ -89,7 +73,7 @@ theorem charges_empty (id : Int64) : (charges.ref.getMap ShopDb.empty).get id = 
 never a repeat refused. -/
 theorem stripe_records (config : Config) (maxDeliveries : Nat) :
     Lease.Records (stripe maxDeliveries) fun a => decide (config.lease.classify a = .ok) :=
-  (Lease.records (K := Jobs.Run) (Lanes.Outside.Events.bounded maxDeliveries (Outside.Resource.server Payments.lifecycle))
+  (Lease.records (K := Jobs.Run) (Lanes.Outside.Events.bounded maxDeliveries (Outside.Resource.server Stripe.lifecycle))
     Outside.Resource.Answer.isRefused (fun a => !a.isRefused) (fun a h => by simp [h])).read
       Stripe.Answer.modelled _ fun t ht => by
         cases t with
@@ -123,8 +107,8 @@ theorem charges_oneLease :
     (fun id raw _ h => by rw [charges_empty] at h; cases h)
     (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun f => (hfront f).imp fun _ h => request_leaseKeeps h)
-    (fun e => (onChargeFinished_leases config e).1)
-    (fun e => (onChargeFinished_leases config e).2.2)
+    (fun _ => Queue.LeaseKeeps.pure _ ())
+    (fun _ => Queue.BoundKeeps.pure _ ())
     fun j a v => (onChargeAnswered_leases j a v).1
 
 include hfront in
@@ -139,8 +123,8 @@ theorem charges_doneAnswered :
   Lease.doneAnswered (q := charges) (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun j ⟨id, raw, h, _⟩ => by rw [charges_empty] at h; cases h)
     (stripe_records config maxDeliveries)
-    (fun f => (hfront f).imp fun _ h => request_keeps h) (onChargeFinished_keeps config)
-    (fun e => (onChargeFinished_leases config e).2.1)
+    (fun f => (hfront f).imp fun _ h => request_keeps h) (fun _ => Queue.Keeps.pure _ ())
+    (fun _ => Queue.KeepsDone.pure _ ())
     onChargeAnswered_keeps onChargeAnswered_keepsDone
 
 end Workers

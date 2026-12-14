@@ -1,6 +1,6 @@
 name = "payments"
 version = "0.1.0"
-defaultTargets = ["Shop", "Proofs", "shop", "check"]
+defaultTargets = ["Shop", "Proofs", "shop"]
 testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.
@@ -28,8 +28,8 @@ globs = ["Tests.+"]
 name = "shop"
 root = "Main"
 
-# Model checks, run by `lake test`, then the application over HTTP on
-# PostgreSQL and a fake Stripe.
+# `lake test`: the model checks, then the proofs built, then the shop over HTTP, its CLI and a
+# worker-only replica, and on PostgreSQL beside a fake Stripe when one is given.
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"

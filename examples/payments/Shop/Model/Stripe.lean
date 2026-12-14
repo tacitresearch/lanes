@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Lanes.Outside.Effects.Basic
 import Shop.Services.Stripe
 
@@ -10,7 +6,7 @@ Stripe's payments as a lifecycle (`Outside.Resource.Lifecycle`): the moves of a 
 and Stripe's answers read as the model's. The proofs and the tests both import it; `Main` does not.
 -/
 
-namespace Shop.Payments
+namespace Shop.Stripe
 
 open Lanes Lanes.Outside.Resource
 
@@ -43,15 +39,13 @@ def lifecycle : Lifecycle Status where
   phase := Status.phase
   reported st := (Status.event st).isSome
 
-abbrev Answer (R : Type) : Type := Outside.Resource.Answer R Status
+/-- An answer of the model's payment service: a payment made in a status, or a repeat refused. -/
+abbrev ModelAnswer (R : Type) : Type := Outside.Resource.Answer R Status
 
-end Shop.Payments
-
-namespace Shop.Stripe
-
-open Lanes
-
-def Answer.modelled : Answer → Rpc.Reply (Payments.Answer String)
+/-- Stripe's answer as the model reads it. A rejection is a `4xx` in which this request made no
+payment, but an earlier one under its key may have, so it is read as an uncertain answer is:
+unknown, which keeps open that the payment was made. -/
+def Answer.modelled : Answer → Rpc.Reply (ModelAnswer IntentId)
   | .made id status => .answer (.made id status)
   | .refused .. => .answer .refused
   | .rejected .. => .unknown
