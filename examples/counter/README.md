@@ -6,9 +6,12 @@ count within the limit, its router is proved to refuse writes from other origins
 run it in memory, on SQLite and on PostgreSQL.
 
 ```bash
-lake test                                   # proofs, the router, the server on each store, the model check
-lake exe counter --memory 8080                # serves http://localhost:8080; the count ends with the process
-DATABASE_URL=sqlite:counter.db lake exe counter 8080   # keeps the count in a file
+# The proofs, the router, the server on each store, and the model check:
+lake test
+# Serve http://localhost:8080 in memory: the count ends with the process.
+lake exe counter --memory 8080
+# Serve it on SQLite: the count is kept in a file.
+DATABASE_URL=sqlite:counter.db lake exe counter 8080
 ```
 
 `lake exe lanes dev` serves it in memory and builds and serves it again when a file changes.
