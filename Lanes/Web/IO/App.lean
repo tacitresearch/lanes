@@ -272,7 +272,7 @@ def workerOnlyFlag : String := "--worker-only"
 (`withStore`) with the arguments after it. Otherwise open the selected store (`Db.Choice.none`,
 `--memory`, `sqlite:PATH`, or PostgreSQL), run `cfg.migrations`, verify `cfg.schema`, and run
 `start` on it with the router `cfg.router` makes for the public origin (`publicOrigin`), or with no
-route under `--worker-only` (`workerOnlyFlag`), until signaled to stop. The arguments are read before the
+route under `--worker-only` (`workerOnlyFlag`), which needs no public origin, until signaled to stop. The arguments are read before the
 store is opened (`listening`: a port that is none ends with `2` and nothing opened). Live
 signing keys (`Live.startKey`: on PostgreSQL with `liveTables` watched, `LANES_LIVE_KEY` is
 required, and one shorter than 32 bytes is refused wherever it is set), `/readyz`/`/healthz`/`/metrics`,
@@ -294,7 +294,13 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 2
   let origin ← match publicOrigin cfg.server env args with
     | .ok o => pure o
-    | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
+    | .error why =>
+      -- `listening` passed, so the origin is wanted only for a port not known yet. A worker-only
+      -- replica serves no route, so no request is checked against one.
+      if workerOnly then pure s!"http://{hostText env.host}"
+      else
+        IO.eprintln s!"{cfg.name}: {why}"
+        return 1
   openStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables cores
       fun choice _ store ann counts => do
     let given : List Auth.Signer := (env.liveKey.map fun key => ⟨0, key⟩).toList

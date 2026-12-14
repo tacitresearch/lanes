@@ -428,7 +428,8 @@ def opsTests : IO (List (String × Bool)) := do
   try
     let path := (dir / "payments_ops.db").toString
     let env : App.EnvConfig :=
-      { host := "127.0.0.1", origin := some "http://127.0.0.1"
+      -- No origin: a worker-only replica on port 0 needs none.
+      { host := "127.0.0.1", origin := none
         idle_ms := 10000, drain_ms := 1000
         database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
     let stripe ← Lanes.block (Fake.start (hold_ms := 400))
