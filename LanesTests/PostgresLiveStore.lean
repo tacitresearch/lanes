@@ -568,7 +568,8 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
       LanesTests.LiveServe.subWatch p [liveTok]
         (fun es => !(LanesTests.LiveServe.named "changed" es).isEmpty)
         (timeout_ms := 5000) fun e => do
-          if e.event == some "watching" && !(← wroteLive.get) then
+          let already ← wroteLive.get
+          if e.event == some "watching" && !already then
             wroteLive.set true
             discard <| Http.Client.fetch p { method := .post, path := ["put", "42"], body := "updated-pg".toUTF8 }
     -- Gate 504 timeout fires CancelRequest on a read waiting for a table lock another connection holds

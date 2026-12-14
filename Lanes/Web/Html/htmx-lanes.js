@@ -9,9 +9,10 @@ htmx.config.responseHandling.unshift({ code: '422', swap: true });
 // Every htmx request that is not a GET carries the CSRF token in the header the sub-router reads
 // it from. The token is the page's, which `<Hx.Head csrf={…}/>` renders as
 // `<meta name="csrf-token">`, or else the field of the form the request comes from that the form's
-// `data-lanes-csrf-field` names (`Form`'s `csrfField`), or `csrf` in a form that names none, also
-// when `hx-params` keeps that field out of a DELETE's URL. The header is the one the token's tag names (`data-header`,
-// `data-lanes-csrf-header`), or else X-CSRF-Token. htmx sends requests to this origin only.
+// `data-lanes-csrf-field` names, or `csrf` in a form that names none, also when `hx-params` keeps
+// that field out of a DELETE's URL. The header is the one the token's tag names (`data-header`,
+// `data-lanes-csrf-header`), or else X-CSRF-Token: the sub-router's (`Http.CsrfNames`). htmx sends
+// requests to this origin only.
 document.addEventListener('htmx:configRequest', function (event) {
   if (event.detail.verb === 'get') return;
   var meta = document.querySelector('meta[name="csrf-token"]');

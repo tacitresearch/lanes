@@ -419,6 +419,53 @@ def tookMs (x : BaseIO Unit) : BaseIO Nat := do
   x
   return (← IO.monoMsNow) - start
 
+def liftLines (code : String) : List Nat :=
+  eagerLifts (stripCommentsAndStrings code)
+
+def liftTests : List (String × Bool) := [
+  ("eager-lift: a lift in the right operand of `&&`/`||` is found, on its line or the next",
+    liftLines "  if ready && !(← sent.get) then\n    send\n" == [1]
+      && liftLines "  let ok := a == 0 || (← probe x).isEmpty\n" == [1]
+      && liftLines "  let ok := a == 0\n    || (← probe x)\n" == [2]
+      && liftLines "  match res, late || (← timedOut.get) with\n  | _, _ => pure ()\n" == [1]
+      && liftLines "  return [(\"x\", a && f (b, (← c)))]\n" == [1]),
+  ("eager-lift: a lift in the left operand, or in an operand a comma closed, is not",
+    liftLines "  if (← sent.get) && ready then\n    send\n" == []
+      && liftLines "  if (← a) == 0 || b then pure ()\n" == []
+      && liftLines "  let r := { ok := a && b, n := (← count) }\n" == []),
+  ("eager-lift: a lift in a branch of a term-level `if` or `match` is found",
+    liftLines "  let v := if c then (← a) else b\n" == [1]
+      && liftLines "  return if c then 0 else (← a)\n" == [1]
+      && liftLines "  let v := if c then\n      1\n    else (← a)\n" == [3]
+      && liftLines "  pure <| match x with\n    | .a => 0\n    | .b => (← y)\n" == [3]),
+  ("eager-lift: a lift in a branch of a statement-level `if` or `match` is not",
+    liftLines "  if c then foo (← a) else bar\n" == []
+      && liftLines "  if c then\n    foo\n  else\n    bar (← a)\n" == []
+      && liftLines "  let x ← if c then pure 1 else pure (← a)\n" == []
+      && liftLines "  match x with\n  | .a => pure ()\n  | .b => foo (← y)\n" == []
+      && liftLines "  if ← done then return\n  if ← closed then return\n  tell (event (← receive))\n"
+        == []),
+  ("eager-lift: a lift in a nested `do`, in a branch or an operand, is a statement of that `do`, and is not found",
+    liftLines "  let v ← f (if c then do pure (← a) else pure 0)\n" == []
+      && liftLines "  let v := ok && (do pure (← a))\n" == []
+      && liftLines "  | [l, r] => if l ≠ [] then do expand (← l.mapM g) else none\n" == []),
+  ("eager-lift: an `if` or `match` under `catch … =>` is a statement, and a branch on the left of a comma \
+    or `:=` is a sibling's",
+    liftLines "  try\n    foo\n  catch e =>\n    if c then bar (← a) else baz\n" == []
+      && liftLines "  try foo catch e =>\n    match e with\n    | .x => bar (← a)\n" == []
+      && liftLines "  return (if c then a else b, (← z))\n" == []
+      && liftLines "  let r := { a := if c then 1 else 2, b := (← z) }\n" == []),
+  ("eager-lift: the bitwise `&&&` and `|||` evaluate both operands; the lazy `<|>` does not, and a \
+    `return` takes a term-level `if` on the next line",
+    liftLines "  let m := x &&& (← y)\n  let n := x ||| (← y)\n" == []
+      && liftLines "  let v := a <|> (← b)\n" == [1]
+      && liftLines "  return\n    if c then 0 else (← a)\n" == [2]
+      && liftLines "def f : IO Nat :=\n  match o with\n  | some n => return n\n  | none => return (← eff)\n"
+        == []),
+  ("eager-lift: `(←` in a string or a comment is not code",
+    liftLines "  let s := a && \"(← b)\" == t -- c && (← d)\n" == []
+      && liftLines "  /- a && (← b) -/ pure ()\n" == [])]
+
 /-- The shape `block-discarded` flags, and what it does once compiled: `dropping` hides it from
 the text check. -/
 def blockTests : IO (List (String × Bool)) := do
@@ -817,7 +864,7 @@ def tests : IO (List (String × Bool)) := do
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
       ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
       ++ (← mechanizedProseTests seventeenth) ++ (← srcDirTests eighteenth)
-      ++ (← blockTests)
+      ++ (← blockTests) ++ liftTests
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",
         pureIoHits == [

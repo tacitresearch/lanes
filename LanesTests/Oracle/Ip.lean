@@ -86,7 +86,8 @@ def spelling (g : List Nat) : Gen String := do
     else pure texts
   let start ← Gen.below 8
   let run := ((g.drop start).takeWhile (· == 0)).length
-  if run == 0 || (← Gen.chance 30) then return ":".intercalate texts
+  let whole ← Gen.chance 30
+  if run == 0 || whole then return ":".intercalate texts
   let len := 1 + (← Gen.below run)
   let before := texts.take start
   let after := texts.drop (start + len)

@@ -99,7 +99,9 @@ def worker (phase : IO.Ref Phase) (jobs : JobQueue) : BaseIO Unit := do
   Loop.unpin
   repeat
     let some job ← jobs.recv | break
-    let waits := (← IO.monoMsNow) < job.due_ms && !(← job.cancelled.get)
+    let now ← IO.monoMsNow
+    let cancelled ← job.cancelled.get
+    let waits := now < job.due_ms && !cancelled
     if Offload.runs ((← phase.get) == .stopping) waits then job.run else job.skip
 
 /-- Let go of the wake pipe: the last of the core and the jobs closes it. -/

@@ -44,16 +44,16 @@ def blank : Form.Data := .ofFields []
 
 /-- The log-in and sign-up page. Each form shows its own refused submission (`logIn`, `signUp`):
 the name given again, and why beside the field. `csrf` is the form token of the session the
-request's cookie names, when it names one; with none the forms are checked by their origin. -/
-def LoginPage (csrf : Option String) (notice : Option String := none)
+request's cookie names, when it names one, under the sub-router's names (`Http.Ctx.csrf`); with
+none (`.originOnly`) the forms are checked by their origin. -/
+def LoginPage (csrf : Form.Csrf) (notice : Option String := none)
     (logIn : Form.Data := blank) (signUp : Form.Data := blank) : Html :=
-  let how : Form.Csrf := (csrf.map .token).getD .originOnly
   Layout "Log in" [
     <main class="entry">
       <h1>"rookery"</h1>
       <p class="lede">"Short posts, by people and their bots."</p>
       {Notice notice}
-      <Form route={Routes.logIn} csrf={how}>
+      <Form route={Routes.logIn} csrf={csrf}>
         <h2>"Log in"</h2>
         <label>"Name" <input name="name" value={logIn.value "name"} maxlength={toString Name.max} autocomplete="username" required/></label>
         {Form.fieldError logIn "name"}
@@ -61,7 +61,7 @@ def LoginPage (csrf : Option String) (notice : Option String := none)
         {Form.fieldError logIn "password"}
         <button type="submit">"Log in"</button>
       </Form>
-      <Form route={Routes.signUp} csrf={how}>
+      <Form route={Routes.signUp} csrf={csrf}>
         <h2>"New here? Sign up"</h2>
         <label>"Name" <input name="name" value={signUp.value "name"} maxlength={toString Name.max} autocomplete="username" required/></label>
         {Form.fieldError signUp "name"}
@@ -83,18 +83,18 @@ def Avatar (name : String) : Html :=
 
 /-- Who is looking at a page while logged in: their name, and their session's form token. -/
 structure Viewer where
-  csrf : String
+  csrf : Form.Csrf
   name : String
 
 /-- What a viewer can do to a post: delete it when it is theirs, else stop following its author. -/
 def PostAction (viewer : Viewer) (q : Post) : Html :=
   if q.author == viewer.name then
-    <Form route={Routes.delete} csrf={.token viewer.csrf}>
+    <Form route={Routes.delete} csrf={viewer.csrf}>
       <input type="hidden" name="id" value={toString q.id.toInt}/>
       <button type="submit">"Delete"</button>
     </Form>
   else
-    <Form route={Routes.unfollow} csrf={.token viewer.csrf}>
+    <Form route={Routes.unfollow} csrf={viewer.csrf}>
       <input type="hidden" name="name" value={q.author}/>
       <button type="submit">"Unfollow"</button>
     </Form>
@@ -133,7 +133,7 @@ def Sidebar (viewer : Option Viewer) : Html :=
          <div class="account">
            <Avatar name={v.name}/>
            <span>{v.name}</span>
-           <Form route={Routes.logOut} csrf={.token v.csrf}>
+           <Form route={Routes.logOut} csrf={v.csrf}>
              <button type="submit">"Log out"</button>
            </Form>
          </div>
@@ -154,7 +154,7 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
     <Sidebar viewer={some viewer}/>,
     <main>
       {Notice notice}
-      <Form route={Routes.post} csrf={.token viewer.csrf}>
+      <Form route={Routes.post} csrf={viewer.csrf}>
         <textarea name="body" rows="3" maxlength={toString Body.max} required placeholder="What is happening?" aria-label="Post">{refused.value "body"}</textarea>
         {Form.fieldError refused "body"}
         <button type="submit">"Post"</button>
@@ -165,7 +165,7 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>
-      <Form route={Routes.follow} csrf={.token viewer.csrf}>
+      <Form route={Routes.follow} csrf={viewer.csrf}>
         <input name="name" value={refused.value "name"} maxlength={toString Name.max} required placeholder="Their name" aria-label="Name"/>
         {Form.fieldError refused "name"}
         <button type="submit">"Follow"</button>
@@ -173,7 +173,7 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
       </Form>
       <h2>"Bots"</h2>
       <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <Form route={Routes.token} csrf={.token viewer.csrf}>
+      <Form route={Routes.token} csrf={viewer.csrf}>
         <button type="submit">"New token"</button>
       </Form>
     </aside>]
@@ -188,7 +188,7 @@ def FollowButton (viewer : Viewer) (whom : String) (change : FollowChange) : Htm
   let (route, label) := (match change with
     | .follow => (Routes.follow, "Follow")
     | .unfollow => (Routes.unfollow, "Unfollow"))
-  (<Form route={route} csrf={.token viewer.csrf}>
+  (<Form route={route} csrf={viewer.csrf}>
     <input type="hidden" name="name" value={whom}/>
     <button type="submit">{label}</button>
   </Form>)

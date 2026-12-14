@@ -169,7 +169,8 @@ def random (g : Gen) : IO Plan := do
   for client in [0:clients] do
     for _ in [0:(← g.below 2) + 1] do
       let steps ← if ← chance g 4 then call g tables 3 else linked g t a b
-      calls := calls ++ [{ client, steps, readOnly := steps.all (·.reads) && (← chance g 2) : Planned }]
+      let reads ← chance g 2
+      calls := calls ++ [{ client, steps, readOnly := steps.all (·.reads) && reads : Planned }]
   let picks ← (List.range 60).mapM fun _ => g.below clients
   let rows ← (List.range 6).mapM fun _ => do return Step.op (.upsert t (← row g t 1000))
   return { setup := rows ++ (← call g tables 4 false), calls, picks, conflicts := false }

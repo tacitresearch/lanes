@@ -226,7 +226,7 @@ MUTANTS = [
     ("shelf route uploaded: a store that gave no answer is said not to hold the file",
      "examples/shelf/Shelf/Web.lean",
      "          | Http.HandlerM.fail .unknown",
-     "          | return (Said.seen .notSeen).response config s r.me r.request r.arrived_s"),
+     "          | return (Said.seen .notSeen).response config s r.csrf r.me r.request r.arrived_s"),
     ("shelf routes: the shelf's writes check no CSRF token or origin", "examples/shelf/Shelf/Web.lean",
      "    formatError := faultPage\n    endpoints := [",
      "    formatError := faultPage\n    defaultPolicy := some { csrf := false }\n    endpoints := ["),

@@ -1112,7 +1112,7 @@ def tests : List (String × Bool) :=
   let noKeysRouter := Router.of [(appSub { authScheme with keys := none }).mount]
   let (_, noKeysRes) := lbPostForm (startNotesLb noKeysRouter 200_000)
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
-  let formHtml := Form Routes.create (csrf := .token "tok123") (htmx := true)
+  let formHtml := Form Routes.create (csrf := .token "tok123" {}) (htmx := true)
     (children := [<button>"Go"</button>])
   let corsAllowCfg : Cors.Config := {
     origins := .allowList ["https://app.example"] (credentials := true)
@@ -1268,11 +1268,11 @@ def tests : List (String × Bool) :=
         && ctxBadTrace.requestId? == none && ctxBadTrace.traceparent? == none),
     ("form: Form with htmx renders the plain form's method and action, the typed htmx action and the hidden CSRF field",
       formHtml.render == "<form method=\"post\" action=\"/items\" hx-post=\"/items\" data-lanes-csrf-field=\"csrf\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
-    ("form: Form supports custom csrfField and non-GET/POST methods; an htmx DELETE keeps its hidden fields out of the URL htmx sends",
+    ("form: Form renders the field its token names and non-GET/POST methods; an htmx DELETE keeps its hidden fields out of the URL htmx sends",
       let delRoute : Route Nat Unit := .delete ("items" /> .nat)
       let getRoute : Route Unit Unit := .get (.seg "search")
-      let delHtmx := Form delRoute 7 (csrf := .token "t1") (htmx := true) (csrfField := "_csrf")
-      let delPlain := Form delRoute 7 (csrf := .token "t2") (csrfField := "_csrf")
+      let delHtmx := Form delRoute 7 (csrf := .token "t1" { field := "_csrf" }) (htmx := true)
+      let delPlain := Form delRoute 7 (csrf := .token "t2" { field := "_csrf" })
       let getPlain := Form getRoute
       delHtmx.render == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not _csrf,_method\" data-lanes-csrf-field=\"_csrf\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && delPlain.render == "<form method=\"post\" action=\"/items/7\" data-lanes-csrf-field=\"_csrf\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"

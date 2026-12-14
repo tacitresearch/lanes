@@ -126,7 +126,8 @@ def tests : List (String × Bool) :=
 def within (limit_ms : Nat) (work : Unit → Bool) : IO Bool := do
   let start ← IO.monoMsNow
   let done ← IO.lazyPure work
-  return done && (← IO.monoMsNow) - start ≤ limit_ms
+  let now ← IO.monoMsNow
+  return done && now - start ≤ limit_ms
 
 def limitTests : IO (List (String × Bool)) := do
   let limits : Limits := {}

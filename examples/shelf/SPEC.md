@@ -200,8 +200,8 @@ Commands (the top-level write transactions):
           ∃ who,
             s.session? (req.arrived_ms / 1000) req = some who ∧
               ∀ (tok : String),
-                ((req.header? ((Shelf.Web.shelfAuth s).csrfHeader Shelf.Member).toLower).orElse
-                      fun x ↦ req.field? ((Shelf.Web.shelfAuth s).csrfField Shelf.Member)) =
+                ((req.header? ((Shelf.Web.shelfAuth s).csrf Shelf.Member).header.toLower).orElse
+                      fun x ↦ req.field? ((Shelf.Web.shelfAuth s).csrf Shelf.Member).field) =
                     some tok →
                   Lanes.Auth.checkForm s.keys who.key tok = false) →
         Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
@@ -227,13 +227,13 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.Web.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads for the member from the database.
   ```lean
-  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (db : Shelf.ShelfDb)
-    (me : Lanes.Http.AuthenticatedAs Shelf.Member) (at_s : Nat),
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (names : Lanes.Http.CsrfNames)
+    (db : Shelf.ShelfDb) (me : Lanes.Http.AuthenticatedAs Shelf.Member) (at_s : Nat),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed me.user) lb.moment db = Except.ok files ∧
-        (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s (some me) at_s))).snd =
-          Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s me files at_s))
+        (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
+          Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s names me files at_s))
   ```
 - `Shelf.prunePending_preserves`: **The prune keeps an id one member's, and the shelf at most `maxFiles` uploads**: it only takes uploads off.
   ```lean

@@ -157,7 +157,8 @@ def urlGen : Gen String := do
 
 def baseGen : Gen String := do
   let s ← urlGen
-  if (parse s).any (·.scheme.isSome) || (← Gen.chance 5) then return s
+  let keep ← Gen.chance 5
+  if (parse s).any (·.scheme.isSome) || keep then return s
   return "http:" ++ s
 
 def urlText : Gen String := do

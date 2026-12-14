@@ -54,8 +54,8 @@ theorem router_routesDisjoint (s : Web.Settings) :
 /-- The form token a request supplies, as the browser's scheme reads it: its header, else its
 field. -/
 def suppliedToken (s : Web.Settings) (req : Http.Request) : Option String :=
-  (req.header? (Web.browserAuth s).csrfHeader.toLower).orElse fun _ =>
-    req.field? (Web.browserAuth s).csrfField
+  (req.header? (Web.browserAuth s).csrf.header.toLower).orElse fun _ =>
+    req.field? (Web.browserAuth s).csrf.field
 
 /-- A session cookie's credential is a cookie's, bound to its session's key. -/
 private theorem browserAuth_cookie (s : Web.Settings) {req : Http.Request}

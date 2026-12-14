@@ -328,7 +328,9 @@ def againstGo (goDir dir : System.FilePath) : Async (List (String × Bool)) := d
 
 def compareWithGo : Async (List (String × Bool)) := do
   let goDir := (← IO.currentDir) / "oracles" / "go"
-  unless (← hasGo) && (← goDir.pathExists) do
+  let go ← hasGo
+  let dirThere ← goDir.pathExists
+  unless go && dirThere do
     return ← Lanes.Testing.skip "tls: the comparison with Go's crypto/tls" .go
   let dir ← LanesTests.Live.scratch "tls-go"
   IO.FS.createDirAll dir

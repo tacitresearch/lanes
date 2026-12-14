@@ -76,7 +76,8 @@ def measure (store : Store CDb String) (counts : Counts) (r : Run) : IO Measured
       | .aborted _ | .failed _ | .unknown _ => pure ()
   let claim : IO Unit := do
     repeat
-      if (← done.get) ≥ total || (← late) then break
+      if (← done.get) ≥ total then break
+      if ← late then break
       match ← (store.txn "claim" (← Moment.read) (Lease.claimDue queue cfg quiet r.batch_max)).block with
       | .ok [] => IO.sleep 1
       | .ok jobs => for j in jobs do finish j

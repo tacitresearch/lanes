@@ -226,11 +226,12 @@ def otherEncoding (host : String) (port : UInt16) (ours : Client) : IO (List (St
   let result ← c.call steps
   let diff ← catalogDiff w
   c.close
+  let ourDiff ← catalogDiff (← ours.connection)
   return [("edges: in a database encoded in EUC_JP a scan orders text by that encoding's bytes, and not as the model does",
       errors.isEmpty && result == .ok [.flag true, .flag true, .rows [second, first]]
         && (runSteps steps (Sql.State.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
     ("edges: the catalog's comparison with the schema refuses that database, and takes the one encoded in UTF-8",
-      diff.any (· == "column not declared: pg_texts, k, text, NO, C, EUC_JP") && (← catalogDiff (← ours.connection)).isEmpty)]
+      diff.any (· == "column not declared: pg_texts, k, text, NO, C, EUC_JP") && ourDiff.isEmpty)]
 
 /-- With `bytea_output` set to `escape`, bytes are not read as other bytes: the read fails. -/
 def escapedBytes (c : Client) : IO (List (String × Bool)) := do
