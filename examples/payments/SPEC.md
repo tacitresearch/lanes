@@ -521,7 +521,7 @@ Commands (the top-level write transactions):
           db.charges.get id.val = some r ∧
             Shop.charges.decodeJobRow r = some j ∧ j.id = id.val ∧ j.work.order = id
   ```
-- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`).
+- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored pre-state (known-limit #1207).
   ```lean
   fun db ↦ Shop.ShopDb.ordersRef.Keyed db
   ```
