@@ -488,7 +488,15 @@ def hangUpTest : Async (List (String × Bool)) := do
   let server ← Http.serve tallyApp { port := 0, poll_ms, heartbeat_ms := 600000 }
   let port := server.port
   let pulls : Async Nat := count.get
-  discard <| (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300 : IO _)
+  -- Waited for at most five seconds: a client that reads past its deadline, or fails, fails the
+  -- test, and does not hang the group. A read left open is ended by `server.stop`, which ends
+  -- every stream ("stop ends a stream of events that is open").
+  let reading ← IO.asTask (prio := .dedicated)
+    (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300)
+  let read ← within 5000 (await reading)
+  let ended := match read with
+    | some (.ok _) => true
+    | some (.error _) | none => false
   let left ← pulls
   let start ← IO.monoMsNow
   let mut last := left
@@ -506,7 +514,7 @@ def hangUpTest : Async (List (String × Bool)) := do
     else if 30 * poll_ms ≤ now - since then still := true
   server.stop
   return [("web: a stream of events whose client sent Connection: close and left stops pulling "
-    ++ "the system", 0 < left && still)]
+    ++ "the system", ended && 0 < left && still)]
 
 def tests : IO (List (String × Bool)) := do
   let run := safely "web"
