@@ -12,6 +12,7 @@ DATABASE_URL=sqlite:app.db lake exe counter 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
+lake exe counter --env-example > .env.example
 ```
 
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
@@ -34,6 +35,10 @@ handler, and its endpoint in `subRouter`. No proof names an endpoint, so none ch
 lists the new route, so write it again. A test makes each request from its route
 (`Web.Routes.home.request () ()`) in a `Http.Loopback.session`, so a request added renumbers
 nothing and a route renamed moves the requests with it.
+
+Settings are environment variables read once at start, from the process and from `.env` (a
+filled-in copy of `.env.example`, gitignored), where the process wins. `.env.example` is what
+`counter --env-example` prints from the reader; `lanesReach --app .` fails when it is stale.
 
 `SPEC.md` is what is proved of this application: its commands, migrations, routes and the
 statements of its gated theorems. `lanesReach --app .` fails when it is not what the build says,

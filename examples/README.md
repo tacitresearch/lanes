@@ -13,6 +13,12 @@ LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # also the live P
 
 `Lanes.Testing.report` exits `1` on failure and `2` if a model check hits a search bound.
 
+Each example ships `.env.example`, the variables it reads as `lake exe <app> --env-example` prints
+them from its own `Environment.Reader`. Copy it to `.env` (gitignored) and fill it in: the binary
+reads `.env` beside the process's environment, and a variable the process sets wins
+(`docs/DEPLOY.md`). `lake exe lanesReach --app examples/<name>` fails with `stale-env-example`
+when the committed file is not what the built binary prints.
+
 ## Feature index
 
 | Feature | Where to see it |
