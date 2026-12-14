@@ -2,20 +2,27 @@ import Proofs.Domain
 import Proofs.Web
 
 /-!
-The axiom gate: each headline theorem depends only on Lean's three standard axioms.
+The axiom gate: each headline theorem depends only on Lean's three standard axioms. If a `sorry`
+or a new axiom reaches one, this file stops compiling.
 -/
 
-/-- info: 'Shelf.only_uploader_deletes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.only_uploader_deletes
+/-- info: 'Shelf.commands_isolated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.commands_isolated
 
-/-- info: 'Shelf.claimOAuthState_preserves_uploads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.claimOAuthState_preserves_uploads
+/-- info: 'Shelf.commands_as_caller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.commands_as_caller
 
-/-- info: 'Shelf.keyed_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.keyed_always
+/-- info: 'Shelf.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.cmd_preserves
 
-/-- info: 'Shelf.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.router_routesDisjoint
+/-- info: 'Shelf.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.first_keeps
+
+/-- info: 'Shelf.oneOwner_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.oneOwner_always
+
+/-- info: 'Shelf.oneOwner_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.oneOwner_served
 
 /-- info: 'Shelf.begin_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.begin_full
@@ -26,6 +33,9 @@ The axiom gate: each headline theorem depends only on Lean's three standard axio
 /-- info: 'Shelf.seen_lists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.seen_lists
 
+/-- info: 'Shelf.seen_missing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.seen_missing
+
 /-- info: 'Shelf.seen_unknown' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.seen_unknown
 
@@ -35,11 +45,20 @@ The axiom gate: each headline theorem depends only on Lean's three standard axio
 /-- info: 'Shelf.delete_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.delete_refused
 
-/-- info: 'Shelf.list_seen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.list_seen
+/-- info: 'Shelf.listed_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.listed_stored
 
 /-- info: 'Shelf.claimOAuthState_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.claimOAuthState_once
 
-/-- info: 'Shelf.commands_as_caller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.commands_as_caller
+/-- info: 'Shelf.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.router_routesDisjoint
+
+/-- info: 'Shelf.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.router_enforces_csrf
+
+/-- info: 'Shelf.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.router_405_on_wrong_method
+
+/-- info: 'Shelf.router_requires_session' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.router_requires_session

@@ -1,30 +1,21 @@
-import Shelf.Migrations
 import Shelf.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Sqlite
 
 /-!
-`shelf [--memory] [port]`. Serves the file shelf with OAuth/OIDC sign-in and direct-to-S3
-presigned uploads, running `migrations` and verifying `ShelfDb.schema` before listening.
+`shelf [--memory] [port]`. Serves the file shelf on `--memory`, `DATABASE_URL=sqlite:PATH`, or
+PostgreSQL (`DATABASE_URL` / `PG*`), running `migrations` and verifying `ShelfDb.schema` before
+listening. It reads `setup` from the environment and from `.env`, where the environment wins:
+`shelf --env-example` prints the variables, and `.env.example` is that list.
 -/
 
 open Lanes Shelf
 
 def main (args : List String) : IO UInt32 := do
   let s ← Environment.load setup "shelf" args
-  -- One server for `Setup.boot` and `App.run`, so the redirect URLs are for the origin served.
-  let server := App.serverConfig
-  let boot ← match s.boot server args with
-    | .ok boot => pure boot
-    | .error why => IO.eprintln s!"shelf: {why}"; return 2
-  let signIn ← OAuth.SignIn.start boot.signIn
-  App.run
-    { name := "shelf"
-      migrations
-      writes := writes {}
-      server
-      router := fun origin => router { boot.settings with origin } boot.signIn {}
-      call := performCall boot.settings signIn
-      stores := [Postgres.App.store, Sqlite.App.store]
-      env := some s.env }
-    args
+  -- The origin `App.run` serves at, which the sign-in's redirects name.
+  match App.publicOrigin App.serverConfig s.env args with
+  | .error why => IO.eprintln s!"shelf: {why}"; return 2
+  | .ok origin =>
+    let signIn ← OAuth.SignIn.start (s.signIn origin)
+    App.run (appConfig s origin signIn [Postgres.App.store, Sqlite.App.store]) args
