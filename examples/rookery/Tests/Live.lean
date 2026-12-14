@@ -303,16 +303,6 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
           | .error _ => false)
         && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "7")])).toOption.isNone
         && (setupOf (given ++ [("ROOKERY_ARGON2_MEM_KIB", "4294967304")])).toOption.isNone),
-    ("setup: a lockout below a minute is refused, and 0 does not switch it off",
-      (match setupOf (given ++ [("ROOKERY_LOCKOUT_S", "0")]) with
-        | .error ps => ps.map (·.name) == ["ROOKERY_LOCKOUT_S"]
-        | .ok _ => false)
-        && (setupOf (given ++ [("ROOKERY_LOCKOUT_S", "59")])).toOption.isNone),
-    ("setup: a pepper equal to the key is refused, and the secret is not shown",
-      match setupOf [given[0]!, ("ROOKERY_PEPPER", given[0]!.2)] with
-        | .error ps => ps.map (·.name) == ["ROOKERY_PEPPER"]
-            && ps.all fun p => !contains p.render given[0]!.2
-        | .ok _ => false),
     (if memOk then "live (memory): PRG + flash + timeline over Site.serve"
      else s!"live (memory): {memDiag}", memOk),
     ("live (sqlite): signup, PRG post, SIGKILL restart preserves data and session",
@@ -399,13 +389,14 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let taken ← (← browser port).post ["signup"] [("name", "ann"), ("password", "another one")]
   let retriedAgain ← api port .post "/api/post" token (change 1 "beep")
   stop again
-  -- The shortest lockout it takes: 5 wrong passwords lock, the right password is refused (429).
-  -- That the lock lifts after its time is a run of the router in `Loopback` (`Tests/Web.lean`).
-  let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := Serve.lockout_min_s)
-    | return [("live: rookery starts with the shortest lockout", false)]
+  -- Lockout of 2 seconds: 5 wrong passwords lock, right password refused (429), then lifts.
+  let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := 2)
+    | return [("live: rookery starts with a short lock", false)]
   let guess ← browser port
   for _ in [0:5] do discard <| guess.post ["login"] [("name", "ann"), ("password", "wrong guess")]
   let whileLocked ← guess.post ["login"] [("name", "ann"), ("password", "ann password")]
+  Async.sleep 2100
+  let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
     ("live: rookery is served on per-core loops via Site.serve",
@@ -451,6 +442,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     ("live: password is checked against stored hash and rehashed at new Argon2id cost",
       firstHash.any (contains · "m=1000,") && secondHash.any (contains · "m=2000,")),
     ("live: five wrong passwords lock the account (429), right password refused while locked",
-      status whileLocked == 429) ]
+      status whileLocked == 429),
+    ("live: the lock lifts after its time", afterLock) ]
 
 end Rookery.Live

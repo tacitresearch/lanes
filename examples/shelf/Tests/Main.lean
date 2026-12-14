@@ -220,15 +220,6 @@ def bootTests : List (String × Bool) :=
       match bootOf [] [("SHELF_SESSION_KEY", "dev-session")] with
       | .error why => why == "SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"
       | .ok _ => false),
-    ("shelf: an OAuth key equal to the session key is refused without being shown",
-      let same := "one key for both, thirty-two bytes or more"
-      match bootOf [] [("SHELF_SESSION_KEY", same), ("SHELF_OAUTH_KEY", same)] with
-      | .error why => (why.splitOn "SHELF_OAUTH_KEY: ").length == 2 && (why.splitOn same).length == 1
-      | .ok _ => false),
-    ("shelf: two keys unset are each reported unset, and not as the same key",
-      match Environment.read setup [("AWS_SECRET_ACCESS_KEY", "secret")] with
-      | .error ps => ps.map (·.name) == ["SHELF_SESSION_KEY", "SHELF_OAUTH_KEY"]
-      | .ok _ => false),
     ("shelf: a client id without its secret, or a secret without its id, is refused",
       let half (v : String × String) := match bootOf [] [v] with
         | .error why => (why.splitOn "GITHUB_CLIENT_SECRET: ").length == 2

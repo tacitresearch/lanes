@@ -31,10 +31,10 @@ from the store chosen (`Serve.Setup.secrets`), after a missing store is reported
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ROOKERY_KEY` | required on SQLite and PostgreSQL | Signing key for sessions, API tokens and forms: at least 32 bytes of text. Changing it signs everyone out. With `--memory` and none set, a key is made at each start and a line on stderr says so. |
-| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key; one equal to `ROOKERY_KEY` is refused at start. |
+| `ROOKERY_PEPPER` | required on SQLite and PostgreSQL | Secret mixed into every password hash (Argon2id's `secret`): at least 32 bytes of text. Changing it invalidates every password, so it is a variable of its own and is not rotated with the key. |
 | `ROOKERY_ARGON2_MEM_KIB` | `19456` | Argon2id memory for a password hash, in KiB (8 to `Argon2id.maxMem_kib`) |
 | `ROOKERY_POSTS_PER_WINDOW` | `10` | Posts an account may make in each minute |
-| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords: at least `60` (`Serve.lockout_min_s`); a smaller value, `0` included, is refused at start |
+| `ROOKERY_LOCKOUT_S` | `300` | Seconds an account is locked after too many wrong passwords |
 | `ROOKERY_ORIGIN` | `LANES_ORIGIN`, else `http://<host>:<port>` | The origin pages are served from |
 
 The secrets are text, not a file, and the port is the only argument: one after it is refused.
@@ -116,4 +116,4 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 - `Tests/Live.lean`: live HTTP tests on `Site.serve` over Memory, SQLite (with `SIGKILL`
   restart), and PostgreSQL 16 (including v0.1 `/_lanes/live` SSE invalidation, cross-session
   watch-token denial, `SIGKILL` restart persistence, Argon2id cost-change rehash, 5-failure
-  lockout, and a session logged out refused on a profile).
+  lockout + expiry, and a session logged out refused on a profile).

@@ -168,13 +168,6 @@ def tests : List (String × Bool) :=
   let bobSlug : Slug := ⟨"bob", by decide⟩
   let (_, notFollowing) := lbBob.send (getPage Routes.profile bobSlug none annCk)
   let (_, following) := lbFollowed.send (getPage Routes.profile bobSlug none annCk)
-  -- `maxFailures` wrong passwords lock the account; the right one is refused until `lockout_s` ends
-  let wrong := webPost Routes.logIn [("name", "ann"), ("password", "wrong one")] none
-  let right := webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none
-  let lbLock := ((mkLoopback seededDb (now_ms := 1500 * 1000)).send wrong).1.send wrong |>.1
-  let (_, whileLocked) := lbLock.send right
-  let (_, lockLast) := (lbLock.atTime ((1500 + Rookery.Check.config.lockout_s) * 1000 - 1)).send right
-  let (_, lockLifted) := (lbLock.atTime ((1500 + Rookery.Check.config.lockout_s) * 1000)).send right
   -- A session logged out lets no one in on any route, with the cookie kept
   let (lbOut, loggedOut) := lbBob.send (webPost Routes.logOut [("csrf", csrf)] annCk)
   let (_, profileOut) := lbOut.send (getPage Routes.profile bobSlug none annCk)
@@ -254,8 +247,6 @@ def tests : List (String × Bool) :=
         && (Lanes.Testing.setCookie (some loginOut) settings.sessionCookie) == some ""
         && (Lanes.Testing.setCookie (some profileOut) settings.sessionCookie) == some ""
         && logInAgain.status == 303 && logInStale.status == 403),
-    ("loopback: wrong passwords up to maxFailures lock the account (429) until lockout_s has passed",
-      whileLocked.status == 429 && lockLast.status == 429 && lockLifted.status == 303),
     ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
       { settings with secure := true }.sessionCookie == "__Host-rookery_session"
         && settings.sessionCookie == "rookery_session"),

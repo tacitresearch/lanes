@@ -34,7 +34,7 @@ SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -bas
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SHELF_SESSION_KEY` | required | Signing key for session cookies and CSRF tokens: at least 32 bytes of text |
-| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text, other than `SHELF_SESSION_KEY` (refused at start when equal) |
+| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text |
 | `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
 | `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
