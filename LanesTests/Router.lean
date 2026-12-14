@@ -488,6 +488,22 @@ theorem ownedRouter_commands_allowed (req : Request) :
       obtain ⟨_, hm, _⟩ := hget
       simp [Endpoint.write, Route.match?, Routes.create, Route.post] at hm
 
+/-- A read of note `0`: on the empty database, which the empty store stores, it answers `none`. -/
+private def noteZero : QueryM NotesDb String (Option Note) := NotesDb.notesRef.get 0
+
+/-- **`CommandsHold` still sees past a read**: a route that reads note `0` and then adds a note for
+`"mallory"` does not hold `OwnedBy none`, since the read's answer on the empty database is one a
+store may give (`RouteM.Answers`). -/
+theorem commandsHold_past_read_refuses :
+    ¬ RouteM.CommandsHold (S := NotesDb) (E := String) (C := Empty) (A := Empty) (α := Unit)
+      (OwnedBy none)
+      (.query noteZero fun _ =>
+        .txn (OwnedCmd.addNote "mallory" "hi") fun (_ : Db.Outcome String Note) => .done ()) := by
+  intro h
+  have hans : RouteM.Answers noteZero (.ok none) :=
+    ⟨_, {}, NotesDb.empty, NotesDb.stores_empty, rfl⟩
+  exact nomatch (h _ hans).1
+
 /-! ### Commands as whom a query-resolved scheme admits (`AuthScheme.Resolves.names`) -/
 
 /-- A scheme resolved by the database: the `x-session` header names a sign-in row, and the scheme

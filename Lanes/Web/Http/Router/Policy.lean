@@ -856,17 +856,21 @@ def WatchAnswers {S E β : Type} [DbState S] (q : QueryM S E β) :
 @[simp] theorem answers_unknown {S E β : Type} [DbState S] (q : QueryM S E β) (why : String) :
     Answers q (.unknown why) := trivial
 
-/-- What `q` answers on a stored state is an answer of it. -/
-theorem answers_of_stores {S E β : Type} [DbState S] (q : QueryM S E β) {raw : Sql.State} {db : S}
-    (hs : DbState.Stores raw db) (m : Moment) : Answers q (match q.runQuery m db with
-      | .ok a => .ok a
-      | .error e => .aborted e) := by
-  cases h : q.runQuery m db with
-  | ok a => exact ⟨raw, m, db, hs, h⟩
-  | error e => exact ⟨raw, m, db, hs, h⟩
+@[simp] theorem watchAnswers_ok {S E β : Type} [DbState S] (q : QueryM S E β) (a : β) (v : Version)
+    (spans : List Span) : WatchAnswers q (.ok (a, v, spans)) ↔ Answers q (.ok a) := Iff.rfl
 
-/-- Every write command `.txn c` reachable in `p` (across all query, watch, transaction, outside
-call, and offload outcomes) satisfies `Allowed c`. -/
+@[simp] theorem watchAnswers_aborted {S E β : Type} [DbState S] (q : QueryM S E β) (e : E) :
+    WatchAnswers q (.aborted e) ↔ Answers q (.aborted e) := Iff.rfl
+
+@[simp] theorem watchAnswers_failed {S E β : Type} [DbState S] (q : QueryM S E β) (why : Db.Failure) :
+    WatchAnswers q (.failed why) := trivial
+
+@[simp] theorem watchAnswers_unknown {S E β : Type} [DbState S] (q : QueryM S E β) (why : String) :
+    WatchAnswers q (.unknown why) := trivial
+
+/-- Every write command `.txn c` reachable in `p` satisfies `Allowed c`: past every answer a store
+may give a read or watch (`Answers`, `WatchAnswers`), and every transaction, outside call and
+offload outcome. -/
 def CommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {α : Type w} :
     RouteM.Of S E Cmd C A α → Prop
@@ -901,8 +905,9 @@ def ResultCommandsHold.atResult {S E : Type} [DbState S] {Cmd : Type → Type v}
   | .response _ | .stream _ _ _ | .streamPull _ _ _ => True
   | .ws prog => ∀ s msg, CommandsHold Allowed (prog.onMessage s msg)
 
-/-- Every write command `.txn c` reachable anywhere in `p` — both during route execution and inside
-any returned `WsProgram.onMessage` — satisfies `Allowed c`. -/
+/-- Every write command `.txn c` reachable anywhere in `p` — both during route execution, past every
+answer a store may give a read (`Answers`), and inside any returned `WsProgram.onMessage` —
+satisfies `Allowed c`. -/
 def ResultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) :
     RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop
@@ -1107,6 +1112,24 @@ theorem AuthScheme.Resolves.names {S E : Type} [DbState S] {U Cred : Type}
     ∃ raw, extracted = some raw ∧ Names raw.user a.user := by
   obtain ⟨raw, hex, -, -, rawDb, m, db, hs, hrun⟩ := h
   exact ⟨raw, hex, hq _ _ rawDb m db _ hs hrun⟩
+
+/-- **Whom `AuthScheme.admittedBy` names, by answers a store may give, the scheme `Resolves`**: the
+two say one thing, one by a store's answers and one by what `guard` runs a route as. -/
+theorem AuthScheme.resolves_of_admittedBy {S E : Type} [DbState S] {U Cred : Type}
+    {scheme : AuthScheme S U E Cred} {q : Cred → Auth.Source → QueryM S E (Option U)}
+    (hdb : scheme.resolve = .db q) {answer : ∀ {β : Type}, QueryM S E β → Db.Outcome E β}
+    (hans : ∀ {β : Type} (q' : QueryM S E β), RouteM.Answers q' (answer q')) {req : Request}
+    {a : AuthenticatedAs U} (h : scheme.admittedBy answer req = some a) :
+    AuthScheme.Resolves q (scheme.extract req) a := by
+  rw [AuthScheme.admittedBy_db hdb] at h
+  obtain ⟨raw, hex, hres⟩ := Option.bind_eq_some_iff.mp h
+  have hq := hans (q raw.user raw.source)
+  unfold AuthenticatedAs.resolved at hres
+  split at hres
+  · rename_i u hu
+    cases hres
+    exact ⟨raw, hex, rfl, rfl, hu ▸ hq⟩
+  · cases hres
 
 /-- `guard` preserves `RouteM.CommandsHold`: when `scheme.resolve.isDb = false`, `run` is only
 called on `scheme.resolvePure extracted` passing `authz` (or `none` when `authMode = .any`); when

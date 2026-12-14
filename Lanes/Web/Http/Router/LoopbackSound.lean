@@ -552,6 +552,19 @@ def ReadFault.answer {E β : Type} (f : Option ReadFault) (r : Except E β) : Db
     | .ok a => .ok a
     | .error e => .aborted e
 
+/-- **What a store faulting by a rule answers is an answer a store may give** (`RouteM.Answers`):
+the read's outcome on a stored state, or the fault. -/
+theorem ReadFault.answer_answers {S E β : Type} [Db.DbState S] (f : Option ReadFault)
+    (q : Db.QueryM S E β) {raw : Db.Sql.State} {db : S} (hs : Db.DbState.Stores raw db) (m : Moment) :
+    RouteM.Answers q (ReadFault.answer f (q.runQuery m db)) := by
+  rcases f with _ | (_ | _)
+  · unfold ReadFault.answer
+    cases h : q.runQuery m db with
+    | ok a => exact ⟨raw, m, db, hs, h⟩
+    | error e => exact ⟨raw, m, db, hs, h⟩
+  · trivial
+  · trivial
+
 /-- When a store faults a read, by a rule of the moment, the query and the query's outcome by its
 semantics on the store's database; `none` answers that outcome. -/
 abbrev FaultRule (S E : Type) [Db.DbState S] : Type 1 :=
