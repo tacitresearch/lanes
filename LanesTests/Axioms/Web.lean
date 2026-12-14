@@ -1095,6 +1095,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Box.box_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Box.box_eq_none
 
+/-- info: 'Lanes.Auth.Box.box_eq_some_of_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Box.box_eq_some_of_size
+
 /-- info: 'Lanes.Auth.Box.unbox?_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Box.unbox?_box
 

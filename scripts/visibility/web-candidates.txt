@@ -537,7 +537,6 @@ Lanes.Http.Live.subCookie
 Lanes.Http.Live.subCookie?
 Lanes.Http.Live.subCookieName
 Lanes.Http.Live.subCookiePurpose
-Lanes.Http.Live.subCookie_max
 Lanes.Http.Live.subHandle?
 Lanes.Http.Live.subHandle_max
 Lanes.Http.Live.subToken_max

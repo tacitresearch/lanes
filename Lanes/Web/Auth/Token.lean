@@ -522,9 +522,12 @@ theorem unbox?_box_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s
 without a word: this leaves 296 of them for the name and attributes. -/
 def box_max : Nat := 3800
 
-/-- A purpose whose tokens carry a value of `α`, written as JSON text: what one purpose seals
-opens as that type or not at all. The scope a token is bound to, such as a session, is given where
-it is made and opened. -/
+/-- A purpose whose tokens carry a value of `α`, written as JSON text. A token opens only under the
+purpose it was sealed for, so what a box seals opens as its `α` or not at all, provided no other
+box shares its purpose's name: the type does not enforce that, the names do. The library's own
+purposes are named `lanes-…` (`Http.Flash.box`, `OAuth.Ticket.box`, the live tokens), a prefix an
+application leaves to it. The scope a token is bound to, such as a session, is given where it is
+made and opened. -/
 structure Box (α : Type) where
   purpose : Purpose
 

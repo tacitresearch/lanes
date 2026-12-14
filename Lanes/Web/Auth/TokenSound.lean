@@ -21,7 +21,8 @@ messages have one tag (`checkForm_other`).
 A typed `Box α` opens what it sealed as that value, before expiry and across a rotation
 (`Box.unbox?_box`, `Box.unbox?_box_rotate`), for every lawful, plain `α`, and refuses it once
 expired (`Box.unbox?_box_expired`), under another purpose or scope where the bytes under it are
-refused (`Box.unbox?_eq_some`), and past `box_max` bytes (`Box.box_eq_none`, `Box.unbox?_oversize`).
+refused (`Box.unbox?_eq_some`), and past `box_max` bytes (`Box.box_eq_none`, `Box.unbox?_oversize`); it seals every value whose
+token fits (`Box.box_eq_some_of_size`).
 -/
 
 @[expose] public section
@@ -388,6 +389,14 @@ theorem box_eq_some {b : Box α} {keys : Keys} {expires_s : Nat} {a : α} {scope
   split at h
   · cases h; exact ⟨rfl, by assumption⟩
   · cases h
+
+omit [FromJson α] in
+/-- `box` makes the token of every value whose token fits in `box_max` bytes. -/
+theorem box_eq_some_of_size {b : Box α} {keys : Keys} {expires_s : Nat} {a : α} {scope : String}
+    (h : (Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope).utf8ByteSize ≤ box_max) :
+    b.box keys expires_s a scope = some (Auth.box keys b.purpose expires_s (Json.text a).toUTF8 scope) := by
+  simp only [box]
+  exact ite_eq_left h
 
 omit [FromJson α] in
 /-- `box` refuses a value exactly when its token would pass `box_max` bytes. -/

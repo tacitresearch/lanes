@@ -156,16 +156,15 @@ def tokenTests : List (String × Bool) :=
         && ns.any made && ns.any (! made ·)
         && ns.any (fun n => made n && !made (n + 1) && sized n ≤ 3800 && 3800 < sized (n + 1))
         && box_max == 3800 && b.unbox? keys 0 (String.ofList (List.replicate 3801 'v')) == none),
-    ("flash: a notice under the bound is set and reads back; one past it clears the flash cookie",
+    ("flash: a notice under the bound is set and reads back; one past it, by JSON escaping too, is refused",
       let cfg : Flash.Config := {}
-      let cookieOf (msg : String) :=
-        (((Flash.set keys cfg 0 msg (Response.empty 303)).header? "set-cookie").getD "").splitOn "; "
-      let value? (parts : List String) := (parts.headD "").dropPrefix? s!"{Flash.cookieName cfg}="
-      let small := cookieOf "Saved."
-      let big := cookieOf (String.ofList (List.replicate 4000 'x'))
-      ((value? small).bind fun v => Flash.decode keys 299 v.toString) == some "Saved."
-        && (value? big).map (·.toString) == some "" && big.contains "Max-Age=0"
-        && (Flash.encode keys cfg 0 (String.ofList (List.replicate 4000 'x'))).isNone) ]
+      let set (msg : String) := Flash.set keys cfg 0 msg (Response.empty 303)
+      let value? (r : Response) := (((r.header? "set-cookie").getD "").splitOn "; ").headD ""
+        |>.dropPrefix? s!"{Flash.cookieName cfg}="
+      ((set "Saved.").bind value? |>.bind fun v => Flash.decode keys 299 v.toString) == some "Saved."
+        && (set (String.ofList (List.replicate 1500 'x'))).isSome
+        && (set (String.ofList (List.replicate 4000 'x'))).isNone
+        && (set (String.ofList (List.replicate 1500 '\x01'))).isNone) ]
 
 def password : Password := { cost := { ops := 1, mem_kib := 64 }, pepper := "pepper".toUTF8 }
 

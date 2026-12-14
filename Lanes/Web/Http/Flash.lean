@@ -44,14 +44,12 @@ def cookie (cfg : Config) (value : String) : Cookie :=
   { name := cookieName cfg, value, maxAge_s := some cfg.ttl_s, httpOnly := true,
     secure := cfg.secure, sameSite := .lax }
 
-/-- Attach an encrypted, authenticated flash notice to `response`. A notice whose token would
-pass `Auth.box_max` bytes, which a browser would not keep, is not set: the flash cookie is
-cleared instead, so no notice from before is shown in its place. -/
+/-- `response` with an encrypted, authenticated flash notice; `none` when the notice's token would
+pass `Auth.box_max` bytes, which a browser would not keep (JSON escaping can make a message's
+token up to six times its length), so the caller chooses what to answer without it. -/
 def set (keys : Auth.Keys) (cfg : Config) (at_s : Nat) (message : String) (response : Response)
-    (scope : String := "") : Response :=
-  match encode keys cfg at_s message scope with
-  | some token => response.setCookie (cookie cfg token)
-  | none => response.clearCookie (cookie cfg "")
+    (scope : String := "") : Option Response :=
+  (encode keys cfg at_s message scope).map (response.setCookie <| cookie cfg ·)
 
 /-- Clear any flash cookie on `response`. -/
 def clear (cfg : Config) (response : Response) : Response :=

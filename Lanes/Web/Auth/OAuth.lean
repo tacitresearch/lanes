@@ -94,8 +94,8 @@ structure Grant where
   verifier : Secret
   deriving DecidableEq, Repr, Hashable
 
-/-- A sign-in begun, which the browser keeps in its binding cookie under the server's tag
-(`Ticket.toCookie`), so that the server keeps nothing for a sign-in until its callback is accepted.
+/-- A sign-in begun, which the browser keeps in its binding cookie, sealed under the server's key
+(`Ticket.toCookie`, `Auth.Box`), so that the server keeps nothing for a sign-in until its callback is accepted.
 The nonce and the PKCE verifier are tags of the state under the server's key (`Ticket.grant`):
 neither is in the cookie, which the request carries into the system. -/
 lanes_data structure Ticket where
@@ -137,7 +137,7 @@ theorem same_iff (a b : String) : same a b = true ↔ a = b := by
 namespace Ticket
 
 /-- The binding cookie's tokens: a ticket, sealed for sign-in. -/
-def box : Auth.Box Ticket := ⟨{ name := "sign-in" }⟩
+def box : Auth.Box Ticket := ⟨{ name := "lanes-sign-in" }⟩
 
 /-- The binding cookie's value: a token that outlives its ticket by an hour, so that a callback
 in that hour is told the ticket expired (`check`), and a later one that it is unknown; `none` when
