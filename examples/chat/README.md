@@ -39,7 +39,9 @@ them, printed by `lake exe chat --env-example`.
   with an empty form while the live region shows the line.
 - The room keeps its latest `CHAT_LINES_KEPT` lines (`Config.kept`): saying one more deletes the
   oldest. Lines are numbered from 1 (`LineId`, above zero). When the latest line has the greatest
-  `Int64`, no id is left: a say is answered `507` with why beside the field, and nothing is stored.
+  `Int64`, no id is left: a say is answered `422` with why beside the field, and nothing is stored.
+  The bound holds of a room that started under it: lowering `CHAT_LINES_KEPT` below the lines a
+  room holds does not shrink it, since each say then deletes one line and adds one.
 - Migration `0002` adds a `channel` column to a table that already holds lines, each put in the
   `general` channel (`Channel`, the room's one channel).
 

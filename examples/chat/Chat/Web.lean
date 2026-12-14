@@ -93,14 +93,14 @@ def refuse (request : Request) (form : Html) (status : Nat) :
 
 /-- What a say answers, by its outcome. A line said goes, without htmx, to the live page (`303`),
 so reloading it does not say the line again; to htmx it is an empty form, and `<Live>` shows the
-line. A room with no id left answers the form with why (`507`): a retry is refused alike. It is a
-handler, not a function to a response, because the page a browser without htmx is answered on
-reads the lines. -/
+line. A room with no id left answers the form with why (`422`, which htmx swaps in): a retry is
+refused alike. It is a handler, not a function to a response, because the page a browser without
+htmx is answered on reads the lines. -/
 def answer (request : Request) : Except ChatError ChatLine → HandlerM ChatDb ChatError Cmd Response
   | .ok _ =>
     return if request.isHtmx then Response.view request id SayForm
       else Response.redirectFor request Routes.home ()
-  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 507
+  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422
 
 /-- Say the form's line, or answer the form with why it is refused (`422`). -/
 def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do

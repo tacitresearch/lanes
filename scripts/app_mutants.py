@@ -86,7 +86,7 @@ MUTANTS = [
      "    return if request.isHtmx then Response.view request id SayForm",
      "    return if false then Response.view request id SayForm"),
     ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
-     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 507",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422",
      "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 500"),
     ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
      "  | .error data => refuse request (SayForm data) 422",
@@ -436,7 +436,7 @@ TESTED = {
         "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",
     "chat web: a room with no id left is answered as a server fault":
         "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
-        "says a line in a room whose latest id is `Int64.maxValue` and asks for `507` and why",
+        "says a line in a room whose latest id is `Int64.maxValue` and asks for `422` and why",
     "chat web: a refused line is answered as said":
         "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
         "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",

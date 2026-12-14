@@ -23,7 +23,8 @@ instance : Environment.Value Kept :=
 
 /-- What the room's domain is configured with. -/
 structure Config where
-  /-- The most lines the room keeps: saying one more deletes the oldest. -/
+  /-- The most lines the room keeps: saying one more deletes the oldest. A room that holds more,
+  under a larger setting before, is not shrunk: each say deletes one line and adds one. -/
   kept : Kept
 
 /-- What `chat` reads from its environment at start. -/

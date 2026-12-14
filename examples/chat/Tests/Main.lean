@@ -118,9 +118,9 @@ def noIdLeft : List (String × Bool) :=
     let plain ← fetch (formPost [("line", "past the last")])
     let htmx ← fetch (htmxPost [("line", "past the last")])
     let stored ← peek fun lb => lb.db.lines.size
-    return [("chat: a room with no id left answers the form 507 with why, on the page or alone to htmx, and stores nothing",
-      plain.status == 507 && shows (text plain) "<html" && shows (text plain) "the room has no id left for a line"
-        && htmx.status == 507 && !shows (text htmx) "<html" && shows (text htmx) "the room has no id left for a line"
+    return [("chat: a room with no id left answers the form 422 with why, on the page or alone to htmx, and stores nothing",
+      plain.status == 422 && shows (text plain) "<html" && shows (text plain) "the room has no id left for a line"
+        && htmx.status == 422 && !shows (text htmx) "<html" && shows (text htmx) "the room has no id left for a line"
         && stored == 1)]
 
 def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two bytes or more of it".toUTF8⟩
