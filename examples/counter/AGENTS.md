@@ -3,7 +3,6 @@
 ```bash
 lake build --wfail
 lake test
-LANES_REQUIRE=postgres LANES_POSTGRES=127.0.0.1:5432 lake test
 lake exe check find
 lake exe lanes dev
 lake exe lanes routes

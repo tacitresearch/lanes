@@ -3,7 +3,7 @@
 A count that a page shows live and a button adds one to, up to a limit. It is a
 [Lanes](https://github.com/tacitresearch/lanes) application: its writes are proved to keep the
 count within the limit, its router is proved to refuse writes from other origins, and its tests
-run it in memory, on SQLite and on PostgreSQL.
+run it in `Loopback` and on an in-memory server.
 
 Lanes' API docs, <https://tacitresearch.github.io/lanes/Lanes.html>, document each library module
 this application uses: search them before writing a helper.
