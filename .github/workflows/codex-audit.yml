@@ -114,9 +114,8 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "VERIFIED_FINDINGS: 0" > /tmp/audit-verified.md
           else
-            echo "::warning::Pass 1 output did not start with 'CANDIDATES: <N>' (got: ${first_line}); skipping Pass 2."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "VERIFIED_FINDINGS: 0" > /tmp/audit-verified.md
+            echo "::error::Pass 1 output did not start with 'CANDIDATES: <N>' (got: ${first_line})."
+            exit 1
           fi
       - if: steps.has-candidates.outputs.run == 'true'
         uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
@@ -160,8 +159,8 @@ jobs:
             exit 0
           fi
           if [[ ! "$first_line" =~ ^VERIFIED_FINDINGS:\ ([1-9][0-9]*)$ ]]; then
-            echo "::warning::Pass 2 output did not start with 'VERIFIED_FINDINGS: <N>' (got: ${first_line}); not filing an issue."
-            exit 0
+            echo "::error::Pass 2 output did not start with 'VERIFIED_FINDINGS: <N>' (got: ${first_line})."
+            exit 1
           fi
           count="${BASH_REMATCH[1]}"
           date_str=$(date -u +%Y-%m-%d)
