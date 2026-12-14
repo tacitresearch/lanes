@@ -18,13 +18,16 @@ def bob : Name := ⟨"bob", rfl⟩
 def hi : Body := ⟨"hi", rfl⟩
 def yo : Body := ⟨"yo", rfl⟩
 
-/-- `db` once `t` commits on it, its ids drawn from `firstId` up. A fixture whose transaction
-aborts is a broken test, so it stops the run and says so. -/
+/-- `db` once `t` commits on it, its ids drawn from `firstId` up, or the abort that stopped it. -/
+def seed? {α : Type} (t : TxnM RookeryDb RookeryError α) (db : RookeryDb := RookeryDb.empty)
+    (firstId : Nat := 0) : Except RookeryError RookeryDb :=
+  (t.run {} (fun i => Int64.ofNat i) firstId db).map (·.2.1)
+
+/-- `seed?`'s database, or `db` as it was when `t` aborts. A fixture built with it has a test
+that it committed (`RouterTests.fixtures`), so an abort fails the run. -/
 def seed {α : Type} (t : TxnM RookeryDb RookeryError α) (db : RookeryDb := RookeryDb.empty)
     (firstId : Nat := 0) : RookeryDb :=
-  match t.run {} (fun i => Int64.ofNat i) firstId db with
-  | .ok (_, d, _) => d
-  | .error _ => panic! "a fixture's transaction aborted"
+  (seed? t db firstId).toOption.getD db
 
 /-- Whether every remembered API change is its member's last. -/
 def lastKey (db : RookeryDb) : Bool :=
@@ -103,14 +106,11 @@ def tokenOf (name : Name) (generation : Int64) (at_s : Nat := 0) : String :=
 def jsonOf {α : Type} [FromJson α] (resp : Http.Response) : Option α :=
   (String.fromUTF8? resp.body).bind Json.ofText?
 
-instance : Inhabited Seq := ⟨⟨0, by decide⟩⟩
-
-/-- The change number `n`. -/
-def seqOf (n : Nat) : Seq :=
-  if h : 0 ≤ Int64.ofNat n then ⟨_, h⟩ else panic! "a change number past Int64"
+/-- The change number `n`, a literal. -/
+def seqOf (n : Nat) (h : 0 ≤ Int64.ofNat n := by decide) : Seq := ⟨_, h⟩
 
 /-- A bot's post body numbered `seq`. -/
-def postBody (seq : Nat) (text : Body) : Json :=
-  toJson ({ seq := seqOf seq, text } : Web.PostBody)
+def postBody (seq : Seq) (text : Body) : Json :=
+  toJson ({ seq, text } : Web.PostBody)
 
 end Rookery.Check

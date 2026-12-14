@@ -38,9 +38,9 @@ def api {α β : Type} (port : UInt16) (route : Route α β) (a : α) (b : β) (
       (body.map fun _ => ("content-type", "application/json")).toList)
       ((body.map (·.compress)).getD "").toUTF8)
 
-/-- A bot's delete of post `id`, numbered `seq`. -/
-def deleteBody (seq id : Nat) : Json :=
-  toJson ({ seq := seqOf seq, id := seqOf id } : Web.DeleteBody)
+/-- A bot's delete of post `id`, numbered `seq`, when `id` is a post's number. -/
+def deleteBody (seq : Seq) (id : Nat) : Option Json :=
+  if h : 0 ≤ Int64.ofNat id then some (toJson ({ seq, id := ⟨_, h⟩ } : Web.DeleteBody)) else none
 
 /-- The number of the post an API call made. -/
 def postedId (r : Http.Response) : Option Nat :=
@@ -363,8 +363,8 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
     | _ => stolenSub.status == 403 || stolenSub.status == 401
   let (subOk, events) ← watchLive bob watchToken do
     if (← posted.get).isNone then
-      let beep ← api port Web.Routes.post () () token (postBody 1 ⟨"beep", rfl⟩)
-      let retried ← api port Web.Routes.post () () token (postBody 1 ⟨"beep", rfl⟩)
+      let beep ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
+      let retried ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
       posted.set (some (beep, retried))
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
   let c := (postedId beep).getD 0
@@ -375,16 +375,16 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let deleted ← send ann Web.Routes.delete [("id", toString a)]
   let bobAfterDelete ← home bob
   let annProfile ← api port Web.Routes.profile ⟨"ann", by decide⟩ none token
-  let notHers ← api port Web.Routes.delete () () token (deleteBody 2 b)
+  let notHers ← api port Web.Routes.delete () () token (deleteBody (seqOf 2) b)
   let annStill ← home bob
-  let more ← api port Web.Routes.post () () token (postBody 3 ⟨"boop", rfl⟩)
+  let more ← api port Web.Routes.post () () token (postBody (seqOf 3) ⟨"boop", rfl⟩)
   let d := (postedId more).getD 0
   let rows₃ := postsOf (← api port Web.Routes.timeline () none token)
   -- Every post the test made, with the time it was stamped, to order them as the query does.
   let known := rows₂ ++ rows₃.filter (!rows₂.contains ·)
-  let limited ← api port Web.Routes.post () () token (postBody 4 ⟨"one too many", rfl⟩)
-  let reused ← api port Web.Routes.post () () token (postBody 4 ⟨"another", rfl⟩)
-  let stale ← api port Web.Routes.post () () token (postBody 2 ⟨"old", rfl⟩)
+  let limited ← api port Web.Routes.post () () token (postBody (seqOf 4) ⟨"one too many", rfl⟩)
+  let reused ← api port Web.Routes.post () () token (postBody (seqOf 4) ⟨"another", rfl⟩)
+  let stale ← api port Web.Routes.post () () token (postBody (seqOf 2) ⟨"old", rfl⟩)
   let forged ← api port Web.Routes.timeline () none (String.ofList (token.toList.set 0
     (if token.front == 'f' then 'e' else 'f')))
   let noToken ← ann.post (at_ Web.Routes.post) [("body", "no form token")]
@@ -412,7 +412,7 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   let secondHash ← storedHash pg "ann"
   let annStillOut ← (kept.at port).once .get (at_ Web.Routes.home) [] [] []
   let taken ← (← browser port).post (at_ Web.Routes.signUp) [("name", "ann"), ("password", "another one")]
-  let retriedAgain ← api port Web.Routes.post () () token (postBody 1 ⟨"beep", rfl⟩)
+  let retriedAgain ← api port Web.Routes.post () () token (postBody (seqOf 1) ⟨"beep", rfl⟩)
   stop again
   -- Lockout of 2 seconds: 5 wrong passwords lock, right password refused (429), then lifts.
   let some (locking, port, _) ← startPg pg (mem_kib := 2000) (lockout_s := 2)

@@ -30,6 +30,17 @@ def annPage {α β : Type} (route : Route α β) (a : α) (b : β) (flash : Opti
       if k == "cookie" then (k, v ++ "; " ++ settings.flash.cookie ++ "=" ++ f) else (k, v) }
   | none => r
 
+/-- Every fixture's transactions commit, so no test runs on a database its fixture failed to
+make. -/
+def fixtures : List (String × Bool) :=
+  [ ("fixtures: the seeded databases commit",
+      (seed? (signUpTxn config "ann" stored false)).toOption.isSome
+        && (seed? (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 7 "ann" 1000)
+          (seed (signUpTxn config "ann" stored false))).toOption.isSome
+        && (seed? (signUpTxn config "bob" stored false) seededDb).toOption.isSome
+        && (seed? (newTokenTxn config 1000 "ann" 7) seededDb).toOption.isSome
+        && (seed? (signUpTxn config "ann" storedOther false)).toOption.isSome) ]
+
 def migrations : List (String × Bool) :=
   [ ("migrations: 0001 builds RookeryDb.schema, on PostgreSQL and SQLite",
       Rookery.migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
@@ -113,12 +124,12 @@ def signUpToApi : List (String × Bool) :=
       Http.cookieHeader [(settings.sessionCookie, bobCookie.getD ""),
         (settings.flash.cookie, (flashOf made).getD "")])]))
     let token := ((Lanes.Testing.between (some shown) "Authorization: Bearer " "<").getD "")
-    let p1 ← fetch (apiCall Routes.post () () token (postBody 1 ⟨"first", rfl⟩))
-    let retry ← fetch (apiCall Routes.post () () token (postBody 1 ⟨"first", rfl⟩))
-    let reused ← fetch (apiCall Routes.post () () token (postBody 1 ⟨"diff", rfl⟩))
+    let p1 ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
+    let retry ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
+    let reused ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"diff", rfl⟩))
     let db₁ ← peek (·.db)
-    let p2 ← fetch (apiCall Routes.post () () token (postBody 2 ⟨"second", rfl⟩))
-    let stale ← fetch (apiCall Routes.post () () token (postBody 1 ⟨"old", rfl⟩))
+    let p2 ← fetch (apiCall Routes.post () () token (postBody (seqOf 2) ⟨"second", rfl⟩))
+    let stale ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"old", rfl⟩))
     let page1 ← fetch (apiCall Routes.timeline () none token)
     let feed1 : Option FeedPage := jsonOf page1
     let page2 ← fetch (apiCall Routes.timeline () (feed1.bind (·.next_cursor)) token)
@@ -158,7 +169,7 @@ def refusals : List (String × Bool) :=
     (formPost Routes.post [("body", "hello"), ("csrf", csrfOf ann 8)] annCookie)
   let (lbCross, cross) := lb.send
     (formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (headers := [("origin", "https://evil.example")]))
-  let hello := postBody 4 ⟨"hello", rfl⟩
+  let hello := postBody (seqOf 4) ⟨"hello", rfl⟩
   let (_, apiCookie) := lb.send (apiCall Routes.post () () (cookieOf ann 7) hello)
   let (_, apiNoSeq) := lb.send (apiCall Routes.post () () (tokenOf ann 1) (Json.mkObj [("text", "hello")]))
   let (_, methodNotAllowed) := lb.send { request Routes.post () () with method := .delete }
@@ -257,7 +268,7 @@ def passwords : List (String × Bool) :=
         && check settings salt salt_size "longenough" (some storedOther) == .right storedOther (some stored)) ]
 
 def tests : List (String × Bool) :=
-  migrations ++ posting ++ olderPages ++ expiry ++ signUpToApi ++ refusals ++ profiles
+  fixtures ++ migrations ++ posting ++ olderPages ++ expiry ++ signUpToApi ++ refusals ++ profiles
     ++ loggingOut ++ passwords
 
 end Rookery.Check.RouterTests
