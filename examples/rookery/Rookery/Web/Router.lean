@@ -233,7 +233,7 @@ def logIn (r : BrowserIn Unit Unit .optional) :
 /-- An abort of a member's command, on a page. -/
 def errorPage {Cmd' : Type → Type} {C A : Type} (me : AuthenticatedAs BrowserUser) (why : Refusal) :
     HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response :=
-  return page (ErrorPage (some (viewer me)) why.text) why.status
+  return page (ErrorPage (some (viewer me)) why.text) why.browserStatus
 
 /-- Log out of this session: its row is closed, so its cookie lets no one in on any route. -/
 def logOut (r : BrowserIn Unit Unit .required) :
@@ -251,8 +251,13 @@ def newToken (r : BrowserIn Unit Unit .required) :
     | some generation =>
       match apiToken r.env { generation, name := r.me.user.name } r.arrived_s with
       | some token =>
-        return withFlash r s!"Authorization: Bearer {token}"
-          (Response.redirectFor r.request Routes.home ())
+        let notice := s!"Authorization: Bearer {token}"
+        -- The token is shown once and the ones before it are ended, so a notice too long for its
+        -- cookie is shown on a page of its own rather than dropped.
+        match Flash.set r.env.keys r.env.flash r.arrived_s notice
+            (Response.redirectFor r.request Routes.home ()) with
+        | some to => return to
+        | none => return page (NoticePage (some (viewer r.me)) notice)
       | none => HandlerM.fail .failed
     | none => return sessionGone r.request r.env
 

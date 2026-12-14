@@ -122,8 +122,8 @@ abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr :=
 def portOf (line : String) : Option UInt16 :=
   ((line.trimAscii.toString.splitOn ":").getLast?.bind String.toNat?).map (·.toUInt16)
 
-/-- The built binary, and an empty directory to run it in: a test's server reads its environment
-from the test alone, never from a `.env` beside the tests. -/
+/-- The built binary, and an empty directory of its own to run it in, which holds no `.env`: a
+test's server reads its environment from the test alone. -/
 def binary : IO (String × System.FilePath) :=
   return ((← IO.FS.realPath ".lake/build/bin/rookery").toString, ← IO.FS.createTempDir)
 

@@ -228,6 +228,12 @@ def ErrorPage (viewer : Option Viewer) (why : String) : Html :=
     <Sidebar viewer={viewer}/>,
     <main><p class="error" role="alert">{why}</p></main>]
 
+/-- A page that says `text` once, for a notice too long for its cookie (`Flash`). -/
+def NoticePage (viewer : Option Viewer) (text : String) : Html :=
+  Layout "Done" [
+    <Sidebar viewer={viewer}/>,
+    <main>{Notice (some text)}</main>]
+
 /-- A page as a response. Every page shows what one browser may see, a form token at least, so
 no cache keeps it; the router's policy adds the other security headers. -/
 def page (html : Html) (status : Nat := 200) : Http.Response :=

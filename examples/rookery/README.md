@@ -54,6 +54,11 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/timeline
 ```
 
+A change is answered with its reply as JSON (`ActReply`): `201` and `{"posted":{"post":5}}` for a
+post, `200` and `"deleted"`, `"followed"` or `"unfollowed"`; one not done is answered with its
+status and `{"error": "…", "status": …}` (`429` at the rate limit, `404` for no such post or account, `422` past
+the follow limit). A read answers a page of posts and where the next starts (`FeedPage`).
+
 `seq` is a number the bot increases with each change it asks for (a clock in milliseconds will
 do); the same change with the same `seq` again is answered as the first time and changes
 nothing (`IdempotencyKeys.once`), another change with that `seq` is refused (`422`), and an older `seq`
