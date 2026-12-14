@@ -37,15 +37,15 @@ Read once at start by `setup`, from the process's environment and `.env`, where 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SHELF_SESSION_KEY` | required | Signing key for session cookies and CSRF tokens: at least 32 bytes of text |
-| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text |
+| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text, not the same as `SHELF_SESSION_KEY` (`Environment.distinct`) |
 | `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
 | `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
 | `AWS_ACCESS_KEY_ID` | `dev` | S3 access key ID |
 | `AWS_SECRET_ACCESS_KEY` | required | S3 secret access key |
 | `LANES_ORIGIN` | `http://<host>:<port>` as served | Public origin: OAuth redirect URLs, same-origin checks, and `Secure` cookies when `https:` (`Setup.boot`, `App.publicOrigin`) |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
 
 ## What is proved and checked
 

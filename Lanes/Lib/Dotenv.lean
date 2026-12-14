@@ -261,11 +261,13 @@ def wrap (width : Nat) (text : String) : List String :=
     else (lines ++ [cur], w)) (([] : List String), "")
   if last.isEmpty then lines else lines ++ [last]
 
-/-- One variable of `exampleFile`: its doc text and marks as comments, then its line. A required
+/-- One variable of `exampleFile`: its doc text, the rules its value keeps, and marks as comments, then its line. A required
 variable's line is set and empty, as unset, for the operator to fill; another's is a comment
 with its default, which holds while it is unset. -/
 def entry (v : Var) : List String :=
-  let comments := ((v.doc.splitOn "\n").flatMap (wrap 96) ++ [marks v]).filter (!·.isEmpty)
+  let rules := v.rules.map fun r => s!"{r.capitalize}."
+  let comments := ((v.doc.splitOn "\n").flatMap (wrap 96) ++ rules.flatMap (wrap 96) ++ [marks v]).filter
+    (!·.isEmpty)
   let set := match v.required, v.default with
     | true, _ => line v.name ""
     | false, some d => "# " ++ line v.name d

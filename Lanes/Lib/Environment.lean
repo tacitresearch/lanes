@@ -27,6 +27,13 @@ of several configurations by giving each its `Vars`; `describe` lists what it as
 variable's text and default, for a deploy's documentation or `--help`. `Environment.load`
 (`Lanes/Runtime/IO/Environment.lean`) runs a reader on the process's environment.
 
+What a value must be beyond its type is said, not hand-checked: a `Rule` on `get`, `need`, `opt`
+or `field` (`Rule.atLeast`, `Rule.within`) refuses a value or a default that breaks it
+(`get_rules`); `Value.refine` makes a type of an `ofString?`; `distinct` refuses two secrets of the
+same bytes without showing them (`distinct_problems`, `clashes_eq_nil`); `pairOrNeither` reads two
+variables set together or not at all (`pairOrNeither_ok`). Each rule is listed by `describe` with
+its variable (`Reader.says`), so `.env.example` says it.
+
 A problem found with a stand-in value in hand may be followed by others that the stand-in
 caused, where a later variable is read only because of an earlier one's value.
 -/
@@ -54,6 +61,9 @@ structure Var where
   default : Option String := none
   required : Bool := false
   secret : Bool := false
+  /-- What a value must be beyond its type, as `.env.example` says it: "at least 1", "differs
+  from KEY". -/
+  rules : List String := []
   deriving DecidableEq, Repr
 
 /-- Why a variable could not be read. A secret's value, and what its parser said of it, are
@@ -87,6 +97,9 @@ inductive Reader (α : Type) where
   | pure (a : α)
   | ask (v : Var) (k : Option String → Reader α)
   | problem (p : Problem) (next : Reader α)
+  /-- A rule `name`'s value must keep, said for `describe`: a check across variables
+  (`distinct`, `pairOrNeither`) says it of each variable it reads. -/
+  | says (name rule : String) (next : Reader α)
 
 namespace Reader
 
@@ -96,6 +109,7 @@ def bind : Reader α → (α → Reader β) → Reader β
   | .pure a, f => f a
   | .ask v k, f => .ask v fun s => (k s).bind f
   | .problem p next, f => .problem p (next.bind f)
+  | .says name rule next, f => .says name rule (next.bind f)
 
 instance : Monad Reader where
   pure := .pure
@@ -107,22 +121,28 @@ private structure Raw (α : Type) where
   value : α
   problems : List Problem
   asked : List Var
+  said : List (String × String)
 
 private def rawIn {m : Type → Type} [Monad m] (get : String → m (Option String)) :
     Reader α → m (Raw α)
-  | .pure a => return { value := a, problems := [], asked := [] }
+  | .pure a => return { value := a, problems := [], asked := [], said := [] }
   | .ask v k => do
     let r ← rawIn get (k (← get v.name))
     return { r with asked := v :: r.asked }
   | .problem p next => do
     let r ← rawIn get next
     return { r with problems := p :: r.problems }
+  | .says name rule next => do
+    let r ← rawIn get next
+    return { r with said := (name, rule) :: r.said }
 
 /-- What a run gave: the value, or every problem in the order found, and every variable asked.
 There is no value beside a problem, so a stand-in the reader went on with is never given out. -/
 structure Result (α : Type) where
   outcome : Except (List Problem) α
   asked : List Var
+  /-- The rules said of variables (`Reader.says`), each with its variable's name. -/
+  said : List (String × String) := []
 
 /-- The problems of a run: none when it gave a value. -/
 def Result.problems (res : Result α) : List Problem :=
@@ -132,7 +152,8 @@ def Result.problems (res : Result α) : List Problem :=
 
 private def Raw.seal (raw : Raw α) : Result α :=
   { outcome := if raw.problems.isEmpty then .ok raw.value else .error raw.problems
-    asked := raw.asked }
+    asked := raw.asked
+    said := raw.said }
 
 /-- Run with the answers `get` gives, in any monad: `Id` for the model, `IO` for the process. -/
 @[no_expose] def runIn {m : Type → Type} [Monad m] (get : String → m (Option String))
@@ -148,9 +169,11 @@ end Reader
 def read {α : Type} (r : Reader α) (vars : Vars) : Except (List Problem) α :=
   (r.run vars).outcome
 
-/-- The variables `r` asks for when none is set: what a deploy may set. -/
+/-- The variables `r` asks for when none is set: what a deploy may set, each with the rules said
+of it. -/
 def describe {α : Type} (r : Reader α) : List Var :=
-  (r.run []).asked
+  let res := r.run []
+  res.asked.map fun v => { v with rules := v.rules ++ (res.said.filter (·.1 == v.name)).map (·.2) }
 
 /-- How a variable's text becomes a value, and a value its text, to show a default. -/
 class Value (α : Type) where
@@ -198,37 +221,74 @@ Mode := .oneOf [("dev", .dev), ("prod", .prod)]`. -/
     | none => .error s!"not one of {", ".intercalate (choices.map (·.1))}"
   text a := ((choices.find? (·.2 == a)).map (·.1)).getD ""
 
+/-- A type read by a function that refuses what is not one, such as an `ofString?`: `why` says what
+a value must be (`Value.refine Http.Slug.ofString? (·.text) "a path segment"`). -/
+@[instance_reducible] def Value.refine {α : Type} (parse : String → Option α) (text : α → String)
+    (why : String) : Value α where
+  parse s := match parse s with
+    | some a => .ok a
+    | none => .error s!"not {why}"
+  text := text
+
+/-- A rule a value must keep beyond its type: what it says, and whether a value keeps it. -/
+structure Rule (α : Type) where
+  says : String
+  holds : α → Bool
+
+/-- At least `n`. -/
+def Rule.atLeast (n : Nat) : Rule Nat := ⟨s!"at least {n}", (n ≤ ·)⟩
+
+/-- At most `n`. -/
+def Rule.atMost (n : Nat) : Rule Nat := ⟨s!"at most {n}", (· ≤ n)⟩
+
+/-- From `lo` to `hi`. -/
+def Rule.within (lo hi : Nat) : Rule Nat := ⟨s!"from {lo} to {hi}", fun n => lo ≤ n && n ≤ hi⟩
+
+/-- `parse` then each of `rules`: the first a value breaks refuses it. -/
+def Rule.parseWith {α : Type} (parse : String → Except String α) (rules : List (Rule α))
+    (s : String) : Except String α :=
+  match parse s with
+  | .error why => .error why
+  | .ok a => match rules.find? (!·.holds a) with
+    | some r => .error s!"not {r.says}"
+    | none => .ok a
+
 open Reader
 
 /-- Record a problem and go on. -/
 private def complain (name : String) (why : Why) : Reader Unit :=
   .problem { name, why } (.pure ())
 
-/-- The variable `v` parsed by `parse`, falling back to `v.default` when unset, or `none` when
-neither is present (emitting `.unset` when `v.required`) or the value is refused (a problem). A
-secret's refused value is a `hidden` problem. -/
-def field {α : Type} (v : Var) (parse : String → Except String α) : Reader (Option α) :=
-  .ask v fun val =>
+/-- The variable `v` parsed by `parse` and kept to `rules`, falling back to `v.default` when unset,
+or `none` when neither is present (emitting `.unset` when `v.required`) or the value is refused (a
+problem), a default as much as a value. A secret's refused value is a `hidden` problem. -/
+def field {α : Type} (v : Var) (parse : String → Except String α) (rules : List (Rule α) := []) :
+    Reader (Option α) :=
+  .ask { v with rules := v.rules ++ rules.map (·.says) } fun val =>
     match val.orElse fun _ => v.default with
     | none => if v.required then .problem { name := v.name, why := .unset } (.pure none) else .pure none
-    | some s => match parse s with
+    | some s => match Rule.parseWith parse rules s with
       | .ok a => .pure (some a)
       | .error why => .problem { name := v.name, why := if v.secret then .hidden else .invalid s why }
           (.pure none)
 
-/-- The variable `name` if it is set. -/
-def opt {α : Type} [Value α] (name : String) (doc : String := "") : Reader (Option α) :=
-  field { name, doc } Value.parse
+/-- The variable `name` if it is set, kept to `rules`. -/
+def opt {α : Type} [Value α] (name : String) (doc : String := "") (rules : List (Rule α) := []) :
+    Reader (Option α) :=
+  field { name, doc } Value.parse rules
 
-/-- The variable `name`, or `default` when it is unset. -/
-def get {α : Type} [Value α] (name : String) (default : α) (doc : String := "") : Reader α :=
-  return (← field { name, doc, default := some (Value.text default) } Value.parse).getD default
+/-- The variable `name`, or `default` when it is unset, kept to `rules` (`get_rules`). A default
+that breaks a rule is a problem at every start. -/
+def get {α : Type} [Value α] (name : String) (default : α) (doc : String := "")
+    (rules : List (Rule α) := []) : Reader α :=
+  return (← field { name, doc, default := some (Value.text default) } Value.parse rules).getD default
 
-/-- The variable `name`, which must be set. -/
-def need {α : Type} [Value α] [Inhabited α] (name : String) (doc : String := "") : Reader α :=
-  .ask { name, doc, required := true } fun
+/-- The variable `name`, which must be set, kept to `rules`. -/
+def need {α : Type} [Value α] [Inhabited α] (name : String) (doc : String := "")
+    (rules : List (Rule α) := []) : Reader α :=
+  .ask { name, doc, required := true, rules := rules.map (·.says) } fun
     | none => .problem { name, why := .unset } (.pure default)
-    | some s => match Value.parse s with
+    | some s => match Rule.parseWith Value.parse rules s with
       | .ok a => .pure a
       | .error why => .problem { name, why := .invalid s why } (.pure default)
 
@@ -242,8 +302,13 @@ def secret (name : String) (doc : String := "") : Reader Secret :=
     | none => .problem { name, why := .unset } (.pure default)
     | some s => .pure ⟨s⟩
 
-/-- A stand-in for secret bytes that could not be read, which no run gives out. -/
-private def noBytes : Secret.Bytes := ⟨⟨Array.replicate 32 0⟩, by decide⟩
+/-- A stand-in for the secret bytes `name` when they could not be read, which no run gives out: its
+name's bytes and then 32 zero bytes, so that two stand-ins are never the same bytes and
+`distinct` finds no clash between two secrets neither of which was read. -/
+private def noBytes (name : String) : Secret.Bytes :=
+  ⟨name.toUTF8 ++ ⟨Array.replicate 32 0⟩, by
+    simp only [ByteArray.size_append]
+    exact Nat.le_add_left _ _⟩
 
 /-- The secret bytes `name` if it is set: the UTF-8 bytes of the variable's text, which must be at
 least 32 bytes, as 32 characters of ASCII are. A text is as strong as it is random, so give 32
@@ -259,10 +324,10 @@ def secretBytes? (name : String) (doc : String := "") : Reader (Option Secret.By
 /-- The secret bytes `name`, which must be set, read as `secretBytes?` reads them. -/
 @[no_expose] def secretBytes (name : String) (doc : String := "") : Reader Secret.Bytes :=
   .ask { name, doc, required := true, secret := true } fun
-    | none => .problem { name, why := .unset } (.pure noBytes)
+    | none => .problem { name, why := .unset } (.pure (noBytes name))
     | some s =>
       if long : Hmac.Key.bytes_min ≤ s.toUTF8.size then .pure ⟨s.toUTF8, long⟩
-      else .problem { name, why := .short Hmac.Key.bytes_min } (.pure noBytes)
+      else .problem { name, why := .short Hmac.Key.bytes_min } (.pure (noBytes name))
 
 /-- The signing key `name` if it is set, read as `secretBytes?` reads it: at least 32 bytes of
 text. -/
@@ -272,6 +337,39 @@ def key? (name : String) (doc : String := "") : Reader (Option Hmac.Key) :=
 /-- The signing key `name`, which must be set, read as `secretBytes?` reads it. -/
 def key (name : String) (doc : String := "") : Reader Hmac.Key :=
   (secretBytes name doc).bind fun bytes => .pure (Hmac.Key.ofBytes bytes)
+
+/-- Each secret of `secrets` set to the same bytes as one before it, with the first such one's
+name: names only. -/
+def clashes (secrets : List (String × Option ByteArray)) : List (String × String) :=
+  secrets.zipIdx.filterMap fun ((name, b), i) =>
+    if b.isSome then ((secrets.take i).find? (·.2 == b)).map (name, ·.1) else none
+
+/-- A problem for each of `clashes` and then `next`. -/
+def problemsOf {α : Type} (clashed : List (String × String)) (next : Reader α) : Reader α :=
+  clashed.foldr (fun (name, first) next =>
+    .problem { name, why := .refused s!"the same as {first}: they must differ" } next) next
+
+/-- Each of `secrets` set to the same bytes as one before it is a problem with its name, which
+says which it repeats and never the bytes (`distinct_problems`); so a run of it with no problem
+has every two set differ (`clashes_eq_nil`). Each says it differs from the others, for
+`describe`. -/
+def distinct (secrets : List (String × Option ByteArray)) : Reader Unit :=
+  let names := secrets.map (·.1)
+  names.foldr (fun name next =>
+    .says name s!"differs from {", ".intercalate (names.filter (· != name))}" next)
+    (problemsOf (clashes secrets) (.pure ()))
+
+/-- The two variables read as `a` and `b`: both when both are set, none when neither is, and a
+problem with the one unset when only one is (`pairOrNeither_ok`), naming no value. Each says it
+is set with the other, for `describe`. -/
+def pairOrNeither {α β : Type} (a : String × Option α) (b : String × Option β) :
+    Reader (Option (α × β)) :=
+  .says a.1 s!"set with {b.1}, or neither" <| .says b.1 s!"set with {a.1}, or neither" <|
+    match a.2, b.2 with
+    | some x, some y => .pure (some (x, y))
+    | none, none => .pure none
+    | some _, none => .problem { name := b.1, why := .refused s!"set with {a.1}, or neither" } (.pure none)
+    | none, some _ => .problem { name := a.1, why := .refused s!"set with {b.1}, or neither" } (.pure none)
 
 /-- A problem with `name` unless `ok`: a check across values already read. -/
 @[no_expose] def check (ok : Bool) (name why : String) : Reader Unit :=
@@ -300,15 +398,21 @@ private theorem raw_problem (vars : Vars) (p : Problem) (next : Reader α) :
     raw vars (.problem p next) =
       { raw vars next with problems := p :: (raw vars next).problems } := rfl
 
+private theorem raw_says (vars : Vars) (name rule : String) (next : Reader α) :
+    raw vars (.says name rule next) =
+      { raw vars next with said := (name, rule) :: (raw vars next).said } := rfl
+
 private theorem raw_bind (vars : Vars) (r : Reader α) (f : α → Reader β) :
     raw vars (r.bind f) =
       let a := raw vars r
       let b := raw vars (f a.value)
-      { value := b.value, problems := a.problems ++ b.problems, asked := a.asked ++ b.asked } := by
+      { value := b.value, problems := a.problems ++ b.problems, asked := a.asked ++ b.asked
+        said := a.said ++ b.said } := by
   induction r with
   | pure a => rfl
   | ask v k ih => simp [bind, raw_ask, ih]
   | problem p next ih => simp [bind, raw_problem, ih]
+  | says name rule next ih => simp [bind, raw_says, ih]
 
 @[simp] theorem problems_ok (a : α) (asked : List Var) :
     ({ outcome := .ok a, asked } : Result α).problems = [] := rfl
@@ -317,7 +421,7 @@ private theorem raw_bind (vars : Vars) (r : Reader α) (f : α → Reader β) :
     ({ outcome := .error ps, asked } : Result α).problems = ps := rfl
 
 @[simp] theorem run_pure (vars : Vars) (a : α) :
-    (Reader.pure a).run vars = { outcome := .ok a, asked := [] } := by rw [run_eq]; rfl
+    (Reader.pure a).run vars = { outcome := .ok a, asked := [], said := [] } := by rw [run_eq]; rfl
 
 @[simp] theorem run_ask (vars : Vars) (v : Var) (k : Option String → Reader α) :
     (Reader.ask v k).run vars =
@@ -327,9 +431,14 @@ private theorem raw_bind (vars : Vars) (r : Reader α) (f : α → Reader β) :
 @[simp] theorem run_problem (vars : Vars) (p : Problem) (next : Reader α) :
     (Reader.problem p next).run vars =
       let r := next.run vars
-      { outcome := .error (p :: r.problems), asked := r.asked } := by
+      { outcome := .error (p :: r.problems), asked := r.asked, said := r.said } := by
   simp only [run_eq, raw_problem, seal_problems]
   rfl
+
+@[simp] theorem run_says (vars : Vars) (name rule : String) (next : Reader α) :
+    (Reader.says name rule next).run vars =
+      let r := next.run vars
+      { r with said := (name, rule) :: r.said } := by simp only [run_eq, raw_says]; rfl
 
 /-- A run has no problem exactly when it gives a value: there is no value beside a problem, and
 no failure without one. -/
@@ -373,6 +482,9 @@ theorem run_congr (r : Reader α) (vars vars' : Vars)
     rw [← hv, ih _ fun w hw => h w (.inr hw)]
   | problem p next ih =>
     simp only [run_problem] at h ⊢
+    rw [ih h]
+  | says name rule next ih =>
+    simp only [run_says] at h ⊢
     rw [ih h]
 
 end Reader
@@ -434,5 +546,120 @@ theorem key_problems (vars : Vars) (name doc : String) :
     (fun bytes => .pure (Hmac.Key.ofBytes bytes))
   rw [key, h] at hp
   exact secretBytes_problems vars name doc p (by simpa using hp)
+
+/-! ### Rules and checks across variables -/
+
+/-- A value `Rule.parseWith` gives keeps every rule. -/
+theorem Rule.parseWith_holds {α : Type} (parse : String → Except String α) (rules : List (Rule α))
+    (s : String) (a : α) (h : Rule.parseWith parse rules s = .ok a) : ∀ r ∈ rules, r.holds a = true := by
+  intro r hr
+  unfold Rule.parseWith at h
+  split at h
+  · cases h
+  · rename_i a' ha
+    split at h
+    · cases h
+    · rename_i hnone
+      cases h
+      have := List.find?_eq_none.mp hnone r hr
+      simpa using this
+
+/-- A value `field` reads keeps its rules. -/
+theorem field_rules {α : Type} (vars : Vars) (v : Var) (parse : String → Except String α)
+    (rules : List (Rule α)) (a : α) (h : ((field v parse rules).run vars).outcome = .ok (some a)) :
+    ∀ r ∈ rules, r.holds a = true := by
+  simp only [field, Reader.run_ask] at h
+  split at h
+  · split at h <;> simp at h
+  · rename_i s _
+    split at h
+    · rename_i a' ha
+      simp only [Reader.run_pure, Except.ok.injEq, Option.some.injEq] at h
+      subst h
+      exact Rule.parseWith_holds parse rules s a' ha
+    · simp at h
+
+/-- `field` with a default gives a value or a problem, never none. -/
+private theorem field_default_some {α : Type} (vars : Vars) (v : Var) (parse : String → Except String α)
+    (rules : List (Rule α)) (d : String) (hd : v.default = some d) :
+    ((field v parse rules).run vars).outcome ≠ .ok none := by
+  simp only [field, Reader.run_ask]
+  split
+  · rename_i h; simp [hd] at h
+  · split <;> simp
+
+/-- A value `get` reads, from the environment or its default, keeps its rules. -/
+theorem get_rules {α : Type} [Value α] (vars : Vars) (name : String) (default : α) (doc : String)
+    (rules : List (Rule α)) (a : α) (h : ((get name default doc rules).run vars).outcome = .ok a) :
+    ∀ r ∈ rules, r.holds a = true := by
+  let fr := field (α := α) { name, doc, default := some (Value.text default) } Value.parse rules
+  obtain ⟨x, hx, hp, -, ho⟩ := Reader.run_bind vars fr (fun o => .pure (o.getD default))
+  have hb : ((fr.bind fun o => .pure (o.getD default)).run vars).outcome = .ok a := h
+  have hnil : (fr.run vars).problems = [] := by
+    have : ((fr.bind fun o => .pure (o.getD default)).run vars).problems = [] :=
+      (Reader.problems_eq_nil_iff _ _).mpr ⟨a, hb⟩
+    rw [hp] at this
+    exact List.append_eq_nil_iff.mp this |>.1
+  obtain ⟨y, hy⟩ := (Reader.problems_eq_nil_iff _ _).mp hnil
+  have hxy := hx y hy
+  subst hxy
+  rw [ho hnil] at hb
+  simp only [Reader.run_pure, Except.ok.injEq] at hb
+  cases x with
+  | none => exact absurd hy (field_default_some vars _ Value.parse rules _ rfl)
+  | some y => simp at hb; subst hb; exact field_rules vars _ Value.parse rules y hy
+
+private theorem problemsOf_run {α : Type} (vars : Vars) (clashed : List (String × String))
+    (next : Reader α) :
+    ((problemsOf clashed next).run vars).problems = clashed.map (fun (name, first) =>
+      { name, why := .refused s!"the same as {first}: they must differ" }) ++ (next.run vars).problems := by
+  induction clashed with
+  | nil => rfl
+  | cons c cs ih =>
+    simp only [problemsOf, List.foldr_cons, Reader.run_problem, List.map_cons, List.cons_append] at ih ⊢
+    unfold Result.problems at ih ⊢
+    simp only [List.cons.injEq, true_and]
+    exact ih
+
+private theorem says_problems {α : Type} (vars : Vars) (names : List String) (rule : String → String)
+    (next : Reader α) :
+    ((names.foldr (fun name next => .says name (rule name) next) next).run vars).problems =
+      (next.run vars).problems := by
+  induction names with
+  | nil => rfl
+  | cons n ns ih => simp only [List.foldr_cons, Reader.run_says]; exact ih
+
+/-- `distinct`'s problems are its `clashes`, each named by the secret that repeats another, and
+saying which: no bytes. -/
+theorem distinct_problems (vars : Vars) (secrets : List (String × Option ByteArray)) :
+    ((distinct secrets).run vars).problems = (clashes secrets).map (fun (name, first) =>
+      { name, why := .refused s!"the same as {first}: they must differ" }) := by
+  unfold distinct
+  rw [says_problems vars _ (fun name => s!"differs from {", ".intercalate
+    ((secrets.map (·.1)).filter (· != name))}"), problemsOf_run]
+  simp
+
+/-- With no `clashes`, every two secrets set differ: a run of `distinct` with no problem
+(`distinct_problems`) has read no two the same. -/
+theorem clashes_eq_nil (secrets : List (String × Option ByteArray)) (h : clashes secrets = [])
+    (i j : Nat) (hij : i < j) (hj : j < secrets.length) (hset : secrets[j].2.isSome = true) :
+    (secrets[i].2 == secrets[j].2) = false := by
+  unfold clashes at h
+  have hmem : (secrets[j], j) ∈ secrets.zipIdx := List.mk_mem_zipIdx_iff_getElem?.mpr (by simp [hj])
+  have hnone := List.filterMap_eq_nil_iff.mp h _ hmem
+  simp only [hset, ite_true, Option.map_eq_none_iff, List.find?_eq_none] at hnone
+  have hi : secrets[i] ∈ secrets.take j :=
+    List.mem_iff_getElem.mpr ⟨i, by simp; omega, by simp⟩
+  simpa using hnone _ hi
+
+/-- `pairOrNeither` gives no problem exactly when both or neither are set, and then both when
+both are. -/
+theorem pairOrNeither_ok {α β : Type} (vars : Vars) (a : String × Option α) (b : String × Option β) :
+    (((pairOrNeither a b).run vars).problems = [] ↔ a.2.isSome = b.2.isSome)
+      ∧ ∀ x y, ((pairOrNeither a b).run vars).outcome = .ok (some (x, y)) →
+        a.2 = some x ∧ b.2 = some y := by
+  obtain ⟨na, oa⟩ := a
+  obtain ⟨nb, ob⟩ := b
+  cases oa <;> cases ob <;> simp [pairOrNeither, Reader.run_says, Result.problems]
 
 end Lanes.Environment

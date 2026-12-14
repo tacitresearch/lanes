@@ -36,8 +36,7 @@ def config : Reader Config := do
   let host ← get "APP_HOST" "127.0.0.1" (doc := "The address to listen on.")
   let port ← need "APP_PORT"
   let password ← secret "APP_DB_PASSWORD"
-  let limit ← get "APP_LIMIT" 3
-  check (0 < limit && limit ≤ 10) "APP_LIMIT" "must be from 1 to 10"
+  let limit ← get "APP_LIMIT" 3 (rules := [.within 1 10])
   let mode ← get "APP_MODE" Mode.dev
   return { host, port, password, limit, mode }
 
@@ -152,13 +151,81 @@ def tests : List (String × Bool) :=
         && (((key "APP_KEY").run [("APP_KEY", key32)]).outcome matches .ok _)
         && ((key "APP_KEY").run [("APP_KEY", key32)]).problems == []) ]
 
-/-! ## Dotenv files -/
+/-! ## Rules and checks across variables -/
 
 instance {ε α : Type} [BEq ε] [BEq α] : BEq (Except ε α) where
   beq
     | .ok a, .ok b => a == b
     | .error a, .error b => a == b
     | _, _ => false
+
+structure Slugish where
+  text : String
+  deriving BEq
+
+instance : Value Slugish :=
+  .refine (fun s => if s.all (fun c => c.isLower || c == '-') && !s.isEmpty then some ⟨s⟩ else none)
+    (·.text) "a slug: lowercase letters and -"
+
+def ruleTests : List (String × Bool) :=
+  let lock := get "LOCK_S" 300 (rules := [.atLeast 1])
+  let mem := need (α := Nat) "MEM" (rules := [.within 8 64])
+  let bytes (t : String) : Option ByteArray := some t.toUTF8
+  let pair (a b : Option String) := (pairOrNeither ("ID", a) ("SECRET", b)).run []
+  [ ("rules: a value at the bound is read and one past it is refused, saying the rule",
+      read lock [("LOCK_S", "1")] == .ok 1
+        && (match read lock [("LOCK_S", "0")] with
+          | .error ps => ps.map (·.render) == ["LOCK_S=\"0\": not at least 1"]
+          | .ok _ => false)
+        && read mem [("MEM", "8")] == .ok 8 && read mem [("MEM", "64")] == .ok 64
+        && (read mem [("MEM", "7")]).toOption.isNone && (read mem [("MEM", "65")]).toOption.isNone),
+    ("rules: a default that breaks a rule is a problem at every start",
+      (read (get "N" 0 (rules := [.atLeast 1])) []).toOption.isNone),
+    ("rules: a secret that breaks a rule is refused without its value",
+      match read (field { name := "K", secret := true } (fun s => .ok s.length)
+          [⟨"at least 40", (40 ≤ ·)⟩]) [("K", "hunter2")] with
+      | .error ps => ps == [{ name := "K", why := .hidden }]
+      | .ok _ => false),
+    ("rules: a refined type refuses what its parser refuses, saying what it must be",
+      read (opt (α := Slugish) "SLUG") [("SLUG", "a-b")] == .ok (some ⟨"a-b"⟩)
+        && (match read (opt (α := Slugish) "SLUG") [("SLUG", "A b")] with
+          | .error ps => ps.map (·.render) == ["SLUG=\"A b\": not a slug: lowercase letters and -"]
+          | .ok _ => false)),
+    ("distinct: two secrets of the same bytes are a problem naming both and showing neither",
+      match ((distinct [("A", bytes "hunter2"), ("B", bytes "hunter2")]).run []).problems with
+      | [p] => p.name == "B" && p.render == "B: the same as A: they must differ" && !p.render.contains "hunter2"
+      | _ => false),
+    ("distinct: secrets that differ, or are unset, are no problem; a third repeating the first is",
+      ((distinct [("A", bytes "x"), ("B", bytes "y"), ("C", none), ("D", none)]).run []).problems == []
+        && (((distinct [("A", bytes "x"), ("B", bytes "y"), ("C", bytes "x")]).run []).problems.map (·.name))
+          == ["C"]),
+    ("distinct: two required keys unset, or too short, are those problems alone, not a clash",
+      let two : Reader Unit := do
+        let a ← key "A_KEY"
+        let b ← key "B_KEY"
+        distinct [("A_KEY", some a.bytes), ("B_KEY", some b.bytes)]
+      ((two.run []).problems.map (·.name)) == ["A_KEY", "B_KEY"]
+        && ((two.run [("A_KEY", "short"), ("B_KEY", "short")]).problems
+          == [{ name := "A_KEY", why := .short 32 }, { name := "B_KEY", why := .short 32 }])),
+    ("pairOrNeither: both is the pair, neither is none, and one alone is a problem with the other",
+      (pair (some "i") (some "s")).outcome == .ok (some ("i", "s"))
+        && (pair none none).outcome == .ok none
+        && (pair (some "i") none).problems == [{ name := "SECRET", why := .refused "set with ID, or neither" }]
+        && (pair none (some "s")).problems == [{ name := "ID", why := .refused "set with SECRET, or neither" }]),
+    ("describe: each variable carries the rules said of it, and the example prints them",
+      let r : Reader Unit := do
+        let k ← key? "APP_KEY"
+        let p ← secretBytes? "APP_PEPPER"
+        let _ ← get "APP_N" 3 (rules := [.atLeast 1])
+        distinct [("APP_KEY", k.map (·.bytes)), ("APP_PEPPER", p.map (·.val))]
+      ((describe r).map (fun v => (v.name, v.rules))) ==
+          [("APP_KEY", ["differs from APP_PEPPER"]), ("APP_PEPPER", ["differs from APP_KEY"]),
+           ("APP_N", ["at least 1"])]
+        && (Dotenv.exampleFile "app" (describe r)).contains "# At least 1.\n# APP_N=3"
+        && (Dotenv.exampleFile "app" (describe r)).contains "# Differs from APP_PEPPER.\n") ]
+
+/-! ## Dotenv files -/
+
 
 open Dotenv in
 def parsed (text : String) (limits : Limits := {}) : Except Error Vars :=

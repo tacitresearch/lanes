@@ -63,8 +63,9 @@ def setup : Reader Setup := do
                      doc := "Argon2id memory for a password hash, in KiB." } costOfText
   let maxPerWindow ← field { name := "ROOKERY_POSTS_PER_WINDOW", default := some "10"
                              doc := "Posts an account may make in each minute." } postsOfText
-  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300
+  let lockout_s ← get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])
     (doc := "Seconds an account is locked after too many wrong passwords.")
+  distinct [("ROOKERY_KEY", key.map (·.bytes)), ("ROOKERY_PEPPER", pepper.map (·.val))]
   return { env := { base with origin := origin.orElse fun _ => base.origin }
            key, pepper
            cost := cost.getD { ops := 2, mem_kib := 19456 }
