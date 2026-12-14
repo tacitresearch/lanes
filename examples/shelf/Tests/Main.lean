@@ -130,7 +130,7 @@ def bootAt (origin : String) (s : Setup) : Bool :=
   let signIn := s.signIn origin
   (s.settings origin).origin == origin && !signIn.providers.isEmpty
     && signIn.providers.all (·.2.redirect == origin ++ Routes.callback.link ⟨"google", by decide⟩)
-    && signIn.secure == origin.startsWith "https:"
+    && signIn.secure == Http.Origin.isSecure origin
 
 def setupTests : List (String × Bool) :=
   match Environment.read setup (vars [("SHELF_MAX_FILES", "7")]) with

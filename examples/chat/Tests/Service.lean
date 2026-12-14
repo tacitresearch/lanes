@@ -20,7 +20,7 @@ inductive Ask where
 def testOrigin : String := "http://127.0.0.1:8080"
 
 /-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
-def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
+def liveTables : List String := ChatDb.schema.liveTables
 
 def Ask.request : Ask → Http.Request
   | .say text => Web.Routes.say.formRequest () () [("line", text)] [("origin", testOrigin)]
@@ -153,6 +153,12 @@ def told := room [.say "hi"] 1 1 {} { cuts := 1, restarts := 1, losses := 1, dro
 /-- A say and two windows, each on an instance of its own, one of which starts again. -/
 def across := room [.say "hi"] 2 2 {} { restarts := 1 }
 
+/-- A say and two windows of one client, which may hold one watch: one window's watch is over the
+client's share, and is sent again until there is room. -/
+def crowded :=
+  { room [.say "hi"] 2 1 {} {} with
+    machine := { watches_per_session_max := 1 }, client := fun _ => .session "one" }
+
 def liveResults : List Lanes.Testing.Result :=
   let search lv extra :=
     let report := Check.search (Service.Live.model lv) (promised lv ++ extra)
@@ -189,6 +195,13 @@ def liveResults : List Lanes.Testing.Result :=
   let (r₃, d₃) := search across
     [ .sometimes "a line said is shown by the windows of both instances" fun s =>
         shows s 0 "hi" 1 && shows s 1 "hi" 1 && s.faults.restarts == 0 ]
+  let (r₄, d₄) := search crowded
+    [ .always "the instance holds at most the client's share of watches" fun s =>
+        s.instances.all fun i => i.machine.watches.length ≤ 1,
+      .sometimes "a window's watch past the client's share waits for its pull as share" fun s =>
+        [0, 1].any fun w => !(waiting s w crowded).share.isEmpty,
+      .sometimes "the window whose watch is held shows the line, while the other's is over the share" fun s =>
+        [0, 1].any fun w => shows s w "hi" 1 && s.instances.any (·.machine.watches.length == 1) ]
   -- No drop: an announcement dropped is told only by a re-check, which no fair run owes.
   let fair := room [.say "hi"] 1 1 { crashes := 1, storeUnknowns := 1 } { cuts := 1, restarts := 1, losses := 1 }
   let live := Check.live (Service.Live.model fair) (Service.Live.fairness fair) [Service.Live.catchesUp fair 0]
@@ -200,6 +213,8 @@ def liveResults : List Lanes.Testing.Result :=
     .check "chat's live lines in the service model: with a stream cut, an instance started again, an announcement lost and one dropped"
       r₂ d₂,
     .check "chat's live lines in the service model: two windows on two instances" r₃ d₃,
+    .check "chat's live lines in the service model: two windows of one client, at its share of watches and one past it"
+      r₄ d₄,
     .live "chat's live lines: a window behind a commit is in time shown it, in every fair run" live
       (live.render (fun _ => "") reprStr),
     .ofBool .check "chat's live lines: an announcement dropped with no re-check starves the window"

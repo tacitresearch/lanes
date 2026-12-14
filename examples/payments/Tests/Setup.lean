@@ -21,8 +21,9 @@ def placeRequest (key : Option String) (order amount : Int64) : Request :=
     headers := ("content-type", "application/json") :: (key.map ("idempotency-key", ·)).toList
     body := (Json.mkObj [("order", toJson order), ("amount", toJson amount)]).compress.toUTF8 }
 
-/-- `GET /orders/<order>` (`Web.Routes.orderStatus`). -/
+/-- `GET /orders/<order>` (`Web.Routes.orderStatus`). The id is not checked, so a test can name
+one the route refuses: `Path.int64` prints it as the route's capture reads it. -/
 def statusRequest (order : Int64) : Request :=
-  { method := Web.Routes.orderStatus.method, path := Web.Routes.orderStatus.path.print order }
+  { method := Web.Routes.orderStatus.method, path := ("orders" /> Path.int64).print order }
 
 end Shop.Tests

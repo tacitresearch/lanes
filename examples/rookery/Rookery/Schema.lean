@@ -70,7 +70,4 @@ lanes_data schema RookeryDb where
   failures : (Auth.Rows.Failures.tableCodec {})
   sessions : sessionsTable
 
-def liveTables : List String :=
-  (RookeryDb.schema.filter (·.live)).map (·.name)
-
 end Rookery

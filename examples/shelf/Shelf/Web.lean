@@ -39,7 +39,7 @@ structure Settings where
   providers : List Http.Slug
 
 /-- Whether the origin is HTTPS, so that cookies are `Secure` and `__Host-`. -/
-def Settings.secure (s : Settings) : Bool := s.origin.startsWith "https:"
+def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
 namespace Routes
 

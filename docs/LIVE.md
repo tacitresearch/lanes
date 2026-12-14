@@ -99,7 +99,7 @@ def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Htt
 .read "home" Routes.home .anon fun r => home r.request
 
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
-let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
+let liveTables := AppDb.schema.liveTables
 let opts : Http.RouterOptions :=
   { live := { keys := [⟨1, key⟩] }  -- `key : Hmac.Key`, as `Environment.key` reads one
     announcements := some { listen := db.listen } }
@@ -108,7 +108,8 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 ```
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
-  `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
+  `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`
+  (`Db.Sql.Schema.liveTables`).
 - A page becomes live by calling `HandlerM.live request q k` (or `HandlerM.liveTotal`, for a
   query of `QueryM S Empty` that cannot abort, with no abort to match) in a read handler. It
   attaches the minted `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its
@@ -216,21 +217,56 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 
 | Event | Data | The client |
 | --- | --- | --- |
-| `watching` | the number of watches | refetches routes when reconnecting after a drop (skipped for freshly hydrated SSR routes) |
+| `watching` | the number of watches | fetches nothing: a route that changed while the stream was down is told `changed`; starts each route's share backoff over |
 | `changed` | the watch ids, separated by spaces | dispatches `lanes:changed` and refetches those routes (unless handled by HTMX/listener) |
 | `resync` | `all` | refetches every watched route |
 | `refused` | watch ids | refetches those routes and stops watching them until the page reloads |
+| `share` | watch ids | over the client's share of watches: keeps their tokens and sends them again, each route backing off from 500 ms to 30 s until a change or resync told for it, or a new stream |
 | `denied` | why | drops tokens, refetches routes, and re-subscribes |
 | `expired` | redirect URL or reason | closes stream, dispatches cancelable `lanes:expired`, and reloads/redirects |
-| `full`, `busy` | `conns_max`, `inbox_max` | retries subscription with exponential backoff |
+| `full`, `busy` | `conns_max`, `conns_per_session_max` or `conns_per_peer_max`; `inbox_max` or `handle` | retries subscription with exponential backoff |
 
 - A stream not pulled for `lease_ms` (30 s) expires and releases its watches. When a client
-  disconnects, `Shell.disconnect` detaches its socket immediately while keeping its POST handle
-  valid until explicit `close` or lease expiry.
+  disconnects, `Shell.disconnect` lets go of its stream at once, handle and all, and the live
+  machine is told it is gone, once (`Http.Live.StreamTable.claim`). An `upsert` or `remove` on
+  that handle is then answered `404`. On that, or on a stream that ends, `live.js` subscribes again
+  with the tokens its routes hold and fetches nothing: a watch whose token is older than a commit
+  that touched what it read is told `changed` at once (`Db.Live.missed`), so only the routes that
+  changed meanwhile are fetched again.
+- **Each client's share.** One client holds at most a share of the streams and watches on an
+  instance (`Db.Live.Config`), so no one client fills `conns_max` or `watches_max` and stops live
+  updates for everyone else (`Lanes.Db.Live.opened_of_room`, `Lanes.Db.Live.watch_of_room`). A
+  client is its session, where `Live.Options.sessionOf` finds one, held to
+  `conns_per_session_max` (16) streams and `watches_per_session_max` (256) watches; else the
+  address the request came from, read through the router's trusted proxies (`Router.proxy`, none by
+  default; an IPv6 address counts by its `/64`, an IPv4-mapped one as IPv4), held to the larger
+  `conns_per_peer_max` (64) and `watches_per_peer_max` (1024), since clients behind one NAT share
+  an address. A request that says it was passed on (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`
+  or `Via`) by a peer the router does not list is counted by that peer's own address: the
+  forwarding headers are not believed, so a client cannot escape its share by sending them. Behind
+  a proxy or CDN left out of `Router.proxy`, every client so shares the proxy's address and one
+  share; the server warns once, naming `TrustedProxyConfig.trustedCidrs` (`Router.proxy`), and
+  warns once more when a stream counted by its peer's own address, the peer on the host or a
+  private network, is refused at `conns_per_peer_max`: a proxy there that sends no
+  `X-Forwarded-For` has every client share its address. A listed proxy must set the header,
+  appending the address it was reached from: one that passes on the client's own lets the client
+  choose its address (`docs/DEPLOY.md`). Only a request with no known address is of no known client
+  (`Db.Live.Client.unknown`), which only `conns_max` and `watches_max` hold.
+- One past a share: a `create` is answered `429` with
+  `{"code":"limit","message":"conns_per_session_max"}` (or `conns_per_peer_max`), a stream opened
+  from the cookie ends with `full` naming the limit (`Db.Live.Limit`), and a watch past the
+  client's watch share is answered `share`. The client backs off and tries again, and is let in
+  when one of its own streams or watches ends. A new stream is refused rather than the client's
+  oldest dropped, so clients that share an address cannot take each other's streams. A client's
+  streams are counted until the live machine is told they are gone
+  (`StreamTable.accounted`), so the machine never refuses a stream the server let in.
+  `TRUST.md` has what is left: shares are per instance, and a crowd of clients still fills the
+  instance.
 - What waits for a pull is kept once per kind and per route, and a pull sends one event: a
-  connection refused ends the rest, `resync` covers what changed, and a refusal covers the
-  changes of the routes it names. What a pull does not send waits for the next
-  (`Lanes.Http.Live.next_changed`, `Lanes.Http.Live.next_refused`).
+  connection refused ends the rest, `resync` covers what changed, and a refusal covers the changes
+  of the routes it names, which it stops; a `share` stops nothing, so their changes wait for the
+  next pull. What a pull does not send waits for the next
+  (`Lanes.Http.Live.next_changed`, `Lanes.Http.Live.next_refused`, `Lanes.Http.Live.next_share`).
 - **HTTP/1.1 connection limit:** Lanes serves HTTP/1.1 only, and each open browser tab with live
   routes holds one `EventSource` SSE connection. Browsers limit HTTP/1.1 connections per origin to
   6, so opening 6 tabs directly against a Lanes server starves regular fetches and navigations in
@@ -244,8 +280,7 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 response it takes, and fetches again when told. `lanesLive.unwatch(url)` stops and sends a
 `remove` update to the active subscription handle without reconnecting the SSE stream. Passing
 `initial` (`{ token, version }`) hydrates a server-rendered snapshot already on screen: the client
-subscribes immediately without an initial fetch and skips the first `watching` refetch for that
-route (subsequent reconnects still refetch).
+subscribes immediately without an initial fetch, and a reconnect fetches nothing either.
 
 - It never takes a response whose version is older than the one it shows (`Version.atLeast`).
 - When a response says `lanes-rewatch: 1`, it sends an in-place `upsert` to `POST /_lanes/live`

@@ -28,7 +28,7 @@ instance : Environment.Value Stripe.Name :=
 
 open Environment in
 def setup : Environment.Reader Setup := do
-  let env ← App.envReader
+  let env ← App.envReader .store
   let key ← secret "STRIPE_SECRET_KEY"
     (doc := "The Stripe account's secret key, sk_test_… or sk_live_….")
   let webhookSecret ← secret "STRIPE_WEBHOOK_SECRET"

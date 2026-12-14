@@ -24,7 +24,7 @@ def config : Config := { maxFiles := ⟨1, by decide⟩, length := ⟨1, 1024, b
 sign in by cookie or with the test kit's fake provider. -/
 def testSetup : Setup :=
   { env := { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000
-             database := none, liveKey := none }
+             database := none, liveKey := none, uses := .store }
     config
     sessionKey := .of "the key of the test, thirty-two bytes or more of it".toUTF8
     oauthKey := .of "shelf-test-oauth-key, thirty-two bytes or more of it".toUTF8

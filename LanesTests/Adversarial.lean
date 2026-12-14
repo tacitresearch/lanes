@@ -48,7 +48,7 @@ private def liveWatch10kTest : Bool := Id.run do
   let watches : List Db.Live.Watch :=
     (List.range 10000).map fun i => { conn := i, query := i, reads := [], dirty := false }
   let s0 : Db.Live.State :=
-    { conns := List.range 10000, watches, heardSince := some (Version.ofCount 0), lost := false }
+    { conns := (List.range 10000).map fun i => ⟨i, .session (toString i)⟩, watches, heardSince := some (Version.ofCount 0), lost := false }
   let (s1, out1) := Db.Live.step cfg fp s0 (.lost (Version.ofCount 1))
   let (s2, out2) := Db.Live.step cfg fp s1 .tick
   out1.isEmpty && s1.lost && !s2.lost && out2.length == 10000 && s2.watches.length == 10000

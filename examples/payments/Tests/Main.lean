@@ -89,7 +89,9 @@ def webTests : List (String × Bool) :=
       mismatch.status == 409),
     ("payments web: an order without a key, of a negative id, for nothing or for less is refused, and a negative id is no order",
       keyless.status == 400 && free.status == 400 && negOrder.status == 400 && negAmount.status == 400
-        && missing.status == 404 && negMissing.status == 404),
+        && missing.status == 404 && negMissing.status == 404
+        -- A negative id matches no route: the router's answer to an unknown path, not the API's.
+        && negMissing.body == (Http.formatError (statusRequest (-1)) 404 "not found").body),
     ("payments web: a webhook with another secret, too late, or too far in the future pays nothing",
       forged.status == 400 && late.status == 400 && future.status == 400
         && said before == (200, statusJson "placed") && said unpaid == (200, statusJson "placed")),
@@ -381,7 +383,7 @@ def opsTests : IO (List (String × Bool)) := do
     let env : App.EnvConfig :=
       { host := "127.0.0.1", origin := some "http://127.0.0.1"
         idle_ms := 10000, drain_ms := 1000
-        database := some (Secret.mk s!"sqlite:{path}"), liveKey := none }
+        database := some (Secret.mk s!"sqlite:{path}"), liveKey := none, uses := .store }
     let stripe ← Lanes.block (Fake.start (hold_ms := 400))
     try
       -- Two charges a round, as the service model's one-a-round config does not exercise.

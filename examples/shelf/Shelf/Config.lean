@@ -79,7 +79,7 @@ def provider? (p : OAuth.Provider) (name : Http.Slug) (var : String) :
 open Environment in
 /-- The reader of `Setup`: `describe setup` lists the variables. -/
 def setup : Environment.Reader Setup := do
-  let env ← App.envReader
+  let env ← App.envReader .store
   let maxFiles ← get "SHELF_MAX_FILES" ({} : Config).maxFiles
     (doc := s!"Uploads on the shelf at once, begun or stored: from 1 to {Db.Sql.Scan.limit_max}.")
   let sessionKey ← key "SHELF_SESSION_KEY"
