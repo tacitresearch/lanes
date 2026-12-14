@@ -27,8 +27,10 @@ def checked : Service.Closed Http.Request CounterDb CounterError Nat :=
 instance : DecidableEq State := Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 
-/-- The model check of `checked` against `properties`. -/
-def modelCheck : Testing.Result :=
+set_option compiler.extract_closed false in
+/-- The model check of `checked` against `properties`. A function, so that it runs when `main`
+calls it, after the build and the tests, not as the program starts. -/
+def modelCheck (_ : Unit) : Testing.Result :=
   let report := Check.search (Service.model checked) (properties config) { states_max := 250000 }
     Service.Label.kind
   .check "counter in the service model: no request takes the count past the limit, with a crash \
