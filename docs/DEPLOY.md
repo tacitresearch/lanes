@@ -242,11 +242,14 @@ transactions:
 ### Migrations, at the start
 
 Store-backed apps apply their `Db.Migration` list (`Db.Migration.ofOps` for the pinned Day-1
-tables, then `Migration.addColumn` or `Migration.ofRawSql`; `docs/SCHEMA.md`) at startup via `Postgres.Database.prepareSchema` (and SQLite's equivalent):
+tables, then `Migration.addColumn` or `Migration.ofRawSql`; `docs/SCHEMA.md`) at startup via
+`Postgres.Database.prepareSchema` (and SQLite's equivalent):
 
-1. Acquires an advisory lock, runs unrecorded migrations in order, and records each file's exact
-   SHA-256 in `lanes_migrations` (byte-for-byte immutable once applied — any edit to an applied
-   migration refuses boot via `Db.Migration.plan`; give each app its own database).
+1. Acquires an advisory lock, runs unrecorded migrations in order, and records in
+   `lanes_migrations` the SHA-256 of the SQL each migration compiles to for that engine
+   (`Db.Migration.postgresFiles`, `Db.Migration.sqliteFiles`). A migration that ran is immutable:
+   one whose SQL now compiles differently refuses boot via `Db.Migration.plan`; give each app its
+   own database.
 2. Verifies the live catalog (columns, types, nullability, collation, primary keys, secondary/unique
    indexes, and any `Postgres.Sql.Sequence` increment/no-cycle settings) against `lanes_data schema`,
    refusing to listen on any mismatch. Apps calling `DbM.freshId` create

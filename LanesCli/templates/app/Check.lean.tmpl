@@ -51,10 +51,12 @@ def getMissing : Http.Request := { method := .get, path := ["missing"] }
 
 /-! ## The router in `Loopback` -/
 
+set_option compiler.extract_closed false in
 open Http.Loopback (fetch peek) in
 /-- The router in `Loopback`, from the empty database: the page, an increment by htmx and by a
-form, the refusals (another origin, a wrong method, the limit), and a path no route serves. -/
-def loopback : List (String × Bool) :=
+form, the refusals (another origin, a wrong method, the limit), and a path no route serves. A
+function, so that it runs when `main` calls it, after the build. -/
+def loopback (_ : Unit) : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run {{Name}}Db.empty
   lb.session do
     let home ← fetch getHome
@@ -324,10 +326,13 @@ def served : IO (List (String × Bool)) := do
   return [("{{name}}: Serve.app, as main runs it, serves --memory and counts an increment",
     exit == 0 && counted == some true)]
 
+set_option compiler.extract_closed false in
+/-- The proofs built, then the tests, then the model check and the searches (D7). Nothing here is
+a constant computed as the program starts: each check runs when its turn comes. -/
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
-  Testing.report args
-    ([← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Testing.Result.tests (loopback ++ (← parity) ++ (← inMemory) ++ (← onSqlite) ++ (← onPostgres)
-      ++ (← served))
-    ++ modelCheck :: searches.map (·.result))
+  let built ← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]
+  let tests := loopback () ++ (← parity) ++ (← inMemory) ++ (← onSqlite) ++ (← onPostgres)
+    ++ (← served)
+  let checks := modelCheck () :: searches.map (·.result)
+  Testing.report args (built :: Testing.Result.tests tests ++ checks)

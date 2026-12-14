@@ -188,8 +188,11 @@ against a model of the store and its faults, not against the IO runtime or a rea
     tokenization (`Html.lex_render`); signed & AEAD tokens; bounded admission gates; S3 multipart
     safety; OAuth single-use state; wire codecs; and model-checker soundness.
 - **Exposed to make app proofs mechanical:**
-  - *`lanes_data` macro:* Generates typed table handles, `@[simp]` lenses, `Db.Migration.ofSchema`,
-    and random samplers.
+  - *`lanes_data` macro:* Generates typed table handles, `@[simp]` lenses, random samplers, and
+    the `Db.Sql.Schema` (`<S>.schema`) that the startup catalog check and
+    `Testing.migrationsDeclare` compare the migrations against. Migrations themselves are pinned
+    with `Db.Migration.ofOps`; `Db.Migration.ofSchema` follows the schema as it is now, so it is
+    for comparing against it, not for writing a migration.
   - *`db_wp` tactic:* Reduces `QueryM`/`TxnM` transactions into plain propositions over pure maps —
     no monad or SQL unfolding.
   - *`App.Writes` closed write alphabet:* One local lemma per command, worker, and pruner lifts in one

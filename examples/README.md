@@ -24,7 +24,9 @@ when the committed file is not what the built binary prints.
 | Feature | Where to see it |
 | --- | --- |
 | Store-less site, AEAD cookie session state (`Auth.Box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
-| `lanes_data schema`, `live table`, `Enum`, startup catalog check | `counter`, `chat`, `shelf`, `payments`, `rookery` |
+| `lanes_data schema`, startup catalog check | `counter`, `chat`, `shelf`, `payments`, `rookery` |
+| `live table` | `counter`, `chat`, `rookery` |
+| `Enum` (every value of a sum type, `Enum.all`) | `payments` (`examples/payments/Shop/Services/Stripe.lean`) |
 | JSON (`ToJson, FromJson`) | `counter`, `payments`, `rookery` |
 | Typed migrations: Day 1 pinned with `Db.Migration.ofOps` and literal tables, checked against the schema by `Testing.migrationsDeclare` | `counter`, `chat`, `shelf`, `payments`, `rookery` |
 | A Day-2 migration (`Migration.addColumn`, `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL (`Chat.migration_0002_keeps` speaks of the migrated rows only, not composed with its headline through `App.Writes.invariant_sql_after_migration`) | `chat` |
