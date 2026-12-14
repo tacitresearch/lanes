@@ -309,8 +309,9 @@ def pooled : IO (List (String × Bool)) := do
   -- runner, each seen, not guessed from a sleep. The held statement, outside a transaction, may
   -- have taken effect when its connection is closed: its call ends `unknown`, never `failed`
   -- (`Postgres.scriptMayCommit`). The waiter never had a connection: it fails.
-  -- The server sleeps on after the connection closes: the statement names this run.
-  let sleep := s!"SELECT pg_sleep(5)::text || {← IO.monoNanosNow}"
+  -- The sleep outlasts both waits below. The server sleeps on after the connection closes, so
+  -- the statement names this run and the observer ends it.
+  let sleep := s!"SELECT pg_sleep(30)::text || {← IO.monoNanosNow}"
   let observer ← Database.open { pool := ← Pool.new cfg { max := 1 } }
   let running := Script.statement
     { sql := s!"SELECT count(*)::text FROM pg_stat_activity WHERE query = '{sleep}' AND state = 'active'" }
@@ -327,6 +328,8 @@ def pooled : IO (List (String × Bool)) := do
     (out.attempt (E := Empty) (.committed <$> pid) (kind := "waiter")).block
   let waits ← eventually (return ((← counts.read).get "waiter").calls == 1)
   out.close.block
+  discard <| (observer.script (Script.statement
+    { sql := s!"SELECT pg_terminate_backend(pid)::text FROM pg_stat_activity WHERE query = '{sleep}'" })).block
   observer.close.block
   let heldLost := match ← IO.wait held with
     | .ok (.unknown why) => why == Outcome.lostCommit
