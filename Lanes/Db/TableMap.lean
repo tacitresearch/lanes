@@ -647,6 +647,22 @@ theorem countWhere_le_size (m : TableMap K V) (p : V → Bool) : m.countWhere p 
   rw [countWhere_eq_length_filter]
   simpa [filter, size] using List.length_filter_le _ m.entries
 
+/-- Counting every row counts the rows stored. -/
+@[simp] theorem countWhere_true (m : TableMap K V) : m.countWhere (fun _ => true) = m.size := by
+  simp [countWhere, size]
+
+/-- Deleting a stored key removes a row. -/
+theorem size_delete_lt [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
+    (h : m.contains k = true) : (m.delete k).size < m.size := by
+  obtain ⟨v, hv⟩ := (contains_iff_exists_get m k).mp h
+  exact List.length_filter_lt_length_iff_exists.mpr
+    ⟨(k, v), (get_some_iff_mem m k v).mp hv, by simp⟩
+
+/-- An upsert adds at most one row. -/
+theorem size_upsert_le [BEq K] [LawfulBEq K] (m : TableMap K V) (k : K) (v : V) :
+    (m.upsert k v).size ≤ m.size + 1 := by
+  simpa [upsert, size, delete] using List.length_filter_le _ m.entries
+
 theorem existsWhere_eq_not_isEmpty_filter (m : TableMap K V) (p : V → Bool) :
     m.existsWhere p = !(m.filter p).isEmpty := by
   unfold existsWhere filter
@@ -729,6 +745,30 @@ theorem mem_scanInOrder [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool
     {cmp : V → V → Bool} {limit : Nat} {v : V} (h : v ∈ m.scanInOrder p cmp limit) :
     (∃ k, m.get k = some v) ∧ p v = true :=
   mem_filter.mp (List.mem_mergeSort.mp (List.mem_of_mem_take h))
+
+/-- The first row a scan returns comes before every stored row that passes its filter, when its
+order is total and transitive: `ORDER BY … LIMIT 1` returns the least row. -/
+theorem scanInOrder_head_before [BEq K] [LawfulBEq K] {m : TableMap K V} {p : V → Bool}
+    {cmp : V → V → Bool} (trans : ∀ a b c, cmp a b → cmp b c → cmp a c)
+    (total : ∀ a b, cmp a b || cmp b a) {limit : Nat} {x : V} {rest : List V}
+    (hscan : m.scanInOrder p cmp limit = x :: rest) {k : K} {v : V} (hget : m.get k = some v)
+    (hp : p v = true) : cmp x v = true := by
+  have hsorted := List.pairwise_mergeSort trans total (m.filter p)
+  have hmem : v ∈ (m.filter p).mergeSort cmp :=
+    List.mem_mergeSort.mpr (mem_filter.mpr ⟨⟨k, hget⟩, hp⟩)
+  unfold scanInOrder at hscan
+  cases hs : (m.filter p).mergeSort cmp with
+  | nil => rw [hs] at hmem; cases hmem
+  | cons y ys =>
+    cases limit with
+    | zero => simp at hscan
+    | succ n =>
+      rw [hs, List.take_succ_cons] at hscan
+      obtain ⟨rfl, -⟩ := List.cons.inj hscan
+      rw [hs] at hmem hsorted
+      rcases List.mem_cons.mp hmem with rfl | hin
+      · simpa using total v v
+      · exact List.rel_of_pairwise_cons hsorted hin
 
 /-- A scan with room for a row returns one when a stored row passes its filter. -/
 theorem scanInOrder_ne_nil [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {r : V}

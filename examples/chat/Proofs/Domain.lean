@@ -1,111 +1,206 @@
 import Lanes.Proofs
+import Chat.Domain
 import Chat.Migrations
-import Chat.Web
 
-/-! Every command of the room keeps its lines valid, in every database the store may hold, a line said is stored, and saying one commits when its id is free. -/
+/-! The theorems of the room's store: every command keeps the room `Valid`, a line said is stored
+above every other, a line is said while an id is left, and migration `0002` keeps every line
+valid. -/
 
 namespace Chat
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-/-- Every command keeps every stored line valid. -/
-theorem preserves {R : Type} (cmd : Cmd R) : DbM.Preserves (cmdHandler.run cmd) ValidDb := by
+/-- A line stored under its own id in a room below `kept_max` keeps it `Valid`. -/
+theorem valid_upsert {lines : TableMap LineId ChatLine}
+    (hvalid : lines.Every fun l => ValidText l.body) (hkeyed : lines.EveryEntry fun id l => l.id = id)
+    (hsize : lines.size < kept_max) (id : LineId) (line : Line) :
+    Valid { lines := lines.upsert id { id, body := line.val } } := by
+  refine ⟨TableMap.every_upsert hvalid line.property, ?_, ?_⟩
+  · rw [TableMap.everyEntry_iff_get] at hkeyed ⊢
+    intro k l hget
+    rw [TableMap.get_upsert] at hget
+    split at hget
+    · next heq => cases hget; exact (eq_of_beq heq).symm
+    · exact hkeyed k l hget
+  · show (lines.upsert id _).size ≤ kept_max
+    have := TableMap.size_upsert_le lines id { id, body := line.val }
+    omega
+
+/-- Every command keeps every stored line valid text under its own id, and the room within
+`kept_max` lines. -/
+theorem cmd_preserves : CmdPreserves cmdHandler.run Valid := by
+  intro _ cmd m db hinv
+  obtain ⟨hvalid, hkeyed, hsize⟩ := hinv
+  have hcount : db.lines.countWhere (WhereClause.true_ (t := ChatDb.linesCodec)).eval =
+      db.lines.size :=
+    TableMap.countWhere_true _
   cases cmd with
   | say line =>
-    intro m db hinv
     unfold cmdHandler sayLine
     db_wp
-    intro _
-    unfold ValidDb
-    rw [TableMap.every_iff_get]
-    intro k l hget
-    generalize nextLineId (db.lines.scanInOrder WhereClause.true_.eval
-      lines.col.id.desc.before 1) = nextId at hget
-    simp only [TableMap.get_insert_snd] at hget
-    cases hcon : db.lines.contains nextId
-    · simp only [hcon, Bool.false_eq_true, ↓reduceIte] at hget
-      cases hkeq : (k == nextId)
-      · simp only [hkeq, Bool.false_eq_true, ↓reduceIte] at hget
-        exact TableMap.get_of_every hinv hget
-      · simp only [hkeq, ↓reduceIte, Option.some.injEq] at hget
-        subst hget
-        exact line.property
-    · simp only [hcon, ↓reduceIte] at hget
-      exact TableMap.get_of_every hinv hget
+    generalize nextLineId _ = nid
+    cases nid with
+    | none => db_wp
+    | some id =>
+      db_wp
+      split
+      · next oldest _ hscan =>
+        db_wp
+        refine ⟨fun _ => ?_, fun hlt => valid_upsert hvalid hkeyed (by omega) id line⟩
+        obtain ⟨⟨k, hget⟩, _⟩ := TableMap.mem_scanInOrder (hscan ▸ List.mem_cons_self ..)
+        have hk : oldest.id = k := (TableMap.everyEntry_iff_get _ _).mp hkeyed k oldest hget
+        subst hk
+        have hlt := TableMap.size_delete_lt
+          ((TableMap.contains_iff_exists_get _ _).mpr ⟨oldest, hget⟩)
+        refine valid_upsert (TableMap.every_delete hvalid _) ?_ (by show (db.lines.delete _).size < kept_max; omega) id line
+        rw [TableMap.everyEntry_iff_get] at hkeyed ⊢
+        intro k l hget'
+        rw [TableMap.get_delete] at hget'
+        split at hget'
+        · cases hget'
+        · exact hkeyed k l hget'
+      · next hnone =>
+        db_wp
+        refine ⟨fun hge => ?_, fun hlt => valid_upsert hvalid hkeyed (by omega) id line⟩
+        have hlen := TableMap.length_scanInOrder db.lines
+          (WhereClause.true_ (t := ChatDb.linesCodec)).eval lines.col.id.asc.before 1
+        cases hs : db.lines.scanInOrder WhereClause.true_.eval lines.col.id.asc.before 1 with
+        | nil =>
+          rw [hs, hcount] at hlen
+          rw [hcount] at hge
+          have : 0 < kept_max := by decide
+          simp at hlen
+          omega
+        | cons oldest tail => exact (hnone oldest tail hs).elim
 
-/-- **A line said is stored.** When `sayLine line` commits with `row`, the database it leaves
-holds `row` at `row.id`. -/
-theorem say_visible (line : Line) (m : Moment) (ids : Nat → Int64) (i : Nat)
-    {db db' : ChatDb} {row : ChatLine} {i' : Nat}
-    (h : (sayLine line).run m ids i db = .ok (row, db', i')) :
-    db'.lines.get row.id = some row := by
-  have hwp : (sayLine line).wp (fun r d => d.lines.get r.id = some r) m db := by
-    unfold sayLine
-    db_wp
-    intro hok
-    generalize nextLineId (db.lines.scanInOrder WhereClause.true_.eval
-      lines.col.id.desc.before 1) = nextId at hok ⊢
-    simp only [TableMap.insert] at hok ⊢
-    by_cases hcon : db.lines.contains nextId = true <;> simp [hcon, TableMap.get_upsert] at hok ⊢
-  exact DbM.wp_sound _ _ _ _ hwp ids i row db' i' h
+/-- The scan by `id` descending puts a line before another when its id is not smaller. -/
+theorem desc_before (a b : ChatLine) :
+    lines.col.id.desc.before a b = decide (b.id.val.toInt ≤ a.id.val.toInt) := by
+  simp only [OrderBy.before]
+  show ((flipOrder (Sql.Value.compare (.int a.id.val) (.int b.id.val))).then
+    (Sql.compareRows [.int a.id.val] [.int b.id.val]) != .gt) = _
+  simp only [Sql.compareRows, Sql.Value.compare]
+  rcases Int.lt_trichotomy a.id.val.toInt b.id.val.toInt with h | h | h
+  · have hc : compare a.id.val.toInt b.id.val.toInt = .lt := by
+      simp [compare, compareOfLessAndEq, h]
+    simp [hc, flipOrder, Int.not_le.mpr h]
+  · simp [h, flipOrder]
+  · have hc : compare a.id.val.toInt b.id.val.toInt = .gt := by
+      simp [compare, compareOfLessAndEq, Int.not_lt.mpr (Int.le_of_lt h), Int.ne_of_gt h]
+    simp [hc, flipOrder, Int.le_of_lt h]
 
-/-- **A line is said when its id is free.** When no stored line has the id `sayLine` picks, it
-commits, answers the row with that id and `line`'s text, stores it, and leaves every other line as
-it was. -/
-theorem say_commits (line : Line) {m : Moment} {db : ChatDb}
-    (hfree : db.lines.contains
-      (nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db)) = false) :
-    (sayLine line).wpTotal (fun r db' =>
-      r = { id := nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db),
-            body := line.val } ∧
-      db'.lines.get r.id = some r ∧
-      ∀ k, k ≠ r.id → db'.lines.get k = db.lines.get k) m db := by
-  have hscan : (ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db =
-      db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1 := rfl
+/-- The latest line, the first the scan by `id` descending returns, has the greatest id. -/
+theorem latest_greatest {db : ChatDb} {last : ChatLine} {rest : List ChatLine}
+    (hscan : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
+      lines.col.id.desc.before 1 = last :: rest)
+    {k : LineId} {l : ChatLine} (hget : db.lines.get k = some l) :
+    l.id.val.toInt ≤ last.id.val.toInt := by
+  have h := TableMap.scanInOrder_head_before (cmp := lines.col.id.desc.before)
+    (fun a b c hab hbc => by simp only [desc_before, decide_eq_true_eq] at *; omega)
+    (fun a b => by simp only [desc_before]; by_cases a.id.val.toInt ≤ b.id.val.toInt <;> simp <;> omega)
+    hscan hget rfl
+  simpa [desc_before] using h
+
+/-- The id after a line's is one more, as integers: it does not wrap around. -/
+theorem nextLineId_some {last : ChatLine} {id : LineId} (h : nextLineId (some last) = some id) :
+    id.val.toInt = last.id.val.toInt + 1 := by
+  simp only [nextLineId] at h
+  by_cases hlt : last.id.val < Int64.maxValue
+  · simp only [hlt, ↓reduceDIte, Option.some.injEq] at h
+    subst h
+    exact Int64.toInt_add_one_of_lt hlt
+  · simp [hlt] at h
+
+/-- **A line said is stored above every other.** When `sayLine line` commits with `row`, the
+database it leaves holds `row` at its id, and every other line in it has a smaller id. -/
+theorem say_above (line : Line) (m : Moment) (db : ChatDb) :
+    (sayLine line).wp (fun r db' => db'.lines.get r.id = some r ∧
+      ∀ k l, db'.lines.get k = some l → k ≠ r.id → l.id.val.toInt < r.id.val.toInt) m db := by
+  have hbelow : ∀ id, nextLineId (db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
+      lines.col.id.desc.before 1).head? = some id →
+      ∀ k l, db.lines.get k = some l → l.id.val.toInt < id.val.toInt := by
+    intro id hid k l hget
+    cases hs : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
+      lines.col.id.desc.before 1 with
+    | nil => exact absurd hs (TableMap.scanInOrder_ne_nil hget rfl _ (by decide))
+    | cons last rest =>
+      rw [hs] at hid
+      have := nextLineId_some hid
+      have := latest_greatest hs hget
+      omega
+  have hpost : ∀ (id : LineId) (lines' : TableMap LineId ChatLine),
+      (∀ k l, lines'.get k = some l → db.lines.get k = some l) →
+      (∀ k l, db.lines.get k = some l → l.id.val.toInt < id.val.toInt) →
+      (lines'.upsert id { id, body := line.val }).get id = some { id, body := line.val } ∧
+      ∀ k l, (lines'.upsert id { id, body := line.val }).get k = some l → k ≠ id →
+        l.id.val.toInt < id.val.toInt := by
+    intro id lines' hsub hlt
+    refine ⟨by simp, fun k l hget hne => hlt k l (hsub k l ?_)⟩
+    have hne' : (k == id) = false := beq_eq_false_iff_ne.mpr hne
+    simpa only [TableMap.get_upsert, hne', Bool.false_eq_true, ↓reduceIte] using hget
   unfold sayLine
   db_wp
-  simp only [hscan, TableMap.insert] at hfree ⊢
-  simp +contextual [hfree, TableMap.get_upsert]
+  generalize hn : nextLineId _ = nid
+  cases nid with
+  | none => db_wp
+  | some id =>
+    have hb := hbelow id hn
+    db_wp
+    split
+    · refine ⟨fun _ => hpost id _ (fun k l h => ?_) hb, fun _ => hpost id _ (fun _ _ h => h) hb⟩
+      simp at h
+      exact h.2
+    · exact ⟨fun _ => hpost id _ (fun _ _ h => h) hb, fun _ => hpost id _ (fun _ _ h => h) hb⟩
 
-/-- **A line parsed is the text given, and not empty.** `Line.parse` answers a line only for a
-text that is not empty, and the line is that text. -/
+/-- **A line is said while an id is left.** When the latest line is below the greatest `Int64`,
+or there is none, `sayLine line` commits and answers the line with the id after the latest's and
+`line`'s text. -/
+theorem say_commits (line : Line) {m : Moment} {db : ChatDb} {id : LineId}
+    (hid : nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db).head?
+      = some id) :
+    (sayLine line).wpTotal (fun r _ => r = { id, body := line.val }) m db := by
+  have hscan : (ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db =
+      db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1 := rfl
+  rw [hscan] at hid
+  unfold sayLine
+  db_wp
+  rw [hid]
+  db_wp
+  split <;> db_wp <;> simp
+
+/-- **A line parsed is the text given.** -/
 theorem parse_ok {text : String} {line : Line} (h : Line.parse text = .ok line) :
-    line.val = text ∧ text.isEmpty = false := by
+    line.val = text := by
   unfold Line.parse at h
   repeat' split at h
   all_goals first | cases h | skip
   all_goals simp_all
 
-/-- **The id picked is one above the latest line's.** Unless the latest line has the last id of
-`Int64`, the next id is its id plus one as integers: it does not wrap, and is not the latest's. -/
-theorem nextLineId_above (last : ChatLine) (rest : List ChatLine) {bound : Int64}
-    (hlt : last.id < bound) : (nextLineId (last :: rest)).toInt = last.id.toInt + 1 :=
-  Int64.toInt_add_one_of_lt hlt
-
-/-- The empty database, which the room starts from, has every line valid. -/
-theorem first_keeps : ValidDb ChatDb.empty := TableMap.every_empty _
+/-- The empty database, which the room starts from, is `Valid`. -/
+theorem first_keeps : Valid ChatDb.empty :=
+  by decide
 
 /-- **Every stored line is valid in SQL.** In every database `DbM.Semantics.sqlSpec` reaches running
-every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not answered and crashes, the tables
-hold a `ChatDb` whose lines are all valid. -/
-theorem valid_always : writes.Always ValidDb :=
-  App.Writes.always ChatDb.stores_empty first_keeps (.of_commands rfl rfl fun op => preserves op)
+every transaction the room writes with (`writes`) as SQL, with retries, aborts, commits not
+answered and crashes, the tables hold a `ChatDb` whose lines are all valid text under their own
+ids, at most `kept_max` of them. -/
+theorem valid_always : writes.Always Valid :=
+  App.Writes.always ChatDb.stores_empty first_keeps (.of_commands rfl rfl cmd_preserves)
 
 /-- Day-1 SQL rows in `lines`: two columns, valid body text. -/
 def ValidV1Sql (db : Db.Sql.State) : Prop :=
   ∀ r ∈ db.rows "lines", r.length = 2 ∧ ∃ s, r[1]? = some (.text s) ∧ ValidText s
 
-/-- Day-2 SQL rows in `lines`: three columns, valid body text, and `"general"` channel. -/
+/-- Day-2 SQL rows in `lines`: three columns, valid body text, and the `general` channel. -/
 def ValidV2Sql (db : Db.Sql.State) : Prop :=
   ∀ r ∈ db.rows "lines",
     r.length = 3 ∧ (∃ s, r[1]? = some (.text s) ∧ ValidText s) ∧ r[2]? = some (.text "general")
 
-/-- **Day-2 migration preserves valid lines.** Adding `channel` defaulted to `"general"` keeps
-every existing valid line body intact and populates the new column. It speaks of the raw rows of
-`lines` before and after the migration only: it is not composed with `valid_always`, which starts
-from the empty database, so a database upgraded from Day 1 has no end-to-end theorem. Composing
-them (`App.Writes.invariant_sql_after_migration`) needs the Day-1 tables as a typed schema with
-their `App.Writes`, which chat no longer keeps. -/
+/-- **Migration `0002` keeps every line valid.** Adding `channel` keeps every stored line's text
+and puts each line in the `general` channel. It speaks of the raw rows of `lines` before and after
+the migration: the room keeps no Day-1 commands to run before it, so this is not composed with
+`valid_always`. Composed, with a Day-1 application, it is `App.Writes.invariant_sql_after_migration`,
+as `LanesTests/Migration.lean` does for a table of notes. -/
 theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
   intro db hb r hr
   rw [show "lines" = linesV1.name from rfl, migration0002, Migration.rows_addColumn] at hr
@@ -116,10 +211,5 @@ theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
     exact hbody
   · rw [List.getElem?_append_right (by omega), hlen]
     rfl
-
-/-- No two routes answer one request or share a name, and the sub-router's name is its own: what a
-server checks before it starts, proved, so a route or a sub-router copied under a name already
-there does not build. -/
-theorem router_routesDisjoint (origin : String) : (Web.router origin).routesDisjoint = true := rfl
 
 end Chat

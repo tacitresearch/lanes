@@ -54,27 +54,37 @@ import mutants
 from mutants import INFRASTRUCTURE, LEAN_ERROR, mutated, sh
 
 MUTANTS = [
-    # examples/chat: the command `say`, and the migration that adds `channel`.
+    # examples/chat: the command `say`, the room's edge, and the migration that adds `channel`.
     ("chat say: the line stored has another text", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := \"\" }"),
-    ("chat say: the line is stored in another channel", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := line.val, channel := \"random\" }"),
+     "  let row : ChatLine := { id, body := line.val }",
+     "  let row : ChatLine := { id, body := \"\" }"),
     ("chat say: nothing is stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if !(← ChatDb.linesRef.contains row.id) then\n    return row"),
+     "  ChatDb.linesRef.upsert_ row\n", ""),
     ("chat say: the answer is not the line stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if ← ChatDb.linesRef.insert row then\n    return { row with id := nextId + 1 }"),
-    ("chat say: a line whose id is taken is written over", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row\n  else\n    DbM.abort (.idTaken nextId)",
-     "  ChatDb.linesRef.upsert_ row\n  return row"),
-    ("chat say: the next line takes the id of the last", "examples/chat/Chat/Domain.lean",
-     "  | last :: _ => last.id + 1", "  | last :: _ => last.id"),
-    ("chat say: an empty line is said", "examples/chat/Chat/Schema.lean",
-     "        if text.isEmpty then .error .empty",
-     "        if false then .error .empty"),
+     "  ChatDb.linesRef.upsert_ row\n  return row",
+     "  ChatDb.linesRef.upsert_ row\n  return { row with body := line.val ++ \"!\" }"),
+    ("chat say: the id is picked after the oldest line, not the latest", "examples/chat/Chat/Domain.lean",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1"),
+    ("chat say: a full room keeps one line more", "examples/chat/Chat/Domain.lean",
+     "  if kept_max ≤ (← ChatDb.linesRef.countWhere .true_) then",
+     "  if kept_max < (← ChatDb.linesRef.countWhere .true_) then"),
+    ("chat say: a full room does not delete its oldest line", "examples/chat/Chat/Domain.lean",
+     "      ChatDb.linesRef.delete_ oldest.id", "      ChatDb.linesRef.delete_ id"),
+    ("chat web: a post from another origin is not refused", "examples/chat/Chat/Web.lean",
+     "  auth := { origin := some origin }", "  auth := {}"),
+    ("chat web: the form is said with another method", "examples/chat/Chat/Web.lean",
+     "def say : Route Unit := .post (.seg \"say\")", "def say : Route Unit := .put (.seg \"say\")"),
+    ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
+     "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
+    ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",
+     "    return if request.isHtmx then Response.view request id SayForm",
+     "    return if false then Response.view request id SayForm"),
+    ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
+     "addError \"line\" \"the room has no id left for a line\") 507",
+     "addError \"line\" \"the room has no id left for a line\") 500"),
+    ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
+     "  | .error data => refuse request data 422", "  | .error data => refuse request data 200"),
     ("chat migration 0002: lines already stored get another channel",
      "examples/chat/Chat/Migrations.lean",
      "{ name := \"channel\", ty := .text } (.text \"general\")",
@@ -415,6 +425,15 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "chat web: a line said to htmx reloads the page":
+        "which answer a said line gets is a view's markup and a header, which no theorem states: "
+        "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",
+    "chat web: a room with no id left is answered as a server fault":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
+        "says a line in a room whose latest id is `Int64.maxValue` and asks for `507` and why",
+    "chat web: a refused line is answered as said":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
+        "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",
     "payments place: a key used again for another amount is answered as before":
         "`placeOrder_payload_mismatch` assumes the two fingerprints differ: that `placeHash` "
         "tells two payloads apart is that two decimal numbers around a colon can be split, a "

@@ -1,0 +1,82 @@
+# chat
+
+A chat room whose page stays current: a line said in one window shows in every other, on this
+process and on every instance on the same PostgreSQL. The page is server-rendered, its list of
+lines is a live region (`<Live>`, refreshed over `/_lanes/live`), and the form to say a line is
+submitted by htmx, or posted plainly where htmx is not loaded.
+
+## Run it
+
+```bash
+cd examples/chat
+lake build                          # the room, its proofs, and the executable
+lake exe chat --memory 8080         # the lines in memory; open http://127.0.0.1:8080/ in two windows
+lake test                           # proofs, model checks, Loopback, and the room served in memory and on SQLite
+LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # and on two instances of one PostgreSQL
+```
+
+With `DATABASE_URL=sqlite:chat.db` the lines are in SQLite, and reach the windows on this process.
+With a `postgresql://` URL (or libpq's `PGHOST`…) they are in PostgreSQL and reach the windows on
+every instance on that database, which must share `LANES_LIVE_KEY`:
+
+```bash
+DATABASE_URL=postgresql://USER@HOST/DB LANES_LIVE_KEY=<32 or more bytes> lake exe chat 8080
+```
+
+Given no store, `chat` refuses to start and says so. The room reads no variables of its own:
+`.env.example` lists the library's (`App.envReader`: listen address, public origin, timeouts,
+`DATABASE_URL`, `LANES_LIVE_KEY`), printed by `lake exe chat --env-example`.
+
+## What it does
+
+- `GET /` shows the latest 50 lines (`shown_max`) in a live region, and the form.
+- `POST /say` says the form's line. A line is not empty, at most 500 bytes (`line_max`), on one
+  line and without NUL bytes (`Line`, parsed by `Line.parse`); anything else is answered `422` with
+  the form and the reason beside the field. A line said is answered `303` to the page, or to htmx
+  with an empty form while the live region shows the line.
+- The room keeps its latest 500 lines (`kept_max`): saying one more deletes the oldest. Lines are
+  numbered from 1 (`LineId`, above zero). When the latest line has the greatest `Int64`, no id is
+  left: a say is answered `507` with why, and nothing is stored.
+- Migration `0002` adds a `channel` column to a table that already holds lines, each put in the
+  `general` channel (`Channel`, the room's one channel).
+
+## What is proved
+
+Each is gated in `Proofs/Axioms.lean`, and each has a mutant in `scripts/app_mutants.py` that
+stops it building.
+
+- `Chat.cmd_preserves`: every command keeps the room `Valid`: every stored line is valid text
+  under its own id, and there are at most `kept_max`.
+- `Chat.valid_always`: in every database the SQL semantics reaches running the room's
+  transactions, with retries, aborts, unanswered commits and crashes, the room is `Valid`.
+- `Chat.valid_served` and `Chat.valid_live`: the same in every state of the service model, for
+  any requests through `Web.router`, and with the windows served live (stream cuts, restarts,
+  lost announcements). `Proofs/Checked.lean` applies them to the runs `lake test` checks.
+- `Chat.say_above`: a line said is stored under its id, above every other line's id.
+- `Chat.say_commits`: while an id is left, `say` commits and answers the line with the next id
+  and the text given.
+- `Chat.migration_0002_keeps`: migration `0002` keeps every stored line's valid text and puts it
+  in `general`. It is about the raw rows: the room keeps no Day-1 commands, so it is not composed
+  with `valid_always` (`App.Writes.invariant_sql_after_migration` does that, as
+  `LanesTests/Migration.lean` shows).
+- `Chat.Web.router_routesDisjoint`, `Chat.Web.router_enforces_csrf` (every state-changing request
+  from another origin is answered before any query or transaction) and
+  `Chat.Web.router_405_on_wrong_method`.
+- `Chat.Web.home_shows`: the page is the lines `recentLines` reads, in the region `#lines` live on
+  the page's own route, and the form.
+
+What the tests check and no theorem states (which status a refused or full say gets, the htmx
+answer) is listed with each mutant in `scripts/app_mutants.py`'s `TESTED`.
+
+## Modules
+
+- `Chat/Schema.lean`: `ChatLine` in the live table `lines`, `LineId`, `Channel`, and what a
+  valid line is (`ValidText`, `Line`, `Line.parse`).
+- `Chat/Migrations.lean`: the Day-1 table pinned as written, and migration `0002`.
+- `Chat/Domain.lean`: `recentLines`, the command `say` (`sayLine`), `writes`, and `Valid`.
+- `Chat/Web.lean`: the routes, views and handlers, and `Web.router`.
+- `Chat/Model.lean`: the room as `Check.Service.model` runs it, and the properties its checks
+  search.
+- `Proofs/`: the theorems above; `Tests/`: the model checks (`Service.lean`) and the room over
+  `Http.Loopback` and served (`Main.lean`).
+- `Main.lean`: `App.run` with the PostgreSQL and SQLite stores.

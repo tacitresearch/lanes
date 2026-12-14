@@ -20,62 +20,77 @@ import Tests.Service
 open Lanes Lanes.Db Chat Chat.Web
 open Lanes.Testing (text shows)
 
-def testOrigin : String := "http://127.0.0.1:8080"
+open Chat.ServiceTests (testOrigin)
+
+/-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
+def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
 
 def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
     (announcements : Db.Announcements) (config : Http.ServerConfig) : IO Http.Running :=
   App.start writes (Web.router testOrigin) store config
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
-def formPost (fields : List (String × String)) (headers := ServiceTests.formHeaders) : Http.Request :=
+/-- A browser's post of the form, without htmx. -/
+def formHeaders : List (String × String) :=
+  [("origin", testOrigin), ("content-type", "application/x-www-form-urlencoded")]
+
+/-- `POST /say` of the form's `fields`. -/
+def formPost (fields : List (String × String)) (headers := formHeaders) : Http.Request :=
   Web.Routes.say.request () () headers (Http.encodeForm fields).toUTF8
+
+/-- `POST /say` of the form's `fields` by htmx. -/
+def htmxPost (fields : List (String × String)) : Http.Request :=
+  formPost fields (formHeaders ++ [("hx-request", "true")])
 
 /-- `GET /`, the page. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
 
-/-- `GET /lines`, the lines after the one `after` names when given. -/
-def getLines (after : Option Int64 := none) : Http.Request := Web.Routes.lines.request () after
+/-- The line with the id `n`, which must be above zero. -/
+def lineAt (n : Int64) (body : String) (h : 0 < n := by decide) : ChatLine := { id := ⟨n, h⟩, body }
 
 open Http.Loopback (fetch peek) in
 def front : List (String × Bool) :=
   (Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run ChatDb.empty).session do
     let home0 ← fetch getHome
-    let lines0 ← fetch getLines
     let css ← fetch Web.stylesheet.request
     let htmxJs ← fetch Hx.script.request
     let formOk ← fetch (formPost [("line", "hi")])
-    let afterForm ← fetch getLines
-    let htmxOk ← fetch (formPost [("line", "hello")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
-    let afterHtmx ← fetch getLines
-    let cursorPage ← fetch (getLines (some 1))
-    let emptyBad ← fetch (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
+    let afterForm ← fetch getHome
+    let htmxOk ← fetch (htmxPost [("line", "hello")])
+    let afterHtmx ← fetch getHome
+    let emptyBad ← fetch (htmxPost [("line", "")])
     let missingFormField ← fetch (formPost [])
     let longBad ← fetch (formPost [("line", String.ofList (List.replicate (line_max + 1) 'x'))])
     let multiBad ← fetch (formPost [("line", "a\nb")])
     let noOrigin ← fetch (formPost [("line", "cross")] [("content-type", "application/x-www-form-urlencoded")])
     let htmxReadsFail ← peek fun lb =>
-      ({ lb with runQuery := fun _ _ _ => .failed .unavailable }.send
-        (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))).2
+      ({ lb with runQuery := fun _ _ _ => .failed .unavailable }.send (htmxPost [("line", "")])).2
     let missing ← fetch { method := .get, path := ["missing"] }
-    let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
+    let wrongMethod ← fetch { method := .get, path := ["say"] }
+    -- Two lines are said above; these fill the room and say one more.
+    for n in List.range (kept_max - 2) do
+      discard <| fetch (formPost [("line", s!"line {n}")])
+    let atMost ← peek fun lb => lb.db.lines.size
+    let last ← fetch (formPost [("line", "one more")])
+    let kept ← peek fun lb => lb.db
+    let rendered := (LinesView [lineAt 1 "a", lineAt 2 "<b>"]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
           (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
         ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
           home0.status == 200 && shows (text home0) "<ul id=\"lines\" data-lanes-live=\"/\" data-lanes-version="
             && shows (text home0) "</ul><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
-            && home0.header? "x-content-type-options" == some "nosniff"
-            && lines0.status == 200),
+            && home0.header? "x-content-type-options" == some "nosniff"),
         ("chat: GET /style.css serves the stylesheet the page links, and the page loads the htmx it serves",
           css.status == 200 && shows (text home0) "href=\"/style.css\"" && shows (text css) "#lines"
             && htmxJs.status == 200 && shows (text home0) "src=\"/_lanes/htmx.js\""
             && shows (text home0) "hx-post=\"/say\""),
-        ("chat: POST /say from a form redirects (303), from htmx sends HX-Redirect, with immediate read-your-writes",
+        ("chat: POST /say from a form redirects (303) to the page, which shows the line at once",
           formOk.status == 303 && formOk.header? "location" == some "/"
-            && shows (text afterForm) "<li id=\"line-1\">hi</li>"
-            && htmxOk.status == 200 && htmxOk.header? "hx-redirect" == some "/"
+            && shows (text afterForm) "<li id=\"line-1\">hi</li>"),
+        ("chat: POST /say from htmx answers an empty form (200), and the page shows the line at once",
+          htmxOk.status == 200 && htmxOk.header? "hx-redirect" == none
+            && shows (text htmxOk) "<form" && shows (text htmxOk) "value=\"\"" && !shows (text htmxOk) "<html"
             && shows (text afterHtmx) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
-        ("chat: GET /lines?after=<cursor> returns keyset-paginated lines strictly after cursor",
-          cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
         ("chat: a refused line answers the form 422 with the error beside the field, alone to htmx and on the page otherwise",
           emptyBad.status == 422 && shows (text emptyBad) "<form" && !shows (text emptyBad) "<html"
             && shows (text emptyBad) "a line must not be empty"
@@ -87,10 +102,30 @@ def front : List (String × Bool) :=
           shows (text multiBad) "value=\"\"" && !shows (text multiBad) "a\nb"),
         ("chat: a line refused to htmx reads nothing: it is answered 422 with its error while the store fails reads",
           htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
-        ("chat: a cross-origin POST is 403 and an unknown path 404",
-          noOrigin.status == 403 && missing.status == 404),
+        ("chat: a cross-origin POST is 403, GET /say 405, and an unknown path 404",
+          noOrigin.status == 403 && wrongMethod.status == 405 && missing.status == 404),
+        ("chat: the room keeps its latest kept_max lines: the line said past them deletes the oldest",
+          atMost == kept_max && last.status == 303 && kept.lines.size == kept_max
+            && (kept.lines.get ⟨1, by decide⟩).isNone
+            && (kept.lines.get ⟨2, by decide⟩).isSome
+            && ((kept.lines.get ⟨Int64.ofNat (kept_max + 1), by decide⟩).map (·.body)) == some "one more"),
         ("chat: LinesView renders keyed <li> items and escapes HTML",
           rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
+
+/-- A room whose latest line has the greatest `Int64`: no id is left for another. -/
+def lastRoom : ChatDb :=
+  { lines := TableMap.empty.upsert ⟨Int64.maxValue, by decide⟩ (lineAt Int64.maxValue "the last") }
+
+open Http.Loopback (fetch peek) in
+def noIdLeft : List (String × Bool) :=
+  (Http.Loopback.ofSchema (Web.router testOrigin) cmdHandler.run lastRoom).session do
+    let plain ← fetch (formPost [("line", "past the last")])
+    let htmx ← fetch (htmxPost [("line", "past the last")])
+    let stored ← peek fun lb => lb.db.lines.size
+    return [("chat: a room with no id left answers the form 507 with why, on the page or alone to htmx, and stores nothing",
+      plain.status == 507 && shows (text plain) "<html" && shows (text plain) "the room has no id left for a line"
+        && htmx.status == 507 && !shows (text htmx) "<html" && shows (text htmx) "the room has no id left for a line"
+        && stored == 1)]
 
 def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two bytes or more of it".toUTF8⟩
 
@@ -141,10 +176,9 @@ def servedInMemory : IO (List (String × Bool)) := do
   let db ← Memory.Database.new (migrations := migrations)
   let .ok () ← db.declareSchema ChatDb.schema
     | db.close; return [("chat: memory schema declared", false)]
-  let server ← serve (db.store ChatDb ChatError ServiceTests.liveTables) [key]
+  let server ← serve (db.store ChatDb ChatError liveTables) [key]
     { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
-  IO.sleep 100
   let home0 ← Http.Client.fetch port getHome
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
     && shows (text home0) "data-lanes-token=\""
@@ -152,25 +186,16 @@ def servedInMemory : IO (List (String × Bool)) := do
   let refusedStill := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isNone
     && shows (text refused) "<ul id=\"lines\">" && !shows (text refused) "data-lanes-live"
   let r ← say port "hi"
-  let linesNow ← Http.Client.fetch port getLines
-  let firstId :=
-    match (text linesNow).splitOn "id=\"line-" with
-    | _ :: rest :: _ => (rest.splitOn "\"").headD ""
-    | _ => ""
   let home1 ← Http.Client.fetch port getHome
   let (told, shown) ← tellsAcross port port "again"
-  let afterFirst ← Http.Client.fetch port (getLines (firstId.toInt?.map Int64.ofInt))
   Lanes.block server.stop
   db.close
   return [
     ("chat: GET / hydrates the live watch token on initial SSR", hydrated),
     ("chat: a refused line's page, to a browser without htmx, which runs no script, shows the lines and is not live", refusedStill),
-    ("chat: a line said over HTTP is immediately visible on /lines and /",
-      r.status == 303 && shows (text linesNow) ">hi</li>" && shows (text home1) ">hi</li>"),
-    ("chat: a line said is told on the page's live route, which then shows it", told && shown),
-    ("chat: GET /lines?after=<cursor> returns lines strictly after the first id over HTTP",
-      !firstId.isEmpty && afterFirst.status == 200
-        && shows (text afterFirst) ">again</li>" && !shows (text afterFirst) ">hi</li>")]
+    ("chat: a line said over HTTP is immediately visible on the page",
+      r.status == 303 && shows (text home1) "<li id=\"line-1\">hi</li>"),
+    ("chat: a line said is told on the page's live route, which then shows it", told && shown)]
 
 def onSqlite : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir
@@ -185,18 +210,17 @@ def onSqlite : IO (List (String × Bool)) := do
     unless ps1.isEmpty do
       sq1.close; cleanup
       return [(s!"chat: sqlite prepareSchema: {ps1}", false)]
-    let srv1 ← serve (sq1.store ChatDb ChatError ServiceTests.liveTables) [key]
+    let srv1 ← serve (sq1.store ChatDb ChatError liveTables) [key]
       { listen := sq1.listen } { port := 0, cores := 1, poll_ms := 20 }
-    IO.sleep 50
     let r ← say srv1.port "hi-sqlite"
     let (told, shown) ← tellsAcross srv1.port srv1.port "live-sqlite"
     Lanes.block srv1.stop
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema ChatDb.schema).block
-    let srv2 ← serve (sq2.store ChatDb ChatError ServiceTests.liveTables) [key]
+    let srv2 ← serve (sq2.store ChatDb ChatError liveTables) [key]
       { listen := sq2.listen } { port := 0, cores := 1, poll_ms := 20 }
-    let kept ← Http.Client.fetch srv2.port getLines
+    let kept ← Http.Client.fetch srv2.port getHome
     Lanes.block srv2.stop
     sq2.close
     cleanup
@@ -217,21 +241,20 @@ def onPostgres : IO (List (String × Bool)) :=
       let db ← Postgres.Database.open
         { pool := ← Postgres.Pool.new client, migrations := pgMigrations
           live := { poll_ms := 30 } }
-      let ps ← (db.prepareSchema ChatDb.schema ServiceTests.liveTables).block
+      let ps ← (db.prepareSchema ChatDb.schema liveTables).block
       unless ps.isEmpty do
         Lanes.block db.close
         return none
-      let server ← serve (db.store ChatDb ChatError ServiceTests.liveTables) [key]
+      let server ← serve (db.store ChatDb ChatError liveTables) [key]
         { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
       return some (server.port, do server.stop; db.close)
     let instA ← startInstance
     let instB ← startInstance
     let (result, stops) ← match instA, instB with
       | some (a, stopA), some (b, stopB) =>
-        IO.sleep 300
         let r ← tellsAcross a b "hi-from-instance-a"
         let immediate ← say a "second-line"
-        let seenOnB := shows (text (← Http.Client.fetch b getLines)) "second-line"
+        let seenOnB := shows (text (← Http.Client.fetch b getHome)) "second-line"
         pure (r.1 && r.2 && immediate.status == 303 && seenOnB, [stopA, stopB])
       | a?, b? =>
         pure (false, (a?.map (·.2)).toList ++ (b?.map (·.2)).toList)
@@ -244,4 +267,4 @@ def main (args : List String) : IO UInt32 := do
     ([← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"],
       Chat.ServiceTests.result, Chat.ServiceTests.refused]
       ++ Chat.ServiceTests.liveResults
-      ++ Lanes.Testing.Result.tests (front ++ (← servedInMemory) ++ (← onSqlite) ++ (← onPostgres)))
+      ++ Lanes.Testing.Result.tests (front ++ noIdLeft ++ (← servedInMemory) ++ (← onSqlite) ++ (← onPostgres)))
