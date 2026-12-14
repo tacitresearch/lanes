@@ -65,12 +65,23 @@ def listen (handler : Request → IO Response) : Async (TCP.Socket.Server × UIn
 def json (body : String) (status : Nat := 200) : Response :=
   Response.ofText "application/json" body status
 
+/-- What a test reads text from: a page's text itself, a response's body, or the answer of a
+client that may not have come. -/
+class Body (α : Type) where
+  /-- The text: empty when there is no response or its body is not UTF-8. -/
+  text : α → String
+
+instance : Body String := ⟨id⟩
+
+instance : Body Response := ⟨fun r => (String.fromUTF8? r.body).getD ""⟩
+
+instance : Body (Option Response) := ⟨fun r => (r.map (Body.text ·)).getD ""⟩
+
 /-- The body as text; empty when there is no response or it is not UTF-8. -/
-def text (r : Option Response) : String :=
-  (r.bind fun r => String.fromUTF8? r.body).getD ""
+def text {α : Type} [Body α] (r : α) : String := Body.text r
 
 /-- Whether the body holds `part`. -/
-def shows (r : Option Response) (part : String) : Bool :=
+def shows {α : Type} [Body α] (r : α) (part : String) : Bool :=
   ((text r).splitOn part).length > 1
 
 /-- The status, `0` when there is no response. -/
@@ -80,12 +91,12 @@ def location (r : Option Response) : String := (r.bind (·.headers.lookup "locat
 
 /-- The text after the first `start` in the body, up to the next `stop`, unescaped as an
 attribute's value is (`Html.unescape`), so that a link's `&copy=2` stays as written. -/
-def between (r : Option Response) (start stop : String) : Option String := do
+def between {α : Type} [Body α] (r : α) (start stop : String) : Option String := do
   let rest ← ((text r).splitOn start)[1]?
   return Html.unescape ((rest.splitOn stop).headD "") (inAttribute := true)
 
 /-- The value of the hidden field `name` a page's form carries. -/
-def field (r : Option Response) (name : String) : Option String :=
+def field {α : Type} [Body α] (r : α) (name : String) : Option String :=
   between r s!"name=\"{name}\" value=\"" "\""
 
 /-- A tag as `tags` reads it: its name lowercased, `/form` for an end tag, and its attributes, each
@@ -251,18 +262,70 @@ open Lanes.Http
 
 universe v
 
+/-- **Requests run in order on a `Loopback`**, each on the state the ones before it left
+(`Loopback.fetch`), in `do` notation: a test that adds a request names its answer and renumbers
+nothing. -/
+def _root_.Lanes.Http.Loopback.Session (S : Type) [Db.DbState S] (E : Type) (Cmd : Type → Type v)
+    (C A : Type) (α : Type) : Type (max 1 v) :=
+  Loopback S E Cmd C A → α × Loopback S E Cmd C A
+
+instance {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} :
+    Monad (Loopback.Session S E Cmd C A) where
+  pure a := fun lb => (a, lb)
+  bind x f := fun lb => let (a, lb) := x lb; f a lb
+
+/-- **One request in a session**: sent on the state the requests before it left, which it leaves
+for the next. -/
+def _root_.Lanes.Http.Loopback.fetch {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    (request : Request) : Loopback.Session S E Cmd C A Response :=
+  fun lb => (lb.send request).swap
+
+/-- What `f` reads of the `Loopback` as the requests before have left it, which it leaves as it
+was: a request sent on a changed copy (a store that fails), or a branch not taken further. -/
+def _root_.Lanes.Http.Loopback.peek {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    {α : Type} (f : Loopback S E Cmd C A → α) : Loopback.Session S E Cmd C A α :=
+  fun lb => (f lb, lb)
+
+/-- **Run a session on `lb`**: what its steps make of their answers. -/
+def _root_.Lanes.Http.Loopback.session {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
+    {C A : Type} {α : Type} (lb : Loopback S E Cmd C A) (steps : Loopback.Session S E Cmd C A α) :
+    α :=
+  (steps lb).1
+
+section
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {α β : Type}
+
+/-- A session that answers `a` at once answers `a`. -/
+@[simp] theorem _root_.Lanes.Http.Loopback.session_pure (lb : Loopback S E Cmd C A) (a : α) :
+    lb.session (pure a : Loopback.Session S E Cmd C A α) = a := rfl
+
+/-- **A session's first request is `send`**: its answer is what `send` answers, and the rest of
+the session runs on the state `send` leaves. -/
+@[simp] theorem _root_.Lanes.Http.Loopback.session_fetch_bind (lb : Loopback S E Cmd C A) (request : Request)
+    (rest : Response → Loopback.Session S E Cmd C A α) :
+    lb.session (Loopback.fetch request >>= rest) = (lb.send request).1.session (rest (lb.send request).2) :=
+  rfl
+
+/-- What `peek` reads is of the state the requests before left, and the rest of the session runs
+on that state unchanged. -/
+@[simp] theorem _root_.Lanes.Http.Loopback.session_peek_bind (lb : Loopback S E Cmd C A) (f : Loopback S E Cmd C A → β)
+    (rest : β → Loopback.Session S E Cmd C A α) :
+    lb.session (Loopback.peek f >>= rest) = lb.session (rest (f lb)) := rfl
+
+end
+
 /-- The requests of `requests` that `Loopback`, sent them in order from `lb`, and the server on
 `port`, sent them in order, answer apart: by status, body, or a header `kept` names. Each is
 given with its index and both responses. The connection adds `X-Content-Type-Options` to every
-response (`Conn.nosniff`), so it is not kept by default. -/
+response (`Conn.nosniff`), so it is not kept by default. `Loopback` numbers live versions from
+zero: a store in memory compared with it is made with `liveBase := some 0`
+(`Db.Memory.Database.new`), else `lanes-version` and the pages' `data-lanes-version` differ. -/
 def parity {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
     (lb : Loopback S E Cmd C A) (port : UInt16) (requests : List Request)
     (kept : List String := ["content-type", "location", "allow", "lanes-version",
       "content-security-policy", "referrer-policy", "set-cookie"]) :
     IO (List (Nat × Response × Response)) := do
-  let pures := (requests.foldl (init := (lb, ([] : List Response))) fun (lb, out) request =>
-    let (lb', r) := lb.send request
-    (lb', out ++ [r])).2
+  let pures := lb.session (requests.mapM Loopback.fetch)
   let mut apart := []
   for ((request, pure), i) in (requests.zip pures).zipIdx do
     let served ← Client.fetch port request

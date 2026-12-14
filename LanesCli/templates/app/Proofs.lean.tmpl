@@ -118,16 +118,14 @@ mutating method that fails `sameOrigin origin` is answered without a query or a 
 theorem Web.router_enforces_csrf (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
     ((Web.router origin).decide req).isDone = true := by
-  refine Router.forall_mutating_routes _ req hmut fun ep hmem hmatch => ?_
-  rw [Router.normalizeReq_strict (Web.router origin) req] at hmatch ⊢
-  simp only [Web.router, Router.mem_of, exists_eq_left, SubRouter.mem_mount, Web.subRouter,
-    List.mem_cons, List.not_mem_nil, or_false] at hmem
-  have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
-  obtain ⟨e, he, rfl⟩ := hmem
-  rcases he with rfl | rfl | rfl
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
-  · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
-  · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
+  -- No route is named: each endpoint a mutating method reaches checks CSRF, a fact of the
+  -- sub-router computed by `rfl` (`SubRouter.mutatingChecksCsrf`), so a route added changes no proof.
+  refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
+  simp only [List.mem_singleton] at hsub
+  subst hsub
+  rw [Router.normalizeReq_strict (Web.router origin) req] at hm ⊢
+  exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+    (by simp [Web.subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
 
 open Lanes.Http in
 /-- **A wrong HTTP method on `/increment` is answered `405 Method Not Allowed`** without running
@@ -135,32 +133,11 @@ any query or transaction. -/
 theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
     (hpath : req.path = ["increment"]) (hne : req.method ≠ .post) :
     ∃ resp, (Web.router origin).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  rcases req with ⟨method, path, query, headers, body, arrived_ms, peerAddr, parsedMultipart⟩
-  simp only at hpath hne
-  subst hpath
-  let req : Request := { method, path := ["increment"], query, headers, body, arrived_ms, peerAddr, parsedMultipart }
-  have h1 : Web.Routes.home.path.parseExact ["increment"] = none := rfl
-  have hm1 : Web.Routes.home.method = .get := rfl
-  have hm3 : Web.Routes.increment.method = .post := rfl
-  have hcss : Web.stylesheet.path = ["style.css"] := rfl
-  have hnone : (Web.router origin).findEndpoint req = none := by
-    cases method
-    all_goals first
-      | exact absurd rfl hne
-      | simp [req, Http.Router.findEndpoint,
-          Http.Router.normalizeReq, TrailingSlashPolicy.normalize,
-          Web.router, Web.subRouter, SubRouter.mount,
-          Endpoint.read, Endpoint.write,
-          Endpoint.static, Static.serve, hcss, Hx.script_path,
-          Endpoint.stripPrefix, Route.match?, h1, hm1, hm3]
-  have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
-  have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
-    (by simp [Web.router])
-    (by simp [Web.router, TrailingSlashPolicy.redirectTarget?])
-    (by simp [Http.Router.subPreflight?, Web.router, Web.subRouter, SubRouter.mount])
-  refine ⟨_, hdec, ?_⟩
-  simp only [Cors.applyOpt, Web.router, Http.Router.of_cors, Http.Router.of_onMethodNotAllowed]
-  unfold defaultMethodNotAllowed Http.formatError
-  split <;> rfl
+  -- No route is named but `/increment`: the methods it allows are computed from the router.
+  have hallowed : (Web.router origin).allowedMethods req.path = [.post] := by rw [hpath]; rfl
+  refine ⟨_, Router.methodNotAllowed_405 _ req (by simpa [hallowed] using hne)
+    (by simp [hallowed]) (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
+    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
+  simp [Web.router, Cors.applyOpt]
 
 end {{Name}}

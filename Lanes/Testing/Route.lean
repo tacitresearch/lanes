@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Route
+public import Lanes.Web.Http.Static
 
 /-! Requests made from a router's typed routes and small domains of their values, for model checks and front-end tests in place of requests written by hand. -/
 
@@ -38,3 +39,12 @@ theorem mem_requests {α β : Type} {r : Route α β} {as : List α} {bs : List 
   simp [requests]
 
 end Lanes.Http.Route
+
+namespace Lanes.Http.Static.Asset
+
+/-- The `GET` of the asset at its own path, with `headers`: the path it is served at in a
+sub-router with no prefix. -/
+def request (asset : Asset) (headers : List (String × String) := []) : Request :=
+  { method := .get, path := asset.path, headers }
+
+end Lanes.Http.Static.Asset

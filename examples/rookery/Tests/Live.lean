@@ -82,7 +82,7 @@ def get (b : Browser) (p : String) : Async String := do
 /-- The home page, fetched as `live.js` fetches it again. -/
 def homePage (b : Browser) : IO Http.Response := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", Http.cookieHeader [(sessionCookie, c)])]).getD []
-  Http.Client.fetch b.port { method := .get, path := [], headers := cookie }
+  Http.Client.fetch b.port (Web.Routes.home.request () none cookie)
 
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest)
     (cookie : List (String × String) := []) : IO Http.Response :=

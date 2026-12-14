@@ -13,7 +13,8 @@ Soundness theorems for `Lanes.Http.Router`:
 - Guard theorems (`guard_auth`, `guard_authz`, `guard_csrf`, `guard_maxBody`) lifted across
   mounted sub-routers (`decide_requires_auth`, `decide_enforces_csrf`, `decide_enforces_maxBody`,
   `decide_enforces_authz`),
-- `methodNotAllowed_405` (`405` + `Allow` on unmatched method with matching path),
+- `methodNotAllowed_405` (`405` + `Allow` on a method its path's routes do not allow, from
+  `findEndpoint_eq_none`),
 - `trailingSlash_redirect_308` (`308` redirect preserving query under `.redirect` policy),
 - `forall_routes` and `forall_routes_auth_pure` proof combinators eliminating positional `rcases`.
 -/
@@ -458,11 +459,88 @@ theorem commands_allowed_all (router : Router S E Cmd C A) (req : Request)
   forall_routes router req (RouteM.ResultCommandsHold Allowed)
     (fun _ => trivial) (fun _ _ h => RouteM.ResultCommandsHold.mapResponse _ h) hroutes
 
-/-- **`405 Method Not Allowed` theorem**: whenever no endpoint matches `req`'s method+path (and
-no CORS preflight or trailing-slash redirect applies), if at least one mounted endpoint matches
-the path under another method, `router.decide req` returns `onMethodNotAllowed` with `Allow`. -/
+/-- A method is in `dedupMethods ms` exactly when it is in `ms`. -/
+@[simp] theorem _root_.Lanes.Http.mem_dedupMethods {m : Method} {ms : List Method} :
+    m ∈ dedupMethods ms ↔ m ∈ ms := by
+  suffices h : ∀ acc : List Method, m ∈ ms.foldl (fun acc x =>
+      if acc.contains x then acc else acc ++ [x]) acc ↔ m ∈ acc ∨ m ∈ ms by
+    simpa [dedupMethods] using h []
+  induction ms with
+  | nil => simp
+  | cons x xs ih =>
+    intro acc
+    rw [List.foldl_cons, ih]
+    by_cases hx : x ∈ acc
+    · simp only [List.contains_iff_mem, hx, ↓reduceIte, List.mem_cons]
+      constructor
+      · rintro (h | h) <;> simp [h]
+      · rintro (h | h | h)
+        · exact .inl h
+        · exact .inl (h ▸ hx)
+        · exact .inr h
+    · simp only [List.contains_iff_mem, hx, ↓reduceIte, List.mem_append, List.mem_cons,
+        List.not_mem_nil, or_false, or_assoc]
+
+/-- An endpoint of `router` whose path matches `segs` (after the trailing-slash policy) puts its
+method among those `router.allowedMethods segs` lists. -/
+theorem method_mem_allowedMethods (router : Router S E Cmd C A) {segs : List String}
+    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ router.endpoints)
+    (hpath : ep.matchPath (router.trailingSlash.normalize segs) = true) :
+    ep.method ∈ router.allowedMethods segs := by
+  simp only [Router.allowedMethods, mem_dedupMethods, List.mem_flatMap, List.mem_filter]
+  refine ⟨ep, ⟨hep, hpath⟩, ?_⟩
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    simp [h.2]
+  · simp
+
+/-- An `allowHead` `GET` endpoint of `router` whose path matches `segs` puts `HEAD` among the
+methods `router.allowedMethods segs` lists. -/
+theorem head_mem_allowedMethods (router : Router S E Cmd C A) {segs : List String}
+    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ router.endpoints)
+    (hpath : ep.matchPath (router.trailingSlash.normalize segs) = true)
+    (hhead : ep.allowHead = true) (hget : ep.method = .get) :
+    Method.head ∈ router.allowedMethods segs := by
+  simp only [Router.allowedMethods, mem_dedupMethods, List.mem_flatMap, List.mem_filter]
+  exact ⟨ep, ⟨hep, hpath⟩, by simp [hhead, hget]⟩
+
+/-- **No endpoint answers a method its path does not allow (`Router.findEndpoint_eq_none`).** A
+request whose method `router.allowedMethods` does not list for its path is matched by no
+endpoint, directly or by the `HEAD → GET` fallback. -/
+theorem findEndpoint_eq_none (router : Router S E Cmd C A) (req : Request)
+    (hnot : req.method ∉ router.allowedMethods req.path) :
+    router.findEndpoint req = none := by
+  cases hf : router.findEndpoint req with
+  | none => rfl
+  | some pair =>
+    exfalso
+    rcases pair with ⟨ep, eff⟩
+    obtain ⟨hmem, hrun⟩ := findEndpoint_mem router req hf
+    have hmatch : ∀ (r : Request) x, ep.run router.proxy r = some x →
+        r.method = ep.method ∧ ep.matchPath r.path = true := fun r x h => by
+      have hm : ep.matchesReq r = true := by rw [← ep.run_some_iff router.proxy, h]; rfl
+      exact ⟨(ep.fitsPattern r hm).1, ep.matchPath_of_matchesReq r hm⟩
+    rcases hrun with hdirect | ⟨hhead, hget⟩
+    · obtain ⟨hmeth, hpath⟩ := hmatch _ _ hdirect
+      exact hnot (hmeth ▸ method_mem_allowedMethods router hmem hpath)
+    · obtain ⟨hmeth, hpath⟩ := hmatch _ _ hget
+      cases hd : ep.run router.proxy (router.normalizeReq req) with
+      | some _ =>
+        have h := (hmatch _ _ hd).1
+        rw [show (router.normalizeReq req).method = .head from hhead, ← hmeth] at h
+        cases h
+      | none =>
+        obtain ⟨_, hallow⟩ := findEndpoint_head_allowHead router req hf hd
+        exact hnot (hhead ▸ head_mem_allowedMethods router hmem hpath hallow hmeth.symm)
+
+/-- **`405 Method Not Allowed` theorem**: when some endpoint matches the path of `req` (so
+`router.allowedMethods` is not empty) but no endpoint allows its method, and no CORS preflight or
+trailing-slash redirect applies, `router.decide req` answers `onMethodNotAllowed` with `Allow`
+at once: no query, no transaction. Both premises are computed from the router for a concrete
+path (`by decide` or `rfl`), so a proof of one application's 405 names none of its endpoints. -/
 theorem methodNotAllowed_405 (router : Router S E Cmd C A) (req : Request)
-    (hnone : router.findEndpoint req = none)
+    (hnot : req.method ∉ router.allowedMethods req.path)
     (hallowed : (router.allowedMethods req.path).isEmpty = false)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
@@ -470,9 +548,15 @@ theorem methodNotAllowed_405 (router : Router S E Cmd C A) (req : Request)
     router.decide req =
       .done (.response (Cors.applyOpt router.cors req
         (router.onMethodNotAllowed (router.allowedMethods req.path) req))) := by
-  simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre, hnone, hallowed,
-    Bool.false_eq_true, ↓reduceIte]
+  simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre,
+    findEndpoint_eq_none router req hnot, hallowed, Bool.false_eq_true, ↓reduceIte]
   cases router.cors <;> rfl
+
+/-- The default `405` answer has status `405`. -/
+@[simp] theorem _root_.Lanes.Http.defaultMethodNotAllowed_status (allowed : List Method)
+    (req : Request) : (defaultMethodNotAllowed allowed req).status = 405 := by
+  unfold defaultMethodNotAllowed Http.formatError
+  split <;> rfl
 
 /-- **Trailing-slash redirect theorem**: under `trailingSlash = .redirect`, any non-preflight
 request whose path has a trailing slash immediately receives `308` to the canonical target. -/
@@ -870,6 +954,19 @@ theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A) (req : Re
   split
   · exact preflight?_none_of_ne_options ep.cors req hne
   · rfl
+
+/-- No sub-router answers a CORS preflight in a router none of whose endpoints configures CORS: a
+fact of the router's data, computed (`rfl`), for any request. -/
+theorem subPreflight?_eq_none (router : Router S E Cmd C A) (req : Request)
+    (hcors : router.endpoints.all (·.cors.isNone) = true) :
+    router.subPreflight? req = none := by
+  unfold Router.subPreflight?
+  rw [List.findSome?_eq_none_iff]
+  intro ep hep
+  have hnone := List.all_eq_true.mp hcors ep hep
+  cases hc : ep.cors with
+  | none => simp
+  | some _ => simp [hc] at hnone
 
 /-- **End-to-end non-shadowing link dispatch (`Router.decide_link`)**: in a `routesDisjoint` router,
 any request targeting a mounted route `(sub.under route).link a` (with `route.method ≠ .options`,
