@@ -107,8 +107,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Live.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.step_bound
 
-/-- info: 'Lanes.Db.Live.init_bound' does not depend on any axioms -/
+/-- info: 'Lanes.Db.Live.init_bound' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.Live.init_bound
+
+/-- info: 'Lanes.Db.Live.opened_of_room' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Live.opened_of_room
+
+/-- info: 'Lanes.Db.Live.watch_of_room' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Live.watch_of_room
 
 /-- info: 'Lanes.Db.Live.tell_notifies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.tell_notifies
@@ -511,6 +517,12 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.App.Writes.always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.App.Writes.always
+
+/-- info: 'Lanes.App.Writes.always_of_stores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.always_of_stores
+
+/-- info: 'Lanes.Db.TableRef.keyed_of_stores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.keyed_of_stores
 
 -- Lanes.Db.MemorySound
 /-- info: 'Lanes.Db.Memory.runDbMTracked_runViaSql' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -35,7 +35,7 @@ structure Setup where
 open Environment in
 /-- The reader of `Setup`: `chat --env-example` prints the variables it reads. -/
 def setup : Reader Setup := do
-  let env ← App.envReader
+  let env ← App.envReader .live
   let kept ← get "CHAT_LINES_KEPT" (⟨500, by decide⟩ : Kept)
     (doc := "The most lines the room keeps: saying one more deletes the oldest.")
   return { env, config := { kept } }

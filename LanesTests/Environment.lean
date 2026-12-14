@@ -66,6 +66,11 @@ def checkUnder (vars : Vars) : Bool :=
       [ .always "the count stays within the limit" fun w => w.1 ≤ cfg.limit,
         .sometimes "the count reaches the limit" fun w => w.1 == cfg.limit ]).ok
 
+/-- A schema with one table watched by `/_lanes/live` beside one that is not. -/
+def liveSchema : Db.Sql.Schema :=
+  [{ name := "counts", columns := [{ name := "id", ty := .int }], key := 1 },
+   { name := "notes", columns := [{ name := "id", ty := .int }], key := 1, live := true }]
+
 def tests : List (String × Bool) :=
   let bad : Vars := [("APP_PORT", "http"), ("APP_DB_PASSWORD", ""), ("APP_LIMIT", "0"),
     ("APP_MODE", "staging")]
@@ -343,7 +348,32 @@ def dotenvTests : List (String × Bool) :=
       parsed ex == .ok [("APP_KEY", "")]
         && parsed filled == .ok [("APP_HOST", "127.0.0.1"), ("APP_N", ""), ("APP_KEY", "")]),
     ("dotenv: the example of App.envReader reads back with nothing set",
-      parsed (exampleFile "lanes" (describe App.envReader)) == .ok []) ]
+      parsed (exampleFile "lanes" (describe (App.envReader .live))) == .ok []),
+    ("App.envReader asks for the store's and live key's variables only where the app has them",
+      let names (uses : App.Uses) := (describe (App.envReader uses)).map (·.name)
+      let base := ["LANES_HOST", "LANES_ORIGIN", "LANES_IDLE_MS", "LANES_DRAIN_MS"]
+      [App.Uses.server, .store, .live].all (fun u => names u == base ++ u.reads)
+        && (read (App.envReader .server) [("DATABASE_URL", "sqlite:x.db"), ("LANES_LIVE_KEY",
+          "0123456789abcdef0123456789abcdef")] |>.toOption |>.any fun env =>
+            env.database.isNone && env.liveKey.isNone)),
+    ("App.Uses.of: no store is server, whatever is watched; a store is live exactly when it watches a table",
+      App.Uses.of true ["notes"] == .server && App.Uses.of false [] == .store
+        && App.Uses.of false ["notes"] == .live),
+    ("App.Config.checkEnv refuses an environment read for other Uses than the config's",
+      let cfg : App.Config Unit Empty Db.NoCmd := { name := "t", writes := .unit }
+      let stored : App.Config Unit Empty Db.NoCmd := { cfg with schema := liveSchema }
+      let ok (c : App.Config Unit Empty Db.NoCmd) (u : App.Uses) :=
+        (read (App.envReader u) []).toOption.any fun env => (c.checkEnv env).toBool
+      cfg.uses == .server && stored.uses == .store
+        && { stored with liveTables := ["notes"] }.uses == .live
+        && ok cfg .server && !ok cfg .store && ok stored .store && !ok stored .server
+        && !ok stored .live),
+    ("Http.Origin.isSecure reads the scheme in any case, and only https",
+      Http.Origin.isSecure "https://a.example" && Http.Origin.isSecure "HTTPS://a.example"
+        && !Http.Origin.isSecure "http://a.example" && !Http.Origin.isSecure "https:/a.example"
+        && !Http.Origin.isSecure "https:"),
+    ("Sql.Schema.liveTables names the tables marked live, in order",
+      liveSchema.liveTables == ["notes"] && Db.Sql.Schema.liveTables (liveSchema.take 1) == []) ]
 
 /-- A name no environment sets. -/
 def unset : String := "LANES_TEST_UNSET_9f3c1a"

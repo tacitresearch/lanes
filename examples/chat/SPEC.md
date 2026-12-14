@@ -100,9 +100,10 @@ Commands (the top-level write transactions):
         Lanes.Db.DbM.wpResult (Chat.sayLine config line) (fun x x_1 ↦ False)
           (fun x ↦ x = Chat.ChatError.full) m db
   ```
-- `Chat.parse_ok`: **A line parsed is the text given.**
+- `Chat.parse_ok`: **A line parsed is the text given, and not empty.**
   ```lean
-  ∀ {text : String} {line : Chat.Line}, Chat.Line.parse text = Except.ok line → line.val = text
+  ∀ {text : String} {line : Chat.Line},
+    Chat.Line.parse text = Except.ok line → line.val = text ∧ text ≠ ""
   ```
 - `Chat.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean

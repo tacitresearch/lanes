@@ -18,12 +18,12 @@ open Lanes.Testing (text shows page)
 open Chat.ServiceTests (config testOrigin)
 
 /-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
-def liveTables : List String := (ChatDb.schema.filter (·.live)).map (·.name)
+def liveTables : List String := ChatDb.schema.liveTables
 
 /-- What `Main` would read in the tests' environment: the room the tests check, on `testOrigin`. -/
 def testSetup : Setup :=
   { env := { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 10000
-             database := none, liveKey := none }
+             database := none, liveKey := none, uses := .live }
     config }
 
 /-- `Serve.app testSetup`, what `Main` serves, served from `store` on `server`, its live queries
@@ -85,7 +85,9 @@ def front : List (String × Bool) :=
     let last ← fetch (formPost [("line", "one more")])
     let kept ← peek fun lb => lb.db
     let rendered := (LinesView [lineAt 1 "a", lineAt 2 "<b>"]).render
-    return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
+    return [ ("chat: setup reads the environment Serve.app runs on (App.Config.checkEnv)",
+          ((Serve.app testSetup).checkEnv testSetup.env).toBool),
+        ("chat: pinned Day-1 migrations produce ChatDb.schema",
           Testing.migrationsDeclare migrations ChatDb.schema),
         ("chat: GET / server-renders its lines in a live region on the page itself, loads live.js, and sends default security headers",
           home0.status == 200

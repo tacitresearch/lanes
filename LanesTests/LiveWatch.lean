@@ -25,6 +25,9 @@ def Tbl.name : Tbl → String
   | .a => "a"
   | .b => "b"
 
+/-- Whom client `c`'s connection is counted against. -/
+def who (c : Cl) : Live.Client := .session (toString c)
+
 /-- The version after `n` commits, one after another. -/
 def ver (n : Nat) : Version := { xmin := n, xmax := n }
 
@@ -224,7 +227,7 @@ def deliver (w : World) (seen : Seen) : Out → World × Seen
   | .resync c =>
     if (w.client c).live then ((queries c).foldl (fun w q => told w c q) w, { seen with resynced := true })
     else (w, seen)
-  | .refused _ _ | .full _ => (w, seen)
+  | .refused _ _ | .share _ _ | .full .. => (w, seen)
 
 def input (w : World) (x : In) (seen : Seen := {}) : World × Seen :=
   match w.server with
@@ -269,7 +272,7 @@ def tick (w : World) (re : Bool) : World × Seen :=
     let names := fun (x : Watch) => outs.any fun
       | .resync c => c == x.conn
       | .changed c qs => c == x.conn && qs.contains x.query
-      | .refused .. | .full _ => false
+      | .refused .. | .share .. | .full .. => false
     let slow := w.noticed && !s.watches.all names
     let owed := if re then w.owed.map (·.map (· + 1)) else w.owed
     let (w', seen) := input bd { w with server := some s, owed, noticed := false
@@ -322,9 +325,9 @@ def up (w : World) (c : Cl) : World × Seen :=
         let clean := !(s.watches.any fun x => x.is c q && x.dirty)
         let hit := s.log.any fun (n, ws) => !footprint.sees (ver v) n && footprint.touches ws (rd rs)
         { logged := clean && hit, floored := clean && !hit && missed footprint s (rd rs) (ver v)
-          refusedGone := fresh && !s.conns.contains c
-          refusedConn := fresh && s.conns.contains c && bd.cfg.watches_per_conn_max ≤ held s c
-          refusedAll := fresh && s.conns.contains c && held s c < bd.cfg.watches_per_conn_max
+          refusedGone := fresh && !(clientOf s c).isSome
+          refusedConn := fresh && (clientOf s c).isSome && bd.cfg.watches_per_conn_max ≤ held s c
+          refusedAll := fresh && (clientOf s c).isSome && held s c < bd.cfg.watches_per_conn_max
             && bd.cfg.watches_max ≤ s.watches.length }
     let (w, seen) := input bd (w.setClient c { k with ups := rest }) (.watch c q (rd rs) (ver v)) seen
     let shows := ((w.client c).at q).shown.map (·.1)
@@ -340,7 +343,7 @@ def up (w : World) (c : Cl) : World × Seen :=
 answered, since what it was sent before may be older than what it shows. -/
 def openLive (w : World) (c : Cl) : World :=
   let k := w.client c
-  let w := (input bd (w.setClient c { k with live := true, opens := k.opens + 1, sent := [none, none] }) (.opened c)).1
+  let w := (input bd (w.setClient c { k with live := true, opens := k.opens + 1, sent := [none, none] }) (.opened c (who c))).1
   (queries c).foldl (fun w q => told w c q) w
 
 def unheld (w : World) (c : Cl) : World := [0, 1].foldl (fun w q => w.setOwed c q none) w
@@ -462,7 +465,7 @@ def unitTests : List (String × Bool) :=
   let commitOf (cfg : Config) (s : Server) (k : Nat) (ts : List Tbl) : Server :=
     Lanes.Db.Live.commit cfg footprint s (ver k) (wr ts)
   let one : Server :=
-    { conns := [0, 1], heardSince := some (ver 0), watches := [{ conn := 0, query := 0, reads := rd [.a], dirty := false }] }
+    { conns := [⟨0, who 0⟩, ⟨1, who 1⟩], heardSince := some (ver 0), watches := [{ conn := 0, query := 0, reads := rd [.a], dirty := false }] }
   let two := (step cfg footprint one (watchOf 0 1 [.b] 0)).1
   let dirtyAfter (s : Server) (v : Nat) : Bool :=
     (step cfg footprint s (watchOf 1 1 [.b] v)).1.watches.any fun w => w.conn == 1 && w.dirty
@@ -470,12 +473,33 @@ def unitTests : List (String × Bool) :=
       ++ "from a connection not open, or gone",
       (step { cfg with watches_per_conn_max := 1 } footprint one (watchOf 0 1 [.b] 0)).2 == [.refused 0 1]
         && (step cfg footprint two (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]
-        && (step cfg footprint { one with conns := [0] } (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]
+        && (step cfg footprint { one with conns := [⟨0, who 0⟩] } (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]
         && (step cfg footprint (step cfg footprint one (.gone 1)).1 (watchOf 1 0 [.a] 0)).2 == [.refused 1 0]),
     ("live: a connection past conns_max is answered full",
-      let first : Server := { one with conns := [0] }
-      (step { cfg with conns_max := 1 } footprint first (.opened 1)).2 == [.full 1]
-        && (step cfg footprint first (.opened 1)).2 == [] && (step cfg footprint first (.opened 0)).2 == []),
+      let first : Server := { one with conns := [⟨0, who 0⟩] }
+      (step { cfg with conns_max := 1 } footprint first (.opened 1 (who 1))).2 == [.full 1 .conns_max]
+        && (step cfg footprint first (.opened 1 (who 1))).2 == [] && (step cfg footprint first (.opened 0 (who 0))).2 == []),
+    ("live: a session's connection past conns_per_session_max and an address's past conns_per_peer_max "
+      ++ "are answered full with the limit, and a watch past its share answered share, each at the bound and "
+      ++ "one past it, while another client's are taken; a client not known is held only to conns_max",
+      let shares : Config := { cfg with conns_max := 8, watches_max := 8, conns_per_session_max := 1,
+                                        conns_per_peer_max := 2, watches_per_session_max := 1,
+                                        watches_per_peer_max := 2 }
+      let a : Live.Client := .session "a"
+      let b : Live.Client := .session "b"
+      let p : Live.Client := .peer Lanes.Ip.Addr.localhost
+      let run (s : Server) (xs : List In) : Server × List Out :=
+        xs.foldl (fun (s, o) x => let (s', o') := step shares footprint s x; (s', o ++ o')) (s, [])
+      let (s1, o1) := run { heardSince := some (ver 0) } [.opened 0 a, .opened 1 a, .opened 2 b]
+      let (s2, o2) := run s1 [.opened 3 p, .opened 4 p, .opened 5 p]
+      let (s3, o3) := run s2 [watchOf 0 0 [.a] 0, watchOf 0 1 [.a] 0, watchOf 2 0 [.a] 0]
+      let (s4, o4) := run s3 [watchOf 3 0 [.a] 0, watchOf 4 0 [.a] 0, watchOf 3 1 [.a] 0]
+      let (s5, o5) := run s4 [.opened 6 .unknown, .opened 7 .unknown]
+      o1 == [.full 1 .conns_per_session_max] && connsOf s1 a == 1 && connsOf s1 b == 1
+        && o2 == [.full 5 .conns_per_peer_max] && connsOf s2 p == 2
+        && o3 == [.share 0 1] && watchesOf s3 a == 1 && watchesOf s3 b == 1
+        && o4 == [.share 3 1] && watchesOf s4 p == 2
+        && o5 == [] && connsOf s5 .unknown == 2),
     ("live: a watch made again keeps its place and stays dirty, under what it now reads",
       let s := (step cfg footprint (commitOf cfg two 1 [.a]) (watchOf 0 0 [.b] 1)).1
       s.watches.map (fun w => (w.query, w.reads, w.dirty)) == [(0, rd [.b], true), (1, rd [.b], false)]),
@@ -522,7 +546,7 @@ def unitTests : List (String × Bool) :=
         { fp := footprint, readBuckets := fun rs => (rs.flatMap Span.buckets).eraseDups
           writeBuckets := fun ws => (ws.flatMap Change.buckets).eraseDups }
       let trace : List In :=
-        [.lost (ver 0), .opened 0, .opened 1,
+        [.lost (ver 0), .opened 0 (who 0), .opened 1 (who 1),
          watchOf 0 0 [.a] 0, watchOf 0 1 [.b] 0, watchOf 1 0 [.a, .b] 0,
          .commit (ver 1) (wr [.a]), .tick,
          watchOf 0 0 [.b] 1, .unwatch 0 1,

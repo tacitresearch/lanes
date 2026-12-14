@@ -105,7 +105,7 @@ def room (config : Config) (origin : String) (request : Ask → Http.Request) (a
       keep := fun ask => ask matches .say _
       db := ChatDb.empty
       raw := some ChatDb.toSqlState
-      liveTables := (ChatDb.schema.filter (·.live)).map (·.name)
+      liveTables := ChatDb.schema.liveTables
       todo := asks
       faults }
   subs := (List.range windows).map fun w => (.watch w, w % instances)
