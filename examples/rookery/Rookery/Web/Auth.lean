@@ -1,7 +1,7 @@
-import Rookery.Domain
+import Rookery.Web.Routes
 
-/-! # Rookery's routes, its two ways in (a browser's session cookie and a bot's bearer token),
-and the password check -/
+/-! # Rookery's two ways in (a browser's session cookie and a bot's bearer token), and the password
+check -/
 
 namespace Rookery.Web
 
@@ -26,49 +26,6 @@ def Settings.flash (s : Settings) : Flash.Config := { secure := s.secure }
 cannot set it (`hostCookie`). -/
 def Settings.sessionCookie (s : Settings) : String := hostCookie "rookery_session" s.secure
 
-namespace Routes
-
-/-- Where a page of a feed starts, in the query string: `?before_s=…&before_id=…`, the
-`TimelineCursor` the API answers with as `next_cursor`. -/
-def cursorQuery : Query (Option TimelineCursor) :=
-  (Query.both (Query.optInt64 "before_s") (Query.optInt64 "before_id")).map
-    (fun | (some before_s, some before_id) => some { before_s, before_id } | _ => none)
-    (fun | some c => (some c.before_s, some c.before_id) | none => (none, none))
-
-/-- The home page: the log-in page to no one, the timeline to a member. -/
-def home : Route Unit (Option TimelineCursor) := (Route.get .root).params cursorQuery
-/-- The log-in and sign-up page. -/
-def login : Route Unit := .get (.seg "login")
-/-- Log in. -/
-def logIn : Route Unit := .post (.seg "login")
-/-- Sign up. -/
-def signUp : Route Unit := .post (.seg "signup")
-/-- Log out of this session. -/
-def logOut : Route Unit := .post (.seg "logout")
-/-- Make a new API token, which ends every earlier one. -/
-def token : Route Unit := .post (.seg "token")
-/-- Post. -/
-def post : Route Unit := .post (.seg "post")
-/-- Delete one's own post. -/
-def delete : Route Unit := .post (.seg "delete")
-/-- Follow a member. -/
-def follow : Route Unit := .post (.seg "follow")
-/-- Stop following a member. -/
-def unfollow : Route Unit := .post (.seg "unfollow")
-/-- A member's profile and posts, a page at a time: `/u/<name>`. A segment that is no name
-matches no route, so it is answered `404` before a handler runs. -/
-def profile : Route Name (Option TimelineCursor) :=
-  (Route.get ("u" /> Path.slug.refine Name.ofSlug? Name.slug Name.ofSlug?_slug
-    Name.slug_of_ofSlug?)).params cursorQuery
-/-- A bot's timeline, a page at a time: the API's alone. -/
-def timeline : Route Unit (Option TimelineCursor) :=
-  (Route.get (.seg "timeline")).params cursorQuery
-
-/-- A route of the API as a client sends it, under `/api`. The API's sub-router serves the
-routes above under that prefix (`apiSubRouter`), so each is written once. -/
-def api {α β : Type} (r : Route α β) : Route α β := r.under ["api"]
-
-end Routes
 
 /-! ## Who a request is: a browser's member and session, or a bot's member and token -/
 
@@ -76,27 +33,27 @@ end Routes
 or a bot's, which no command changes once it is made. -/
 structure BrowserUser where
   name : Name
-  session : Int64
+  session : SessionId
   kind : Kind
   deriving DecidableEq, Repr
 
 /-- A member signed in by an API token, and the token's generation. -/
 structure BotUser where
   name : Name
-  generation : Int64
+  generation : Generation
   deriving DecidableEq, Repr
 
 /-- What a session cookie carries, sealed: the session, the member it was opened for, and their
 account's kind. -/
 lanes_data structure SessionClaim where
-  session : Int64
+  session : SessionId
   name : Name
   kind : Kind
   deriving ToJson, FromJson
 
 /-- What an API token carries, sealed: the member, and the generation of their token. -/
 lanes_data structure BotClaim where
-  generation : Int64
+  generation : Generation
   name : Name
   deriving ToJson, FromJson
 
@@ -114,20 +71,24 @@ def sessionBox : Auth.Box SessionClaim := ⟨{ name := "rookery-session" }⟩
 /-- API tokens. -/
 def apiBox : Auth.Box BotClaim := ⟨{ name := "rookery-api" }⟩
 
-/-- The session cookie of `claim`, made at `at_s` and lasting as long as the session may
-(`Config.session_s`); `none` past `Auth.box_max`, which a claim of a number and a name of at most
-twenty letters never reaches. -/
+/-- The session's cookie carrying `value`, sent on rookery's own navigations (`SameSite=Lax`), and
+kept by the browser as long as a session may last (`Config.session_s`). -/
+def cookieOf (s : Settings) (value : String) : Cookie :=
+  { name := s.sessionCookie, value, maxAge_s := some s.config.session_s, secure := s.secure
+    sameSite := .lax }
+
+/-- The session cookie of `claim`, made at `at_s` and sealed to verify as long as the session may
+last (`Config.session_s`); `none` past `Auth.box_max`, which a claim of a number and a name of at
+most twenty letters never reaches. -/
 def sessionCookie (s : Settings) (claim : SessionClaim) (at_s : Nat) : Option Cookie :=
-  (sessionBox.box s.keys (at_s + s.config.session_s) claim).map fun value =>
-    { name := s.sessionCookie, value, secure := s.secure, sameSite := .lax }
+  (sessionBox.box s.keys (at_s + s.config.session_s) claim).map (cookieOf s)
 
 /-- The API token of `claim`, made at `at_s` (`Config.apiToken_s`). -/
 def apiToken (s : Settings) (claim : BotClaim) (at_s : Nat) : Option String :=
   apiBox.box s.keys (at_s + s.config.apiToken_s) claim
 
-/-- The cookie that clears the session cookie. -/
-def clearSession (s : Settings) : Cookie :=
-  { name := s.sessionCookie, value := "", secure := s.secure, sameSite := .lax }
+/-- The cookie that clears the session cookie (`Response.clearCookie`). -/
+def clearSession (s : Settings) : Cookie := cookieOf s ""
 
 /-- The answer to a request whose session ended after its cookie was sealed: to the log-in page,
 with the cookie cleared. -/
@@ -146,19 +107,20 @@ lets no one in. -/
 def sessionUserQuery (config : Config) (c : SessionCred) :
     QueryM RookeryDb Empty (Option BrowserUser) :=
   (fun holder => if holder == some c.user.name.val then some c.user else none) <$>
-    Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.user.session c.at_s
+    Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.user.session.val c.at_s
 
-/-- Whether the session a live stream was opened under (its key, `SessionClaim.key`) is still
-open and live now. The router asks it of each stream's session (`Router.liveCheckSession`), so a
-session logged out, closed or expired has its streams ended and a new subscription refused. No
-request is in hand there, so the time is the store's (`DbM.nowMs`). -/
+/-- Whether the session a live stream was opened under (its key, `SessionClaim.key`) still lets
+its member in now, as `sessionUserQuery` decides. The router asks it of each stream's session
+(`Router.liveCheckSession`), so a session logged out, closed or expired has its streams ended and
+a new subscription refused. No request is in hand there, so the time is the store's
+(`DbM.nowMs`). -/
 def liveSessionQuery (config : Config) (key : String) : QueryM RookeryDb RookeryError Bool :=
   match SessionClaim.ofKey? key with
   | none => return false
   | some c => do
+    let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
     let now_s := (← DbM.nowMs) / 1000
-    return (← (Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.session
-      now_s).mapError Empty.elim) == some c.name.val
+    return (← (sessionUserQuery config { user, at_s := now_s }).mapError Empty.elim).isSome
 
 /-- The browser's sessions: a cookie that opens names a session, and the session's row decides
 whether it lets anyone in (`sessionUserQuery`), on every route, so that a session logged out is
@@ -174,7 +136,6 @@ def browserAuth (s : Settings) :
   origin := some s.origin
   flash := some s.flash
   onUnauthenticated req := sessionGone req s
-  onForbidden _ := Http.Response.text "forbidden\n" 403
 
 /-- The member a token lets in: while it is the member's current token. A new token ends every
 earlier one, on every route of the API. -/

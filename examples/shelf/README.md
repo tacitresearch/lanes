@@ -8,10 +8,10 @@ router checks every write's session, its CSRF token and its origin.
 
 ```bash
 cd examples/shelf
-lake build --wfail    # the application and its proofs
+lake build --wfail    # the application, its proofs, and its tests
 lake test             # the proofs built, Loopback and served tests, then the model check
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
-SHELF_SESSION_KEY=$(openssl rand -base64 32) SHELF_OAUTH_KEY=$(openssl rand -base64 32) \
+SHELF_SESSION_KEY=$(openssl rand -hex 32) SHELF_OAUTH_KEY=$(openssl rand -hex 32) \
   S3_BUCKET=shelf AWS_ACCESS_KEY_ID=dev AWS_SECRET_ACCESS_KEY=dev lake exe shelf --memory 8080
 ```
 
@@ -113,10 +113,10 @@ cookies are `Secure` and `__Host-` when it is `https:`.
 
 ## What is proved and checked
 
-Each theorem below is gated in `Proofs/Axioms.lean`. `python3 ../../scripts/app_mutants.py
-shelf` breaks each of the shelf's own with a mutant of the code it is about; the router's
-route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty start `Shelf.first_keeps` have
-none.
+Each theorem below is gated in `Proofs/Axioms.lean`. `python3 scripts/app_mutants.py shelf`, from
+the repository's root, breaks each of the shelf's own with a mutant of the code it is about; the
+router's route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty start
+`Shelf.first_keeps` have none.
 
 - **Members** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
   - `Shelf.admits_iff`: a member is an identity whose provider verified its email address, which an

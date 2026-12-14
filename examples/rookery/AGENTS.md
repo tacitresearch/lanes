@@ -8,19 +8,21 @@ lake exe check find
 lake exe lanes dev
 lake exe lanes routes
 lake exe rookery --memory 8080
-DATABASE_URL=sqlite:rookery.db ROOKERY_KEY=... ROOKERY_PEPPER=... lake exe rookery 8080
+[ -f .env ] || printf 'ROOKERY_KEY=%s\nROOKERY_PEPPER=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
 lake exe rookery --env-example > .env.example
-python3 ../../scripts/app_mutants.py rookery
 ```
 
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
-finishing, and `app_mutants.py rookery` after changing a command, a guard or a theorem: each line
-it mutates is an exact source line, so a line edited needs its entry updated.
+finishing, and from the repository's root `python3 scripts/app_mutants.py rookery --jobs 4` after
+changing a command, a guard or a theorem: each line it mutates is an exact source line, so a line
+edited needs its entry updated.
 
 Each file has one place: limits and settings in `Rookery/Config.lean`, tables and their value
-types (`Name`, `Body`, `PasswordHash`) in `Rookery/Schema.lean`, migrations in
+types (`Name`, `Body`, `PasswordHash`, and the ids `PostId`, `Seq`, `SessionId`, `Generation`) in
+`Rookery/Schema.lean`, migrations in
 `Rookery/Migrations.lean`, queries, transactions, commands and invariants in `Rookery/Domain/`,
 routes, auth, views and handlers in `Rookery/Web/`, what the store and keys need at start in
 `Rookery/Serve.lean`, the application as the model check runs it in `Rookery/Model.lean`,
@@ -28,11 +30,14 @@ theorems in `Proofs/`, and checks in `Tests/` (shared fixtures in `Tests/Fixture
 `lanes lint` checks what each imports; the tests import no proof, so `lake test` runs while a
 proof is broken.
 
-A page or a form on a new path is added in `Rookery/Web/` alone: its route in `Routes`, its view,
-its handler, and its endpoint in `browserSubRouter` or `apiSubRouter`. No proof names an endpoint:
-`router_requires_auth`, `router_enforces_csrf` and `router_405_on_wrong_method` are about the
-auth each sub-router declares and the methods of each path. A new write is a `Cmd` with its
-`cmd_preserves` case. The receipt lists the new route, so write it again. A test makes each request
+A page or a form on a new path is added in `Rookery/Web/` alone: its route in `Web/Routes.lean`,
+its view, its handler, and its endpoint in `browserSubRouter` or `apiSubRouter`. No proof counts
+the endpoints: `router_requires_auth`, `router_enforces_csrf`, `router_405_on_wrong_method` and
+`api_commands_as_token` are about every endpoint a sub-router declares, so a new endpoint of the
+API's must command as its token's member to keep `api_commands_as_token`. The read
+confidentiality theorems (`*_confidential`) each name the one route they are about. A new write is
+a `Cmd` with its `cmd_preserves` case. What a command's outcome says, to a browser and to a bot,
+is one function, `Said.outcome`. The receipt lists the new route, so write it again. A test makes each request
 from its route (`formPost Web.Routes.post …`) in a `Http.Loopback.session`.
 
 An element another names has an `Html.Id`, declared once beside its view (`Web.noticeId`,

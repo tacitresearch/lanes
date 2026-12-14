@@ -1,7 +1,7 @@
 import Proofs.Service
-import Shop.Migrations
 
-/-! What the shop reads of Stripe's answers and webhooks, that its migration keeps its tables, that an order placed twice under its key is placed once, and that each write command commits and what it then stores. -/
+/-! What the shop reads of Stripe's answers and webhooks, that an order placed twice under its key
+is placed once, and that each write command commits and what it then stores. -/
 
 namespace Shop
 
@@ -13,7 +13,7 @@ open Lanes Lanes.Db Lanes.Db.DbM Lanes.Db.Jobs Lanes.Model
 never after a repeat refused or an answer that leaves the payment uncertain. Its note is the
 status and Stripe's code. -/
 theorem classify_fatal {a : Stripe.Answer} {why : String} (h : classify a = .fatal why) :
-    ∃ status code, a = .rejected status code ∧ status ≠ 429 ∧ why = s!"{status} {code}" := by
+    ∃ status code, a = .rejected status code ∧ status ≠ 429 ∧ why = Stripe.note status code := by
   cases a with
   | rejected status code =>
     simp only [classify] at h
@@ -23,8 +23,8 @@ theorem classify_fatal {a : Stripe.Answer} {why : String} (h : classify a = .fat
   | made | refused | uncertain => cases h
 
 /-- A rejection other than a `429` fails the charge at once. -/
-theorem classify_rejected (status : Nat) (code : String) (h : status ≠ 429) :
-    classify (.rejected status code) = .fatal s!"{status} {code}" := by
+theorem classify_rejected (status : Nat) (code : Option String) (h : status ≠ 429) :
+    classify (.rejected status code) = .fatal (Stripe.note status code) := by
   simp [classify, h]
 
 /-! ## A webhook is the shop's own -/
@@ -69,19 +69,7 @@ theorem settle_amount {o o' : Order} {amount : Amount} {status : Stripe.Status}
     split at h <;> (try split at h) <;> simp_all <;> (subst h; exact ⟨rfl, rfl⟩)
   · simp at h
 
-/-! ## Schema migration, idempotency replay / payload mismatch, and atomic `onEnd` -/
-
-/-- The shop's pinned migrations (`Shop.migrations`) create `ShopDb.schema` with every table empty,
-and `ShopDb.empty` satisfies `AllKeyed ∧ Charged`. -/
-theorem first_keeps :
-    migrations.foldl (fun s m => m.schema s) [] = ShopDb.schema ∧
-    (∀ t ∈ ShopDb.schema,
-      (migrations.foldl (fun db m => m.apply db) (Sql.State.empty [])).rows t.name = []) ∧
-    ShopInv ShopDb.empty := by
-  refine ⟨by decide, ?_, shopInv_empty⟩
-  intro t ht
-  simp only [ShopDb.schema, List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl <;> decide
+/-! ## Idempotency replay / payload mismatch, and atomic `onEnd` -/
 
 /-- Replaying `placeOrder` under the same idempotency key and `(order, amount)` on the database the
 first commit left (`db'`) returns the recorded answer without mutating it. Only that immediate
@@ -89,22 +77,8 @@ replay is covered: a replay after other commits, even with the key's row unchang
 theorem placeOrder_idempotent (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
-    (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) := by
-  unfold placeOrder at h ⊢
-  rw [DbM.bind_eq, DbM.run_bind] at h ⊢
-  cases h1 : (placed.once key.val (placeHash order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (.keyPayloadMismatch key)).run m ids i db with
-  | error e => simp [h1] at h
-  | ok res =>
-    rcases res with ⟨added, db₁, i₁⟩
-    simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    have hrep := placed.once_replay key.val (placeHash order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (ShopError.keyPayloadMismatch key) (ShopError.keyPayloadMismatch key) m m' ids ids' i i₁ i₂ h1
-    simp [hrep, DbM.pure_eq, DbM.run]
+    (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) :=
+  placed.once_replay _ _ _ _ _ _ m m' ids ids' i i' i₂ h
 
 /-- Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs
 aborts with `ShopError.keyPayloadMismatch key`. -/
@@ -112,23 +86,8 @@ theorem placeOrder_payload_mismatch (key : IdempotencyKeys.Key) (order order' : 
     (hne : placeHash order' amount' ≠ placeHash order amount)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
-    (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) := by
-  unfold placeOrder at h ⊢
-  rw [DbM.bind_eq, DbM.run_bind] at h ⊢
-  cases h1 : (placed.once key.val (placeHash order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (.keyPayloadMismatch key)).run m ids i db with
-  | error e => simp [h1] at h
-  | ok res =>
-    rcases res with ⟨added, db₁, i₁⟩
-    simp only [h1, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl, rfl⟩ := h
-    have hmis := placed.once_mismatch key.val
-      (placeHash order amount) (placeHash order' amount') hne
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
-      (do let now_ms ← DbM.nowMs; addOrder now_ms order' amount')
-      (ShopError.keyPayloadMismatch key) (ShopError.keyPayloadMismatch key) m m' ids ids' i i₁ i₂ h1
-    simp [hmis]
+    (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) :=
+  placed.once_mismatch _ _ _ hne _ _ _ _ m m' ids ids' i i' i₂ h
 
 /-- Lease-fencing of `onChargeAnswered`: when `charges.finishWith` returns `false` (for example on
 a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying
@@ -227,7 +186,7 @@ def placedEntry (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) 
     IdempotencyKeys.Entry where
   key := key.val
   requestHash := placeHash order amount
-  answer := placed.payload.encode true
+  answer := placed.payload.encode .placed
   created_at_ms := now_ms
 
 /-- **An order placed is stored with its charge and its key.** Under a key not used yet, for an
@@ -270,7 +229,7 @@ theorem placeOrder_places (key : IdempotencyKeys.Key) (order : OrderId) (amount 
 /-- The entry `placeOrder` records under a key whose order was placed already. -/
 def refusedEntry (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) (now_ms : Int64) :
     IdempotencyKeys.Entry :=
-  { placedEntry key order amount now_ms with answer := placed.payload.encode false }
+  { placedEntry key order amount now_ms with answer := placed.payload.encode .refused }
 
 /-- **An order placed already is refused under a new key.** Under a key not used yet, for an
 order that is stored, `placeOrder` commits, answers `refused`, and records the key with that

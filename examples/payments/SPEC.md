@@ -117,14 +117,14 @@ Commands (the top-level write transactions):
     Shop.classify a = Lanes.Db.Jobs.Verdict.fatal why →
       ∃ status code,
         a = Shop.Stripe.Answer.rejected status code ∧
-          status ≠ 429 ∧ why = toString status ++ toString " " ++ toString code
+          status ≠ 429 ∧ why = Shop.Stripe.note status code
   ```
 - `Shop.classify_rejected`: A rejection other than a `429` fails the charge at once.
   ```lean
-  ∀ (status : Nat) (code : String),
+  ∀ (status : Nat) (code : Option String),
     status ≠ 429 →
       Shop.classify (Shop.Stripe.Answer.rejected status code) =
-        Lanes.Db.Jobs.Verdict.fatal (toString status ++ toString " " ++ toString code)
+        Lanes.Db.Jobs.Verdict.fatal (Shop.Stripe.note status code)
   ```
 - `Shop.hook?_create`: A webhook about the payment this shop made for a charge names that charge: the order and when it was placed by the payment's metadata, the amount by the payment's.
   ```lean
@@ -159,15 +159,9 @@ Commands (the top-level write transactions):
     Shop.settle o amount status intent = some o' →
       o.amount = amount ∧ o'.id = o.id ∧ o'.amount = o.amount
   ```
-- `Shop.first_keeps`: The shop's pinned migrations (`Shop.migrations`) create `ShopDb.schema` with every table empty, and `ShopDb.empty` satisfies `AllKeyed ∧ Charged`.
+- `Shop.first_keeps`: **The first state keeps the invariant**: no order, no charge.
   ```lean
-  List.foldl (fun s m ↦ m.schema s) [] Shop.migrations = Shop.ShopDb.schema ∧
-    (∀ (t : Lanes.Db.Sql.Table),
-        t ∈ Shop.ShopDb.schema →
-          (List.foldl (fun db m ↦ m.apply db) (Lanes.Db.Sql.State.empty []) Shop.migrations).rows
-              t.name =
-            []) ∧
-      Shop.ShopInv Shop.ShopDb.empty
+  Shop.ShopInv Shop.ShopDb.empty
   ```
 - `Shop.placeOrder_idempotent`: Replaying `placeOrder` under the same idempotency key and `(order, amount)` on the database the first commit left (`db'`) returns the recorded answer without mutating it. Only that immediate replay is covered: a replay after other commits, even with the key's row unchanged, is not.
   ```lean
@@ -360,12 +354,12 @@ Commands (the top-level write transactions):
       Shop.Expiry.near skew read_ms s.now_ms = true →
         read_ms < c.placed_ms.toNatClampNeg + ↑config.key_ms →
           (∀ (k : Shop.Expiry.Key),
-              k ∈ s.keys → k.key ≠ Shop.Stripe.jobKey config.name (Shop.Expiry.call c).run) →
+              k ∈ s.keys → k.key ≠ (Shop.Expiry.call c).run.key config.name.toKeyName) →
             Shop.Expiry.step config.send skew s (Shop.Expiry.Step.attempt c read_ms) =
               some
                 { now_ms := s.now_ms, placed := s.placed,
                   keys :=
-                    { key := Shop.Stripe.jobKey config.name (Shop.Expiry.call c).run, work := c,
+                    { key := (Shop.Expiry.call c).run.key config.name.toKeyName, work := c,
                         at_ms := s.now_ms, kept := true } ::
                       s.keys,
                   unsent := s.unsent }
@@ -375,7 +369,7 @@ Commands (the top-level write transactions):
   ∀ (config : Shop.Config) (call : Lanes.Db.Lease.Call Shop.Charge) {now_ms : Nat},
     now_ms < call.work.placed_ms.toNatClampNeg + ↑config.key_ms →
       config.send call now_ms =
-        Shop.Send.send (Shop.Stripe.jobKey config.name call.run) (config.create call.work)
+        Shop.Send.send (call.run.key config.name.toKeyName) (config.create call.work)
   ```
 - `Shop.Expiry.send_past`: **Past its key's time an attempt is given up**, with an answer that fails the charge and is not tried again.
   ```lean
@@ -413,7 +407,7 @@ Commands (the top-level write transactions):
             k.work.order = c.order →
               Shop.Expiry.near skew read_ms s.now_ms = true →
                 read_ms < c.placed_ms.toNatClampNeg + ↑config.key_ms →
-                  k.kept = true ∧ k.key = Shop.Stripe.jobKey config.name (Shop.Expiry.call c).run
+                  k.kept = true ∧ k.key = (Shop.Expiry.call c).run.key config.name.toKeyName
   ```
 - `Shop.placeOrder_refuses`: **An order placed already is refused under a new key.** Under a key not used yet, for an order that is stored, `placeOrder` commits, answers `refused`, and records the key with that answer, leaving the orders, the charges and every other key as they were.
   ```lean
@@ -451,6 +445,20 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
+- `Shop.Web.orderStatus_shows`: **An order's status is what is stored**: the router serves `GET /orders/<order>` by the endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in `Loopback` on any database, ends in a response, not a store fault, and answers the status of the order stored under its id (`StatusBody`), or `404` when there is none.
+  ```lean
+  ∀ (config : Shop.Config) (db : Shop.ShopDb) (order : Shop.OrderId),
+    (Shop.Web.subRouter config).mountEndpoint
+          (Lanes.Http.Endpoint.read "orderStatus" Shop.Web.Routes.orderStatus Lanes.Http.Access.anon
+            (fun r ↦ Shop.Web.orderStatus r.captures) (some Lanes.Http.RoutePolicy.api) ⋯) ∈
+        Lanes.Http.Router.endpoints (Shop.Web.router config) ∧
+      have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+      (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
+        Except.ok
+          (match db.orders.get order with
+          | some o => (Shop.Web.Said.read o.status).response
+          | none => (Shop.Web.Said.refused 404 "no such order").response)
+  ```
 
 ## 5. The propositions those statements name
 - `Shop.IsRequest`: The transaction is a router command of the shop's (`Cmd`: an order placed or a webhook).
@@ -464,7 +472,7 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Shop.ShopInv`: Combined database invariant: every charge row is keyed by its own order id and runs once, every placed order has its corresponding charge row, and every order row is keyed by its own id.
+- `Shop.ShopInv`: The shop's invariant: every charge row is keyed by its order and runs once, every order has its charge, and every order is stored under its own id.
   ```lean
   fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
   ```
@@ -487,54 +495,57 @@ Commands (the top-level write transactions):
   ```lean
   fun key order amount now_ms ↦
     { key := key.val, requestHash := Shop.placeHash order amount,
-      answer := Shop.placed.payload.encode true, created_at_ms := now_ms }
+      answer := Shop.placed.payload.encode Shop.Placed.placed, created_at_ms := now_ms }
   ```
 - `Shop.refusedEntry`: The entry `placeOrder` records under a key whose order was placed already.
   ```lean
   fun key order amount now_ms ↦
     have __src := Shop.placedEntry key order amount now_ms;
-    { key := __src.key, requestHash := __src.requestHash, answer := Shop.placed.payload.encode false,
-      created_at_ms := __src.created_at_ms }
+    { key := __src.key, requestHash := __src.requestHash,
+      answer := Shop.placed.payload.encode Shop.Placed.refused, created_at_ms := __src.created_at_ms }
   ```
 - `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request.
   ```lean
   fun config req x x_1 ↦
     match x, x_1 with
     | .(Shop.Placed), Shop.Cmd.place key order amount => True
-    | .(Unit), Shop.Cmd.webhook w => Shop.Web.Signed config req
+    | .(Shop.Settled), Shop.Cmd.webhook w => Shop.Web.Signed config req
   ```
-- `Shop.AllKeyed`: Every row in `ShopDb.charges` is stored under its own `r.id`, and every decoded job is under its order's key, runs once, and carries its own order/table id.
+- `Shop.AllKeyed`: Every row of `ShopDb.charges` is stored under its own id, and every job that decodes from one is under its order's key, runs once, and has the row's id, its order's.
   ```lean
   fun db ↦
-    ∀ (id : Shop.ShopDb.chargesCodec.KeyType) (r : Shop.ShopDb.chargesCodec.RowType),
-      db.charges.get id = some r →
+    Lanes.Db.TableMap.EveryEntry
+      (fun id r ↦
         r.id = id ∧
           ∀ (j : Lanes.Db.Jobs.Job Shop.Charge),
-            Shop.charges.decodeJobRow r = some j → Shop.Keyed j ∧ j.id = id ∧ j.work.order.val = id
+            j ∈ Shop.charges.decodeJobRow r → Shop.Keyed j ∧ j.id = id ∧ j.work.order.val = id)
+      db.charges
   ```
-- `Shop.Charged`: Every order in `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id.
+- `Shop.Charged`: Every order of `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id.
   ```lean
   fun db ↦
-    ∀ (id : Shop.ShopDb.ordersCodec.KeyType) (o : Shop.ShopDb.ordersCodec.RowType),
-      db.orders.get id = some o →
-        ∃ r j,
-          db.charges.get id.val = some r ∧
-            Shop.charges.decodeJobRow r = some j ∧ j.id = id.val ∧ j.work.order = id
+    Lanes.Db.TableMap.EveryEntry
+      (fun id x ↦
+        ∃ r,
+          r ∈ db.charges.get id.val ∧
+            ∃ j, j ∈ Shop.charges.decodeJobRow r ∧ j.id = id.val ∧ j.work.order = id)
+      db.orders
   ```
-- `Shop.OrdersKeyed`: Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored pre-state (known-limit #1207).
+- `Shop.OrdersKeyed`: Every order of `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored pre-state (known-limit #1207).
   ```lean
   fun db ↦ Shop.ShopDb.ordersRef.Keyed db
   ```
-- `Shop.Web.Signed`: Whether Stripe signed `req`: its `Stripe-Signature` names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
+- `Shop.Web.Signed`: Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
   ```lean
   fun config req ↦
-    ∃ t signatures,
-      Shop.Stripe.signatures? ((req.header? "stripe-signature").getD "") = some (t, signatures) ∧
-        req.arrived_ms / 1000 ≤ t + config.tolerance_s ∧
-          t ≤ req.arrived_ms / 1000 + config.tolerance_s ∧
-            ∃ s,
-              s ∈ signatures ∧
-                s.toUTF8 = (Shop.Stripe.signature config.webhookSecret t req.body).toUTF8
+    ∃ header t signatures,
+      req.header? "stripe-signature" = some header ∧
+        Shop.Stripe.signatures? header = some (t, signatures) ∧
+          req.arrived_ms / 1000 ≤ t + config.tolerance_s ∧
+            t ≤ req.arrived_ms / 1000 + config.tolerance_s ∧
+              ∃ s,
+                s ∈ signatures ∧
+                  s.toUTF8 = (Shop.Stripe.signature config.webhookSecret t req.body).toUTF8
   ```
 - `Shop.Keyed`: The job is under its order's key, and runs once.
   ```lean

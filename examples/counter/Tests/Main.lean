@@ -51,10 +51,12 @@ def getMissing : Http.Request := { method := .get, path := ["missing"] }
 
 /-! ## The router in `Loopback` -/
 
+set_option compiler.extract_closed false in
 open Http.Loopback (fetch peek) in
 /-- The router in `Loopback`, from the empty database: the page, an increment by htmx and by a
-form, the refusals (another origin, a wrong method, the limit), and a path no route serves. -/
-def loopback : List (String × Bool) :=
+form, the refusals (another origin, a wrong method, the limit), and a path no route serves. A
+function, so that it runs when `main` calls it, after the build. -/
+def loopback (_ : Unit) : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
   lb.session do
     let home ← fetch getHome
@@ -70,39 +72,46 @@ def loopback : List (String × Bool) :=
     let after ← fetch { getHome with query := [("tab", "2")] }
     let htmx ← fetch Hx.script.request
     let missing ← fetch getMissing
-    return [ ("counter: GET / renders Count: 0 in a live region on the page itself, its script, and default security headers",
+    return [
+      ("counter: GET / renders Count: 0 in a live region",
         home.status == 200
-          && page home (fun p =>
-            (p.byId Web.countId).any (fun region =>
-              region.attr? "data-lanes-live" == some (Web.Routes.home.link ())
-                && (region.attr? "data-lanes-version").isSome && shows region.text "Count: 0")
-              && (p.elements "script").any (·.attr? "src" == some Http.Live.scriptAsset.url))
-          && home.header? "x-content-type-options" == some "nosniff"
+          && page home (·.byId Web.countId |>.any fun region =>
+            region.attr? "data-lanes-live" == some (Web.Routes.home.link ())
+              && (region.attr? "data-lanes-version").isSome && shows region.text "Count: 0")),
+      ("counter: GET / loads the live script",
+        page home (·.elements "script" |>.any (·.attr? "src" == some Http.Live.scriptAsset.url))),
+      ("counter: GET / carries the default security headers",
+        home.header? "x-content-type-options" == some "nosniff"
           && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
-      ("counter: cross-site or originless POST /increment is refused with 403",
-        crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
+      ("counter: POST /increment from another origin is refused with 403", crossOrigin.status == 403),
+      ("counter: a cross-site POST /increment is refused with 403", crossSite.status == 403),
+      ("counter: POST /increment with no origin is refused with 403", noOrigin.status == 403),
       ("counter: DELETE /increment returns 405 with Allow header",
         wrongMethod.status == 405 && (wrongMethod.header? "allow").isSome),
-      ("counter: the page's form posts to /increment, by htmx where it loads into an element the page has, and the page loads the htmx it serves",
+      ("counter: the page's form posts to /increment by htmx, into an element the page has",
         page home (fun p =>
-            (p.formFor? Web.Routes.increment ()).any (·.has (Hx.request Web.Routes.increment ()
-              ++ Hx.target (.id Web.countId) ++ Hx.swap .innerHTML))
-              && p.missingTargets.isEmpty
-              && (p.elements "script").any (·.attr? "src" == some Hx.script.url))
+          (p.formFor? Web.Routes.increment ()).any (·.has (Hx.request Web.Routes.increment ()
+            ++ Hx.target (.id Web.countId) ++ Hx.swap .innerHTML))
+            && p.missingTargets.isEmpty)),
+      ("counter: the page loads the htmx the router serves",
+        page home (·.elements "script" |>.any (·.attr? "src" == some Hx.script.url))
           && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
-      ("counter: POST /increment renders the htmx fragment, and sends a form post back to the page (303)",
-        r1.status == 200 && shows (text r1) "Count: 1" && page r1 (·.elements "html" |>.isEmpty)
-          && r2.status == 303 && r2.header? "location" == some "/"
-          && r2.header? "vary" == some "HX-Request" && shows (text afterForm) "Count: 2"),
-      ("counter: third increment aborts cleanly with 422, the page saying why, and the page, its query string kept in its live region, stays at 2",
+      ("counter: POST /increment by htmx answers the fragment with Count: 1",
+        r1.status == 200 && shows (text r1) "Count: 1" && page r1 (·.elements "html" |>.isEmpty)),
+      ("counter: POST /increment by a form is sent back to the page with 303",
+        r2.status == 303 && r2.header? "location" == some "/" && r2.header? "vary" == some "HX-Request"),
+      ("counter: the page after the form post shows Count: 2", shows (text afterForm) "Count: 2"),
+      ("counter: the third increment is refused with 422 and the page saying why",
         r3.status == 422
           && page r3 (fun p => (p.elements "html").length == 1 && p.missingTargets.isEmpty
-            && (p.byId Web.countId).any (shows ·.text "at its limit (2)"))
-          && after.status == 200 && shows (text after) "Count: 2"
-          && page after (·.byId Web.countId |>.any
-            (·.attr? "data-lanes-live" == some s!"{Web.Routes.home.link ()}?tab=2"))
-          && htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit (2)"
+            && (p.byId Web.countId).any (shows ·.text "at its limit (2)"))),
+      ("counter: the third increment by htmx is refused with 422 and the fragment saying why",
+        htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit (2)"
           && page htmxAtLimit (·.elements "html" |>.isEmpty)),
+      ("counter: the page stays at Count: 2 after the refusal", after.status == 200 && shows (text after) "Count: 2"),
+      ("counter: the live region keeps the page's query string",
+        page after (·.byId Web.countId |>.any
+          (·.attr? "data-lanes-live" == some s!"{Web.Routes.home.link ()}?tab=2"))),
       ("counter: unknown route returns 404", missing.status == 404),
       ("counter: the pinned migrations make CounterDb.schema",
         Testing.migrationsDeclare migrations CounterDb.schema) ]
@@ -125,56 +134,67 @@ def parityRequests : List Http.Request := [
 def parity : IO (List (String × Bool)) := do
   -- Its live versions from zero, as `Http.Loopback` numbers them.
   let mem ← Db.Memory.Database.new (migrations := migrations) (liveBase := some 0)
-  let .ok () ← mem.declareSchema CounterDb.schema
-    | return [("counter: parity schema declared", false)]
-  let running ← serve (mem.store CounterDb CounterError CounterDb.schema.liveTables)
-  let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
-  let apart ← try Testing.parity lb running.port parityRequests finally Lanes.block running.stop
+  let apart ← try
+    let .ok () ← mem.declareSchema CounterDb.schema
+      | return [("counter: parity schema declared", false)]
+    let running ← serve (mem.store CounterDb CounterError CounterDb.schema.liveTables)
+    let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
+    try Testing.parity lb running.port parityRequests finally Lanes.block running.stop
+  finally mem.close
   return [("counter: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
 
 /-! ## The server on memory -/
+
+/-- Two tabs on the server at `port`: tab 1 loads `GET /` with its live region, tab 2 watches
+`/_lanes/live` with tab 1's token, tab 1 posts `POST /increment` by htmx (an innerHTML swap), and
+tab 2 is told `changed`. The page, the htmx answer, and whether tab 2 was told. -/
+def twoTabs (port : UInt16) : IO (Http.Response × Option Http.Response × Bool) := do
+  let tab1Home ← Http.Client.fetch port getHome
+  let some token := tab1Home.header? Http.Live.tokenHeader | return (tab1Home, none, false)
+  let some tab2 ← Testing.Live.subscribe port testOrigin [token] | return (tab1Home, none, false)
+  let answer ← IO.mkRef none
+  let events ← tab2.watch port do answer.set (some (← Http.Client.fetch port postIncrement.fromHtmx))
+  return (tab1Home, ← answer.get, events.any (·.event == some "changed"))
 
 /-- The server on memory: increments to the limit, a second tab told of a change, `/metrics`, and
 a fresh store from zero. -/
 def inMemory : IO (List (String × Bool)) := do
   let calls ← Db.Counts.new
   let mem ← Db.Memory.Database.new (counts := some calls) (migrations := migrations)
-  let .ok () ← mem.declareSchema CounterDb.schema
-    | return [("counter: memory schema declared", false)]
-  let running ← serve (mem.store CounterDb CounterError CounterDb.schema.liveTables)
-    (liveOptions { listen := mem.listen } calls.metrics)
-  let port := running.port
-  let (tab1Home, r1, tab2Events, r2, r3, counted, metrics) ← try
-    -- Two tabs: tab 1 loads `GET /` with its live region, tab 2 watches `/_lanes/live`, tab 1
-    -- posts `POST /increment` by htmx (an innerHTML swap), and tab 2 is told `changed`.
-    let tab1Home ← Http.Client.fetch port getHome
-    let tab1Tok := (tab1Home.header? Http.Live.tokenHeader).getD ""
-    let r1 ← IO.mkRef (none : Option Http.Response)
-    let tab2Events ← match ← Testing.Live.subscribe port testOrigin [tab1Tok] with
-      | some tab2 => tab2.watch port do r1.set (some (← Http.Client.fetch port postIncrement.fromHtmx))
-      | none => pure []
-    let r1 ← r1.get
-    let r2 ← Http.Client.fetch port postIncrement
-    let r3 ← Http.Client.fetch port postIncrement
-    let counted ← Http.Client.fetch port getHome
-    let metrics ← Http.Client.fetch port getMetrics
-    pure (tab1Home, r1, tab2Events, r2, r3, counted, metrics)
-  finally Lanes.block running.stop
+  let (tab1Home, r1, told, r2, r3, counted, metrics) ← try
+    let .ok () ← mem.declareSchema CounterDb.schema
+      | return [("counter: memory schema declared", false)]
+    let running ← serve (mem.store CounterDb CounterError CounterDb.schema.liveTables)
+      (liveOptions { listen := mem.listen } calls.metrics)
+    let port := running.port
+    try
+      let (tab1Home, r1, told) ← twoTabs port
+      let r2 ← Http.Client.fetch port postIncrement
+      let r3 ← Http.Client.fetch port postIncrement
+      let counted ← Http.Client.fetch port getHome
+      let metrics ← Http.Client.fetch port getMetrics
+      pure (tab1Home, r1, told, r2, r3, counted, metrics)
+    finally Lanes.block running.stop
+  finally mem.close
   let fresh ← Db.Memory.Database.new (migrations := migrations)
-  let .ok () ← fresh.declareSchema CounterDb.schema
-    | return [("counter: fresh memory schema declared", false)]
-  let restarted ← serve (fresh.store CounterDb CounterError CounterDb.schema.liveTables)
-  let lost ← try Http.Client.fetch restarted.port getHome finally Lanes.block restarted.stop
+  let lost ← try
+    let .ok () ← fresh.declareSchema CounterDb.schema
+      | return [("counter: fresh memory schema declared", false)]
+    let restarted ← serve (fresh.store CounterDb CounterError CounterDb.schema.liveTables)
+    try Http.Client.fetch restarted.port getHome finally Lanes.block restarted.stop
+  finally fresh.close
   return [
-    ("counter: memory server increments to 2 and aborts the third with 422",
-      (r1.map (·.status)) == some 200 && r2.status == 303 && r3.status == 422
-        && shows (text counted) "Count: 2"),
-    ("counter: the live region survives the htmx innerHTML swap and pushes to a second tab",
+    ("counter: memory server answers an htmx increment with Count: 1, outside the live region",
+      (r1.map fun r => r.status == 200 && shows (text r) "Count: 1"
+        && page r (·.byId Web.countId |>.isNone)) == some true),
+    ("counter: memory server sends a form increment back to the page with 303", r2.status == 303),
+    ("counter: memory server refuses the third increment with 422", r3.status == 422),
+    ("counter: memory server's page shows Count: 2", shows (text counted) "Count: 2"),
+    ("counter: the page's live region is swapped by innerHTML, so it survives the swap",
       page tab1Home (fun p =>
-          (p.byId Web.countId).any (·.attr? "data-lanes-live" |>.isSome)
-            && (p.formFor? Web.Routes.increment ()).any (·.has (Hx.swap .innerHTML)))
-        && (r1.map fun r => shows (text r) "Count: 1" && page r (·.byId Web.countId |>.isNone)) == some true
-        && tab2Events.any (·.event == some "changed")),
+        (p.byId Web.countId).any (·.attr? "data-lanes-live" |>.isSome)
+          && (p.formFor? Web.Routes.increment ()).any (·.has (Hx.swap .innerHTML)))),
+    ("counter: an increment on one tab pushes changed to a second", told),
     ("counter: memory /metrics counts store calls",
       shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
         && shows (text metrics) "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 2\n"),
@@ -205,33 +225,35 @@ def onSqlite : IO (List (String × Bool)) := do
       finally Lanes.block srv2.stop
     finally sq2.close
     return [
-      ("counter: sqlite server increments to 2, aborts the third with 422, and keeps the count across a restart",
-        ps1.isEmpty && ps2.isEmpty && r1.status == 303 && r2.status == 303 && r3.status == 422
-          && shows (text counted) "Count: 2" && shows (text kept) "Count: 2") ]
+      ("counter: sqlite prepareSchema on a new file, and again on it", ps1.isEmpty && ps2.isEmpty),
+      ("counter: sqlite server increments to 2", r1.status == 303 && r2.status == 303
+        && shows (text counted) "Count: 2"),
+      ("counter: sqlite server refuses the third increment with 422", r3.status == 422),
+      ("counter: sqlite server keeps Count: 2 across a restart", shows (text kept) "Count: 2") ]
   finally
     IO.FS.removeDirAll dir
 
 /-! ## The server on PostgreSQL: two instances sharing a live query -/
 
+/-- Whether B is told of an increment on A: a subscription made on A, with the token of A's page,
+watched on B while A increments. -/
+def watchedAcross (srvA srvB : Http.Running) : IO Bool := do
+  let page ← Http.Client.fetch srvA.port getHome
+  let some token := page.header? Http.Live.tokenHeader | return false
+  let some sub ← Testing.Live.subscribe srvA.port testOrigin [token] | return false
+  let events ← sub.watch srvB.port (discard <| Http.Client.fetch srvA.port postIncrement)
+  return events.any (·.event == some "watching") && events.any (·.event == some "changed")
+
 /-- What `onPostgres` asks of instances A and B, which share only the database and the live key:
-a page on A, a subscription made on A and watched on B while A increments, the page on B, two more
-increments on A, and A's metrics. -/
+an increment on A that B is told of, the page on B, two more increments on A, and A's metrics. -/
 def twoInstances (srvA srvB : Http.Running) :
     IO (Bool × Http.Response × Http.Response × Http.Response × String) := do
-  let rCountA ← Http.Client.fetch srvA.port getHome
-  let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
-  let sub ← Testing.Live.subscribe srvA.port testOrigin [watchTok]
-  let eventsB ← match sub with
-    | some sub => sub.watch srvB.port (discard <| Http.Client.fetch srvA.port postIncrement)
-    | none => pure []
+  let told ← watchedAcross srvA srvB
   let afterB ← Http.Client.fetch srvB.port getHome
   let inc2 ← Http.Client.fetch srvA.port postIncrement
   let inc3 ← Http.Client.fetch srvA.port postIncrement
   let metrics ← Http.Client.fetch srvA.port getMetrics
-  let liveOk := !watchTok.isEmpty && sub.isSome
-    && eventsB.any (·.event == some "watching")
-    && eventsB.any (·.event == some "changed")
-  return (liveOk, inc2, inc3, afterB, text metrics)
+  return (told, inc2, inc3, afterB, text metrics)
 
 /-- The server on PostgreSQL: two instances sharing a live query, the limit, `/metrics`, and the
 count kept across a restart. Each database and server is closed by the `finally` of the `try` it
@@ -274,9 +296,11 @@ def onPostgres : IO (List (String × Bool)) :=
     return [
       ("counter: postgres prepareSchema on the reset database", prepared.isEmpty),
       ("counter: 2-instance stateless live query (subscribe on A -> SSE on B -> mutate on A -> B pushes changed)",
-        liveOk && shows (text afterB) "Count: 1"),
-      ("counter: on PostgreSQL, increments cap at limit 2 and the third aborts with 422",
-        inc2.status == 303 && inc3.status == 422 && shows (text inc3) "at its limit (2)"),
+        liveOk),
+      ("counter: B's page shows A's increment", shows (text afterB) "Count: 1"),
+      ("counter: on PostgreSQL, a second increment is sent back to the page with 303", inc2.status == 303),
+      ("counter: on PostgreSQL, the third increment is refused with 422, saying why",
+        inc3.status == 422 && shows (text inc3) "at its limit (2)"),
       ("counter: /metrics counts PostgreSQL store calls",
         shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
           && shows metricsText "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 1\n"),
@@ -302,10 +326,13 @@ def served : IO (List (String × Bool)) := do
   return [("counter: Serve.app, as main runs it, serves --memory and counts an increment",
     exit == 0 && counted == some true)]
 
+set_option compiler.extract_closed false in
+/-- The proofs built, then the tests, then the model check and the searches (D7). Nothing here is
+a constant computed as the program starts: each check runs when its turn comes. -/
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
-  Testing.report args
-    ([← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
-    ++ Testing.Result.tests (loopback ++ (← parity) ++ (← inMemory) ++ (← onSqlite) ++ (← onPostgres)
-      ++ (← served))
-    ++ modelCheck :: searches.map (·.result))
+  let built ← Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]
+  let tests := loopback () ++ (← parity) ++ (← inMemory) ++ (← onSqlite) ++ (← onPostgres)
+    ++ (← served)
+  let checks := modelCheck () :: searches.map (·.result)
+  Testing.report args (built :: Testing.Result.tests tests ++ checks)

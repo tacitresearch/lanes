@@ -309,7 +309,7 @@ private def noBytes (name : String) : Secret.Bytes :=
 
 /-- The secret bytes `name` if it is set: the UTF-8 bytes of the variable's text, which must be at
 least 32 bytes, as 32 characters of ASCII are. A text is as strong as it is random, so give 32
-random bytes in an encoding that is text, such as the 44 characters of `openssl rand -base64 32`.
+random bytes in an encoding that is text, such as the 64 characters of `openssl rand -hex 32`.
 A shorter value is a problem that says so and does not show it (`secretBytes?_problems`). -/
 def secretBytes? (name : String) (doc : String := "") : Reader (Option Secret.Bytes) :=
   .ask { name, doc, secret := true } fun

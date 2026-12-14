@@ -38,7 +38,7 @@ database where `n` has an open session and a window that takes one more post (`W
 counts it in `w`), the action commits `.posted id` for every drawn id none of `n`'s posts holds
 (`DbM.wpTotalFresh`), with the post under `(n, id)` and the window `w`; only those two rows and the
 session's time of last use change. -/
-theorem webAct_post_commits (at_s : Int64) (n : Name) (sid : Int64) (body : Body) (m : Moment)
+theorem webAct_post_commits (at_s : Int64) (n : Name) (sid : SessionId) (body : Body) (m : Moment)
     {db : RookeryDb} {w : Window} (hopen : SessionOpen config at_s n sid db)
     (hme : (db.members.get n).isSome = true)
     (hstep : Window.step config n at_s (db.windows.get n) = some w) :
@@ -50,7 +50,7 @@ theorem webAct_post_commits (at_s : Int64) (n : Name) (sid : Int64) (body : Body
         (∀ k, k ≠ (n, id) → db'.posts.get k = db.posts.get k) ∧
         db'.windows.get n = some w ∧
         (∀ k, k ≠ n → db'.windows.get k = db.windows.get k) ∧
-        (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+        (∀ k, k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
         { db' with posts := db.posts, windows := db.windows, sessions := db.sessions } = db) m db := by
   refine withSession_open_under config _ at_s n sid _ m hopen _ fun s hs => ?_
   refine DbM.wpTotalFresh_mono (postTxn_commits config at_s n body m (db := { db with sessions := s })
@@ -63,9 +63,9 @@ is `n`'s current token, `seq` is new and `n`'s window takes one more post (`Wind
 in `w`), the call commits `.posted id` for every drawn id none of `n`'s posts holds
 (`DbM.wpTotalFresh`), with the post under `(n, id)`, the window `w`, `lastSeq` at `seq` and the
 reply recorded under `keyOf n seq`. -/
-theorem api_post_commits (at_s : Int64) (n : Name) (token seq : Int64) (body : Body) (m : Moment)
+theorem api_post_commits (at_s : Int64) (n : Name) (token : Generation) (seq : Seq) (body : Body) (m : Moment)
     {db : RookeryDb} {mem : Member} {w : Window} (hmem : db.members.get n = some mem)
-    (hname : mem.name = n) (htoken : mem.token = some token) (hseq : mem.lastSeq < seq)
+    (hname : mem.name = n) (htoken : mem.token = some token) (hseq : mem.lastSeq.val < seq.val)
     (hkey : db.apiKeys.get (keyOf n seq) = none)
     (hstep : Window.step config n at_s (db.windows.get n) = some w) :
     (apiTxn config at_s n token seq (.post body)).wpTotalFresh
@@ -126,13 +126,13 @@ under it and then the sessions `closed` are closed. Each of those is one of `n`'
 none when `n` held fewer than `maxSessions`. -/
 private theorem openSessionTxn_commits (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} :
     (openSessionTxn config at_s n).wpTotalFresh (fun id d => d.sessions.get id = none)
-      (fun sid db' => db.sessions.get sid = none ∧
+      (fun sid db' => db.sessions.get sid.val = none ∧
         ∃ closed : List Auth.Rows.SessionRow,
-          (∀ s ∈ closed, s.user = n.val ∧ ∃ k, (db.sessions.upsert sid
-            { id := sid, user := n.val, started_s := at_s, used_s := at_s }).get k = some s) ∧
+          (∀ s ∈ closed, s.user = n.val ∧ ∃ k, (db.sessions.upsert sid.val
+            { id := sid.val, user := n.val, started_s := at_s, used_s := at_s }).get k = some s) ∧
           (db.sessions.countWhere (fun s => s.user == n.val) < config.maxSessions → closed = []) ∧
-          db' = { db with sessions := closeAll closed (db.sessions.upsert sid
-            { id := sid, user := n.val, started_s := at_s, used_s := at_s }) }) m db := by
+          db' = { db with sessions := closeAll closed (db.sessions.upsert sid.val
+            { id := sid.val, user := n.val, started_s := at_s, used_s := at_s }) }) m db := by
   unfold openSessionTxn Auth.Rows.Sessions.ofUser
   db_wp
   intro id hnone
@@ -192,54 +192,58 @@ private theorem sessions_after_open {n : String} {sid : Int64} {row : Auth.Rows.
     subst hc
     exact ⟨by simp [after, closeAll], fun k hk => by simp [after, closeAll, hk]⟩
 
-/-- **A right password at an unlocked account logs in.** On any database whose sessions are stored
-under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is the one
-checked and who is not locked out at `at_s`, the log-in commits `.loggedIn sid at_s` (with the
-account's kind) for every drawn
-id no stored session holds (`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if
-there is one and only `n`'s member and failure rows and the sessions written. Of the sessions: none
+/-- **A right password from a visitor not locked out logs in.** On any database whose sessions are
+stored under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is
+the one checked, from a visitor not locked out at `at_s`, the log-in commits `.loggedIn` of a
+session `sid` at `at_s` (with the account's kind) for every drawn id no stored session holds
+(`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if there is one and only `n`'s
+member row, the visitor's failure row and the sessions written. Of the sessions: none
 appears but the new one, and no other account's is closed. While `n` holds fewer than
 `maxSessions`, the new session is stored and every other is as it was. At the limit the log-in also
 closes sessions of `n`'s, oldest by start and then id, and which is **not pinned down**: nothing
 here says the new session is not among them, as it is when `maxSessions = 0` or when `n`'s other
 sessions all began later (a clock set back) or in the same second under greater ids. -/
-theorem logIn_commits (at_s : Int64) (n : Name) (rehash : Option PasswordHash) (m : Moment)
-    {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (hunlocked : ∀ r, db.failures.get n.val = some r → Auth.Rows.Failures.isLocked config.failures r at_s = false)
+theorem logIn_commits (at_s : Int64) (n : Name) (visitor : Visitor) (rehash : Option PasswordHash)
+    (m : Moment) {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem)
+    (hname : mem.name = n)
+    (hunlocked : FailedLogIns.locked config at_s (db.failures.get visitor.key) = false)
+    (hroom : (db.failures.get visitor.key).isSome = true ∨ db.failures.size < config.maxVisitors)
     (hkeyed : SessionsKeyed db) :
-    (logInTxn config at_s n (.right mem.hash rehash)).wpTotalFresh (fun id d => d.sessions.get id = none)
+    (logInTxn config at_s n visitor (.right mem.hash rehash)).wpTotalFresh
+      (fun id d => d.sessions.get id = none)
       (fun res db' =>
-        ∃ sid, res = .loggedIn sid at_s mem.kind ∧
-          db.sessions.get sid = none ∧
+        ∃ sid : SessionId, res = .loggedIn { session := sid, at_s, kind := mem.kind } ∧
+          db.sessions.get sid.val = none ∧
           (∀ k r, db'.sessions.get k = some r → db.sessions.get k = some r ∨
-            (k = sid ∧ r = { id := sid, user := n.val, started_s := at_s, used_s := at_s })) ∧
+            (k = sid.val ∧ r = { id := sid.val, user := n.val, started_s := at_s, used_s := at_s })) ∧
           (∀ k r, db.sessions.get k = some r → r.user ≠ n.val → db'.sessions.get k = some r) ∧
           (db.sessions.countWhere (fun s => s.user == n.val) < config.maxSessions →
-            db'.sessions.get sid = some { id := sid, user := n.val, started_s := at_s, used_s := at_s } ∧
-            ∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
+            db'.sessions.get sid.val = some { id := sid.val, user := n.val, started_s := at_s, used_s := at_s } ∧
+            ∀ k, k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
           db'.members.get n = some { mem with hash := rehash.getD mem.hash } ∧
           (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
-          (∀ k, k ≠ n.val → db'.failures.get k = db.failures.get k) ∧
-          { db' with members := db.members, failures := db.failures, sessions := db.sessions } = db) m db := by
+          { db' with members := db.members, sessions := db.sessions } = db) m db := by
   subst hname
   have hkeyed := (TableMap.everyEntry_iff_get _ _).mp hkeyed
-  have hnot : Auth.Rows.Failures.isLocked config.failures (((db.failures.get mem.name.val).map fun r =>
-      { r with user := mem.name.val }).getD (Auth.Rows.AttemptsRow.of mem.name.val {})) at_s = false := by
-    cases hg : db.failures.get mem.name.val with
-    | none => rfl
-    | some r => exact hunlocked r hg
+  have hbusy : ((db.failures.get visitor.key).isNone &&
+      decide (config.maxVisitors ≤ db.failures.countWhere (WhereClause.true_ (t := RookeryDb.failuresCodec)).eval)) = false := by
+    have hc : db.failures.countWhere (WhereClause.true_ (t := RookeryDb.failuresCodec)).eval =
+        db.failures.size := TableMap.countWhere_true _
+    rw [hc]
+    rcases hroom with h | h
+    · cases hg : db.failures.get visitor.key <;> simp_all
+    · simp; omega
   unfold logInTxn memberWithTxn
   cases rehash <;>
-  db_wp [hmem, hnot, Checked.stored]
+  db_wp [hmem, hunlocked, hbusy, Checked.stored]
   all_goals
     simp only [Option.map_some, false_imp_iff, not_false_eq_true, true_imp_iff, true_and, and_true,
       not_true_eq_false]
-    split <;>
     refine DbM.wpTotalFresh_mono (openSessionTxn_commits config at_s _ m) (fun _ _ h => h)
       (fun sid db' ⟨hfree, closed, hclosed, hroom, hdb⟩ => ?_) <;>
     subst hdb <;>
     obtain ⟨h1, h2, h3⟩ := sessions_after_open (db := db) (n := mem.name.val) (limit := config.maxSessions)
-      (row := { id := sid, user := mem.name.val, started_s := at_s, used_s := at_s })
+      (row := { id := sid.val, user := mem.name.val, started_s := at_s, used_s := at_s })
       hkeyed ⟨rfl, rfl⟩ hfree hclosed hroom <;>
     exact ⟨sid, rfl, hfree, h1, h2, h3, by simp +contextual [Subtype.ext_iff, hmem]⟩
 

@@ -9,7 +9,7 @@ import LanesCli.Lint
 # `names`
 
 Every dotted name a Markdown file writes in backquotes names a declaration or a module of what
-was built (`AGENTS.md`, "What `lanesReach` checks").
+was built (`AGENTS.md`, "Build & Checks").
 -/
 
 open Lean Lanes.Cli

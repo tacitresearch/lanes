@@ -32,6 +32,7 @@ def service (settings : Web.Settings) (db : RookeryDb) (now_ms : Nat) (requests 
   now_ms
   faults
 
+/-- A state of `service`'s runs. -/
 abbrev State := Service.State Http.Request RookeryDb Unit Nat Unit
 
 /-- `Valid`, part by part, and `LastKeys`, in every state the model reaches. -/
