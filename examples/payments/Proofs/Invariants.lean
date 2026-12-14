@@ -24,7 +24,10 @@ def Charged (db : ShopDb) : Prop :=
     ∃ r j, db.charges.get id.val = some r ∧ charges.decodeJobRow r = some j ∧
       j.id = id.val ∧ j.work.order = id
 
-/-- Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). -/
+/-- Every order in `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a
+database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over
+every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored
+pre-state (known-limit #1207). -/
 def OrdersKeyed (db : ShopDb) : Prop := ShopDb.ordersRef.Keyed db
 
 /-- `OrdersKeyed`, read order by order. -/
