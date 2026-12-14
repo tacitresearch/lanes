@@ -220,11 +220,21 @@ def bootTests : List (String × Bool) :=
       match bootOf [] [("SHELF_SESSION_KEY", "dev-session")] with
       | .error why => why == "SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"
       | .ok _ => false),
-    ("shelf: a client id without its secret, or a secret without its id, is refused",
-      let half (v : String × String) := match bootOf [] [v] with
-        | .error why => (why.splitOn "GITHUB_CLIENT_SECRET: ").length == 2
+    ("shelf: a client id without its secret, or a secret without its id, is refused, naming the one unset",
+      let half (v : String × String) (unset : String) := match bootOf [] [v] with
+        | .error why => why == s!"{unset}: set with {v.1}, or neither"
         | .ok _ => false
-      half ("GITHUB_CLIENT_ID", "id") && half ("GITHUB_CLIENT_SECRET", "secret")),
+      half ("GITHUB_CLIENT_ID", "id") "GITHUB_CLIENT_SECRET"
+        && half ("GITHUB_CLIENT_SECRET", "secret") "GITHUB_CLIENT_ID"),
+    ("shelf: with neither key set, each is named unset and no clash is said",
+      match Environment.read setup [("AWS_SECRET_ACCESS_KEY", "secret")] with
+      | .error ps => ps.map (·.render) == ["SHELF_SESSION_KEY is not set", "SHELF_OAUTH_KEY is not set"]
+      | .ok _ => false),
+    ("shelf: an OAuth key the same as the session key is refused without either being shown",
+      let same := "shelf-test-session-key, thirty-two bytes or more"
+      match bootOf [] [("SHELF_OAUTH_KEY", same)] with
+      | .error why => why == "SHELF_OAUTH_KEY: the same as SHELF_SESSION_KEY: they must differ"
+      | .ok _ => false),
     ("shelf: a provider whose name is no path segment is refused, and one with both variables is read",
       let read (name : String) :=
         Environment.read (client? { Oidc.Google.provider with name } "P")

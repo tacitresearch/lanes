@@ -69,6 +69,12 @@ with one reader, through `Environment.load`: `App.run` does so with `App.envRead
 `App.Config.env` is given, and a `main` with settings of its own reads them with one reader that
 includes `App.envReader` (`examples/payments/Main.lean`).
 
+- **What a value must be:** say it in the reader, not in hand-written checks after it. A `Rule`
+  bounds a number (`get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])`), `Value.refine` reads a
+  type through its `ofString?` (`examples/payments/Main.lean`), `distinct` refuses two secrets
+  set to the same bytes (a signing key and a pepper) without showing either, and `pairOrNeither`
+  reads two variables set together or not at all (an OAuth client's id and secret). Every problem
+  is reported at once, and each rule is printed in `.env.example`.
 - **`.env`:** `Environment.load` also reads a `.env` file in the working directory when there is
   one. A variable set in the process wins over the file's, even set to the empty text, which
   unsets it (`Dotenv.get_append`). At start a line on stderr says how many of the variables read
