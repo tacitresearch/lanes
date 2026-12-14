@@ -137,9 +137,9 @@ theorem router_requires_session (config : Config) (s : Settings) (signIn : OAuth
     simp only [SubRouter.verifyOk_mountEndpoint]
     exact AuthScheme.verifyOk_of_verify_none (shelfSub config s).auth
       (show (s.session? (req.arrived_ms / 1000) req).map _ = none by rw [hnone]; rfl)
-  · refine .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_)
-    simp [signInSub, AuthScheme.checkCsrf, AuthScheme.extract,
-      defaultCheckCsrf]
+  · -- The sign-in names no origin, so its scheme refuses every mutating request.
+    exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+      (checkCsrf_none_origin _ req rfl rfl _ rfl))
 
 /-- **The page shows every file the store holds**: run in `Loopback` on any database, the page's
 handler for a member ends in a response, not a store fault, and that response is the shelf's

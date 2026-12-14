@@ -324,6 +324,12 @@ def pruneTask {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
   retention_ms := retention_ms
   run := fun cutoff_ms => pruneBefore ref cutoff_ms hget hset hvalid
 
+/-- The prune runs `pruneBefore` at its cutoff. -/
+@[simp] theorem pruneTask_run {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (name : String) (interval_ms retention_ms : Nat) (hget hset hvalid) (cutoff_ms : Int64) :
+    (pruneTask (E := E) ref name interval_ms retention_ms hget hset hvalid).run cutoff_ms =
+      pruneBefore ref cutoff_ms hget hset hvalid := rfl
+
 end OAuthStates
 
 end Lanes.Auth.Rows

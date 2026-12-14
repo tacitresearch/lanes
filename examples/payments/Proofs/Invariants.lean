@@ -30,8 +30,8 @@ theorem charged_iff {db : ShopDb} :
 /-- `OrdersKeyed`, read order by order. -/
 theorem ordersKeyed_iff {db : ShopDb} :
     OrdersKeyed db ↔ ∀ id o, db.orders.get id = some o → o.id = id := by
-  unfold OrdersKeyed TableRef.Keyed
-  rw [TableMap.everyEntry_iff_get]
+  unfold OrdersKeyed
+  rw [TableRef.keyed_iff, TableMap.everyEntry_iff_get]
   simp
 
 /-- Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or

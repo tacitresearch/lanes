@@ -263,11 +263,10 @@ private theorem browser_scheme_alike (s : Web.Settings)
 private theorem browser_extract_at (s : Web.Settings) {req : Http.Request}
     {raw : AuthenticatedAs Web.SessionCred} (h : (Web.browserAuth s).extract req = some raw) :
     raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) := by
-  unfold AuthScheme.extract at h
-  simp only [Web.browserAuth, Option.map_eq_some_iff] at h
-  obtain ⟨v, hv, rfl⟩ := h
+  obtain ⟨v, hv, hu, -⟩ := AuthScheme.extract_eq_some _ _ h
+  simp only [Web.browserAuth, Option.map_eq_some_iff] at hv
   obtain ⟨c, _, rfl⟩ := hv
-  rfl
+  rw [hu]
 
 /-- **A session logged out lets no one in (`Rookery.Web.browser_session_open`).** Whoever the
 browser's scheme lets in on any route, by a store that may fail or not answer a read

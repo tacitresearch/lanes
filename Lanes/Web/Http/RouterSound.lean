@@ -855,6 +855,13 @@ theorem AuthScheme.extract_of_verify {v : Auth.Verified Cred}
     ∃ a, scheme.extract req = some a ∧ a.user = v.cred ∧ a.source = v.source := by
   simp [AuthScheme.extract, h]
 
+/-- What a scheme extracts is what its `verify` read, from where it read it, and nothing else. -/
+theorem AuthScheme.extract_eq_some {a : AuthenticatedAs Cred} (h : scheme.extract req = some a) :
+    ∃ v, scheme.verify (req.arrived_ms / 1000) req = some v ∧ a.user = v.cred ∧ a.source = v.source := by
+  simp only [AuthScheme.extract, Option.map_eq_some_iff] at h
+  obtain ⟨v, hv, rfl⟩ := h
+  exact ⟨v, hv, rfl, rfl⟩
+
 /-- A scheme whose `verify` reads credentials only from cookies extracts none from a header. -/
 theorem AuthScheme.extract_viaCookie
     (hcookie : ∀ now_s r v, scheme.verify now_s r = some v → v.source.isCookie = true) :
