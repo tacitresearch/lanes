@@ -128,7 +128,8 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Router/WebSocket.lean` | | Stateless actor-free `Endpoint.ws` types and upgrade guard (`guardWs`), not a wire format (wire codec is oracle-tested via `WebSocket.lean`): proved (`Lanes/Web/Http/Router/WebSocketSound.lean`) and tested (`LanesTests/WebSocket.lean`) |
 | `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes, not a format: tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/Serving.lean` | | What one core decides for its requests, programs and streams (`Serving.step`), not a format: proved (`Lanes/Web/Http/Router/ServingSound.lean`) and tested (`LanesTests/CoresStream.lean`, `LanesTests/CoresOffload.lean`, `LanesTests/CoresLive.lean`) |
-| `Lanes/Web/Http/Flash.lean` | | Encrypted-cookie flash messages sealed with `Auth.Box`, not a wire protocol of its own; proved (`SealedCookie.read_make`, `SealedCookie.read_make_expired`) and tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Flash.lean` | | Encrypted-cookie flash messages, a `SealedCookie`, not a wire protocol of its own; tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/SealedCookie.lean` | | A cookie carrying a value sealed with `Auth.Box`, built on `Http.Cookie`'s RFC 6265 header, not a wire protocol of its own; proved (`SealedCookie.read_make`, `SealedCookie.read_make_expired`, `SealedCookie.make_attributes`) and tested (`LanesTests/Auth.lean`) |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
 | `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |

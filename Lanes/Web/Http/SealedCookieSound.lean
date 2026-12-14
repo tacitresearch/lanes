@@ -55,8 +55,8 @@ theorem read_make_expired (keys keys' : Auth.Keys) {at_s ttl_s now_s : Nat}
   exact c.box.unbox?_box_expired keys keys' h ht
 
 omit [FromJson α] in
-/-- The cookie `make` builds is `HttpOnly` and `SameSite=Lax`, kept for the `ttl_s` seconds it was made for, `Secure`
-exactly when `c.secure`, and, over HTTPS, `__Host-` with `Path=/` and no `Domain`, so a browser
+/-- The cookie `make` builds is `HttpOnly` and `SameSite=Lax`, held by a browser for the `ttl_s`
+seconds it was made for, `Secure` exactly when `c.secure`, and, over HTTPS, `__Host-` with `Path=/` and no `Domain`, so a browser
 keeps it only from the site itself. -/
 theorem make_attributes {keys : Auth.Keys} {at_s ttl_s : Nat} {a : α} {scope : String} {ck : Cookie}
     (h : c.make keys at_s ttl_s a scope = some ck) :

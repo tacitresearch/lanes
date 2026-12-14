@@ -38,8 +38,8 @@ variable {α : Type}
 /-- The name the cookie is set and read under. -/
 def cookieName (c : SealedCookie α) : String := hostCookie c.name c.secure
 
-/-- The cookie holding `value`: `HttpOnly`, `SameSite=Lax`, `Secure` when `c.secure`, and kept for
-`maxAge_s` seconds. -/
+/-- The cookie holding `value`: `HttpOnly`, `SameSite=Lax`, `Secure` when `c.secure`, and a browser
+holds it `maxAge_s` seconds. -/
 def withValue (c : SealedCookie α) (value : String) (maxAge_s : Nat) : Cookie :=
   { name := c.cookieName, value, maxAge_s := some maxAge_s, httpOnly := true, secure := c.secure,
     sameSite := .lax }

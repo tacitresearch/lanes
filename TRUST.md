@@ -605,7 +605,7 @@ Assumed of every C file (`native/`):
 ### Wall clock and randomness
 
 `Lanes/Lib/Time/IO/Clock.lean`, 45 lines\
-`Lanes/Lib/Crypto/Random.lean`, 51 lines
+`Lanes/Lib/Crypto/Random.lean`, 57 lines
 
 - **Does:** `Clock.wallMs` and `Clock.wallS` read the OS wall clock and fail closed (`IO.userError`)
   when the clock fails or returns a non-positive timestamp; `Clock.wallMsOrZero` is reserved for
