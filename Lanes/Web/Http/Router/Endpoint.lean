@@ -19,9 +19,11 @@ universe v v' r
 
 /-! ## Typed endpoints, mounted sub-routers, and unified `Router` -/
 
-/-- What an endpoint is: one kind for each constructor of `Endpoint`. A theorem about every
-endpoint is one about every kind (`Endpoint.Kind.AnswersFaults`), whose statement matches on the
-kind, so a new kind does not build until it is covered. -/
+/-- What an endpoint is: one kind for each of the constructors `Endpoint.read`, `write`,
+`writeGet`, `static` and `ws`, which set it. A theorem about the endpoints those constructors build
+is one about every kind (`Endpoint.Kind.AnswersFaults`), whose statement matches on the kind, so a
+new kind does not build until it is covered. An endpoint written as a structure literal names a
+kind of its own choosing, which nothing ties to its program. -/
 inductive Endpoint.Kind where
   /-- `Endpoint.read`: a read-only handler on `GET` or `HEAD`. -/
   | read
@@ -47,8 +49,8 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     Type (max 1 v) where
   name : String
   method : Method
-  /-- Which constructor made it: whether `HEAD` falls back to it (`allowHead`) and whether it is
-  a WebSocket upgrade (`isWebSocket`) follow. -/
+  /-- Which constructor made it: whether `HEAD` falls back to it (`Kind.allowsHead`) and whether
+  it is a WebSocket upgrade (`.ws`, which `checkWsOrigin` guards) follow. -/
   kind : Endpoint.Kind
   auth : AuthMode := .required
   /-- Optional per-endpoint policy override (`none` inherits `SubRouter.defaultPolicy`, or `{}`). -/
@@ -66,18 +68,6 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   matchPath_of_match : ∀ req, (match? req).isSome = true → matchPath req.path = true
 
 namespace Endpoint
-
-/-- Whether `HEAD` requests fall back to this `GET` route (`Kind.allowsHead`: `Endpoint.read` and
-`Endpoint.static`). -/
-def allowHead {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
-    (ep : Endpoint S E Cmd U Env C A) : Bool :=
-  ep.kind.allowsHead
-
-/-- Whether this endpoint is a WebSocket upgrade route (`Endpoint.ws`), subject to fail-closed
-Cross-Site WebSocket Hijacking (`checkWsOrigin`) enforcement when `policy.csrf = true`. -/
-def isWebSocket {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
-    (ep : Endpoint S E Cmd U Env C A) : Bool :=
-  ep.kind == .ws
 
 /-- Read-only route (`GET` or `HEAD`): its handler takes one record (`In`: `r.me`, `r.params`,
 `r.captures`, `r.env`, …) and runs in `ReadHandlerM` (`Cmd = Db.NoCmd`, so a database write is
@@ -548,7 +538,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
   { name := ep.name
     subRouter := sub.name
     method := ep.method
-    allowHead := ep.allowHead
+    allowHead := ep.kind.allowsHead
     auth := ep.auth
     policy := effPolicy
     cors := sub.cors
@@ -593,7 +583,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
         let extracted := sub.auth.extract req
         let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
           fun auth =>
-            if ep.isWebSocket && !checkWsOrigin sub.auth effPolicy req auth then
+            if ep.kind == .ws && !checkWsOrigin sub.auth effPolicy req auth then
               .done (.response (sub.auth.onForbidden req))
             else
               fn sub.formatError ctx auth
@@ -673,7 +663,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
           | some a =>
             let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
               fun auth =>
-                if ep.isWebSocket && !checkWsOrigin sub.auth effPolicy req auth then
+                if ep.kind == .ws && !checkWsOrigin sub.auth effPolicy req auth then
                   .done (.response (sub.auth.onForbidden req))
                 else
                   fn sub.formatError (sub.auth.context cfg req sub.env) auth

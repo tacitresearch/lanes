@@ -1644,7 +1644,7 @@ def liftMatchOf (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Option 
     else if depth == 0 then
       match guard with
       | none =>
-        if t == "fun" || t == "λ" then return none
+        if t == "fun" || t == "λ" || t == "catch" then return none
         else if t == "|" then
           guard := some (if toks[j]!.first then some (liftIndent toks indents j) else none)
         else if t == "match" then return some j
@@ -1668,9 +1668,10 @@ def liftTermAt (toks : Array LiftTok) (indents : Array Nat) : Nat → Nat → Bo
       else if p == "=>" then
         match liftMatchOf toks indents (k - 1) with
         | some i => liftTermAt toks indents fuel i
-        | none => true
+        | none => false
       else if p == "do" || p == "←" || p == "<-" || p == "|" then false
-      else if p == "return" then !toks[k]!.first
+      else if p == "return" then
+        !toks[k]!.first || liftIndent toks indents k > liftIndent toks indents (k - 1)
       else !liftWord p && !liftCloser p
 
 /-- Whether the lift whose `(` is token `k` runs past a guard: walking back to the start of its
@@ -1691,12 +1692,14 @@ def liftGuarded (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Bool :=
         sibling := false
         if t == "(" && (toks[j + 1]!.text == "←" || toks[j + 1]!.text == "<-") then return false
     else if depth == 0 then
-      if (t.startsWith "&&" || t.startsWith "||") && !sibling then return true
+      if sibling then
+        pure ()
+      else if ["&&", "||", "<|>", "<&&>", "<||>"].contains t then return true
       else if t == "then" || t == "else" then
         return (liftIfOf toks indents j).any (liftTermAt toks indents (k + 1))
       else if t == "=>" then
         return (liftMatchOf toks indents j).any (liftTermAt toks indents (k + 1))
-      else if ["do", "←", "<-", "fun", "λ"].contains t then return false
+      if ["do", "←", "<-", "fun", "λ"].contains t then return false
       else if [",", ":=", "|", ";", "with"].contains t then sibling := true
   return false
 

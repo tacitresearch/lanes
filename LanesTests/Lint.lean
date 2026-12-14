@@ -449,6 +449,17 @@ def liftTests : List (String × Bool) := [
     liftLines "  let v ← f (if c then do pure (← a) else pure 0)\n" == []
       && liftLines "  let v := ok && (do pure (← a))\n" == []
       && liftLines "  | [l, r] => if l ≠ [] then do expand (← l.mapM g) else none\n" == []),
+  ("eager-lift: an `if` or `match` under `catch … =>` is a statement, and a branch on the left of a comma \
+    or `:=` is a sibling's",
+    liftLines "  try\n    foo\n  catch e =>\n    if c then bar (← a) else baz\n" == []
+      && liftLines "  try foo catch e =>\n    match e with\n    | .x => bar (← a)\n" == []
+      && liftLines "  return (if c then a else b, (← z))\n" == []
+      && liftLines "  let r := { a := if c then 1 else 2, b := (← z) }\n" == []),
+  ("eager-lift: the bitwise `&&&` and `|||` evaluate both operands; the lazy `<|>` does not, and a \
+    `return` takes a term-level `if` on the next line",
+    liftLines "  let m := x &&& (← y)\n  let n := x ||| (← y)\n" == []
+      && liftLines "  let v := a <|> (← b)\n" == [1]
+      && liftLines "  return\n    if c then 0 else (← a)\n" == [2]),
   ("eager-lift: `(←` in a string or a comment is not code",
     liftLines "  let s := a && \"(← b)\" == t -- c && (← d)\n" == []
       && liftLines "  /- a && (← b) -/ pure ()\n" == [])]

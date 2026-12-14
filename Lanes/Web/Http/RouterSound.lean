@@ -984,7 +984,7 @@ theorem decide_link {U Env Cred α β : Type}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
       RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
     (hmatch : ep.match? { req with path := route.path.print a } = some fn)
-    (hnotWs : ep.isWebSocket = false := by rfl) :
+    (hnotWs : (ep.kind == .ws) = false := by rfl) :
     router.decide req =
       let effPolicy := (ep.policy.or sub.defaultPolicy).getD {}
       let ctx := sub.auth.context router.proxy req sub.env
