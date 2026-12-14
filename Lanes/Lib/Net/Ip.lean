@@ -652,18 +652,6 @@ theorem isLoopback_v6 (n : Fin (2 ^ 128)) :
   simp only [Addr.isLoopback, Bool.or_eq_true, beq_iff_eq]
   omega
 
-/-- Whether an IPv4 address is in no client's reach on the internet: loopback, or private
-(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). -/
-def internal4 (n : Nat) : Bool :=
-  n / 2 ^ 24 == 127 || n / 2 ^ 24 == 10 || n / 2 ^ 20 == 0xac1 || n / 2 ^ 16 == 0xc0a8
-
-/-- Whether the address is in no client's reach on the internet, where a reverse proxy in front of
-a server commonly is: loopback, a private IPv4 range (`internal4`), unique local IPv6
-(`fc00::/7`), or a private IPv4 address mapped into IPv6. -/
-def Addr.isInternal : Addr → Bool
-  | .v4 n => internal4 n.val
-  | .v6 n => n.val == 1 || n.val / 2 ^ 121 == 0x7e || (n.val / 2 ^ 32 == 0xffff && internal4 (n.val % 2 ^ 32))
-
 /-! ### Canonical conversions (`Std.Net.IPAddr` and big-endian `ByteArray`) -/
 
 def Addr.toBytes : Addr → ByteArray

@@ -385,6 +385,22 @@ async function runAll() {
     assert.ok(!env.subPosts.some(p => p.op === 'remove'), 'share must not remove the watch');
     assert.strictEqual(env.sources.length, 1, 'share must keep the SSE stream');
     assert.strictEqual(s0.closed, false);
+    // A second share backs the route off further, though the upsert was taken; a change told for
+    // it starts it over.
+    const upserts = () => env.subPosts.filter(p => p.op === 'upsert').length;
+    const before = upserts();
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.strictEqual(upserts(), before, 'a second share must wait longer than the first');
+    await env.advance(500);
+    assert.strictEqual(upserts(), before + 1, 'a second share must upsert again after 1 s');
+    s0.emit('changed', '0');
+    await env.flushMicrotasks();
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.ok(upserts() >= before + 2, 'a change told must start the backoff over');
   }
 
   // 6. Empty changed payload does NOT trigger route 0.

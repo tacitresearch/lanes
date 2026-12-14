@@ -364,7 +364,7 @@
         routes.forEach(r => { if (r.hydrated) r.hydrated = false; });
       }
     });
-    s.addEventListener('changed', e => { rewatch_ms = 0; each(e.data, notifyRoute); });
+    s.addEventListener('changed', e => { rewatch_ms = 0; each(e.data, r => { r.share_ms = 0; notifyRoute(r); }); });
     s.addEventListener('resync', () => { rewatch_ms = 0; routes.forEach(notifyRoute); });
     s.addEventListener('refused', e => {
       console.warn('lanes live: refused', e.data);
@@ -381,12 +381,18 @@
       if (dropped) syncSoon(0);
     });
     // Over the client's share of watches: nothing was kept of them; send them again once there
-    // may be room, backing off as for `full`.
+    // may be room. Each route backs off on its own (500 ms doubling to 30 s) until a change told
+    // for it shows its watch is held.
     s.addEventListener('share', e => {
       if (source !== s) return;
-      each(e.data, r => { if (r.token) r.syncedToken = null; });
-      syncSoon(retry_ms);
-      retry_ms = Math.min(2 * retry_ms, 30000);
+      let wait = 0;
+      each(e.data, r => {
+        if (!r.token) return;
+        r.syncedToken = null;
+        r.share_ms = Math.min(2 * (r.share_ms || 250), 30000);
+        wait = Math.max(wait, r.share_ms);
+      });
+      if (wait) syncSoon(wait);
     });
     s.addEventListener('expired', () => {
       if (source !== s) return;
@@ -595,7 +601,7 @@
       const r = {
         id, url, renders: new Map([[initial && initial.el ? initial.el : null, render]]),
         version: ver, token, syncedToken: null, hydrated,
-        refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null,
+        refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null, share_ms: 0,
         els, bound,
       };
       routes.push(r);
