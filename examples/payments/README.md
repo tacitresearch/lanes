@@ -51,7 +51,7 @@ it in), where a variable the process sets wins (`docs/DEPLOY.md`).
   (`App.withStore`), which takes only read-only queries and `Shop.Cmd` commands, runs one, and
   prints what the route answers (`Web.Said`, one table for both). It exits `0` when done; `1`
   when refused, when the store failed, or when the outcome is unknown, saying which; and `2` on
-  arguments it does not take.
+  arguments it does not take, a negative order among them, as no route takes one.
 
 ## The environment
 

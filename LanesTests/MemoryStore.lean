@@ -365,26 +365,38 @@ private def modes : IO (List (String × Bool)) := do
     writes := App.Writes.unit
     server := { App.serverConfig with port := 0, cores := 1, ops := { App.serverConfig.ops with accessLog := .off } }
     cli := some fun client => do cliArgs.set (some client.args); return 7
+    -- The app's own metrics family, which its options add: a worker-only replica serves it too.
+    options := fun _ opts => { opts with metrics := do
+      return (← opts.metrics) ++ [{ name := "modes_test_jobs_total", help := "Jobs.", series := .counter [([], 3)] }] }
     env := some {
       host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 1000
       database := none, liveKey := none, uses := .server } }
-  let seen ← IO.mkRef (none : Option (Nat × Nat × Nat))
+  let seen ← IO.mkRef (none : Option (Nat × Nat × Nat × Bool))
   let workerExit ← App.run
     { cfg with waitForStop := some fun srv => do
         let ready ← Client.fetch srv.port (Ops.get "/readyz")
         let root ← Client.fetch srv.port { method := .get, path := [] }
         let liveSub ← Client.fetch srv.port { method := .post, path := ["_lanes", "live"] }
-        seen.set (some (ready.status, root.status, liveSub.status))
+        let metrics ← Client.fetch srv.port (Ops.get "/metrics")
+        let appMetric := ((String.fromUTF8? metrics.body).getD "").splitOn "modes_test_jobs_total 3"
+        seen.set (some (ready.status, root.status, liveSub.status, appMetric.length > 1))
         Lanes.block srv.stop }
     [App.workerOnlyFlag, "0"]
   let cliExit ← App.run cfg ["--memory", "cli", "status", "1"]
+  let cliArgsMemory ← cliArgs.get
+  let _ ← App.run cfg ["cli", "status", "10", "--memory"]
+  let cliArgsTrailing ← cliArgs.get
   let noCli ← App.run { cfg with cli := none } ["cli", "status"]
   let served ← App.run { cfg with waitForStop := some fun srv => Lanes.block srv.stop } ["0"]
   return [
     ("app modes: a worker-only replica on port 0 starts with no origin, serves /readyz, and no route or live updates",
-      workerExit == 0 && (← seen.get) == some (200, 404, 404)),
+      workerExit == 0 && (← seen.get).map (fun (a, b, c, _) => (a, b, c)) == some (200, 404, 404)),
+    ("app modes: a worker-only replica applies the app's options: its own metrics family is served",
+      (← seen.get).map (·.2.2.2) == some true),
     ("app modes: cli after --memory runs the command with the arguments after it",
-      cliExit == 7 && (← cliArgs.get) == some ["status", "1"]),
+      cliExit == 7 && cliArgsMemory == some ["status", "1"]),
+    ("app modes: a --memory after cli is the command's argument, not a store flag",
+      cliArgsTrailing == some ["status", "10", "--memory"]),
     ("app modes: cli is refused, exiting 2, by a binary that has no command", noCli == 2),
     ("app modes: serving on port 0 still needs an origin", served == 1) ]
 
@@ -403,8 +415,10 @@ def tests : List (String × Bool) :=
       App.Args.parse ["8081", "--worker-only"] == { mode := .workerOnly, rest := ["8081"] }
         && (App.listening App.serverConfig env ["--worker-only", "8081"]).toOption.map (·.port) == some 8081),
     ("app args: cli after any --memory is a command, its arguments what follows",
-      App.Args.parse ["--memory", "cli", "status", "1"] == { mode := .cli, rest := ["--memory", "status", "1"] }
-        && App.Args.parse ["cli"] == { mode := .cli, rest := [] }),
+      App.Args.parse ["--memory", "cli", "status", "1"] == { mode := .cli ["status", "1"], rest := ["--memory"] }
+        && App.Args.parse ["cli"] == { mode := .cli [], rest := [] }),
+    ("app args: a --memory after cli is the command's, not the store's",
+      App.Args.parse ["cli", "status", "10", "--memory"] == { mode := .cli ["status", "10", "--memory"], rest := [] }),
     ("app args: cli after a port is no command, and the port parse refuses it",
       App.Args.parse ["8080", "cli"] == { mode := .serve, rest := ["8080", "cli"] }
         && (App.listening App.serverConfig env ["8080", "cli"]).toOption.isNone),

@@ -98,24 +98,24 @@ inductive Mode where
   /-- Run the workers and the pruners, and serve the ops endpoints alone: no route of the router,
   no live updates, and so no public origin and no live key. -/
   | workerOnly
-  /-- Run `App.Config.cli` once on the store. -/
-  | cli
+  /-- Run `App.Config.cli` once on the store, with these arguments. -/
+  | cli (args : List String)
   deriving DecidableEq, Repr
 
-/-- A binary's arguments, read once: its mode, and the arguments the store, the port and a
-command are read from (`--memory`, a port, or what follows `cli`), without the mode's own. -/
+/-- A binary's arguments, read once: its mode, and the arguments the store and the port are read
+from (`--memory` and a port), without the mode's own: before `cli`, the store's flags alone. -/
 structure Args where
   mode : Mode
   rest : List String
   deriving DecidableEq, Repr
 
-/-- The mode `args` ask for, and the rest. `cli`, after any `--memory`, is a command, and what
-follows it is the command's; else `--worker-only`, anywhere, is a worker-only replica; else the
-binary serves. -/
+/-- The mode `args` ask for, and the rest. `cli`, after any `--memory`, is a command, and every
+argument after it is the command's, a `--memory` among them; else `--worker-only`, anywhere, is a
+worker-only replica; else the binary serves. -/
 def Args.parse (args : List String) : Args :=
   let after := args.dropWhile (· == "--memory")
   if after.head? == some "cli" then
-    { mode := .cli, rest := args.takeWhile (· == "--memory") ++ after.drop 1 }
+    { mode := .cli (after.drop 1), rest := args.takeWhile (· == "--memory") }
   else if args.contains workerOnlyFlag then
     { mode := .workerOnly, rest := args.filter (· != workerOnlyFlag) }
   else { mode := .serve, rest := args }
@@ -257,11 +257,11 @@ def serverConfig : ServerConfig :=
              metricsPath := some "/metrics", requestIds := true, accessLog := .stderr } }
 
 /-- Runtime database choice and resolved public origin passed to `App.Config.options` once the store
-is opened and the public origin is resolved. Carries no raw `Db.Store`, keeping all writes sealed to
-`App.Writes`. -/
+is opened and the public origin is resolved: no origin on a worker-only replica, which serves no
+route. Carries no raw `Db.Store`, keeping all writes sealed to `App.Writes`. -/
 structure OptionsContext where
   choice : Db.Choice
-  origin : String
+  origin : Option String
 
 /-- Sealed store handle for CLI tools, one-shot tasks, and admin scripts (`App.withStore`):
 exposes read-only `QueryM S E` queries and only the proved `Cmd` alphabet of `App.Writes`, so every
@@ -294,7 +294,8 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   /-- The server's bounds; the environment sets `host` and `idle_ms`, and the arguments `port`
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
-  /-- Applied to the options `App.run` makes (`call`, live keys, origin, `cookieSecure`, announcements, metrics). -/
+  /-- Applied to the options `App.run` makes (`call`, live keys, origin, `cookieSecure`, announcements,
+  metrics), on a worker-only replica too: there with no origin, and its live settings dropped. -/
   options : OptionsContext → RouterOptions C A → RouterOptions C A := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
@@ -368,9 +369,9 @@ store is opened (`listening`: a port that is none ends with `2` and nothing open
 def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
     (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
   let parsed := Args.parse args
-  if parsed.mode == .cli then
+  if let .cli command := parsed.mode then
     match cfg.cli with
-    | some body => return ← withStore cfg parsed.rest body
+    | some body => return ← withStore cfg parsed.rest fun handle => body { handle with args := command }
     | none => IO.eprintln s!"{cfg.name}: it has no command `cli`"; return 2
   let env ← match ← cfg.loadEnv args with
     | .ok env => pure env
@@ -383,7 +384,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
   -- A worker-only replica serves no route, so it has no public origin to check requests against.
   let origin ← match parsed.mode with
     | .workerOnly => pure none
-    | .serve | .cli => match publicOrigin cfg.server env args with
+    | .serve | .cli _ => match publicOrigin cfg.server env args with
       | .ok o => pure (some o)
       | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
   let serve (router : Http.Router S E Cmd C A) (opts : RouterOptions C A) (store : Db.Store S E) :
@@ -398,10 +399,13 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
   openStore cfg.name cfg.schema cfg.migrations parsed.rest conninfo cfg.stores cfg.liveTables cores
       fun choice _ store ann counts => do
     match origin with
-    | none => serve (Http.Router.of []) { call := cfg.call, metrics := counts.metrics } store
+    | none =>
+      -- The app's options apply (its call, its metrics), with no live updates: no route.
+      let opts := cfg.options { choice, origin := none } { call := cfg.call, metrics := counts.metrics }
+      serve (Http.Router.of []) { opts with live := {}, announcements := none } store
     | some origin =>
       let given : List Auth.Signer := (env.liveKey.map fun key => ⟨0, key⟩).toList
-      let base : RouterOptions C A := cfg.options { choice, origin }
+      let base : RouterOptions C A := cfg.options { choice, origin := some origin }
         { call := cfg.call
           live := { keys := given, origin := some origin, cookieSecure := Origin.isSecure origin }
           announcements := some ann

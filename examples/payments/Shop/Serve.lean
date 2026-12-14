@@ -57,14 +57,12 @@ def cli (out : String → IO Unit := IO.println) (client : App.StoreHandle ShopD
     IO UInt32 :=
   match client.args with
   | ["status", rawOrder] =>
-    match Http.Path.parseInt64? rawOrder with
-    | some raw =>
-      -- A negative id is no order's, as `GET /orders/<order>` says.
-      match OrderId.of? raw with
-      | some order =>
-        client.query ((statusQuery order).mapError nofun) >>= printOutcome out Web.Said.status
-      | none => printOutcome out Web.Said.status (.ok none)
-    | none => out "usage: shop cli status <order>" *> pure 2
+    -- An id that is no `OrderId` is an argument the command does not take, as no route matches
+    -- `GET /orders/<order>` with it.
+    match (Http.Path.parseInt64? rawOrder).bind OrderId.of? with
+    | some order =>
+      client.query ((statusQuery order).mapError nofun) >>= printOutcome out Web.Said.status
+    | none => out "usage: shop cli status <order>, the order not negative" *> pure 2
   | ["place", rawKey, rawOrder, rawAmount] =>
     match IdempotencyKeys.Key.parse rawKey, (Http.Path.parseInt64? rawOrder).bind OrderId.of?,
         (Http.Path.parseInt64? rawAmount).bind Amount.of? with

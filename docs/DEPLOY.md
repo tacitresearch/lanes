@@ -67,7 +67,7 @@ at startup, reporting every missing or malformed variable together without print
 (`Environment.describe` lists the variables and defaults). A program reads its environment once,
 with one reader, through `Environment.load`: `App.run` does so with `App.envReader` unless
 `App.Config.env` is given, and a `main` with settings of its own reads them with one reader that
-includes `App.envReader uses` (`examples/payments/Main.lean`). `App.Uses` says what the app reads
+includes `App.envReader uses` (`examples/payments/Shop/Config.lean`). `App.Uses` says what the app reads
 beyond its server's settings: nothing (`.server`, no store), `DATABASE_URL` (`.store`), or that and
 `LANES_LIVE_KEY` (`.live`, a table is live), so `--env-example` lists no variable the app ignores.
 `App.run` refuses to start when the environment it is given was read for other `Uses` than its
@@ -75,7 +75,7 @@ beyond its server's settings: nothing (`.server`, no store), `DATABASE_URL` (`.s
 
 - **What a value must be:** say it in the reader, not in hand-written checks after it. A `Rule`
   bounds a number (`get "ROOKERY_LOCKOUT_S" 300 (rules := [.atLeast 1])`), `Value.refine` reads a
-  type through its `ofString?` (`examples/payments/Main.lean`), `distinct` refuses two secrets
+  type through its `ofString?` (`examples/payments/Shop/Config.lean`), `distinct` refuses two secrets
   set to the same bytes (a signing key and a pepper) without showing either, and `pairOrNeither`
   reads two variables set together or not at all (an OAuth client's id and secret). Every problem
   is reported at once, and each rule is printed in `.env.example`.
