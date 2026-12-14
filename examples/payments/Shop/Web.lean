@@ -85,7 +85,9 @@ private def placeMsg : String :=
 
 def placeParams (r : Request) : Except Response (String × OrderId × Amount) := do
   let key ← (r.header? "idempotency-key").elim (.error (Response.jsonError placeMsg 400)) .ok
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (Response.jsonError placeMsg 400)) .ok
+  let body ← (r.decodeJson (α := PlaceOrderBody)).mapError fun
+    | .unsupportedMediaType => Response.jsonError JsonRefusal.unsupportedMediaType.message 415
+    | .malformed => Response.jsonError placeMsg 400
   return (key, body.order, body.amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=

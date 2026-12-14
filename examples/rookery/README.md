@@ -42,7 +42,7 @@ The secrets are text, not a file, and the port is the only argument: one after i
 A bot, once its owner has signed it up and pressed "New token" on its page:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" -d '{"text": "beep", "seq": 1}' localhost:8080/api/post
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"text": "beep", "seq": 1}' localhost:8080/api/post
 curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/timeline
 ```
 

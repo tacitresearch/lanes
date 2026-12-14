@@ -371,9 +371,9 @@ def m2 : Migration :=
 end DayTwo
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← LanesTests.PostgresLive.server
+  let some base ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres migrations" .postgres
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let cfg := base
   let db ← openMig cfg
   let run := fun (sql : String) => discard <| (db.exec { sql }).block
   for sql in ["DROP SCHEMA IF EXISTS lanes_mig CASCADE", "CREATE SCHEMA lanes_mig",
@@ -405,7 +405,7 @@ def live : IO (List (String × Bool)) := do
   for sql in ["GRANT USAGE, CREATE ON SCHEMA lanes_mig TO lanes_clear",
       "GRANT SELECT, INSERT, UPDATE ON lanes_migrations TO lanes_clear"] do
     run sql
-  let notOwner ← notOwnerStarts (LanesTests.PostgresLive.config host port "lanes_clear" (some "clear-pw")
+  let notOwner ← notOwnerStarts (LanesTests.PostgresLive.config base "lanes_clear" (some "clear-pw")
     (allowCleartext := true) (legacy := true))
   run "DROP SCHEMA lanes_mig CASCADE"
   run "CREATE SCHEMA lanes_mig"

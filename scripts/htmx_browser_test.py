@@ -11,7 +11,8 @@
 4. An answer of `422` is swapped in; htmx evaluates no attribute and runs no `<script>` of what
    it swaps in (`allowEval` and `allowScriptTags` are off).
 5. An htmx `DELETE` form as `Form` renders it, on a page with no meta tag: the request's URL has
-   neither hidden field, and its token is in the header.
+   neither hidden field, and its token is in the header, read from the field the form's
+   `data-lanes-csrf-field` names: `csrf`, or another name (`Form`'s `csrfField`).
 
 Usage:
     python3 scripts/htmx_browser_test.py [path/to/counter-binary]
@@ -138,11 +139,17 @@ def main():
                   document.querySelector('meta[name="csrf-token"]').remove();
                   document.body.insertAdjacentHTML('beforeend',
                     '<form id="remove" method="post" action="/increment" hx-delete="/increment"'
-                    + ' hx-params="not csrf,_method" hx-swap="none">'
+                    + ' data-lanes-csrf-field="csrf" hx-params="not csrf,_method" hx-swap="none">'
                     + '<input type="hidden" name="csrf" value="token-of-the-form">'
+                    + '<input type="hidden" name="_method" value="DELETE">'
+                    + '<button type="submit">Remove</button></form>'
+                    + '<form id="remove-token" method="post" action="/increment" hx-delete="/increment"'
+                    + ' data-lanes-csrf-field="token" hx-params="not token,_method" hx-swap="none">'
+                    + '<input type="hidden" name="token" value="token-of-another-field">'
                     + '<input type="hidden" name="_method" value="DELETE">'
                     + '<button type="submit">Remove</button></form>');
                   htmx.process(document.getElementById('remove'));
+                  htmx.process(document.getElementById('remove-token'));
                 }""")
                 with page.expect_response(lambda r: r.request.method == "DELETE"):
                     page.click("#remove button")
@@ -152,6 +159,14 @@ def main():
                 removed = deletes[0].all_headers()
                 check(removed.get("x-csrf-token") == "token-of-the-form",
                       f"the form's token in the header: {removed}")
+                with page.expect_response(lambda r: r.request.method == "DELETE"):
+                    page.click("#remove-token button")
+                check(len(deletes) == 2, f"two DELETEs, got {len(deletes)}")
+                check(deletes[1].url == f"http://127.0.0.1:{port}/increment",
+                      f"no field in the second DELETE's URL: {deletes[1].url}")
+                named = deletes[1].all_headers()
+                check(named.get("x-csrf-token") == "token-of-another-field",
+                      f"the token of the field the form names in the header: {named}")
                 check(page.evaluate("window.__sameDocument === true"), "the page was not loaded again")
                 # The browser logs the 422, and the 405 `counter` answers a DELETE; nothing else is an error.
                 unexpected = [e for e in errors if "422" not in e and "405" not in e]

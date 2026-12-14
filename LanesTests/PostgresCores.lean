@@ -161,7 +161,7 @@ def overTls : IO (List (String × Bool)) := do
   let some (port, certs) ← LanesTests.PostgresTls.server
     | return ← Lanes.Testing.skip "postgres over tls on a loop" .postgresTls
   let cfg : Postgres.Client.Config :=
-    { LanesTests.PostgresLive.config "127.0.0.1" port "lanes_trust" none with
+    { Lanes.Postgres.Testing.trust "127.0.0.1" port with
       sslmode := .verifyFull, trust := .file (System.FilePath.mk certs / "ca.pem") }
   let errors ← (LanesTests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres over tls on a loop: the table is created: {errors}", false)]
@@ -181,11 +181,11 @@ def overTls : IO (List (String × Bool)) := do
 
 /-- A host given as a name, `localhost`: looked up off the loop, and served on it; a name that
 is not there finds no address. -/
-def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
+def named (base : Postgres.Client.Config) : IO (List (String × Bool)) := do
   let name := "localhost"
   if (← Postgres.lookupHost name) != some (ByteArray.mk #[127, 0, 0, 1]) then
     return ← Lanes.Testing.skip "postgres on a loop by name: localhost at 127.0.0.1" .network
-  let cfg := { LanesTests.PostgresLive.config host port "lanes_trust" none with host := name }
+  let cfg := { base with host := name }
   let (served, counted) ← countWith cfg
   return [
     ("postgres on a loop by name: a store whose host is a name is looked up off the loop, served on "
@@ -219,9 +219,9 @@ def keptAddress : IO (List (String × Bool)) := do
     ("postgres on a loop by name: lookups end once the core is done", (← looked.get) == atDone)]
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← LanesTests.PostgresLive.server
+  let some base ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres on a loop" .postgres
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let cfg := base
   let errors ← (LanesTests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
   let counts ← Lanes.Db.Counts.new
@@ -264,7 +264,7 @@ def live : IO (List (String × Bool)) := do
   let servedNone := server.cores == 1
   server.stop.block
   noneDb.close.block
-  return (← named host port) ++ [
+  return (← named base) ++ [
     ("postgres on a loop: a store in the clear at an address is served on a loop",
       served),
     ("postgres on a loop: a transaction commits, and a query reads what it wrote",
@@ -286,9 +286,9 @@ def live : IO (List (String × Bool)) := do
 /-- The pool on a server: a database is closed with a connection idle, and with one out and a
 call waiting; the runner and a core each hold a connection of their own. -/
 def pooled : IO (List (String × Bool)) := do
-  let some (host, port) ← LanesTests.PostgresLive.server
+  let some base ← LanesTests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres pool on a server" .postgres
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let cfg := base
   let errors ← (LanesTests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres pool on a server: the table is created: {errors}", false)]
   let eventually (done : IO Bool) : IO Bool := do

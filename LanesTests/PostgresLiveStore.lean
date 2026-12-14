@@ -98,8 +98,8 @@ def within (ms : Nat) (p : IO Bool) : IO Bool := do
   p
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live store" .postgres
-  let cfg := config host port "lanes_trust" none
+  let some base ← server | return ← Lanes.Testing.skip "postgres live store" .postgres
+  let cfg := base
   let errors ← (Database.once cfg (Postgres.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres live store: reset: {errors}", false)]
   let liveTables := [notes.table.name]
@@ -186,8 +186,8 @@ def live : IO (List (String × Bool)) := do
 /-- The reader on a real PostgreSQL, with bounds small enough to reach: a read past `rows_max`
 rows hears `lost`, one within it each commit's changes, and rows a snapshot `keep_ms` old saw go. -/
 def reader_live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live reader" .postgres
-  let cfg := config host port "lanes_trust" none
+  let some base ← server | return ← Lanes.Testing.skip "postgres live reader" .postgres
+  let cfg := base
   let errors ← (Database.once cfg (Postgres.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres live reader: reset: {errors}", false)]
   let liveTables := [notes.table.name]
@@ -226,8 +226,8 @@ def reader_live : IO (List (String × Bool)) := do
 /-- `Live.pruneExcess` on a real PostgreSQL does to the table what `Live.pruneExcessModel` says:
 `old` rows below the snapshot's `xmin` and `ahead` rows far above it, pruned to `keep`. -/
 def prune_live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live prune" .postgres
-  let cfg := config host port "lanes_trust" none
+  let some base ← server | return ← Lanes.Testing.skip "postgres live prune" .postgres
+  let cfg := base
   let errors ← (Database.once cfg (Postgres.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres live prune: reset: {errors}", false)]
   let db ← Database.open { pool := ← Pool.new cfg, migrations := [migration] }
@@ -467,8 +467,8 @@ def serveMigration : String × String :=
    (zero offload threads for DB `.query`, `.watch`, and `.txn` routes), verifying `.ok`,
    `.aborted` (422), live SSE invalidation on `DbM` write, and Gate `504` `CancelRequest`. -/
 def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serve" .postgres
-  let cfg := config host port "lanes_trust" none
+  let some base ← server | return ← Lanes.Testing.skip "postgres dbm live & on-loop serve" .postgres
+  let cfg := base
   let errors ← (Database.once cfg (Postgres.reset PgLiveDb.schema [migration.1])).block
   unless errors.isEmpty do return [(s!"postgres dbm on-loop: reset: {errors}", false)]
   let db ← Database.open {
@@ -510,7 +510,7 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
         | _, _, _ => false
   -- 2. Real on-loop Site.serve + Postgres.Database.store with offload_max := 0
   let slowTable : Table := { name := "lanes_slow", key := 1, columns := [{ name := "id", ty := .int }] }
-  let locker ← Oracle.Service.Wire.connect host port
+  let locker ← Oracle.Service.Wire.connect base.host base.port
   discard <| locker.sql s!"CREATE TABLE IF NOT EXISTS {slowTable.name} (id bigint PRIMARY KEY)"
   let sub : SubRouter Schema String (TxnM Schema String) Unit := {
     name := "sub"
@@ -603,8 +603,8 @@ def onLoopRouterAndDbMLive : IO (List (String × Bool)) := do
 
 /-- `LanesTests.LiveServe`'s tests over HTTP, on PostgreSQL. -/
 def serve : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live serve" .postgres
-  let cfg := config host port "lanes_trust" none
+  let some base ← server | return ← Lanes.Testing.skip "postgres live serve" .postgres
+  let cfg := base
   let errors ← (Database.once cfg (Postgres.reset LanesTests.LiveServe.LiveNotesDb.schema [serveMigration.1])).block
   unless errors.isEmpty do return [(s!"postgres live serve: reset: {errors}", false)]
   let db ← Database.open { pool := ← Pool.new cfg, migrations := [serveMigration] }

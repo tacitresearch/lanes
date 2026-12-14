@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Services.Postgres.Testing
 
 /-!
 Service oracles (`oracles/README.md`): our client runs against a real or reference
@@ -45,11 +46,10 @@ def Oracle.replayFile (o : Oracle) (root : System.FilePath := ".") : IO (List (S
   | .ok lines => return o.replay lines
   | .error e => return [(s!"{o.name}: the record {o.path} reads: {e}", false)]
 
-def endpoint? (envVar : String) : IO (Option (String × UInt16)) := do
-  let some spec ← IO.getEnv envVar | return none
-  match spec.splitOn ":" with
-  | [host, port] => return port.toNat?.map fun p => (host, p.toUInt16)
-  | _ => return none
+/-- The service `envVar` names as `host:port` or `[address]:port`, its port in `1..65535`, read as
+`Postgres.Testing.hostPort?` reads `LANES_POSTGRES`. -/
+def endpoint? (envVar : String) : IO (Option (String × UInt16)) :=
+  return (← IO.getEnv envVar).bind Lanes.Postgres.Testing.hostPort?
 
 /-- Runs each oracle whose service is named, writes its record with `record`, and prints the
 checks; an oracle whose service is not named fails. -/

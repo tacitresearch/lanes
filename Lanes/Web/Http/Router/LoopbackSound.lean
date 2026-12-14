@@ -155,6 +155,36 @@ theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
     | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
     | compute _ => exact ih _ hp
 
+theorem NoWatch.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {e : Effects} {p : ReadRouteM.Of S E C A α} {k : Effects → α → ReadRouteM.Of S E C A β}
+    (hp : NoWatch p) (hk : ∀ e a, NoWatch (k e a)) : NoWatch (HandlerM.bindFrom e p k) := by
+  induction p generalizing e with
+  | done a => exact hk e a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ => exact hp
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
+theorem ReadQueriesAgree.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} {e : Effects} {p : ReadRouteM.Of S E C A α}
+    {k : Effects → α → ReadRouteM.Of S E C A β}
+    (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
+    (hk : ∀ e a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (k e a)) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.bindFrom e p k) := by
+  induction p generalizing rng e with
+  | done a => exact hk e a rng
+  | query _ _ ih => exact ⟨hp.1, ih _ hp.2⟩
+  | watch _ _ ih => exact ⟨hp.1, fun v s => ih _ (hp.2 v s)⟩
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload op _ ih =>
+    cases op with
+    | randomBytes _ => exact fun b => ih b (hp b)
+    | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
+    | compute _ => exact ih _ hp
+
 /-! ### A read handler's program (`HandlerM`) -/
 
 theorem NoWatch.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w} (a : α) :
@@ -170,9 +200,9 @@ theorem NoWatch.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α : Type w
     {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
     (hm : NoWatch (HandlerM.run m)) (hf : ∀ a, NoWatch (HandlerM.run (f a))) :
     NoWatch (HandlerM.run (HandlerM.andThen m f)) :=
-  NoWatch.bind hm fun
-    | .ok a => hf a
-    | .error _ => trivial
+  NoWatch.bindFrom hm fun
+    | _, .ok a => NoWatch.map _ (hf a)
+    | _, .error _ => trivial
 
 theorem ReadQueriesAgree.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
     {β : Type w'}
@@ -181,9 +211,9 @@ theorem ReadQueriesAgree.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α
     (hm : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m))
     (hf : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (HandlerM.run (f a))) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.andThen m f)) :=
-  ReadQueriesAgree.bind hm fun
-    | .ok a, rng' => hf a rng'
-    | .error _, _ => trivial
+  ReadQueriesAgree.bindFrom hm fun
+    | _, .ok a, rng' => ReadQueriesAgree.map _ (hf a rng')
+    | _, .error _, _ => trivial
 
 theorem NoWatch.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type w}
     {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}

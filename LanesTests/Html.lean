@@ -450,7 +450,7 @@ def tests : List (String × Bool) :=
         && getHtmx.render == "<form method=\"get\" action=\"/search\" hx-get=\"/search\"></form>"
         && !getPlain.render.contains "secret-tok"
         && !getHtmx.render.contains "secret-tok"
-        && postPlain.render == "<form method=\"post\" action=\"/search\"><input type=\"hidden\" name=\"csrf\" value=\"secret-tok\"></form>"),
+        && postPlain.render == "<form method=\"post\" action=\"/search\" data-lanes-csrf-field=\"csrf\"><input type=\"hidden\" name=\"csrf\" value=\"secret-tok\"></form>"),
     ("form: parseOption, present, nonNegInt64, failOn, and runFirst cover valid, negative, overflow, and non-numeric fields",
       let reqOf (fields : List (String × String)) : Http.Request :=
         { method := .post, path := ["submit"], body := (Http.encodeForm fields).toUTF8 }

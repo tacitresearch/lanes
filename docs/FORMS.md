@@ -43,5 +43,8 @@ have it swap in a `422`, the status of a form answered with its errors.
 A `Form` with `htmx` is still the plain form, with `method`, `action` and its hidden fields, so it
 submits where the script did not load. For an htmx `DELETE` it also renders `hx-params`, which
 keeps the token and `_method` fields out of the URL, and the script sends the form's token in the
-header when the page has no `Hx.Head`. `examples/counter` submits its form by htmx;
+header when the page has no `Hx.Head`, read from the field the form's `data-lanes-csrf-field`
+names. `Form` renders that attribute with its `csrfField` whenever it has a token, so an
+`Hx.request` element inside a `Form` without `htmx` sends the token too, and a sub-router whose
+`AuthScheme.csrfField` is not `csrf` passes the same field name to `Form`. `examples/counter` submits its form by htmx;
 `LanesTests/Csrf.lean` has the cases of the check.

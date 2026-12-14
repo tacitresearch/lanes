@@ -612,7 +612,7 @@ def dbmParity (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) 
       readMatch) ]
 
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
-  let cfg := LanesTests.PostgresLive.config host tcpPort "lanes_trust" none
+  let cfg := Lanes.Postgres.Testing.trust host tcpPort
   let checks := (← migrated cfg) ++ (← ids cfg) ++ (← dbmParity cfg)
   let errors ← reset cfg
   unless errors.isEmpty do

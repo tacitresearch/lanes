@@ -654,18 +654,25 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
               rfl }
 
 /-- A sub-router as a router holds it: its name, and its endpoints with `U`, `Cred` and `Env`
-erased, so one list holds sub-routers of different user types. -/
+erased, so one list holds sub-routers of different user types. Each endpoint is under its name,
+which its rate limit's bucket is kept under: a `Mounted` whose endpoints say another cannot be
+built. -/
 structure Mounted (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   name : String
   endpoints : List (MountedEndpoint S E Cmd C A)
+  endpoints_under : ∀ ep ∈ endpoints, ep.subRouter = name
 
 /-- Erase `U`, `Cred`, and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ
 enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint: what
 `Router.of` takes a list of. -/
 def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
     (sub : SubRouter S E Cmd U Env C A Cred) : Mounted S E Cmd C A :=
-  { name := sub.name, endpoints := sub.endpoints.map sub.mountEndpoint }
+  { name := sub.name, endpoints := sub.endpoints.map sub.mountEndpoint
+    endpoints_under := fun ep hep => by
+      simp only [List.mem_map] at hep
+      obtain ⟨_, _, rfl⟩ := hep
+      rfl }
 
 /-- Unified application router composed from mounted `SubRouter`s, with trusted-proxy resolution,
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
@@ -739,15 +746,15 @@ def repeatedSubRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : T
     (router : Router S E Cmd C A) : List String :=
   (router.subRouters.filter fun name => 1 < router.subRouters.count name).eraseDups
 
-/-- Whether each sub-router of `router` has a name of its own, and every endpoint is under the
-name of the sub-router that holds it: each sub-router's rate limit then has a bucket of its own,
-whatever the prefixes and the order listed (`subRouter_ne_of_subRoutersDistinct`). It is read from
-the sub-routers the router holds, so no router passes it with two sub-routers in one bucket.
-Checked at server startup, which fails closed, and by `Http.Loopback` at each request. -/
+/-- Whether each sub-router of `router` has a name of its own. Every endpoint is under the name of
+the sub-router that holds it (`Mounted.endpoints_under`), so each sub-router's rate limit then has a
+bucket of its own, whatever the prefixes and the order listed
+(`subRouter_ne_of_subRoutersDistinct`), and a router that fails it has a name that repeats
+(`repeatedSubRouters`). Checked at server startup, which fails closed, and by `Http.Loopback` at
+each request. -/
 def subRoutersDistinct {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (router : Router S E Cmd C A) : Bool :=
   distinctNames router.subRouters
-    && router.subs.all fun sub => sub.endpoints.all (·.subRouter == sub.name)
 
 /-- Duplicate endpoint names in `router`, if any. Checked at server startup so ambiguous metric
 or route names fail closed. -/

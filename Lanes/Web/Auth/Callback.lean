@@ -215,8 +215,6 @@ structure SignIn.Config where
   settings : Settings := {}
   /-- Explicit HMAC key for signing browser-binding tickets (shared across instances). -/
   key : Hmac.Key
-  /-- The first segment of the sign-in's routes. -/
-  pathPrefix : String := "sign-in"
   /-- The cookie that binds a sign-in to the browser it was begun in, `__Host-` before it when
   `secure`. -/
   cookie : String := "lanes-sign-in"
@@ -257,8 +255,8 @@ def callbackRoute (prefixSegs : List String := defaultPrefix)
     Http.Route Http.Slug :=
   (Http.Route.get (.slug </ "callback")).under prefixSegs prefixClean
 
-/-- Mountable `Http.SubRouter` serving `GET /<pathPrefix>/<provider>` and
-`GET /<pathPrefix>/<provider>/callback` (`beginRoute`, `callbackRoute`): draws random ticket bytes via `HandlerM.randomBytes`,
+/-- Mountable `Http.SubRouter` serving `GET /<prefixSegs>/<provider>` and
+`GET /<prefixSegs>/<provider>/callback` (`beginRoute`, `callbackRoute`): draws random ticket bytes via `HandlerM.randomBytes`,
 validates the callback ticket purely (`Callback.validate`), claims `ticket.state` in `App.Writes` via
 `claimState` (`TxnM`) *before* exchanging the authorization code via modelled `OAuth.Call`
 (`Handler.call`), clears the binding cookie, and delegates session creation / redirect to
@@ -279,13 +277,13 @@ holds.
 Its `name`, the sub-router's identity in a router and the stem of its two endpoints' names
 (`<name>.begin`, `<name>.callback`), defaults to `prefixSegs` joined by `/`, which no segment
 holds (`Http.Segment.Clean`), so sign-ins at different prefixes have different names; with no
-prefix it is `cfg.pathPrefix`. Give `name` where two would still coincide: a server does not start
+prefix it is `sign-in`. Give `name` where two would still coincide: a server does not start
 on two sub-routers of one name. -/
 def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (cfg : SignIn.Config)
     (prefixSegs : List String := defaultPrefix)
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
-    (name : String := if prefixSegs.isEmpty then cfg.pathPrefix else "/".intercalate prefixSegs)
+    (name : String := if prefixSegs.isEmpty then "sign-in" else "/".intercalate prefixSegs)
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
     (onSignedIn : String → Identity → Http.Ctx Unit →

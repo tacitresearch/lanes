@@ -107,7 +107,7 @@ def replayLine (j : Json) : Except String (String × List String) := do
   return (name, Postgres.Migration.differs c.migration { tables := before } got)
 
 def live (host : String) (port : UInt16) : IO (List (String × Bool) × List Json) := do
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let cfg := Lanes.Postgres.Testing.trust host port
   let pg ← Lanes.Postgres.Database.open { pool := ← Lanes.Postgres.Pool.new cfg { max := 1 } }
   let mut checks := []
   let mut lines := []
