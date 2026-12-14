@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Domain
 import Rookery.Model
 

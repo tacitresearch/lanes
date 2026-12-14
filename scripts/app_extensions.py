@@ -11,6 +11,12 @@ endpoint by its place in the list, fails, and it is to be written over every end
 (`SubRouter.mem_mount`, a lemma of each command, a case that the harmless command's own proof
 closes) instead.
 
+A proof's classification of the commands (payments' `SignedHooks`, shelf's `MadeAs`, rookery's
+`Op.token?` and `Op.visitor?`) names each command, with no default, so that a command added later
+is classified when it is written and none passes as harmless by default. The harmless command
+declares its own there: those entries are the one edit of `Proofs/` an extension makes, each named
+`… classification`.
+
     python3 scripts/app_extensions.py              # every application, one after another
     python3 scripts/app_extensions.py chat site    # those of examples/chat and examples/site
     python3 scripts/app_extensions.py --list       # print every extension and run nothing
@@ -20,12 +26,14 @@ An extension is the text of a mutant: (name, file, old text, new text), its name
 its application's, a directory of `examples/`. For each application, in its directory, with all
 of its extensions applied at once and the files written back however the run ends:
 
-1. `lake build Proofs` with the application as it is: it must pass (`baseline`).
+1. `lake build` with the application as it is, which builds its default targets (its code,
+   proofs, tests and executable): it must pass (`baseline`).
 2. The same build of the application extended. `kept` when it passes. A Lean error at a line of
    `Proofs/` is `BROKEN`: the report names the declarations that stopped building. A Lean error
-   elsewhere (the application's code or its tests) is `INVALID`: the extension does not compile,
-   and its text is to be fixed here, with each place that matches over the commands. An old text
-   not in its file exactly once is `STALE`.
+   elsewhere (the application's code, tests or executable) is `INVALID`: the extension does not
+   compile, and its text is to be fixed here, with each place that matches over the commands (a
+   classification a command must declare included). An old text not in its file exactly once is
+   `STALE`.
 
 The check fails on anything but `kept`, and on an error of the run (a timeout, a signal, a full
 disk). CI runs it with `app_mutants.py` (`.github/workflows/mutants.yml`), one job for each
@@ -93,6 +101,9 @@ EXTENSIONS = [
     ("payments command", "examples/payments/Shop/Domain.lean",
      "  | webhook (w : Webhook) : Cmd Settled\n",
      "  | webhook (w : Webhook) : Cmd Settled\n  | lanesExtension : Cmd Unit\n"),
+    ("payments command's classification", "examples/payments/Proofs/Web.lean",
+     "  | _, .webhook _ => Signed config req\n",
+     "  | _, .webhook _ => Signed config req\n  | _, .lanesExtension => True\n"),
     ("payments command's transaction", "examples/payments/Shop/Domain.lean",
      "    | .webhook w => webhookTxn w\n",
      "    | .webhook w => webhookTxn w\n    | .lanesExtension => Pure.pure ()\n"),
@@ -112,6 +123,9 @@ EXTENSIONS = [
      "  | claimOAuthState (state : String) (expires_ms : Int64) : ShelfCmd Bool\n",
      "  | claimOAuthState (state : String) (expires_ms : Int64) : ShelfCmd Bool\n"
      "  | lanesExtension : ShelfCmd Unit\n"),
+    ("shelf command's classification", "examples/shelf/Proofs/Invariants.lean",
+     "  | .claimOAuthState .., _ => False\n",
+     "  | .claimOAuthState .., _ => False\n  | .lanesExtension, _ => False\n"),
     ("shelf command's transaction", "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms\n",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms\n"
@@ -139,6 +153,14 @@ EXTENSIONS = [
      "  | api (at_s : Int64) (token : Generation) (seq : Seq) (action : Action) : Op ApiReply\n",
      "  | api (at_s : Int64) (token : Generation) (seq : Seq) (action : Action) : Op ApiReply\n"
      "  | lanesExtension : Op Unit\n"),
+    ("rookery command's classification (visitor)", "examples/rookery/Proofs/Invariants.lean",
+     "  | .signUp .. | .logOut .. | .newToken .. | .web .. | .api .. => none\n",
+     "  | .signUp .. | .logOut .. | .newToken .. | .web .. | .api .. => none\n"
+     "  | .lanesExtension => none\n"),
+    ("rookery command's classification (token)", "examples/rookery/Proofs/Web.lean",
+     "  | .signUp .. | .logIn .. | .logOut .. | .newToken .. | .web .. => none\n",
+     "  | .signUp .. | .logIn .. | .logOut .. | .newToken .. | .web .. => none\n"
+     "  | .lanesExtension => none\n"),
     ("rookery command's transaction", "examples/rookery/Rookery/Domain/Commands.lean",
      "    | .api at_s token seq action => apiTxn config at_s n token seq action\n",
      "    | .api at_s token seq action => apiTxn config at_s n token seq action\n"
@@ -168,13 +190,18 @@ def app_of(path):
 def build_verdict(code, out, read=lambda path: []):
     """How the build of an application ended: `kept` when it passed; `broken` at a Lean error in
     `Proofs/`, with each declaration that stopped building (`read` gives a file's lines);
-    `invalid` at one elsewhere; and `error` when it failed with no Lean error at a line or for a
-    reason of the machine."""
+    `invalid` at one elsewhere (its code, its tests, its executable): the extension does not
+    compile; and `error` when it failed with no Lean error at a line or for a reason of the
+    machine."""
     how, word = app_mutants.build_verdict(code, out, LIMIT_S, read)
-    if how == "tested":
-        how, word = "invalid", word.replace("does not build", "does not build: the extension "
-                                            "does not compile")
-    return {"passed": ("kept", "every proof builds"), "proved": ("broken", word)}.get(how, (how, word))
+    if how == "passed":
+        return "kept", "every proof builds"
+    if how == "proved":
+        return "broken", word
+    if how in ("tested", "invalid"):
+        place = word.split(" does not build")[0]
+        return "invalid", f"{place} does not build: the extension does not compile, fix its text here"
+    return how, word
 
 
 WORDS = {"kept": "kept    ", "broken": "BROKEN  ", "invalid": "INVALID ", "stale": "STALE   ",
@@ -200,13 +227,14 @@ def stale(entries):
 
 
 def verdict(app):
-    """How `lake build Proofs` of the application in `app` ends as its code now is."""
+    """How `lake build` of the application in `app` (its code, proofs, tests and executable, its
+    default targets) ends as its code now is."""
     def read(path):
         try:
             return pathlib.Path(app, path).read_text().splitlines()
         except OSError:
             return []
-    code, out = sh("lake build Proofs", app, LIMIT_S)
+    code, out = sh("lake build", app, LIMIT_S)
     return build_verdict(code, out, read)
 
 
@@ -219,7 +247,7 @@ def run(app, entries):
         return "stale", f"the text to change is not in its file exactly once: {', '.join(names)}"
     with extended(entries):
         how, word = verdict(app)
-    sh("lake build Proofs", app, LIMIT_S)
+    sh("lake build", app, LIMIT_S)
     return how, word
 
 

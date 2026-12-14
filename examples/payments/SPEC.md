@@ -504,12 +504,12 @@ Commands (the top-level write transactions):
     { key := __src.key, requestHash := __src.requestHash,
       answer := Shop.placed.payload.encode Shop.Placed.refused, created_at_ms := __src.created_at_ms }
   ```
-- `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request.
+- `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request. Each command is named, with no default, so a command added later is classified when it is written.
   ```lean
   fun config req x x_1 ↦
     match x, x_1 with
+    | .(Shop.Placed), Shop.Cmd.place key order amount => True
     | .(Shop.Settled), Shop.Cmd.webhook w => Shop.Web.Signed config req
-    | x, x_2 => True
   ```
 - `Shop.AllKeyed`: Every row of `ShopDb.charges` is stored under its own id, and every job that decodes from one is under its order's key, runs once, and has the row's id, its order's.
   ```lean

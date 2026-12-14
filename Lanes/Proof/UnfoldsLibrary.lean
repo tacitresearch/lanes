@@ -15,8 +15,10 @@ An application's proofs (`Proofs/`, its modules named `Proofs.…`) state what i
 the library's weakest-precondition and simp lemmas (`db_wp`, `@[db_wp_simps]`, the `…Sound`
 modules), never through how the library is written: a proof that opens a library definition
 breaks when its body changes, and hand-proves again what a lemma already says. So in a module
-whose name starts with `Proofs`, `unfold`, `delta`, `simp only [d]`, `dsimp [d]`, `rw [d]` and
-their `simp`/`simp_all`/`simpa`/`dsimp only`/`rwa` forms with `d` a definition of a `Lanes` module (or one of its
+whose name starts with `Proofs`, `unfold d`, `delta d` (as tactics or in `conv`), and every `simp`
+lemma or rewrite rule `d` whatever tactic holds it (`simp`, `dsimp`, `simp_all`, `simpa`, `rw`,
+`erw`, `rwa`, `rw_mod_cast`, conv `simp`/`rewrite`, …), `d` written bare, in parentheses, with `@`
+or applied, with `d` a definition of a `Lanes` module (or one of its
 equation lemmas, `d.eq_1`, `d.eq_def`) are an error that names the lemmas to use.
 
 A definition the library marks as meant to be unfolded is not reported: a `@[simp]` definition,
@@ -38,15 +40,10 @@ open Lean Elab Command
 whose body is its specification, so that its unfolding is the lemma. -/
 def unfoldExempt : List (Name × String) := []
 
-/-- The tactics whose names are unfolded: each kind, and what the finding calls it. -/
-def unfoldingKinds : List (SyntaxNodeKind × String) :=
-  [(``Lean.Parser.Tactic.unfold, "unfold"), (``Lean.Parser.Tactic.delta, "delta"),
-   (``Lean.Parser.Tactic.simp, "simp"), (``Lean.Parser.Tactic.simpAll, "simp_all"),
-   (``Lean.Parser.Tactic.dsimp, "dsimp"), (``Lean.Parser.Tactic.simpa, "simpa"),
-   (``Lean.Parser.Tactic.simpTrace, "simp?"), (``Lean.Parser.Tactic.dsimpTrace, "dsimp?"),
-   (``Lean.Parser.Tactic.simpAllTrace, "simp_all?"), (``Lean.Parser.Tactic.simpaUsingBang, "simpa"),
-   (``Lean.Parser.Tactic.rwSeq, "rw"), (``Lean.Parser.Tactic.rewriteSeq, "rewrite"),
-   (``Lean.Parser.Tactic.rwa, "rwa"), (``Lean.Parser.Tactic.rwaAt, "rwa")]
+/-- The tactics, and conv tactics, whose arguments are names they unfold. -/
+def unfoldKinds : List (SyntaxNodeKind × String) :=
+  [(``Lean.Parser.Tactic.unfold, "`unfold`"), (``Lean.Parser.Tactic.delta, "`delta`"),
+   (``Lean.Parser.Tactic.Conv.unfold, "conv `unfold`"), (``Lean.Parser.Tactic.Conv.delta, "conv `delta`")]
 
 /-- `d` for `d`, `d.eq_1` (any `eq_n`) and `d.eq_def`: an equation lemma is the definition. -/
 def unfolded (n : Name) : Name :=
@@ -99,33 +96,35 @@ def lemmasAbout (env : Environment) (d : Name) (max : Nat := 4) : List Name := I
     if s.startsWith "wp" then 0 else if (Meta.simpExtension.getState env).isLemma (.decl n) then 1 else 2
   return ((found.qsort fun a b => rank a < rank b || (rank a == rank b && a.toString < b.toString)).toList.take max)
 
-/-- The nodes of `stx` of a kind of `unfoldingKinds`, each with that name. -/
-def unfoldingNodes (stx : Syntax) : Array (Syntax × String) := Id.run do
-  let mut found := #[]
-  for s in stx.topDown do
-    if let some name := unfoldingKinds.lookup s.getKind then found := found.push (s, name)
-  return found
-
-/-- The `simp` lemmas (`simpLemma`) and `rw` rules (`rwRule`) of `stx`: the term each names,
-without `←` or `↓`. An erased
-lemma (`-d`) is no unfolding, nor is the term of `simpa … using`. -/
-def simpLemmaTerms (stx : Syntax) : Array Syntax := Id.run do
-  let mut found := #[]
-  for s in stx.topDown do
-    if s.getKind == ``Lean.Parser.Tactic.simpLemma then found := found.push s[2]
-    else if s.getKind == ``Lean.Parser.Tactic.rwRule then found := found.push s[1]
-  return found
-
-/-- The names a tactic node unfolds: the identifiers of `unfold` and `delta`, and each `simp`
-lemma that is a name (`d`, `@d`), not a term that applies one. -/
-def unfoldedNames (node : Syntax) : Array Syntax :=
-  if node.getKind == ``Lean.Parser.Tactic.unfold || node.getKind == ``Lean.Parser.Tactic.delta then
-    node[1].getArgs
-  else
-    (simpLemmaTerms node).filterMap fun t =>
+/-- The name a rule or argument term names, through parentheses, `@` and application:
+`d`, `(d)`, `@d`, `d.eq_1 t`. A term of another shape names none. -/
+def headIdent (t : Syntax) : Option Syntax := go 8 t
+where
+  go : Nat → Syntax → Option Syntax
+    | 0, _ => none
+    | n + 1, t =>
       if t.isIdent then some t
-      else if t.getKind == ``Lean.Parser.Term.explicit && t[1].isIdent then some t[1]
+      else if t.getKind == ``Lean.Parser.Term.paren then go n t[1]
+      else if t.getKind == ``Lean.Parser.Term.explicit then go n t[1]
+      else if t.getKind == ``Lean.Parser.Term.app then go n t[0]
       else none
+
+/-- Every name the syntax `stx` unfolds, with what the finding calls the place: each argument of
+`unfold` and `delta` (as tactics or in `conv`), each `simp` lemma (`simpLemma`, whatever tactic
+holds it: `simp`, `dsimp`, `simp_all`, `simpa`, `simp_arith`, conv `simp`, …) and each rewrite
+rule (`rwRule`: `rw`, `rewrite`, `rwa`, `erw`, `rw_mod_cast`, conv `rewrite`, …). An erased lemma
+(`-d`) is no unfolding, nor is the term of `simpa … using`. -/
+def unfoldedNames (stx : Syntax) : Array (Syntax × String) := Id.run do
+  let mut found := #[]
+  for s in stx.topDown do
+    if let some what := unfoldKinds.lookup s.getKind then
+      for arg in s[1].getArgs do
+        if let some i := headIdent arg then found := found.push (i, what)
+    else if s.getKind == ``Lean.Parser.Tactic.simpLemma then
+      if let some i := headIdent s[2] then found := found.push (i, "a `simp` lemma")
+    else if s.getKind == ``Lean.Parser.Tactic.rwRule then
+      if let some i := headIdent s[1] then found := found.push (i, "a rewrite rule")
+  return found
 
 /-- The constant the info trees resolve the identifier `ident` to. -/
 def resolved (trees : PersistentArray InfoTree) (ident : Syntax) : Option Name :=
@@ -160,7 +159,7 @@ def message (tactic : String) (d : Name) (lemmas : List Name) (db : Bool) : Mess
     | ls => m!"use what the library proves of it instead, such as \
         {", ".intercalate (ls.map fun l => s!"`{l}`")}"
   let wp := if db then m!" (`db_wp` applies the weakest-precondition lemmas of a transaction)" else m!""
-  m!"proof-unfolds-library: `{tactic}` opens the library definition `{d}`, which an \
+  m!"proof-unfolds-library: {tactic} opens the library definition `{d}`, which an \
     application's proof uses through its lemmas: {use}{wp}. \
     `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded."
 
@@ -168,23 +167,22 @@ def linter : Linter where
   name := `lanes.proofUnfoldsLibrary
   run stx := do
     unless inApplicationProofs (← getMainModule) (← getOptions) do return
-    let nodes := unfoldingNodes stx
-    if nodes.isEmpty then return
+    let names := unfoldedNames stx
+    if names.isEmpty then return
     let env ← getEnv
     let trees ← getInfoTrees
-    -- A `simp` inside another's discharger is read in both: each name is reported once.
+    -- A name is reported once, however many rules of nested tactics hold it.
     let mut seen : Std.HashSet String.Pos.Raw := {}
-    for (node, tactic) in nodes do
-      for ident in unfoldedNames node do
-        let some pos := ident.getPos? | continue
-        if seen.contains pos then continue
-        seen := seen.insert pos
-        let some n := resolved trees ident | continue
-        let d := unfolded n
-        unless isLibraryDefinition env d do continue
-        if markedToUnfold env d then continue
-        if (unfoldExempt.lookup d).isSome then continue
-        logErrorAt ident (message tactic d (lemmasAbout env d) (isDbDefinition env d))
+    for (ident, what) in names do
+      let some pos := ident.getPos? | continue
+      if seen.contains pos then continue
+      seen := seen.insert pos
+      let some n := resolved trees ident | continue
+      let d := unfolded n
+      unless isLibraryDefinition env d do continue
+      if markedToUnfold env d then continue
+      if (unfoldExempt.lookup d).isSome then continue
+      logErrorAt ident (message what d (lemmasAbout env d) (isDbDefinition env d))
 
 initialize addLinter linter
 

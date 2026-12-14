@@ -81,10 +81,11 @@ structure SameOthers (n : Name) (v : Option String) (db db' : RookeryDb) : Prop 
     intro _ _ h _; exact h
 
 /-- The failed log-in row a command may change: its visitor's, for a log-in, and none for any
-other command. -/
+other command. Each command is named, with no default, so one added later is classified when it
+is written. -/
 def _root_.Rookery.Op.visitor? {β : Type} : Op β → Option String
   | .logIn _ v _ => some v.key
-  | _ => none
+  | .signUp .. | .logOut .. | .newToken .. | .web .. | .api .. => none
 
 /-- Combined inductive postcondition for any transaction made as account `n` (from visitor `v`,
 for a log-in): preserves `Valid`, never removes an existing member, and leaves every other

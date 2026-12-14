@@ -339,13 +339,13 @@ def supersededCases : List (String × String × String) := [
   ("race-sleep", "  match ← Async.race (Async.sleep 5000) work with\n",
     "  match ← Lanes.Async.within 5000 work with\n  let r ← Async.race a b\n  Async.sleep 10\n"),
   ("wall-clock", "  let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch\n",
-    "  let now ← Lanes.Clock.wallMs\n"),
+    "  let now ← Lanes.Clock.wallMs\n  let stamp ← Std.Time.Timestamp.now\n"),
   ("job-key", "def keyPayload : Db.Jobs.Payload (Name × Db.Jobs.Run) :=\n",
     "  .send (j.run.key config.name) body\n  def p : Db.Jobs.Payload Name := x\n"),
-  ("utf8-bound", "    have := Char.utf8Size_le_four c\n",
-    "    have := utf8ByteSize_ofList_le cs\n  c.utf8Size\n"),
+  ("utf8-bound", "private theorem utf8ByteSize_le (l : List Char) : (String.ofList l).utf8ByteSize ≤ 4 * l.length := by\n",
+    "    have := utf8ByteSize_ofList_le cs\n    have := Char.utf8Size_le_four c\n  s.utf8ByteSize ≤ 64\n"),
   ("split-path", "  (link.splitOn \"/\").filter (· != \"\")\n",
-    "  Testing.segments link\n  (line.splitOn \",\")\n")]
+    "  Testing.segments link\n  match mime.splitOn \"/\" with\n  (date.splitOn \"/\").map String.toNat!\n")]
 
 def supersededTests : List (String × Bool) :=
   [("lint superseded: each row has a case, and every case is a row",
@@ -359,6 +359,11 @@ def supersededTests : List (String × Bool) :=
       ("lint superseded: a proof may state what a lifted read is, and may not hand-roll a CSRF token",
         superseded "  (q c).mapError nofun := rfl\n" (proof := true) == []
           && superseded "  x.csrf.header.toLower\n" (proof := true) == [(1, "csrf-supplied")]),
+      ("lint superseded: a character literal opens no string, whatever quote it holds",
+        superseded "def q := '\"'\ndef a := x.mapError nofun\n" == [(2, "mapError-nofun")]
+          && superseded "def e := '\\''\ndef b := '\\\"'\ndef a := x.mapError nofun\n"
+            == [(3, "mapError-nofun")]
+          && superseded "theorem h' : x.mapError nofun = y := rfl\n" == [(1, "mapError-nofun")]),
       ("lint superseded: a form is on one line",
         superseded "  let c := req.cookie? n\n  box.unbox? k t\n" == []),
       ("lint superseded: a finding names the helper",
@@ -378,12 +383,13 @@ def supersededLintTests (root : System.FilePath) : IO (List (String × Bool)) :=
   write downstream "Proofs/Domain.lean" "import Lanes.Proofs\nimport App.Domain\n"
   write downstream "Proofs/Axioms.lean" "import Proofs.Domain\n"
   write downstream "Proofs/Loose.lean" "import Lanes.Db\n-- import Lanes.Proofs\n"
+  write downstream "App/Proofs/Notes.lean" "import App.Domain\n"
   let unlinted := ((← lint downstream).findings.filter (·.rule == "proof-unfolds-library")).map
     (·.file.toString)
   return [("lint superseded: in Lanes, examples are read and the library is not; a downstream project is read",
     inLanes == ["examples/shop/Shop/Domain.lean"] && inApp == ["App/Domain.lean"]),
-    ("lint proof-unfolds-library: a proof that imports neither `Lanes.Proofs` nor another proof is found",
-      unlinted == ["Proofs/Loose.lean"])]
+    ("lint proof-unfolds-library: a proof module that does not import `Lanes.Proofs` itself is found, and a module not named `Proofs.…` is no proof",
+      unlinted == ["Proofs/Axioms.lean", "Proofs/Loose.lean"])]
 
 def gateTests : List (String × Bool) :=
   let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
@@ -823,7 +829,7 @@ def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bo
   write root "README.md" "Standalone app.\n"
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Proofs\"\nroots = [\"Proofs.Axioms\"]\n"
   write root "Proofs/Axioms.lean"
-    ("/-- info: 'App.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/\n"
+    ("import Lanes.Proofs\n/-- info: 'App.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/\n"
       ++ "#guard_msgs in #print axioms App.sound\n")
   write root "LanesCli/templates/Bad.lean" "theorem ignoredTemplate : False := sorry\n"
   let clean ← lint root

@@ -79,11 +79,12 @@ def fold {T : Sort x} {R : Type r} (finish : R → T)
   | .call request deadline_ms k => answer (.call request deadline_ms) fun r => fold finish answer (k r)
   | .offload op k => answer (.offload op) fun b => fold finish answer (k b)
 
-/-- `fold` is the fold over `step`. -/
+/-- A finished program folds to its result. -/
 @[simp] theorem fold_done {T : Sort x} {R : Type r} (finish : R → T)
     (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) (a : R) :
     (Of.done a : Of Q Cmd Op E C A R).fold finish answer = finish a := rfl
 
+/-- `fold` is the fold over `step`. -/
 theorem fold_step {T : Sort x} {R : Type r} (finish : R → T)
     (answer : ∀ {γ : Type}, Ask Q Cmd Op E C A γ → (γ → T) → T) (p : Of Q Cmd Op E C A R) :
     p.fold finish answer = match p.step with

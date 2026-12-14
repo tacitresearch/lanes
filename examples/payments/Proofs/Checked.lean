@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Expiry
 import Proofs.Service
 import Tests.Expiry

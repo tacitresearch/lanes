@@ -76,6 +76,16 @@ def tokens (code : String) : Array Token := Id.run do
       k := k + 1
     else if c.isWhitespace then
       k := k + 1
+    else if c == '\'' && (k == 0 || !isNameChar cs[k - 1]!)
+        && (cs[k + 2]? == some '\'' || cs[k + 1]? == some '\\') then
+      -- A character literal (`'"'`, `'\''`, `'\x41'`): one token, so that a quote in it opens no
+      -- string. A `'` after a name is its prime (`h'`).
+      let mut j := k + 2
+      if cs[k + 1]? == some '\\' then
+        j := k + 3
+        while j < cs.size && cs[j]! != '\'' && cs[j]! != '\n' do j := j + 1
+      out := out.push ⟨String.ofList (cs.extract k (j + 1)).toList, line⟩
+      k := j + 1
     else if c == '"' || ((c == 's' || c == 'm' || c == 'f') && cs[k + 1]? == some '!'
         && cs[k + 2]? == some '"') then
       let start := if c == '"' then k else k + 2
@@ -172,21 +182,22 @@ def rows : List Row := [
   { name := "race-sleep", pattern := [.name "Async.race", .gap, .name "Async.sleep"]
     use := "`Lanes.Async.within timeout_ms work`"
     why := "it bounds a step by a deadline, and says `none` when it passed" },
-  { name := "wall-clock", pattern := [.name "Std.Time.Timestamp.now"]
+  { name := "wall-clock", pattern := [.name "Std.Time.Timestamp.now", .gap,
+      .field "toMillisecondsSinceUnixEpoch"]
     use := "`Lanes.Clock.wallMs`"
-    why := "one clock is read one way, and tests replace it" },
+    why := "the wall clock in milliseconds is read one way, and tests replace it" },
   { name := "job-key", pattern := [.name "Payload", .is "(", .gap, .name "Jobs.Run", .is ")"]
     use := "`Db.Jobs.Run.key run name`"
     why := "a job's key is one encoding of its run and name, proved injective (`Run.key_inj`)"
     scope := .all },
-  { name := "utf8-bound", pattern := [.name "Char.utf8Size_le_four"]
+  { name := "utf8-bound", pattern := [.field "utf8ByteSize", .is "≤", .is "4", .is "*"]
     use := "`Lanes.utf8ByteSize_ofList_le` (`Lanes/Lib/Encoding/Utf8.lean`), or `S3.Key.numbered` "
       ++ "for a key with a number"
     why := "a string's UTF-8 size is bounded by its characters once, in the library"
     scope := .all },
-  { name := "split-path", pattern := [.field "splitOn", .is "\"/\""]
+  { name := "split-path", pattern := [.field "splitOn", .is "\"/\"", .is ")", .field "filter"]
     use := "the typed routes (`Route.path.print`, `Endpoint.request`), or in a test `Testing.segments`"
-    why := "a route prints and parses its own path" }]
+    why := "a path split into its segments, the empty ones dropped, is what a route parses and prints" }]
 
 /-- Whether `t` is the name `n` or a qualified form of it. -/
 def isName (t n : String) : Bool := t == n || t.endsWith ("." ++ n)

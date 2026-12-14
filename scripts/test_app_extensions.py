@@ -23,10 +23,12 @@ class Builds(unittest.TestCase):
         self.assertEqual(self.verdict(out), ("broken", "Proofs/Domain.lean:1, theorem cmd_preserves"))
 
     def test_code_or_tests_that_do_not_build_are_invalid(self):
-        self.assertEqual(self.verdict("error: Chat/Web.lean:3:0: b")[0], "invalid")
+        self.assertEqual(self.verdict("error: Chat/Web.lean:3:0: b"),
+                         ("invalid", "Chat/Web.lean:3 does not build: the extension does not "
+                          "compile, fix its text here"))
         how, word = self.verdict("error: Tests/Main.lean:3:0: missing cases")
         self.assertEqual(how, "invalid")
-        self.assertIn("the extension does not compile", word)
+        self.assertNotIn("mutant", word)
 
     def test_the_machine_is_an_error(self):
         self.assertEqual(self.verdict("error: Proofs/Domain.lean:1:2: x", None)[0], "error")
@@ -73,7 +75,11 @@ class Listed(unittest.TestCase):
             seen.add(name)
             if not name.startswith(app.removeprefix("examples/") + " "):
                 problems.append(f"not named after {app}: {name}")
-            if rel.split("/")[2] in ("Proofs", "Tests"):
+            # A proof's classification of the commands (`SignedHooks`, `MadeAs`) names each
+            # command with no default, so the harmless command declares its own: that is the one
+            # edit of `Proofs/` an extension may make, and it is named so.
+            if rel.split("/")[2] == "Tests" or (rel.split("/")[2] == "Proofs"
+                                                 and "classification" not in name):
                 problems.append(f"extends a proof or a test: {name}")
             path = root / rel
             count = path.read_text().count(old) if path.is_file() else 0

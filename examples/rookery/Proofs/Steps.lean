@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Invariants
 
 /-! Each of rookery's transactions keeps `StepOk`: `Valid`, no member removed, every other account's rows unchanged (`cmd_stepOk`). -/
@@ -190,7 +191,7 @@ private theorem insertSession_stepOk {config} {v : Option String} (n : Name) (id
 theorem openSessionTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold openSessionTxn
-  db_wp [Auth.Rows.Sessions.ofUser]
+  db_wp
   intro id _
   let row : Auth.Rows.SessionRow := { id, user := n, started_s := at_s, used_s := at_s }
   let db₁ := RookeryDb.sessionsRef.setMap db (db.sessions.insert id row).2

@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Service
 
 /-! The lease worker's invariants of the shop: one lease an attempt, and a charge done was answered. -/

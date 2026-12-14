@@ -83,8 +83,8 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   guard on its left is checked (`eagerLifts`).
 - `bounded-check-search`: downstream application test files calling `Check.search` pass an explicit
   `states_max` bound.
-- `proof-unfolds-library`: every proof of an application imports `Lanes.Proofs` or another of
-  its proofs, so that the linter of `Lanes/Proof/UnfoldsLibrary.lean` reads it.
+- `proof-unfolds-library`: every proof of an application (a module whose name starts with
+  `Proofs`) imports `Lanes.Proofs`, so that the linter of `Lanes/Proof/UnfoldsLibrary.lean` reads it.
 - `superseded`: application code (`examples/` in Lanes itself, every file of a downstream project)
   hand-rolls none of the forms `LanesCli/Superseded.lean` lists; each finding names the helper
   that replaces it. A library change that adds a helper replacing a hand-rolled form adds its row
@@ -1788,14 +1788,11 @@ def checkFileExtras (root file : System.FilePath) : IO (List Finding) := do
         "pass an explicit `states_max` option to `Check.search` in application tests so state-space blowups fail fast"⟩]
   return findings
 
-/-- Whether the code of an application's proof imports `Lanes.Proofs` or another of its proofs
-(`Proofs.…`), which do: the linter `proof-unfolds-library` runs in every module that does. -/
-def provesUnderLinter (code : String) : Bool :=
-  let imports := (code.splitOn "\n").filterMap fun line =>
+/-- Whether `code` imports `Lanes.Proofs`, which loads the linter `proof-unfolds-library`. -/
+def importsLanesProofs (code : String) : Bool :=
+  (code.splitOn "\n").any fun line =>
     let t := line.trimAscii.toString
-    if isImportLine t then importedModule? t else none
-  -- A file that imports nothing reads no definition of Lanes.
-  imports.isEmpty || imports.any fun m => m == "Lanes.Proofs" || m.startsWith "Proofs."
+    isImportLine t && importedModule? t == some "Lanes.Proofs"
 
 /-- `superseded`: in application code (`examples/` in Lanes itself, every file of a downstream
 project), each hand-rolled form of `Superseded.rows`, naming the helper to use. -/
@@ -1806,13 +1803,18 @@ def checkSuperseded (root : System.FilePath) (files : Array System.FilePath) (la
     let relative := relativeTo root file
     unless !lanesRepo || relative.startsWith "examples/" do continue
     let code := stripLeanComments (← IO.FS.readFile file)
-    let proof := (System.FilePath.mk relative).components.any (· == "Proofs")
+    -- An application's proof is a module whose name starts with `Proofs`, as the linter reads it.
+    let pkg ← packageDir root relative
+    let src ← srcDirOf (root / pkg)
+    let inPackage := if pkg.isEmpty then relative else (relative.drop (pkg.length + 1)).toString
+    let inPackage := if src.isEmpty then inPackage else (inPackage.dropPrefix s!"{src}/").toString
+    let proof := inPackage.startsWith "Proofs/"
     for (line, row) in Superseded.findings code proof do
       findings := findings ++ [⟨relative, line, "superseded", row.message⟩]
-    if proof && !provesUnderLinter code then
+    if proof && !importsLanesProofs code then
       findings := findings ++ [⟨relative, 1, "proof-unfolds-library",
-        "an application's proof imports `Lanes.Proofs` or another of its proofs, so that the "
-          ++ "linter `proof-unfolds-library` (`Lanes/Proof/UnfoldsLibrary.lean`) reads it"⟩]
+        "an application's proof imports `Lanes.Proofs`, so that the linter "
+          ++ "`proof-unfolds-library` (`Lanes/Proof/UnfoldsLibrary.lean`) reads it"⟩]
   return findings
 
 structure Options where

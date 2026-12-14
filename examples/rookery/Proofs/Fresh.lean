@@ -1,3 +1,4 @@
+import Lanes.Proofs
 import Proofs.Commits
 
 /-! What a command of rookery's that draws an id commits, on any database (`DbM.wpTotalFresh`). -/

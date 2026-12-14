@@ -8,11 +8,12 @@ What the shelf's proofs say of its commands and no code needs: the member a comm
 
 namespace Shelf
 
-/-- `cmd` is made as `m`: the member whose uploads alone it may change. Every other command, the
-sign-in's claim among them, is made as no one. -/
+/-- `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is
+made as no one. Each command is named, with no default, so one added later is classified when it
+is written. -/
 def ShelfCmd.MadeAs {R : Type} : ShelfCmd R → Member → Prop
   | .begin who, m | .seen who .., m | .delete who _, m => who = m
-  | _, _ => False
+  | .claimOAuthState .., _ => False
 
 /-- `c` is made as no one but `who`: a `begin`, `seen` or `delete` names `who`, and the sign-in's
 claim, made as no one, holds of every member. -/

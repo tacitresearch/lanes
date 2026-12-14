@@ -126,10 +126,11 @@ private theorem apiChange_commandsHold {β : Type} [FromJson β]
       first | exact HandlerM.commandsHold_pure _ | exact HandlerM.commandsHold_fail _
 
 /-- The token generation a command carries: an API change's, which its transaction checks is
-still the member's current token. -/
+still the member's current token; none for a command from a browser. Each command is named, with
+no default, so one added later is classified when it is written. -/
 def _root_.Rookery.Op.token? {β : Type} : Op β → Option Generation
   | .api _ token _ _ => some token
-  | _ => none
+  | .signUp .. | .logIn .. | .logOut .. | .newToken .. | .web .. => none
 
 /-- The API's query answers, on every state, only the bot its token names: its member and its
 generation. It builds the user from the token's claim, so no premise that the store is keyed. -/

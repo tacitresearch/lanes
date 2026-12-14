@@ -50,10 +50,11 @@ theorem verified_signed {secret : Secret} {tolerance_s now_s : Nat} {header : St
   · cases h
 
 /-- The commands a request may issue: an order placed (its key guards it), and a webhook only
-when Stripe signed the request. -/
+when Stripe signed the request. Each command is named, with no default, so a command added later
+is classified when it is written. -/
 def SignedHooks (config : Config) (req : Request) : {β : Type} → Cmd β → Prop
+  | _, .place .. => True
   | _, .webhook _ => Signed config req
-  | _, _ => True
 
 /-- A webhook request read as an event was signed. -/
 theorem webhookEvent_signed {config : Config} {req : Request} {w : Webhook}
@@ -100,8 +101,10 @@ theorem router_webhook_signed (config : Config) (req : Request) :
       all_goals first
         | exact HandlerM.commandsHold_pure _
         | (rename_i w hw
-           exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
+           exact HandlerM.commandsHold_bind
+             (HandlerM.commandsHold_cmd (hr (webhookEvent_signed hw)))
              fun _ => HandlerM.commandsHold_pure _)
+        -- A command `SignedHooks` asks no signature of.
         | exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd trivial)
             fun _ => HandlerM.commandsHold_pure _
 
