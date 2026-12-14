@@ -1271,6 +1271,12 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Router.methodNotAllowed_405' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.methodNotAllowed_405
 
+/-- info: 'Lanes.Http.Router.findEndpoint_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_eq_none
+
+/-- info: 'Lanes.Http.Router.subPreflight?_eq_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.subPreflight?_eq_none
+
 /-- info: 'Lanes.Http.Router.trailingSlash_redirect_308' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.trailingSlash_redirect_308
 
