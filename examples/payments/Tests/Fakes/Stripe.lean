@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Lanes.Testing
 import Shop.Model.Stripe
 
@@ -9,10 +5,11 @@ import Shop.Model.Stripe
 
 namespace Shop.Testing.Stripe
 
-open Lanes Lanes.Http Shop.Stripe Shop.Payments Std Std.Async
+open Lanes Lanes.Http Shop Shop.Stripe Std Std.Async
 
+/-- A payment the fake made: its id, status, and what it was asked to make. -/
 structure Intent where
-  id : String
+  id : IntentId
   status : Status
   create : Create
   deriving DecidableEq, Repr
@@ -23,6 +20,7 @@ structure Saved where
   fields : List (String × String)
   response : Response
 
+/-- What the fake holds, and the faults it is told to show. -/
 structure State where
   intents : List Intent := []
   saved : List Saved := []
@@ -34,16 +32,19 @@ structure State where
   silent : Nat := 0
   events : Nat := 0
 
+/-- An error of Stripe's, as its API writes one. -/
 def failure (status : Nat) (type code : String) : Response :=
   Lanes.Testing.json (status := status)
     (Json.compress (Json.mkObj [("error",
       Json.mkObj (("type", type) :: if code.isEmpty then [] else [("code", code)]))]))
 
+/-- A PaymentIntent as Stripe's API writes it. -/
 def intentJson (i : Intent) : Json :=
   Json.mkObj [("id", i.id), ("object", "payment_intent"), ("amount", i.create.amount),
-    ("currency", i.create.currency), ("status", i.status.wire),
+    ("currency", i.create.currency.val), ("status", i.status.wire),
     ("metadata", Json.mkObj (i.create.metadata.map fun (key, value) => (key, Json.str value)))]
 
+/-- The metadata key a form field names, `metadata[key]`. -/
 def metadataKey? (name : String) : Option String :=
   let cs := name.toList
   if "metadata[".toList.isPrefixOf cs && cs.getLast? == some ']' then
@@ -54,7 +55,7 @@ def metadataKey? (name : String) : Option String :=
 def create? (fields : List (String × String)) : Option Create := do
   let c : Create :=
     { amount := ← (fields.lookup "amount").bind String.toNat?
-      currency := ← fields.lookup "currency"
+      currency := ← (fields.lookup "currency").bind Currency.of?
       method := ← fields.lookup "payment_method"
       customer := fields.lookup "customer"
       metadata := fields.filterMap fun (name, value) => (metadataKey? name).map (·, value) }
@@ -129,11 +130,9 @@ def move (s : State) (id : String) (status : Status) : Option (State × ByteArra
   return ({ s with events := s.events + 1
                    intents := s.intents.map fun j => if j.id == id then moved else j }, body)
 
-/-- An event as Stripe posts it to `path`, signed with the endpoint's `secret` at `t`. -/
-def webhook (secret : Secret) (t : Nat) (path : List String) (body : ByteArray) : Request :=
-  { method := .post, path, body
-    headers := [("content-type", "application/json"),
-      ("stripe-signature", s!"t={t},v1={signature secret t body}")] }
+/-- The headers Stripe posts an event's `body` with, signed with the endpoint's `secret` at `t`. -/
+def signed (secret : Secret) (t : Nat) (body : ByteArray) : List (String × String) :=
+  [("content-type", "application/json"), ("stripe-signature", s!"t={t},v1={signature secret t body}")]
 
 /-- A fake Stripe that is running. -/
 structure Fake where
@@ -149,20 +148,27 @@ def Fake.start (secret : Secret := ⟨"sk_test_fake"⟩) (hold_ms : Nat := 5000)
     state.modifyGet fun s => let (s, answer) := serve secret s i.request; (answer, s)
   return { server, state, account := { secret, host := "127.0.0.1", port, scheme := .http } }
 
+/-- The payments the fake made, in order. -/
 def Fake.intents (f : Fake) : IO (List Intent) := return (← f.state.get).intents
 
+/-- The idempotency key of every request to make a payment, in order. -/
 def Fake.keys (f : Fake) : IO (List String) := return (← f.state.get).keys
 
+/-- Answer the next `n` requests `429`. -/
 def Fake.refuse (f : Fake) (n : Nat) : IO Unit := f.state.modify fun s => { s with refusing := n }
 
+/-- Make the next `n` payments and answer none of them. -/
 def Fake.silence (f : Fake) (n : Nat) : IO Unit := f.state.modify fun s => { s with silent := n }
 
+/-- Move payment `id` to `status`, if its lifecycle allows, and the body of the event Stripe
+sends about it. -/
 def Fake.move (f : Fake) (id : String) (status : Status) : IO (Option ByteArray) :=
   f.state.modifyGet fun s =>
     match Shop.Testing.Stripe.move s id status with
     | some (s', body) => (some body, s')
     | none => (none, s)
 
+/-- Stop the fake. -/
 def Fake.stop (f : Fake) : Async Unit := f.server.close
 
 end Shop.Testing.Stripe

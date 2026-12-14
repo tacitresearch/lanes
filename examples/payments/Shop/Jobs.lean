@@ -1,10 +1,10 @@
-/-
-Copyright (c) 2026 The Lanes Authors. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 import Shop.Domain
 
-/-! The shop's charge worker: its configuration, how it reads Stripe's answers, what it records when a charge is finished, and the shop's commands. -/
+/-!
+The shop's charge worker: how it asks Stripe for a charge's payment (`Config.send`), how it reads
+Stripe's answers (`classify`) and webhooks (`Config.hook?`), and what it records when Stripe
+answers (`onChargeAnswered`); and `writes`, everything the shop writes with.
+-/
 
 namespace Shop
 
@@ -21,30 +21,7 @@ def classify : Stripe.Answer → Verdict
     if status = 429 then .retry s!"{status} {code}" else .fatal s!"{status} {code}"
   | .uncertain status code => .retry s!"{status} {code}"
 
-/-- What the shop is called: its binary's name, and its name at its Stripe account unless
-`STRIPE_NAME` gives another. -/
-def appName : Stripe.Name := ⟨"shop", by decide⟩
-
-structure Config where
-  jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
-  attempt_ms : Nat := 10000
-  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
-  /-- How long the charge worker waits between rounds that find nothing due. -/
-  poll_ms : Nat := 1000
-  /-- What the shop is called at its Stripe account: before a charge's id in its idempotency
-  key, and in the metadata of its payments. Two databases that charge one account take two
-  names. -/
-  name : Stripe.Name := appName
-  /-- How long after an order was placed its charge is still sent: under the 24 hours Stripe
-  keeps an idempotency key. -/
-  key_ms : Fin Stripe.keyLifetime_ms := ⟨12 * 3600 * 1000, by decide⟩
-  currency : String := "usd"
-  /-- The payment method every order is charged to, where a shop that keeps its customers'
-  methods would name each order's. -/
-  method : String := "pm_card_visa"
-  /-- The customer the method is saved to. -/
-  customer : Option String := none
-
+/-- The charge worker's lease: the outbox's tuning, how long an attempt waits, and `classify`. -/
 def Config.lease (config : Config) : Lease.Config Stripe.Answer :=
   { jobs := config.jobs, attempt_ms := config.attempt_ms, attempt_lt_lease := config.attempt_lt_lease
     classify }
@@ -54,7 +31,7 @@ and when it was placed. -/
 def Config.create (config : Config) (c : Charge) : Stripe.Create :=
   { amount := c.amount.toNat, currency := config.currency, method := config.method
     customer := config.customer
-    metadata := [("shop", config.name.val), ("order", Payload.int64.encode c.order),
+    metadata := [("shop", config.name.val), ("order", Payload.int64.encode c.order.val),
       ("placed_ms", Payload.int64.encode c.placed_ms)] }
 
 /-- What an attempt of a charge does: sends the payment under a key, or answers without
@@ -80,7 +57,7 @@ def Config.send (config : Config) (call : Lease.Call Charge) (now_ms : Nat) : Se
 /-- The charge a payment was made for, if this shop made it: by its metadata and its amount. -/
 def Config.charge? (config : Config) (e : Stripe.Event) : Option Charge :=
   if e.metadata.lookup "shop" = some config.name.val then
-    ((e.metadata.lookup "order").bind Payload.int64.decode).bind fun order =>
+    (((e.metadata.lookup "order").bind Payload.int64.decode).bind OrderId.of?).bind fun order =>
       (Amount.ofNat? e.amount).bind fun amount =>
         ((e.metadata.lookup "placed_ms").bind Payload.int64.decode).map (⟨order, amount, ·⟩)
   else none
@@ -90,19 +67,9 @@ account's endpoint is sent every payment's events, another shop's among them. -/
 def Config.hook? (config : Config) (e : Stripe.Event) : Option Webhook :=
   (config.charge? e).map (⟨e.intent, e.status, ·⟩)
 
-/-- Saves the charge's key on its order, in the transaction that records the charge done. -/
-def onChargeFinished (config : Config) : Ending Charge → TxnM ShopDb ShopError Unit
-  | .done j => do
-    match ← ShopDb.ordersRef.get j.work.order with
-    | some o =>
-      if o.stripeChargeId.isNone then
-        ShopDb.ordersRef.replace_
-          { o with stripeChargeId := some (Stripe.jobKey config.name j.run) }
-    | none => pure ()
-  | .failed _ | .cancelled _ | .unreadable _ => pure ()
-
 /-- Saves Stripe's PaymentIntent id on its order, in the lease-fenced transaction that records
-the attempt's answer. -/
+the attempt's answer. A charge ends done only with a payment made, so this is how every order
+charged comes to name its payment. -/
 def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
     TxnM ShopDb ShopError Unit :=
   match a with
@@ -112,23 +79,6 @@ def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
     | none => pure ()
   | .refused _ _ | .rejected _ _ | .uncertain _ _ => pure ()
 
-/-- Every transaction the shop's HTTP router or CLI commits: placing an order or handling a Stripe
-webhook. Worker transactions (`claim`/`finish`) live in `Lease.Cmd`. -/
-lanes_data inductive Cmd : Type → Type where
-  | place (key : String) (order : OrderId) (amount : Amount) : Cmd Placed
-  | webhook (w : Webhook) : Cmd Unit
-  deriving CmdKind
-
-def cmdHandler : CmdHandler ShopDb ShopError Cmd where
-  run
-    | .place key order amount => placeOrder key order amount
-    | .webhook w => webhookTxn w
-
-/-- What the pruner deletes: placed keys past their time. A charge row is never pruned, since
-every order keeps its charge (`Charged`). -/
-def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
-  [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
-
 /-- The pure half of the charge worker. `Serve.workers` pairs it with how it asks Stripe, and
 `App.Config` checks that pairing against `writes` by `rfl`. -/
 def chargeWorker (config : Config) : App.Worker ShopDb ShopError where
@@ -136,12 +86,11 @@ def chargeWorker (config : Config) : App.Worker ShopDb ShopError where
   A := Stripe.Answer
   queue := charges
   lease := config.lease
-  onEnd := onChargeFinished config
   onAnswer := onChargeAnswered
   poll_ms := config.poll_ms
 
-/-- Everything the shop writes with (100% pure): its router's commands, its Stripe charge worker,
-and the task of its pruner. -/
+/-- Everything the shop writes with: its router's commands, its Stripe charge worker, and the
+task of its pruner. -/
 def writes (config : Config) : App.Writes ShopDb ShopError Cmd where
   commands := cmdHandler
   workers := [chargeWorker config]
