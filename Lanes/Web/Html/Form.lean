@@ -80,6 +80,9 @@ def errorsFor (d : Data) (field : String) : List String :=
 def addError (d : Data) (field message : String) : Data :=
   { d with errors := d.errors ++ [(field, message)] }
 
+@[simp] theorem addError_values (d : Data) (field message : String) :
+    (d.addError field message).values = d.values := rfl
+
 /-- Whether no validation errors have been recorded. -/
 def valid (d : Data) : Bool :=
   d.errors.isEmpty
@@ -304,6 +307,40 @@ def checkbox (field : String) : Parser Bool :=
 /-- Record a validation error on `field` unless `ok` holds. -/
 def check (field : String) (ok : Bool) (why : String) : Parser Unit :=
   ⟨fun d => (some (), if ok then d else d.addError field why)⟩
+
+/-! ### What each parser reads, as its `run`: the lemmas a proof about a form uses. -/
+
+@[simp] theorem Parser.pure_run {α : Type} (a : α) (d : Data) :
+    (pure a : Parser α).run d = (some a, d) := rfl
+
+@[simp] theorem Parser.bind_run {α β : Type} (p : Parser α) (f : α → Parser β) (d : Data) :
+    (p >>= f).run d = match p.run d with
+      | (some a, d1) => (f a).run d1
+      | (none, d1) => (none, d1) := by
+  show (match p.run d with | (oa, d1) => match oa with | some a => (f a).run d1 | none => (none, d1)) = _
+  rcases p.run d with ⟨_ | _, _⟩ <;> rfl
+
+theorem present_run (field why : String) (d : Data) :
+    (present field why).run d = match d.values.lookup field with
+      | some s => (some s, d)
+      | none => (none, d.addError field why) := rfl
+
+theorem parseRaw_run {α : Type} (field : String) (f : String → Except String α) (missing : String)
+    (d : Data) :
+    (parseRaw field f missing).run d = match d.values.lookup field with
+      | none => (none, d.addError field missing)
+      | some s =>
+        if s.isEmpty then (none, d.addError field missing)
+        else match f s with
+          | .ok a => (some a, d)
+          | .error why => (none, d.addError field why) := rfl
+
+@[simp] theorem check_run (field : String) (ok : Bool) (why : String) (d : Data) :
+    (check field ok why).run d = (some (), if ok then d else d.addError field why) := rfl
+
+/-- A checkbox always yields a value and records no error. -/
+theorem checkbox_run_fst (field : String) (d : Data) : ∃ b, (checkbox field).run d = (some b, d) :=
+  ⟨_, rfl⟩
 
 /-- Run `p` on `data`: returns `.ok a` iff `p` produced a value and zero errors were recorded,
 else `.error data'` carrying all submitted values and every recorded error for re-rendering. -/

@@ -361,6 +361,9 @@ theorem wp_ofUser {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S Int6
         (OrderBy.pk (t := ref.codec)).before limit) db :=
   TableRef.wp_scanWhere _ _ _ _ _ _ _
 
+-- `ofUser` is the scan it names: `db_wp` reads it through the scan's lemmas.
+attribute [db_wp_simps] ofUser
+
 /-- **A closed session is refused (`DbM`).** After `close ref id` commits, `accepts` and
 `holder` both return `none` for `id` at any timestamp `now_s` and leave `db'` untouched. -/
 theorem close_refuses {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 SessionRow)

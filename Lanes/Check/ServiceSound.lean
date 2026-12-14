@@ -521,6 +521,10 @@ variable {Cmd : Type → Type v} {OQ OA C A : Type} {α : Type w} (rt : Routes S
 @[simp] theorem Routes.foldGo_compute {β : Type} (f : Unit → β) (k : β → RouteM.Of S E Cmd C A α) :
     rt.foldGo finish (.offload (.compute f) k) ds = rt.foldGo finish (k (f ())) ds := rfl
 
+/-- A route's program as a task is its fold, finished by its result. -/
+theorem Routes.task_eq (observe : Response → R) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    rt.task observe p = rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws := rfl
+
 @[simp] theorem Routes.finishResult_response (observe : Response → R) (resp : Response) :
     rt.finishResult observe (.response resp) = .done (observe resp) := rfl
 

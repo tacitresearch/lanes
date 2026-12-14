@@ -70,8 +70,8 @@ private theorem signUpForm_password {minPassword : Nat} {req : Http.Request}
     req.field? "password" = some password := by
   have hsome : ((Web.signUpForm minPassword).run (Form.Data.ofRequest req)).1 =
       some (name, password, kind) := Form.runData_ok_some hp
-  dsimp [Web.signUpForm, Web.nameField, Web.Field.key, Form.parseRaw, Form.present, Form.check, Form.checkbox,
-    Bind.bind, Pure.pure] at hsome
+  simp only [Web.signUpForm, Web.nameField, Web.Field.key, Form.Parser.bind_run, Form.parseRaw_run,
+    Form.present_run, Form.check_run, Form.Parser.pure_run] at hsome
   cases hn : (Form.Data.ofRequest req).values.lookup "name" with
   | none => simp [hn] at hsome
   | some s =>
@@ -85,8 +85,11 @@ private theorem signUpForm_password {minPassword : Nat} {req : Http.Request}
         | none => simp [hf] at hsome
         | some p =>
           rw [← Form.Data.lookup_ofRequest, hf]
-          simp only [hf] at hsome
-          split at hsome <;> simp_all
+          obtain ⟨b, hb⟩ := Form.checkbox_run_fst "bot"
+            (if minPassword ≤ p.length then Form.Data.ofRequest req
+              else (Form.Data.ofRequest req).addError "password" (Web.passwordRule minPassword))
+          simp only [hf, hb] at hsome
+          simp_all
 
 /-- **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the
 endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id
@@ -106,19 +109,21 @@ theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
   unfold Web.signUp
   cases hp : Form.run (Web.signUpForm cx.env.config.minPassword) cx.request with
   | error msg =>
-    simp [Service.Routes.task]
+    simp [Service.Routes.task_eq]
   | ok creds =>
     obtain ⟨name, password, kind⟩ := creds
-    simp only [Http.HandlerM.answer_eq, Http.HandlerM.bindFrom, Http.HandlerM.run_bind,
-      Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute, Db.Workflow.Of.bind,
-      Service.Routes.task, Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, routes]
+    simp only [Http.HandlerM.answer_eq, Http.HandlerM.bindFrom_offload, Http.HandlerM.run_bind,
+      Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute, Db.Workflow.Of.offload_bind,
+      Service.Routes.task_eq, Service.Routes.foldGo_randomBytes, routes]
     cases hh : cx.env.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp
+      simp [hh]
     | some phc =>
-      simp only [Option.map_some, Http.HandlerM.run_bind, Http.HandlerM.run_cmd_eq,
-        Http.HandlerM.bindFrom, Db.Workflow.Of.bind, Service.Routes.foldGo_txn,
+      simp only [hh, Option.map_some, Http.HandlerM.run_cmd_eq,
+        Http.HandlerM.bindFrom_txn, Http.HandlerM.bindFrom_offload, Http.HandlerM.bindFrom_done,
+        Db.Workflow.Of.txn_bind, Db.Workflow.Of.offload_bind, Db.Workflow.Of.done_bind,
+        Service.Routes.foldGo_txn,
         Service.NoCalls.txn_iff]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => ?_⟩
       · refine (signUp_hash cx.env.config name (PasswordHash.ofPhc phc) _ m ids i i' hrun k row hget).imp_right ?_
@@ -126,7 +131,7 @@ theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
       · rcases o with reply | e | _ | _
         all_goals (try cases reply)
         all_goals (try cases e)
-        all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.Said.outcome,
+        all_goals simp [Web.Said.outcome,
           Web.Said.browse, Web.Said.signUp, Web.Said.error, Web.refusedEntry]
 
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
@@ -142,9 +147,11 @@ theorem logInAgainst_current {R : Type} (draws : List ByteArray)
         (Http.HandlerM.answer (Cmd := Cmd) formatError cx.request
           (Web.logInAgainst cx name password stored))) := by
   let salt := (Service.Routes.drawNext 16 draws).1
-  simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.bindFrom,
+  simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.bindFrom_txn,
+    Http.HandlerM.bindFrom_offload, Http.HandlerM.bindFrom_done,
     Http.HandlerM.run_bind, Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute,
-    Http.HandlerM.run_cmd_eq, Db.Workflow.Of.bind, Service.Routes.task,
+    Http.HandlerM.run_cmd_eq, Db.Workflow.Of.txn_bind, Db.Workflow.Of.offload_bind,
+    Db.Workflow.Of.done_bind, Service.Routes.task_eq,
     Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, Service.Routes.foldGo_txn,
     routes, Service.NoCalls.txn_iff]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => ?_⟩
@@ -152,7 +159,7 @@ theorem logInAgainst_current {R : Type} (draws : List ByteArray)
     exact hread.trans (check_stored cx.env salt.val salt.property password stored).1
   · rcases o with ⟨_ | _ | _⟩ | e | _ | _
     all_goals (try cases e)
-    all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.loggedIn, Web.Said.outcome,
+    all_goals simp [Web.loggedIn, Web.Said.outcome,
       Web.Said.browse, Web.Said.logIn, Web.Said.error, Web.refusedEntry]
     all_goals split <;> simp
 
