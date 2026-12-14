@@ -15,7 +15,7 @@ and workers.
 
 Commands (the top-level write transactions):
 - `Shop.onChargeAnswered`: commits by `Shop.onChargeAnswered_saves`
-- `Shop.placeOrder`: commits by `Shop.placeOrder_idempotent`, `Shop.placeOrder_places`, `Shop.placeOrder_refuses`
+- `Shop.placeOrder`: commits by `Shop.placeOrder_places`, `Shop.placeOrder_refuses`
 - `Shop.webhookTxn`: commits by `Shop.webhookTxn_pays`, `Shop.webhookTxn_declines`
 
 ## 2. Migrations that change rows (run at start, outside `App.Writes`)
@@ -163,26 +163,23 @@ Commands (the top-level write transactions):
   ```lean
   Shop.ShopInv Shop.ShopDb.empty
   ```
-- `Shop.placeOrder_idempotent`: **Replaying `placeOrder` is idempotent**: after `placeOrder` commits under an idempotency key, a replay under the same key and `(order, amount)` on the database it left commits the same answer and leaves that database as it was. Only that immediate replay is covered: a replay after other commits, even with the key's row unchanged, is not.
+- `Shop.placeOrder_idempotent`: Replaying `placeOrder` under the same idempotency key and `(order, amount)` on the database the first commit left (`db'`) returns the recorded answer without mutating it. Only that immediate replay is covered: a replay after other commits, even with the key's row unchanged, is not.
   ```lean
   ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order : Shop.OrderId) (amount : Shop.Amount)
-    (m m' : Lanes.Moment) (db : Shop.ShopDb),
-    Lanes.Db.DbM.wp (Shop.placeOrder key order amount)
-      (fun r db' ↦
-        Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount) (fun r' db'' ↦ r' = r ∧ db'' = db') m'
-          db')
-      m db
+    (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb}
+    {r : Shop.Placed},
+    Lanes.Db.DbM.run (Shop.placeOrder key order amount) m ids i db = Except.ok (r, db', i') →
+      Lanes.Db.DbM.run (Shop.placeOrder key order amount) m' ids' i₂ db' = Except.ok (r, db', i₂)
   ```
-- `Shop.placeOrder_payload_mismatch`: **Reusing a key for another order is refused**: after `placeOrder` commits under an idempotency key, a `placeOrder` under that key of an `(order', amount')` whose `placeHash` differs aborts with `ShopError.keyPayloadMismatch key` on the database it left.
+- `Shop.placeOrder_payload_mismatch`: Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs aborts with `ShopError.keyPayloadMismatch key`.
   ```lean
   ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order order' : Shop.OrderId) (amount amount' : Shop.Amount),
     Shop.placeHash order' amount' ≠ Shop.placeHash order amount →
-      ∀ (m m' : Lanes.Moment) (db : Shop.ShopDb),
-        Lanes.Db.DbM.wp (Shop.placeOrder key order amount)
-          (fun x db' ↦
-            Lanes.Db.DbM.wpResult (Shop.placeOrder key order' amount') (fun x x_1 ↦ False)
-              (fun x ↦ x = Shop.ShopError.keyPayloadMismatch key) m' db')
-          m db
+      ∀ (m m' : Lanes.Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shop.ShopDb}
+        {r : Shop.Placed},
+        Lanes.Db.DbM.run (Shop.placeOrder key order amount) m ids i db = Except.ok (r, db', i') →
+          Lanes.Db.DbM.run (Shop.placeOrder key order' amount') m' ids' i₂ db' =
+            Except.error (Shop.ShopError.keyPayloadMismatch key)
   ```
 - `Shop.charges_oneLease`: **No two attempts in flight are of one charge under one lease.** In every state `Check.Service.model` reaches of the shop's charge workers beside any tasks that commit only what a request issues (an order placed, a webhook), by runs whose leases stay within `Lease.lease_max`: at most one attempt in flight holds the lease its charge's pending row has, whatever crashes, fails, is not answered or commits late.
   ```lean
