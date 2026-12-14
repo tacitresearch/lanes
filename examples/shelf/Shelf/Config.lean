@@ -24,7 +24,8 @@ instance : Environment.Value MaxFiles :=
     (toString ·.val) s!"a whole number from 1 to {Db.Sql.Scan.limit_max}"
 
 /-- Who is a member of the shelf, by the email address their provider verified, its letters in
-any case: one address, or every address at a domain (`@example.com`, not its subdomains). -/
+any case: one address, or every address at a domain (`@example.com`, not its subdomains) of an
+account the provider says the domain administers (`Admit.admits`). -/
 inductive Admit where
   /-- The address, in lower case. -/
   | address (email : String)
@@ -129,7 +130,8 @@ def setup : Environment.Reader Setup := do
     (doc := s!"Uploads on the shelf at once, begun or stored: from 1 to {Db.Sql.Scan.limit_max}.")
   let members ← get "SHELF_MEMBERS" ([] : List Admit)
     (doc := "Who may sign in, by the email address their provider verified, separated by commas: \
-      an address, or @ and a domain for every address at it. Unset, no one can.")
+      an address, or @ and a domain for every address at it of an account the provider says \
+      the domain administers (Google Workspace). Unset, no one can.")
   let sessionKey ← key "SHELF_SESSION_KEY"
     (doc := "Key session cookies and form tokens are sealed with: at least 32 bytes of text.")
   let oauthKey ← key "SHELF_OAUTH_KEY"

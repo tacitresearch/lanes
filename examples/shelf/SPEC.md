@@ -173,19 +173,19 @@ Commands (the top-level write transactions):
           db' = db)
       m db
   ```
-- `Shelf.claimOAuthState_once`: **A sign-in state is claimed once.** The shelf's claim is the library's (`Auth.Rows.OAuthStates.claim_once`) on its own table: one that answers `true` found the state unclaimed and stores it, and any claim of it after that answers `false` and changes nothing.
+- `Shelf.claimOAuthState_once`: **A sign-in state is claimed once.** On any database, claiming a state that is stored commits, answers `false`, and leaves the database as it was; claiming one that is not answers `true` and stores it, leaving the uploads as they were.
   ```lean
-  ∀ (config : Shelf.Config) (state : String) (expires_ms expires_ms' : Int64) (m m' : Lanes.Moment)
-    (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shelf.ShelfDb},
-    Lanes.Db.DbM.run ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms))
-          m ids i db =
-        Except.ok (true, db', i') →
-      db.oauthStates.contains state = false ∧
-        db'.oauthStates.get state = some { state := state, expires_ms := expires_ms } ∧
-          Lanes.Db.DbM.run
-              ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms')) m'
-              ids' i₂ db' =
-            Except.ok (false, db', i₂)
+  ∀ (config : Shelf.Config) (state : String) (expires_ms : Int64) {m : Lanes.Moment}
+    {db : Shelf.ShelfDb},
+    Lanes.Db.DbM.wpTotal
+      ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms))
+      (fun ok db' ↦
+        if db.oauthStates.contains state = true then ok = false ∧ db' = db
+        else
+          ok = true ∧
+            db'.oauthStates.get state = some { state := state, expires_ms := expires_ms } ∧
+              db'.uploads = db.uploads)
+      m db
   ```
 - `Shelf.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and each sub-router's name is its own** (the sign-in's included): what a server checks before it starts, proved.
   ```lean
@@ -271,7 +271,7 @@ Commands (the top-level write transactions):
   ∀ (members : List Shelf.Admit) (who : Lanes.OAuth.Identity),
     Shelf.admits members who = true ↔
       who.emailVerified = true ∧
-        ∃ email, who.email = some email ∧ ∃ a, a ∈ members ∧ a.admits email = true
+        ∃ email, who.email = some email ∧ ∃ a, a ∈ members ∧ a.admits who email = true
   ```
 - `Shelf.admits_nil`: **With no entry, no one is a member**: the shelf `setup` reads with `SHELF_MEMBERS` unset lets no one in.
   ```lean
@@ -299,6 +299,34 @@ Commands (the top-level write transactions):
           Shelf.Web.signedIn config s who arrived_s =
             (Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie
               (Shelf.Web.cookie s token)
+  ```
+- `Shelf.claimOAuthState_replay`: **A claimed state is refused on every later claim**: the library's `Auth.Rows.OAuthStates.claim_once` on the shelf's table. A claim that answers `true` found the state unclaimed and stored it, and any claim of it after that answers `false` and changes nothing.
+  ```lean
+  ∀ (config : Shelf.Config) (state : String) (expires_ms expires_ms' : Int64) (m m' : Lanes.Moment)
+    (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shelf.ShelfDb},
+    Lanes.Db.DbM.run ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms))
+          m ids i db =
+        Except.ok (true, db', i') →
+      db.oauthStates.contains state = false ∧
+        db'.oauthStates.get state = some { state := state, expires_ms := expires_ms } ∧
+          Lanes.Db.DbM.run
+              ((Shelf.cmdHandler config).run (Shelf.ShelfCmd.claimOAuthState state expires_ms')) m'
+              ids' i₂ db' =
+            Except.ok (false, db', i₂)
+  ```
+- `Shelf.domain_needs_attestation`: **A domain entry trusts only the domain's own accounts**: it admits an address only at that domain, and only from an account its provider says the domain administers (`hostedDomain`), so a personal account that kept a verified work address is not admitted, nor is any account of a provider that attests no domain.
+  ```lean
+  ∀ (domain : String) (who : Lanes.OAuth.Identity) (email : String),
+    (Shelf.Admit.domain domain).admits who email = true →
+      Option.map (fun x ↦ x.toLower) who.hostedDomain = some domain ∧
+        Shelf.atDomain email domain = true
+  ```
+- `Shelf.writes_prunes_pending`: **Pending uploads are pruned**: `writes` holds the prune of pending uploads (`prunePending`), kept `pendingRetention_ms`, which the pruner runs (`Lanes.Db.IO.Prune`).
+  ```lean
+  ∀ (config : Shelf.Config),
+    ∃ p,
+      p ∈ (Shelf.writes config).prunes ∧
+        p.retention_ms = Shelf.pendingRetention_ms config ∧ p.run = Shelf.prunePending
   ```
 
 ## 5. The propositions those statements name

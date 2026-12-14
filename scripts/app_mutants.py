@@ -202,9 +202,12 @@ MUTANTS = [
     ("shelf members: an address the provider did not verify is a member", "examples/shelf/Shelf/Domain.lean",
      "  who.emailVerified && match who.email with", "  true && match who.email with"),
     ("shelf members: no entry admits everyone", "examples/shelf/Shelf/Domain.lean",
-     "    | some email => members.any (·.admits email)", "    | some email => members.all (·.admits email)"),
+     "    | some email => members.any (·.admits who email)", "    | some email => members.all (·.admits who email)"),
+    ("shelf members: a domain entry trusts any verified address at it", "examples/shelf/Shelf/Domain.lean",
+     "  | .domain listed => atDomain email listed && who.hostedDomain.map (·.toLower) == some listed",
+     "  | .domain listed => atDomain email listed"),
     ("shelf members: a domain admits its subdomains' addresses", "examples/shelf/Shelf/Domain.lean",
-     "  | .domain listed, [_, host] => host == listed", "  | .domain listed, [_, host] => host.endsWith listed"),
+     "  | [_, host] => host == domain", "  | [_, host] => host.endsWith domain"),
     ("shelf list: another member's pending uploads are listed", "examples/shelf/Shelf/Domain.lean",
      "(u.state matches .stored _) || u.owner == who", "(u.state matches .stored _) || true"),
     ("shelf writes: pending uploads whose form has expired are never pruned",
@@ -256,6 +259,8 @@ MUTANTS = [
      "examples/shelf/Shelf/Web.lean",
      "        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user, r.captures))\n"
      "          | return (Said.seen .notSeen).response r.request\n", ""),
+    ("shelf route upload: an expired form is shown", "examples/shelf/Shelf/Web.lean",
+     "    if begun_s + config.upload_s.val ≤ at_s then", "    if false then"),
     ("shelf route upload: a stored upload's form is shown again", "examples/shelf/Shelf/Web.lean",
      "  | some { state := .pending, begun_ms, .. } =>", "  | some { begun_ms, .. } =>"),
     ("shelf page: a member's page lists others' uploads the store does not hold", "examples/shelf/Shelf/Web.lean",
@@ -635,8 +640,11 @@ TESTED = {
         "which page a read shows is markup, which no theorem states: the Loopback test asks for "
         "`404` on a stored upload's page",
     "shelf members: a domain admits its subdomains' addresses":
-        "`admits_iff` states who is a member through `Admit.admits`, whose text matching no "
-        "theorem restates: the setup tests ask that an address at a subdomain is not admitted",
+        "`domain_needs_attestation` states a domain entry through `atDomain`, whose text matching "
+        "no theorem restates: the setup tests ask that an address at a subdomain is not admitted",
+    "shelf route upload: an expired form is shown":
+        "which page a read shows is markup, which no theorem states: the Loopback test asks for "
+        "`410` at the form's expiry",
     "payments place: a key used again for another amount is answered as before":
         "`placeOrder_payload_mismatch` assumes the two fingerprints differ: that `placeHash` "
         "tells two payloads apart is that two decimal numbers around a colon can be split, a "

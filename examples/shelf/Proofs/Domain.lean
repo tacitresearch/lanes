@@ -168,12 +168,27 @@ theorem listed_stored (who : Member) (m : Moment) (db : ShelfDb) :
   | stored bytes => exact .inl ⟨bytes, rfl⟩
   | pending => exact .inr (by simpa [hs] using this)
 
-/-- **A sign-in state is claimed once.** The shelf's claim is the library's
-(`Auth.Rows.OAuthStates.claim_once`) on its own table: one that answers `true` found the state
-unclaimed and stores it, and any claim of it after that answers `false` and changes nothing. -/
-theorem claimOAuthState_once (config : Config) (state : String) (expires_ms expires_ms' : Int64)
+/-- **A sign-in state is claimed once.** On any database, claiming a state that is stored
+commits, answers `false`, and leaves the database as it was; claiming one that is not answers
+`true` and stores it, leaving the uploads as they were. -/
+theorem claimOAuthState_once (config : Config) (state : String) (expires_ms : Int64) {m : Moment}
+    {db : ShelfDb} :
+    ((cmdHandler config).run (.claimOAuthState state expires_ms)).wpTotal (fun ok db' =>
+      if db.oauthStates.contains state then ok = false ∧ db' = db
+      else ok = true ∧ db'.oauthStates.get state = some { state, expires_ms } ∧
+        db'.uploads = db.uploads) m db := by
+  unfold cmdHandler
+  db_wp
+  by_cases hc : db.oauthStates.contains state = true <;>
+    simp [hc, TableMap.insert]
+
+/-- **A claimed state is refused on every later claim**: the library's
+`Auth.Rows.OAuthStates.claim_once` on the shelf's table. A claim that answers `true` found the
+state unclaimed and stored it, and any claim of it after that answers `false` and changes nothing. -/
+theorem claimOAuthState_replay (config : Config) (state : String) (expires_ms expires_ms' : Int64)
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShelfDb}
-    (h : ((cmdHandler config).run (.claimOAuthState state expires_ms)).run m ids i db = .ok (true, db', i')) :
+    (h : ((cmdHandler config).run (.claimOAuthState state expires_ms)).run m ids i db =
+      .ok (true, db', i')) :
     db.oauthStates.contains state = false ∧
     db'.oauthStates.get state = some { state, expires_ms } ∧
     ((cmdHandler config).run (.claimOAuthState state expires_ms')).run m' ids' i₂ db' =
@@ -187,9 +202,19 @@ theorem claimOAuthState_once (config : Config) (state : String) (expires_ms expi
 `members` admits (`Admit.admits`), and no other. -/
 theorem admits_iff (members : List Admit) (who : OAuth.Identity) :
     admits members who = true ↔ who.emailVerified = true ∧
-      ∃ email, who.email = some email ∧ ∃ a ∈ members, a.admits email = true := by
+      ∃ email, who.email = some email ∧ ∃ a ∈ members, a.admits who email = true := by
   unfold admits
   cases who.email <;> simp
+
+/-- **A domain entry trusts only the domain's own accounts**: it admits an address only at that
+domain, and only from an account its provider says the domain administers (`hostedDomain`), so a
+personal account that kept a verified work address is not admitted, nor is any account of a
+provider that attests no domain. -/
+theorem domain_needs_attestation (domain : String) (who : OAuth.Identity) (email : String)
+    (h : (Admit.domain domain).admits who email = true) :
+    who.hostedDomain.map (·.toLower) = some domain ∧ atDomain email domain = true := by
+  simp only [Admit.admits, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.2, h.1⟩
 
 /-- **With no entry, no one is a member**: the shelf `setup` reads with `SHELF_MEMBERS` unset lets
 no one in. -/
@@ -306,6 +331,14 @@ theorem prunePending_takes (cutoff_ms : Int64) {m : Moment} {db : ShelfDb} :
   have hlt : (uploads.col.begun_ms.lt cutoff_ms).eval kv.2 = decide (kv.2.begun_ms < cutoff_ms) := rfl
   rw [hlt]
   cases kv.2.state <;> simp [UploadState.bytes?]
+
+/-- **Pending uploads are pruned**: `writes` holds the prune of pending uploads (`prunePending`),
+kept `pendingRetention_ms`, which the pruner runs (`Lanes.Db.IO.Prune`). -/
+theorem writes_prunes_pending (config : Config) :
+    ∃ p ∈ (writes config).prunes,
+      p.retention_ms = pendingRetention_ms config ∧ p.run = prunePending :=
+  ⟨{ name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending },
+    by simp [writes], rfl, rfl⟩
 
 /-- **A pending upload is not pruned while its `uploaded` may still come.** The pruner runs each
 prune of `writes` at `now_ms` with the cutoff `now_ms - retention_ms` (`Lanes.Db.IO.Prune`). Every

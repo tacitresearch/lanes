@@ -35,7 +35,8 @@ to `.env` and fill it in.
   bound refuses uploads until enough files are gone.
 - `GET /files/<id>`: the page of the member's pending upload, with the form that posts the file to
   S3 under `files/<id>`, within the size range of `Config.length`, good for `Config.upload_s` from
-  when the upload was begun. Any other id, a stored upload's or another member's, is `404`.
+  when the upload was begun. Once that form has expired the page is `410`, saying to begin the
+  upload again; any other id, a stored upload's or another member's, is `404`.
 - `POST /files/<id>/uploaded`: `upload.js` posts it once S3 took the file. The shelf asks S3 for
   the file (`HEAD`) and lists it with the size S3 gave (`ShelfCmd.seen`, `303` to `/`). It answers
   `409` when S3 does not hold the file, or, without asking S3, when the member began no such
@@ -65,7 +66,7 @@ where the process wins (`docs/DEPLOY.md`). The library's own variables (`LANES_O
 | `SHELF_SESSION_KEY` | required | Key session cookies and form tokens are sealed with: at least 32 bytes of text |
 | `SHELF_OAUTH_KEY` | required | Key the sign-in's state cookies are signed with: at least 32 bytes, not `SHELF_SESSION_KEY` |
 | `SHELF_MAX_FILES` | `100` | Uploads on the shelf at once, begun or stored: from 1 to 10000 |
-| `SHELF_MEMBERS` | none | Who may sign in, separated by commas: `name@example.com` for one verified address, `@example.com` for every verified address at that domain (not its subdomains), letters in any case |
+| `SHELF_MEMBERS` | none | Who may sign in, separated by commas: `name@example.com` for one verified address, `@example.com` for every verified address at that domain (not its subdomains) of an account the provider says the domain administers, letters in any case |
 | `S3_BUCKET` | required | The bucket uploads go to |
 | `S3_REGION` | `us-east-1` | Its region, for SigV4 signing |
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | Its endpoint's host |
@@ -80,7 +81,10 @@ cookies are `Secure` and `__Host-` when it is `https:`.
 ## What a run needs
 
 - **Its members.** `SHELF_MEMBERS` lists who may sign in, by the email address their provider
-  verified. Unset, the shelf starts, says on stderr that no one can sign in, and refuses every
+  verified. A domain entry admits an address at the domain only from an account the provider says
+  the domain administers (Google's `hd`, a Google Workspace account): a personal account can keep
+  a verified work address after its holder has left, so a verified address alone is not enough.
+  GitHub attests no domain, so its users are admitted by address entries only. Unset, the shelf starts, says on stderr that no one can sign in, and refuses every
   sign-in. Membership is checked when a member signs in: taking an address off the list keeps
   out its next sign-in, not a session already open (see below).
 - **A provider to sign in with.** Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or the
@@ -107,12 +111,6 @@ cookies are `Secure` and `__Host-` when it is `https:`.
   signing out clears it in that browser, and nothing revokes a copy taken from it, or the session
   of an address taken off `SHELF_MEMBERS`, before its week is up.
 
-## Upgrading
-
-Before Lanes 1.0 the first migration is rewritten in place when the schema changes: recreate the
-database (`--memory` needs nothing; drop the SQLite file, or the PostgreSQL tables and their
-`lanes_migrations` rows) rather than starting on one an earlier shelf made, which it refuses.
-
 ## What is proved and checked
 
 Each theorem below is gated in `Proofs/Axioms.lean`. `python3 ../../scripts/app_mutants.py
@@ -122,7 +120,9 @@ none.
 
 - **Members** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
   - `Shelf.admits_iff`: a member is an identity whose provider verified its email address, which an
-    entry of `SHELF_MEMBERS` admits, and no other; `Shelf.admits_nil`: with no entry, no one is.
+    entry of `SHELF_MEMBERS` admits, and no other; `Shelf.admits_nil`: with no entry, no one is;
+    `Shelf.domain_needs_attestation`: a domain entry admits an address at the domain only from an
+    account the provider says the domain administers.
   - `Shelf.Web.signedIn_refuses`: signing in as an identity that is not a member answers a page
     that sets no cookie, so it gets no session; `Shelf.Web.signedIn_admits`: a member's sign-in
     sets the cookie that seals the member.
@@ -141,7 +141,8 @@ none.
   keeps it. `Shelf.shelfInv_served`: so does every state of the model check's requests through
   `Web.router` and prunes, with crashes, failed and unanswered store calls, and any answer of S3.
   `Shelf.prunePending_takes`: the prune takes off exactly the pending uploads begun before its
-  cutoff. `Shelf.pendingPrune_spares`: no prune of `writes` run before an upload's form expires
+  cutoff. `Shelf.writes_prunes_pending`: `writes` holds that prune, kept `pendingRetention_ms`.
+  `Shelf.pendingPrune_spares`: no prune of `writes` run before an upload's form expires
   and the grace after it changes the upload. `Bounded` is of the `maxFiles` the database has always run with.
 - **What each command does** (`Proofs/Domain.lean`):
   - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
@@ -154,8 +155,9 @@ none.
     id the member has no upload under it answers `refused` with every upload as it was.
   - `Shelf.listed_stored`: every file the page lists is one S3 said it holds, or the member's
     own.
-  - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once: the shelf's claim is the
-    library's (`Auth.Rows.OAuthStates.claim_once`).
+  - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once, on any database, leaving the
+    uploads as they were; `Shelf.claimOAuthState_replay`: a claimed state is refused on every later
+    claim (the library's `Auth.Rows.OAuthStates.claim_once`).
 - **The router** (`Proofs/Web.lean`):
   - `Shelf.Web.router_routesDisjoint`: no two routes answer one request.
   - `Shelf.Web.router_enforces_csrf`: a write from another origin, or with a session and no form

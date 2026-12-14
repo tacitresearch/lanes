@@ -8,6 +8,7 @@ public import Lanes.Web.Http.SigV4
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Services.S3.Xml
 public import Lanes.Web.Http.Client
+public import Lanes.Lib.Encoding.Utf8
 
 /-!
 The S3 API as pure functions: an operation on a bucket as a signed call for the HTTP client,
@@ -55,18 +56,6 @@ abbrev Key := {k : String // 0 < k.utf8ByteSize ∧ k.utf8ByteSize ≤ 1024}
 
 def Key.of? (s : String) : Option Key :=
   if h : 0 < s.utf8ByteSize ∧ s.utf8ByteSize ≤ 1024 then some ⟨s, h⟩ else none
-
-/-- A string's bytes are at most four for each of its characters. -/
-private theorem utf8ByteSize_ofList_le (cs : List Char) :
-    (String.ofList cs).utf8ByteSize ≤ 4 * cs.length := by
-  induction cs with
-  | nil => simp
-  | cons c cs ih =>
-    rw [show c :: cs = [c] ++ cs from rfl, String.ofList_append, String.utf8ByteSize_append,
-      ← String.singleton_eq_ofList, String.utf8ByteSize_singleton]
-    have := Char.utf8Size_le_four c
-    simp only [List.length_cons, List.nil_append, List.cons_append] at ih ⊢
-    omega
 
 /-- The key `pre` followed by the decimal digits of `n`, for a prefix short enough that every
 number's fits (a `UInt64` has at most 20 digits): one key for each number, with no `Option` to

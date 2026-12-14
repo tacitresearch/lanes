@@ -282,9 +282,9 @@ def deleted : Deleted → Said
   | .deleted => .toShelf
   | .refused => .refused ⟨403, "Not yours", "Only its uploader can delete a file."⟩
 
-/-- A domain abort: an id drawn twice is `409`, and the next try draws another. -/
+/-- A domain abort: an id drawn twice is `503`, since the next try draws another and succeeds. -/
 def error : ShelfError → Refusal
-  | .idTaken => ⟨409, "Not begun", "No file was begun; try again."⟩
+  | .idTaken => ⟨503, "Not now", "No file was begun; try again."⟩
 
 /-- A command's answer, said by `say`, or its domain abort. A store fault never reaches it: the
 endpoint answers `503` or `504` with `faultPage`. -/
@@ -318,13 +318,18 @@ def home (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Option 
     return (page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user)) at_s)).noStore
   | none => return page (SignedOut s)
 
-/-- The page of `me`'s pending upload `file`, kept by no cache: its form, signed for when the
-upload was begun. Any other id, a stored upload's or another member's included, is `404`. -/
+/-- The page of `me`'s pending upload `file` at `at_s`, kept by no cache: its form, signed for
+when the upload was begun. Once that form has expired (`Config.upload_s`) it is `410`, saying to
+begin again; any other id, a stored upload's or another member's included, is `404`. -/
 def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
-    (file : FileId) : Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response := do
+    (file : FileId) (at_s : Nat) :
+    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response := do
   match ← Http.HandlerM.total (ShelfDb.uploadsRef.get (me.user, file)) with
   | some { state := .pending, begun_ms, .. } =>
-    return (page (UploadPage config s names me file (begun_ms.toNatClampNeg / 1000))).noStore
+    let begun_s := begun_ms.toNatClampNeg / 1000
+    if begun_s + config.upload_s.val ≤ at_s then
+      return page (Message "Expired" "This upload's form has expired: begin the upload again.") 410
+    else return (page (UploadPage config s names me file begun_s)).noStore
   | _ => return page (Message "No such upload" "You have no upload under this id waiting for its file.") 404
 
 /-- The page that tells an identity that is not a member it is not one, with no session. -/
@@ -348,7 +353,7 @@ def shelfSub (config : Config) (s : Settings) :
     formatError := faultPage
     endpoints := [
       .read "home" Routes.home .optional fun r => home config s r.csrf r.me r.arrived_s,
-      .read "upload" Routes.upload .required fun r => uploadPage config s r.csrf r.me r.captures,
+      .read "upload" Routes.upload .required fun r => uploadPage config s r.csrf r.me r.captures r.arrived_s,
       .write "begin" Routes.begin .required fun r => do
         return (Said.outcome .begun (← Http.HandlerM.cmd (.begin r.me.user))).response r.request,
       .write "uploaded" Routes.uploaded .required fun r => do

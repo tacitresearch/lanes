@@ -19,7 +19,8 @@ open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Shelf.Web
 def testOrigin : String := "http://shelf.test"
 
 /-- The tests' limits: one upload at once, of at most a kilobyte, and every verified address at
-`example.com` a member, as the fake provider's users are. -/
+`example.com` of an account that domain administers a member, as the fake provider's
+`googleUser`s are. -/
 def config : Config :=
   { maxFiles := ⟨1, by decide⟩, length := ⟨1, 1024, by decide, by decide⟩
     members := [.domain "example.com"] }

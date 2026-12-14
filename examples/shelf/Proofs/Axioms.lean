@@ -89,3 +89,12 @@ or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shelf.Web.signedIn_admits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.Web.signedIn_admits
+
+/-- info: 'Shelf.claimOAuthState_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.claimOAuthState_replay
+
+/-- info: 'Shelf.domain_needs_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.domain_needs_attestation
+
+/-- info: 'Shelf.writes_prunes_pending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.writes_prunes_pending

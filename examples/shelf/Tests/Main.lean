@@ -68,6 +68,10 @@ def loopback : List (String × Bool) :=
     let crossSite ← fetch (post Routes.begin () () alice "https://evil.example")
     let began ← fetch (post Routes.begin () () alice)
     let uploadPage ← fetch (Routes.upload.request file1 () (as alice))
+    -- The upload was begun at the Loopback's clock: its form expires `upload_s` after.
+    let expired ← peek fun lb =>
+      (lb.send { Routes.upload.request file1 () (as alice) with
+        arrived_ms := lb.now_ms + config.upload_s.val * 1000 }).2
     let notBobsUpload ← fetch (Routes.upload.request file1 () (as bob))
     let pendingPage ← fetch (Routes.home.request () () (as alice))
     let pendingToBob ← fetch (Routes.home.request () () (as bob))
@@ -112,6 +116,9 @@ def loopback : List (String × Bool) :=
         Testing.page uploadPage fun p =>
           (p.byId uploadedId).any fun f => f.submits == some (.post, Routes.uploaded.link file1)),
       ("shelf: another member's upload has no page for them (404)", notBobsUpload.status == 404),
+      ("shelf: an upload whose form has expired has no form, and says to begin again (410)",
+        expired.status == 410 && shows (text expired) "begin the upload again"
+          && (uploadOf expired).isNone),
       ("shelf: an upload begun is on its member's page, not yet uploaded",
         shows (text pendingPage) "not uploaded yet"),
       ("shelf: an upload begun has its Delete button on its member's page",
@@ -160,9 +167,11 @@ def bootAt (origin : String) (s : Setup) : Bool :=
     && signIn.providers.all (·.2.redirect == origin ++ Routes.callback.link ⟨"google", by decide⟩)
     && signIn.secure == Http.Origin.isSecure origin
 
-/-- An identity a provider verified, with `email`. -/
-def identity (email : String) (verified : Bool := true) : OAuth.Identity :=
-  { issuer := "https://issuer.test", subject := email, email := some email, emailVerified := verified }
+/-- An identity a provider verified, with `email`, of an account `hostedDomain` administers. -/
+def identity (email : String) (verified : Bool := true) (hostedDomain : Option String := none) :
+    OAuth.Identity :=
+  { issuer := "https://issuer.test", subject := email, email := some email, emailVerified := verified
+    hostedDomain }
 
 /-- What `setup` reads, and who `admits` lets in. -/
 def setupTests : List (String × Bool) :=
@@ -190,9 +199,14 @@ def setupTests : List (String × Bool) :=
       admits s.config.members (identity "ANN@example.com")),
     ("shelf: another address at the listed address's domain is not",
       !admits s.config.members (identity "bob@example.com")),
-    ("shelf: any address at a listed domain is a member", admits s.config.members (identity "eve@team.example")),
+    ("shelf: an address at a listed domain, of an account the domain administers, is a member",
+      admits s.config.members (identity "eve@team.example" (hostedDomain := some "Team.example"))),
+    ("shelf: an address at a listed domain of an account the domain does not administer is not",
+      !admits s.config.members (identity "eve@team.example")),
+    ("shelf: an address at a listed domain of an account another domain administers is not",
+      !admits s.config.members (identity "eve@team.example" (hostedDomain := some "other.example"))),
     ("shelf: an address at a subdomain of a listed domain is not",
-      !admits s.config.members (identity "eve@sub.team.example")),
+      !admits s.config.members (identity "eve@sub.team.example" (hostedDomain := some "team.example"))),
     ("shelf: an address the provider did not verify is not a member",
       !admits s.config.members (identity "ann@example.com" (verified := false))),
     ("shelf: S3_BUCKET and AWS_ACCESS_KEY_ID are required",
@@ -217,8 +231,9 @@ def setupTests : List (String × Bool) :=
 
 /-! ## Served, against the fake OIDC provider and the fake S3 -/
 
-/-- A user of the fake provider, `<subject>@example.com`, which the tests' `config` admits. -/
-def googleUser (subject : String) : Testing.OAuth.User := { subject }
+/-- A user of the fake provider, `<subject>@example.com`, of an account `example.com` administers,
+which the tests' `config` admits. -/
+def googleUser (subject : String) : Testing.OAuth.User := { subject, hostedDomain := some "example.com" }
 
 /-- The id an upload page's listing form names. -/
 def fileOf (r : Option Response) : Option FileId := do
@@ -256,6 +271,10 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let outsider ← Testing.OAuth.signIn e provider "id"
     { subject := "eve", email := some "eve@elsewhere.example" }
   let outsiderSession ← e.cookie settings.cookieName
+  -- A personal account that kept a verified address at the members' domain.
+  let personal ← Browser.new server.port testOrigin (redirects := 2)
+  let kept ← Testing.OAuth.signIn personal provider "id" { subject := "carol" }
+  let keptSession ← personal.cookie settings.cookieName
   let shelfPage ← a.send Routes.home () ()
   let uploadPage ← submit a shelfPage Routes.begin () ()
   let some file := fileOf uploadPage
@@ -294,6 +313,8 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   return [
     (s!"shelf {on}: an identity that is no member is refused (403)", status outsider == 403),
     (s!"shelf {on}: an identity that is no member gets no session's cookie", outsiderSession.isNone),
+    (s!"shelf {on}: a verified address at the members' domain, of an account the domain does not administer, is refused (403)",
+      status kept == 403 && keptSession.isNone),
     (s!"shelf {on}: a member signed in by the provider gets the upload's page", status uploadPage == 200),
     (s!"shelf {on}: the store takes the file the form posts", status posted == 204),
     (s!"shelf {on}: the store holds it, so it is listed", lists listed file && shows listed "12 bytes"),

@@ -15,19 +15,28 @@ namespace Shelf
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-/-- Whether the entry `a` admits the address `email`: it is the address, or one at the domain,
-letters in any case. -/
-def Admit.admits (a : Admit) (email : String) : Bool :=
-  match a, email.toLower.splitOn "@" with
-  | .address listed, _ => email.toLower == listed
-  | .domain listed, [_, host] => host == listed
-  | .domain _, _ => false
+/-- Whether `email` is an address at `domain`, letters in any case. -/
+def atDomain (email domain : String) : Bool :=
+  match email.toLower.splitOn "@" with
+  | [_, host] => host == domain
+  | _ => false
+
+/-- Whether the entry `a` admits `who`, whose provider verified the address `email`, letters in
+any case. An address entry admits that address. A domain entry admits an address at the domain
+only from an account the provider says the domain administers (`hostedDomain`, Google's `hd`): a
+verified address alone does not show that the domain's owner still lets its holder in, since a
+personal account keeps it after they leave. So a provider that attests no domain, such as GitHub,
+is admitted by address entries only. -/
+def Admit.admits (a : Admit) (who : OAuth.Identity) (email : String) : Bool :=
+  match a with
+  | .address listed => email.toLower == listed
+  | .domain listed => atDomain email listed && who.hostedDomain.map (·.toLower) == some listed
 
 /-- Whether `who` is a member of the shelf: its provider verified its email address, and an entry
-of `members` admits that address. With no entry, no one is. -/
+of `members` admits it (`Admit.admits`). With no entry, no one is. -/
 def admits (members : List Admit) (who : OAuth.Identity) : Bool :=
   who.emailVerified && match who.email with
-    | some email => members.any (·.admits email)
+    | some email => members.any (·.admits who email)
     | none => false
 
 /-- Why a write is refused, changing nothing. -/
