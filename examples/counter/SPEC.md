@@ -24,7 +24,7 @@ Commands (the top-level write transactions):
   - GET `/` (`home`): anonymous
   - GET `/count` (`count`): anonymous
   - POST `/increment` (`increment`): anonymous, CSRF checked
-  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): no login required
+  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous
   - Auth scheme in `Counter.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)

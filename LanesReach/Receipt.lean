@@ -311,8 +311,8 @@ private def pathsOf (pattern : Expr) : MetaM (Option (List String)) := do
   | _, _ => return none
 
 /-- The constructor of the `Access` an `auth` field was written with (`Access.authMode acc`),
-found by unfolding it one step at a time before it reduces to an `AuthMode`, which `.optional`
-and a static route's `auth` both reduce to `.any`. At most `fuel` steps. -/
+found by unfolding it one step at a time before it reduces to an `AuthMode`: a static route's
+`auth`, `.anon`, is read as the `AuthMode` itself. At most `fuel` steps. -/
 private def accessOf (fuel : Nat) (e : Expr) : MetaM (Option Name) := do
   match fuel with
   | 0 => return none

@@ -172,7 +172,8 @@ def tests : List (String × Bool) :=
   let (lbOut, loggedOut) := lbBob.send (webPost Routes.logOut [("csrf", csrf)] annCk)
   let (_, profileOut) := lbOut.send (getPage Routes.profile bobSlug none annCk)
   let (_, loginOut) := lbOut.send (getPage Routes.login () () annCk)
-  -- The page clears the ended session's cookie, so the next log-in is checked as anyone's
+  -- The login page gives its forms the token bound to the kept cookie (`openCsrf`), so a log-in
+  -- with that cookie passes the router's check, and one without it is checked as anyone's
   let (_, logInAgain) := lbOut.send
     (webPost Routes.logIn [("name", "ann"), ("password", "longenough")] none)
   let (_, logInStale) := lbOut.send
@@ -182,6 +183,8 @@ def tests : List (String × Bool) :=
     { lbBob with runQuery := fun _ _ _ => .failed .unavailable }
   let (_, loginFailing) := failing.send (getPage Routes.login () () annCk)
   let (_, timelineFailing) := failing.send (getPage Routes.timeline () none annCk)
+  let (lbLoginFailing, loginPostFailing) := failing.send
+    (webPost Routes.logIn [("name", "ann"), ("password", "longenough"), ("csrf", csrf)] annCk)
   [ ("migrations: pinned Migration.ofSchema compiles PostgreSQL and SQLite DDL matching RookeryDb.schema",
       migrations.foldl (fun s m => m.schema s) [] == RookeryDb.schema
         && (Db.Migration.postgresFiles migrations).map (·.1) == ["0001_initial"]
@@ -250,8 +253,9 @@ def tests : List (String × Bool) :=
         && !contains profileOut.body csrf
         && loginOut.status == 200 && !contains loginOut.body "Log out"
         && logInAgain.status == 303 && logInStale.status == 303),
-    ("loopback: with the store failing, GET /login with a session cookie is served (200) as to no one; /timeline is 503",
-      loginFailing.status == 200 && timelineFailing.status == 503),
+    ("loopback: with the store failing, GET /login with a session cookie is served (200) as to no one; /timeline and a POST to /login are 503, nothing committed",
+      loginFailing.status == 200 && timelineFailing.status == 503
+        && loginPostFailing.status == 503 && lbLoginFailing.commits == failing.commits),
     ("cookie: the session cookie is __Host- when served over https, so no sibling subdomain sets it",
       { settings with secure := true }.sessionCookie == "__Host-rookery_session"
         && settings.sessionCookie == "rookery_session"),

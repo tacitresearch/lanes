@@ -109,12 +109,16 @@ end AnonCsrf
 
 /-- Whether a route requires an authenticated user. -/
 inductive AuthMode where
-  /-- Anyone: the route is run as whoever the scheme resolves, or as no one; a scheme resolved
-  against the database that fails or does not answer runs it as no one. -/
+  /-- Anyone: the route is run as whoever the scheme resolves, or as no one. A request that changes
+  nothing whose session a scheme resolved against the database cannot read (the store fails or
+  does not answer) is run as no one; one that changes something is answered `503`/`504`, so a
+  write is never committed as no one for a member whose session could not be read. -/
   | any
   | required
-  /-- The route reads no credential: a scheme resolved against the database is not asked, and the
-  route is run as no one, so a store that fails costs it nothing. -/
+  /-- The route reads no credential (`Access.anon`, static assets): a scheme resolved against the
+  database is not asked, and the route is run as no one, so a store that fails costs it nothing. A
+  pure scheme's resolution, which reads nothing, is still run; an `Access.anon` handler is given
+  `()` whoever it names. -/
   | anon
   deriving DecidableEq, Repr
 
@@ -498,13 +502,13 @@ where
       | .required => .done (.response (scheme.onUnauthenticated ctx.request))
       | .any | .anon => finalize (run none)
     | .failed _ =>
-      match authMode with
-      | .required => .done (.response (StoreFault.failed.response formatErr ctx.request))
-      | .any | .anon => finalize (run none)
+      if authMode == .required || ctx.request.method.isMutating then
+        .done (.response (StoreFault.failed.response formatErr ctx.request))
+      else finalize (run none)
     | .unknown _ =>
-      match authMode with
-      | .required => .done (.response (StoreFault.unknown.response formatErr ctx.request))
-      | .any | .anon => finalize (run none)
+      if authMode == .required || ctx.request.method.isMutating then
+        .done (.response (StoreFault.unknown.response formatErr ctx.request))
+      else finalize (run none)
   checkAuth : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
     if authMode == .required && !scheme.verifyExtracted extracted then
       .done (.response (scheme.onUnauthenticated ctx.request))
@@ -635,7 +639,8 @@ When `scheme.resolve = .db q` and `extracted = some a` (passing body-size and CS
 issues only the read-only query `q a.user a.source`, and its continuation immediately returns
 `onForbidden` (`403`) whenever `q` yields `some u` with `authz u = false`, `onUnauthenticated` (`401`)
 whenever `q` yields `none` or `.aborted _` under `authMode = .required`, and `503`/`504` on
-`.failed`/`.unknown` under `authMode = .required`, never invoking `run` or any write transaction.
+`.failed`/`.unknown` under `authMode = .required` or on a request that changes something, never
+invoking `run` or any write transaction.
 A route that reads no credential (`authMode = .anon`) asks no query. -/
 theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
@@ -656,10 +661,10 @@ theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
         .done (.response (scheme.onUnauthenticated ctx.request)) ∧
       ∀ e, guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.aborted e) =
         .done (.response (scheme.onUnauthenticated ctx.request))) ∧
-    (authMode = .required → ∀ why,
+    (authMode = .required ∨ ctx.request.method.isMutating = true → ∀ why,
       guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.failed why) =
         .done (.response (StoreFault.failed.response formatErr ctx.request))) ∧
-    (authMode = .required → ∀ why,
+    (authMode = .required ∨ ctx.request.method.isMutating = true → ∀ why,
       guard.afterDbCheck scheme authMode policy authz formatErr ctx run a (.unknown why) =
         .done (.response (StoreFault.unknown.response formatErr ctx.request))) := by
   have hc : guard.checkAuth scheme authMode policy authz formatErr ctx (some a) run =
@@ -684,8 +689,8 @@ theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U 
     | some limit =>
       have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr (hbody limit hm)
       simp [hnot, hc]
-  refine ⟨hg, ?_, ?_, fun hreq _ => by simp [guard.afterDbCheck, hreq],
-    fun hreq _ => by simp [guard.afterDbCheck, hreq]⟩
+  refine ⟨hg, ?_, ?_, fun hreq _ => by rcases hreq with h | h <;> simp [guard.afterDbCheck, h],
+    fun hreq _ => by rcases hreq with h | h <;> simp [guard.afterDbCheck, h]⟩
   · intro u hdeny
     simp [guard.afterDbCheck, hdeny]
   · intro hreq
@@ -740,7 +745,7 @@ theorem guard_db_admits {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred
       by_cases hz : authz u = true
       · exact .inr ⟨some _, fun _ h => by cases h; rfl, by simp only [hz, ↓reduceIte]⟩
       · exact .inl ⟨_, by simp only [Bool.not_eq_true] at hz; simp only [hz]; rfl⟩
-    all_goals (cases authMode <;>
+    all_goals (cases authMode <;> dsimp only <;> (try split) <;>
       first | exact .inl ⟨_, rfl⟩ | exact .inr ⟨none, (fun _ h => nomatch h), rfl⟩)
   have hcheck : (∃ resp, guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
         .done (.response resp)) ∨
@@ -1079,8 +1084,12 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
                 · have hzf : authz u = false := Bool.eq_false_iff.mpr hz
                   simp only [hzf]; trivial
             | aborted _ => exact hrest _
-            | failed _ => exact hrest _
-            | unknown _ => exact hrest _
+            | failed _ | unknown _ =>
+              simp only [guard.afterDbCheck]
+              split
+              · trivial
+              · rename_i hc
+                exact hnone fun hr => hc (by simp [hr])
   unfold guard
   cases hmb : policy.body_max with
   | none => exact hcheck

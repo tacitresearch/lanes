@@ -27,7 +27,7 @@ Commands (the top-level write transactions):
   - POST `/files` (`begin`): login required, CSRF checked
   - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked
   - POST `/files/:int64/delete` (`delete`): login required, CSRF checked
-  - GET `/style.css`, `/upload.js` (`assets`): no login required
+  - GET `/style.css`, `/upload.js` (`assets`): anonymous
   - GET `/sign-in/:any`: anonymous
   - GET `/sign-in/:any/callback`: anonymous
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)

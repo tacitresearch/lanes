@@ -392,7 +392,7 @@ theorem checkDbRouter_enforces_authz_checkDb :
   have hcors : checkDbRouter.cors = none := rfl
   have hnorm : checkDbRouter.normalizeReq checkDbReq = checkDbReq := rfl
   simp only [hcors, hnorm, Cors.applyOpt] at hforb hrev hfail hunk
-  refine ⟨β, q, k, hdec, ?_, ?_, ?_, hfail rfl, hunk rfl⟩
+  refine ⟨β, q, k, hdec, ?_, ?_, ?_, hfail (.inl rfl), hunk (.inl rfl)⟩
   · intro m
     have h := hforb (.active "bob" false) m (hvForb m)
     cases hq : q.runQuery m (.active "bob" false) <;> simpa [hq] using h

@@ -134,7 +134,7 @@ def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
     (name : String) (assets : List Static.Asset) : Endpoint S E Cmd U Env C A where
   name := name
   method := .get
-  auth := .any
+  auth := .anon
   policy := some { csrf := false, securityHeaders := false, flash := false }
   pathPattern := .staticPaths (assets.map (·.path))
   matchPath segs := assets.any (·.path == segs)
@@ -435,8 +435,10 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
           match q.runQuery m db with
           | .ok b => k (.ok b) = .done (.response (postProcess req (onUnauthenticated req)))
           | .error e => k (.aborted e) = .done (.response (postProcess req (onUnauthenticated req)))) ∧
-        (auth = .required → ∀ why, k (.failed why) = .done (.response (postProcess req (onDbFailed req)))) ∧
-        (auth = .required → ∀ why, k (.unknown why) = .done (.response (postProcess req (onDbUnknown req))))
+        (auth = .required ∨ req.method.isMutating = true →
+          ∀ why, k (.failed why) = .done (.response (postProcess req (onDbFailed req)))) ∧
+        (auth = .required ∨ req.method.isMutating = true →
+          ∀ why, k (.unknown why) = .done (.response (postProcess req (onDbUnknown req))))
 
 namespace MountedEndpoint
 

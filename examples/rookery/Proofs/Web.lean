@@ -216,10 +216,20 @@ private theorem browser_scheme_alike (config : Config) (s : Web.Settings)
   subst hq
   exact faults₁.runQuery_eq faults₂ _ _ (sessionUserQuery_runQuery_congr config _ _ (hsession raw hraw))
 
+/-- The time a browser's credential reads its session at is when the request arrived. -/
+private theorem browser_extract_at (config : Config) (s : Web.Settings) {req : Http.Request}
+    {raw : AuthenticatedAs Web.SessionCred} (h : (Web.browserAuth config s).extract req = some raw) :
+    raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) := by
+  unfold AuthScheme.extract at h
+  simp only [Web.browserAuth, Option.map_eq_some_iff] at h
+  obtain ⟨v, hv, rfl⟩ := h
+  obtain ⟨⟨sid, name⟩, _, rfl⟩ := hv
+  rfl
+
 /-- **A session logged out lets no one in (`Rookery.browser_session_open`).** Whoever the
 browser's scheme lets in on any route, by a store that may fail or not answer a read
-(`Loopback.FaultsBy`), is the member and the session the request's cookie names, and that session's
-row is stored, the member's, and live at the time the request arrived: a session logged out,
+(`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time
+the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out,
 closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those
 that only show more to one (`GET /u/<slug>`, `GET /login`). -/
 theorem browser_session_open (config : Config) (s : Web.Settings)
@@ -228,6 +238,7 @@ theorem browser_session_open (config : Config) (s : Web.Settings)
     (h : (Web.browserAuth config s).admittedBy (fun q => lb.runQuery lb.moment lb.db q) req =
       some me) :
     ∃ raw, (Web.browserAuth config s).extract req = some raw ∧ me.user = raw.user.user ∧
+      raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) ∧
       ∃ r, lb.db.sessions.get me.user.session = some r ∧ r.user = me.user.name.val ∧
         Auth.Rows.Sessions.SessionRow.live config.sessions r (max raw.user.at_s r.used_s) = true := by
   simp only [AuthScheme.admittedBy, browserAuth_resolve] at h
@@ -238,7 +249,7 @@ theorem browser_session_open (config : Config) (s : Web.Settings)
   · rename_i u hok
     cases hres
     obtain ⟨rfl, hopen⟩ := sessionUserQuery_ok config raw.user (faults.ok hok)
-    exact ⟨rfl, hopen⟩
+    exact ⟨rfl, browser_extract_at config s hraw, hopen⟩
   · cases hres
 
 /-- Whoever the browser's scheme lets in is the member and the session the request's cookie
@@ -249,7 +260,7 @@ private theorem browser_admits (config : Config) (s : Web.Settings)
     (h : (Web.browserAuth config s).admittedBy (fun q => lb.runQuery lb.moment lb.db q) req =
       some me) :
     ∃ raw, (Web.browserAuth config s).extract req = some raw ∧ me.user = raw.user.user :=
-  let ⟨raw, hraw, huser, _⟩ := browser_session_open config s faults req h
+  let ⟨raw, hraw, huser, _, _⟩ := browser_session_open config s faults req h
   ⟨raw, hraw, huser⟩
 
 private theorem postsOf_runQuery_congr (config : Config) (name : String)

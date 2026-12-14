@@ -26,7 +26,7 @@ Commands (the top-level write transactions):
 
 ## 3. Routes
 - `Rookery.Web.router` (`Rookery/Web/Router.lean`)
-  - GET `/style.css` (`assets`): no login required
+  - GET `/style.css` (`assets`): anonymous
   - GET `/` (`home`): login optional
   - GET `/login` (`login-page`): login optional
   - POST `/signup` (`signup`): login optional, CSRF checked
@@ -761,7 +761,7 @@ Commands (the top-level write transactions):
                         (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == name.val) →
                   (lb₁.send req).snd = (lb₂.send req).snd
   ```
-- `Rookery.browser_session_open`: **A session logged out lets no one in (`Rookery.browser_session_open`).** Whoever the browser's scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and the session the request's cookie names, and that session's row is stored, the member's, and live at the time the request arrived: a session logged out, closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those that only show more to one (`GET /u/<slug>`, `GET /login`).
+- `Rookery.browser_session_open`: **A session logged out lets no one in (`Rookery.browser_session_open`).** Whoever the browser's scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out, closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those that only show more to one (`GET /u/<slug>`, `GET /login`).
   ```lean
   ∀ (config : Rookery.Config) (s : Rookery.Web.Settings)
     {lb : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd}
@@ -774,12 +774,13 @@ Commands (the top-level write transactions):
           ∃ raw,
             (Rookery.Web.browserAuth config s).extract req = some raw ∧
               me.user = raw.user.user ∧
-                ∃ r,
-                  (lb.db Empty Empty).sessions.get me.user.session = some r ∧
-                    r.user = me.user.name.val ∧
-                      Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r
-                          (max raw.user.at_s r.used_s) =
-                        true
+                raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) ∧
+                  ∃ r,
+                    (lb.db Empty Empty).sessions.get me.user.session = some r ∧
+                      r.user = me.user.name.val ∧
+                        Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r
+                            (max raw.user.at_s r.used_s) =
+                          true
   ```
 
 ## 5. The propositions those statements name
