@@ -205,6 +205,8 @@ def dotenvTests : List (String × Bool) :=
   [ ("dotenv: the grammar's forms are read, each in order",
       parsed file == .ok [("A", "1"), ("B", "two words"), ("C", "single # kept \\n"),
         ("D", "dq \"q\" \\ \n"), ("E", ""), ("F", "a#b"), ("G", "$HOME"), ("H", ""), ("I", "x")]),
+    ("dotenv: export before a name is dropped, and export with = after it is a name",
+      parsed "export = 1" == .ok [("export", "1")] && parsed "export\tA = 1" == .ok [("A", "1")]),
     ("dotenv: a file with no lines, or only a newline, sets nothing",
       parsed "" == .ok [] && parsed "\n" == .ok [] && parsed "# only\r\n" == .ok []),
     ("dotenv: each malformed line is refused with its number and why",
@@ -217,6 +219,7 @@ def dotenvTests : List (String × Bool) :=
         && parsed "A=\"x\" y" == .error (.line 1 .afterQuote)
         && parsed "A='x'y" == .error (.line 1 .afterQuote)
         && parsed "export A" == .error (.line 1 .noAssignment)
+        && parsed "export=1\nexport_A=2" == .ok [("export", "1"), ("export_A", "2")]
         && parsed "A=1\n\nA=2" == .error (.line 3 (.twice "A" 1))),
     ("dotenv: a refused line's message shows the file and line, never its text",
       match parsed "SECRET=\"sk_live_hunter2" with

@@ -120,10 +120,16 @@ abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr :=
 def portOf (line : String) : Option UInt16 :=
   ((line.trimAscii.toString.splitOn ":").getLast?.bind String.toNat?).map (·.toUInt16)
 
+/-- The built binary, and an empty directory to run it in: a test's server reads its environment
+from the test alone, never from a `.env` beside the tests. -/
+def binary : IO (String × System.FilePath) :=
+  return ((← IO.FS.realPath ".lake/build/bin/rookery").toString, ← IO.FS.createTempDir)
+
 def startProc (args : Array String) (env : Array (String × Option String)) :
     Async (Option (Process × UInt16 × String)) := do
+  let (cmd, cwd) ← binary
   let child : Process ← IO.Process.spawn
-    { cmd := ".lake/build/bin/rookery", args, env
+    { cmd, args, env, cwd
       stdin := .null, stdout := .piped, stderr := .piped }
   let line ← IO.asTask (prio := .dedicated) child.stdout.getLine
   let first ← IO.Promise.new
@@ -167,7 +173,8 @@ def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option St
 
 /-- What `rookery` says, and the code it ends with, when it does not start. -/
 def refusal (args : Array String) (env : Array (String × Option String)) : IO (UInt32 × String) := do
-  let out ← IO.Process.output { cmd := ".lake/build/bin/rookery", args, env, stdin := .null }
+  let (cmd, cwd) ← binary
+  let out ← IO.Process.output { cmd, args, env, cwd, stdin := .null }
   return (out.exitCode, out.stderr)
 
 def stop (p : Process) : IO Unit := do
@@ -244,7 +251,14 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
     | return [("live (sqlite): rookery restarts on SQLite under another pepper", false)]
   let again4 ← logIn (← browser port4) "ada" "ada password"
   stop p4
-  -- 3. What it reads at start: named variables, each problem reported, no silent default
+  -- 3. What it reads at start: named variables, each problem reported, no silent default. A
+  -- `.env` beside the tests, as a developer makes one, is not read by the servers they start:
+  -- one is written here when there is none, and the refusals below are as they are without it.
+  let dotenv : System.FilePath := ".env"
+  let wrote ← if ← dotenv.pathExists then pure false else do
+    IO.FS.writeFile dotenv ("ROOKERY_KEY=a .env key beside the tests, thirty-two bytes\n" ++
+      "ROOKERY_PEPPER=a .env pepper beside the tests, thirty-two bytes\nLANES_HOST=not-a-host\n")
+    pure true
   let unset : Array (String × Option String) := #[("ROOKERY_KEY", none), ("ROOKERY_PEPPER", none)]
   let (noKeyCode, noKeySaid) ← refusal #["0"]
     (unset ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("ROOKERY_ORIGIN", some origin)])
@@ -255,6 +269,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let warned ← match ← startProc #["--memory", "0"] (unset ++ #[("ROOKERY_ORIGIN", some origin)]) with
     | some (p, _, said) => stop p; pure (contains said "ROOKERY_KEY is not set: using a key made at this start")
     | none => pure false
+  if wrote then IO.FS.removeFile dotenv
   let (noStoreCode, noStoreSaid) ← refusal #["0"]
     (unset ++ #[("DATABASE_URL", none), ("PGHOST", none), ("PGDATABASE", none), ("PGUSER", none),
       ("ROOKERY_ORIGIN", some origin)])

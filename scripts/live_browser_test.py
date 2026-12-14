@@ -21,6 +21,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.error
@@ -50,6 +51,7 @@ def start_chat(binary, port=0):
         stderr=subprocess.PIPE,
         text=True,
         env=env,
+        cwd=tempfile.mkdtemp(),  # no `.env` but the test's
     )
     deadline = time.monotonic() + 15.0
     line = ""
