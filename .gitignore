@@ -1,5 +1,6 @@
 .lake/
 /.claude
 __pycache__/
+.env
 
 .cache/

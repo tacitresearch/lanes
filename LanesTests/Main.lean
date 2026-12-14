@@ -189,7 +189,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Footprint.tests ++ LanesTests.LiveWatch.unitTests ++ LanesTests.LiveServe.tests
       ++ LanesTests.PostgresLiveStore.tests ++ LanesTests.PostgresAttempt.tests ++ LanesTests.Dial.tests
       ++ LanesTests.Aead.tests ++ LanesTests.Hkdf.tests
-      ++ LanesTests.Wycheproof.tests ++ LanesTests.Environment.tests ++ LanesTests.Signal.tests ++ LanesTests.Auth.tests
+      ++ LanesTests.Wycheproof.tests ++ LanesTests.Environment.tests ++ LanesTests.Environment.dotenvTests ++ LanesTests.Signal.tests ++ LanesTests.Auth.tests
       ++ LanesTests.Log.tests ++ LanesTests.FormData.tests
       ++ LanesTests.ReadRequest.tests ++ LanesTests.Oracle.unitTests ++ LanesTests.Redis.Resp.tests
       ++ LanesTests.Redis.Client.tests ++ LanesTests.Redis.Model.tests

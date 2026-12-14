@@ -70,7 +70,7 @@ At each limit and fault:
 - `Db.Live` (`Lanes/Db/Live.lean`) is the pure indexed machine of an instance's watches,
   model-checked alone in `LanesTests/LiveWatch.lean` and with the service in
   `Check.Service.Live.model`.
-- A store answers a live query (`Http.RouteM.runLiveQuery` via `Db.Driver.watchQuery`)
+- A store answers a live query (`HandlerM.live`'s `watch` step, via `Db.Driver.watchQuery`)
   with the version it read at and the spans it read (`Sql.Op.spans`), and announces each commit's
   changes to the declared `liveTables` (`Db.Announcements`).
 - `Lanes/Web/IO/Live.lean` (backed by pure `Lanes/Web/LiveState.lean`) runs the live machine
@@ -90,9 +90,13 @@ lanes_data structure Count where
   deriving DecidableEq, Repr, Hashable, ToJson, FromJson
   live table counts key name
 
--- In Web.lean: run a live query inside a read-only `Http.Router` endpoint
-.read "count" Routes.count .anon fun _ =>
-  Http.HandlerM.liveTotal readCount (Routes.count.link ()) fun c tok? => return render c tok?
+-- In Web.lean: run a live query in a read endpoint, and mark the region it shows
+def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Http.Response :=
+  Http.HandlerM.liveTotal request readCount fun c live =>
+    let view := CounterView c.value
+    return .html (Page <Live of={live} id="counter">{view}</Live>).document
+
+.read "home" Routes.home .anon fun r => home r.request
 
 -- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
 let liveTables := (AppDb.schema.filter (·.live)).map (·.name)
@@ -105,10 +109,15 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
   `Table.live = true` in the generated `Schema`, automatically populating `App.Config.liveTables`.
-- A route becomes live by calling `HandlerM.live` (or `HandlerM.liveTotal`, for a query of
-  `QueryM S Empty` that cannot abort, with no abort to match), which attaches the minted
-  `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its response, and
-  whose store fault the endpoint answers `503`/`504`, and HTML templates attach the SSR attributes with `live={(Routes.count, live)}`.
+- A page becomes live by calling `HandlerM.live request q k` (or `HandlerM.liveTotal`, for a
+  query of `QueryM S Empty` that cannot abort, with no abort to match) in a read handler. It
+  attaches the minted `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its
+  response, and its store fault the endpoint answers `503`/`504`.
+- `k` is handed `Except E (β × LiveToken)`: the rows with the page's handle (the route to fetch
+  again, which is `request.target`, the request's own path and query string, and the token and
+  version to watch it by), or the application's abort, which has no handle. `liveTotal`'s `k`
+  takes the rows and the handle. The page marks its region with the handle, `<Live of={live} id="…">…</Live>`, the one
+  way to write the attribute. See "A live region" below.
 - On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to
   `db.prepareSchema AppDb.schema liveTables` and `db.store AppDb AppError liveTables` so writes
   touching those tables announce to `lanes_announced`.
@@ -120,8 +129,36 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
   start), and on PostgreSQL with `liveTables` watched
   refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
 - A live query runs directly on the core's loop like any other read: the router dispatches each
-  request on the core, and `runLiveQuery` runs on the core's `Driver` with its token
-  encrypted there. `/_lanes/live.js` is answered inline on the core too.
+  request on the core, and the query runs on the core's `Driver` with its token encrypted
+  there. `/_lanes/live.js` is answered inline on the core too.
+
+## A live region
+
+A live region is one element of a page that stays current. It is the page's own: what refreshes
+it is the page fetched again, by the same handler and the same query.
+
+```lean
+Http.HandlerM.liveTotal request readCount fun c live =>
+  return .html (Page <Live of={live} id="counter">{CounterView c.value}</Live>).document
+```
+
+- **One route.** The handle's route is `request.target`, so the token's route, the URL the
+  client fetches and the handler that answers it cannot disagree: there is no second route to
+  name, and no fragment endpoint to keep in step with the page.
+- **A `GET` of this router.** `HandlerM.live` is a step of a read handler (`ReadHandlerM`, with no
+  commands), and a read serves `GET` and `HEAD` only (`Endpoint.read`), so there the route is one
+  the client can fetch. A write handler of an application with commands cannot call it; one of an
+  application with none has the same type, and must not, since the target of a `POST` is no page.
+- **A form posted without htmx** (no script, or htmx not loaded yet) is answered by a write, so
+  what it is answered is not live. Answer it with a redirect to the page where it can be: `chat`'s
+  line said is `303` to `/`. Its refused line, answered `422` with the form's errors, is not live.
+- **The query string is kept.** A page of older posts (`/?before_s=…&before_id=…`) refreshes
+  as that page, not as the first.
+- **The script is placed with the region.** `<Live>` renders the element, then
+  `<script src="/_lanes/live.js" defer>`; a page with several regions loads it once.
+- **One live query a page.** The page's response carries one token. A page that shows two live
+  things reads them in one query (`DbM.both`).
+- The refetch returns the whole page; `live.js` takes the region out of it by `id`.
 
 ## A live route's response
 
@@ -220,17 +257,29 @@ route (subsequent reconnects still refetch).
 - A `401`, redirected response (`res.redirected`), or `hx-redirect` triggers `lanes:expired` (and
   navigates/reloads unless canceled); other non-2xx responses drop the route's token without
   overwriting the DOM.
-- An element with `data-lanes-live="<url>"` (emitted by `Hx.liveRegion`) is watched automatically
-  on page load, with `data-lanes-token` and `data-lanes-version` for SSR hydration. A
-  `MutationObserver` automatically unwatches elements removed from the DOM.
+- An element with `data-lanes-live="<url>"` (emitted by `<Live>`) is watched automatically
+  on page load, with `data-lanes-token` and `data-lanes-version` for SSR hydration. Binding again
+  (`lanesLive.bind`) skips an element already watched, a page that loads the script more than
+  once runs it once (a later copy binds the regions that came since), and a region htmx swaps in
+  is bound on `htmx:load`. Several regions of one page share its route and one fetch of it, each
+  morphed from its own `id`; one bound later, to a route whose token was lost or refused, brings
+  its own token and is watched again. A `MutationObserver` unwatches elements removed from the
+  DOM; one moved (removed and added back) stays watched.
 - **HTMX composition (`lanes:changed`):** Before refetching a changed `data-lanes-live` element,
   `live.js` dispatches a bubbling, cancelable `lanes:changed` `CustomEvent` (`detail: { path, id }`).
   Elements declaring `hx-trigger="lanes:changed"` or `data-lanes-event-only` (or calling
-  `event.preventDefault()`) skip `live.js`'s built-in fetch so HTMX handles the swap directly.
-- Otherwise, for `text/html` responses (written and escaped by the server), `live.js` morphs the
-  element's DOM children in place (`lanesLive.morph`, preserving focused inputs, open
-  `<details>`/`<dialog>`, and elements keyed by `id`), calls `window.htmx.process(el)` when
-  present, and dispatches a bubbling `lanes:updated` `CustomEvent`.
+  `event.preventDefault()`) are left to HTMX and not rendered by `live.js`; each element decides
+  for itself, and the route is fetched when any other element of it takes the built-in render.
+  The route of a `<Live>` region is its whole page, so such an element also needs
+  `hx-select="#<id>"` for htmx to take the region out of it.
+- Otherwise, for `text/html` responses (written and escaped by the server), `live.js` finds the
+  element of the region's `id` in the page it fetched and morphs its children into the region in
+  place (`lanesLive.morph`, preserving focused inputs, open `<details>`/`<dialog>`, and elements
+  keyed by `id`), calls `window.htmx.process(el)` when present, and dispatches a bubbling
+  `lanes:updated` `CustomEvent`. A whole page (`<!doctype` or `<html`) that no longer has the
+  region (its session ended, say) is another page now: it triggers `lanes:expired` and is loaded
+  in full unless canceled. A response that is not a whole page is a fragment, which the element
+  takes whole.
 
 These rules are model-checked in `LanesTests/LiveWatch.lean`, unit-tested in Node
 (`scripts/test_live_js.py`), and verified end-to-end across two PostgreSQL-backed Lanes instances

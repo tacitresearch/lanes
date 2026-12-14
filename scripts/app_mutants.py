@@ -369,9 +369,12 @@ MUTANTS = [
     ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
      "      return writePrefsCookie keys origin r.arrived_s next\n",
      "      return (fun _ r => r) (writePrefsCookie keys origin r.arrived_s next)\n"),
-    ("site theme: the dark theme is read back as the light one", "examples/site/Site/Web.lean",
-     "  else if b == ⟨#[1]⟩ then some { theme := .dark }",
-     "  else if b == ⟨#[1]⟩ then some { theme := .light }"),
+    ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
+     "  match prefsBox.box keys (now_s + prefsTtl_s) prefs with",
+     "  match (none : Option String) with"),
+    ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
+     "  ((req.cookie? prefsCookieName).bind (prefsBox.unbox? keys now_s)).getD {}",
+     "  ((req.cookie? prefsCookieName).bind (fun _ => none)).getD ({} : SessionPrefs)"),
 ]
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
@@ -388,6 +391,9 @@ TESTED = {
         "router in `Http.Loopback`, as long again as `home_renders`",
     "site theme: the cookie is not written":
         "as the mutant before: the cookie is set by a handler only a run of the router reaches",
+    "site theme: the preferences are never sealed":
+        "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
+        "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",
 }
 
 LIMIT_S = dict(build=1800, test=600)

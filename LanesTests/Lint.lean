@@ -578,6 +578,23 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
         && Seams.stripAttrsAndMods "@[inline, expose] local scoped meta def classify : Nat"
           == ["def", "classify", ":", "Nat"])]
 
+/-- An application whose lakefile puts its modules under `srcDir`: its slots, and the files in no
+slot they import, are read there. -/
+def srcDirTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "TRUST.md" "| Shell | `Shell.lean`, 1 lines |\n"
+  write root "Shell.lean" "-- ok\n"
+  write root "app/lakefile.toml" "name = \"app\"\nsrcDir = \"./src/\" # the modules\n"
+  write root "app/src/App/Domain.lean" "import App.Schema\nimport App.Util\n"
+  write root "app/src/App/Util.lean" "import App.Web\n"
+  write root "app/src/App/Web.lean" "import App.Domain\n"
+  write root "app/src/App/Schema.lean" "import App.Web\n"
+  let found := (← lint root).findings.filter (·.rule == "layering") |>.map fun f =>
+    (f.file.toString, f.line, f.message)
+  return [("lint app slots: a package's `srcDir` is where its modules, and their slots, are",
+    found.map (fun f => (f.1, f.2.1)) == [("app/src/App/Domain.lean", 2), ("app/src/App/Schema.lean", 1)]
+      && found.any fun f => f.2.2 ==
+        "through `App.Util`, in no slot: a `Domain` module may not import `Web` (docs/APP_LAYOUT.md)")]
+
 def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "Shell.lean" "-- ok\n"
   write root "README.md" "Run `lake exe lanes stats` to check trusted lines.\n"
@@ -604,6 +621,12 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Services/Domain.lean" "import App.Schema\n"
   write root "App/Schema/Uses.lean" "import App.Services.Domain\nimport Web\n"
   write root "Web.lean" "import App.Domain\n"
+  write root "App/Util.lean" "import App.Schema\nimport App.Util.Deep\n"
+  write root "App/Util/Deep.lean" "import App.Util\nimport App.Web\n"
+  write root "App/Domain/Helped.lean" "import App.Schema\nimport App.Util\n"
+  write root "App/Web/Helped.lean" "import App.Util\n"
+  write root "App/Domain/Plain.lean" "import App.Plain\n"
+  write root "App/Plain.lean" "import App.Schema\n"
   write root "Examples/Uses.lean" "import Proofs.Domain\n"
   write root "toml/lakefile.toml" "# [[lean_lib]]\n# globs = [\"Toml.+\"]\n[[lean_lib]]\nname = \"Other\"\n"
   write root "toml/Toml/Axioms.lean" "/-- info: 'Toml.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Toml.th\n"
@@ -653,14 +676,23 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && byFile "Test/Sound.lean" == [(1, "layering")]
         && byFile "App/Web/Model/Form.lean" == [] && byFile "App/Web/Uses.lean" == []
         && appLayerOf "App/Web/Model/Form.lean" == some .web
-        && byFile "App/Schema/Uses.lean" == [] && importedAppLayer? "App.Services.Domain" == some .services
+        && byFile "App/Schema/Uses.lean" == [(2, "layering")]
+        && importedAppLayer? "App.Services.Domain" == some .services
         && importedAppLayer? "Web" == none && appLayerOf "Web.lean" == none
         && appLayerOf "LanesCli/Web.lean" == none && byFile "Web.lean" == []
         && !isAppTestFile "Examples/Uses.lean" && isAppTestFile "app/Test/Main.lean"
         && AppLayer.migrations.mayImport .schema && !AppLayer.migrations.mayImport .config
         && appLayerOf "Shop/Model/Stripe.lean" == some .model
         && appLayerOf "Shop/Migrations.lean" == some .migrations
-        && isAppTestFile "examples/chat/Tests/Service.lean" && !isAppTestFile "LanesTests/Lint.lean") ]
+        && isAppTestFile "examples/chat/Tests/Service.lean" && !isAppTestFile "LanesTests/Lint.lean"),
+    ("lint app slots: a file in no slot is part of each slot that imports it, so `Domain` reaches no `Web` through one, by any path or cycle",
+      byFile "App/Domain/Helped.lean" == [(2, "layering")]
+        && found.any (fun f => f.1 == "App/Domain/Helped.lean" && f.2.2.2 ==
+          "through `App.Util → App.Util.Deep`, in no slot: a `Domain` module may not import `Web` (docs/APP_LAYOUT.md)")
+        && found.any (fun f => f.1 == "App/Schema/Uses.lean" && f.2.2.2 ==
+          "through `Web`, in no slot: a `Schema` module may not import `Domain` (docs/APP_LAYOUT.md)")
+        && byFile "App/Web/Helped.lean" == [] && byFile "App/Domain/Plain.lean" == []
+        && byFile "App/Util.lean" == [] && byFile "App/Util/Deep.lean" == []) ]
 
 def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "TRUST.md" "| Shell | `Shell.lean`, 1 lines |\n"
@@ -767,6 +799,7 @@ def tests : IO (List (String × Bool)) := do
   let fifteenth ← LanesTests.Live.scratch "lint-13"
   let sixteenth ← LanesTests.Live.scratch "lint-14"
   let seventeenth ← LanesTests.Live.scratch "lint-15"
+  let eighteenth ← LanesTests.Live.scratch "lint-16"
   try
     write sixteenth "Lanes/Db/Pure.lean"
       ("public import Std.Async\npublic import Lanes.Web.IO.Client\n"
@@ -783,7 +816,7 @@ def tests : IO (List (String × Bool)) := do
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
       ++ (← hardeningTests eleventh) ++ (← parserBlindSpotTests twelfth) ++ (← dagAndEdgeTests thirteenth)
       ++ (← twinTests fourteenth) ++ (← standaloneAndTemplateTests fifteenth)
-      ++ (← mechanizedProseTests seventeenth)
+      ++ (← mechanizedProseTests seventeenth) ++ (← srcDirTests eighteenth)
       ++ (← blockTests)
     return results ++ [
       ("lint pure-no-io: catches Std.Async, IO/ imports, IO, Async, and IO.Ref in pure Lanes/ modules while allowing IO.Error, comments, IO/, and service umbrellas",
@@ -807,7 +840,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end LanesTests.Lint

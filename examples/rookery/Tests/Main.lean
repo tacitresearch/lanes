@@ -15,7 +15,8 @@ def liveEmbedded : IO (List (String × Bool)) := do
   let dir : System.FilePath := ".lake/live-embedded"
   if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll dir
-  Rookery.Live.runEmbedded dir
+  -- Absolute: the servers the tests start run in an empty directory of their own.
+  Rookery.Live.runEmbedded (← IO.FS.realPath dir)
 
 def livePostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withServer "rookery on PostgreSQL" Rookery.Live.run

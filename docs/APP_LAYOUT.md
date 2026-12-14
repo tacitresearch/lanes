@@ -19,7 +19,8 @@ my-app/
 │   ├── Domain.lean       # the theorems
 │   └── Axioms.lean       # the axiom gate of the headline theorems
 ├── Tests/Main.lean       # `lake test`
-└── SPEC.md               # the receipt `lanesReach` writes
+├── SPEC.md               # the receipt `lanesReach` writes
+└── .env.example          # the variables read, as `my-app --env-example` prints them
 ```
 
 This is what `lake exe lanes new` writes (`examples/counter`).
@@ -39,8 +40,12 @@ This is what `lake exe lanes new` writes (`examples/counter`).
 | `Serve` | IO wiring: `App.Config`, worker adapters, outside clients | all but `Model` |
 
 A file's slot is the part right under the application's directory: `MyApp/Web.lean` and
-`MyApp/Web/Auth.lean` are of `Web`, and so is `MyApp/Web/Model/Form.lean`. An application may not
-be named after a slot (`lanes new`).
+`MyApp/Web/Auth.lean` are of `Web`, and so is `MyApp/Web/Model/Form.lean`. A file in no slot
+(`MyApp/Util.lean`) is part of each slot that imports it: what it imports, and what the files in no
+slot it imports import, is checked as the importer's, so `Domain` reaches no `Web` through it.
+`lanes new` refuses a name that is a slot's, a target's or module's of the lakefile it writes
+(`check`, `assets`, `Proofs`, `Tests`, `Main`), a module's of Lanes (`LanesCli`), the toolchain's,
+or one `lanes lint` reads as a proof's or a test's (`MyProofs`, `Check`).
 
 `lanes lint` also checks that `Schema`, `Migrations`, `Domain`, `Web` and `Model` do no IO; that
 only `Main.lean` and `Tests/` import a database driver, so `Serve` runs on any store; that the
@@ -72,9 +77,18 @@ A file that grows is split inside its slot: `Rookery/Domain.lean` imports `Rooke
 ## `SPEC.md`
 
 `lake exe lanesReach --app . --receipt --write` writes `SPEC.md` from the built modules: each
-command and row-changing migration with its theorems, each route with its method, path and
-whether a login is required, and the statement of each gated theorem. `lake exe lanesReach --app .`
+command and row-changing migration with its theorems, each route with its method, path, who it
+serves (anonymous, a login optional or required, a role checked) and, for a method that changes
+data, whether its CSRF check is on, and the statement of each gated theorem. `lake exe lanesReach --app .`
 fails when it differs from the build. Commit it with the change that moved it and review its diff.
+
+## `.env.example`
+
+`lake exe my-app --env-example > .env.example` writes the variables the application's reader asks
+for, each with its doc text, whether it is required or secret, and its default
+(`Environment.load`, `docs/DEPLOY.md`). `lake exe lanesReach --app .` fails with
+`stale-env-example` when it is not what the built binary prints. `.env`, a filled-in copy, is
+gitignored.
 
 ## Assets
 

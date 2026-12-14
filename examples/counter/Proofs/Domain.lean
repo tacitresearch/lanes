@@ -85,22 +85,24 @@ theorem increment_aborts_at_limit {m : Moment} {ids : Nat → Int64} {i : Nat} {
     simp [DbM.run_bind, DbM.liftQuery, DbM.run, DbM.mapError, hg, Int64.not_lt.mpr hge]
 
 open Lanes.Http in
-/-- **`GET /count` shows what is stored**: run in `Loopback` on any database, the live
-fragment's handler ends in a response, not a store fault, and its body is the view of the count
-`readCount` reads from it. -/
-theorem Web.count_shows (db : CounterDb) :
+open scoped Lanes.Html in
+/-- **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on
+any database, the page's handler for any request ends in a response, not a store fault, and its
+body is the page with the view of the count `readCount` reads from it, in the region `#counter`
+that watches the request's own route. -/
+theorem Web.home_shows (db : CounterDb) (request : Request) :
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router CounterDb CounterError Db.NoCmd)
       (fun c => nomatch c) db
     ∃ c, readCount.runQuery lb.moment db = .ok c ∧
-      (lb.runProgram (HandlerM.run (Web.serveCount fun view _ => .html view.render))).2.map
-          (·.body) =
-        .ok (Web.CounterView c.value).render.toUTF8 := by
+      (lb.runProgram (HandlerM.run (Web.home request))).2.map (·.body) =
+        .ok (Web.Page <Live of={lb.mint request.target (.ofCount lb.commits) []} id="counter">
+          {Web.CounterView c.value}</Live>).document.toUTF8 := by
   intro lb
   cases hc : readCount.runQuery lb.moment db with
   | error e => exact nomatch e
   | ok c =>
     refine ⟨c, rfl, ?_⟩
-    simp only [lb, Web.serveCount, HandlerM.run_liveTotal, Loopback.runProgram_watch,
+    simp only [lb, Web.home, HandlerM.run_liveTotal, Loopback.runProgram_watch,
       Loopback.answer, Loopback.ofSchema, DbM.runQuery_mapError] at hc ⊢
     simp [hc, Except.mapError, Loopback.evalOffload, Response.html, Response.ofText, Except.map]
 
@@ -122,9 +124,8 @@ theorem Web.router_enforces_csrf (origin : String) (req : Request)
     List.mem_cons, List.not_mem_nil, or_false] at hmem
   have hne : req.method ≠ .get := fun hg => by simp [hg, Method.isMutating] at hmut
   obtain ⟨e, he, rfl⟩ := hmem
-  rcases he with rfl | rfl | rfl | rfl
+  rcases he with rfl | rfl | rfl
   · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.home, Route.get, hne] at hmatch
-  · simp [Endpoint.read, Endpoint.stripPrefix, Route.match?, Web.Routes.count, Route.get, hne] at hmatch
   · exact .inr ⟨rfl, by simp [AuthScheme.extract, defaultCheckCsrf, hbad]⟩
   · simp [Endpoint.static, Endpoint.stripPrefix, Static.serve_non_get _ _ hne] at hmatch
 
@@ -139,9 +140,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
   subst hpath
   let req : Request := { method, path := ["increment"], query, headers, body, arrived_ms, peerAddr, parsedMultipart }
   have h1 : Web.Routes.home.path.parseExact ["increment"] = none := rfl
-  have h2 : Web.Routes.count.path.parseExact ["increment"] = none := rfl
   have hm1 : Web.Routes.home.method = .get := rfl
-  have hm2 : Web.Routes.count.method = .get := rfl
   have hm3 : Web.Routes.increment.method = .post := rfl
   have hcss : Web.stylesheet.path = ["style.css"] := rfl
   have hnone : (Web.router origin).findEndpoint req = none := by
@@ -153,7 +152,7 @@ theorem Web.router_405_on_wrong_method (origin : String) (req : Request)
           Web.router, Web.subRouter, SubRouter.mount,
           Endpoint.read, Endpoint.write,
           Endpoint.static, Static.serve, hcss, Hx.script_path,
-          Endpoint.stripPrefix, Route.match?, h1, h2, hm1, hm2, hm3]
+          Endpoint.stripPrefix, Route.match?, h1, hm1, hm3]
   have hallowed : ((Web.router origin).allowedMethods req.path).isEmpty = false := rfl
   have hdec := Http.Router.methodNotAllowed_405 (Web.router origin) req hnone hallowed
     (by simp [Web.router])
