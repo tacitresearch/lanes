@@ -69,13 +69,13 @@ def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
   { Loopback.ofSchema (Web.router s) (cmdHandler s.config).run db with now_ms }
 
 /-- The session cookie's value for `name`'s session `session`, sealed at `at_s`. -/
-def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) (s : Web.Settings := settings) :
-    String :=
-  ((Web.sessionCookie s { session, name } at_s).map (·.value)).getD ""
+def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) (s : Web.Settings := settings)
+    (kind : Kind := .person) : String :=
+  ((Web.sessionCookie s { session, name, kind } at_s).map (·.value)).getD ""
 
 /-- The form token of `name`'s session `session`. -/
-def csrfOf (name : Name) (session : Int64) : String :=
-  Auth.formToken settings.keys (Web.SessionClaim.key { session, name })
+def csrfOf (name : Name) (session : Int64) (kind : Kind := .person) : String :=
+  Auth.formToken settings.keys (Web.SessionClaim.key { session, name, kind })
 
 /-- `route`'s request from the origin `sentFrom` (this site's unless given), with the session
 cookie `cookie` when given. -/

@@ -62,7 +62,7 @@ def logInTxn (at_s : Int64) (n : Name) (checked : Checked) : TxnM RookeryDb Rook
       if let some hash := rehash then
         RookeryDb.membersRef.replace_ { m with hash }
       let sid ← openSessionTxn config at_s n
-      return .loggedIn sid at_s
+      return .loggedIn sid at_s m.kind
 
 /-- Whether session `sid` is `n`'s and open at `at_s`, its time of use written
 (`Sessions.accepts`). -/

@@ -77,6 +77,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.newToken_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.newToken_commits
 
+/-- info: 'Rookery.newToken_person' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.newToken_person
+
 /-- info: 'Rookery.webAct_post_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.webAct_post_commits
 

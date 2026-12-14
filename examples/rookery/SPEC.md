@@ -17,7 +17,7 @@ Commands (the top-level write transactions):
 - `Rookery.apiTxn`: commits by `Rookery.api_post_commits`, `Rookery.api_follow_commits`, `Rookery.api_delete_commits`, `Rookery.api_unfollow_commits`
 - `Rookery.logInTxn`: commits by `Rookery.logIn_commits`
 - `Rookery.logOutTxn`: commits by `Rookery.logOut_commits`
-- `Rookery.newTokenTxn`: commits by `Rookery.newToken_commits`
+- `Rookery.newTokenTxn`: commits by `Rookery.newToken_commits`, `Rookery.newToken_person`
 - `Rookery.signUpTxn`: commits by `Rookery.signUp_commits`
 - `Rookery.webActTxn`: commits by `Rookery.webAct_post_commits`, `Rookery.webAct_follow_commits`, `Rookery.webAct_delete_commits`, `Rookery.webAct_unfollow_commits`
 
@@ -231,7 +231,7 @@ Commands (the top-level write transactions):
           Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ c.name = a.user.name)
             (fn ((Rookery.Web.apiSubRouter s).formatError Empty Empty) ctx (some a))
   ```
-- `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `slug` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `slug` has an account (`members.contains`, the one thing of its row a profile reads), on `slug`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `slug`, `Loopback.send` produces the exact same `Http.Response`.
+- `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
   ```lean
   ∀ (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -320,7 +320,7 @@ Commands (the top-level write transactions):
                     db)
           m db
   ```
-- `Rookery.logIn_commits`: **A right password at an unlocked account logs in.** On any database whose sessions are stored under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is the one checked and who is not locked out at `at_s`, the log-in commits `.loggedIn sid at_s` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if there is one and only `n`'s member and failure rows and the sessions written. Of the sessions: none appears but the new one, and no other account's is closed. While `n` holds fewer than `maxSessions`, the new session is stored and every other is as it was. At the limit the log-in also closes sessions of `n`'s, oldest by start and then id, and which is **not pinned down**: nothing here says the new session is not among them, as it is when `maxSessions = 0` or when `n`'s other sessions all began later (a clock set back) or in the same second under greater ids.
+- `Rookery.logIn_commits`: **A right password at an unlocked account logs in.** On any database whose sessions are stored under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is the one checked and who is not locked out at `at_s`, the log-in commits `.loggedIn sid at_s` (with the account's kind) for every drawn id no stored session holds (`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if there is one and only `n`'s member and failure rows and the sessions written. Of the sessions: none appears but the new one, and no other account's is closed. While `n` holds fewer than `maxSessions`, the new session is stored and every other is as it was. At the limit the log-in also closes sessions of `n`'s, oldest by start and then id, and which is **not pinned down**: nothing here says the new session is not among them, as it is when `maxSessions = 0` or when `n`'s other sessions all began later (a clock set back) or in the same second under greater ids.
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (rehash : Option Rookery.PasswordHash)
     (m : Lanes.Moment) {db : Rookery.RookeryDb} {mem : Rookery.Member},
@@ -334,7 +334,7 @@ Commands (the top-level write transactions):
               (Rookery.logInTxn config at_s n (Rookery.Checked.right mem.hash rehash))
               (fun res db' ↦
                 ∃ sid,
-                  res = Rookery.LogInResult.loggedIn sid at_s ∧
+                  res = Rookery.LogInResult.loggedIn sid at_s mem.kind ∧
                     db.sessions.get sid = none ∧
                       (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType)
                           (r : Rookery.RookeryDb.sessionsCodec.RowType),
@@ -379,7 +379,7 @@ Commands (the top-level write transactions):
                   db)
         m db
   ```
-- `Rookery.newToken_commits`: **A new API token for a member with an open session commits:** the token returned is the stored one plus one, the member's row holds it, and only that row and the session's time of last use change.
+- `Rookery.newToken_commits`: **A new API token for a bot with an open session commits:** the token returned is the next generation, the stored one plus one or `1` when it has none, the bot's row holds it, and only that row and the session's time of last use change.
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (m : Lanes.Moment)
     {db : Rookery.RookeryDb} {mem : Rookery.Member},
@@ -402,6 +402,22 @@ Commands (the top-level write transactions):
                             sessions := db.sessions } =
                           db)
               m db
+  ```
+- `Rookery.newToken_person`: **A person's account takes no API token:** under an open session, the request is answered `.notBot`, and nothing but the session's time of last use changes.
+  ```lean
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Int64) (m : Lanes.Moment)
+    {db : Rookery.RookeryDb} {mem : Rookery.Member},
+    Rookery.SessionOpen config at_s n sid db →
+      db.members.get n = some mem →
+        mem.kind = Rookery.Kind.person →
+          Lanes.Db.DbM.wpTotal (Rookery.newTokenTxn config at_s n sid)
+            (fun reply db' ↦
+              reply = Rookery.Under.open Rookery.TokenReply.notBot ∧
+                { members := db'.members, posts := db'.posts, follows := db'.follows,
+                    windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
+                    sessions := db.sessions } =
+                  db)
+            m db
   ```
 - `Rookery.webAct_post_commits`: **A signed-in member's post under the rate limit is stored under their account.** On any database where `n` has an open session and a window that takes one more post (`Window.step` counts it in `w`), the action commits `.posted id` for every drawn id none of `n`'s posts holds (`DbM.wpTotalFresh`), with the post under `(n, id)` and the window `w`; only those two rows and the session's time of last use change.
   ```lean
@@ -698,7 +714,7 @@ Commands (the top-level write transactions):
                           (lb₂.db Empty Empty)) →
                   (lb₁.send req).snd = (lb₂.send req).snd
   ```
-- `Rookery.Web.api_profile_confidential`: **Read confidentiality on `GET /api/u/<slug>` (`Rookery.Web.api_profile_confidential`).** As `profile_confidential`, for the JSON API: if the two databases agree on whether `slug` has an account and on `slug`'s posts, `Loopback.send` answers alike, whatever else differs, every `members` row included.
+- `Rookery.Web.api_profile_confidential`: **Read confidentiality on `GET /api/u/<name>` (`Rookery.Web.api_profile_confidential`).** As `profile_confidential`, for the JSON API: if the two databases agree on whether `whom` has an account and on `whom`'s posts, `Loopback.send` answers alike, whatever else differs, every `members` row included.
   ```lean
   ∀ (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -724,7 +740,7 @@ Commands (the top-level write transactions):
                       (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == whom) →
                     (lb₁.send req).snd = (lb₂.send req).snd
   ```
-- `Rookery.Web.browser_session_open`: **A session logged out lets no one in (`Rookery.Web.browser_session_open`).** Whoever the browser's scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out, closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those that only show more to one (`GET /u/<slug>`, `GET /login`).
+- `Rookery.Web.browser_session_open`: **A session logged out lets no one in (`Rookery.Web.browser_session_open`).** Whoever the browser's scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out, closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those that only show more to one (`GET /u/<name>`, `GET /login`).
   ```lean
   ∀ (s : Rookery.Web.Settings)
     {lb : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd}

@@ -67,10 +67,12 @@ theorem Name.slug_of_ofSlug? (s : Http.Slug) (n : Name) (h : Name.ofSlug? s = so
 /-- The most characters a post has. -/
 def Body.max : Nat := 280
 
-/-- A post's text: one to `Body.max` characters, none of them a control character but a line
-break (below U+0020, or U+007F). A NUL byte, which PostgreSQL's text refuses, is one of those. -/
+/-- A post's text: one to `Body.max` characters, none of them a control character (below U+0020,
+or U+007F) but a tab or a line break, `\n` or the `\r\n` a browser's text box sends. A NUL byte,
+which PostgreSQL's text refuses, is one of those. -/
 def Body.valid (s : String) : Bool :=
-  0 < s.length && s.length ≤ Body.max && s.toList.all fun c => c == '\n' || (0x20 ≤ c.toNat && c.toNat != 0x7f)
+  0 < s.length && s.length ≤ Body.max && s.toList.all fun c =>
+    c == '\n' || c == '\r' || c == '\t' || (0x20 ≤ c.toNat && c.toNat != 0x7f)
 
 /-- A post's text, as the posts table holds it. -/
 abbrev Body := { s : String // Body.valid s }
@@ -106,7 +108,7 @@ abbrev PostId := { n : Int64 // 0 ≤ n }
 lanes_data inductive Kind where
   | person
   | bot
-  deriving DecidableEq, Repr, Hashable, Scalar, TagName
+  deriving DecidableEq, Repr, Hashable, Scalar, TagName, ToJson, FromJson
 
 /-! ## Tables and schema -/
 

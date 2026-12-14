@@ -45,8 +45,11 @@ is unset, so one key is enough. These are rookery's own:
 
 The secrets are text, not a file, and the port is the only argument: one after it is refused.
 
-A bot, once its owner has signed it up and pressed "New token" on its page. Each change has its
-own body: `{seq, text}` to post, `{seq, id}` to delete, `{seq, name}` to follow or unfollow.
+A bot is an account signed up as one ("This account is a bot"); once its owner has logged in
+as it and pressed "New token" on its home page, it posts with that token. A person's account has
+no token. Each change has its own body: `{seq, text}` to post, `{seq, id}` to delete,
+`{seq, name}` to follow or unfollow. A post's text is 1 to 280 characters, with no control
+characters but tabs and line breaks.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -57,7 +60,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/timeline
 A change is answered with its reply as JSON (`ActReply`): `201` and `{"posted":{"post":5}}` for a
 post, `200` and `"deleted"`, `"followed"` or `"unfollowed"`; one not done is answered with its
 status and `{"error": "…", "status": …}` (`429` at the rate limit, `404` for no such post or account, `422` past
-the follow limit). A read answers a page of posts and where the next starts (`FeedPage`).
+the follow limit or for a follow of one's own account). A read answers a page of posts and where the next starts (`FeedPage`).
 
 `seq` is a number the bot increases with each change it asks for (a clock in milliseconds will
 do); the same change with the same `seq` again is answered as the first time and changes
@@ -106,7 +109,7 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | `Valid` in every database the store holds running `writes` as SQL (`App.Writes.always`) | `valid_always` |
 | Each member row the sign-up handler `Web.signUp` adds or changes holds the Argon2id encoding of the request's password, under any salt; so does a hash the check says to store again (not proved through the router's guard) | `signUp_stores_hash`, `check_stored` |
 | A log-in that commits read the hash its password was checked against, and the log-in route commits only where the hash it read is still stored | `logIn_against`, `logInAgainst_current` |
-| Each command commits (`DbM.wpTotal`: for every clock and drawn id) under stated preconditions, with its result and the rows it writes, and no other table changed: a sign-up for a free name with room for it; logging out of, and a new API token under, an open session of the account's | `signUp_commits`, `logOut_commits`, `newToken_commits` |
+| Each command commits (`DbM.wpTotal`: for every clock and drawn id) under stated preconditions, with its result and the rows it writes, and no other table changed: a sign-up for a free name with room for it; logging out of, and a new API token under, an open session of the account's, which a person's account is refused (`.notBot`) | `signUp_commits`, `logOut_commits`, `newToken_commits`, `newToken_person` |
 | Under an open session, `webActTxn` stores a follow (another member, not yet followed, under the limit) and removes a post or a follow | `webAct_follow_commits`, `webAct_delete_commits`, `webAct_unfollow_commits` |
 | With the account's token and a `seq` above its last, not yet recorded, `apiTxn` commits the same three actions, moves `lastSeq` to `seq`, and records the reply under `keyOf n seq` | `api_follow_commits`, `api_delete_commits`, `api_unfollow_commits` |
 | On any database with `sessions` keyed, a right password at an unlocked account commits `.loggedIn` for every drawn id no stored session holds (`DbM.wpTotalFresh`), with any rehash written, no session appearing but the new one and no other account's closed; the new session is proved stored only while the account holds fewer than `maxSessions`, and which sessions the log-in closes at the limit is not pinned down | `logIn_commits` |
@@ -117,11 +120,11 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 | A request whose path a route serves, but by none of its method, is answered `405` at once, without a query or a transaction | `router_405_on_wrong_method` |
 | A browser form of a mutating method that is not of the page's origin (`Request.sameOrigin`), or whose cookie names a session and whose form token is not that session's (`Auth.checkForm`) or is missing, is answered before the database or the password work, on every route but `/api` | `router_enforces_csrf` |
 | Each `/api` endpoint, run as the bot its scheme lets in, issues every command as that bot (`RouteM.CommandsHold`), never one named in its body; and whoever the scheme lets in is the member the token names, while the token is that member's current one, so a replaced token lets no bot in on any route | `api_commands_as_caller`, `api_admits_token_member` |
-| `GET /u/<slug>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on whether `slug` has an account, on `slug`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `slug` — even when `commits`, every `members` row but whether `slug`'s is there (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
-| `GET /api/u/<slug>` read confidentiality, as for `GET /u/<slug>`: the same `Http.Response` across two states agreeing on whether `slug` has an account and on `slug`'s posts (the anonymous route reads no credential) | `api_profile_confidential` |
+| `GET /u/<name>` read confidentiality (`Http.Loopback.send`): across any two `Http.Loopback` states whose databases agree on whether `name` has an account, on `name`'s posts and, for the member and session the request's cookie names, on that session's row and whether the member follows `name` — even when `commits`, every `members` row but whether `name`'s is there (hashes, tokens and API counters included), other sessions, `failures`, `apiKeys`, `windows`, every other follow row and other accounts' `posts` differ, and whose stores may fail or not answer a read by one rule of the moment, the query and its outcome (`Loopback.FaultsBy`) — `Http.Loopback.send` produces the exact same `Http.Response` | `profile_confidential` |
+| `GET /api/u/<name>` read confidentiality, as for `GET /u/<name>`: the same `Http.Response` across two states agreeing on whether `name` has an account and on `name`'s posts (the anonymous route reads no credential) | `api_profile_confidential` |
 | The home timeline's query (`watchTimelineQuery`, which `GET /` reads live) answers alike on two databases that agree on the reader's session row, follow rows, and the posts of the reader and of the accounts followed (`SameTimeline`, compared in stored order), whatever every other account's rows hold; `GET /api/timeline` answers the same `Http.Response` across two states that agree on that, for the member the token names, and on that member's row, the stores faulting by one rule. The live page is not covered at the route, as `Loopback.read_confidential` covers reads that are not live | `timeline_confidential`, `api_timeline_confidential` |
 | A member's home page, run in `Http.Loopback` on any database, is `HomePage` of exactly the posts `watchTimelineQuery` reads, live on the request's own route, with the older-posts link of `olderCursor` | `home_shows` |
-| Whoever the browser's sessions let in, on any route, is the member and session the cookie names, and that session's row is stored, the member's, and live when the request arrived: a session logged out lets no kept cookie in, on `GET /u/<slug>` and `GET /login` as on the routes that need a log-in. Its live streams are ended and a new subscription refused (`Web.liveSessionQuery` as the router's `liveCheckSession`; tested, not proved). A store that fails the session read answers a page that needs no log-in as to no one | `browser_session_open` |
+| Whoever the browser's sessions let in, on any route, is the member and session the cookie names, and that session's row is stored, the member's, and live when the request arrived: a session logged out lets no kept cookie in, on `GET /u/<name>` and `GET /login` as on the routes that need a log-in. Its live streams are ended and a new subscription refused (`Web.liveSessionQuery` as the router's `liveCheckSession`; tested, not proved). A store that fails the session read answers a page that needs no log-in as to no one | `browser_session_open` |
 
 ## What is checked
 

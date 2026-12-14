@@ -194,7 +194,8 @@ private theorem sessions_after_open {n : String} {sid : Int64} {row : Auth.Rows.
 
 /-- **A right password at an unlocked account logs in.** On any database whose sessions are stored
 under their own ids (`SessionsKeyed`, part of `Valid`), for a member whose stored hash is the one
-checked and who is not locked out at `at_s`, the log-in commits `.loggedIn sid at_s` for every drawn
+checked and who is not locked out at `at_s`, the log-in commits `.loggedIn sid at_s` (with the
+account's kind) for every drawn
 id no stored session holds (`DbM.wpTotalFresh`), with the member's hash replaced by `rehash` if
 there is one and only `n`'s member and failure rows and the sessions written. Of the sessions: none
 appears but the new one, and no other account's is closed. While `n` holds fewer than
@@ -208,7 +209,7 @@ theorem logIn_commits (at_s : Int64) (n : Name) (rehash : Option PasswordHash) (
     (hkeyed : SessionsKeyed db) :
     (logInTxn config at_s n (.right mem.hash rehash)).wpTotalFresh (fun id d => d.sessions.get id = none)
       (fun res db' =>
-        ∃ sid, res = .loggedIn sid at_s ∧
+        ∃ sid, res = .loggedIn sid at_s mem.kind ∧
           db.sessions.get sid = none ∧
           (∀ k r, db'.sessions.get k = some r → db.sessions.get k = some r ∨
             (k = sid ∧ r = { id := sid, user := n.val, started_s := at_s, used_s := at_s })) ∧

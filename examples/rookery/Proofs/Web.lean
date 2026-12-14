@@ -260,7 +260,7 @@ browser's scheme lets in on any route, by a store that may fail or not answer a 
 (`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time
 the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out,
 closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those
-that only show more to one (`GET /u/<slug>`, `GET /login`). -/
+that only show more to one (`GET /u/<name>`, `GET /login`). -/
 theorem browser_session_open (s : Web.Settings)
     {lb : Loopback RookeryDb RookeryError Cmd} {rule : Loopback.FaultRule RookeryDb RookeryError}
     (faults : lb.FaultsBy rule) (req : Http.Request) {me : AuthenticatedAs Web.BrowserUser}
@@ -332,15 +332,15 @@ private theorem followsQuery_runQuery_congr (viewer : Option Name) (n : Name) (m
     exact DbM.bind_runQuery_congr (TableRef.get_congr RookeryDb.followsRef (v, n) m (h v rfl))
       fun _ _ => rfl
 
-/-- **Per-route read confidentiality on `GET /u/<slug>` (`Rookery.Web.profile_confidential`).**
+/-- **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`,
 `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule
 (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash,
 token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts,
-every other session, and every follow row but the viewer's of `slug` differ arbitrarily — if
-`lb₁.db` and `lb₂.db` agree on whether `slug` has an account (`members.contains`, the one thing of
-its row a profile reads), on `slug`'s posts and, for the member and session the request's cookie
-names (`AuthScheme.extract`), on that session's row and whether the member follows `slug`,
+every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if
+`lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of
+its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie
+names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`,
 `Loopback.send` produces the exact same `Http.Response`. -/
 theorem profile_confidential (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)
@@ -491,9 +491,9 @@ theorem api_timeline_confidential (s : Web.Settings)
     rw [DbM.runQuery_mapError, DbM.runQuery_mapError,
       timelineQuery_runQuery_congr s.config _ cursor? _ (hsee raw hraw).2]
 
-/-- **Read confidentiality on `GET /api/u/<slug>` (`Rookery.Web.api_profile_confidential`).** As
-`profile_confidential`, for the JSON API: if the two databases agree on whether `slug` has an
-account and on `slug`'s posts, `Loopback.send` answers alike, whatever else differs, every
+/-- **Read confidentiality on `GET /api/u/<name>` (`Rookery.Web.api_profile_confidential`).** As
+`profile_confidential`, for the JSON API: if the two databases agree on whether `whom` has an
+account and on `whom`'s posts, `Loopback.send` answers alike, whatever else differs, every
 `members` row included. -/
 theorem api_profile_confidential (s : Web.Settings)
     (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd)

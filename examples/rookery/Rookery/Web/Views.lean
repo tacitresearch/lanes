@@ -83,6 +83,7 @@ def Avatar (name : String) : Html :=
 structure Viewer where
   csrf : String
   name : Name
+  kind : Kind
 
 /-- What a viewer can do to a post: delete it when it is theirs, else stop following its author. -/
 def PostAction (viewer : Viewer) (q : Post) : Html :=
@@ -139,6 +140,19 @@ def Sidebar (viewer : Option Viewer) : Html :=
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
 
+/-- To a bot's account, the button that makes its API token; a person's account takes none. -/
+def BotToken (viewer : Viewer) : Html :=
+  match viewer.kind with
+  | .person => Html.empty
+  | .bot =>
+    <>
+      <h2>"API token"</h2>
+      <p>"This bot posts with a token. A new one ends every earlier one."</p>
+      <Form route={Routes.token} csrf={.token viewer.csrf}>
+        <button type="submit">"New token"</button>
+      </Form>
+    </>
+
 /-- The home page of `viewer`. Its timeline is a region live on the page itself when `live` is
 given, so a page of older posts (`?before_s=…&before_id=…`) stays that page when it refreshes,
 and `older` links the page after it from inside the region. A refused form (`refused`) is shown
@@ -169,11 +183,7 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
         <button type="submit">"Follow"</button>
         <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
       </Form>
-      <h2>"Bots"</h2>
-      <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <Form route={Routes.token} csrf={.token viewer.csrf}>
-        <button type="submit">"New token"</button>
-      </Form>
+      {BotToken viewer}
     </aside>]
 
 /-- What the button on a profile does for its viewer. -/

@@ -63,10 +63,12 @@ def posting : List (String × Bool) :=
     let after ← fetch (annPage Routes.home () none)
     let long ← fetch (asAnn Routes.post [("body", String.ofList (List.replicate 281 'a'))])
     let control ← fetch (asAnn Routes.post [("body", "a\x00b")])
+    let lines ← fetch (asAnn Routes.post [("body", "line one\r\n\tline two")])
     let db ← peek (·.db)
     return [
       ("loopback: GET / shows a member's timeline in a region live on that page, not kept by a cache",
         home.status == 200 && home.header? "cache-control" == some "no-store"
+          && home.header? "x-content-type-options" == some "nosniff"
           && page home fun p => ((p.byId timelineId).bind (·.attr? "data-lanes-live")) == some "/"),
       ("loopback: the stylesheet is served with an ETag", css.status == 200 && (css.header? "etag").isSome),
       ("loopback: a post goes on to home (303) with its notice",
@@ -79,9 +81,11 @@ def posting : List (String × Bool) :=
       ("loopback: a post with a NUL byte is refused (422), why beside its text",
         control.status == 422
           && (page control fun p =>
-            errorOf p Routes.post == some "A post has no control characters but line breaks.")),
-      ("loopback: of the three posts, the one within the rules is stored",
-        db.posts.rows.map (·.body.val) == ["hello"]) ]
+            errorOf p Routes.post == some "A post has no control characters but tabs and line breaks.")),
+      ("loopback: a post of lines as a browser's text box sends them (CRLF), and a tab, is stored as sent",
+        lines.status == 303),
+      ("loopback: of the four posts, the two within the rules are stored",
+        (db.posts.rows.map (·.body.val)).toArray.qsort (· < ·) == #["hello", "line one\r\n\tline two"]) ]
 
 /-- A page of older posts is a whole page, live on itself, its cursor kept. -/
 def olderPages : List (String × Bool) :=
@@ -181,8 +185,15 @@ def signUpToApi : List (String × Bool) :=
 /-- A person's account takes no API token. -/
 def personToken : List (String × Bool) :=
   let (lb, made) := (mkLoopback seededDb).send (asAnn Routes.token [])
+  let annHome := ((mkLoopback seededDb).send (request Routes.home () none annCookie)).2
+  let bobDb := seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000)
+    (seed (signUpTxn config bob stored .bot) seededDb)
+  let bobHome := ((mkLoopback bobDb).send (request Routes.home () none (some (cookieOf bob 8 (kind := .bot))))).2
   [ ("loopback: a person's account is refused a token (422), and no token is stored",
-      made.status == 422 && (lb.db.members.get ann).any (·.token == none)) ]
+      made.status == 422 && (lb.db.members.get ann).any (·.token == none)),
+    ("loopback: the home page offers a token to a bot's account and not to a person's",
+      (page annHome fun p => (p.byId timelineId).isSome && (p.formFor? Routes.token ()).isNone)
+        && page bobHome fun p => (p.byId timelineId).isSome && (p.formFor? Routes.token ()).isSome) ]
 
 /-- What is refused before the database: a forged or replaced credential, a cross-origin form, a
 form token of another session, a body that is not JSON, a wrong method. -/
@@ -248,6 +259,7 @@ def profiles : List (String × Bool) :=
     let noAccount ← fetch (annPage Routes.profile zed none)
     let noName ← fetch { annPage Routes.profile bob none with path := badPath }
     let apiBob ← fetch (apiCall Routes.profile bob none "")
+    let apiNoAccount ← fetch (apiCall Routes.profile zed none "")
     let followNobody ← fetch (asAnn Routes.follow [("name", "zed")])
     let followSelf ← fetch (asAnn Routes.follow [("name", "ann")])
     return [
@@ -261,7 +273,9 @@ def profiles : List (String × Bool) :=
       ("loopback: a profile no account has is answered 404, its page saying so",
         noAccount.status == 404 && shows noAccount "No such account."),
       ("loopback: a profile path that is no name matches no route (404)", noName.status == 404),
-      ("loopback: the API answers a member's profile (200)", apiBob.status == 200),
+      ("loopback: the API answers a member's profile (200), and one no account has 404 in JSON",
+        apiBob.status == 200 && apiNoAccount.status == 404
+          && apiNoAccount.header? "content-type" == some "application/json"),
       ("loopback: a follow of no account is shown again (422), why beside the name, the name kept",
         followNobody.status == 422 && page followNobody fun p =>
           errorOf p Routes.follow == some "No such account."

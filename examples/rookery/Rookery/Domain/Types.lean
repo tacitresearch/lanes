@@ -66,7 +66,7 @@ def Checked.stored : Checked → Option PasswordHash
 /-- What a log-in answers. -/
 inductive LogInResult where
   /-- A session opened, numbered `session`, at `at_s`. -/
-  | loggedIn (session : Int64) (at_s : Int64)
+  | loggedIn (session : Int64) (at_s : Int64) (kind : Kind)
   | wrong
   /-- Too many wrong passwords in a row: refused until the lock lifts. -/
   | locked

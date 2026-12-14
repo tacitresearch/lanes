@@ -283,9 +283,9 @@ MUTANTS = [
      "      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n.val at_s\n"
      "      return .wrong",
      "      let _ ← Auth.Rows.Failures.failed config.failures RookeryDb.failuresRef n.val at_s\n"
-     "      return .loggedIn (← openSessionTxn config at_s n) at_s"),
+     "      return .loggedIn (← openSessionTxn config at_s n) at_s m.kind"),
     ("rookery logIn: the answer names another session than the one opened", "examples/rookery/Rookery/Domain/Txns.lean",
-     "      return .loggedIn sid at_s", "      return .loggedIn (sid + 1) at_s"),
+     "      return .loggedIn sid at_s m.kind", "      return .loggedIn (sid + 1) at_s m.kind"),
     ("rookery logIn: the new hash is not stored", "examples/rookery/Rookery/Domain/Txns.lean",
      "        RookeryDb.membersRef.replace_ { m with hash }", "        Pure.pure ()"),
     ("rookery logIn: the session is opened for another account", "examples/rookery/Rookery/Domain/Txns.lean",
@@ -310,6 +310,8 @@ MUTANTS = [
      "        RookeryDb.membersRef.replace_ { m with token := some next }\n", ""),
     ("rookery newToken: the answer is the token before", "examples/rookery/Rookery/Domain/Txns.lean",
      "        return .made next", "        return .made (m.token.getD 0)"),
+    ("rookery newToken: a person's account is given a token", "examples/rookery/Rookery/Domain/Txns.lean",
+     "      match m.kind with", "      match Kind.bot with"),
     ("rookery post: a post past the window's limit is taken",
      "examples/rookery/Rookery/Domain/Types.lean",
      "  if config.maxPerWindow.toInt.toNat ≤ c.2 then none",

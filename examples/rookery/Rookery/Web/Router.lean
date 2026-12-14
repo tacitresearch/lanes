@@ -22,7 +22,7 @@ def NameError.message : NameError → String
 def BodyError.message : BodyError → String
   | .empty => "A post is required."
   | .tooLong => s!"A post is at most {Body.max} characters."
-  | .control => "A post has no control characters but line breaks."
+  | .control => "A post has no control characters but tabs and line breaks."
 
 /-- A form's name field, `field`. -/
 def nameField (field : String) : Form.Parser Name :=
@@ -180,7 +180,7 @@ abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser 
 
 /-- Who is looking, by the session that let them in. -/
 def viewer (me : AuthenticatedAs BrowserUser) : Viewer :=
-  { csrf := me.csrfToken, name := me.user.name }
+  { csrf := me.csrfToken, name := me.user.name, kind := me.user.kind }
 
 /-- The form token of a page open to anyone: its session's when one is let in; else, when the
 request carries a session cookie whose session ended or could not be read, the token bound to that
@@ -246,8 +246,8 @@ def signUp (r : BrowserIn Unit Unit .optional) :
 def loggedIn (r : BrowserIn Unit Unit .optional) (name : Name) :
     Except RookeryError LogInResult → HandlerM RookeryDb RookeryError Cmd Http.Response :=
   orAbort (refusedEntry r .logIn) fun
-    | .loggedIn session at_s =>
-      match sessionCookie r.env { session, name } at_s.toInt.toNat with
+    | .loggedIn session at_s kind =>
+      match sessionCookie r.env { session, name, kind } at_s.toInt.toNat with
       | some c => return (Response.redirectFor r.request Routes.home ()).setCookie c
       | none => HandlerM.fail .failed
     | refused => match LogInResult.refusal refused with

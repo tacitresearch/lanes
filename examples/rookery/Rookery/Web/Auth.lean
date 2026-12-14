@@ -72,10 +72,12 @@ end Routes
 
 /-! ## Who a request is: a browser's member and session, or a bot's member and token -/
 
-/-- A member signed in by a session cookie, and the session. -/
+/-- A member signed in by a session cookie, the session, and whether the account is a person's
+or a bot's, which no command changes once it is made. -/
 structure BrowserUser where
   name : Name
   session : Int64
+  kind : Kind
   deriving DecidableEq, Repr
 
 /-- A member signed in by an API token, and the token's generation. -/
@@ -84,10 +86,12 @@ structure BotUser where
   generation : Int64
   deriving DecidableEq, Repr
 
-/-- What a session cookie carries, sealed: the session, and the member it was opened for. -/
+/-- What a session cookie carries, sealed: the session, the member it was opened for, and their
+account's kind. -/
 lanes_data structure SessionClaim where
   session : Int64
   name : Name
+  kind : Kind
   deriving ToJson, FromJson
 
 /-- What an API token carries, sealed: the member, and the generation of their token. -/
@@ -163,8 +167,8 @@ def browserAuth (s : Settings) :
     AuthScheme RookeryDb BrowserUser RookeryError SessionCred where
   verify now_s req :=
     (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>
-      { cred := { user := { name := c.name, session := c.session }, at_s := Int64.ofNat now_s }
-        source := .cookie c.key }
+      let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
+      { cred := { user, at_s := Int64.ofNat now_s }, source := .cookie c.key }
   resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim
   keys := some s.keys
   origin := some s.origin

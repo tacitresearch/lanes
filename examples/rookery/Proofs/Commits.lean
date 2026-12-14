@@ -93,9 +93,9 @@ theorem logOut_commits (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db 
   db_wp
   simp +contextual [hs]
 
-/-- **A new API token for a member with an open session commits:** the token returned is the
-stored one plus one, the member's row holds it, and only that row and the session's time of last
-use change. -/
+/-- **A new API token for a bot with an open session commits:** the token returned is the next
+generation, the stored one plus one or `1` when it has none, the bot's row holds it, and only that
+row and the session's time of last use change. -/
 theorem newToken_commits (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
     {mem : Member} (hopen : SessionOpen config at_s n sid db)
     (hmem : db.members.get n = some mem) (hname : mem.name = n) (hbot : mem.kind = .bot) :
@@ -110,6 +110,16 @@ theorem newToken_commits (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {d
   refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
   db_wp [hmem, hname, hbot]
   simp +contextual [Subtype.ext_iff, hs, hmem, next]
+
+/-- **A person's account takes no API token:** under an open session, the request is answered
+`.notBot`, and nothing but the session's time of last use changes. -/
+theorem newToken_person (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
+    {mem : Member} (hopen : SessionOpen config at_s n sid db)
+    (hmem : db.members.get n = some mem) (hperson : mem.kind = .person) :
+    (newTokenTxn config at_s n sid).wpTotal (fun reply db' =>
+      reply = .open .notBot ∧ { db' with sessions := db.sessions } = db) m db := by
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
+  db_wp [hmem, hperson]
 
 /-- A member under the follow limit who follows another member not yet followed stores that edge. -/
 private theorem followTxn_new (n whom : Name) (m : Moment) {db : RookeryDb} (hne : whom ≠ n)
