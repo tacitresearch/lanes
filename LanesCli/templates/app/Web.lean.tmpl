@@ -27,6 +27,10 @@ end Routes
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
+/-- The element that shows the count: the live region of the page, and where htmx swaps an
+increment's answer. -/
+def countId : Html.Id := .lit "{{name}}"
+
 /-- What a refusal says to the person who clicked. -/
 def {{Name}}Error.message : {{Name}}Error → String
   | .atLimit _ limit => s!"The {{name}} is at its limit ({limit})."
@@ -37,7 +41,7 @@ def {{Name}}View (value : Int64) (refused : Option {{Name}}Error := none) : Html
   <>
     <p class="count">{s!"Count: {value}"}</p>
     {refused.map fun e => <p class="error">{{{Name}}Error.message e}</p>}
-    <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target "#{{name}}"} {Hx.swap .innerHTML}>
+    <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target (.id countId)} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
     </Form>
   </>
@@ -62,7 +66,7 @@ def Page (region : Html) : Html :=
 shows the count it reads. -/
 def home (request : Http.Request) : Http.ReadHandlerM {{Name}}Db {{Name}}Error Http.Response :=
   Http.HandlerM.liveTotal request readCount fun c live =>
-    return .html (Page <Live of={live} id="{{name}}">{{{Name}}View c.value}</Live>).document
+    return .html (Page <Live of={live} id={countId}>{{{Name}}View c.value}</Live>).document
 
 /-- What an increment answers. Done: to htmx, the count it reached (`200`), and to a form posted
 without htmx, a `303` back to the live page, so reloading it does not post again. Refused at the
@@ -75,7 +79,7 @@ def answer (request : Http.Request) : Except {{Name}}Error Count → Http.Respon
   | .error e@(.atLimit count _) =>
     Http.Response.view request regionPage ({{Name}}View count (some e)) 422
 where
-  regionPage (view : Html) : Html := Page <div id="{{name}}">{view}</div>
+  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>
 
 /-- Add one, and answer what happened (`answer`). -/
 def increment (request : Http.Request) : Http.HandlerM {{Name}}Db {{Name}}Error Cmd Http.Response := do

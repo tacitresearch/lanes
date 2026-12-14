@@ -42,14 +42,14 @@ theorem router_405_on_wrong_method (origin : String) (req : Request)
 
 /-- **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on
 any database, the page's handler for any request ends in a response, not a store fault, and its
-body is the page with the view of the count `readCount` reads from it, in the region `#counter`
+body is the page with the view of the count `readCount` reads from it, in the region `countId`
 that watches the request's own route. -/
 theorem home_shows (db : CounterDb) (request : Request) :
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router CounterDb CounterError Db.NoCmd)
       (fun c => nomatch c) db
     ∃ c, readCount.runQuery lb.moment db = .ok c ∧
       (lb.runProgram (HandlerM.run (home request))).2.map (·.body) =
-        .ok (Page <Live of={lb.mint request.target (.ofCount lb.commits) []} id="counter">
+        .ok (Page <Live of={lb.mint request.target (.ofCount lb.commits) []} id={countId}>
           {CounterView c.value}</Live>).document.toUTF8 := by
   intro lb
   cases hc : readCount.runQuery lb.moment db with

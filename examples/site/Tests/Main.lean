@@ -9,7 +9,7 @@ stylesheet, the theme cookie and CSRF), the site served by `App.run` with no sto
 -/
 
 open Lanes Site
-open Lanes.Testing (text shows)
+open Lanes.Testing (text shows page)
 
 /-- The origin the tests' router is configured with and their requests come from. -/
 def testOrigin : String := "http://127.0.0.1"
@@ -28,6 +28,10 @@ def prefsCookie (r : Http.Response) : Option (String × String) :=
 /-- `token` with its last character changed: a cookie the site did not seal. -/
 def tampered (token : String) : String :=
   (token.dropEnd 1).toString ++ (if token.back == 'A' then "B" else "A")
+
+/-- Whether the page `r` is in `theme`. -/
+def inTheme {α : Type} [Testing.Body α] (r : α) (theme : Web.Theme) : Bool :=
+  page r fun p => (p.elements "body").any (·.attr? "data-theme" == some theme.name)
 
 /-- The post the tests read, and a slug no post has. -/
 def lorem : Http.Slug := ⟨"lorem-ipsum", by decide⟩
@@ -57,8 +61,8 @@ def loopbackTests : List (String × Bool) :=
     let homeTampered ← fetch (Web.Routes.home.request () ()
       ((prefsCookie toggled).map fun (h, v) => (h, tampered v)).toList)
     return [ ("site loopback: GET / lists the posts in the light theme with security headers; GET /about answers",
-        homeLight.status == 200 && shows (text homeLight) "data-theme=\"light\""
-          && shows (text homeLight) "href=\"/posts/lorem-ipsum\""
+        homeLight.status == 200 && inTheme homeLight .light
+          && page homeLight (·.elements "a" |>.any (·.attr? "href" == some (Web.Routes.post.link lorem)))
           && homeLight.header? "x-content-type-options" == some "nosniff"
           && about.status == 200 && shows (text about) "About"),
       ("site loopback: GET /posts/<slug> renders the post, and an unknown slug answers 404",
@@ -72,11 +76,11 @@ def loopbackTests : List (String × Bool) :=
       ("site loopback: POST /theme seals the other theme in a cookie and returns to the page its form is on",
         toggled.status == 303 && toggled.header? "location" == some "/posts/lorem-ipsum"
           && (prefsCookie toggled).isSome
-          && homeDark.status == 200 && shows (text homeDark) "data-theme=\"dark\""),
+          && homeDark.status == 200 && inTheme homeDark .dark),
       ("site loopback: a form whose return is off the site returns home",
         offSite.status == 303 && offSite.header? "location" == some "/"),
       ("site loopback: a cookie the site did not seal falls back to the light theme",
-        homeTampered.status == 200 && shows (text homeTampered) "data-theme=\"light\""),
+        homeTampered.status == 200 && inTheme homeTampered .light),
       ("site loopback: a theme whose cookie would pass Auth.box_max bytes, under a key id of 4000 digits, is refused 500 with no cookie",
         let long : Web.Settings := { settings with keys := { current := ⟨10 ^ 4000, testKey⟩ } }
         let (_, refused) := (Http.Loopback.ofUnit (Web.router long)).send (postTheme testOrigin)
@@ -103,9 +107,8 @@ def liveTests : IO (List (String × Bool)) := do
         let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (prefsCookie themed).toList)
         let css ← Http.Client.fetch srv.port Web.stylesheet.request
         let ready ← Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
-        served.set (some (home0.status == 200 && shows (text home0) "data-theme=\"light\""
-          && themed.status == 303 && home1.status == 200
-          && shows (text home1) "data-theme=\"dark\""
+        served.set (some (home0.status == 200 && inTheme home0 .light
+          && themed.status == 303 && home1.status == 200 && inTheme home1 .dark
           && css.status == 200 && ready.status == 200))
         Lanes.block srv.stop } []
   return [("site live: App.run starts on Db.Choice.none with no arguments, and its theme cookie works",
@@ -133,8 +136,8 @@ def exportTests : IO (List (String × Bool)) := do
       let file := (written.find? (·.1.path == ((here.link.splitOn "/").filter (· != "")))).map (·.2)
       let served := (server.send { method := .get, path := (here.link.splitOn "/").filter (· != "") }).2
       file == some (here.response {} .files).body && served.body == (here.response {} .server).body
-        && shows (text served) "action=\"/theme\""
-        && !shows ((file.bind String.fromUTF8?).getD "") "<form"
+        && page served (·.formFor? Web.Routes.theme () |>.isSome)
+        && page ((file.bind String.fromUTF8?).getD "") (·.elements "form" |>.isEmpty)
     return [
       ("site export: --export writes each target, its bytes what exportRouter serves at its path with the status it should",
         code == 0 && files.size == Web.exportTargets.length

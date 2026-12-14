@@ -18,7 +18,7 @@ import Tests.Service
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
-open Lanes.Testing (text shows)
+open Lanes.Testing (text shows page)
 
 def testOrigin : String := "http://127.0.0.1:8080"
 
@@ -35,6 +35,15 @@ def getHome : Http.Request := Web.Routes.home.request () ()
 
 /-- `GET /lines`, the lines after the one `after` names when given. -/
 def getLines (after : Option Int64 := none) : Http.Request := Web.Routes.lines.request () after
+
+/-- The lines a page, or a piece of one, shows, in its order: each line's id and text. -/
+def linesOf (r : Http.Response) (lines : List (Html.Id × String)) : Bool :=
+  page r fun p =>
+    (p.elements "li").map (fun e => (e.attr? "id", e.text)) == lines.map fun (i, t) => (some i.name, t)
+
+/-- Whether a page, or a piece of one, shows the line `line`. -/
+def showsLine (r : Http.Response) (line : String) : Bool :=
+  page r fun p => (p.elements "li").any (·.text == line)
 
 open Http.Loopback (fetch peek) in
 def front : List (String × Bool) :=
@@ -60,37 +69,48 @@ def front : List (String × Bool) :=
     let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
           (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
-        ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
-          home0.status == 200 && shows (text home0) "<ul id=\"lines\" data-lanes-live=\"/\" data-lanes-version="
-            && shows (text home0) "</ul><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+        ("chat: GET / server-renders its lines in a live region on the page itself, loads live.js, and sends default security headers",
+          home0.status == 200
+            && page home0 (fun p =>
+              (p.byId Web.linesId).any (fun ul => ul.tag == "ul"
+                && ul.attr? "data-lanes-live" == some (Web.Routes.home.link ())
+                && (ul.attr? "data-lanes-version").isSome)
+              && (p.elements "script").any (·.attr? "src" == some Http.Live.scriptAsset.url))
             && home0.header? "x-content-type-options" == some "nosniff"
             && lines0.status == 200),
         ("chat: GET /style.css serves the stylesheet the page links, and the page loads the htmx it serves",
-          css.status == 200 && shows (text home0) "href=\"/style.css\"" && shows (text css) "#lines"
-            && htmxJs.status == 200 && shows (text home0) "src=\"/_lanes/htmx.js\""
-            && shows (text home0) "hx-post=\"/say\""),
+          css.status == 200 && shows (text css) "#lines" && htmxJs.status == 200
+            && page home0 (fun p =>
+              (p.elements "link").any (·.attr? "href" == some Web.stylesheet.url)
+                && (p.elements "script").any (·.attr? "src" == some Hx.script.url)
+                && (p.formFor? Web.Routes.say ()).any (·.has (Hx.request Web.Routes.say ()))
+                && p.missingTargets.isEmpty)),
         ("chat: POST /say from a form redirects (303), from htmx sends HX-Redirect, with immediate read-your-writes",
           formOk.status == 303 && formOk.header? "location" == some "/"
-            && shows (text afterForm) "<li id=\"line-1\">hi</li>"
-            && htmxOk.status == 200 && htmxOk.header? "hx-redirect" == some "/"
-            && shows (text afterHtmx) "<li id=\"line-1\">hi</li><li id=\"line-2\">hello</li>"),
+            && linesOf afterForm [(Web.lineId 1, "hi")]
+            && htmxOk.status == 200 && htmxOk.header? "hx-redirect" == some (Web.Routes.home.link ())
+            && linesOf afterHtmx [(Web.lineId 1, "hi"), (Web.lineId 2, "hello")]),
         ("chat: GET /lines?after=<cursor> returns keyset-paginated lines strictly after cursor",
-          cursorPage.status == 200 && text cursorPage == "<li id=\"line-2\">hello</li>"),
+          cursorPage.status == 200 && linesOf cursorPage [(Web.lineId 2, "hello")]),
         ("chat: a refused line answers the form 422 with the error beside the field, alone to htmx and on the page otherwise",
-          emptyBad.status == 422 && shows (text emptyBad) "<form" && !shows (text emptyBad) "<html"
-            && shows (text emptyBad) "a line must not be empty"
-            && missingFormField.status == 422 && shows (text missingFormField) "<html"
-            && shows (text missingFormField) "a line must not be empty"
+          emptyBad.status == 422 && shows (text emptyBad) "a line must not be empty"
+            && page emptyBad (fun p => (p.byId Web.sayId).isSome && (p.elements "html").isEmpty)
+            && missingFormField.status == 422 && shows (text missingFormField) "a line must not be empty"
+            && page missingFormField (fun p =>
+              (p.elements "html").length == 1 && (p.byId Web.linesId).isSome && p.missingTargets.isEmpty)
             && longBad.status == 422 && shows (text longBad) s!"a line is at most {line_max} bytes"
             && multiBad.status == 422 && shows (text multiBad) "a line must be on one line"),
         ("chat: a refused text with a line break is not given back in the field, which would drop it",
-          shows (text multiBad) "value=\"\"" && !shows (text multiBad) "a\nb"),
+          page multiBad (·.byId Web.fieldId |>.any (·.attr? "value" == some ""))
+            && !shows (text multiBad) "a\nb"),
         ("chat: a line refused to htmx reads nothing: it is answered 422 with its error while the store fails reads",
           htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
         ("chat: a cross-origin POST is 403 and an unknown path 404",
           noOrigin.status == 403 && missing.status == 404),
         ("chat: LinesView renders keyed <li> items and escapes HTML",
-          rendered == "<li id=\"line-1\">a</li><li id=\"line-2\">&lt;b&gt;</li>") ]
+          page rendered (fun p => (p.elements "li").map (fun e => (e.attr? "id", e.text))
+            == [(some (Web.lineId 1).name, "a"), (some (Web.lineId 2).name, "<b>")])
+            && !shows rendered "<b>") ]
 
 def key : Auth.Signer := ⟨0, Hmac.Key.of "the chat's tests key, thirty-two bytes or more of it".toUTF8⟩
 
@@ -134,7 +154,7 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
         said.set true
         discard <| say a s)
   let told := events.any (·.event == some "changed")
-  let shown := shows (text (← Http.Client.fetch b getHome)) s
+  let shown := showsLine (← Http.Client.fetch b getHome) s
   return (told, shown)
 
 def servedInMemory : IO (List (String × Bool)) := do
@@ -147,16 +167,15 @@ def servedInMemory : IO (List (String × Bool)) := do
   IO.sleep 100
   let home0 ← Http.Client.fetch port getHome
   let hydrated := (home0.header? Http.Live.tokenHeader).isSome
-    && shows (text home0) "data-lanes-token=\""
+    && page home0 (·.byId Web.linesId |>.any (·.attr? "data-lanes-token" |>.isSome))
   let refused ← Http.Client.fetch port (formPost [])
   let refusedStill := refused.status == 422 && (refused.header? Http.Live.tokenHeader).isNone
-    && shows (text refused) "<ul id=\"lines\">" && !shows (text refused) "data-lanes-live"
+    && page refused (·.byId Web.linesId |>.any (·.attr? "data-lanes-live" |>.isNone))
   let r ← say port "hi"
   let linesNow ← Http.Client.fetch port getLines
-  let firstId :=
-    match (text linesNow).splitOn "id=\"line-" with
-    | _ :: rest :: _ => (rest.splitOn "\"").headD ""
-    | _ => ""
+  let firstId := (Testing.Html.parse (text linesNow)).bind fun p =>
+    (p.elements "li").head?.bind (·.attr? "id") |>.bind (·.dropPrefix? "line-") |>.map (·.toString)
+  let firstId := firstId.getD ""
   let home1 ← Http.Client.fetch port getHome
   let (told, shown) ← tellsAcross port port "again"
   let afterFirst ← Http.Client.fetch port (getLines (firstId.toInt?.map Int64.ofInt))
@@ -166,11 +185,11 @@ def servedInMemory : IO (List (String × Bool)) := do
     ("chat: GET / hydrates the live watch token on initial SSR", hydrated),
     ("chat: a refused line's page, to a browser without htmx, which runs no script, shows the lines and is not live", refusedStill),
     ("chat: a line said over HTTP is immediately visible on /lines and /",
-      r.status == 303 && shows (text linesNow) ">hi</li>" && shows (text home1) ">hi</li>"),
+      r.status == 303 && showsLine linesNow "hi" && showsLine home1 "hi"),
     ("chat: a line said is told on the page's live route, which then shows it", told && shown),
     ("chat: GET /lines?after=<cursor> returns lines strictly after the first id over HTTP",
       !firstId.isEmpty && afterFirst.status == 200
-        && shows (text afterFirst) ">again</li>" && !shows (text afterFirst) ">hi</li>")]
+        && showsLine afterFirst "again" && page afterFirst (·.elements "li" |>.all (·.text != "hi")))]
 
 def onSqlite : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir
@@ -203,7 +222,7 @@ def onSqlite : IO (List (String × Bool)) := do
     return [
       ("chat: served on SQLite via Migration.sqliteFiles pushes live updates and persists across restart",
         ps2.isEmpty && r.status == 303 && told && shown
-          && shows (text kept) ">hi-sqlite</li>" && shows (text kept) ">live-sqlite</li>")]
+          && showsLine kept "hi-sqlite" && showsLine kept "live-sqlite")]
   catch e =>
     cleanup
     throw e

@@ -14,7 +14,7 @@ query, when `LANES_POSTGRES` is set), then the model check and the counterexampl
 -/
 
 open Lanes Counter Counter.ServiceTests Std.Async
-open Lanes.Testing (text shows)
+open Lanes.Testing (text shows page)
 
 /-- The shared live key of the servers that share live queries. -/
 def sharedLiveKey : ByteArray := "counter-shared-live-key-thirty-two-bytes!".toUTF8
@@ -76,31 +76,39 @@ def loopback : List (String × Bool) :=
     let after ← fetch { getHome with query := [("tab", "2")] }
     let htmx ← fetch Hx.script.request
     let missing ← fetch getMissing
-    return [ ("counter: GET / renders Count: 0 in a live region on the page itself, the script after it, and default security headers",
-        home.status == 200 && shows (text home) "Count: 0"
-          && shows (text home) "<div id=\"counter\" data-lanes-live=\"/\" data-lanes-version="
-          && shows (text home) "</div><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+    return [ ("counter: GET / renders Count: 0 in a live region on the page itself, its script, and default security headers",
+        home.status == 200
+          && page home (fun p =>
+            (p.byId Web.countId).any (fun region =>
+              region.attr? "data-lanes-live" == some (Web.Routes.home.link ())
+                && (region.attr? "data-lanes-version").isSome && shows region.text "Count: 0")
+              && (p.elements "script").any (·.attr? "src" == some Http.Live.scriptAsset.url))
           && home.header? "x-content-type-options" == some "nosniff"
           && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
       ("counter: cross-site or originless POST /increment is refused with 403",
         crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
       ("counter: DELETE /increment returns 405 with Allow header",
         wrongMethod.status == 405 && (wrongMethod.header? "allow").isSome),
-      ("counter: the page's form posts to /increment, by htmx where it loads, and the page loads the htmx it serves",
-        shows (text home) ("<form method=\"post\" action=\"/increment\" hx-post=\"/increment\" "
-            ++ "hx-target=\"#counter\" hx-swap=\"innerHTML\">")
-          && shows (text home) "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
+      ("counter: the page's form posts to /increment, by htmx where it loads into an element the page has, and the page loads the htmx it serves",
+        page home (fun p =>
+            (p.formFor? Web.Routes.increment ()).any (·.has (Hx.request Web.Routes.increment ()
+              ++ Hx.target (.id Web.countId) ++ Hx.swap .innerHTML))
+              && p.missingTargets.isEmpty
+              && (p.elements "script").any (·.attr? "src" == some Hx.script.url))
           && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
       ("counter: POST /increment renders the htmx fragment, and sends a form post back to the page (303)",
-        r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
+        r1.status == 200 && shows (text r1) "Count: 1" && page r1 (·.elements "html" |>.isEmpty)
           && r2.status == 303 && r2.header? "location" == some "/"
           && r2.header? "vary" == some "HX-Request" && shows (text afterForm) "Count: 2"),
       ("counter: third increment aborts cleanly with 422, the page saying why, and the page, its query string kept in its live region, stays at 2",
-        r3.status == 422 && shows (text r3) "at its limit (2)" && shows (text r3) "<!DOCTYPE html>"
+        r3.status == 422
+          && page r3 (fun p => (p.elements "html").length == 1 && p.missingTargets.isEmpty
+            && (p.byId Web.countId).any (shows ·.text "at its limit (2)"))
           && after.status == 200 && shows (text after) "Count: 2"
-          && shows (text after) "data-lanes-live=\"/?tab=2\""
+          && page after (·.byId Web.countId |>.any
+            (·.attr? "data-lanes-live" == some s!"{Web.Routes.home.link ()}?tab=2"))
           && htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit (2)"
-          && !shows (text htmxAtLimit) "<!DOCTYPE html>"),
+          && page htmxAtLimit (·.elements "html" |>.isEmpty)),
       ("counter: unknown route returns 404", missing.status == 404) ]
 
 /-! ## `Loopback` and the server answer alike -/
@@ -199,9 +207,10 @@ def inMemory : IO (List (String × Bool)) := do
       (r1.map (·.status)) == some 200 && r2.status == 303 && r3.status == 422
         && shows (text counted) "Count: 2"),
     ("counter: the live region survives the htmx innerHTML swap and pushes to a second tab",
-      shows (text tab1Home) "id=\"counter\"" && shows (text tab1Home) "data-lanes-live="
-        && shows (text tab1Home) "hx-swap=\"innerHTML\""
-        && (r1.map fun r => shows (text r) "Count: 1" && !shows (text r) "id=\"counter\"") == some true
+      page tab1Home (fun p =>
+          (p.byId Web.countId).any (·.attr? "data-lanes-live" |>.isSome)
+            && (p.formFor? Web.Routes.increment ()).any (·.has (Hx.swap .innerHTML)))
+        && (r1.map fun r => shows (text r) "Count: 1" && page r (·.byId Web.countId |>.isNone)) == some true
         && tab2Events.any (·.event == some "changed")),
     ("counter: memory /metrics counts store calls",
       shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"

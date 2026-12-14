@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Web.Html.BasicSound
 import Lanes.Web.Html.Sanitize
 import Lanes.Web.Http.RouteSound
+import Lanes.Testing.Html
 
 /-! Tests of HTML templates, rendering and HTTP request decoding. -/
 
@@ -22,8 +23,10 @@ def Row (label : String) (count : Nat) : Html :=
 def Card (title : String) (children : List Html) : Html :=
   <section class="card"><h2>{title}</h2>{children}</section>
 
+def cartId : Html.Id := .lit "cart"
+
 def cart (items : List (String × Nat)) : Html :=
-  <div id="cart">
+  <div id={cartId}>
     <Card title="Your cart">
       <ul>{items.map fun (label, count) => <Row label={label} count={count}/>}</ul>
     </Card>
@@ -57,6 +60,29 @@ def PosQty.parse (s : String) : Except String PosQty :=
 /-- error: invalid HTML tag name <Foo.bar>: dotted names are only allowed for uppercase components -/
 #guard_msgs in
 example : Html := <Foo.bar/>
+
+/-- error: an element id is an `Html.Id`, declared once and used by name: `def counterId : Html.Id := .lit "counter"`, then `id={counterId}` -/
+#guard_msgs in
+example : Html := <div id="counter"/>
+
+/-- error: an element id is an `Html.Id`, declared once and used by name: `def counterId : Html.Id := .lit "counter"`, then `id={counterId}` -/
+#guard_msgs in
+example : Html := <Form route={checkoutRoute} csrf={.originOnly} id="counter"/>
+
+/-- error: attribute `hx-target` is blocked in templates so the element it names stays typed; use `{Hx.target (.id someId)}` instead -/
+#guard_msgs in
+example : Html := <form hx-target="#out"/>
+
+/-- error: attribute `data-hx-indicator` is blocked in templates so the element it names stays typed; use `{Hx.indicator someId}` instead -/
+#guard_msgs in
+example : Html := <form data-hx-indicator="#spin"/>
+
+/-- A tag name `closest` takes is checked when it is compiled. -/
+example : ¬ Hx.Target.isTag "" ∧ ¬ Hx.Target.isTag "tr.row" ∧ Hx.Target.isTag "my-row2" := by decide
+
+/-- An id is a letter, then letters, digits, `-` and `_`: what `#id` selects as written. -/
+example : Html.Id.isName "line-2_b" ∧ ¬ Html.Id.isName "" ∧ ¬ Html.Id.isName "2b"
+    ∧ ¬ Html.Id.isName "a b" ∧ ¬ Html.Id.isName "a.b" ∧ ¬ Html.Id.isName "a#b" := by decide
 
 /-- error: <br> is a void element and cannot have children -/
 #guard_msgs in
@@ -164,6 +190,55 @@ def tests : List (String × Bool) :=
         "<div id=\"cart\"><section class=\"card\"><h2>Your cart</h2>"
           ++ "<ul><li class=\"row\" data-count=\"2\">apple</li></ul></section>"
           ++ "<button hx-post=\"/checkout\">Checkout</button><br></div>"),
+    ("html: an id renders on a tag, on a form and on a live region, and indexes a list by key",
+      let say : Html.Id := .lit "say"
+      (<p id={say} aria-controls={say}/> : Html).render == "<p id=\"say\" aria-controls=\"say\"></p>"
+        && (<Form route={checkoutRoute} csrf={.originOnly} id={say}/>).render.startsWith
+          "<form id=\"say\" method=\"post\""
+        && (say.index 3).name == "say-3" && (say.index (-3)).name == "say--3"
+        && (<p id={some say}/> : Html).render == "<p id=\"say\"></p>"
+        && (<p id={(none : Option Html.Id)}/> : Html).render == "<p></p>"),
+    ("htmx: a target is an element's id, the element itself, the nearest of a tag, or a CSS selector",
+      (Hx.target (.id (.lit "out"))).map (·.value) == [some "#out"]
+        && (Hx.target .this).map (·.value) == [some "this"]
+        && (Hx.target (.closest "tr")).map (·.value) == [some "closest tr"]
+        && (Hx.target (.css "#a .b")).map (·.value) == [some "#a .b"]),
+    ("testing: a page is read by element, whatever the order of attributes and the space between tags",
+      let page := "<!DOCTYPE html><main>\n  <div class=\"c\" id=\"cart\">  <b>one</b> two</div><br>"
+        ++ "<form action=\"/checkout\" method=\"post\" hx-target=\"#cart\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+        ++ "<form method=\"post\" hx-post=\"/checkout\" action=\"/checkout\"></form></main>"
+      Testing.page page fun p =>
+        ((p.byId cartId).map (·.text)) == some "  one two"
+          && ((p.byId cartId).bind (·.attr? "class")) == some "c"
+          && (p.elements "FORM").length == 2 && (p.elements "br").length == 1
+          && ((p.formFor? checkoutRoute ()).any (·.has (Hx.request checkoutRoute ())))
+          && ((p.formFor? (Http.Route.delete (.seg "checkout") : Http.Route Unit) ()).any
+            (·.has (Hx.target (.id cartId))))
+          && p.missingTargets.isEmpty
+          && !((p.byId cartId).any (·.has [⟨"onclick", some "x"⟩]))
+          && !((p.byId cartId).any (·.has [⟨"class", some "c"⟩, ⟨"onclick", some "x"⟩]))),
+    ("testing: a page that does not lex or nest is no page, and checks on it fail, a check of absence too",
+      !Testing.page "<p>a & b</p>" (fun _ => true)
+        && !Testing.page "<p><b>x</p></b>" (fun _ => true)
+        && !Testing.page "<p>open" (fun p => (p.byId cartId).isNone)
+        && !Testing.page "</p>" (fun _ => true)
+        && Testing.page "" (fun p => p.nodes.isEmpty)),
+    ("testing: an hx-target id the page has no element of is missing; other targets are not read",
+      Testing.page "<form hx-target=\"#gone\" hx-indicator=\"#spin\"></form><b id=\"spin\"></b><a hx-target=\"closest tr\"></a>"
+        (fun p => p.missingTargets == ["#gone"])
+        && Testing.page "<b id=\"cart\"></b><a hx-target=\"#cart>.items\"></a>" (·.missingTargets.isEmpty)
+        && Testing.page "<a data-hx-target=\"#gone\"></a>" (·.missingTargets == ["#gone"])
+        && Testing.page "<a hx-target=\"#a\" hx-target=\"#b\"></a>"
+          (·.elements "a" |>.all fun a => a.has (Hx.target (.id (.lit "a"))) && !a.has (Hx.target (.id (.lit "b"))))
+        && Testing.page "<form method=\"post\" action=\"/checkout\"><input name=\"m\" value=\"DELETE\"></form>"
+          (fun p => (p.formFor? (Http.Route.delete (.seg "checkout") : Http.Route Unit) () "m").isSome
+            && (p.formFor? checkoutRoute () "m").isNone)),
+    ("testing: a page Lanes renders is read back as it was written",
+      let page : Html := <div id={cartId}><Form route={checkoutRoute} csrf={.token "t"} htmx {Hx.target (.id cartId)}><button>"Go"</button></Form></div>
+      Testing.page page.render fun p =>
+        (p.formFor? checkoutRoute ()).any (fun f => f.has (Hx.target (.id cartId)) && f.text == "Go")
+          && p.missingTargets.isEmpty
+          && ((p.byId cartId).map (·.tag)) == some "div"),
     ("html: a true boolean attribute is a bare name",
       (cart []).render.contains "<button hx-post=\"/checkout\" disabled>"),
     ("html: text is escaped",
@@ -207,7 +282,7 @@ def tests : List (String × Bool) :=
         == "<a class=\"btn wide\"></a>"),
     ("htmx: the attribute name and the URL both come from the route",
       let transfer : Http.Route Nat := .post ("transfer" /> .nat)
-      (<form {Hx.request transfer 7} {Hx.target "#result"} {Hx.swap .outerHTML}/>).render
+      (<form {Hx.request transfer 7} {Hx.target (.id (.lit "result"))} {Hx.swap .outerHTML}/>).render
         == "<form hx-post=\"/transfer/7\" hx-target=\"#result\" hx-swap=\"outerHTML\"></form>"),
     ("htmx: triggers render in htmx's syntax",
       (<td {Hx.trigger [.load, .fromBody (.event "saved"), .every 5]}/>).render
@@ -271,7 +346,7 @@ def tests : List (String × Bool) :=
         == "<p data-n=\"-3\" lang=\"en\">abc</p>"
         && (default : Html).render == "" && Html.empty.render == ""),
     ("htmx: confirm, boost, push-url and indicator name their attributes",
-      (<form {Hx.confirm "Sure?"} {Hx.boost} {Hx.pushUrl} {Hx.indicator "#spin"}/>).render
+      (<form {Hx.confirm "Sure?"} {Hx.boost} {Hx.pushUrl} {Hx.indicator (.lit "spin")}/>).render
         == "<form hx-confirm=\"Sure?\" hx-boost=\"true\" hx-push-url=\"true\" "
           ++ "hx-indicator=\"#spin\"></form>"),
     ("htmx: a stream of events names its route's link and the message it swaps in",
@@ -418,10 +493,10 @@ def tests : List (String × Bool) :=
           == "<noscript>x<\\/noscript><script>evil()</script></noscript>"
         && (Html.Sanitize.prune Html.Policy.basic (Html.rawScript "alert(1)")).render == ""),
     ("html: uppercase components support {attrs} spreading",
-      let single : Html := <Btn label="Go" {Hx.target "#out"}/>
-      let multi : Html := <Btn label="Save" {Hx.target "#out"} {Hx.swap .outerHTML}><span>"!"</span></Btn>
+      let single : Html := <Btn label="Go" {Hx.target (.id (.lit "out"))}/>
+      let multi : Html := <Btn label="Save" {Hx.target .this} {Hx.swap .outerHTML}><span>"!"</span></Btn>
       single.render == "<button class=\"btn\" hx-target=\"#out\">Go</button>"
-        && multi.render == "<button class=\"btn\" hx-target=\"#out\" hx-swap=\"outerHTML\">Save<span>!</span></button>"),
+        && multi.render == "<button class=\"btn\" hx-target=\"this\" hx-swap=\"outerHTML\">Save<span>!</span></button>"),
     ("form: Form.parse handles refined non-Inhabited domain types and accumulates all errors via <*>",
       let slugParse (s : String) : Except String Http.Slug :=
         match Http.Slug.ofString? s with | some sl => .ok sl | none => .error "invalid slug"

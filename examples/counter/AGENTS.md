@@ -38,6 +38,14 @@ the receipt lists the new route, so write it again. A test makes each request fr
 (`Web.Routes.home.request () ()`) in a `Http.Loopback.session`, so a request added renumbers
 nothing and a route renamed moves the requests with it.
 
+An element another names has an `Html.Id`, declared once beside its view
+(`def countId : Html.Id := .lit "counter"`) and used by name: `id={countId}`,
+`<Live … id={countId}>`, `Hx.target (.id countId)`. `id="…"` does not compile. A test reads a
+page by its elements, not by its spelling: `page r fun p => …` (`Lanes.Testing.page`) with
+`p.byId countId`, `p.formFor? Web.Routes.increment ()`, `p.elements "li"`, `e.attr? "href"`,
+`e.has (Hx.target (.id countId))` and `e.text`, and `p.missingTargets.isEmpty` on each whole
+page that has an htmx form. `shows` is for the text a person reads.
+
 Settings are environment variables read once at start (`setup` in `Counter/Config.lean`), from
 the process and from `.env`, where the process wins. `.env` is a filled-in copy of
 `.env.example` that holds secrets, so it stays out of git (`.gitignore` lists it). `.env.example`

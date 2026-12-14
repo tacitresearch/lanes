@@ -103,6 +103,14 @@ MUTANTS = [
      "examples/counter/Counter/Domain.lean",
      "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 0 }",
      "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 1 }"),
+    ("counter increment: the page answered at the limit has no element the form's htmx targets",
+     "examples/counter/Counter/Web.lean",
+     "  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>",
+     "  regionPage (view : Html) : Html := Page view"),
+    ("counter increment: the page answered at the limit to a browser without htmx is not a page",
+     "examples/counter/Counter/Web.lean",
+     "  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>",
+     "  regionPage (view : Html) : Html := <div id={countId}>{view}</div>"),
     ("counter router: a post from another origin is let through", "examples/counter/Counter/Web.lean",
      "  auth := { origin := some origin }",
      "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
@@ -115,8 +123,8 @@ MUTANTS = [
      "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
     ("counter page: the page shows another count than the one stored",
      "examples/counter/Counter/Web.lean",
-     "    return .html (Page <Live of={live} id=\"counter\">{CounterView c.value}</Live>).document",
-     "    return .html (Page <Live of={live} id=\"counter\">{CounterView (c.value + 1)}</Live>).document"),
+     "    return .html (Page <Live of={live} id={countId}>{CounterView c.value}</Live>).document",
+     "    return .html (Page <Live of={live} id={countId}>{CounterView (c.value + 1)}</Live>).document"),
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, and the
     # query `listed`.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
@@ -447,6 +455,12 @@ TESTED = {
     "rookery logIn: the newest session is closed, not the oldest":
         "`logIn_commits` leaves open which sessions a log-in at the limit closes: "
         "the order is a merge sort of a scan, with no lemma about either",
+    "counter increment: the page answered at the limit has no element the form's htmx targets":
+        "a view's markup has no theorem: that each `hx-target` id is on the page it is rendered "
+        "on is `Page.missingTargets`, which the test asks of the page answered at the limit",
+    "counter increment: the page answered at the limit to a browser without htmx is not a page":
+        "as the mutant before: which page a refusal is answered on is markup, which the test "
+        "reads as a whole page with one `html` element",
     "site theme: the theme is not switched":
         "the site has no store and no command: a theorem of `POST /theme` is a run of the "
         "router in `Http.Loopback`, as long again as `home_renders` until the library has the "
