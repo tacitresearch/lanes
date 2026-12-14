@@ -83,15 +83,16 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.begin_full`: **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits, answers `full`, and leaves the database as it was.
   ```lean
-  ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    config.maxFiles.val ≤ db.uploads.size →
-      Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
+  ∀ (maxFiles : Shelf.MaxFiles) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+    maxFiles.val ≤ db.uploads.size →
+      Lanes.Db.DbM.wpTotal (Shelf.begin maxFiles who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m
+        db
   ```
 - `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
-  ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    db.uploads.size < config.maxFiles.val →
-      Lanes.Db.DbM.wpResult (Shelf.begin config who)
+  ∀ (maxFiles : Shelf.MaxFiles) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+    db.uploads.size < maxFiles.val →
+      Lanes.Db.DbM.wpResult (Shelf.begin maxFiles who)
         (fun a db' ↦
           ∃ id,
             a = Shelf.Begun.form id ∧
