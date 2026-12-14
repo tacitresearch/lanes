@@ -750,6 +750,14 @@ instance : ToAttr Int64 := ⟨fun name v => [⟨name, some (toString v.toInt)⟩
 instance : ToAttr Bool := ⟨fun name v => if v then [⟨name, none⟩] else []⟩
 /-- An id as the value of an attribute that names an element, such as `for` or `aria-controls`. -/
 instance : ToAttr Html.Id := ⟨fun name v => [⟨name, some v.name⟩]⟩
+
+/-- What a template's `id={…}` takes: an `Html.Id`, or an `Option Html.Id`, none of which renders
+no `id`. -/
+class Html.IdAttr (α : Type) where
+  toAttr : String → α → List Html.Attr
+
+instance : Html.IdAttr Html.Id := ⟨ToAttr.toAttr⟩
+instance : Html.IdAttr (Option Html.Id) := ⟨fun name v => (v.map fun i => ⟨name, some i.name⟩).toList⟩
 instance {α : Type} [ToAttr α] : ToAttr (Option α) where
   toAttr name
     | some v => ToAttr.toAttr name v

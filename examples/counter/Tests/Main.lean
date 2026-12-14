@@ -114,7 +114,7 @@ def loopback : List (String × Bool) :=
           && r2.header? "vary" == some "HX-Request" && shows (text afterForm) "Count: 2"),
       ("counter: third increment aborts cleanly with 422, the page saying why, and the page, its query string kept in its live region, stays at 2",
         r3.status == 422
-          && page r3 (fun p => p.missingTargets.isEmpty
+          && page r3 (fun p => (p.elements "html").length == 1 && p.missingTargets.isEmpty
             && (p.byId Web.countId).any (shows ·.text "at its limit"))
           && after.status == 200 && shows (text after) "Count: 2"
           && page after (·.byId Web.countId |>.any

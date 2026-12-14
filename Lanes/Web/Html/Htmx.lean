@@ -37,6 +37,12 @@ def methodAttr : Method → String
 def request {α β : Type} (route : Route α β) (a : α) : List Html.Attr :=
   [⟨methodAttr route.method, some (route.link a)⟩]
 
+/-- Whether `tag` is a tag name `Target.closest` takes: a letter, then letters, digits and `-`. -/
+def Target.isTag (tag : String) : Bool :=
+  match tag.toList with
+  | c :: cs => c.isAlpha && cs.all fun c => c.isAlphanum || c == '-'
+  | [] => false
+
 /-- The element htmx swaps the answer into. -/
 inductive Target where
   /-- The element with this id, which the page must have: `Testing.Html.Page.missingTargets`
@@ -44,9 +50,9 @@ inductive Target where
   | id (i : Html.Id)
   /-- The element that makes the request. -/
   | this
-  /-- The nearest element with this tag name, from the one that makes the request out. It is a
-  name: what a name does not hold is dropped (`Html.safeName`), and a selector is `.css`. -/
-  | closest (tag : String)
+  /-- The nearest element with this tag name, from the one that makes the request out: a letter,
+  then letters, digits and `-`, checked when it is compiled. A selector is `.css`. -/
+  | closest (tag : String) (checked : Target.isTag tag = true := by decide)
   /-- A CSS selector htmx reads as written: the last resort, where no other case says it. No
   check reads it. -/
   | css (selector : String)
@@ -55,7 +61,7 @@ inductive Target where
 def Target.render : Target → String
   | .id i => "#" ++ i.name
   | .this => "this"
-  | .closest tag => "closest " ++ Html.safeName tag
+  | .closest tag _ => "closest " ++ tag
   | .css selector => selector
 
 /-- Where the answer goes: `{Hx.target (.id counterId)}`. -/

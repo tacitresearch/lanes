@@ -139,7 +139,10 @@ def Element.attr? (e : Element) (name : String) : Option String :=
 two attributes of one name): a typed attribute in a test, `form.has (Hx.request Routes.say ())`,
 as in the view. -/
 def Element.has (e : Element) (attrs : List Lanes.Html.Attr) : Bool :=
-  (attrs.flatMap Lanes.Html.Attr.token).all fun (name, value) => e.attrs.lookup name == some value
+  -- An attribute the renderer drops (a blocked name, an emptied one) is one `e` cannot have.
+  attrs.all fun a => match a.token with
+    | [] => false
+    | tokens => tokens.all fun (name, value) => e.attrs.lookup name == some value
 
 /-- The text of `e`, its descendants' included. -/
 def Element.text (e : Element) : String := Node.innerTextAll e.children
@@ -178,13 +181,15 @@ def Page.formFor? {α β : Type} (p : Page) (route : Http.Route α β) (a : α)
     (methodField : String := "_method") : Option Element :=
   (p.elements "form").find? (·.submits methodField == some (route.method, route.link a))
 
-/-- The `hx-target` and `hx-indicator` ids of the page that no element of it has: a target
+/-- The `hx-target` and `hx-indicator` ids (and their `data-hx-` forms, which a spliced list of
+attributes can still render) of the page that no element of it has: a target
 `Hx.target (.id …)` names, which the page does not render. A value that is not `#` and an
 `Html.Id` (`Hx.Target.css`, `this`, `closest …`) is not read. Empty on a page whose swaps all
 land. -/
 def Page.missingTargets (p : Page) : List String :=
   let ids := p.all.filterMap (·.attr? "id")
-  (p.all.flatMap fun e => ["hx-target", "hx-indicator"].filterMap e.attr?).filter fun v =>
+  (p.all.flatMap fun e =>
+      ["hx-target", "hx-indicator", "data-hx-target", "data-hx-indicator"].filterMap e.attr?).filter fun v =>
     match v.toList with
     | '#' :: name => Lanes.Html.Id.isName (String.ofList name) && !ids.contains (String.ofList name)
     | _ => false

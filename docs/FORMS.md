@@ -64,11 +64,13 @@ def sayId : Html.Id := .lit "say"
 - `.lit "say"` is checked when it is compiled: a letter, then letters, digits, `-` and `_`, so
   `#say` is a selector that names it as written. `id.index k` is the id of the element of a list
   with the key `k` (`say-3`).
-- `id={…}` on a tag or a component takes an `Html.Id`; `id="say"` does not compile. Other
-  attributes that name an element take one too: `for={fieldId}`, `aria-controls={…}`.
+- `id={…}` on a tag or a component takes an `Html.Id`, or an `Option Html.Id` for an element
+  that has an id only sometimes; `id="say"` does not compile. Other attributes that name an
+  element take one too: `for={fieldId}`, `aria-controls={…}`.
 - `Hx.target` takes `Hx.Target`: `.id i`, `.this` (the element that makes the request),
-  `.closest "tr"`, and `.css "…"`, a selector htmx reads as written, as the last resort.
-  `Hx.indicator` takes an `Html.Id`.
+  `.closest "tr"` (a tag name, checked when it is compiled), and `.css "…"`, a selector htmx
+  reads as written, as the last resort. `Hx.indicator` takes an `Html.Id`. `hx-target="…"` and
+  `hx-indicator="…"` do not compile in a template.
 
 The type keeps a target's id and its element's id the same name; that the element is on the page
 is what a test checks, with `Page.missingTargets` (below).

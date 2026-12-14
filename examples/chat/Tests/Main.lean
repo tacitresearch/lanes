@@ -69,7 +69,7 @@ def front : List (String × Bool) :=
     let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",
           (migrations.foldl (fun s m => m.schema s) []) == ChatDb.schema),
-        ("chat: GET / server-renders its lines in a live region on the page itself, live.js after it, and default security headers",
+        ("chat: GET / server-renders its lines in a live region on the page itself, loads live.js, and sends default security headers",
           home0.status == 200
             && page home0 (fun p =>
               (p.byId Web.linesId).any (fun ul => ul.tag == "ul"

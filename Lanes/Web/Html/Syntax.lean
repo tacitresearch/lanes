@@ -23,8 +23,10 @@ at the template line, and hover and go-to-definition work inside templates.
 - `{term}` splices a Lean term as a child (any `ToHtml` type) or as an attribute value (any
   `ToAttr` type). A `Bool` attribute value adds or omits the attribute.
 - `{term}` among the attributes splices a `List Html.Attr`, such as the `Hx` vocabulary gives.
-- `id={term}` takes an `Html.Id` (`id="…"` does not compile), on a tag and on a component, so
-  an id is declared once and every element and selector that names it uses the declaration.
+- `id={term}` takes an `Html.Id`, or an `Option Html.Id` for an element that has one only
+  sometimes (`id="…"` does not compile), on a tag and on a component, so an id is declared once
+  and every element and selector that names it uses the declaration. `hx-target` and
+  `hx-indicator` are written `{Hx.target …}` and `{Hx.indicator …}`.
 - `<>…</>` is a fragment: several nodes with no element around them.
 - Attribute names may contain hyphens (`hx-post`, `data-id`) and may be Lean keywords (`class`,
   `for`, `open`).
@@ -109,6 +111,10 @@ private meta def checkAttrName (name : Syntax) : MacroM String := do
     "data-hx-get", "data-hx-post", "data-hx-put", "data-hx-patch", "data-hx-delete"]
   if hxReqAttrs.contains lo then
     Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates so route links stay typed; use `\{Hx.request route a}` instead"
+  if lo == "hx-target" || lo == "data-hx-target" then
+    Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates so the element it names stays typed; use `\{Hx.target (.id someId)}` instead"
+  if lo == "hx-indicator" || lo == "data-hx-indicator" then
+    Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates so the element it names stays typed; use `\{Hx.indicator someId}` instead"
   return n
 
 /-- An `id` is an `Html.Id`, so a literal is refused where it is written. -/
@@ -126,7 +132,7 @@ private meta def expandAttr : Syntax → MacroM (TSyntax `term)
     `(Lanes.ToAttr.toAttr $(quote n) ($v : String))
   | `(lanesAttr| $name:lanesAttrName = { $v }) => do
     let n ← checkAttrName name.raw
-    if isIdName name.raw then `(Lanes.ToAttr.toAttr $(quote n) ($v : Lanes.Html.Id))
+    if isIdName name.raw then `(Lanes.Html.IdAttr.toAttr $(quote n) $v)
     else `(Lanes.ToAttr.toAttr $(quote n) $v)
   | `(lanesAttr| $name:lanesAttrName) => do
     let n ← checkAttrName name.raw

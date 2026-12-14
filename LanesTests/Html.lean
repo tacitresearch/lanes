@@ -69,6 +69,17 @@ example : Html := <div id="counter"/>
 #guard_msgs in
 example : Html := <Form route={checkoutRoute} csrf={.originOnly} id="counter"/>
 
+/-- error: attribute `hx-target` is blocked in templates so the element it names stays typed; use `{Hx.target (.id someId)}` instead -/
+#guard_msgs in
+example : Html := <form hx-target="#out"/>
+
+/-- error: attribute `data-hx-indicator` is blocked in templates so the element it names stays typed; use `{Hx.indicator someId}` instead -/
+#guard_msgs in
+example : Html := <form data-hx-indicator="#spin"/>
+
+/-- A tag name `closest` takes is checked when it is compiled. -/
+example : ¬ Hx.Target.isTag "" ∧ ¬ Hx.Target.isTag "tr.row" ∧ Hx.Target.isTag "my-row2" := by decide
+
 /-- An id is a letter, then letters, digits, `-` and `_`: what `#id` selects as written. -/
 example : Html.Id.isName "line-2_b" ∧ ¬ Html.Id.isName "" ∧ ¬ Html.Id.isName "2b"
     ∧ ¬ Html.Id.isName "a b" ∧ ¬ Html.Id.isName "a.b" ∧ ¬ Html.Id.isName "a#b" := by decide
@@ -184,12 +195,13 @@ def tests : List (String × Bool) :=
       (<p id={say} aria-controls={say}/> : Html).render == "<p id=\"say\" aria-controls=\"say\"></p>"
         && (<Form route={checkoutRoute} csrf={.originOnly} id={say}/>).render.startsWith
           "<form id=\"say\" method=\"post\""
-        && (say.index 3).name == "say-3" && (say.index (-3)).name == "say--3"),
+        && (say.index 3).name == "say-3" && (say.index (-3)).name == "say--3"
+        && (<p id={some say}/> : Html).render == "<p id=\"say\"></p>"
+        && (<p id={(none : Option Html.Id)}/> : Html).render == "<p></p>"),
     ("htmx: a target is an element's id, the element itself, the nearest of a tag, or a CSS selector",
       (Hx.target (.id (.lit "out"))).map (·.value) == [some "#out"]
         && (Hx.target .this).map (·.value) == [some "this"]
         && (Hx.target (.closest "tr")).map (·.value) == [some "closest tr"]
-        && (Hx.target (.closest "tr><b")).map (·.value) == [some "closest trb"]
         && (Hx.target (.css "#a .b")).map (·.value) == [some "#a .b"]),
     ("testing: a page is read by element, whatever the order of attributes and the space between tags",
       let page := "<!DOCTYPE html><main>\n  <div class=\"c\" id=\"cart\">  <b>one</b> two</div><br>"
@@ -202,7 +214,9 @@ def tests : List (String × Bool) :=
           && ((p.formFor? checkoutRoute ()).any (·.has (Hx.request checkoutRoute ())))
           && ((p.formFor? (Http.Route.delete (.seg "checkout") : Http.Route Unit) ()).any
             (·.has (Hx.target (.id cartId))))
-          && p.missingTargets.isEmpty),
+          && p.missingTargets.isEmpty
+          && !((p.byId cartId).any (·.has [⟨"onclick", some "x"⟩]))
+          && !((p.byId cartId).any (·.has [⟨"class", some "c"⟩, ⟨"onclick", some "x"⟩]))),
     ("testing: a page that does not lex or nest is no page, and checks on it fail, a check of absence too",
       !Testing.page "<p>a & b</p>" (fun _ => true)
         && !Testing.page "<p><b>x</p></b>" (fun _ => true)
@@ -213,6 +227,7 @@ def tests : List (String × Bool) :=
       Testing.page "<form hx-target=\"#gone\" hx-indicator=\"#spin\"></form><b id=\"spin\"></b><a hx-target=\"closest tr\"></a>"
         (fun p => p.missingTargets == ["#gone"])
         && Testing.page "<b id=\"cart\"></b><a hx-target=\"#cart>.items\"></a>" (·.missingTargets.isEmpty)
+        && Testing.page "<a data-hx-target=\"#gone\"></a>" (·.missingTargets == ["#gone"])
         && Testing.page "<a hx-target=\"#a\" hx-target=\"#b\"></a>"
           (·.elements "a" |>.all fun a => a.has (Hx.target (.id (.lit "a"))) && !a.has (Hx.target (.id (.lit "b"))))
         && Testing.page "<form method=\"post\" action=\"/checkout\"><input name=\"m\" value=\"DELETE\"></form>"
