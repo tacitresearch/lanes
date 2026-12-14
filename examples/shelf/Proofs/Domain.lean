@@ -2,7 +2,7 @@ import Lanes.Proofs
 import Shelf.Web
 
 /-!
-The shelf's per-owner isolation and SQL-level `App.Spec` proofs. Nothing executable imports this file.
+The shelf's per-owner isolation and SQL-level `App.Writes` proofs. Nothing executable imports this file.
 -/
 
 namespace Shelf
@@ -224,11 +224,9 @@ private theorem delete_preserves_keyed (who : Member) (file : Int64) :
   exact ⟨fun _ => hdel, fun _ => hdel⟩
 
 /-- **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state
-prune task in `Shelf.spec`. -/
-theorem keyed_always (config : Config) :
-    (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty ShelfDb.schema)).Invariant
-      (fun w => ∃ db : ShelfDb, DbState.Stores w.db db ∧ UploadsKeyed db) := by
-  refine App.Spec.invariant_sql ShelfDb.stores_empty
+prune task in `Shelf.writes`. -/
+theorem keyed_always (config : Config) : (writes config).Always UploadsKeyed := by
+  refine App.Writes.always ShelfDb.stores_empty
     (fun _ _ h => by simp [ShelfDb.empty, EmptyCollection.emptyCollection, TableMap.get_empty] at h)
     { commands := fun cmd => ?_, workers := fun _ hw => (by cases hw), prunes := fun p hp => ?_ }
   · cases cmd with
@@ -237,10 +235,10 @@ theorem keyed_always (config : Config) :
     | delete who file => exact delete_preserves_keyed who file
     | claimOAuthState state expires_ms =>
       intro m db hinv
-      unfold spec cmdHandler Auth.Rows.OAuthStates.claim
+      unfold writes cmdHandler Auth.Rows.OAuthStates.claim
       db_wp
       exact hinv
-  · simp only [spec, List.mem_singleton] at hp
+  · simp only [writes, List.mem_singleton] at hp
     subst hp
     intro cutoff m db hinv
     unfold Auth.Rows.OAuthStates.pruneTask Auth.Rows.OAuthStates.pruneBefore

@@ -16,6 +16,6 @@ the key in `LANES_LIVE_KEY` (`docs/DEPLOY.md`). Given none, it refuses to start 
 open Lanes Chat in
 def main (args : List String) : IO UInt32 :=
   App.run
-    { name := "chat", migrations, spec, router := Web.router
+    { name := "chat", migrations, writes, router := Web.router
       stores := [Postgres.App.store, Sqlite.App.store] }
     args

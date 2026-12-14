@@ -30,14 +30,14 @@ theorem valid_service {X R D OE : Type} [BEq X]
 theorem valid_ofApp {R D OE : Type} (config : Config) (settings : Web.Settings)
     (initDb : RookeryDb) (requests : List Http.Request) (observe : Http.Response → R)
     (scenario : Service.Scenario RookeryDb := {})
-    (outside : Model.Rpc.Server D (Service.AppCall (spec config) Empty)
-      (Service.AppReply (spec config) Empty) OE := by exact Model.Rpc.Server.any _ _)
-    (answers : D → Nat → List (Service.AppReply (spec config) Empty) := fun _ _ => [])
+    (outside : Model.Rpc.Server D (Service.AppCall (writes config) Empty)
+      (Service.AppReply (writes config) Empty) OE := by exact Model.Rpc.Server.any _ _)
+    (answers : D → Nat → List (Service.AppReply (writes config) Empty) := fun _ _ => [])
     (hinit : Valid config initDb) :
-    (Service.model (Service.ofApp (spec config) (Web.router config settings) initDb requests
+    (Service.model (Service.ofApp (writes config) (Web.router config settings) initDb requests
         observe scenario outside answers)).toSpec.Invariant
       (fun s => Valid config s.db) :=
-  Service.ofApp_invariant (spec config) (Web.router config settings) initDb requests observe
+  Service.ofApp_invariant (writes config) (Web.router config settings) initDb requests observe
     scenario outside answers hinit
     (.of_commands rfl rfl (cmdHandler_preserves_valid config))
 

@@ -160,7 +160,7 @@ dispatches through the unified `Router.decide` / `Policy.guard` / `Serving.enter
 `checkWsOrigin`, and RFC 6455 `WebSocket.check`). Each of its handlers takes the one record `In`
 of the upgrade request: `onConnect` (`ReadHandlerM`, whose store fault is answered by
 `SubRouter.formatError` in place of the upgrade) seeds a losable per-connection cursor `σ`,
-`onMessage` handles incoming frames (`RouteM.Of`, issuing writes only through `Cmd` in `App.Spec`;
+`onMessage` handles incoming frames (`RouteM.Of`, issuing writes only through `Cmd` in `App.Writes`;
 there is no HTTP answer to a fault mid-socket, so it sees the store's outcome itself), and an
 optional read-only `watch` query pushes updates. -/
 def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Type}

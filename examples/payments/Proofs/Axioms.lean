@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Proofs.Domain
 import Proofs.Expiry
 import Proofs.Leases
-import Proofs.Spec
+import Proofs.Writes
 
 /-!
 The axiom gate: each headline theorem depends only on Lean's three standard
@@ -27,11 +27,11 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.pruneTasks_preserve' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.pruneTasks_preserve
 
-/-- info: 'Shop.spec_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.spec_preserves
+/-- info: 'Shop.writes_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.writes_preserves
 
-/-- info: 'Shop.spec_stepPreserves_paid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shop.spec_stepPreserves_paid
+/-- info: 'Shop.writes_stepPreserves_paid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.writes_stepPreserves_paid
 
 /-- info: 'Shop.paid_step_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.paid_step_sql

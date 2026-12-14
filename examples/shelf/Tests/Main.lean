@@ -100,7 +100,7 @@ def start (store : Db.Store ShelfDb ShelfError) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
   let opts : Http.RouterOptions ShelfCall ShelfReply := { call := performCall d.settings signIn }
-  return .ok (← App.start (spec d.config) (router d.settings d.signIn d.config) store d.server
+  return .ok (← App.start (writes d.config) (router d.settings d.signIn d.config) store d.server
     (opts := opts))
 
 def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)

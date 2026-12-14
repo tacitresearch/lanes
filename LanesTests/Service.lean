@@ -114,8 +114,8 @@ lanes_data inductive CrashTickCmd : Type → Type where
   | noop : CrashTickCmd Unit
   deriving CmdKind
 
-def crashTickSpec : App.Spec CrashTickDb String CrashTickCmd where
-  handler := {
+def crashTickWrites : App.Writes CrashTickDb String CrashTickCmd where
+  commands := {
     run
       | .stamp at_ms => do
         discard <| CrashTickDb.loggedRef.upsert { id := 1, at_ms }
@@ -141,9 +141,9 @@ def crashTickRouter : Http.Router CrashTickDb String CrashTickCmd :=
   Http.Router.of [crashTickSub.mount]
 
 abbrev CrashTickSt := Service.State
-  (Service.AppTask crashTickSpec) CrashTickDb
-  (Service.AppReply crashTickSpec Empty)
-  (Service.AppResult crashTickSpec Nat) Unit
+  (Service.AppTask crashTickWrites) CrashTickDb
+  (Service.AppReply crashTickWrites Empty)
+  (Service.AppResult crashTickWrites Nat) Unit
 
 local instance : Hashable Empty := ⟨fun e => nomatch e⟩
 local instance : BEq CrashTickSt := instBEqOfDecidableEq
@@ -203,7 +203,7 @@ where
         ofAppCrashTickOk) ]
 
   ofAppCrashTickOk : Bool :=
-    let setup := Check.Service.ofApp crashTickSpec crashTickRouter CrashTickDb.empty
+    let setup := Check.Service.ofApp crashTickWrites crashTickRouter CrashTickDb.empty
       [ { method := .post, path := ["stamp"] },
         { method := .post, path := ["hold"] } ]
       (·.status)

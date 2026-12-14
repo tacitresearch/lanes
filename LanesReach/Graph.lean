@@ -21,8 +21,8 @@ are production. The spec, in five lines:
   every definition of the checked code that is not one itself (a `Prop`, a type, a model).
 - `proved-runs`: every judged subject of a gated theorem is reached. An application's run judges
   the application's own definitions: its theorems may name any library definition.
-- `unproved-spec`: when an application has gated theorems, every reached judged executable
-  `App.Spec` definition is a subject of at least one gated theorem (`unprovedSpecs`).
+- `unproved-writes`: when an application has gated theorems, every reached judged executable
+  `App.Writes` definition is a subject of at least one gated theorem (`unprovedWrites`).
 - `unkept-migration`: when an application has gated theorems, every reached judged executable
   definition that names a migration operation that changes or drops rows (`rowChangingMigrations`)
   is a subject of a gated theorem whose statement names `Migration.Keeps` (`unkeptMigrations`).
@@ -31,7 +31,7 @@ are production. The spec, in five lines:
   statement names `DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits` (`unwitnessedCommands`).
 - `undocumented-gate` (`Receipt.undocumentedGates`): every gated theorem of an application has a
   docstring whose first paragraph says something, which its receipt prints as the claim.
-- `returnsHead`: a definition is an `App.Spec`, or a write transaction, by what its type returns,
+- `returnsHead`: a definition is an `App.Writes`, or a write transaction, by what its type returns,
   seen through at most `unfoldFuel` nested definitions of it (`abbrev`, `def`) and no further.
 - `unused`, in the report only: the definitions a person wrote in a judged module that nothing
   reaches and no gated theorem is about, propositions apart, which only theorems name.
@@ -271,10 +271,10 @@ def Facts.uses (f : Facts) : Array Name := Id.run do
         if f.production d && !f.judged d then found := found.insert d
   return found.toArray.qsort (·.toString < ·.toString)
 
-/-- Guarded store, driver, worker, pruner, and serving namespaces that an `App.Spec`-gated
+/-- Guarded store, driver, worker, pruner, and serving namespaces that an `App.Writes`-gated
 application's production code may never call directly: every store write, worker, pruner, and server
 must enter through the allow-listed `Lanes.App.{run, withStore}` (and `<Service>.App.backend`)
-surface so `App.Spec.alphabet` covers every write. -/
+surface so `App.Writes.alphabet` covers every write. -/
 def storeAndServeGuarded : List Name :=
   [`Lanes.Db.Store, `Lanes.Db.Driver, `Lanes.Db.Memory.Database,
    `Lanes.Db.Worker, `Lanes.Db.Pruner,
@@ -284,7 +284,7 @@ def storeAndServeGuarded : List Name :=
    `Lanes.App.LinkedStore.mk, `Lanes.App.LinkedStore.withOpened,
    `Lanes.App.start]
 
-/-- A direct reference from an `App.Spec`-gated application's production code into a guarded store,
+/-- A direct reference from an `App.Writes`-gated application's production code into a guarded store,
 worker, or serving declaration outside the allow-listed `App.run` / `App.withStore` surface. -/
 structure WriteBypass where
   caller : Name
@@ -306,13 +306,13 @@ def Facts.mentionsPrefix (f : Facts) (pre : Name) (theorem_ : Name) : Bool := Id
     if !f.executable c then work := work ++ f.through c
   return false
 
-/-- Allow-list write-set closure gate: when any theorem in `gated` mentions `specPrefix`
-(`Lanes.App.Spec`), every production constant of the application (`f.judged c`) is checked so that
+/-- Allow-list write-set closure gate: when any theorem in `gated` mentions `writesPrefix`
+(`Lanes.App.Writes`), every production constant of the application (`f.judged c`) is checked so that
 none directly references any declaration in `guarded`. -/
 def Facts.writeBypasses (f : Facts) (gated : List Name)
-    (specPrefix : Name := `Lanes.App.Spec)
+    (writesPrefix : Name := `Lanes.App.Writes)
     (guarded : List Name := storeAndServeGuarded) : Array WriteBypass := Id.run do
-  unless gated.any (f.mentionsPrefix specPrefix) do return #[]
+  unless gated.any (f.mentionsPrefix writesPrefix) do return #[]
   let replaced := csimpReplacements f.env
   let isGuarded (d : Name) : Bool :=
     guarded.any fun g => g == d || g.isPrefixOf d
@@ -369,11 +369,11 @@ definitions of it (`returnsUnfolded`): the one way the checks and the receipt re
 def returnsHead (env : Environment) (e : Expr) (head : Name) : Bool :=
   returnsUnfolded env (·.getAppFn.consumeMData.constName? == some head) e
 
-/-- Every reached executable definition of the application that returns a `specHead`
-(`Lanes.App.Spec`), by that name or a definition of it (`returnsHead`), and that no theorem in
+/-- Every reached executable definition of the application that returns a `writesHead`
+(`Lanes.App.Writes`), by that name or a definition of it (`returnsHead`), and that no theorem in
 `gated` names in its statement (`subjects`). Empty when `gated` is empty. -/
-def Facts.unprovedSpecs (f : Facts) (a : Analysis) (gated : List Name)
-    (specHead : Name := `Lanes.App.Spec) : Array Name := Id.run do
+def Facts.unprovedWrites (f : Facts) (a : Analysis) (gated : List Name)
+    (writesHead : Name := `Lanes.App.Writes) : Array Name := Id.run do
   if gated.isEmpty then return #[]
   let mut proved : Std.HashSet Name := {}
   for claim in gated do
@@ -382,7 +382,7 @@ def Facts.unprovedSpecs (f : Facts) (a : Analysis) (gated : List Name)
   for (c, _) in a.reached do
     if f.judged c && f.executable c && !proved.contains c then
       if let some info := f.env.find? c then
-        if returnsHead f.env info.type specHead then
+        if returnsHead f.env info.type writesHead then
           found := found.push c
   return found.qsort (·.toString < ·.toString)
 
@@ -410,8 +410,8 @@ structure RowMigration where
 
 /-- Each reached executable definition of the application that directly names one of `ops`, with
 the theorems of `gated` whose statement names `keeps` and is about that definition. A migration
-runs at start, outside `App.Spec`'s alphabet: only such a theorem carries an invariant across it
-(`App.Spec.invariant_sql_after_migration`). -/
+runs at start, outside `App.Writes`'s alphabet: only such a theorem carries an invariant across it
+(`App.Writes.invariant_sql_after_migration`). -/
 def Facts.rowMigrations (f : Facts) (a : Analysis) (gated : List Name)
     (keeps : Name := `Lanes.Db.Migration.Keeps) (ops : List Name := rowChangingMigrations) :
     Array RowMigration := Id.run do

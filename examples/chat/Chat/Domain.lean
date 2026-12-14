@@ -46,8 +46,8 @@ def cmdHandler : CmdHandler ChatDb ChatError Cmd where
     | .say line => sayLine line
 
 /-- Everything the room writes with: its commands, and no worker or prune task. -/
-def spec : App.Spec ChatDb ChatError Cmd where
-  handler := cmdHandler
+def writes : App.Writes ChatDb ChatError Cmd where
+  commands := cmdHandler
 
 /-- Every line stored is valid. -/
 abbrev ValidDb (db : ChatDb) : Prop :=

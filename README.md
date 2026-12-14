@@ -85,7 +85,7 @@ Every package in `examples/` is standalone (`lake build --wfail && lake test`, o
 
 | Shape | What you build & verify | Example |
 | :--- | :--- | :--- |
-| **Store-less, session-cookie, or static site** | Zero database (`App.Spec.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
+| **Store-less, session-cookie, or static site** | Zero database (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
 | **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db` search, `Check.Service` model check, kernel invariant proof | `examples/counter` |
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, keyset pagination, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
@@ -142,11 +142,8 @@ committed transactions and database crashes of its SQL model; that concurrent tr
 as such a sequence is the database's `SERIALIZABLE`, which is assumed:
 
 ```lean
-theorem within_sql_always (config : Config) :
-    (DbM.Semantics.sqlSpec (spec config).alphabet (Db.Sql.State.empty CounterDb.schema)).Invariant
-      (fun w => ∃ db : CounterDb, DbState.Stores w.db db ∧ Within config db) :=
-  App.Spec.invariant_sql CounterDb.stores_empty first_keeps
-    (.of_commands rfl rfl (cmd_preserves config))
+theorem within_sql_always (config : Config) : (writes config).Always (Within config) :=
+  App.Writes.always CounterDb.stores_empty first_keeps (.of_commands rfl rfl (cmd_preserves config))
 ```
 
 An invariant says what never happens, and a command that wrote nothing would keep this one. What
@@ -168,7 +165,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
    PostgreSQL crashes) with trace shrinking.
 3. **Model checking (`Check.search`, `Check.live`, `Check.Service.ofApp` — s):** Explores concurrent
    request/worker interleavings and checks fair lasso liveness (`LeadsTo`, outbox completion, live
-   catch-up) directly from your `App.Spec` and `Http.Router`.
+   catch-up) directly from your `App.Writes` and `Http.Router`.
 4. **Lean 4 kernel proofs (`Lanes.Proofs` — unbounded):** Proves invariants, monotonicity, migration
    preservation, tenant isolation, at-most-once effects, and read confidentiality over all inputs
    and histories.
@@ -178,8 +175,8 @@ against a model of the store and its faults, not against the IO runtime or a rea
 - **Proved once in Lanes (`TRUST.md`):**
   - *SQL model & lifting:* Typed table operations match a pure evaluator of the same operations
     on SQL tables (`DbM.runViaSql_eq_run`), and single-transaction proofs lift to every sequence
-    of commits and crashes (`App.Spec.invariant_sql`) and across a migration proved to keep the
-    invariant (`App.Spec.invariant_sql_after_migration`).
+    of commits and crashes (`App.Writes.invariant_sql`) and across a migration proved to keep the
+    invariant (`App.Writes.invariant_sql_after_migration`).
   - *Outbox, leases, & idempotency:* At-most-once execution per run, lease fencing, poison-job
     dead-lettering, and idempotency-key replay/mismatch safety.
   - *Web, auth, & protocols:* Router body-limit, auth, CSRF, CORS, and open-redirect guards; HTML
@@ -190,7 +187,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
     and random samplers.
   - *`db_wp` tactic:* Reduces `QueryM`/`TxnM` transactions into plain propositions over pure maps —
     no monad or SQL unfolding.
-  - *`App.Spec` closed write alphabet:* One local lemma per command, worker, and pruner lifts in one
+  - *`App.Writes` closed write alphabet:* One local lemma per command, worker, and pruner lifts in one
     line to SQL and `Check.Service.ofApp`.
   - *Router & service combinators:* `Http.Router.forall_routes` proves policy properties across
     mounted sub-routers; `Http.Loopback.read_confidential` proves a route's read confidentiality;
@@ -207,7 +204,7 @@ against a model of the store and its faults, not against the IO runtime or a rea
    files `TRUST.md` lists: IO, C, and the pure modules it names as tested and not proved, such
    as SQL text generation. Other pure code is proved or tested, and not every definition has a
    theorem. `lake exe lanesReach --app` checks that proved definitions run from `main`
-   and that the application's code names no store, driver or server API outside `App.Spec`.
+   and that the application's code names no store, driver or server API outside `App.Writes`.
    Migrations run at start outside that write set: it requires a gated `Migration.Keeps`
    theorem about each one that changes or drops rows, and does not judge which invariant the
    theorem names. Each top-level write transaction (a definition returning `TxnM` or `DbM .write`,

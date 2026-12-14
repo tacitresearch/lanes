@@ -27,7 +27,7 @@ def testOrigin : String := "http://127.0.0.1:8080"
 
 def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
     (announcements : Db.Announcements) (config : Http.ServerConfig) : IO Http.Running :=
-  App.start spec (Web.router testOrigin) store config
+  App.start writes (Web.router testOrigin) store config
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
 def formPost (fields : List (String × String)) (headers := ServiceTests.formHeaders) : Http.Request :=
