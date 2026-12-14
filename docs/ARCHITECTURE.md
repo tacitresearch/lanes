@@ -61,7 +61,8 @@ transaction commit ──┬── outbox row (Lanes/Db/Jobs.lean) ──► lea
   (`Db.Choice.of`): `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`),
   `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`, executed via offload pool),
   `Db.Memory.Database` (`Lanes/Db/IO/Memory.lean`), or `Db.Choice.none` (`App.Writes.unit`). Schema
-  evolution compiles one `Db.Migration` AST (`Db.Migration.ofSchema`, `Lanes/Db/Migration.lean`) to
+  evolution compiles one `Db.Migration` AST (`Db.Migration.ofOps` for the pinned Day-1 tables, then
+  `addColumn` or `ofRawSql`; `Lanes/Db/Migration.lean`) to
   PostgreSQL DDL, SQLite DDL, and pure `Db.Sql.State` transitions (`Migration.Keeps`).
 
 ## Package & layer map
@@ -79,4 +80,4 @@ Imports flow strictly top-to-bottom within each group, enforced by `lanes lint` 
 | `services` (`LanesServices`, `LanesSqlite`) | `Lanes/Services/{Postgres,Sqlite,S3,Redis,Oidc}/` | Opt-in protocol drivers and service umbrellas (`Lanes/Services/README.md`) |
 | `model` → `check` → `proofs` | `Lanes/Model/`, `Lanes/Outside/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Proofs.lean` | Transition specs, `Rpc.Server`, outside models, BFS/lasso/DST checker, `db_wp`, `*Sound` theorems |
 | `testing` (`LanesTesting`) | `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean` | Fakes, `Testing.Browser`, live subscriptions (`Testing.Live`), `Find.Db` / `Find.Migration`, test runner |
-| `LanesCli` & `LanesReach` | `LanesCli/`, `LanesReach/` | `lanes` CLI (`new`, `lint`, `check`, `stats`) and compiled module reachability gate |
+| `LanesCli` & `LanesReach` | `LanesCli/`, `LanesReach/` | `lanes` CLI (`new`, `dev`, `routes`, `lint`, `check`, `stats`, `receipt`, `schema`) and compiled module reachability gate |

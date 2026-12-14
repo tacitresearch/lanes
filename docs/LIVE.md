@@ -97,14 +97,6 @@ def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Htt
     return .html (Page <Live of={live} id={countId}>{view}</Live>).document
 
 .read "home" Routes.home .anon fun r => home r.request
-
--- App.run derives `liveTables` automatically from `Table.live`; in a custom main:
-let liveTables := AppDb.schema.liveTables
-let opts : Http.RouterOptions :=
-  { live := { keys := [⟨1, key⟩] }  -- `key : Hmac.Key`, as `Environment.key` reads one
-    announcements := some { listen := db.listen } }
-let store := db.store AppDb AppError liveTables
-Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
 ```
 
 - Declaring `live table <name> key <cols>` (or `unlogged live table ...`) in `lanes_data` sets
@@ -119,16 +111,13 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
   version to watch it by), or the application's abort, which has no handle. `liveTotal`'s `k`
   takes the rows and the handle. The page marks its region with the handle, `<Live of={live} id={regionId}>…</Live>` (an `Html.Id`, `docs/FORMS.md`), the one
   way to write the attribute. See "A live region" below.
-- On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to
-  `db.prepareSchema AppDb.schema liveTables` and `db.store AppDb AppError liveTables` so writes
-  touching those tables announce to `lanes_announced`.
 - `Live.Options.keys` are `Auth.Signer`s, a key under an id: the first encrypts and
   authenticates new tokens, and a token is decrypted and verified with the key of the id it names.
   `Site.serve` enables `/_lanes/live` only when both `keys` and `announcements` are
   present.
 - `App.run` takes the key from `LANES_LIVE_KEY` (at least 32 bytes of text, or it refuses to
-  start), and on PostgreSQL with `liveTables` watched
-  refuses to start without it (`docs/DEPLOY.md`, "Live routes need one key on every instance").
+  start), or from the keys the app's `App.Config.options` gives, and on PostgreSQL with
+  `liveTables` watched refuses to start with neither (`docs/DEPLOY.md`, "Live routes need one key on every instance").
 - A live query runs directly on the core's loop like any other read: the router dispatches each
   request on the core, and the query runs on the core's `Driver` with its token encrypted
   there. `/_lanes/live.js` is answered inline on the core too.
@@ -443,7 +432,7 @@ open socket per round. A socket whose handler is still running is marked and run
 when it finishes, so rounds do not queue up. Write `watch` as a query on an index from the cursor
 (`feedAfter cursor`), not a read of the whole table.
 
-**Bounds** (`WebSocket.Session.Config`, the `{}` above): a frame is at most `frame_max` bytes
+**Bounds** (`WebSocket.Session.Config`, the `.ws` endpoint's `config`, `{}` unless given): a frame is at most `frame_max` bytes
 (64 KiB), the bytes waiting to be written to one socket at most `outbox_max` (4 MiB), and a
 message with no room closes the socket `1008`. A quiet peer is pinged after `ping_ms` (20 s) and
 closed after `idle_ms` (60 s).

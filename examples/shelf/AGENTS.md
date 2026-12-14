@@ -8,11 +8,11 @@ lake exe lanes routes
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
 lake exe shelf --env-example > .env.example
-python3 ../../scripts/app_mutants.py shelf --jobs 4
 ```
 
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
-finishing, and the mutants after changing a command, a route or a theorem.
+finishing, and from the repository's root `python3 scripts/app_mutants.py shelf --jobs 4` after
+changing a command, a route or a theorem.
 
 Each file has one place: the limits and the environment's reader in `Shelf/Config.lean`, tables
 and the types they hold in `Shelf/Schema.lean`, migrations in `Shelf/Migrations.lean`, queries,
