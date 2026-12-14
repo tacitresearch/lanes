@@ -14,7 +14,8 @@ open Lanes
 /-- What `site` reads from its environment at start. -/
 structure Setup where
   env : App.EnvConfig
-  /-- The key preference cookies are sealed under; none when unset, and `main` makes one. -/
+  /-- The key preference cookies are sealed under; none when unset, and `Serve.app` seals under a key
+  made at this start. -/
   cookieKey : Option Hmac.Key
 
 open Environment in

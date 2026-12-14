@@ -2,6 +2,8 @@ name = "site"
 version = "0.1.0"
 defaultTargets = ["Site", "Proofs", "site", "check"]
 testDriver = "check"
+# Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
+# every project on this machine, and hard-linked into `.lake/build`.
 enableArtifactCache = true
 restoreAllArtifacts = true
 
@@ -27,10 +29,12 @@ globs = ["Proofs.+"]
 name = "Tests"
 globs = ["Tests.+"]
 
+# The application.
 [[lean_exe]]
 name = "site"
 root = "Main"
 
+# `lake test`: the proofs built with warnings as errors, then the tests.
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"

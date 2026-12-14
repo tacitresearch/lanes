@@ -10,9 +10,6 @@ open Lanes Lanes.Db
 latest line has the greatest id. -/
 abbrev LineId := { i : Int64 // 0 < i }
 
-/-- The id `i` names, if it is above zero. -/
-def LineId.of? (i : Int64) : Option LineId := if h : 0 < i then some ⟨i, h⟩ else none
-
 /-- The channel a line is said in. The room has one: the column came with migration `0002`, which
 shows how a column is added to a table that already holds rows (`Chat.Migrations`). -/
 lanes_data inductive Channel where

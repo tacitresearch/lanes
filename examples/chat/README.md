@@ -5,30 +5,37 @@ process and on every instance on the same PostgreSQL. The page is server-rendere
 lines is a live region (`<Live>`, refreshed over `/_lanes/live`), and the form to say a line is
 submitted by htmx, or posted plainly where htmx is not loaded.
 
-## Run it
-
 ```bash
-cd examples/chat
-lake build                          # the room, its proofs, its tests, and the executable
-lake exe chat --memory 8080         # the lines in memory; open http://127.0.0.1:8080/ in two windows
-lake test                           # proofs, Loopback, the room served in memory and on SQLite, model checks
-lake exe check find                 # the counterexample search alone
-LANES_REQUIRE=postgres ../../scripts/with-postgres lake test   # and on two instances of one PostgreSQL
+# The proofs, the room over Loopback and served in memory and on SQLite, then the model checks:
+lake test
+# Serve http://127.0.0.1:8080 in memory, and open it in two windows: the lines end with the process.
+lake exe chat --memory 8080
+# Serve it on SQLite: the lines are kept in a file, and reach the windows on this process.
+DATABASE_URL=sqlite:chat.db lake exe chat 8080
 ```
 
-With `DATABASE_URL=sqlite:chat.db` the lines are in SQLite, and reach the windows on this process.
-With a `postgresql://` URL (or libpq's `PGHOST`…) they are in PostgreSQL and reach the windows on
-every instance on that database, which must share `LANES_LIVE_KEY`:
+`lake exe lanes dev` serves it in memory and builds and serves it again when a file changes.
+`AGENTS.md` lists the rest of the commands, PostgreSQL among them. With a `postgresql://` URL (or
+libpq's `PGHOST`…) the lines are in PostgreSQL and reach the windows on every instance on that
+database, which must share `LANES_LIVE_KEY`:
 
 ```bash
 DATABASE_URL=postgresql://USER@HOST/DB LANES_LIVE_KEY=<32 or more bytes> lake exe chat 8080
 ```
 
-Given no store, `chat` refuses to start and says so. It reads its settings once at start
-(`Chat.setup`, in `Chat/Config.lean`): the library's (`App.envReader`: listen address, public
-origin, timeouts, `DATABASE_URL`, `LANES_LIVE_KEY`) and its own, `CHAT_LINES_KEPT` (how many lines
-the room keeps, 1 to 100000, 500 by default; other text is refused at start). `.env.example` lists
-them, printed by `lake exe chat --env-example`.
+Given no store, `chat` refuses to start and says so.
+
+## Settings
+
+`chat` reads the variables every Lanes binary reads (`LANES_ORIGIN`, `LANES_HOST`,
+`DATABASE_URL`, `LANES_LIVE_KEY` and the rest; `docs/DEPLOY.md` in Lanes) and one of its own:
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `CHAT_LINES_KEPT` | `500` | The most lines the room keeps: saying one more deletes the oldest. A whole number from 1 to 100000; other text is refused at start. |
+
+`lake exe chat --env-example` prints them all (`.env.example`); a copy filled in as `.env` is read
+beside the process's environment, where the process wins.
 
 ## What it does
 
@@ -75,23 +82,8 @@ apply. The empty start `Chat.first_keeps` has none.
   `Chat.Web.router_405_on_wrong_method` (a method no route of a path serves is answered `405`).
 - `Chat.Web.home_shows`: the page is the lines `recentLines` reads, in the region `#lines` live on
   the page's own route, and the form.
+- `Chat.parse_ok`: a text the form parses as a line is that text, and not empty.
 
 What the tests check and no theorem states (which status a refused or full say gets, the htmx
-answer) is listed with each mutant in `scripts/app_mutants.py`'s `TESTED`.
-
-## Modules
-
-- `Chat/Config.lean`: `Config` (`kept`), `Setup` and its reader `setup`.
-- `Chat/Schema.lean`: `ChatLine` in the live table `lines`, `LineId`, `Channel`, and what a
-  valid line is (`ValidText`, `Line`, `Line.parse`).
-- `Chat/Migrations.lean`: the Day-1 table pinned as written, and migration `0002`.
-- `Chat/Domain.lean`: `recentLines`, the command `say` (`sayLine`), `writes`, and `Valid`.
-- `Chat/Web.lean`: the routes, views and handlers, `Web.answer` (what a say's outcome is
-  answered), and `Web.router`.
-- `Chat/Serve.lean`: `Serve.app`, the `App.Config` a `Setup` gives, which `Main` runs.
-- `Chat/Model.lean`: the room as `Check.Service.model` runs it, and the properties its checks
-  search.
-- `Proofs/`: the theorems above. `Tests/`: the model checks and the counterexample search
-  (`Service.lean`, with a room that keeps two lines, so they reach a full room), and the room over
-  `Http.Loopback` and served (`Main.lean`).
-- `Main.lean`: reads `setup`, and runs `Serve.app` with the PostgreSQL and SQLite stores.
+answer) is listed with each mutant in `scripts/app_mutants.py`'s `TESTED`. `TRUST.md` lists the
+code of this application outside the proofs: none yet.
