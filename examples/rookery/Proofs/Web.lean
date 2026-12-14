@@ -124,13 +124,13 @@ theorem botUserQuery_ok (c : Web.BotClaim) {m : Moment} {db : RookeryDb} {u : We
 private theorem apiChange_commandsHold {β : Type} [FromJson β] (what : String)
     (change : β → Seq × Action) (r : Web.BotIn Unit Unit .required)
     {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
-    (hown : ∀ {γ : Type} (c : Cmd γ), c.name = r.me.user.name → Allowed c) :
+    (hown : ∀ at_s seq act, Allowed ⟨r.me.user.name, .api at_s r.me.user.generation seq act⟩) :
     RouteM.CommandsHold Allowed (HandlerM.run (Web.apiChange what change r)) := by
   unfold Web.apiChange
   rcases r.request.decodeJson (α := β) with (_ | _) | body
   · exact HandlerM.commandsHold_pure _
   · exact HandlerM.commandsHold_pure _
-  · exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _ rfl)) fun o => by
+  · exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _ _ _)) fun o => by
       cases o with
       | ok _ => exact HandlerM.commandsHold_pure _
       | error e =>
@@ -139,31 +139,39 @@ private theorem apiChange_commandsHold {β : Type} [FromJson β] (what : String)
         · exact HandlerM.commandsHold_fail _
         · exact HandlerM.commandsHold_pure _
 
-/-- The API's query answers, on every state, only the bot its token names. -/
+/-- The token generation a command carries: an API change's, which its transaction checks is
+still the member's current token. -/
+def _root_.Rookery.Op.token? {β : Type} : Op β → Option Int64
+  | .api _ token _ _ => some token
+  | _ => none
+
+/-- The API's query answers, on every state, only the bot its token names: its member and its
+generation. It builds the user from the token's claim, so no premise that the store is keyed. -/
 private theorem apiAuth_names (c : Web.BotClaim) (_src : Auth.Source) (m : Moment) (db : RookeryDb)
     (u : Web.BotUser)
     (h : ((Web.botUserQuery c).mapError (Empty.elim (C := RookeryError))).runQuery m db = .ok (some u)) :
-    u.name = c.name := by
+    u = { name := c.name, generation := c.generation } := by
   rw [DbM.runQuery_mapError] at h
   cases hq : (Web.botUserQuery c).runQuery m db with
   | error e => exact e.elim
   | ok v =>
     rw [hq] at h
     cases h
-    rw [(botUserQuery_ok c hq).1]
+    exact (botUserQuery_ok c hq).1
 
-/-- **A bot commands as its token's member alone (`Rookery.Web.api_commands_as_token`).** Every
-command any endpoint of the API runs, as `Web.router` mounts it behind its scheme, past every answer
-a store may give a read, names the member the request's token names, never one named in its body.
-The scheme reads the member's row (`Web.botUserQuery`), and lets the bot in only while the token is
-that member's current one (`api_admits_token_member`). -/
-theorem api_commands_as_token (s : Web.Settings) (cfg : TrustedProxyConfig) (req : Http.Request)
-    {ep : MountedEndpoint RookeryDb RookeryError Cmd}
-    {eff : RouteM.Of RookeryDb RookeryError Cmd Empty Empty (RouteResult RookeryDb RookeryError Cmd Empty Empty)}
-    (hmem : ep ∈ (Web.apiSubRouter s).mount.endpoints) (hrun : ep.run cfg req = some eff) :
-    RouteM.CommandsHold
-      (fun c => ∃ raw, (Web.apiAuth s).extract req = some raw ∧ c.name = raw.user.name) eff := by
-  obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount (Web.apiSubRouter s) ep).mp hmem
+/-- **A bot commands as its token alone (`Rookery.Web.api_commands_as_token`).** Every command an
+endpoint of `Web.router`'s API sub-router runs, as the router mounts it behind its scheme and past
+every answer a store may give a read, names the member the request's token names, never one named
+in its body, and carries the token's generation, which the command's transaction checks is still
+the member's current token (`apiTxn`). No browser endpoint is under `/api`
+(`router_routesDisjoint`), so these are the endpoints a request to `/api` reaches. -/
+theorem api_commands_as_token (s : Web.Settings) (cfg : TrustedProxyConfig) (req : Http.Request) :
+    ∀ ep ∈ (Web.router s).endpoints, ep.subRouter = (Web.apiSubRouter s).name →
+      ∀ eff, ep.run cfg req = some eff →
+        RouteM.CommandsHold (fun c => ∃ raw, (Web.apiAuth s).extract req = some raw ∧
+          c.name = raw.user.name ∧ ∀ g, c.op.token? = some g → g = raw.user.generation) eff := by
+  refine forall_endpoint s (fun e _ hsub => ?_) fun e he _ eff hrun => ?_
+  · simp [Web.browserSubRouter, Web.apiSubRouter] at hsub
   refine SubRouter.mountEndpoint_commandsHold _ e _ hrun fun _ fn ctx auth' _ _ hres hm => ?_
   simp only [Web.apiSubRouter, List.mem_cons, List.not_mem_nil, or_false] at he
   rcases he with rfl | rfl | rfl | rfl | rfl | rfl
@@ -174,9 +182,9 @@ theorem api_commands_as_token (s : Web.Settings) (cfg : TrustedProxyConfig) (req
         cases auth' with
         | none => cases hcap
         | some a => simp only [Access.resolve, Except.ok.injEq] at hcap; rw [hcap]
-      obtain ⟨raw, hex, hname⟩ := (hres _ cap rfl hauth).names apiAuth_names
+      obtain ⟨raw, hex, hu⟩ := (hres _ cap rfl hauth).names apiAuth_names
       exact apiChange_commandsHold _ _ { toCtx := ctx, captures := _, params := _, me := cap }
-        fun c hc => ⟨raw, hex, hc.trans hname⟩
+        fun _ _ _ => ⟨raw, hex, by simp [hu], by simp [Op.token?, hu]⟩
 
 /-- **A replaced token lets no one in (`Rookery.Web.api_admits_token_member`).** Whoever the API's
 scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`),
