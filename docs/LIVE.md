@@ -246,9 +246,11 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
   forwarding headers are not believed, so a client cannot escape its share by sending them. Behind
   a proxy or CDN left out of `Router.proxy`, every client so shares the proxy's address and one
   share; the server warns once, naming `TrustedProxyConfig.trustedCidrs` (`Router.proxy`), and
-  warns once more when a stream of a peer on the host or a private network is refused at
-  `conns_per_peer_max`: a proxy there that does not forward `X-Forwarded-For` has every client
-  share its address (`docs/DEPLOY.md`). Only a request with no known address is of no known client
+  warns once more when a stream counted by its peer's own address, the peer on the host or a
+  private network, is refused at `conns_per_peer_max`: a proxy there that sends no
+  `X-Forwarded-For` has every client share its address. A listed proxy must set the header,
+  appending the address it was reached from: one that passes on the client's own lets the client
+  choose its address (`docs/DEPLOY.md`). Only a request with no known address is of no known client
   (`Db.Live.Client.unknown`), which only `conns_max` and `watches_max` hold.
 - One past a share: a `create` is answered `429` with
   `{"code":"limit","message":"conns_per_session_max"}` (or `conns_per_peer_max`), a stream opened

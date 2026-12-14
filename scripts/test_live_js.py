@@ -403,6 +403,29 @@ async function runAll() {
     assert.ok(upserts() >= before + 2, 'a change told must start the backoff over');
   }
 
+  // 5b'. A change queued before a share is told after it: it does not start the backoff over.
+  {
+    const env = makeEnv(async url => mkRes('ok', {
+      headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '0' }
+    }));
+    env.lanesLive.watch('/r0', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const s0 = env.sources[0];
+    const upserts = () => env.subPosts.filter(p => p.op === 'upsert').length;
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const n = upserts();
+    s0.emit('share', '0');
+    s0.emit('changed', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.strictEqual(upserts(), n, 'a change queued before a share must not start its backoff over');
+    await env.advance(500);
+    assert.strictEqual(upserts(), n + 1, 'the second share must upsert again after 1 s');
+  }
+
   // 5c. A stream cut and its handle let go on the server: an upsert on it is answered 404, and the
   // client subscribes again with the tokens it holds, fetching nothing; a route that changed
   // meanwhile is told `changed` on the new stream and fetched once.

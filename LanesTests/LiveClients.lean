@@ -196,7 +196,11 @@ def World.key (w : World) : String :=
   reprStr (slots, gone, owners, held, w.m, w.inbox, w.next, w.now, w.sent, senders,
     w.watching.mergeSort (· ≤ ·), w.timer)
 
-def cfg : Config := { conns_max := 2, conns_per_session_max := 1, conns_per_peer_max := 1 }
+/-- Room for both clients, each at its share of one. -/
+def roomy : Config := { conns_max := 2, conns_per_session_max := 1, conns_per_peer_max := 1 }
+
+/-- Room for one stream: the second client's is one past `conns_max`. -/
+def tight : Config := { roomy with conns_max := 1 }
 
 def ids_max : Nat := 2
 def lease_ms : Nat := 2
@@ -240,13 +244,16 @@ structure Seen where
   busy : Bool := false
   /-- A sender that found `c` claimed or told by another. -/
   raced : Bool := false
+  /-- A stream refused at `conns_max`. -/
+  full : Bool := false
   deriving Repr
 
 def Seen.nothing : Seen := {}
 
 def Seen.or (x y : Seen) : Seen :=
   ⟨x.share || y.share, x.disconnected || y.disconnected, x.closed || y.closed,
-    x.deferred || y.deferred, x.expired || y.expired, x.busy || y.busy, x.raced || y.raced⟩
+    x.deferred || y.deferred, x.expired || y.expired, x.busy || y.busy, x.raced || y.raced,
+    x.full || y.full⟩
 
 /-- `.opened c k` sent for a stream let in, and its `.watch` waits its turn; or, the inbox full,
 the stream let go (`Live.Shell.tellOpened`). -/
@@ -258,9 +265,9 @@ def tellOpened (w : World) (c : Nat) (k : Client) : World × Seen :=
 stream's `.watch` sent or, the inbox full, the stream let go, a stream attached, its socket
 closed, its handle closed by its client, each sender of `.gone`, the timer, and the machine taking
 its input. -/
-def steps (sh : Shell) (w : World) : List (World × Seen) :=
+def steps (cfg : Config) (sh : Shell) (w : World) : List (World × Seen) :=
   let refused (c : Nat) : Live.Shell.Room → World × Seen
-    | .over .conns_max => ({ w with next := c + 1 }, Seen.nothing)
+    | .over .conns_max => ({ w with next := c + 1 }, { full := true })
     | .over _ => ({ w with next := c + 1 }, { share := true })
     | .ok => ({ w with next := c + 1 }, Seen.nothing)
   let creates := if w.next < ids_max then [a, b].flatMap fun k =>
@@ -330,7 +337,7 @@ def steps (sh : Shell) (w : World) : List (World × Seen) :=
 /-- What must hold of every world: the table accounts for each stream once (`accounted`); `.gone`
 was sent for each connection at most once; and the machine, once it takes what waits in its
 inbox, holds no more of a client's connections than the table counts. -/
-def sound (w : World) : Bool :=
+def sound (cfg : Config) (w : World) : Bool :=
   let m := w.inbox.foldl (fun m x => (step cfg footprint m x).1) w.m
   w.st.accounted && w.sent.eraseDups.length == w.sent.length
     && [a, b].all fun k => connsOf m k ≤ w.st.clientConns k
@@ -341,7 +348,7 @@ structure Result where
   bad : Option (String × World) := none
   seen : Seen := {}
 
-def explore (sh : Shell := .faithful) : Result := Id.run do
+def explore (sh : Shell := .faithful) (cfg : Config := roomy) : Result := Id.run do
   let mut visited : Std.HashSet String := {}
   let start : World := {}
   visited := visited.insert start.key
@@ -350,14 +357,14 @@ def explore (sh : Shell := .faithful) : Result := Id.run do
   while !frontier.isEmpty do
     let mut next := []
     for w in frontier do
-      for (w', seen) in steps sh w do
+      for (w', seen) in steps cfg sh w do
         r := { r with seen := r.seen.or seen }
         let full := match w.inbox with
           | x :: _ => (step cfg footprint w.m x).2.any (· matches .full ..)
           | [] => false
         if full && w'.inbox.length < w.inbox.length then
           return { r with bad := some ("full", w) }
-        if !sound w' then return { r with bad := some ("unsound", w') }
+        if !sound cfg w' then return { r with bad := some ("unsound", w') }
         let k := w'.key
         if !visited.contains k then
           visited := visited.insert k
@@ -376,6 +383,7 @@ def tests (_ : Unit) : List (String × Bool) :=
   let table := Table.explore
   let forgetful := Table.explore .forgetful
   let unclaimed := Table.explore .unclaimed
+  let tight := Table.explore (cfg := Table.tight)
   [(s!"live clients: client a alone, with connections dropped and notifications lost, never passes its share, "
       ++ s!"and client b holding nothing still opens and watches ({alone.states} states)",
       alone.overShare.isNone && alone.blocked.isNone && alone.apart.isNone && alone.sharesHit),
@@ -396,6 +404,9 @@ def tests (_ : Unit) : List (String × Bool) :=
       ++ s!"let in full ({table.states} states)",
       table.bad.isNone && table.seen.share && table.seen.disconnected && table.seen.closed
         && table.seen.deferred && table.seen.expired && table.seen.busy && table.seen.raced),
+    (s!"live clients: the same with room for one stream: the other client's is refused at conns_max, and "
+      ++ s!"the table and the machine agree ({tight.states} states)",
+      tight.bad.isNone && tight.seen.full && tight.seen.disconnected && tight.seen.raced),
     (s!"live clients: a shell that sends `.gone` and does not tell the table breaks its accounting "
       ++ s!"(refuted after {forgetful.states} states)",
       forgetful.bad.any (·.1 == "unsound")),

@@ -305,15 +305,17 @@
         const changedTok = r.token !== token;
         r.token = token;
         const mustRewatch = res.headers.get('lanes-rewatch') === '1' || r.syncedToken === null;
+        // A route waiting to send its watch again after a share waits out its backoff.
+        const shareWait = r.sharePending ? r.share_ms : 0;
         if (mustRewatch) {
           if (res.headers.get('lanes-rewatch') === '1') {
             const delay = rewatch_ms;
             rewatch_ms = Math.min(rewatch_ms ? 2 * rewatch_ms : 250, 30000);
             if (!changedTok) r.syncedToken = null;
-            syncSoon(delay);
+            syncSoon(Math.max(delay, shareWait));
           } else {
             rewatch_ms = 0;
-            syncSoon(0);
+            syncSoon(shareWait);
           }
         } else {
           rewatch_ms = 0;
@@ -355,12 +357,17 @@
       if (source !== s || expired) return;
       retry_ms = 500;
       // A new stream: its watches start over, and so does each route's share backoff.
-      routes.forEach(r => { r.share_ms = 0; });
+      routes.forEach(r => { r.share_ms = 0; r.sharePending = false; });
     });
-    s.addEventListener('changed', e => { rewatch_ms = 0; each(e.data, r => { r.share_ms = 0; notifyRoute(r); }); });
+    // A change shows a route's watch held, unless the route waits to send it again after a share:
+    // a change queued before the share is told on the next pull.
+    s.addEventListener('changed', e => {
+      rewatch_ms = 0;
+      each(e.data, r => { if (!r.sharePending) r.share_ms = 0; notifyRoute(r); });
+    });
     s.addEventListener('resync', () => {
       rewatch_ms = 0;
-      routes.forEach(r => { r.share_ms = 0; notifyRoute(r); });
+      routes.forEach(r => { r.share_ms = 0; r.sharePending = false; notifyRoute(r); });
     });
     s.addEventListener('refused', e => {
       console.warn('lanes live: refused', e.data);
@@ -386,6 +393,7 @@
       each(e.data, r => {
         if (!r.token) return;
         r.syncedToken = null;
+        r.sharePending = true;
         r.share_ms = Math.min(2 * (r.share_ms || 250), 30000);
         wait = Math.max(wait, r.share_ms);
       });
@@ -519,6 +527,7 @@
               r.syncedToken = null;
             } else {
               r.syncedToken = r.token;
+              r.sharePending = false;
             }
           }
         } else {
@@ -599,6 +608,7 @@
         id, url, renders: new Map([[initial && initial.el ? initial.el : null, render]]),
         version: ver, token, syncedToken: null,
         refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null, share_ms: 0,
+        sharePending: false,
         els, bound,
       };
       routes.push(r);

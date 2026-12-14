@@ -834,17 +834,22 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
     let warnedForwarded ← shell.warned.get
     -- A share refused to a public address is not warned of; one refused to the host's own is.
     let pub := (Ip.parse "203.0.113.9").getD Ip.Addr.localhost
-    shell.warnShare (some pub) (.peer pub)
+    shell.warnShare (some pub) (.peer pub) .conns_per_peer_max
     let sharePublic ← shell.warnedShare.get
-    shell.warnShare (some Ip.Addr.localhost) (.session "s")
+    shell.warnShare (some Ip.Addr.localhost) (.session "s") .conns_per_session_max
     let shareSession ← shell.warnedShare.get
-    shell.warnShare (some Ip.Addr.localhost) (.peer Ip.Addr.localhost)
+    -- A proxy that forwards the client's address: the client is at its share, not the proxy.
+    shell.warnShare (some Ip.Addr.localhost) (.peer pub) .conns_per_peer_max
+    let shareForwarded ← shell.warnedShare.get
+    shell.warnShare (some Ip.Addr.localhost) (.peer Ip.Addr.localhost) .conns_max
+    let shareFull ← shell.warnedShare.get
+    shell.warnShare (some Ip.Addr.localhost) (.peer Ip.Addr.localhost) .conns_per_peer_max
     let shareLoopback ← shell.warnedShare.get
     shell.stop
     let directPartsOk := partMiss == none
       && (partDenied matches .event { event := some "denied", .. })
       && partDone == .finish && !warnedPlain && !warnedLoopback && warnedForwarded
-      && !sharePublic && !shareSession && shareLoopback
+      && !sharePublic && !shareSession && !shareForwarded && !shareFull && shareLoopback
     srvA.stop.block
     srvB.stop.block
     return [

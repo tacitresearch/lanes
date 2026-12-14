@@ -219,12 +219,13 @@ def clientOfReq (r : Shell) (req : Request) : BaseIO Client := do
         [("peer", .str ((req.peerAddr.map Ip.print).getD ""))]
   return clientOf r.opts r.proxy req
 
-/-- A stream refused at its address's share (`conns_per_peer_max`) whose peer is the host itself or
-on a private network: likely a proxy in front that is not listed, or one that does not forward
-`X-Forwarded-For`, so every client behind it shares its share. Warned once, at the refusal. -/
-def warnShare (r : Shell) (peer : Option Ip.Addr) (k : Client) : BaseIO Unit := do
-  let local_ := peer.any fun a => a.isLoopback || a.isPrivate
-  if (k matches .peer _) && local_ then
+/-- A stream refused at its address's share (`conns_per_peer_max`) and counted by its peer's own
+address, the peer being the host itself or on a private network: likely a proxy in front that is
+not listed, or one that does not forward `X-Forwarded-For`, so every client behind it shares its
+share. Warned once, at the refusal. -/
+def warnShare (r : Shell) (peer : Option Ip.Addr) (k : Client) (why : Db.Live.Limit) : BaseIO Unit := do
+  let byPeer := peer.any fun a => (a.isLoopback || a.isPrivate) && k == .peer (peerKey a)
+  if why == .conns_per_peer_max && byPeer then
     if !(← r.warnedShare.modifyGet fun w => (w, true)) then
       ({} : Log.Logger).warn ("live: a stream was refused at conns_per_peer_max for a peer on this "
         ++ "host or a private network, likely a proxy: list it in Router.proxy.trustedCidrs and have "
@@ -265,7 +266,7 @@ private def hydrateStatelessConn (r : Shell) (sub : StatelessSub) (now_s : Nat)
       (·.hydrateStateless r.opts.cfg c sub session k now now_s r.opts.token_s headId registerHandle) with
   | .ok => pure ()
   | .over why =>
-    r.warnShare peer k
+    r.warnShare peer k why
     return .error (event 0 0 "full" why.name)
   r.tellOpened c k (sub.watches.map fun sw => (sw.id, sw.watch)) now
 
@@ -310,7 +311,7 @@ so any replica sharing `Auth.Keys` can serve `GET /_lanes/live` with zero shared
     | .ok => pure ()
     | .over .conns_max => return SubResponse.toHttpResponse 503 (.err "full" "conns_max")
     | .over why =>
-      r.warnShare req.peerAddr k
+      r.warnShare req.peerAddr k why
       return SubResponse.toHttpResponse 429 (.err "limit" why.name)
     | .taken => return SubResponse.toHttpResponse 503 (.err "busy" "handle")
     unless ← r.inbox.trySend (.opened c k) do
