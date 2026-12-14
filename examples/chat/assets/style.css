@@ -105,3 +105,4 @@ h1 { padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); }
 #say input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; }
 #say button { border-color: transparent; background: var(--text); color: var(--bg); }
 #say button:hover { opacity: 0.85; }
+#say .error { color: var(--muted); font-size: 0.875em; }

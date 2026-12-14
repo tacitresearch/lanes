@@ -295,6 +295,10 @@ alone, so that each start is not the initialisation of every test module. -/
 lean_exe lanesStopChild where
   root := `LanesTests.StopChildMain
 
+/-- The page `scripts/live_browser_test.py` checks `live.js`'s fragments on in a real browser. -/
+lean_exe lanesLiveFixture where
+  root := `LanesTests.LiveFixtureMain
+
 /-- A program served on SQLite as an application serves it, which `LanesTests/Sqlite/Store.lean` runs. -/
 lean_exe lanesSqliteChild where
   root := `LanesTests.SqliteChildMain

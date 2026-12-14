@@ -344,6 +344,7 @@ jobs:
           BROWSER_TEST: ${{ matrix.group == 'web' && 'scripts/live_browser_test.py' || 'scripts/htmx_browser_test.py' }}
         run: |
           (cd "examples/$BROWSER_APP" && lake build "$BROWSER_APP")
+          if [ "$BROWSER_APP" = chat ]; then lake build lanesLiveFixture; fi
           PY=python3
           if ! "$PY" -c "import playwright" 2>/dev/null; then
             python3 -m venv "$RUNNER_TEMP/playwright-venv"
