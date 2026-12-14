@@ -211,8 +211,9 @@ against a model of the store and its faults, not against the IO runtime or a rea
    by that name or an `abbrev` or `def` of it) needs a gated theorem stating that it commits
    (`DbM.wpTotal`, `DbM.wpTotalFresh` or `DbM.commits`); under which condition, and with what result, is not judged.
    What those checks read is committed as the application's `SPEC.md`: theorem statements without
-   proofs, commands, row-changing migrations, and each route with its method, path and whether a
-   login is required. `lake exe lanesReach --app <dir> --receipt --write` writes it, and the gate
+   proofs, commands, row-changing migrations, and each route with its method, path, who it serves
+   (anonymous, a login optional or required, a role checked) and, for a method that changes data,
+   whether its CSRF check is on. `lake exe lanesReach --app <dir> --receipt --write` writes it, and the gate
    fails when it differs from the build, so a change of what the application guarantees is in a
    reviewed diff.
 2. **Differential protocol oracles (`oracles/README.md`):** Protocol codecs and service models are
@@ -261,9 +262,10 @@ requires Lanes by git, at that checkout's release tag, else its commit (`docs/RE
 
 ```bash
 git clone https://github.com/tacitresearch/lanes && cd lanes
-lake exe lanes new my-app --dir ../my-app    # App, Proofs, Tests, migrations, Dockerfile, .dockerignore
+lake exe lanes new my-app --dir ../my-app    # App, Proofs, Tests, migrations, Dockerfile, .env.example
 cd ../my-app
 lake test                                    # fetches Lanes at that rev, builds, runs the checks
+cp .env.example .env                         # optional: settings read at start, the process's win
 lake exe lanes dev                           # serves on --memory, rebuilt and restarted at each save
 lake exe lanes routes                        # each route: method, path, name, access, CSRF check
 ```
@@ -287,6 +289,7 @@ lake test                                            # Loopback, Find.Db, Check.
 scripts/lean-goals --daemon Proofs/Domain.lean 42    # millisecond LSP proof goals
 lake build --wfail && lake exe lanes lint && lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md after a guarantee changed
+lake exe my-app --env-example > .env.example         # after the variables read changed
 ```
 
 ---
@@ -296,6 +299,7 @@ lake exe lanesReach --app . --receipt --write        # rewrite SPEC.md after a g
 | Document | Contents |
 | :--- | :--- |
 | `docs/APP_LAYOUT.md` | An application's files: its slots, what each may import, and the examples' layouts |
+| `docs/ROUTES.md` | Typed routes: paths that read like their URLs, captures by name, query parameters |
 | `docs/FORMS.md` | The `Form` component, its CSRF field, and htmx |
 | `docs/ARCHITECTURE.md` | 7-step per-core request lifecycle, post-commit dataflow, and package map |
 | `TRUST.md` | One ledger: how strong each status is, the line-counted unproved code and assumptions, and every claim and limit |

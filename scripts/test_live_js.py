@@ -551,6 +551,14 @@ async function runAll() {
         next.parentNode = parent;
         this.parentNode = null;
       }
+      getElementById(id) {
+        for (const c of this.childNodes) {
+          if (c.nodeType === 1 && c.id === id) return c;
+          const found = c.getElementById ? c.getElementById(id) : null;
+          if (found) return found;
+        }
+        return null;
+      }
     }
     const parseMini = html => {
       const root = new FakeNode(11, '#document-fragment');
@@ -612,6 +620,115 @@ async function runAll() {
     assert.strictEqual(host2.childNodes.length, 1, 'moved keyed tag change must remove all stale siblings');
     assert.strictEqual(host2.childNodes[0].tagName, 'SPAN');
     assert.strictEqual(host2.childNodes[0].id, 'x');
+
+    // 12b. A region (`Lanes.Live`) refreshes from the page it is on: the page is fetched again and
+    // the children of the element of the region's id in it are morphed in; the rest of the page is
+    // not. A page without the region is loaded in full. The script loaded twice runs once, and
+    // binding again watches nothing again.
+    const parseTree = html => {
+      const root = new FakeNode(11, '#document-fragment');
+      const stack = [root];
+      const re = /<(\/?)(\w+)(?:\s+id="([^"]*)")?[^>]*>|([^<]+)/g;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const top = stack[stack.length - 1];
+        if (m[4] !== undefined) { top.insertBefore(new FakeNode(3, '#text', { text: m[4] }), null); continue; }
+        if (m[1]) { if (stack.length > 1) stack.pop(); continue; }
+        const el = new FakeNode(1, m[2].toUpperCase());
+        if (m[3]) el.setAttribute('id', m[3]);
+        top.insertBefore(el, null);
+        stack.push(el);
+      }
+      return root;
+    };
+    const page = items => '<html><head><title>t</title></head><body><h1>head</h1>' +
+      '<ul id="lines">' + items.map(([id, t]) => `<li id="${id}">${t}</li>`).join('') + '</ul></body></html>';
+    let pages = [page([['l1', 'a'], ['l2', 'b']]), '<html><body><p>signed out</p></body></html>'];
+    const fetched = [];
+    const reloads = [];
+    const ctx2 = {
+      window: { location: { reload() { reloads.push(1); } } },
+      document: {
+        readyState: 'complete',
+        activeElement: null,
+        querySelectorAll() { return []; },
+        addEventListener() {},
+        createElement(tag) {
+          let content = new FakeNode(11, '#document-fragment');
+          return { set innerHTML(h) { content = parseTree(h); }, get content() { return content; } };
+        },
+      },
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8 },
+      EventSource: class { addEventListener() {} close() {} },
+      fetch: async (url, opts = {}) => {
+        if (url === '/_lanes/live') return mkRes('{}', { status: 400 });
+        fetched.push(url);
+        return mkRes(pages.shift(), { headers: { 'content-type': 'text/html' } });
+      },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      Date,
+      console,
+      encodeURIComponent,
+      BigInt,
+      Math,
+    };
+    vm.runInNewContext(code, ctx2);
+    const first = ctx2.window.lanesLive;
+    vm.runInNewContext(code, ctx2);
+    assert.strictEqual(ctx2.window.lanesLive, first, 'the script loaded twice must run once');
+    const region = parseTree('<ul id="lines"><li id="l1">a</li></ul>').childNodes[0];
+    region.dataset = { lanesLive: '/?page=2' };
+    const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+    first.bind({ querySelectorAll: () => [region] });
+    first.bind({ querySelectorAll: () => [region] });
+    await flush();
+    assert.deepStrictEqual(fetched, ['/?page=2'], 'a region fetches its own page, query string kept, once though bound twice');
+    assert.strictEqual(region.childNodes.length, 2, 'the region takes the children of its id in the page');
+    assert.strictEqual(region.childNodes[1].id, 'l2');
+    assert.ok(!region.getElementById('lines') && region.childNodes.every(c => c.tagName === 'LI'),
+      'no other part of the page is swapped into the region');
+    const again = parseTree('<ul id="lines"><li id="l9">kept</li></ul>').childNodes[0];
+    again.dataset = { lanesLive: '/?page=2' };
+    first.bind({ querySelectorAll: () => [again] });
+    await flush();
+    assert.strictEqual(fetched.length, 2);
+    assert.strictEqual(again.childNodes[0].id, 'l9', 'a page without the region is not morphed in');
+    assert.strictEqual(reloads.length, 1, 'a page without the region is loaded in full');
+
+    // Two regions of one page share its route: both hydrated, neither fetches, and one refetch of
+    // the page morphs each from its own id. An element with no id takes the response whole and
+    // never reloads the page.
+    const ctx3Fetched = [];
+    const reloads3 = [];
+    const two = '<html><body><p id="a"><b>a2</b></p><p id="b"><i>b2</i></p></body></html>';
+    let fetchImpl3 = async url => { ctx3Fetched.push(url); return mkRes(two, { headers: { 'content-type': 'text/html', 'lanes-version': '2:9:' } }); };
+    const ctx3 = Object.assign({}, ctx2, {
+      window: { location: { reload() { reloads3.push(1); } } },
+      fetch: async (url, opts = {}) => url === '/_lanes/live' ? mkRes('{}', { status: 400 }) : fetchImpl3(url),
+    });
+    vm.runInNewContext(code, ctx3);
+    const live3 = ctx3.window.lanesLive;
+    const regA = parseTree('<p id="a"><b>a1</b></p>').childNodes[0];
+    const regB = parseTree('<p id="b"><i>b1</i></p>').childNodes[0];
+    regA.dataset = { lanesLive: '/', lanesToken: 't', lanesVersion: '1:2:' };
+    regB.dataset = { lanesLive: '/', lanesToken: 't', lanesVersion: '1:2:' };
+    live3.bind({ querySelectorAll: () => [regA, regB] });
+    await flush();
+    assert.deepStrictEqual(ctx3Fetched, [], 'regions hydrated from the page they are on fetch nothing');
+    live3.watch('/', () => {}, {});
+    await flush();
+    assert.deepStrictEqual(ctx3Fetched, ['/']);
+    assert.strictEqual(regA.childNodes[0].tagName, 'B', 'the first region is morphed from its id');
+    assert.strictEqual(regA.childNodes[0].childNodes[0].nodeValue, 'a2');
+    assert.strictEqual(regB.childNodes[0].childNodes[0].nodeValue, 'b2', 'the second region too');
+    const bare = parseTree('<div></div>').childNodes[0];
+    bare.dataset = { lanesLive: '/frag' };
+    fetchImpl3 = async url => { ctx3Fetched.push(url); return mkRes('<span>x</span>', { headers: { 'content-type': 'text/html' } }); };
+    live3.bind({ querySelectorAll: () => [bare] });
+    await flush();
+    assert.strictEqual(bare.childNodes[0].tagName, 'SPAN', 'an element with no id takes the response whole');
+    assert.strictEqual(reloads3.length, 0, 'an element with no id never reloads the page');
   }
 
   // 13. In-place watch mutations: upsert and remove reuse single EventSource; removing last sends close.
@@ -767,6 +884,54 @@ async function runAll() {
     assert.deepStrictEqual(fetched, ['/plain'], 'HTMX / event-only / preventDefault must not double-fetch');
     assert.strictEqual(plainEl.innerHTML, '<p>fresh:/plain</p>');
     assert.ok(plainEl.dispatched.some(e => e.type === 'lanes:updated'), 'plain element emits lanes:updated after morph');
+  }
+
+  // 17. Elements of one route decide for themselves: one whose lanes:changed is canceled does not
+  // keep the route from being fetched for another, and is not rendered itself.
+  {
+    const fetched = [];
+    const shown = makeEl({ lanesLive: '/page', lanesToken: 'tp', lanesVersion: '1:2:' });
+    const byHtmx = makeEl({ lanesLive: '/page', lanesToken: 'tp', lanesVersion: '1:2:' });
+    byHtmx.addEventListener('lanes:changed', ev => ev.preventDefault());
+    const env = makeEnv(async url => {
+      fetched.push(url);
+      return mkRes('<p>fresh</p>', {
+        headers: { 'content-type': 'text/html', 'lanes-version': '1:3:', 'lanes-live': 'tp', 'lanes-rewatch': '0' }
+      });
+    });
+    env.lanesLive.bind({ querySelectorAll: () => [shown, byHtmx] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.deepStrictEqual(fetched, [], 'two hydrated elements of one route fetch nothing');
+    env.sources[0].emit('changed', '0');
+    await env.flushMicrotasks();
+    assert.deepStrictEqual(fetched, ['/page'], 'a canceled event on one element does not stop the other');
+    assert.strictEqual(shown.innerHTML, '<p>fresh</p>');
+    assert.strictEqual(byHtmx.innerHTML, '', 'the element left to HTMX is not rendered');
+  }
+
+  // 18. A route whose watch was refused takes the token of an element bound to it later, and
+  // watches again under it.
+  {
+    const env = makeEnv(async () => mkRes('<p>x</p>', { headers: { 'content-type': 'text/html' } }), {
+      subImpl: async (payload, dflt) => {
+        if (payload.op === 'create' && (payload.watches || []).some(w => w.token === 'old')) {
+          return mkRes(JSON.stringify({ ok: true, op: 'subscribed', handle: 'sub_r', count: 0, refused: [0] }));
+        }
+        return dflt(payload);
+      },
+    });
+    const first = makeEl({ lanesLive: '/r', lanesToken: 'old', lanesVersion: '1:2:' });
+    env.lanesLive.bind({ querySelectorAll: () => [first] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    const later = makeEl({ lanesLive: '/r', lanesToken: 'new', lanesVersion: '1:3:' });
+    env.lanesLive.bind({ querySelectorAll: () => [later] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    await env.advance(1000);
+    const sent = env.subPosts.flatMap(p => (p.watches || []).map(w => w.token));
+    assert.ok(sent.includes('new'), `the later element's token is watched: ${JSON.stringify(env.subPosts)}`);
   }
 
   console.log('ALL_OK');
