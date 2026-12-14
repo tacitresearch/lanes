@@ -95,10 +95,6 @@ def LiveToken.applyHeaders (tok : LiveToken) (resp : Response) : Response :=
   | some v => if (r.header? "lanes-version").isSome then r else r.withHeader "lanes-version" v
   | none => r
 
-/-- The handle of a page whose live query aborted: its route, with no token, which the client
-fetches to start watching. -/
-def LiveToken.unminted (route : String) : LiveToken := { route, version := 0 }
-
 /-- One step of a pull-based stream producer (`O(1)` RAM streaming). Supports pure chunk
 generators, CPU-bound `compute` steps off the core, and modelled outside `call`s (e.g. S3 chunks,
 LLM tokens). -/
@@ -521,19 +517,19 @@ def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A β :=
 def cmd {R : Type} (c : Cmd R) : HandlerM.Of S E Cmd C A (Except E R) :=
   mk (.txn c fun o => .done (ofOutcome o))
 
-/-- Run a live query for the page `request` asks for, and go on with its rows, or the
-application's abort, and the page's handle (`LiveToken`): the route the page is fetched again at,
-which is `request.target`, and the token to watch it by. The answer carries the token's headers
+/-- Run a live query for the page `request` asks for, and go on with its rows and the page's
+handle (`LiveToken`: the route the page is fetched again at, which is `request.target`, and the
+token to watch it by), or the application's abort, which has no handle. The answer carries the token's headers
 (`LiveToken.applyHeaders`). It is a read handler's step: a read serves `GET` and `HEAD` only
 (`Endpoint.read`), so the route is one the client can fetch again. -/
 def live {β : Type} (request : Request) (q : QueryM S E β)
-    (k : Except E β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
     HandlerM.Of S E Db.NoCmd C A Response :=
   mk (.watch q fun
     | .ok (a, v, spans) =>
       .offload (.liveToken request.target v spans) fun tok =>
-        (run (k (.ok a) tok)).map (Except.map tok.applyHeaders)
-    | .aborted e => run (k (.error e) (.unminted request.target))
+        (run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)
+    | .aborted e => run (k (.error e))
     | .failed _ => .done (.error .failed)
     | .unknown _ => .done (.error .unknown))
 
@@ -543,10 +539,10 @@ def liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
     (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
     HandlerM.Of S E Db.NoCmd C A Response :=
   live request (q.mapError Empty.elim) fun
-    | .ok a, tok => k a tok
+    | .ok (a, tok) => k a tok
     -- No run of `q.mapError Empty.elim` aborts (`DbM.runQuery_mapError`). Failing closed here
     -- keeps the match total without an arm a handler could reach.
-    | .error _, _ => fail .failed
+    | .error _ => fail .failed
 
 /-- The program an endpoint runs for a handler: the handler's, with a fault answered by
 `formatError`. A read handler's program (`Cmd' = Db.NoCmd`) ends in a result of the router's
@@ -624,12 +620,12 @@ def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
       | .unknown _ => .done (.error .unknown) := rfl
 
 @[simp] theorem run_live {β : Type} (request : Request) (q : QueryM S E β)
-    (k : Except E β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
     run (live request q k) = .watch q fun
       | .ok (a, v, spans) =>
         .offload (.liveToken request.target v spans) fun tok =>
-          (run (k (.ok a) tok)).map (Except.map tok.applyHeaders)
-      | .aborted e => run (k (.error e) (.unminted request.target))
+          (run (k (.ok (a, tok)))).map (Except.map tok.applyHeaders)
+      | .aborted e => run (k (.error e))
       | .failed _ => .done (.error .failed)
       | .unknown _ => .done (.error .unknown) := rfl
 
@@ -761,14 +757,14 @@ included. -/
 a fault is the formatter's answer, without them. -/
 @[simp] theorem answer_live {β : Type}
     (formatError : Request → Nat → String → Response) (request page : Request) (q : QueryM S E β)
-    (k : Except E β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
     answer (Cmd := Cmd) formatError request (live page q k) = .watch q fun
       | .ok (a, v, spans) =>
         .offload (.liveToken page.target v spans) fun tok =>
-          (run (k (.ok a) tok)).map fun
+          (run (k (.ok (a, tok)))).map fun
             | .ok r => .response (tok.applyHeaders r)
             | .error fault => .response (formatError request fault.status fault.message)
-      | .aborted e => answer formatError request (k (.error e) (.unminted page.target))
+      | .aborted e => answer formatError request (k (.error e))
       | .failed _ => .done (.response (formatError request 503 StoreFault.failed.message))
       | .unknown _ => .done (.response (formatError request 504 StoreFault.unknown.message)) := by
   simp only [answer_eq, run_live, Db.Workflow.Of.map]

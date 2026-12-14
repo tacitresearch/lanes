@@ -196,9 +196,9 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
   | some me =>
     HandlerM.live r.request
       (watchTimelineQuery r.env.config r.now_s me.user.name.val me.user.session r.params)
-      fun res live => res |> orAnswer fun
-      | some posts => return page (HomePage me.csrfToken me.user.name posts live r.flash)
-      | none =>
+      fun res => res |> orAnswer fun
+      | (some posts, live) => return page (HomePage me.csrfToken me.user.name posts live r.flash)
+      | (none, _) =>
         return (page (LoginPage (r.flash.map fun m => <span>{m}</span>))).clearCookie
           (cookie r.env.settings "")
 

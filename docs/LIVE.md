@@ -106,9 +106,10 @@ Http.serve (Http.Site.serve router store id (opts := opts)) serverConfig
   query of `QueryM S Empty` that cannot abort, with no abort to match) in a read handler. It
   attaches the minted `LiveToken` headers (`lanes-live`, `lanes-version`, `lanes-rewatch`) to its
   response, and its store fault the endpoint answers `503`/`504`.
-- `k` is handed the rows and the page's handle (`LiveToken`): the route to fetch again, which is
-  `request.target`, the request's own path and query string, and the token and version to watch
-  it by. The page marks its region with the handle, `<Live of={live} id="…">…</Live>`, the one
+- `k` is handed `Except E (β × LiveToken)`: the rows with the page's handle (the route to fetch
+  again, which is `request.target`, the request's own path and query string, and the token and
+  version to watch it by), or the application's abort, which has no handle. `liveTotal`'s `k`
+  takes the rows and the handle. The page marks its region with the handle, `<Live of={live} id="…">…</Live>`, the one
   way to write the attribute. See "A live region" below.
 - On PostgreSQL (when wiring a custom `main` without `App.run`), pass `liveTables` to
   `db.prepareSchema AppDb.schema liveTables` and `db.store AppDb AppError liveTables` so writes

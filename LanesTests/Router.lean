@@ -156,9 +156,8 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
   endpoints := [
     Endpoint.static "css" [cssAsset],
     Endpoint.read "home" Routes.home .anon fun r =>
-      HandlerM.live r.request listQuery fun res live =>
-      match res with
-      | .ok ns =>
+      HandlerM.live r.request listQuery fun
+      | .ok (ns, live) =>
         let content : Html :=
           <div>
             {match r.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
@@ -595,10 +594,9 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
       let _ ← HandlerM.cmd (.addTagged "t" "second")
       return Response.text "both" 201,
     .read "h-live" (.get (.seg "h-live")) .anon fun r =>
-      HandlerM.live r.request (NotesDb.notesRef.countWhere .true_) fun res live =>
-        match res with
-        | .ok n => return Response.text s!"live:{n}:{live.versionHeader.isSome}:{live.route}"
-        | .error e => return Response.text s!"{e}:{live.versionHeader.isSome}:{live.route}" 422,
+      HandlerM.live r.request (NotesDb.notesRef.countWhere .true_) fun
+        | .ok (n, live) => return Response.text s!"live:{n}:{live.versionHeader.isSome}:{live.route}"
+        | .error e => return Response.text s!"{e}" 422,
     .read "h-live-total" (.get (.seg "h-live-total")) .anon fun r =>
       HandlerM.liveTotal r.request (NotesDb.notesRef.countWhere .true_) fun n live =>
         return Response.text s!"live-total:{n}:{live.versionHeader.isSome}",
@@ -653,7 +651,7 @@ def handlerTests : List (String × Bool) :=
       is (sent lb live) 200 "live:0:true:/h-live"
         && (sent lb live).headers.length > (sent lb count).headers.length
         && (sent lb live) == tok.applyHeaders (Response.text "live:0:true:/h-live")
-        && is (sent queryAborts live) 422 "refused:false:/h-live"
+        && is (sent queryAborts live) 422 "refused"
         && (sent queryAborts live).headers.length == (sent lb count).headers.length
         && is (sent queryFails live) 503 "fmt:temporary error: the step that failed changed nothing; try again"
         && is (sent queryUnknown live) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
@@ -1387,9 +1385,8 @@ where
           .read "profile" rAppProfile .required (policy := some { csrf := false }) fun r =>
             HandlerM.live r.request
               (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.length)
-              fun res tok =>
-              match res with
-              | .ok n => return Response.text s!"user={r.me.user.1}:n={n}:v={tok.version}" 200
+              fun
+              | .ok (n, tok) => return Response.text s!"user={r.me.user.1}:n={n}:v={tok.version}" 200
               | .error _ => return Response.text "err" 500,
           .read "admin" rAppAdmin (.role fun (u, isAdm) => if isAdm then some u else none)
             (policy := some { csrf := false })

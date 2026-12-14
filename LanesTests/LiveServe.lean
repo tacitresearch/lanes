@@ -58,16 +58,16 @@ def router : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
             match r.captures.text.toInt? with
             | some i =>
               HandlerM.live r.request (readQ (Int64.ofInt i)) fun
-                | .ok a, _ => return Response.text s!"{a.map (·.body)}"
-                | .error e, _ => return Response.text e 500
+                | .ok (a, _) => return Response.text s!"{a.map (·.body)}"
+                | .error e => return Response.text e 500
             | none => return Response.text "not found\n" 404),
         Endpoint.read "span" (Route.get ("span" /> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
           (fun r =>
             match r.captures.text.toNat? with
             | some k =>
               HandlerM.live r.request (spanQ k) fun
-                | .ok a, _ => return Response.text s!"{a.map (·.body)}"
-                | .error e, _ => return Response.text e 500
+                | .ok (a, _) => return Response.text s!"{a.map (·.body)}"
+                | .error e => return Response.text e 500
             | none => return Response.text "not found\n" 404),
         Endpoint.writeGet "write" (Route.get ("write" /> (.append .slug .slug))) .anon (policy := some { csrf := false, securityHeaders := false })
           (fun r => do

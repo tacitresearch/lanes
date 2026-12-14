@@ -842,12 +842,12 @@ theorem commandsHold_call (request : C) (deadline_ms : Nat) :
 
 theorem commandsHold_live {β : Type} (request : Request) (q : QueryM S E β)
     {Allowed : ∀ {R : Type}, Db.NoCmd R → Prop}
-    {k : Except E β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response}
-    (hk : ∀ r tok, RouteM.CommandsHold Allowed (run (k r tok))) :
+    {k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response}
+    (hk : ∀ r, RouteM.CommandsHold Allowed (run (k r))) :
     RouteM.CommandsHold Allowed (run (live request q k)) := fun o => by
   cases o with
-  | ok a => exact fun tok => RouteM.CommandsHold.map _ (hk _ _)
-  | aborted e => exact hk _ _
+  | ok a => exact fun tok => RouteM.CommandsHold.map _ (hk _)
+  | aborted e => exact hk _
   | failed _ | unknown _ => trivial
 
 theorem commandsHold_liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
@@ -856,8 +856,8 @@ theorem commandsHold_liveTotal {β : Type} (request : Request) (q : QueryM S Emp
     (hk : ∀ a tok, RouteM.CommandsHold Allowed (run (k a tok))) :
     RouteM.CommandsHold Allowed (run (liveTotal request q k)) :=
   commandsHold_live request _ fun
-    | .ok a, tok => hk a tok
-    | .error _, _ => trivial
+    | .ok (a, tok) => hk a tok
+    | .error _ => trivial
 
 /-- The program an endpoint runs for a handler issues the handler's commands and no other. -/
 theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
