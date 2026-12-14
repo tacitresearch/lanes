@@ -31,6 +31,8 @@ Every service rests on four pure abstractions: (1) bidirectional `Http.Route` va
    slice, pipelining `DbM.both` in 1 RTT and retrying serialization conflicts at the same `Moment`.
 7. **Outcome & deadline (`Db.Outcome`, `Http.Gate.Pending.receive` / `expire`):** `.failed` and
    `.aborted` did nothing (`503` / domain response), whereas `.unknown` may have committed (`504`).
+   A handler (`Http.HandlerM`) tracks its steps' effects: once a command committed or may have, or
+   an outside call was made, a later fault is answered `504`, never a `503` that says a retry is safe.
    If the deadline expired first, the gate already answered `504`, cancels in-flight work, and drops
    the late reply.
 
@@ -76,5 +78,5 @@ Imports flow strictly top-to-bottom within each group, enforced by `lanes lint` 
 | `ext` & `lanes` (`Lanes`) | `Lanes/Db/{AppWrites,Jobs,Lease,Idempotency,Prune}.lean`, `Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/{App,SignIn}.lean`, `Lanes.lean` | Closed `App.Writes`, outbox/leases/keys, OAuth/OIDC sign-in, `App.run`, production umbrella |
 | `services` (`LanesServices`, `LanesSqlite`) | `Lanes/Services/{Postgres,Sqlite,S3,Redis,Oidc}/` | Opt-in protocol drivers and service umbrellas (`Lanes/Services/README.md`) |
 | `model` → `check` → `proofs` | `Lanes/Model/`, `Lanes/Outside/`, `Lanes/Check/`, `Lanes/Proof/`, `Lanes/Proofs.lean` | Transition specs, `Rpc.Server`, outside models, BFS/lasso/DST checker, `db_wp`, `*Sound` theorems |
-| `testing` (`LanesTesting`) | `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean` | Fakes, `Testing.Browser`, `Find.Db` / `Find.Migration`, test runner |
+| `testing` (`LanesTesting`) | `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean` | Fakes, `Testing.Browser`, live subscriptions (`Testing.Live`), `Find.Db` / `Find.Migration`, test runner |
 | `LanesCli` & `LanesReach` | `LanesCli/`, `LanesReach/` | `lanes` CLI (`new`, `lint`, `check`, `stats`) and compiled module reachability gate |

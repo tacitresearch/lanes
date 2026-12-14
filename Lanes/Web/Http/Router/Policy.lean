@@ -479,6 +479,47 @@ def finalizeResponse {S : Type} [DbState S] {U E Cred Env : Type} (scheme : Auth
     else response
   | _, _ => response
 
+/-- `finalizeResponse` adds headers only: the status and body are the handler's. -/
+theorem finalizeResponse_status_body {S : Type} [DbState S] {U E Cred Env : Type}
+    (scheme : AuthScheme S U E Cred) (policy : RoutePolicy) (ctx : Ctx Env) (r : Response) :
+    (finalizeResponse scheme policy ctx r).status = r.status ∧
+      (finalizeResponse scheme policy ctx r).body = r.body := by
+  let Pres (r' : Response) : Prop := r'.status = r.status ∧ r'.body = r.body
+  have hif : ∀ {c : Bool} {a b : Response}, Pres a → Pres b → Pres (if c then a else b) := by
+    intro c _ _ ha hb; cases c <;> assumption
+  have hclr : ∀ (cfg : Flash.Config) {r₀ : Response}, Pres r₀ → Pres (Flash.clear cfg r₀) := by
+    intro cfg r₀ h
+    unfold Flash.clear Response.clearCookie Response.setCookie
+    exact hif h h
+  have h0 : Pres r := ⟨rfl, rfl⟩
+  let r1 := if (r.header? "x-content-type-options").isNone then r.noSniff else r
+  have hr1 : Pres r1 := hif h0 h0
+  let r2 := if (r1.header? "referrer-policy").isNone then r1.sameOriginReferrer else r1
+  have hr2 : Pres r2 := hif hr1 hr1
+  let r3 := if (r2.header? "content-security-policy").isNone then r2.noFraming else r2
+  have hr3 : Pres r3 := hif hr2 hr2
+  have hresp :
+      Pres (if policy.securityHeaders &&
+          (r.header? "content-type").any (·.toLower.startsWith "text/html") then r3 else r) :=
+    hif hr3 h0
+  unfold finalizeResponse
+  dsimp only
+  cases ctx.flash <;> cases scheme.flash <;> dsimp only
+  · exact hresp
+  · exact hresp
+  · exact hresp
+  · exact hif (hclr _ hresp) hresp
+
+@[simp] theorem finalizeResponse_status {S : Type} [DbState S] {U E Cred Env : Type}
+    (scheme : AuthScheme S U E Cred) (policy : RoutePolicy) (ctx : Ctx Env) (r : Response) :
+    (finalizeResponse scheme policy ctx r).status = r.status :=
+  (finalizeResponse_status_body scheme policy ctx r).1
+
+@[simp] theorem finalizeResponse_body {S : Type} [DbState S] {U E Cred Env : Type}
+    (scheme : AuthScheme S U E Cred) (policy : RoutePolicy) (ctx : Ctx Env) (r : Response) :
+    (finalizeResponse scheme policy ctx r).body = r.body :=
+  (finalizeResponse_status_body scheme policy ctx r).2
+
 /-- Enforce `body_max`, pure `AuthScheme.verify`, CSRF, pure or read-only DB-backed `AuthResolver`
 session verification, and composable AuthZ predicate `authz : U → Bool` before invoking `run`
 (whose response is finalized via `finalizeResponse`). -/
@@ -879,6 +920,19 @@ theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} 
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
+theorem CommandsHold.bindFrom.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'} {e : Effects}
+    {p : RouteM.Of S E Cmd C A α} {k : Effects → α → RouteM.Of S E Cmd C A α'}
+    (hp : CommandsHold Allowed p) (hk : ∀ e a, CommandsHold Allowed (k e a)) :
+    CommandsHold Allowed (HandlerM.bindFrom e p k) := by
+  induction p generalizing e with
+  | done a => exact hk e a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ ih => exact fun o => ih o (hp o)
+  | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
 theorem ResultCommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w}
     {p : RouteM.Of S E Cmd C A α} {k : α → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
@@ -998,7 +1052,7 @@ theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request)
     {m : HandlerM.Of S E Cmd C A R} (h : RouteM.CommandsHold Allowed (run m)) :
     RouteM.CommandsHold Allowed (answer (Cmd := Cmd) formatError request m) :=
-  RouteM.CommandsHold.map _ h
+  RouteM.CommandsHold.bindFrom h fun _ _ => trivial
 
 end HandlerM
 

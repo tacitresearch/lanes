@@ -28,6 +28,7 @@ import LanesTests.Accept
 import LanesTests.Offload
 import LanesTests.Runner
 import LanesTests.LiveWatch
+import LanesTests.LiveClients
 import LanesTests.LiveRestart
 import LanesTests.LiveStore
 import LanesTests.LiveServe
@@ -82,6 +83,7 @@ import LanesTests.S3
 import LanesTests.Multipart
 import LanesTests.S3Upload
 import LanesTests.Testing
+import LanesTests.AppRun
 import LanesTests.S3Refresh
 import LanesTests.S3Imds
 import LanesTests.Oidc.Google
@@ -143,6 +145,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres migrations" LanesTests.PostgresMigrations.live)
     ++ (← safely "s3" LanesTests.S3.live) ++ (← safely "s3 uploads" LanesTests.S3Upload.live)
     ++ (← safely "test kit" LanesTests.Testing.live)
+    ++ (← safely "app" LanesTests.AppRun.live) ++ (← safely "app on postgres" LanesTests.AppRun.onPostgres)
     ++ (← safely "memory store" LanesTests.MemoryStore.live) ++ (← safely "live store" LanesTests.LiveStore.live)
     ++ (← safely "live serve" LanesTests.LiveServe.live)
     ++ (← safely "postgres live store" LanesTests.PostgresLiveStore.live)
@@ -176,7 +179,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
       LanesTests.WallClock.tests, LanesTests.Lasso.systemTests,
       LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.LeaseModel.tests,
-      LanesTests.LiveRestart.tests ]
+      LanesTests.LiveClients.tests, LanesTests.LiveRestart.tests ]
     ++ LanesTests.Worker.pureTasks
     ++ Checks.Refresh.pureTasks
   let spawned := work.map Task.spawn
@@ -201,7 +204,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Memory.tests ++ LanesTests.MemoryStore.tests
       ++ LanesTests.PostgresCores.paths ++ LanesTests.Find.tests ++ LanesTests.Migration.tests
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
-      ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests
+      ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests ++ LanesTests.AppRun.tests
       ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
       ++ LanesTests.Dev.tests
   unit

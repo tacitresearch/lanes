@@ -161,8 +161,8 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
         let content : Html :=
           <div>
             {match r.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
-            <Live of={live} id="items" tag="ul">
-              {ns.map fun n => <li id={s!"n-{n.id.toInt}"}>{n.author}": "{n.body}</li>}
+            <Live of={live} id={.lit "items"} tag="ul">
+              {ns.map fun n => <li id={(Html.Id.lit "n").index n.id.toInt}>{n.author}": "{n.body}</li>}
             </Live>
           </div>
         return Response.view r.request (Page "Home") content
@@ -590,6 +590,9 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
     .read "h-total" (.get (.seg "h-total")) .anon fun _ => do
       let n ← HandlerM.total (NotesDb.notesRef.countWhere .true_)
       return Response.text s!"total:{n}",
+    -- A program written out, not by `do`: it commits, then ends in a fault said as `.failed`.
+    .write "h-raw" (.post (.seg "h-raw")) .anon (policy := RoutePolicy.api) fun _ =>
+      HandlerM.mk (.txn (.addTagged "t" "raw") fun _ => .done (.error .failed)),
     .write "h-twice" (.post (.seg "h-twice")) .anon (policy := RoutePolicy.api) fun _ => do
       let _ ← HandlerM.cmd (.addTagged "t" "first")
       let _ ← HandlerM.cmd (.addTagged "t" "second")
@@ -611,7 +614,7 @@ private def handlerSub : SubRouter NotesDb String OfAppCmd where
 example (fmt : Request → Nat → String → Response) (req : Request) (q : QueryM NotesDb String Nat)
     (f : Except String Nat → ReadHandlerM NotesDb String Response) :
     ∃ k, HandlerM.answer (Cmd := OfAppCmd) fmt req (HandlerM.query q >>= f) = .query q k :=
-  ⟨_, by simp only [HandlerM.bind_eq_andThen, HandlerM.answer_andThen_query]; exact rfl⟩
+  ⟨_, by simp only [HandlerM.bind_eq_andThen, HandlerM.answer_eq_answerAfter, HandlerM.answerAfter_andThen_query]; exact rfl⟩
 
 /-- A handler given as one record (`Endpoint.read`, `Endpoint.write`) has its rows or its
 abort from `HandlerM`'s helpers, and a store fault is answered by the endpoint with the
@@ -637,15 +640,15 @@ def handlerTests : List (String × Bool) :=
       is (sent queryAborts count) 422 "refused"
         && is (sent lb (tagged (String.ofList (List.replicate 50 'x')))) 422 "too long"),
     ("handler: a store that fails is answered 503 by the sub-router's formatter, on a query, a total query and a command",
-      is (sent queryFails count) 503 "fmt:temporary error: the step that failed changed nothing; try again"
-        && is (sent queryFails total) 503 "fmt:temporary error: the step that failed changed nothing; try again"
-        && is (sent cmdFails (tagged "hi")) 503 "fmt:temporary error: the step that failed changed nothing; try again"),
+      is (sent queryFails count) 503 "fmt:temporary error: the request changed nothing; try again"
+        && is (sent queryFails total) 503 "fmt:temporary error: the request changed nothing; try again"
+        && is (sent cmdFails (tagged "hi")) 503 "fmt:temporary error: the request changed nothing; try again"),
     ("handler: an unknown outcome is answered 504 by the sub-router's formatter, never as saved or refused",
       is (sent queryUnknown count) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"
         && is (sent queryUnknown total) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"
         && is (sent cmdUnknown (tagged "hi")) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
     ("handler: a total query whose run aborts all the same is answered 503, not as rows",
-      is (sent queryAborts total) 503 "fmt:temporary error: the step that failed changed nothing; try again"),
+      is (sent queryAborts total) 503 "fmt:temporary error: the request changed nothing; try again"),
     ("handler: a live query's answer carries its token's headers, an abort has no token, and a fault is the endpoint's to answer",
       let live : Request := { method := .get, path := ["h-live"] }
       let tok := lb.mint "/h-live" (Version.ofCount lb.commits) []
@@ -654,25 +657,46 @@ def handlerTests : List (String × Bool) :=
         && (sent lb live) == tok.applyHeaders (Response.text "live:0:true:/h-live")
         && is (sent queryAborts live) 422 "refused"
         && (sent queryAborts live).headers.length == (sent lb count).headers.length
-        && is (sent queryFails live) 503 "fmt:temporary error: the step that failed changed nothing; try again"
+        && is (sent queryFails live) 503 "fmt:temporary error: the request changed nothing; try again"
         && is (sent queryUnknown live) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
     ("handler: a live query that cannot abort hands its rows on with its token's headers, and its run aborting all the same or a fault is the endpoint's to answer",
       let liveTotal : Request := { method := .get, path := ["h-live-total"] }
       let tok := lb.mint "/h-live-total" (Version.ofCount lb.commits) []
       (sent lb liveTotal) == tok.applyHeaders (Response.text "live-total:0:true")
-        && is (sent queryAborts liveTotal) 503 "fmt:temporary error: the step that failed changed nothing; try again"
+        && is (sent queryAborts liveTotal) 503 "fmt:temporary error: the request changed nothing; try again"
         && (sent queryAborts liveTotal).headers.length == (sent lb count).headers.length
-        && is (sent queryFails liveTotal) 503 "fmt:temporary error: the step that failed changed nothing; try again"
+        && is (sent queryFails liveTotal) 503 "fmt:temporary error: the request changed nothing; try again"
         && is (sent queryUnknown liveTotal) 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"),
-    ("handler: a fault is said of its own call: a command before it stays committed, and nothing after it runs",
+    ("handler: a fault after a command committed is answered 504, never as safe to repeat: the command stays committed, and nothing after the fault runs",
       let twice : Request := { method := .post, path := ["h-twice"] }
       let secondFails : Loopback NotesDb String OfAppCmd := { lb with
         runCmd := fun m ids db c =>
           if db.notes.entries.isEmpty then lb.runCmd m ids db c else .failed .unavailable }
+      let firstFails : Loopback NotesDb String OfAppCmd := { lb with
+        runCmd := fun m ids db c =>
+          if db.notes.entries.isEmpty then .failed .unavailable else lb.runCmd m ids db c }
       let (after, resp) := secondFails.send twice
+      let (afterFirst, respFirst) := firstFails.send twice
       is (sent lb twice) 201 "both" && (lb.send twice).1.db.notes.entries.length == 2
-        && is resp 503 "fmt:temporary error: the step that failed changed nothing; try again"
-        && after.db.notes.entries.map (·.2.body) == ["t:first"]) ]
+        && is resp 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"
+        && after.db.notes.entries.map (·.2.body) == ["t:first"]
+        && is respFirst 503 "fmt:temporary error: the request changed nothing; try again"
+        && afterFirst.db.notes.entries.isEmpty),
+    ("handler: a program written out that commits and then ends in .failed is answered 504, and its command stays committed",
+      let (after, resp) := lb.send { method := .post, path := ["h-raw"] }
+      is resp 504 "fmt:outcome unknown: the request may have taken effect; check before retrying"
+        && after.db.notes.entries.map (·.2.body) == ["t:raw"]
+        && is (sent cmdFails { method := .post, path := ["h-raw"] }) 503
+          "fmt:temporary error: the request changed nothing; try again"),
+    ("handler: a fault after an outside call is answered 504, never as safe to repeat",
+      let post : Request := { method := .post, path := ["tagged"], body := "hi".toUTF8 }
+      let calls := Loopback.ofSchema ofAppRouter runOfAppCmd NotesDb.empty
+        (runCall := fun _ _ _ => .answer "t")
+      let callThenFail := { calls with runCmd := fun _ _ _ _ => .failed .unavailable }
+      let (_, ok) := calls.send post
+      let (afterFail, failed) := callThenFail.send post
+      ok.status == 201 && afterFail.nextCall == 1 && failed.status == 504
+        && (bodyText failed).contains StoreFault.unknown.message) ]
 
 def checkDbProofKitOk : Bool :=
   let mkLb (mode : CheckDbStore) : Loopback CheckDbStore String Db.NoCmd := {
@@ -721,7 +745,10 @@ def ofAppProofKitOk : Bool :=
     .always "every stored note body is ≤ 40 chars" (fun s => decide (OfAppInv s.db)),
     .sometimes "tagged write commits with 201" (fun s => s.results.any (·.2 == .response 201)),
     .sometimes "oversized tagged write aborts with 422" (fun s => s.results.any (·.2 == .response 422)),
-    .sometimes "store failure returns 503" (fun s => s.results.any (·.2 == .response 503)),
+    -- Each write makes its outside call before its command: a store failure after it may follow
+    -- an effect, so it is answered 504, never a 503 that says a retry is safe.
+    .sometimes "store failure after the outside call returns 504" (fun s => s.results.any (·.2 == .response 504)),
+    .always "no store failure after the outside call returns 503" (fun s => !s.results.any (·.2 == .response 503)),
     .sometimes "callUnknown fallback commits" (fun s => s.db.notes.entries.any (·.2.body == "fallback:ok"))
   ]
   let report := Check.search (Check.Service.model setup) props {} Check.Service.Label.kind
@@ -1162,15 +1189,15 @@ def tests : List (String × Bool) :=
       ctxWithTrace.requestId? == some "req-42" && ctxWithTrace.traceparent? == some goodTp
         && ctxBadTrace.requestId? == none && ctxBadTrace.traceparent? == none),
     ("form: Form with htmx renders the plain form's method and action, the typed htmx action and the hidden CSRF field",
-      formHtml.render == "<form method=\"post\" action=\"/items\" hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
+      formHtml.render == "<form method=\"post\" action=\"/items\" hx-post=\"/items\" data-lanes-csrf-field=\"csrf\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>"),
     ("form: Form supports custom csrfField and non-GET/POST methods; an htmx DELETE keeps its hidden fields out of the URL htmx sends",
       let delRoute : Route Nat Unit := .delete ("items" /> .nat)
       let getRoute : Route Unit Unit := .get (.seg "search")
       let delHtmx := Form delRoute 7 (csrf := .token "t1") (htmx := true) (csrfField := "_csrf")
       let delPlain := Form delRoute 7 (csrf := .token "t2") (csrfField := "_csrf")
       let getPlain := Form getRoute
-      delHtmx.render == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not _csrf,_method\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
-        && delPlain.render == "<form method=\"post\" action=\"/items/7\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+      delHtmx.render == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not _csrf,_method\" data-lanes-csrf-field=\"_csrf\"><input type=\"hidden\" name=\"_csrf\" value=\"t1\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+        && delPlain.render == "<form method=\"post\" action=\"/items/7\" data-lanes-csrf-field=\"_csrf\"><input type=\"hidden\" name=\"_csrf\" value=\"t2\"><input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && getPlain.render == "<form method=\"get\" action=\"/search\"></form>"),
     ("form: Form.int64 accepts Int64 bounds and rejects overflow/underflow without wraparound",
       let run (v : String) := Form.runData (Form.int64 "n") (Form.Data.ofFields [("n", v)])
@@ -1709,7 +1736,7 @@ where
             { route := "/page?q=a%20b", version := 1, token := some "tok", versionHeader := some "1" }
           let spliced : List Html.Attr :=
             [⟨"id", some "other"⟩, ⟨"DATA-LANES-LIVE", some "/other"⟩, ⟨"class", some "c"⟩]
-          let trLive := (<Live of={handle} id="r" {spliced}>"x"</Live>).render
+          let trLive := (<Live of={handle} id={.lit "r"} {spliced}>"x"</Live>).render
           let trRedir := (Response.empty 200).hxRedirect rRead ()
           rCount.status == 200 && bodyText rCount == "count=0"
             && rOverDel.status == 200 && bodyText rOverDel == "deleted=42"

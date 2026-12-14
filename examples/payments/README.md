@@ -29,7 +29,7 @@ Each reads `.env` beside the process's environment, where a variable the process
   The order is an `OrderId` (not negative) and the amount an `Amount` (above zero), read once from
   the body; any other body is answered `400`. The same key again places nothing new. Another key
   for an order already placed is answered `409`.
-- `GET /orders/<order>` answers JSON (`{"status": "placed"|"paid"|"declined"}`), and `404` for no such order.
+- `GET /orders/<order>` answers JSON (`{"status": "placed"|"paid"|"declined"}`), and `404` for no such order. A negative id is no `OrderId`, so its path matches no route (`Path.refine`) and gets the router's `404` for an unknown path: JSON when the request asks for JSON.
 - `POST /stripe/webhook` is the endpoint to register at Stripe, for the events
   `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`,
   `payment_intent.requires_action` and `payment_intent.canceled`. A request Stripe did not sign
@@ -95,7 +95,7 @@ not valid. PostgreSQL is named by `DATABASE_URL` or libpq's variables (`PGHOST`,
   `Shop.pruneTasks`, and the pure `Shop.writes` (`App.Writes`). `Config.create` builds the
   PaymentIntent metadata, and `Config.hook?` reads the charge back from a webhook's event.
 - `Shop/Services/Stripe.lean`: example-local Stripe PaymentIntents client and webhook verifier.
-- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.json?`,
+- `Shop/Web.lean`: the shop over HTTP (`Http.Router`), decoding JSON orders with `Request.decodeJson`,
   and saying each outcome by one table (`Web.Said`), which the CLI prints too: `409` on
   `Idempotency-Key` payload mismatch and on a charge taken, and `422` for a job too large to
   queue, which an order's charge never is. A webhook is verified (`Stripe.verified`) against the raw

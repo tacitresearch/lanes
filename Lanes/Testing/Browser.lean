@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Testing.Http
+public import Lanes.Web.Http.Route
 public import Lanes.Lib.Time.Format
 
 /-!
@@ -65,7 +66,7 @@ def isLoopback (host : String) : Bool :=
   host == "localhost" || host.endsWith ".localhost" || host.startsWith "127." || host == "[::1]"
 
 def secureOrigin (origin : String) : Bool :=
-  origin.startsWith "https://" || isLoopback (siteOf origin)
+  Http.Origin.isSecure origin || isLoopback (siteOf origin)
 
 structure Browser where
   host : String := "127.0.0.1"
@@ -244,6 +245,13 @@ def Browser.get (b : Browser) (path : List String) (query : List (String × Stri
 def Browser.post (b : Browser) (path : List String) (form : List (String × String) := [])
     (headers : List (String × String) := []) : Async (Option Response) :=
   b.call .post path form (headers := headers)
+
+/-- `call` of the route with path values `a` and query values `b`, with `form` unless its method is
+`GET`: the request a link or a `<Form>` of the route makes. -/
+def Browser.send {α β : Type} (b : Browser) (r : Route α β) (a : α) (q : β)
+    (form : List (String × String) := []) (headers : List (String × String) := []) :
+    Async (Option Response) :=
+  b.call r.method (r.path.print a) form (r.query.print q) headers
 
 /-- Posts a form with the hidden `token` field the page carries, as its form would. -/
 def Browser.submit (b : Browser) (page : Option Response) (path : List String)

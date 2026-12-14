@@ -13,7 +13,7 @@ PostgreSQL (including 2-instance stateless live query invalidation when `LANES_P
 -/
 
 open Lanes {{Name}} Std.Async
-open Lanes.Testing (text shows)
+open Lanes.Testing (text shows page)
 
 def config : Config := { limit := 2 }
 
@@ -24,9 +24,9 @@ def sharedLiveKey : ByteArray := "{{name}}-shared-live-key-thirty-two-bytes!".to
 /-- `GET /`, the page, its count in its live region. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
 
-/-- `POST /increment` from `origin`, the page's own unless given, with `headers`. -/
-def postIncrement (headers : List (String × String) := []) (origin := testOrigin) : Http.Request :=
-  Web.Routes.increment.request () () (("origin", origin) :: headers)
+/-- `POST /increment` from `origin`, the page's own unless given. -/
+def postIncrement (origin := testOrigin) : Http.Request :=
+  Web.Routes.increment.request () () [("origin", origin)]
 
 /-- `GET /metrics`, the operator's counters: not a route of the application's router. -/
 def getMetrics : Http.Request := { method := .get, path := ["metrics"] }
@@ -76,66 +76,58 @@ def loopback : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema (Web.router origin) (cmdHandler config).run {{Name}}Db.empty
   lb.session do
     let home ← fetch getHome
-    let r1 ← fetch (postIncrement [("hx-request", "true")] origin)
-    let crossOrigin ← fetch (postIncrement (origin := "https://evil.example"))
+    let r1 ← fetch (postIncrement origin).fromHtmx
+    let crossOrigin ← fetch (postIncrement "https://evil.example")
     let crossSite ← fetch (Web.Routes.increment.request () () [("sec-fetch-site", "cross-site")])
     let noOrigin ← fetch (Web.Routes.increment.request () ())
-    let wrongMethod ← fetch { postIncrement (origin := origin) with method := .delete }
-    let r2 ← fetch (postIncrement (origin := origin))
+    let wrongMethod ← fetch { postIncrement origin with method := .delete }
+    let r2 ← fetch (postIncrement origin)
     let afterForm ← peek fun lb => (lb.send getHome).2
-    let r3 ← fetch (postIncrement (origin := origin))
-    let htmxAtLimit ← peek fun lb => (lb.send (postIncrement [("hx-request", "true")] origin)).2
+    let r3 ← fetch (postIncrement origin)
+    let htmxAtLimit ← peek fun lb => (lb.send (postIncrement origin).fromHtmx).2
     let after ← fetch { getHome with query := [("tab", "2")] }
     let htmx ← fetch Hx.script.request
     let missing ← fetch { method := .get, path := ["missing"] }
-    return [ ("{{name}}: GET / renders Count: 0 in a live region on the page itself, the script after it, and default security headers",
-        home.status == 200 && shows (text home) "Count: 0"
-          && shows (text home) "<div id=\"{{name}}\" data-lanes-live=\"/\" data-lanes-version="
-          && shows (text home) "</div><script src=\"/_lanes/live.js\" defer=\"defer\"></script>"
+    return [ ("{{name}}: GET / renders Count: 0 in a live region on the page itself, its script, and default security headers",
+        home.status == 200
+          && page home (fun p =>
+            (p.byId Web.countId).any (fun region =>
+              region.attr? "data-lanes-live" == some (Web.Routes.home.link ())
+                && (region.attr? "data-lanes-version").isSome && shows region.text "Count: 0")
+              && (p.elements "script").any (·.attr? "src" == some Http.Live.scriptAsset.url))
           && home.header? "x-content-type-options" == some "nosniff"
           && home.header? "content-security-policy" == some "frame-ancestors 'none'"),
       ("{{name}}: cross-site or originless POST /increment is refused with 403",
         crossOrigin.status == 403 && crossSite.status == 403 && noOrigin.status == 403),
       ("{{name}}: DELETE /increment returns 405 with Allow header",
         wrongMethod.status == 405 && (wrongMethod.header? "allow").isSome),
-      ("{{name}}: the page's form posts to /increment, by htmx where it loads, and the page loads the htmx it serves",
-        shows (text home) ("<form method=\"post\" action=\"/increment\" hx-post=\"/increment\" "
-            ++ "hx-target=\"#{{name}}\" hx-swap=\"innerHTML\">")
-          && shows (text home) "<script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
+      ("{{name}}: the page's form posts to /increment, by htmx where it loads into an element the page has, and the page loads the htmx it serves",
+        page home (fun p =>
+            (p.formFor? Web.Routes.increment ()).any (·.has (Hx.request Web.Routes.increment ()
+              ++ Hx.target (.id Web.countId) ++ Hx.swap .innerHTML))
+              && p.missingTargets.isEmpty
+              && (p.elements "script").any (·.attr? "src" == some Hx.script.url))
           && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
       ("{{name}}: POST /increment renders the htmx fragment, and sends a form post back to the page (303)",
-        r1.status == 200 && shows (text r1) "Count: 1" && !shows (text r1) "<!DOCTYPE html>"
+        r1.status == 200 && shows (text r1) "Count: 1" && page r1 (·.elements "html" |>.isEmpty)
           && r2.status == 303 && r2.header? "location" == some "/"
           && r2.header? "vary" == some "HX-Request" && shows (text afterForm) "Count: 2"),
       ("{{name}}: third increment aborts cleanly with 422, the page saying why, and the page, its query string kept in its live region, stays at 2",
-        r3.status == 422 && shows (text r3) "at its limit" && shows (text r3) "<!DOCTYPE html>"
+        r3.status == 422
+          && page r3 (fun p => (p.elements "html").length == 1 && p.missingTargets.isEmpty
+            && (p.byId Web.countId).any (shows ·.text "at its limit"))
           && after.status == 200 && shows (text after) "Count: 2"
-          && shows (text after) "data-lanes-live=\"/?tab=2\""
+          && page after (·.byId Web.countId |>.any
+            (·.attr? "data-lanes-live" == some s!"{Web.Routes.home.link ()}?tab=2"))
           && htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit"
-          && !shows (text htmxAtLimit) "<!DOCTYPE html>"),
-      ("{{name}}: unknown route returns 404", missing.status == 404) ]
-
-/-! ## Live HTTP helpers -/
-
-def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response :=
-  Http.Client.fetch port {
-    method := .post
-    path := Http.Live.streamPath
-    headers := [("content-type", "application/json"), ("origin", testOrigin)]
-    body := req.toJson.compress.toUTF8
-  }
-
-def parseSubHandle (r : Http.Response) : String :=
-  match (String.fromUTF8? r.body).bind fun s =>
-    match Json.parse s with
-    | .ok j => (Http.Live.SubResponse.ofJson? j).toOption
-    | .error _ => none with
-  | some (.subscribed h _ _ _) => h
-  | _ => ""
+          && page htmxAtLimit (·.elements "html" |>.isEmpty)),
+      ("{{name}}: unknown route returns 404", missing.status == 404),
+      ("{{name}}: the pinned migrations make {{Name}}Db.schema",
+        Testing.migrationsDeclare migrations {{Name}}Db.schema) ]
 
 /-! ## Live `Site.serve` on Memory -/
 
-def liveTables : List String := ({{Name}}Db.schema.filter (·.live)).map (·.name)
+def liveTables : List String := {{Name}}Db.schema.liveTables
 def postgresMigrations : List (String × String) := Db.Migration.postgresFiles migrations
 def sqliteMigrations : List (String × String) := Db.Migration.sqliteFiles migrations
 
@@ -153,27 +145,14 @@ def inMemory : IO (List (String × Bool)) := do
     { port := 0, cores := 1, poll_ms := 20, ops := { metricsPath := some "/metrics" } }
   let running ← App.start (writes config) (Web.router testOrigin) store server (opts := opts)
   let port := running.port
-  IO.sleep 100
   -- Two-tab test: Tab 1 loads `GET /` with its live region, Tab 2 watches `/_lanes/live`,
   -- Tab 1 clicks `POST /increment` (HX-Request innerHTML swap), and Tab 2 receives `changed`.
   let tab1Home ← Http.Client.fetch port getHome
   let tab1Tok := (tab1Home.header? Http.Live.tokenHeader).getD ""
-  let subRes ← postLiveSub port (.create [{ id := 0, token := tab1Tok }])
-  let subCookie := ((subRes.header? "set-cookie").getD "").splitOn ";" |>.headD ""
-  let subHandle := parseSubHandle subRes
   let r1Ref ← IO.mkRef (Http.Response.text "" 0)
-  let wrote ← IO.mkRef false
-  let tab2Events ← if subHandle.isEmpty then pure [] else
-    Http.Client.events port
-      { method := .get, path := Http.Live.streamPath
-        query := [("sub", subHandle)]
-        headers := [("cookie", subCookie)] }
-      (fun es => es.any (·.event == some "changed"))
-      (timeout_ms := 5000) (onEvent := fun e => do
-        if e.event == some "watching" && !(← wrote.get) then
-          wrote.set true
-          let r ← Http.Client.fetch port (postIncrement [("hx-request", "true")])
-          r1Ref.set r)
+  let tab2Events ← match ← Testing.Live.subscribe port testOrigin [tab1Tok] with
+    | some tab2 => tab2.watch port do r1Ref.set (← Http.Client.fetch port postIncrement.fromHtmx)
+    | none => pure []
   let r1 ← r1Ref.get
   let r2 ← Http.Client.fetch port postIncrement
   let r3 ← Http.Client.fetch port postIncrement
@@ -181,79 +160,18 @@ def inMemory : IO (List (String × Bool)) := do
   let metrics ← Http.Client.fetch port getMetrics
   Lanes.block running.stop
   let liveSurvivesSwap :=
-    shows (text tab1Home) "id=\"{{name}}\"" && shows (text tab1Home) "data-lanes-live="
-      && shows (text tab1Home) "hx-swap=\"innerHTML\""
-      && shows (text r1) "Count: 1" && !(shows (text r1) "id=\"{{name}}\"")
+    page tab1Home (fun p =>
+        (p.byId Web.countId).any (·.attr? "data-lanes-live" |>.isSome)
+          && (p.formFor? Web.Routes.increment ()).any (·.has (Hx.swap .innerHTML)))
+      && shows (text r1) "Count: 1" && page r1 (·.byId Web.countId |>.isNone)
       && tab2Events.any (·.event == some "changed")
-  let other :=
-    { {{Name}}Db.countsRef.table with
-      columns := {{Name}}Db.countsRef.table.columns ++ [{ name := "extra", ty := .int }] }
-  let refused := match ← mem.declareSchema [other] with
-    | .ok () => false
-    | .error ps => !ps.isEmpty
   let freshMem ← Db.Memory.Database.new (migrations := migrations)
   discard <| freshMem.declareSchema {{Name}}Db.schema
   let fresh ← App.start (writes config) (Web.router testOrigin)
       (freshMem.store {{Name}}Db {{Name}}Error liveTables) server
   let lost ← Http.Client.fetch fresh.port getHome
   Lanes.block fresh.stop
-  -- Direct `App.run` tests: `--memory`, `sqlite:`, and error exits.
-  let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
-    { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
-      database := db?, liveKey := none }
-  let originOf (env : App.EnvConfig) (args : List String) : Option String :=
-    (App.publicOrigin App.serverConfig env args).toOption
-  let appRunMemOk ← IO.mkRef false
-  let app : App.Config {{Name}}Db {{Name}}Error Cmd :=
-    { name := "{{name}}", migrations, writes := writes config, router := Web.router
-      env := some (baseEnv none) }
-  let memExit ← App.run
-    { app with
-      waitForStop := some fun srv => do
-        IO.sleep 50
-        let r ← Http.Client.fetch srv.port (postIncrement [("hx-request", "true")])
-        appRunMemOk.set (r.status == 200 && shows (text r) "Count: 1")
-        Lanes.block srv.stop }
-    ["--memory", "0"]
-  let appRunNoStore ← App.run app []
-  let appRunBadPort ← App.run app ["--memory", "99999"]
-  let appRunExtra ← App.run app ["--memory", "0", "extra"]
-  -- The arguments are read before the store is chosen: a bad port ends with 2 where no store would end with 1.
-  let appRunBadPortNoStore ← App.run app ["99999"]
-  let sqDir ← IO.FS.createTempDir
-  let sqPath := (sqDir / "{{name}}_apprun.db").toString
-  let appRunSqOk ← IO.mkRef false
-  let sqExit ← try
-    App.run
-      { app with
-        stores := [Sqlite.App.store]
-        env := some (baseEnv (some (Secret.mk s!"sqlite:{sqPath}")))
-        waitForStop := some fun srv => do
-          IO.sleep 50
-          let r ← Http.Client.fetch srv.port (postIncrement [("hx-request", "true")])
-          appRunSqOk.set (r.status == 200 && shows (text r) "Count: 1")
-          Lanes.block srv.stop }
-      ["0"]
-  finally
-    for p in [sqPath, sqPath ++ "-wal", sqPath ++ "-shm"] do
-      if ← System.FilePath.pathExists p then IO.FS.removeFile p
   return [
-    ("{{name}}: App.publicOrigin is the environment's, else follows the port argument, and refuses port 0 and an argument after the port",
-      originOf (baseEnv none) ["--memory", "9000"] == some testOrigin
-        && originOf { baseEnv none with origin := none } ["--memory", "9000"] == some "http://127.0.0.1:9000"
-        && originOf { baseEnv none with origin := none, host := "0.0.0.0" } [] == some "http://localhost:8080"
-        && originOf { baseEnv none with origin := none } ["0"] == none
-        && originOf { baseEnv none with origin := none, host := "::1" } [] == some "http://[::1]:8080"
-        && originOf (baseEnv none) ["99999"] == none
-        && originOf { baseEnv none with origin := none, host := "[::1]" } [] == some "http://[::1]:8080"
-        && (App.publicOrigin App.serverConfig (baseEnv none) ["8080", "extra"]
-          matches .error "unexpected argument 'extra' after the port")
-        && (App.publicOrigin App.serverConfig (baseEnv none) ["--memroy", "8080"]
-          matches .error "invalid port '--memroy' (must be 0..65535)")),
-    ("{{name}}: App.run serves --memory and sqlite:, and refuses missing store / bad port / an argument after the port",
-      memExit == 0 && (← appRunMemOk.get) && sqExit == 0 && (← appRunSqOk.get)
-        && appRunNoStore == 1 && appRunBadPort == 2 && appRunExtra == 2
-        && appRunBadPortNoStore == 2),
     ("{{name}}: memory Site.serve increments to 2 and aborts third with 422",
       r1.status == 200 && r2.status == 303 && r3.status == 422 && shows (text counted) "Count: 2"),
     ("{{name}}: live region survives HX innerHTML increment swap and pushes to second tab",
@@ -261,15 +179,14 @@ def inMemory : IO (List (String × Bool)) := do
     ("{{name}}: memory /metrics counts store calls",
       shows (text metrics) "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
         && shows (text metrics) "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 2\n"),
-    ("{{name}}: memory refuses a table differing from the declared schema", refused),
     ("{{name}}: fresh memory store resets to Count: 0", shows (text lost) "Count: 0") ]
 
 /-! ## `Loopback` and the server answer alike -/
 
 def parityRequests : List Http.Request := [
   getHome,
-  postIncrement [("hx-request", "true")],
-  postIncrement (origin := "https://evil.example"),
+  postIncrement.fromHtmx,
+  postIncrement "https://evil.example",
   { postIncrement with method := .delete },
   postIncrement,
   postIncrement,
@@ -335,20 +252,15 @@ def onPostgres : IO (List (String × Bool)) :=
     let resetErrs ← (Postgres.Database.once pg (Postgres.reset {{Name}}Db.schema (postgresMigrations.map (·.1)))).block
     unless resetErrs.isEmpty do
       return [(s!"{{name}}: postgres reset failed: {resetErrs}", false)]
-    -- Two instances starting concurrently run schema-generated DDL once and both succeed.
-    let starts ← [0, 1].mapM fun _ => IO.asTask do
-      let db ← Postgres.Database.open
-        { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-      let errs ← (db.prepareSchema {{Name}}Db.schema liveTables).block
-      Lanes.block db.close
-      return errs
-    let prepared ← starts.mapM fun t => (IO.wait t : IO _)
-    let concurrentOk := prepared.all fun | Except.ok [] => true | _ => false
     -- Instance A and Instance B: separate pools, separate servers, ZERO shared RAM, sharing only PG + live key.
     let countsA ← Db.Counts.new
     let dbA ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
         counts := some countsA, live := { poll_ms := 30 } }
+    let prepared ← (dbA.prepareSchema {{Name}}Db.schema liveTables).block
+    unless prepared.isEmpty do
+      Lanes.block dbA.close
+      return [(s!"{{name}}: postgres prepareSchema: {prepared}", false)]
     let dbB ← Postgres.Database.open
       { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations
         live := { poll_ms := 30 } }
@@ -364,31 +276,18 @@ def onPostgres : IO (List (String × Bool)) :=
         (opts := { live := liveOpts, announcements := some { listen := dbB.listen } })
     let (liveOk, inc2, inc3, afterB, metricsText) ←
       try
-        IO.sleep 300
         let rCountA ← Http.Client.fetch srvA.port getHome
         let watchTok := (rCountA.header? Http.Live.tokenHeader).getD ""
-        let subRes ← postLiveSub srvA.port (.create [{ id := 0, token := watchTok }])
-        let setCookie := (subRes.header? "set-cookie").getD ""
-        let cookiePair := (setCookie.splitOn ";").headD ""
-        let subHandle := parseSubHandle subRes
-        let cookieScoped := setCookie.contains s!"{Http.Live.subCookieName}="
-          && setCookie.contains "Path=/_lanes/live" && setCookie.contains "HttpOnly"
-        let wrote ← IO.mkRef false
-        let eventsB ← if subHandle.isEmpty then pure [] else
-          Http.Client.events srvB.port
-            { method := .get, path := Http.Live.streamPath
-              query := [("sub", subHandle)]
-              headers := [("cookie", cookiePair)] }
-            (fun es => es.any (·.event == some "changed"))
-            (timeout_ms := 5000) (onEvent := fun e => do
-              if e.event == some "watching" && !(← wrote.get) then
-                wrote.set true
-                discard <| Http.Client.fetch srvA.port postIncrement)
+        -- Subscribed on A, watched on B, which shares only the database and the live key.
+        let sub ← Testing.Live.subscribe srvA.port testOrigin [watchTok]
+        let eventsB ← match sub with
+          | some sub => sub.watch srvB.port (discard <| Http.Client.fetch srvA.port postIncrement)
+          | none => pure []
         let afterB ← Http.Client.fetch srvB.port getHome
         let inc2 ← Http.Client.fetch srvA.port postIncrement
         let inc3 ← Http.Client.fetch srvA.port postIncrement
         let metrics ← Http.Client.fetch srvA.port getMetrics
-        let liveOk := !watchTok.isEmpty && subRes.status == 200 && cookieScoped
+        let liveOk := !watchTok.isEmpty && sub.isSome
           && eventsB.any (·.event == some "watching")
           && eventsB.any (·.event == some "changed")
         pure (liveOk, inc2, inc3, afterB, text metrics)
@@ -397,11 +296,6 @@ def onPostgres : IO (List (String × Bool)) :=
         Lanes.block srvB.stop
         Lanes.block dbA.close
         Lanes.block dbB.close
-    -- Schema drift is refused at startup.
-    let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
-    let dbDrift ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
-    let driftErrs ← (dbDrift.prepareSchema [other]).block
-    Lanes.block dbDrift.close
     -- Restart persistence: a brand-new instance reads Count: 2 from PostgreSQL.
     let dbC ← Postgres.Database.open { pool := ← Postgres.Pool.new pg, migrations := postgresMigrations }
     let srvC ← App.start (writes config) (Web.router testOrigin)
@@ -412,8 +306,6 @@ def onPostgres : IO (List (String × Bool)) :=
         Lanes.block srvC.stop
         Lanes.block dbC.close
     return [
-      ("{{name}}: two instances starting concurrently run schema DDL once and both succeed",
-        concurrentOk),
       ("{{name}}: 2-instance stateless live query (subscribe on A -> SSE on B -> mutate on A -> B pushes changed)",
         liveOk && shows (text afterB) "Count: 1"),
       ("{{name}}: on PostgreSQL, increments cap at limit 2 and third aborts with 422",
@@ -421,8 +313,6 @@ def onPostgres : IO (List (String × Bool)) :=
       ("{{name}}: /metrics counts PostgreSQL store calls",
         shows metricsText "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 2\n"
           && shows metricsText "lanes_store_calls_ended_total{kind=\"home\",outcome=\"committed\"} 1\n"),
-      ("{{name}}: PostgreSQL refuses to start on a table differing from {{Name}}Db.schema",
-        !driftErrs.isEmpty),
       ("{{name}}: restart preserves Count: 2 on PostgreSQL",
         shows (text kept) "Count: 2") ]
 

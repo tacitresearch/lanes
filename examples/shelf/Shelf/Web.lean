@@ -31,7 +31,7 @@ structure Settings where
   /-- How long a link to a file is good for. -/
   link_s : SigV4.Expiry := ⟨3600, by decide⟩
 
-def Settings.secure (s : Settings) : Bool := s.origin.startsWith "https:"
+def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
 def Settings.objectKey (_ : Settings) (file : Int64) : String := s!"files/{file.toInt}"
 
@@ -139,18 +139,24 @@ def ShelfPage (s : Settings) (who : Member) (files : List Upload) (at_s : Nat) :
       <button type="submit">"Upload a file"</button>
     </Form>]
 
+/-- The form that sends the file to the object store, the line that says how it went, and the
+form that says it arrived: `upload.js` finds them by these ids. -/
+def uploadId : Html.Id := .lit "upload"
+def statusId : Html.Id := .lit "status"
+def uploadedId : Html.Id := .lit "uploaded"
+
 def UploadPage (s : Settings) (who : Member) (file : Int64) (at_s : Nat) : Html :=
   Layout [
     match uploadForm s file at_s with
     | some form =>
-      <form id="upload" method="post" action={form.url} enctype="multipart/form-data">
+      <form id={uploadId} method="post" action={form.url} enctype="multipart/form-data">
         {form.fields.map fun (name, value) => <input type="hidden" name={name} value={value}/>}
         <input type="file" name="file" required/>
         <button type="submit">"Upload"</button>
-        <span id="status" role="status"></span>
+        <span id={statusId} role="status"></span>
       </form>
     | none => <p>"This file cannot be uploaded."</p>,
-    <Form route={Routes.uploaded} path={file} csrf={csrf s who} id="uploaded"/>]
+    <Form route={Routes.uploaded} path={file} csrf={csrf s who} id={uploadedId}/>]
 
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
 

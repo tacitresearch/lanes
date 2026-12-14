@@ -67,7 +67,7 @@ def argon2idOfKib? (kib : Nat) : Option Argon2id :=
 open Environment in
 /-- The reader of `Setup`: `rookery --env-example` lists its variables. -/
 def setup : Reader Setup := do
-  let env ← App.envReader
+  let env ← App.envReader .live
   let key ← key? "ROOKERY_KEY" (doc := "Signing key for sessions, API tokens and forms: at least 32 \
     bytes of text, required on SQLite and PostgreSQL. Changing it signs everyone out. On \
     PostgreSQL it also signs /_lanes/live tokens when LANES_LIVE_KEY is unset.")

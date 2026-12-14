@@ -22,6 +22,14 @@ abbrev Amount := { a : Int64 // 0 < a }
 /-- The order `i` names, if it is not negative. -/
 def OrderId.of? (i : Int64) : Option OrderId := if h : 0 ≤ i then some ⟨i, h⟩ else none
 
+theorem OrderId.of?_val (o : OrderId) : OrderId.of? o.val = some o := by
+  simp [OrderId.of?, o.property]
+
+theorem OrderId.val_of? {i : Int64} {o : OrderId} (h : OrderId.of? i = some o) : o.val = i := by
+  unfold OrderId.of? at h
+  split at h <;> cases h
+  rfl
+
 /-- The amount `a`, if it is above zero. -/
 def Amount.of? (a : Int64) : Option Amount := if h : 0 < a then some ⟨a, h⟩ else none
 

@@ -107,24 +107,24 @@ theorem signUp_stores_hash {R : Type} (draws : List ByteArray)
   | ok creds =>
     obtain ⟨name, password, bot⟩ := creds
     have hfield : cx.request.field? "password" = some password := signUpForm_password hp
-    simp only [Http.HandlerM.answer_eq, Http.HandlerM.run_bind, Http.HandlerM.run_randomBytes,
-      Http.HandlerM.run_compute, Http.RouteEnd.toResult_response, Db.Workflow.Of.bind,
-      Db.Workflow.Of.map, Service.Routes.task, Service.Routes.foldGo_randomBytes,
-      Service.Routes.foldGo_compute, routes]
+    simp only [Http.HandlerM.answer_eq, Http.HandlerM.bindFrom, Http.HandlerM.run_bind,
+      Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute, Db.Workflow.Of.bind,
+      Service.Routes.task, Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, routes]
     cases hh : cx.env.password.hash (Service.Routes.drawNext 16 draws).1.val
         (Service.Routes.drawNext 16 draws).1.property password with
     | none =>
-      simp [Db.Workflow.Of.map]
+      simp
     | some phc =>
       simp only [Option.map_some, Http.HandlerM.run_bind, Http.HandlerM.run_cmd_eq,
-        Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.foldGo_txn, Service.NoCalls.txn_iff]
+        Http.HandlerM.bindFrom, Db.Workflow.Of.bind, Service.Routes.foldGo_txn,
+        Service.NoCalls.txn_iff]
       refine ⟨fun m ids i db r db' i' hrun k row hget => ?_, fun o => ?_⟩
       · refine (signUp_hash cx.env.config name.val phc.encode _ m ids i i' hrun k row hget).imp_right ?_
         exact fun hrow => ⟨password, phc, hfield, hh, hrow⟩
       · rcases o with _ | e | _ | _
         all_goals (try cases e)
-        all_goals simp [Http.HandlerM.ofOutcome, Web.signedUp, Web.orAbort, Web.refusedEntry,
-          RookeryError.transient, Db.Workflow.Of.map]
+        all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.signedUp, Web.orAbort,
+          Web.refusedEntry, RookeryError.transient]
 
 /-- **A stale check opens no session.** Whatever the log-in route commits once it has read the
 stored hash, as the endpoint runs it under any error formatter, it commits on a database where
@@ -139,9 +139,9 @@ theorem logInAgainst_current {R : Type} (draws : List ByteArray)
         (Http.HandlerM.answer (Cmd := Cmd) formatError cx.request
           (Web.logInAgainst cx name password stored))) := by
   let salt := (Service.Routes.drawNext 16 draws).1
-  simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.run_bind,
-    Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute, Http.HandlerM.run_cmd_eq,
-    Http.RouteEnd.toResult_response, Db.Workflow.Of.bind, Db.Workflow.Of.map, Service.Routes.task,
+  simp only [Web.logInAgainst, Http.HandlerM.answer_eq, Http.HandlerM.bindFrom,
+    Http.HandlerM.run_bind, Http.HandlerM.run_randomBytes, Http.HandlerM.run_compute,
+    Http.HandlerM.run_cmd_eq, Db.Workflow.Of.bind, Service.Routes.task,
     Service.Routes.foldGo_randomBytes, Service.Routes.foldGo_compute, Service.Routes.foldGo_txn,
     routes, Service.NoCalls.txn_iff]
   refine ⟨fun m ids i db r db' i' hrun => ?_, fun o => ?_⟩
@@ -149,8 +149,8 @@ theorem logInAgainst_current {R : Type} (draws : List ByteArray)
     exact hread.trans (check_stored cx.env salt.val salt.property password stored).1
   · rcases o with ⟨_ | _⟩ | e | _ | _
     all_goals (try cases e)
-    all_goals simp [Http.HandlerM.ofOutcome, Web.loggedIn, Web.orAbort, Web.refusedEntry,
-      RookeryError.transient, Db.Workflow.Of.map]
-    all_goals split <;> simp [Db.Workflow.Of.map]
+    all_goals simp [Http.HandlerM.ofOutcome, Http.HandlerM.answered, Web.loggedIn, Web.orAbort,
+      Web.refusedEntry, RookeryError.transient]
+    all_goals split <;> simp
 
 end Rookery

@@ -31,36 +31,6 @@ theorem router_enforces_csrf (keys : Auth.Keys) (origin : String) (req : Request
   exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
     (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
 
-private theorem finalizeResponse_status_body (scheme : AuthScheme Unit Unit String)
-    (policy : RoutePolicy) (ctx : Ctx Unit) (r : Response) :
-    (finalizeResponse scheme policy ctx r).status = r.status ∧
-      (finalizeResponse scheme policy ctx r).body = r.body := by
-  let Pres (r' : Response) : Prop := r'.status = r.status ∧ r'.body = r.body
-  have hif : ∀ {c : Bool} {a b : Response}, Pres a → Pres b → Pres (if c then a else b) := by
-    intro c _ _ ha hb; cases c <;> assumption
-  have hclr : ∀ (cfg : Flash.Config) {r₀ : Response}, Pres r₀ → Pres (Flash.clear cfg r₀) := by
-    intro cfg r₀ h
-    unfold Flash.clear Response.clearCookie Response.setCookie
-    exact hif h h
-  have h0 : Pres r := ⟨rfl, rfl⟩
-  let r1 := if (r.header? "x-content-type-options").isNone then r.noSniff else r
-  have hr1 : Pres r1 := hif h0 h0
-  let r2 := if (r1.header? "referrer-policy").isNone then r1.sameOriginReferrer else r1
-  have hr2 : Pres r2 := hif hr1 hr1
-  let r3 := if (r2.header? "content-security-policy").isNone then r2.noFraming else r2
-  have hr3 : Pres r3 := hif hr2 hr2
-  have hresp :
-      Pres (if policy.securityHeaders &&
-          (r.header? "content-type").any (·.toLower.startsWith "text/html") then r3 else r) :=
-    hif hr3 h0
-  unfold finalizeResponse
-  dsimp only
-  cases ctx.flash <;> cases scheme.flash <;> dsimp only
-  · exact hresp
-  · exact hresp
-  · exact hresp
-  · exact hif (hclr _ hresp) hresp
-
 /-- Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200`
 and renders `HomePage` for those preferences. -/
 theorem home_renders (keys : Auth.Keys) (origin : String) (req : Request) (prefs : SessionPrefs)

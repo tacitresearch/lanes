@@ -283,11 +283,8 @@ theorem watch_same (s : State X S A R D) (c : Nat) (k : Client R) :
 omit [DbState S] [BEq X] in
 theorem told_shown (k : Client R) (event : String) : (k.told event).shown = k.shown := by
   unfold Client.told
-  split
-  · rfl
-  · split
-    · rfl
-    · split <;> rfl
+  repeat' split
+  all_goals rfl
 
 omit [BEq X] in
 theorem clientSteps_same {s s' : State X S A R D} {l : Label X A OE}

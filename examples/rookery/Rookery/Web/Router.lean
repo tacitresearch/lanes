@@ -341,9 +341,10 @@ def feedJson (config : Config) (posts : List Post) : Http.Response :=
 holds, and `change` reads it). -/
 def apiChange {β : Type} [FromJson β] (what : String) (change : β → Seq × Action)
     (r : BotIn Unit Unit .required) : HandlerM RookeryDb RookeryError Cmd Http.Response := do
-  match r.request.json? (α := β) with
-  | none => return Http.Response.jsonError s!"the body is not {what}" 400
-  | some body =>
+  match r.request.decodeJson (α := β) with
+  | .error .malformed => return Http.Response.jsonError s!"the body is not JSON {what}" 400
+  | .error why => return Http.Response.jsonError why.message why.status
+  | .ok body =>
     let (seq, act) := change body
     (← HandlerM.cmd ⟨r.me.user.name, .api r.now_s r.me.user.generation seq.val act⟩) |>
       orAbort (fun why => return why.json) fun reply => return ActReply.json reply

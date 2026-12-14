@@ -50,9 +50,9 @@ Commands (the top-level write transactions):
         Except.ok (ok, db', i') →
       db'.uploads = db.uploads
   ```
-- `Shelf.keyed_always`: **Every upload row stays keyed by `(owner, id)` in SQL** across every command and OAuth state prune task in `Shelf.writes`.
+- `Shelf.keyed_always`: **Every upload row is keyed by `(owner, id)` in every stored state**, so in every state `Shelf.writes` reaches: a fact of each stored table (`TableRef.keyed_of_stores`), whatever the commands do.
   ```lean
-  ∀ (config : Shelf.Config), (Shelf.writes config).Always Shelf.UploadsKeyed
+  ∀ (config : Shelf.Config), (Shelf.writes config).Always Shelf.ShelfDb.uploadsRef.Keyed
   ```
 - `Shelf.router_routesDisjoint`: **No route shadowing in Shelf**: every endpoint in `Shelf.router` (including the mounted `OAuth.subRouter` routes) is pairwise disjoint.
   ```lean
@@ -171,12 +171,6 @@ Commands (the top-level write transactions):
     (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
-  ```
-- `Shelf.UploadsKeyed`: Every upload row is stored under its own `(owner, id)` primary key.
-  ```lean
-  fun db ↦
-    ∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
-      db.uploads.get k = some u → (u.owner, u.id) = k
   ```
 - `Shelf.shelfOf`: The uploads `onShelf` reads from a database (specification helper).
   ```lean

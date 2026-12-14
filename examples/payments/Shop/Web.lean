@@ -22,7 +22,9 @@ structure Settings where
 namespace Routes
 
 def placeOrder : Route Unit Unit := .post (.seg "orders")
-def orderStatus : Route Int64 Unit := .get ("orders" /> .int64)
+/-- A negative id is no order's, so it matches no route: `404`, before the handler runs. -/
+def orderStatus : Route OrderId Unit :=
+  .get ("orders" /> Path.int64.refine OrderId.of? (·.val) OrderId.of?_val fun _ _ => OrderId.val_of?)
 def stripeWebhook : Route Unit Unit := .post ("stripe" /> .seg "webhook")
 
 end Routes
@@ -68,8 +70,9 @@ def error : ShopError → Said
   | .jobTooLarge => .refused 422 "the job is too large to queue"
 
 /-- A store call's answer, said by `say`, or its domain abort. A store fault never reaches it:
-the endpoint answers `503` (nothing of that call changed) or `504` (it may have been done) with
-the sub-router's `formatError`, and the CLI says so itself. -/
+the endpoint answers `503` (the request changed nothing) or `504` (it may have taken effect, an
+earlier step's commit or outside call included) with the sub-router's `formatError`, and the CLI
+says so itself. -/
 def outcome {α : Type} (say : α → Said) : Except ShopError α → Said
   | .ok a => say a
   | .error e => error e
@@ -83,9 +86,14 @@ end Said
 private def placeMsg : String :=
   "an Idempotency-Key, and a JSON body of an order not negative and an amount above zero"
 
+/-- The key and order of a place request, or the answer that refuses it. Its refusals come before
+any store call and are not `Said`'s: a body not declared JSON is `415` (`JsonRefusal`), anything
+else missing or malformed `400`. -/
 def placeParams (r : Request) : Except Response (String × OrderId × Amount) := do
   let key ← (r.header? "idempotency-key").elim (.error (Response.jsonError placeMsg 400)) .ok
-  let body ← (r.json? (α := PlaceOrderBody)).elim (.error (Response.jsonError placeMsg 400)) .ok
+  let body ← (r.decodeJson (α := PlaceOrderBody)).mapError fun
+    | .unsupportedMediaType => Response.jsonError JsonRefusal.unsupportedMediaType.message 415
+    | .malformed => Response.jsonError placeMsg 400
   return (key, body.order, body.amount)
 
 def webhookEvent (config : Config) (s : Settings) (ctx : Http.Ctx Unit) : Except Response Webhook :=
@@ -116,9 +124,7 @@ def subRouter (config : Config) (s : Settings) :
       | .ok (key, order, amount) =>
         return (Said.outcome Said.placed (← Http.HandlerM.cmd (Cmd.place key order amount))).response,
     .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r => do
-      match OrderId.of? r.captures with
-      | none => return (Said.status none).response
-      | some order => return (Said.outcome Said.status (← Http.HandlerM.query (statusQuery order))).response,
+      return (Said.outcome Said.status (← Http.HandlerM.query (statusQuery r.captures))).response,
     .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
       match webhookEvent config s r with
       | .error resp => return resp

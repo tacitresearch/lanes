@@ -17,7 +17,7 @@ structure Settings where
   origin : String
 
 /-- Whether pages are served over `https:`, read from the origin, so the two cannot disagree. -/
-def Settings.secure (s : Settings) : Bool := s.origin.startsWith "https://"
+def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
 /-- The flash notices' cookie, `Secure` when the origin is. -/
 def Settings.flash (s : Settings) : Flash.Config := { secure := s.secure }

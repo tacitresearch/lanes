@@ -31,8 +31,20 @@ def lineForm : Form.Parser Line :=
   Form.parseRaw "line" (fun text => (Line.parse text).mapError LineError.message)
     (LineError.message .empty)
 
+/-- The list of lines: the page's live region, and the page a refused submit is answered on. -/
+def linesId : Html.Id := .lit "lines"
+
+/-- The form to say a line, which htmx swaps a refused submit's form into. -/
+def sayId : Html.Id := .lit "say"
+
+/-- The form's field. -/
+def fieldId : Html.Id := .lit "line"
+
+/-- The line with the key `id`: `line-<id>`. -/
+def lineId (id : Int64) : Html.Id := (Html.Id.lit "line").index id.toInt
+
 def LinesView (ns : List ChatLine) : Html :=
-  Html.fragment (ns.map fun n => <li id={s!"line-{n.id.toInt}"}>{n.body}</li>)
+  Html.fragment (ns.map fun n => <li id={lineId n.id}>{n.body}</li>)
 
 /-- The text a refused submit is given back in its field. An `<input>` drops the line breaks of
 its value, so a text with one is not given back: sent again, it would say what was not written. -/
@@ -43,8 +55,8 @@ def refusedText (data : Form.Data) : String :=
 /-- The form to say a line, with the text and the error of a refused submit (`Form.Data`) when
 there is one. htmx submits it and swaps a refused submit's form in. -/
 def SayForm (data : Form.Data := .ofFields []) : Html :=
-  <Form route={Routes.say} csrf={.originOnly} id="say" htmx {Hx.target "#say"} {Hx.swap .outerHTML}>
-    <input id="line" name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
+  <Form route={Routes.say} csrf={.originOnly} id={sayId} htmx {Hx.target (.id sayId)} {Hx.swap .outerHTML}>
+    <input id={fieldId} name="line" value={refusedText data} autocomplete="off" placeholder="Say something" aria-label="Line" autofocus/>
     {Form.fieldError data "line"}
     <button type="submit">"Say"</button>
   </Form>
@@ -70,7 +82,7 @@ def Page (lines : Html) (form : Html) : Html :=
 and shows the lines it reads. -/
 def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
   HandlerM.liveTotal request recentLines fun ns live =>
-    return .html (Page <Live of={live} id="lines" tag="ul">{LinesView ns}</Live> SayForm).document
+    return .html (Page <Live of={live} id={linesId} tag="ul">{LinesView ns}</Live> SayForm).document
 
 /-- The lines after `cursor`, or the last lines with none: a piece of a page, not live. -/
 def showLines : Option Int64 → ReadHandlerM ChatDb ChatError Response
@@ -86,7 +98,7 @@ def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
     if request.isHtmx then return Response.view request id (SayForm data) 422
     else
       let ns ← HandlerM.total recentLines
-      return Response.view request (Page <ul id="lines">{LinesView ns}</ul>) (SayForm data) 422
+      return Response.view request (Page <ul id={linesId}>{LinesView ns}</ul>) (SayForm data) 422
   | .ok line =>
     match ← HandlerM.cmd (Cmd.say line) with
     | .ok _ => return Response.redirectFor request Routes.home ()

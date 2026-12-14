@@ -167,9 +167,10 @@ def singleHeader? (r : Request) (name : String) : Option String :=
   | _ => none
 
 /-- The token of an `Authorization: Bearer <token>` header (RFC 6750 §2.1): the scheme in any
-case, one space, and a token with no space in it. -/
+case, one space, and a token with no space in it. A request with two `Authorization` headers has
+none: which one a proxy or the application reads is not agreed. -/
 def bearer? (r : Request) : Option String :=
-  (r.header? "authorization").bind fun v =>
+  (r.singleHeader? "authorization").bind fun v =>
     match v.splitOn " " with
     | [scheme, token] => if scheme.toLower == "bearer" && !token.isEmpty then some token else none
     | _ => none
@@ -317,43 +318,67 @@ theorem form_encodeForm {r : Request} {fields : List (String × String)}
     String.fromUTF8, dite_true]
   exact parseForm_encodeForm fields
 
-/-- True when `Content-Type` parses as `application/json` or an `application/*+json` media type. -/
+/-- True when the request has one `Content-Type`, and it parses as `application/json` or an
+`application/*+json` media type, with any parameters. -/
 def isJsonContentType (r : Request) : Bool :=
-  match (r.header? "content-type").bind MediaType.parse with
+  match (r.singleHeader? "content-type").bind MediaType.parse with
   | some m => m.type == "application" && (m.subtype == "json" || m.subtype.endsWith "+json")
   | none => false
 
-/-- Parse the request body as UTF-8 JSON within explicit depth and digit bounds and decode it via
-`FromJson`. Returns `none` when an explicit `Content-Type` is not `application/json` (or
-`application/*+json`), on invalid UTF-8, on malformed/oversized JSON, or on schema mismatch. -/
-def json? {α : Type} [FromJson α] (r : Request)
-    (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Option α :=
-  if (r.header? "content-type").isSome && !r.isJsonContentType then none
+end Request
+
+/-- Why a request's body was not decoded as JSON: it is not declared JSON (`415`), or it is not
+the JSON the call takes (`400`). A body with no `Content-Type` is of the first kind: a cross-site
+`fetch` with no preflight can send a body of no type or of `text/plain`, never of a JSON type. -/
+inductive JsonRefusal where
+  /-- The request has no `Content-Type`, more than one, or one that is not JSON. -/
+  | unsupportedMediaType
+  /-- The body is not UTF-8, not JSON within the bounds, or not a value of the type. -/
+  | malformed
+  deriving DecidableEq, Repr
+
+namespace JsonRefusal
+
+def status : JsonRefusal → Nat
+  | .unsupportedMediaType => 415
+  | .malformed => 400
+
+def message : JsonRefusal → String
+  | .unsupportedMediaType => "the body is not declared application/json"
+  | .malformed => "the body is not JSON of what this call takes"
+
+end JsonRefusal
+
+namespace Request
+
+/-- The request's body decoded as JSON via `FromJson`, within explicit depth and digit bounds:
+`unsupportedMediaType` unless it has one `Content-Type` of a JSON type (`isJsonContentType`),
+`malformed` on invalid UTF-8, malformed or oversized JSON, or a schema mismatch. -/
+def decodeJson {α : Type} [FromJson α] (r : Request)
+    (maxDepth : Nat := 128) (maxDigits : Nat := 1000) : Except JsonRefusal α :=
+  if !r.isJsonContentType then .error .unsupportedMediaType
   else
-    r.text?.bind fun s =>
+    match r.text? with
+    | none => .error .malformed
+    | some s =>
       match Json.parse s maxDepth maxDigits with
-      | .ok j => (fromJson? j).toOption
-      | .error _ => none
+      | .ok j => (fromJson? j).mapError fun _ => .malformed
+      | .error _ => .error .malformed
 
-theorem json?_of_nonJson {α : Type} [FromJson α] {r : Request} {ct : String}
-    {maxDepth maxDigits : Nat}
-    (hct : r.header? "content-type" = some ct) (hnot : r.isJsonContentType = false) :
-    r.json? (α := α) maxDepth maxDigits = none := by
-  simp [json?, hct, hnot]
+theorem decodeJson_of_nonJson {α : Type} [FromJson α] {r : Request} {maxDepth maxDigits : Nat}
+    (hnot : r.isJsonContentType = false) :
+    r.decodeJson (α := α) maxDepth maxDigits = .error .unsupportedMediaType := by
+  simp [decodeJson, hnot]
 
-theorem json?_of_text {α : Type} [FromJson α] {r : Request} {s : String} {j : Json} {a : α}
+theorem decodeJson_of_text {α : Type} [FromJson α] {r : Request} {s : String} {j : Json} {a : α}
     {maxDepth maxDigits : Nat}
-    (hct : r.header? "content-type" = none ∨ r.isJsonContentType = true)
+    (hct : r.isJsonContentType = true)
     (hb : r.body = s.toUTF8)
     (hp : Json.parse s maxDepth maxDigits = .ok j)
     (hf : fromJson? j = .ok a) :
-    r.json? maxDepth maxDigits = some a := by
-  have hnot : ((r.header? "content-type").isSome && !r.isJsonContentType) = false := by
-    rcases hct with hnone | hjson
-    · simp [hnone]
-    · simp [hjson]
-  simp [json?, hnot, text?, hb, String.toUTF8_eq_toByteArray, String.fromUTF8?, s.isValidUTF8,
-    String.fromUTF8, hp, hf, Except.toOption]
+    r.decodeJson maxDepth maxDigits = .ok a := by
+  simp [decodeJson, hct, text?, hb, String.toUTF8_eq_toByteArray, String.fromUTF8?, s.isValidUTF8,
+    String.fromUTF8, hp, hf, Except.mapError]
 
 end Request
 

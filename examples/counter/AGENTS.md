@@ -9,7 +9,7 @@ lake exe lanes dev
 lake exe lanes routes
 lake exe counter --memory 8080
 DATABASE_URL=sqlite:app.db lake exe counter 8080
-PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080
+PGHOST=... PGUSER=... PGDATABASE=... LANES_LIVE_KEY=$(openssl rand -hex 32) lake exe counter 8080
 lake exe lanesReach --app .
 lake exe lanesReach --app . --receipt --write
 lake exe counter --env-example > .env.example
@@ -36,6 +36,14 @@ view, its handler, and its endpoint in `subRouter`. No proof names an endpoint, 
 methods); the receipt lists the new route, so write it again. A test makes each request from its route
 (`Web.Routes.home.request () ()`) in a `Http.Loopback.session`, so a request added renumbers
 nothing and a route renamed moves the requests with it.
+
+An element another names has an `Html.Id`, declared once beside its view
+(`def countId : Html.Id := .lit "counter"`) and used by name: `id={countId}`,
+`<Live … id={countId}>`, `Hx.target (.id countId)`. `id="…"` does not compile. A test reads a
+page by its elements, not by its spelling: `page r fun p => …` (`Lanes.Testing.page`) with
+`p.byId countId`, `p.formFor? Web.Routes.increment ()`, `p.elements "li"`, `e.attr? "href"`,
+`e.has (Hx.target (.id countId))` and `e.text`, and `p.missingTargets.isEmpty` on each whole
+page that has an htmx form. `shows` is for the text a person reads.
 
 Settings are environment variables read once at start, from the process and from `.env` (a
 filled-in copy of `.env.example`, gitignored), where the process wins. `.env.example` is what

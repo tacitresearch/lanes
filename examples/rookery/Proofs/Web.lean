@@ -108,9 +108,10 @@ private theorem apiChange_commandsHold {β : Type} [FromJson β] (what : String)
     RouteM.CommandsHold (fun c => c.name = r.me.user.name)
       (HandlerM.run (Web.apiChange what change r)) := by
   unfold Web.apiChange
-  cases r.request.json? (α := β) with
-  | none => exact HandlerM.commandsHold_pure _
-  | some body =>
+  rcases r.request.decodeJson (α := β) with (_ | _) | body
+  · exact HandlerM.commandsHold_pure _
+  · exact HandlerM.commandsHold_pure _
+  ·
     exact HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd rfl) fun o => by
       cases o with
       | ok _ => exact HandlerM.commandsHold_pure _

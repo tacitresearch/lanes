@@ -172,6 +172,11 @@ def refusals : List (String × Bool) :=
   let hello := postBody (seqOf 4) ⟨"hello", rfl⟩
   let (_, apiCookie) := lb.send (apiCall Routes.post () () (cookieOf ann 7) hello)
   let (_, apiNoSeq) := lb.send (apiCall Routes.post () () (tokenOf ann 1) (Json.mkObj [("text", "hello")]))
+  let untyped := apiCall Routes.post () () (tokenOf ann 1) hello
+  let (lbNoType, apiNoType) := lb.send
+    { untyped with headers := untyped.headers.filter (·.1 != "content-type") }
+  let (_, apiTextPlain) := lb.send { untyped with headers := untyped.headers.map fun h =>
+    if h.1 == "content-type" then (h.1, "text/plain") else h }
   let (_, methodNotAllowed) := lb.send { request Routes.post () () with method := .delete }
   let big : Nat := 2 ^ 63
   let (_, apiBigDel) := lb.send (apiCall Routes.delete () () (tokenOf ann 1)
@@ -182,6 +187,8 @@ def refusals : List (String × Bool) :=
       badCsrf.status == 403 && lbBadCsrf.db == lb.db && cross.status == 403 && lbCross.db == lb.db),
     ("loopback: a session cookie is no API token (401), and a body without its seq is refused (400)",
       apiCookie.status == 401 && apiNoSeq.status == 400),
+    ("loopback: an API body with no Content-Type, or one that is not JSON, is refused (415) before the database",
+      apiNoType.status == 415 && apiTextPlain.status == 415 && lbNoType.db == lb.db),
     ("loopback: a wrong HTTP method is answered 405 with Allow",
       methodNotAllowed.status == 405 && (methodNotAllowed.header? "allow").isSome),
     ("loopback: a post number of 2^63 or more is refused by the form and by the API body",

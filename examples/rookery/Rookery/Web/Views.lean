@@ -24,11 +24,20 @@ def Layout (title : String) (children : List Html) : Html :=
     <body>{children}</body>
   </html>
 
+/-- The page's notice, which a screen reader reads out when it changes. -/
+def noticeId : Html.Id := .lit "notice"
+
+/-- The timeline: the live region of the home page. -/
+def timelineId : Html.Id := .lit "timeline"
+
+/-- The post numbered `id`: `post-<id>`. -/
+def postId (id : Int64) : Html.Id := (Html.Id.lit "post").index id.toInt
+
 /-- What the last form did, shown once (`Flash`): none when there is nothing to say. -/
 def Notice (text? : Option String) : Html :=
   match text? with
   | none => Html.empty
-  | some msg => <p id="notice" role="status">{msg}</p>
+  | some msg => <p id={noticeId} role="status">{msg}</p>
 
 /-- A form with no submission yet. -/
 def blank : Form.Data := .ofFields []
@@ -96,7 +105,7 @@ def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
   else
     <div class="feed">
       {posts.map fun q =>
-        <article id={s!"post-{q.id.toInt}"}>
+        <article id={postId q.id}>
           <Avatar name={q.author}/>
           <div class="post">
             <a class="author" href={profileLink q.author}>{q.author}</a>
@@ -151,8 +160,8 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
         <button type="submit">"Post"</button>
       </Form>
       {match live with
-       | some token => <Live of={token} id="timeline">{feed}</Live>
-       | none => <div id="timeline">{feed}</div>}
+       | some token => <Live of={token} id={timelineId}>{feed}</Live>
+       | none => <div id={timelineId}>{feed}</div>}
     </main>,
     <aside>
       <h2>"Follow or unfollow"</h2>

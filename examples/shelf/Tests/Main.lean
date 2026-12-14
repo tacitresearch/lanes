@@ -127,11 +127,11 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let signedOut ← a.get []
   let css ← a.get ["style.css"]
   let js ← a.get ["upload.js"]
-  let unauthedPost ← a.post ["files"] []
+  let unauthedPost ← a.send Routes.begin () ()
   let _ ← Testing.OAuth.signIn a provider "id" alice
   let _ ← Testing.OAuth.signIn b provider "id" bob
   let shelf ← a.get []
-  let badCsrf ← a.post ["files"] [("csrf", "forged")]
+  let badCsrf ← a.send Routes.begin () () [("csrf", "forged")]
   let form ← a.submit shelf ["files"]
   let (url, fields) := uploadOf form
   let posted ← Testing.S3.postForm url fields "twelve bytes".toUTF8
@@ -206,7 +206,7 @@ def bootAt (origin : String) (boot : Except String Boot) : Bool :=
   match boot with
   | .ok b => b.settings.origin == origin && !b.signIn.providers.isEmpty
       && b.signIn.providers.all (·.2.redirect == s!"{origin}/sign-in/google/callback")
-      && b.signIn.secure == origin.startsWith "https:"
+      && b.signIn.secure == Http.Origin.isSecure origin
   | .error _ => false
 
 def bootTests : List (String × Bool) :=

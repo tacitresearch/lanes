@@ -164,17 +164,18 @@ def occurrences (haystack needle : String) : Nat := (haystack.splitOn needle).le
 def formTests : List (String × Bool) :=
   let hiddenField := "<input type=\"hidden\" name=\"csrf\" value=\"tok\">"
   let plain : Html := <Form route={Routes.save} csrf={.token "tok"}><button type="submit">"Save"</button></Form>
-  let viaHtmx : Html := <Form route={Routes.save} csrf={.token "tok"} htmx {Hx.target "#out"}/>
+  let viaHtmx : Html := <Form route={Routes.save} csrf={.token "tok"} htmx {Hx.target (.id (.lit "out"))}/>
   let noSession : Html := <Form route={Routes.save} csrf={.originOnly}/>
   let search : Html := <Form route={Routes.find}><input name="q"/></Form>
   let searchGiven : Html := <Form route={Routes.find} csrf={.token "tok"} htmx/>
   let remove : Html := <Form route={Routes.remove} path={7} csrf={.token "tok"}/>
   let removeHtmx : Html := <Form route={Routes.remove} path={7} csrf={.token "tok"} htmx/>
   [ ("csrf, Form: a token renders the hidden field once, before the children",
-      plain.render == s!"<form method=\"post\" action=\"/save\">{hiddenField}<button type=\"submit\">Save</button></form>"
+      plain.render == s!"<form method=\"post\" action=\"/save\" data-lanes-csrf-field=\"csrf\">{hiddenField}<button type=\"submit\">Save</button></form>"
         && occurrences plain.render "name=\"csrf\"" == 1),
     ("csrf, Form: with htmx a POST is the plain form with hx-post, so it submits where the script did not load",
-      viaHtmx.render == s!"<form method=\"post\" action=\"/save\" hx-post=\"/save\" hx-target=\"#out\">{hiddenField}</form>"
+      viaHtmx.render == s!"<form method=\"post\" action=\"/save\" hx-post=\"/save\" \
+        data-lanes-csrf-field=\"csrf\" hx-target=\"#out\">{hiddenField}</form>"
         && occurrences viaHtmx.render "name=\"csrf\"" == 1),
     ("csrf, Form: originOnly renders no field",
       noSession.render == "<form method=\"post\" action=\"/save\"></form>"),
@@ -183,13 +184,29 @@ def formTests : List (String × Bool) :=
         && searchGiven.render == "<form method=\"get\" action=\"/find\" hx-get=\"/find\"></form>"),
     ("csrf, Form: a plain DELETE form posts with _method and the token field; an htmx DELETE is that form \
       with hx-delete, and hx-params keeps both fields out of the URL htmx sends",
-      remove.render == s!"<form method=\"post\" action=\"/items/7\">{hiddenField}\
+      remove.render == s!"<form method=\"post\" action=\"/items/7\" data-lanes-csrf-field=\"csrf\">{hiddenField}\
         <input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && removeHtmx.render == s!"<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" \
-          hx-params=\"not csrf,_method\">{hiddenField}<input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+          hx-params=\"not csrf,_method\" data-lanes-csrf-field=\"csrf\">{hiddenField}<input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
         && (Form Routes.remove 7 (csrf := .originOnly) (htmx := true) (methodField := "m")).render
           == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" hx-params=\"not m\">\
             <input type=\"hidden\" name=\"m\" value=\"DELETE\"></form>"),
+    ("csrf, Form: a form with a token names its field for Hx.script, a field of another name included, \
+      and the script reads the field the form names",
+      (Form Routes.remove 7 (csrf := .token "tok") (htmx := true) (csrfField := "token")).render
+          == "<form method=\"post\" action=\"/items/7\" hx-delete=\"/items/7\" \
+            hx-params=\"not token,_method\" data-lanes-csrf-field=\"token\">\
+            <input type=\"hidden\" name=\"token\" value=\"tok\">\
+            <input type=\"hidden\" name=\"_method\" value=\"DELETE\"></form>"
+        && occurrences ((String.fromUTF8? Hx.script.body).getD "") "getAttribute('data-lanes-csrf-field') || 'csrf'" == 1),
+    ("csrf, Form: a sub-router's own header name is rendered for Hx.script beside the field, and the default one is not",
+      (Form Routes.save (csrf := .token "tok") (csrfHeader := "X-XSRF-Token")).render
+          == "<form method=\"post\" action=\"/save\" data-lanes-csrf-field=\"csrf\" \
+            data-lanes-csrf-header=\"X-XSRF-Token\"><input type=\"hidden\" name=\"csrf\" value=\"tok\"></form>"
+        && (Form Routes.save (csrf := .token "tok") (csrfHeader := "X-CSRF-Token")).render
+          == "<form method=\"post\" action=\"/save\" data-lanes-csrf-field=\"csrf\">\
+            <input type=\"hidden\" name=\"csrf\" value=\"tok\"></form>"
+        && occurrences ((String.fromUTF8? Hx.script.body).getD "") "form.getAttribute('data-lanes-csrf-header')" == 1),
     ("csrf, Hx.Head: a token renders the meta tag Hx.script reads, and originOnly renders the script alone",
       (Hx.Head (.token "tok")).render
           == "<meta name=\"csrf-token\" content=\"tok\"><script src=\"/_lanes/htmx.js\" defer=\"defer\"></script>"
@@ -233,7 +250,7 @@ def pageTests : List (String × Bool) :=
         && status { method := .post, path := ["items", "7"], headers := [urlencoded, cookie, sameOrigin]
                     body := (encodeForm [("csrf", field), ("_method", "DELETE")]).toUTF8 } == 200),
     ("csrf, page: Hx.script is htmx followed by the lines that turn evaluation and script tags off, \
-      swap a 422 in, and send the token of the meta tag, or else of the form's field, in X-CSRF-Token \
+      swap a 422 in, and send the token of the meta tag, or else of the field the form names, in X-CSRF-Token \
       or the header the tag names",
       script.status == 200 && script.header? "content-type" == some "text/javascript; charset=utf-8"
         && js.startsWith "var htmx=function()"
@@ -242,9 +259,11 @@ def pageTests : List (String × Bool) :=
         && occurrences js "htmx.config.allowEval = false;" == 1
         && occurrences js "htmx.config.responseHandling.unshift({ code: '422', swap: true });" == 1
         && occurrences js "htmx.config.allowScriptTags = false;" == 1
-        && occurrences js "var field = form && form.elements.namedItem('csrf');" == 1
+        && occurrences js "var name = form && (form.getAttribute('data-lanes-csrf-field') || 'csrf');" == 1
+        && occurrences js "var field = name && form.elements.namedItem(name);" == 1
         && occurrences js "var token = meta ? meta.content : field && field.value;" == 1
-        && occurrences js "headers[(meta && meta.getAttribute('data-header')) || 'X-CSRF-Token'] = token" == 1) ]
+        && occurrences js "var header = meta ? meta.getAttribute('data-header') : form && form.getAttribute('data-lanes-csrf-header');" == 1
+        && occurrences js "if (token) event.detail.headers[header || 'X-CSRF-Token'] = token;" == 1) ]
 
 def tests : List (String × Bool) :=
   sessionTests ++ deleteTests ++ otherTests ++ viewTests ++ formTests ++ pageTests
