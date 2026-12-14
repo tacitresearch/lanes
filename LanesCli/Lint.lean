@@ -32,7 +32,9 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   `…Proofs.lean`, so executable code never links them. An application's tests (`Tests/`) import
   no proof module, so `lake test` builds no proof. An application's slots (`appLayerOf`) import
   only the slots below them (`AppLayer.mayImport`): `Schema` and `Migrations` no `Domain` or
-  `Web`, `Domain` no `Web`, and nothing but `Model` (and proofs and tests) imports `Model`. In
+  `Web`, `Domain` no `Web`, and nothing but `Model` (and proofs and tests) imports `Model`; a
+  file in no slot is part of each slot that imports it (`throughNoSlot`), so no path around the
+  rule is open. In
   Lanes itself, also: each module of `Lanes/` imports modules of Lanes only from its own package
   and the packages it requires (`LanesCli/Layers.lean`), so each layer builds without the ones
   above it, and the core never imports a service (`Lanes/Services/`).
@@ -448,6 +450,42 @@ def appLayerViolation (src : AppLayer) (dst : Option AppLayer) (line : String) :
         else some s!"a `{src.name}` module may not import `{dst.name}` (docs/APP_LAYOUT.md)"
       | none => none
 
+/-- The import lines that a module of the package in `root / pkg` reaches through `module`, a
+module of that package in no slot, with the chain of modules to each: a file in no slot
+(`MyApp/Util.lean`) is part of each slot that imports it, so its imports, and those of the
+modules in no slot it imports, are checked as the importer's. Each module is read once, so an
+import cycle ends. -/
+def throughNoSlot (root : System.FilePath) (pkg module : String) :
+    IO (List (String × List String)) := do
+  let mut visited : Std.HashSet String := {}
+  let mut work : List (String × List String) := [(module, [module])]
+  let mut found : Array (String × List String) := #[]
+  repeat
+    match work with
+    | [] => break
+    | (cur, chain) :: rest =>
+      work := rest
+      if visited.contains cur then continue
+      visited := visited.insert cur
+      let code := stripCommentsAndStrings (← IO.FS.readFile (root / pkg / modulePath cur))
+      for text in code.splitOn "\n" do
+        let t := text.trimAscii.toString
+        unless isImportLine t do continue
+        found := found.push (t, chain)
+        if let some next ← ownNoSlot? root pkg t then
+          unless visited.contains next do work := work ++ [(next, chain ++ [next])]
+  return found.toList
+where
+  /-- The module an import `line` names when it is of the package and in no slot, and not of
+  Lanes, a proof or a test (each of which is checked at the import itself). -/
+  ownNoSlot? (root : System.FilePath) (pkg line : String) : IO (Option String) := do
+    let some module := importedModule? line | return none
+    let path := modulePath module
+    if module == "Lanes" || module.startsWith "Lanes." || (importedAppLayer? module).isSome
+        || isProofFile path || isTestFile path then
+      return none
+    return if ← (root / pkg / path).pathExists then some module else none
+
 /-- The lines of `code`, the text of the file `path` without comments, where a catch-all is in a
 seam (`**/IO/**`). -/
 def seamCatchAlls (path code : String) : List Nat :=
@@ -731,6 +769,13 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
         else if let some src := layer then
           if let some msg := appLayerViolation src (← ownLayer t) t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
+          else if let some module ← throughNoSlot.ownNoSlot? root pkg t then
+            -- The first import the module in no slot leads to that the slot may not make.
+            for (reached, chain) in ← throughNoSlot root pkg module do
+              if let some msg := appLayerViolation src (← ownLayer reached) reached then
+                findings := ⟨relative, line, "layering",
+                  s!"through `{" → ".intercalate chain}`, in no slot: {msg}"⟩ :: findings
+                break
         else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
             && !relative.startsWith "LanesReach/"
             && (← ownLayer t) == some .model then

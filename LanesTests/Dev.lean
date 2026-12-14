@@ -93,15 +93,32 @@ def tests : List (String × Bool) :=
     ("lanes dev: after a build it runs when the build succeeded, else waits for a change",
       built true == running && built false == { phase := .waiting }
         && acts (built false) (exitsThen [] 5000) == []),
-    ("lanes dev: the executable is in .lake/build/bin, with the system's extension",
-      binary "." "demo-app" "" == System.FilePath.mk "." / ".lake" / "build" / "bin" / "demo-app"
-        && binary "app" "demo.app" "exe"
-          == System.FilePath.mk "app" / ".lake" / "build" / "bin" / "demo.app.exe"),
+    ("lanes dev: the executable is the last line `lake query` writes, its output",
+      queried "/app/.lake/build/bin/demo\n" == some "/app/.lake/build/bin/demo"
+        && queried "x\r\n  C:\\app\\demo.exe  \r\n\n" == some "C:\\app\\demo.exe"
+        && queried "" == none && queried "\n \n" == none),
     ("lanes dev: the executables a lakefile.toml declares, and not its other tables' names",
       exeNames "name = \"demo\"\n[[require]]\nname = \"lanes\"\n[[lean_lib]]\nname = \"Demo\"\n\
           [[lean_exe]]\nname = \"demo\"\nroot = \"Main\"\n\n[[lean_exe]]\nroot = \"T\"\nname='check'\n"
         == ["demo", "check"]
         && exeNames "name = \"demo\"\n" == []),
+    ("lanes dev: a lakefile's names are read past a comment, an `=` in the value, blanks and quoted keys",
+      exeNames "[[lean_exe]] # the app\nname = \"demo\" # its name\n[ [ lean_exe ] ]\n\"name\"='a=b'\n\
+          [[lean_exe]]\nname = \"has \\\"#\\\" in it\"\n[[lean_exe]]\n# name = \"no\"\nname = [\"not\"]\n\
+          [[lean_exe]]\nexeName = \"bin\"\nname = \"target\"\n"
+        == ["demo", "a=b", "has \"#\" in it", "target"]
+        && New.packageName "name = \"demo\" # the package\n[[require]]\nname = \"lanes\"\n" == some "demo"
+        && New.packageName "# name = \"no\"\nversion = \"0.1.0\"\n[[lean_exe]]\nname = \"x\"\n" == none
+        && New.packageName "name = 'a=b'\n" == some "a=b"
+        && New.packageName "name = \"bad\" trailing\n" == none
+        && New.packageName "name = \"\"\"x\"\"\"\n" == none),
+    ("lanes dev: the build's own write of lake-manifest.json is no change, and any other file's is",
+      let before := [("Main.lean", 1), ("lakefile.toml", 1)]
+      let after := [("Main.lean", 2), ("lake-manifest.json", 5), ("lakefile.toml", 1)]
+      afterBuild before after == [("Main.lean", 1), ("lake-manifest.json", 5), ("lakefile.toml", 1)]
+        && changes (afterBuild before after) after == ["Main.lean"]
+        && afterBuild [("lake-manifest.json", 1), ("x", 1)] [("x", 1)] == [("x", 1)]
+        && afterBuild before before == before),
     ("lanes cli: dev takes --exe, and the application's arguments after --",
       (parseArgs ["dev"]).toOption == some (.dev {})
         && (parseArgs ["dev", "--exe", "app", "--", "8081", "--exe"]).toOption
