@@ -198,16 +198,25 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
-      - name: Redis, for the live tests
+      # The live tests also run beside a PostgreSQL that scripts/with-postgres makes, over TLS
+      # too, so that a PostgreSQL test fails here rather than skips (#1148).
+      - name: Redis and PostgreSQL (the distribution's version), for the live tests
         if: matrix.group == 'live'
         run: |
-          if ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null; then
-            sudo apt-get update -q && sudo apt-get install -yq redis-server
+          if ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null \
+              || ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update -q && sudo apt-get install -yq redis-server postgresql
           fi
       - name: Test
+        if: matrix.group != 'live'
         env:
-          LANES_REQUIRE: ${{ matrix.group == 'live' && 'openssl,redis' || 'openssl' }}
+          LANES_REQUIRE: openssl
         run: lake test -- ${{ matrix.group }}
+      - name: Test, beside PostgreSQL
+        if: matrix.group == 'live'
+        env:
+          LANES_REQUIRE: openssl,redis,postgres,postgres-tls
+        run: scripts/with-postgres --tls lake test -- live
 
   app:
     needs: [runner, changes, compile]

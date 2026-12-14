@@ -310,34 +310,42 @@ def pooled : IO (List (String × Bool)) := do
   -- have taken effect when its connection is closed: its call ends `unknown`, never `failed`
   -- (`Postgres.scriptMayCommit`). The waiter never had a connection: it fails.
   -- The sleep outlasts both waits below. The server sleeps on after the connection closes, so
-  -- the statement names this run and the observer ends it.
-  let sleep := s!"SELECT pg_sleep(30)::text || {← IO.monoNanosNow}"
+  -- the observer finds the statement's backend by its tag and ends it, whatever is thrown.
+  let tag := s!"lanes_held_{← IO.rand 0 1000000000}"
   let observer ← Database.open { pool := ← Pool.new cfg { max := 1 } }
-  let running := Script.statement
-    { sql := s!"SELECT count(*)::text FROM pg_stat_activity WHERE query = '{sleep}' AND state = 'active'" }
   let counts ← Lanes.Db.Counts.new
   let out ← Database.open
     { pool := ← Pool.new cfg { max := 1, waiting_max := 2 }, attempts_max := 1, counts := some counts }
-  let held ← IO.asTask (prio := .dedicated)
-    (out.script (Script.statement { sql := sleep })).block
-  let sent ← eventually do
-    return match ← (observer.script running).block with
-      | .ok reply => (Sql.rowsOf reply).map (·.rows) == some [[some "1"]]
-      | _ => false
-  let waiter ← IO.asTask (prio := .dedicated)
-    (out.attempt (E := Empty) (.committed <$> pid) (kind := "waiter")).block
-  let waits ← eventually (return ((← counts.read).get "waiter").calls == 1)
-  out.close.block
-  discard <| (observer.script (Script.statement
-    { sql := s!"SELECT pg_terminate_backend(pid)::text FROM pg_stat_activity WHERE query = '{sleep}'" })).block
-  observer.close.block
-  let heldLost := match ← IO.wait held with
-    | .ok (.unknown why) => why == Outcome.lostCommit
-    | .ok _ | .error _ => false
-  let waiterFailed := match ← IO.wait waiter with
-    | .ok (.failed .unavailable) => true
-    | .ok _ | .error _ => false
-  let closedOut := sent && waits && heldLost && waiterFailed && (← out.connections) == 0
+  let heldPid ← IO.mkRef (none : Option Nat)
+  let closedOut ← try
+      let held ← IO.asTask (prio := .dedicated)
+        (out.script (Script.statement { sql := s!"SELECT pg_sleep(30)::text || ' {tag}'" })).block
+      let running := Script.statement { sql := s!"SELECT pid::text FROM pg_stat_activity WHERE \
+        query LIKE '%{tag}%' AND state = 'active' AND pid <> pg_backend_pid()" }
+      let sent ← eventually do
+        match ← (observer.script running).block with
+        | .ok reply =>
+          match (Sql.rowsOf reply).map (·.rows) with
+          | some [[some p]] => heldPid.set p.toNat?; return p.toNat?.isSome
+          | _ => return false
+        | _ => return false
+      let waiter ← IO.asTask (prio := .dedicated)
+        (out.attempt (E := Empty) (.committed <$> pid) (kind := "waiter")).block
+      let waits ← eventually (return ((← counts.read).get "waiter").calls == 1)
+      out.close.block
+      let heldLost := match ← IO.wait held with
+        | .ok (.unknown why) => why == Outcome.lostCommit
+        | .ok _ | .error _ => false
+      let waiterFailed := match ← IO.wait waiter with
+        | .ok (.failed .unavailable) => true
+        | .ok _ | .error _ => false
+      pure (sent && waits && heldLost && waiterFailed && (← out.connections) == 0)
+    finally
+      out.close.block
+      if let some p ← heldPid.get then
+        discard <| (observer.script (Script.statement
+          { sql := s!"SELECT pg_terminate_backend({p})::text" })).block
+      observer.close.block
   let both ← Database.open { pool := ← Pool.new cfg { max := 2, waiting_max := 2 } }
   let server ← Http.serve (Site.serve asksRouter (both.store PgStoreDb String) id)
     { port := 0, cores := 1, offload_max := 0 }
