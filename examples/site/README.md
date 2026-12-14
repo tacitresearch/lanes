@@ -12,6 +12,9 @@ lake exe site 8080            # serves immediately with no --memory and no DATAB
 lake exe site --export dist   # writes static HTML pages, 404.html and the CSS asset into a new or empty dist
 ```
 
+`.env.example` lists the variables `site` reads (`lake exe site --env-example`); copied to `.env`,
+it is read beside the process's environment, where the process wins (`docs/DEPLOY.md`).
+
 ## Modules
 
 - `Site/Web.lean` — `SessionPrefs` encrypted via `Auth.box` / `Auth.unbox?`, `Http.Static.Asset`
@@ -21,8 +24,9 @@ lake exe site --export dist   # writes static HTML pages, 404.html and the CSS a
   `404.html`, from `exportRouter` through `Http.Loopback`.
 - `Site/Serve.lean` — `Site.Serve.appConfig` (`App.Spec.unit`) and `Site.Serve.exportToDir`, which
   refuses a directory that is not empty, so no page of an earlier export is left in it.
-- `Main.lean` — `--export <dir>` runs `Site.Serve.exportToDir`; otherwise it reads the optional
-  `SITE_COOKIE_KEY` (`Environment.key?`: at least 32 bytes of text) and runs `App.run`. Unset, it
+- `Main.lean` — `--export <dir>` runs `Site.Serve.exportToDir`; otherwise it reads `App.envReader`
+  and the optional `SITE_COOKIE_KEY` (`Environment.key?`: at least 32 bytes of text) with one
+  reader and runs `App.run`. Unset, it
   signs with a key made at this start and says so on stderr: preference cookies end at restart
   and differ between replicas.
 - `Proofs/Domain.lean` & `Proofs/Axioms.lean` — `Site.Web.prefs_roundtrip`,

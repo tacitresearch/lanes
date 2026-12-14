@@ -13,7 +13,7 @@ lake build --wfail                                     # library, proofs, tests,
 lake test                                              # DbM model checks, Find.Db, loopback, Memory & SQLite
 ../../scripts/with-postgres env LANES_REQUIRE=postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080                         # in-memory quick start
-export ROOKERY_KEY=$(openssl rand -base64 32) ROOKERY_PEPPER=$(openssl rand -base64 32)  # keep both
+cp .env.example .env    # then set ROOKERY_KEY and ROOKERY_PEPPER to `openssl rand -base64 32` each, and keep both
 DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080
 ```
@@ -23,8 +23,9 @@ database tables differ from `RookeryDb.schema`.
 
 ## Environment
 
-Read once at start by `Serve.setup` (an `Environment.Reader`), with the variables of `App.run`
-(`docs/DEPLOY.md`). A value that does not parse is reported and `rookery` does not start; every
+Read once at start by `Serve.setup` (an `Environment.Reader`), with the variables of `App.run`,
+from the process's environment and `.env`, where the process wins (`docs/DEPLOY.md`);
+`.env.example` is what `lake exe rookery --env-example` prints. A value that does not parse is reported and `rookery` does not start; every
 problem is listed at once, and no key is shown. Whether the two secrets are required is decided
 from the store chosen (`Serve.Setup.secrets`), after a missing store is reported.
 

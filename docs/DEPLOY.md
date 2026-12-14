@@ -64,7 +64,37 @@ its directory, as `examples/counter` does, has no Lanes in the build context.
 
 `Environment.Reader` (`Lanes/Lib/Environment.lean`) parses and validates environment variables once
 at startup, reporting every missing or malformed variable together without printing secret values
-(`Environment.describe` prints the schema and defaults).
+(`Environment.describe` lists the variables and defaults). A program reads its environment once,
+with one reader, through `Environment.load`: `App.run` does so with `App.envReader` unless
+`App.Config.env` is given, and a `main` with settings of its own reads them with one reader that
+includes `App.envReader` (`examples/payments/Main.lean`).
+
+- **`.env`:** `Environment.load` also reads a `.env` file in the working directory when there is
+  one. A variable set in the process wins over the file's, even set to the empty text, which
+  unsets it (`Dotenv.get_append`). At start a line on stderr says how many of the variables read
+  came from the file and names any the file sets that the program does not read (a typo, or
+  libpq's `PG*`, see below); no value is ever logged. The file is bounded (64 KiB, lines of
+  4 KiB; `Environment.DotenvFile`), and a file too large, not a regular file, not UTF-8, or with a line that is not
+  `NAME=value`, a comment or blank stops the start with the file's path and the line's number,
+  never its text. Its grammar is in `Lanes/Lib/Dotenv.lean`: `KEY=value`, `export KEY=value`,
+  `#` comments, single quotes (literal), double quotes (`\n`, `\"`, `\\`), and a comment after an
+  unquoted value; nothing is interpolated, and a name set twice is refused.
+- **`.env` in production:** the file is a convenience for development. Set production
+  configuration in the process (the orchestrator's environment or secret store) and do not ship a
+  `.env` in the image (the `lanes new` template's `.dockerignore` excludes it): a stray `.env` in
+  the working directory is read for every variable the process does not set, and the line on
+  stderr is the sign of it.
+- **Only the reader's variables:** the file feeds what `Environment.load` reads. Lean cannot set a
+  process variable, so what is read from the process directly is not taken from `.env`: libpq's
+  `PG*` and `LANES_DB_*` variables (`Postgres.Client.fromEnv`; set `DATABASE_URL` instead), the
+  AWS credential chain (`Environment.vars`), and `HTTPS_PROXY`/`NO_PROXY`.
+- **`.env.example`:** `<app> --env-example` prints the variables its reader asks for, each with
+  its doc text, whether it is required or secret, and its default, and ends without reading
+  either source (`Dotenv.exampleFile`). Copy it to `.env` and fill it in. An application commits
+  the printed file as `.env.example`, and `lake exe lanesReach --app <dir>` fails with
+  `stale-env-example` when the committed file is not what the built binary prints. A reader that
+  asks for a variable only under another's value lists it only under the values `describe` gives
+  (none set).
 
 - **Store selection (`Db.Choice.of`):**
   - *Store-less apps (`stores := []`, `App.Spec.unit`):* `App.run` selects `Db.Choice.none`

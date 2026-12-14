@@ -15,7 +15,7 @@ PostgreSQL it refuses to start without `ROOKERY_KEY` and `ROOKERY_PEPPER` (`Serv
 open Lanes Rookery
 
 def main (args : List String) : IO UInt32 := do
-  let s ← Environment.load Serve.setup "rookery"
+  let s ← Environment.load Serve.setup "rookery" args
   let base : App.Config RookeryDb RookeryError Cmd :=
     { name := "rookery", schema := RookeryDb.schema, migrations, spec := spec s.config
       stores := [Postgres.App.store (live := { poll_ms := 30 }), Sqlite.App.store]

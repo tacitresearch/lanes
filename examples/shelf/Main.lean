@@ -11,7 +11,7 @@ presigned uploads, running `migrations` and verifying `ShelfDb.schema` before li
 open Lanes Shelf
 
 def main (args : List String) : IO UInt32 := do
-  let s ← Environment.load setup "shelf"
+  let s ← Environment.load setup "shelf" args
   -- One server for `Setup.boot` and `App.run`, so the redirect URLs are for the origin served.
   let server := App.serverConfig
   let boot ← match s.boot server args with

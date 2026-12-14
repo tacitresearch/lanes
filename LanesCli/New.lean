@@ -141,6 +141,7 @@ def files : List (String × String) :=
     ("Dockerfile", include_str "templates/app/Dockerfile.tmpl"),
     (".dockerignore", include_str "templates/app/dockerignore.tmpl"),
     (".gitignore", include_str "templates/app/gitignore.tmpl"),
+    (".env.example", include_str "templates/app/env.example.tmpl"),
     ("lean-toolchain", include_str "../lean-toolchain") ]
 
 def fill (name : String) (source : Source) (text : String) : String :=

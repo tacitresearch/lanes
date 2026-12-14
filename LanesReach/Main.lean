@@ -625,6 +625,17 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                 ("line 2 is not the receipt's\n  - old\n  + new\n  run `lake exe lanesReach "
                   ++ "--app examples/x --receipt --write` and commit it")
             && (Receipt.staleHint "examples/x" none "a\n").any (·.startsWith "there is no `SPEC.md`")),
+        ("stale-env-example: the binary is the executable rooted at `Main`, and a committed "
+          ++ "`.env.example` is stale at its first line that differs, or when there is none",
+          Receipt.mainExe ("name = \"p\"\n[[lean_exe]]\nname = \"check\"\nroot = \"Tests.Main\"\n\n"
+              ++ "[[lean_exe]]\nname = \"shop\"\nroot = \"Main\"\n") == some "shop"
+            && Receipt.mainExe "[[lean_exe]]\nname = 'app'  # the binary\nroot = 'Main'\n" == some "app"
+            && Receipt.mainExe "[[lean_lib]]\nname = \"A\"\n" == none
+            && Receipt.envExampleHint "shop" (some "a\n") "a\n" == none
+            && Receipt.envExampleHint "shop" (some "a\nold\n") "a\nnew\n" == some
+                ("line 2 is not what `shop --env-example` prints\n  - old\n  + new\n  run "
+                  ++ "`lake exe shop --env-example > .env.example` in it and commit it")
+            && (Receipt.envExampleHint "shop" none "a\n").any (·.startsWith "there is no `.env.example`")),
         ("receipt: the same text on each run, with the gated statements and their docstrings, no "
           ++ "timing and no count of lines",
           siteReceipt == siteReceiptAgain
@@ -661,6 +672,45 @@ def receiptText (package : Package) (facts : Facts) (analysis : Analysis) : IO S
     | some dir => Generated.readIfExists (dir / "TRUST.md")
     | none => pure none
   Receipt.render trusted package.name package.gated facts analysis
+
+/-- Where an application's example of its environment is committed, in its directory. -/
+def envExampleFile : String := ".env.example"
+
+/-- `stale-env-example`: when `main` reaches `Environment.load`, the built binary prints the
+variables its reader asks for with `--env-example`, and `.env.example` must be that text; when it
+does not, there must be no `.env.example`, which nothing would print. -/
+def envExampleFindings (root : System.FilePath) (dir name : String) (analysis : Analysis) :
+    IO (List ListFinding) := do
+  let file := s!"{dir}/{envExampleFile}"
+  let committed ← Generated.readIfExists (root / dir / envExampleFile)
+  let finding (message : String) : ListFinding := ⟨file, message, "stale-env-example", ""⟩
+  unless analysis.reached.contains `Lanes.Environment.load do
+    return if committed.isSome then
+      [finding "`main` does not reach `Environment.load`, so nothing prints this file: delete it"]
+    else []
+  -- The executable rooted at `Main`, else the package's name, which `lanes new` gives it.
+  let exe := ((← Generated.readIfExists (root / dir / "lakefile.toml")).bind Receipt.mainExe).getD name
+  let binary := root / dir / ".lake" / "build" / "bin" / exe
+  unless ← binary.pathExists do
+    return [finding s!"`{binary}` is not built: run `lake build` in `{dir}`"]
+  -- A `main` that reaches `load` and reads its arguments first may take the flag for another:
+  -- it is given no input and ten seconds.
+  let child ← IO.Process.spawn
+    { cmd := (← IO.FS.realPath binary).toString, args := #["--env-example"], cwd := some (root / dir)
+      stdin := .null, stdout := .piped, stderr := .piped }
+  let mut exited : Option UInt32 := none
+  for _ in [0:200] do
+    exited ← child.tryWait
+    if exited.isSome then break
+    IO.sleep 50
+  let some code := exited
+    | child.kill
+      return [finding s!"`{exe} --env-example` did not end in 10 s: `main` reads its arguments \
+        before `Environment.load`"]
+  let out ← child.stdout.readToEnd
+  if code != 0 then
+    return [finding s!"`{exe} --env-example` ended with {code}: {← child.stderr.readToEnd}"]
+  return (Receipt.envExampleHint exe committed out).map finding |>.toList
 
 /-- The gate on the application in `dir`. -/
 def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
@@ -715,6 +765,8 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
     let generated ← receiptText package facts analysis
     if let some hint := Receipt.staleHint dir (some committed) generated then
       findings := findings ++ [⟨s!"{dir}/{receiptFile}", hint, "stale-receipt", ""⟩]
+  -- A committed `.env.example` is what the binary prints from its own reader.
+  findings := findings ++ (← envExampleFindings root dir package.name analysis)
   let unrun := analysis.unrun.toList
   let failed := unrun.length + findings.length
   if args.json then

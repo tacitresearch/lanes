@@ -137,6 +137,34 @@ def staleHint (dir : String) (committed : Option String) (generated : String) : 
         s!"\n  {mark} {line.getD "(no line)"}"
       s!"line {n} is not the receipt's{side "-" old}{side "+" new}\n  {fix}"
 
+/-- The executable of a `lakefile.toml` whose root is `Main`: the application's binary. A value
+is quoted with `"` or `'`, and a comment may follow it. -/
+def mainExe (lakefile : String) : Option String :=
+  let sections := (lakefile.splitOn "[[lean_exe]]").drop 1
+  sections.findSome? fun body =>
+    let fields := (body.splitOn "\n").map (·.trimAscii.toString) |>.takeWhile (!·.startsWith "[")
+    let value (key : String) : Option String := fields.findSome? fun line =>
+      match line.splitOn "=" with
+      | [k, v] =>
+        let v := ((v.splitOn "#").headD "").trimAscii.toString
+        let quoted := v.length ≥ 2 && (v.startsWith "\"" && v.endsWith "\""
+          || v.startsWith "'" && v.endsWith "'")
+        if k.trimAscii.toString == key && quoted then some ((v.drop 1).dropEnd 1).toString else none
+      | _ => none
+    if value "root" == some "Main" then value "name" else none
+
+/-- What to say when an application's `.env.example` is not what its binary `exe` prints with
+`--env-example`: the first line that differs, and the fix. `none` when it is. -/
+def envExampleHint (exe : String) (committed : Option String) (generated : String) : Option String :=
+  let fix := s!"run `lake exe {exe} --env-example > .env.example` in it and commit it"
+  match committed with
+  | none => some s!"there is no `.env.example`, and `main` reads its environment: {fix}"
+  | some text =>
+    (firstDifference text generated).map fun (n, old, new) =>
+      let side := fun (mark : String) (line : Option String) =>
+        s!"\n  {mark} {line.getD "(no line)"}"
+      s!"line {n} is not what `{exe} --env-example` prints{side "-" old}{side "+" new}\n  {fix}"
+
 private def modulePath (m : Name) : String :=
   Layers.pathOf (m.toString (escape := false))
 

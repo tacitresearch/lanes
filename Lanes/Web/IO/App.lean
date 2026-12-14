@@ -247,7 +247,7 @@ def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind C
     (body : StoreHandle S E Cmd → IO UInt32) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e
-    | none => Environment.load envReader cfg.name
+    | none => Environment.load envReader cfg.name args
   let conninfo := (env.database.map (·.reveal)).getD ""
   openStore cfg.name cfg.schema cfg.migrations args conninfo cfg.stores cfg.liveTables 1
       fun choice rest store _ _ => do
@@ -271,7 +271,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
   let env ← match cfg.env with
     | some e => pure e
-    | none => Environment.load envReader cfg.name
+    | none => Environment.load envReader cfg.name args
   let conninfo := (env.database.map (·.reveal)).getD ""
   let cores ← Cores.count cfg.server
   let server ← match listening cfg.server env args with
