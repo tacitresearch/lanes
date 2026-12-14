@@ -17,21 +17,22 @@ commands that draw an id, a log-in and a post from the browser or the API, are b
 
 /-- **A sign-up for a free name commits.** With the name unused and room for another account, it
 stores the member row it was given, with no token and no API change yet, and nothing else. -/
-theorem signUp_commits (n hash : String) (bot : Bool) (m : Moment) {db : RookeryDb}
+theorem signUp_commits (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) {db : RookeryDb}
     (hfree : db.members.get n = none)
     (hroom : db.members.size < config.maxAccounts) :
-    (signUpTxn config n hash bot).wpTotal (fun _ db' =>
-      db'.members.get n = some { name := n, hash, bot, token := 0, lastSeq := 0 } ∧
+    (signUpTxn config n hash kind).wpTotal (fun reply db' =>
+      reply = .signedUp ∧
+      db'.members.get n = some { name := n, hash, kind, token := none, lastSeq := 0 } ∧
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       { db' with members := db.members } = db) m db := by
   unfold signUpTxn
   db_wp
-  simp +contextual [TableMap.insert_of_get_none hfree]
+  simp +contextual [Subtype.ext_iff, TableMap.insert_of_get_none hfree]
   exact ⟨hfree, fun _ => Nat.lt_of_le_of_lt (TableMap.countWhere_le_size _ _) hroom⟩
 
 /-- An open session of `n`'s is accepted, and at most its time of last use is written. -/
-private theorem sessionTxn_open (at_s : Int64) (n : String) (sid : Int64) (m : Moment) {db : RookeryDb}
-    {r : Auth.Rows.SessionRow} (hget : db.sessions.get sid = some r) (hid : r.id = sid) (huser : r.user = n)
+private theorem sessionTxn_open (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
+    {r : Auth.Rows.SessionRow} (hget : db.sessions.get sid = some r) (hid : r.id = sid) (huser : r.user = n.val)
     (hlive : Auth.Rows.Sessions.SessionRow.live config.sessions r (max at_s r.used_s) = true) :
     (sessionTxn config at_s n sid).wpTotal (fun ok db₁ => ok = true ∧ (db₁ = db ∨ db₁ =
       { db with sessions := (db.sessions.update sid fun _ => { r with used_s := max at_s r.used_s }).2 }))
@@ -41,53 +42,87 @@ private theorem sessionTxn_open (at_s : Int64) (n : String) (sid : Int64) (m : M
   refine ⟨fun _ => Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
     (fun r' hr' _ => ?_) (fun r' hr' hl => ?_), nofun⟩ <;>
     simp only [RookeryDb.sessionsRef_getMap, hget, Option.some.injEq] at hr' <;> subst hr'
-  · subst hid huser; simp
+  · subst hid; simp [huser]
   · simp [hlive] at hl
 
 /-- Session `sid` is `n`'s and open at `at_s`: stored under its own id, neither idle nor too old. -/
-def SessionOpen (at_s : Int64) (n : String) (sid : Int64) (db : RookeryDb) : Prop :=
-  ∃ r, db.sessions.get sid = some r ∧ r.id = sid ∧ r.user = n ∧
+def SessionOpen (at_s : Int64) (n : Name) (sid : Int64) (db : RookeryDb) : Prop :=
+  ∃ r, db.sessions.get sid = some r ∧ r.id = sid ∧ r.user = n.val ∧
     Auth.Rows.Sessions.SessionRow.live config.sessions r (max at_s r.used_s) = true
+
+/-- Under an open session of `n`'s, `withSession` commits what its body commits under the same
+assumption on drawn ids, on a database whose sessions differ from `db`'s at most at `sid`. -/
+theorem withSession_open_under {α : Type} (fresh : Int64 → RookeryDb → Prop) (at_s : Int64)
+    (n : Name) (sid : Int64) (k : TxnM RookeryDb RookeryError α) (m : Moment) {db : RookeryDb}
+    (hopen : SessionOpen config at_s n sid db) (post : Under α → RookeryDb → Prop)
+    (hk : ∀ s : TableMap Int64 Auth.Rows.SessionRow, (∀ k, k ≠ sid → s.get k = db.sessions.get k) →
+      k.wpTotalFresh fresh (fun a db' => post (.open a) db') m { db with sessions := s }) :
+    (withSession config at_s n sid k).wpTotalFresh fresh post m db := by
+  obtain ⟨r, hget, hid, huser, hlive⟩ := hopen
+  unfold withSession
+  rw [DbM.bind_eq, DbM.wpTotalFresh_bind]
+  refine DbM.wpTotalFresh_mono (DbM.wpTotalFresh_of_wpTotal
+    (sessionTxn_open config at_s n sid m hget hid huser hlive)) (fun _ _ h => h) fun ok db₁ ⟨hok, hdb⟩ => ?_
+  subst hok
+  simp only [↓reduceIte]
+  rw [DbM.bind_eq, DbM.wpTotalFresh_bind]
+  rcases hdb with rfl | rfl
+  · exact DbM.wpTotalFresh_mono (hk _ fun _ _ => rfl) (fun _ _ h => h) fun _ _ h => by db_wp; exact h
+  · exact DbM.wpTotalFresh_mono (hk _ fun k hk => by simp [hk]) (fun _ _ h => h)
+      fun _ _ h => by db_wp; exact h
+
+/-- `withSession_open_under` for a body that commits for every drawn id. -/
+private theorem withSession_open {α : Type} (at_s : Int64) (n : Name) (sid : Int64)
+    (k : TxnM RookeryDb RookeryError α) (m : Moment) {db : RookeryDb}
+    (hopen : SessionOpen config at_s n sid db) (post : Under α → RookeryDb → Prop)
+    (hk : ∀ s : TableMap Int64 Auth.Rows.SessionRow, (∀ k, k ≠ sid → s.get k = db.sessions.get k) →
+      k.wpTotal (fun a db' => post (.open a) db') m { db with sessions := s }) :
+    (withSession config at_s n sid k).wpTotal post m db :=
+  (DbM.wpTotalFresh_true _ post m db).mp (withSession_open_under config _ at_s n sid k m hopen post
+    fun s hs => DbM.wpTotalFresh_of_wpTotal (hk s hs))
 
 /-- **Logging out of an open session commits and closes it:** its row is gone, and every other
 session and table is as it was. -/
-theorem logOut_commits (at_s : Int64) (n : String) (sid : Int64) (m : Moment) {db : RookeryDb}
+theorem logOut_commits (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
     (hopen : SessionOpen config at_s n sid db) :
-    (logOutTxn config at_s n sid).wpTotal (fun ok db' =>
-      ok = true ∧ db'.sessions.get sid = none ∧
+    (logOutTxn config at_s n sid).wpTotal (fun reply db' =>
+      reply = .open () ∧ db'.sessions.get sid = none ∧
       (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
       { db' with sessions := db.sessions } = db) m db := by
-  obtain ⟨r, hget, hid, huser, hlive⟩ := hopen
-  unfold logOutTxn
-  rw [DbM.bind_eq, DbM.wpTotal_bind]
-  refine DbM.wpTotal_mono (sessionTxn_open config at_s n sid m hget hid huser hlive) fun ok db₁ ⟨hok, hdb⟩ => ?_
-  subst hok
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
   db_wp
-  rcases hdb with rfl | rfl <;> simp +contextual
+  simp +contextual [hs]
 
-/-- **A new API token for a member with an open session commits:** the token returned is the
-stored one plus one, the member's row holds it, and only that row and the session's time of last
-use change. -/
-theorem newToken_commits (at_s : Int64) (n : String) (sid : Int64) (m : Moment) {db : RookeryDb}
+/-- **A new API token for a bot with an open session commits:** the token returned is the next
+generation, the stored one plus one or `1` when it has none, the bot's row holds it, and only that
+row and the session's time of last use change. -/
+theorem newToken_commits (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
     {mem : Member} (hopen : SessionOpen config at_s n sid db)
-    (hmem : db.members.get n = some mem) (hname : mem.name = n) :
-    (newTokenTxn config at_s n sid).wpTotal (fun token db' =>
-      token = some (mem.token + 1) ∧
-      db'.members.get n = some { mem with token := mem.token + 1 } ∧
+    (hmem : db.members.get n = some mem) (hname : mem.name = n) (hbot : mem.kind = .bot) :
+    let next := (mem.token.map (· + 1)).getD 1
+    (newTokenTxn config at_s n sid).wpTotal (fun reply db' =>
+      reply = .open (.made next) ∧
+      db'.members.get n = some { mem with token := some next } ∧
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
       { db' with members := db.members, sessions := db.sessions } = db) m db := by
-  obtain ⟨r, hget, hid, huser, hlive⟩ := hopen
-  unfold newTokenTxn
-  rw [DbM.bind_eq, DbM.wpTotal_bind]
-  refine DbM.wpTotal_mono (sessionTxn_open config at_s n sid m hget hid huser hlive) fun ok db₁ ⟨hok, hdb⟩ => ?_
-  subst hok
-  have hmem₁ : db₁.members.get n = some mem := by rcases hdb with rfl | rfl <;> exact hmem
-  db_wp [hmem₁, hname]
-  rcases hdb with rfl | rfl <;> simp +contextual [hmem]
+  intro next
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
+  db_wp [hmem, hname, hbot]
+  simp +contextual [Subtype.ext_iff, hs, hmem, next]
+
+/-- **A person's account takes no API token:** under an open session, the request is answered
+`.notBot`, and nothing but the session's time of last use changes. -/
+theorem newToken_person (at_s : Int64) (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
+    {mem : Member} (hopen : SessionOpen config at_s n sid db)
+    (hmem : db.members.get n = some mem) (hperson : mem.kind = .person) :
+    (newTokenTxn config at_s n sid).wpTotal (fun reply db' =>
+      reply = .open .notBot ∧ { db' with sessions := db.sessions } = db) m db := by
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
+  db_wp [hmem, hperson]
 
 /-- A member under the follow limit who follows another member not yet followed stores that edge. -/
-private theorem followTxn_new (n whom : String) (m : Moment) {db : RookeryDb} (hne : whom ≠ n)
+private theorem followTxn_new (n whom : Name) (m : Moment) {db : RookeryDb} (hne : whom ≠ n)
     (hme : (db.members.get n).isSome = true) (hwhom : (db.members.get whom).isSome = true)
     (hnew : db.follows.get (n, whom) = none)
     (hfew : db.follows.countWhere (follows.col.follower.eq n).eval < maxFollowed) :
@@ -101,83 +136,53 @@ private theorem followTxn_new (n whom : String) (m : Moment) {db : RookeryDb} (h
   simp [TableMap.insert_of_get_none hnew, TableMap.length_scanInOrder]
   exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) hfew
 
-/-- With an open session of `n`'s, `webActTxn` commits what `actTxn` commits under the same
-assumption on drawn ids, on a database whose sessions differ from `db`'s at most at `sid`. -/
-theorem webActTxn_open_under (fresh : Int64 → RookeryDb → Prop) (at_s : Int64) (n : String)
-    (sid : Int64) (op : Action) (m : Moment) {db : RookeryDb} (hopen : SessionOpen config at_s n sid db)
-    (post : Option ActReply → RookeryDb → Prop)
-    (hact : ∀ s : TableMap Int64 Auth.Rows.SessionRow, (∀ k, k ≠ sid → s.get k = db.sessions.get k) →
-      (actTxn config at_s n op).wpTotalFresh fresh (fun a db' => post (some a) db') m
-        { db with sessions := s }) :
-    (webActTxn config at_s n sid op).wpTotalFresh fresh post m db := by
-  obtain ⟨r, hget, hid, huser, hlive⟩ := hopen
-  unfold webActTxn
-  rw [DbM.bind_eq, DbM.wpTotalFresh_bind]
-  refine DbM.wpTotalFresh_mono (DbM.wpTotalFresh_of_wpTotal
-    (sessionTxn_open config at_s n sid m hget hid huser hlive)) (fun _ _ h => h) fun ok db₁ ⟨hok, hdb⟩ => ?_
-  subst hok
-  simp only [↓reduceIte]
-  db_wp
-  rcases hdb with rfl | rfl
-  · exact hact _ fun _ _ => rfl
-  · exact hact _ fun k hk => by simp [hk]
-
-/-- `webActTxn_open_under` for an action that commits for every drawn id. -/
-private theorem webActTxn_open (at_s : Int64) (n : String) (sid : Int64) (op : Action) (m : Moment)
-    {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) (post : Option ActReply → RookeryDb → Prop)
-    (hact : ∀ s : TableMap Int64 Auth.Rows.SessionRow, (∀ k, k ≠ sid → s.get k = db.sessions.get k) →
-      (actTxn config at_s n op).wpTotal (fun a db' => post (some a) db') m { db with sessions := s }) :
-    (webActTxn config at_s n sid op).wpTotal post m db :=
-  (DbM.wpTotalFresh_true _ post m db).mp (webActTxn_open_under config _ at_s n sid op m hopen post
-    fun s hs => DbM.wpTotalFresh_of_wpTotal (hact s hs))
-
 /-- **A signed-in member's follow is stored:** following another member, not yet followed and
 under the follow limit, commits `.followed` with the edge `(n, whom)`; only it and the session's
 time of last use change. -/
-theorem webAct_follow_commits (at_s : Int64) (n : String) (sid : Int64) (whom : Name) (m : Moment)
-    {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) (hne : whom.val ≠ n)
-    (hme : (db.members.get n).isSome = true) (hwhom : (db.members.get whom.val).isSome = true)
-    (hnew : db.follows.get (n, whom.val) = none)
+theorem webAct_follow_commits (at_s : Int64) (n : Name) (sid : Int64) (whom : Name) (m : Moment)
+    {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) (hne : whom ≠ n)
+    (hme : (db.members.get n).isSome = true) (hwhom : (db.members.get whom).isSome = true)
+    (hnew : db.follows.get (n, whom) = none)
     (hfew : db.follows.countWhere (follows.col.follower.eq n).eval < maxFollowed) :
     (webActTxn config at_s n sid (.follow whom)).wpTotal (fun reply db' =>
-      reply = some .followed ∧
-      db'.follows.get (n, whom.val) = some { follower := n, followee := whom.val } ∧
-      (∀ k, k ≠ (n, whom.val) → db'.follows.get k = db.follows.get k) ∧
+      reply = .open .followed ∧
+      db'.follows.get (n, whom) = some { follower := n, followee := whom } ∧
+      (∀ k, k ≠ (n, whom) → db'.follows.get k = db.follows.get k) ∧
       (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
       { db' with follows := db.follows, sessions := db.sessions } = db) m db := by
-  refine webActTxn_open config at_s n sid _ m hopen _ fun s hs => ?_
-  refine DbM.wpTotal_mono (followTxn_new n whom.val m (db := { db with sessions := s })
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
+  refine DbM.wpTotal_mono (followTxn_new n whom m (db := { db with sessions := s })
     hne hme hwhom hnew hfew) fun a db' ⟨ha, hdb⟩ => ?_
   subst ha hdb
   simp +contextual [hs]
 
 /-- **A signed-in member's delete removes their post:** it commits `.deleted`, and only that post
 and the session's time of last use change. -/
-theorem webAct_delete_commits (at_s : Int64) (n : String) (sid postId : Int64) (m : Moment)
+theorem webAct_delete_commits (at_s : Int64) (n : Name) (sid postId : Int64) (m : Moment)
     {db : RookeryDb} {p : Post} (hopen : SessionOpen config at_s n sid db)
     (hpost : db.posts.get (n, postId) = some p) :
     (webActTxn config at_s n sid (.delete postId)).wpTotal (fun reply db' =>
-      reply = some .deleted ∧
+      reply = .open .deleted ∧
       db'.posts.get (n, postId) = none ∧
       (∀ k, k ≠ (n, postId) → db'.posts.get k = db.posts.get k) ∧
       (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
       { db' with posts := db.posts, sessions := db.sessions } = db) m db := by
-  refine webActTxn_open config at_s n sid _ m hopen _ fun s hs => ?_
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
   unfold actTxn deleteTxn
   db_wp
-  simp +contextual [hs, hpost, TableMap.contains_eq_isSome]
+  simp +contextual [Subtype.ext_iff, hs, hpost, TableMap.contains_eq_isSome]
 
 /-- **A signed-in member's unfollow removes the edge:** it commits `.unfollowed`, and only the edge
 `(n, whom)` and the session's time of last use change. -/
-theorem webAct_unfollow_commits (at_s : Int64) (n : String) (sid : Int64) (whom : Name) (m : Moment)
+theorem webAct_unfollow_commits (at_s : Int64) (n : Name) (sid : Int64) (whom : Name) (m : Moment)
     {db : RookeryDb} (hopen : SessionOpen config at_s n sid db) :
     (webActTxn config at_s n sid (.unfollow whom)).wpTotal (fun reply db' =>
-      reply = some .unfollowed ∧
-      db'.follows.get (n, whom.val) = none ∧
-      (∀ k, k ≠ (n, whom.val) → db'.follows.get k = db.follows.get k) ∧
+      reply = .open .unfollowed ∧
+      db'.follows.get (n, whom) = none ∧
+      (∀ k, k ≠ (n, whom) → db'.follows.get k = db.follows.get k) ∧
       (∀ k, k ≠ sid → db'.sessions.get k = db.sessions.get k) ∧
       { db' with follows := db.follows, sessions := db.sessions } = db) m db := by
-  refine webActTxn_open config at_s n sid _ m hopen _ fun s hs => ?_
+  refine withSession_open config at_s n sid _ m hopen _ fun s hs => ?_
   unfold actTxn unfollowTxn
   db_wp
   simp +contextual [hs]
@@ -185,57 +190,57 @@ theorem webAct_unfollow_commits (at_s : Int64) (n : String) (sid : Int64) (whom 
 /-- With `n`'s token and a `seq` above the last one, not yet recorded, `apiTxn` commits what
 `actTxn` commits under the same assumption on drawn ids, then moves `lastSeq` to `seq`, drops the
 last change's key, and records the reply under `keyOf n seq`. -/
-theorem apiTxn_fresh_under (fresh : Int64 → RookeryDb → Prop) (at_s : Int64) (n : String)
-    (seq : Int64) (op : Action) (m : Moment)
+theorem apiTxn_fresh_under (fresh : Int64 → RookeryDb → Prop) (at_s : Int64) (n : Name)
+    (token seq : Int64) (op : Action) (m : Moment)
     {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
-    (post : ActReply → RookeryDb → Prop)
+    (htoken : mem.token = some token) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (post : ApiReply → RookeryDb → Prop)
     (hact : (actTxn config at_s n op).wpTotalFresh fresh (fun a db₁ => db₁.apiKeys = db.apiKeys ∧
-      post a { db₁ with
+      post (.replied a) { db₁ with
         members := (db₁.members.update n fun _ => { mem with lastSeq := seq }).2,
         apiKeys := (db.apiKeys.deleteReturning (keyOf n mem.lastSeq)).2.upsert (keyOf n seq)
           { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode a,
             created_at_ms := Int64.ofNat m.now_ms } }) m db) :
-    (apiTxn config at_s n mem.token seq op).wpTotalFresh fresh post m db := by
+    (apiTxn config at_s n token seq op).wpTotalFresh fresh post m db := by
   subst hname
-  have hfilter : Option.filter (fun m : Member => decide (m.token ≠ 0 ∧ mem.token = m.token)) (some mem) =
-      some mem := by simp [Option.filter, htoken]
+  have hfilter : Option.filter (fun m : Member => m.token == some token) (some mem) = some mem := by
+    simp [Option.filter, htoken]
   have hnot : ¬seq < mem.lastSeq := Int64.lt_asymm hseq
   unfold apiTxn bearerQuery
   db_wp [hmem, hfilter, hnot]
   unfold apiChangeTxn
-  refine ⟨id, fun _ => apiKeysCodec.wpTotalFresh_once _ _ _ _ _ _ _ _ (by simpa using hkey) ?_⟩
+  refine ⟨False.elim, fun _ => apiKeysCodec.wpTotalFresh_once _ _ _ _ _ _ _ _ (by simpa using hkey) ?_⟩
   db_wp [hseq, apiKeysCodec_ref]
   refine DbM.wpTotalFresh_mono hact (fun _ _ h => h) fun a db₁ ⟨hkeys, hpost⟩ => ?_
   simpa [hkeys, hkey] using hpost
 
 /-- `apiTxn_fresh_under` for an action that commits for every drawn id. -/
-private theorem apiTxn_fresh (at_s : Int64) (n : String) (seq : Int64) (op : Action) (m : Moment)
+private theorem apiTxn_fresh (at_s : Int64) (n : Name) (token seq : Int64) (op : Action) (m : Moment)
     {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
-    (post : ActReply → RookeryDb → Prop)
-    (hact : (actTxn config at_s n op).wpTotal (fun a db₁ => db₁.apiKeys = db.apiKeys ∧ post a { db₁ with
+    (htoken : mem.token = some token) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (post : ApiReply → RookeryDb → Prop)
+    (hact : (actTxn config at_s n op).wpTotal (fun a db₁ => db₁.apiKeys = db.apiKeys ∧ post (.replied a) { db₁ with
       members := (db₁.members.update n fun _ => { mem with lastSeq := seq }).2,
       apiKeys := (db.apiKeys.deleteReturning (keyOf n mem.lastSeq)).2.upsert (keyOf n seq)
         { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode a,
           created_at_ms := Int64.ofNat m.now_ms } }) m db) :
-    (apiTxn config at_s n mem.token seq op).wpTotal post m db :=
-  (DbM.wpTotalFresh_true _ post m db).mp (apiTxn_fresh_under config _ at_s n seq op m hmem hname
+    (apiTxn config at_s n token seq op).wpTotal post m db :=
+  (DbM.wpTotalFresh_true _ post m db).mp (apiTxn_fresh_under config _ at_s n token seq op m hmem hname
     htoken hseq hkey post (DbM.wpTotalFresh_of_wpTotal hact))
 
 /-- **A bot's follow is stored and recorded:** with its token and a new `seq`, following another
 member, not yet followed and under the follow limit, commits `.followed` with the edge `(n, whom)`,
 `lastSeq` at `seq`, and the reply recorded under `keyOf n seq`. -/
-theorem api_follow_commits (at_s : Int64) (n : String) (seq : Int64) (whom : Name) (m : Moment)
+theorem api_follow_commits (at_s : Int64) (n : Name) (token seq : Int64) (whom : Name) (m : Moment)
     {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
-    (hne : whom.val ≠ n) (hwhom : (db.members.get whom.val).isSome = true)
-    (hnew : db.follows.get (n, whom.val) = none)
+    (htoken : mem.token = some token) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (hne : whom ≠ n) (hwhom : (db.members.get whom).isSome = true)
+    (hnew : db.follows.get (n, whom) = none)
     (hfew : db.follows.countWhere (follows.col.follower.eq n).eval < maxFollowed) :
-    (apiTxn config at_s n mem.token seq (.follow whom)).wpTotal (fun reply db' =>
-      reply = .followed ∧
-      db'.follows.get (n, whom.val) = some { follower := n, followee := whom.val } ∧
-      (∀ k, k ≠ (n, whom.val) → db'.follows.get k = db.follows.get k) ∧
+    (apiTxn config at_s n token seq (.follow whom)).wpTotal (fun reply db' =>
+      reply = .replied .followed ∧
+      db'.follows.get (n, whom) = some { follower := n, followee := whom } ∧
+      (∀ k, k ≠ (n, whom) → db'.follows.get k = db.follows.get k) ∧
       db'.members.get n = some { mem with lastSeq := seq } ∧
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       db'.apiKeys.get (keyOf n seq) = some
@@ -243,20 +248,20 @@ theorem api_follow_commits (at_s : Int64) (n : String) (seq : Int64) (whom : Nam
           answer := apiKeysCodec.payload.encode .followed, created_at_ms := Int64.ofNat m.now_ms } ∧
       (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
       { db' with members := db.members, follows := db.follows, apiKeys := db.apiKeys } = db) m db := by
-  refine apiTxn_fresh config at_s n seq _ m hmem hname htoken hseq hkey _ ?_
-  refine DbM.wpTotal_mono (followTxn_new n whom.val m hne (by simp [hmem]) hwhom hnew hfew)
+  refine apiTxn_fresh config at_s n token seq _ m hmem hname htoken hseq hkey _ ?_
+  refine DbM.wpTotal_mono (followTxn_new n whom m hne (by simp [hmem]) hwhom hnew hfew)
     fun a db' ⟨ha, hdb⟩ => ?_
   subst ha hdb
-  simp +contextual [hmem]
+  simp +contextual [Subtype.ext_iff, hmem]
 
 /-- **A bot's delete removes its post and is recorded:** with its token and a new `seq` it commits
 `.deleted`, with `lastSeq` at `seq` and the reply recorded under `keyOf n seq`. -/
-theorem api_delete_commits (at_s : Int64) (n : String) (seq postId : Int64) (m : Moment)
+theorem api_delete_commits (at_s : Int64) (n : Name) (token seq postId : Int64) (m : Moment)
     {db : RookeryDb} {mem : Member} {p : Post} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
+    (htoken : mem.token = some token) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none)
     (hpost : db.posts.get (n, postId) = some p) :
-    (apiTxn config at_s n mem.token seq (.delete postId)).wpTotal (fun reply db' =>
-      reply = .deleted ∧
+    (apiTxn config at_s n token seq (.delete postId)).wpTotal (fun reply db' =>
+      reply = .replied .deleted ∧
       db'.posts.get (n, postId) = none ∧
       (∀ k, k ≠ (n, postId) → db'.posts.get k = db.posts.get k) ∧
       db'.members.get n = some { mem with lastSeq := seq } ∧
@@ -266,20 +271,20 @@ theorem api_delete_commits (at_s : Int64) (n : String) (seq postId : Int64) (m :
           answer := apiKeysCodec.payload.encode .deleted, created_at_ms := Int64.ofNat m.now_ms } ∧
       (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
       { db' with members := db.members, posts := db.posts, apiKeys := db.apiKeys } = db) m db := by
-  refine apiTxn_fresh config at_s n seq _ m hmem hname htoken hseq hkey _ ?_
+  refine apiTxn_fresh config at_s n token seq _ m hmem hname htoken hseq hkey _ ?_
   unfold actTxn deleteTxn
   db_wp
-  simp +contextual [hmem, hpost, TableMap.contains_eq_isSome]
+  simp +contextual [Subtype.ext_iff, hmem, hpost, TableMap.contains_eq_isSome]
 
 /-- **A bot's unfollow removes the edge and is recorded:** with its token and a new `seq` it
 commits `.unfollowed`, with `lastSeq` at `seq` and the reply recorded under `keyOf n seq`. -/
-theorem api_unfollow_commits (at_s : Int64) (n : String) (seq : Int64) (whom : Name) (m : Moment)
+theorem api_unfollow_commits (at_s : Int64) (n : Name) (token seq : Int64) (whom : Name) (m : Moment)
     {db : RookeryDb} {mem : Member} (hmem : db.members.get n = some mem) (hname : mem.name = n)
-    (htoken : mem.token ≠ 0) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none) :
-    (apiTxn config at_s n mem.token seq (.unfollow whom)).wpTotal (fun reply db' =>
-      reply = .unfollowed ∧
-      db'.follows.get (n, whom.val) = none ∧
-      (∀ k, k ≠ (n, whom.val) → db'.follows.get k = db.follows.get k) ∧
+    (htoken : mem.token = some token) (hseq : mem.lastSeq < seq) (hkey : db.apiKeys.get (keyOf n seq) = none) :
+    (apiTxn config at_s n token seq (.unfollow whom)).wpTotal (fun reply db' =>
+      reply = .replied .unfollowed ∧
+      db'.follows.get (n, whom) = none ∧
+      (∀ k, k ≠ (n, whom) → db'.follows.get k = db.follows.get k) ∧
       db'.members.get n = some { mem with lastSeq := seq } ∧
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       db'.apiKeys.get (keyOf n seq) = some
@@ -287,9 +292,9 @@ theorem api_unfollow_commits (at_s : Int64) (n : String) (seq : Int64) (whom : N
           answer := apiKeysCodec.payload.encode .unfollowed, created_at_ms := Int64.ofNat m.now_ms } ∧
       (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
       { db' with members := db.members, follows := db.follows, apiKeys := db.apiKeys } = db) m db := by
-  refine apiTxn_fresh config at_s n seq _ m hmem hname htoken hseq hkey _ ?_
+  refine apiTxn_fresh config at_s n token seq _ m hmem hname htoken hseq hkey _ ?_
   unfold actTxn unfollowTxn
   db_wp
-  simp +contextual [hmem]
+  simp +contextual [Subtype.ext_iff, hmem]
 
 end Rookery
