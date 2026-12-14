@@ -101,7 +101,8 @@ def expiry : List (String × Bool) :=
   let reqAt (ms : Nat) (cookie : String) := request Routes.home () none (some cookie) (arrived_ms := ms)
   let ends_s := 1000 + config.idle_s
   [ ("loopback: a session cookie opens until its expiry, and not at it",
-      ((mkLoopback seededDb (s := short)).send (reqAt (1099 * 1000 + 999) shortCookie)).2.status == 200
+      shows (text ((mkLoopback seededDb (s := short)).send (reqAt (1099 * 1000 + 999) shortCookie)).2)
+          "id=\"timeline\""
         && !shows (text ((mkLoopback seededDb (s := short)).send (reqAt (1100 * 1000) shortCookie)).2)
           "id=\"timeline\""),
     ("loopback: a session idle past idle_s lets no one in",
@@ -168,7 +169,7 @@ def refusals : List (String × Bool) :=
   let (lbBadCsrf, badCsrf) := lb.send
     (formPost Routes.post [("body", "hello"), ("csrf", csrfOf ann 8)] annCookie)
   let (lbCross, cross) := lb.send
-    (formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (headers := [("origin", "https://evil.example")]))
+    (formPost Routes.logIn [("name", "ann"), ("password", "longenough")] (sentFrom := "https://evil.example"))
   let hello := postBody (seqOf 4) ⟨"hello", rfl⟩
   let (_, apiCookie) := lb.send (apiCall Routes.post () () (cookieOf ann 7) hello)
   let (_, apiNoSeq) := lb.send (apiCall Routes.post () () (tokenOf ann 1) (Json.mkObj [("text", "hello")]))
@@ -195,6 +196,19 @@ def refusals : List (String × Bool) :=
       (Form.run deleteForm (asAnn Routes.delete [("id", toString big)])).toOption.isNone
         && apiBigDel.status == 400) ]
 
+/-- A follow refused for an account that is there is answered on that account's profile, where
+its button is, with why as the page's notice. -/
+def followLimit : List (String × Bool) :=
+  let full := seed ((List.range maxFollowed).forM fun i =>
+    RookeryDb.followsRef.insert_ { follower := "ann", followee := s!"m{i}" })
+    (seed (signUpTxn config "bob" stored false) seededDb)
+  let (_, refused) := (mkLoopback full).send
+    (formPost Routes.follow [("name", "bob"), ("csrf", annCsrf)] annCookie)
+  [ ("loopback: a follow past the limit is refused (422) on the profile it was asked from, why its notice",
+      refused.status == 422 && shows (text refused) "<h1>bob</h1>"
+        && shows (text refused) s!"<p id=\"notice\" role=\"status\">You can follow at most {maxFollowed} accounts.</p>"
+        && shows (text refused) ">Follow<") ]
+
 /-- A profile shows the one button that changes whether its viewer follows it, and a follow goes
 to that profile. -/
 def profiles : List (String × Bool) :=
@@ -219,7 +233,7 @@ def profiles : List (String × Bool) :=
           && apiNoAccount.status == 404 && apiBob.status == 200),
       ("loopback: a follow of no account is shown again (422), why beside the name",
         followNobody.status == 422 && shows (text followNobody) "No such account."
-          && shows (text followNobody) "value=\"zed\"") ]
+          && shows (text followNobody) "value=\"zed\"") ] ++ followLimit
 
 /-- A session logged out is logged out on every route, its cookie kept or not. -/
 def loggingOut : List (String × Bool) :=

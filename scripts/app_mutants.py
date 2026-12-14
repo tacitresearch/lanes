@@ -375,6 +375,9 @@ MUTANTS = [
     ("rookery api: another action under a number used is answered as the first",
      "examples/rookery/Rookery/Domain/Txns.lean",
      "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
+    ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
+     "    (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>",
+     "    ((none : Option SessionClaim)).map fun c =>"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
      "  (fun holder => if holder == some c.user.name.val then some c.user else none) <$>",
@@ -465,6 +468,10 @@ TESTED = {
     "rookery logIn: the form checks the rule for new passwords":
         "what a form reads is not stated by a theorem: the test logs a member in after the rule "
         "for new passwords is raised past their password",
+    "rookery browser: no session cookie lets anyone in":
+        "the session theorems are of safety, whom a cookie may let in, which letting no one in "
+        "keeps: that a live session's cookie opens until its expiry is a run, which the expiry "
+        "test makes",
     "rookery logIn: the newest session is closed, not the oldest":
         "`logIn_commits` leaves open which sessions a log-in at the limit closes: "
         "the order is a merge sort of a scan, with no lemma about either",

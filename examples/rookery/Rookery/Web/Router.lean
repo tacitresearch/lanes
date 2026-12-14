@@ -74,7 +74,8 @@ lanes_data structure FollowBody where
 browser sees `text` beside the form's `field`. -/
 structure Refusal where
   status : Nat
-  field : String
+  /-- The form's field it is about, shown beside it; with none, it is the page's notice. -/
+  field : Option String
   text : String
   deriving DecidableEq, Repr
 
@@ -93,26 +94,32 @@ def ActReply.said : ActReply → Said
   | .deleted => .done 200 "Deleted."
   | .followed => .done 200 "Following."
   | .unfollowed => .done 200 "Not following."
-  | .rateLimited => .refused ⟨429, "body", "Too many posts for now. Wait a minute."⟩
-  | .notYours => .refused ⟨404, "id", "You have no post with that number."⟩
-  | .followLimit => .refused ⟨422, "name", s!"You can follow at most {maxFollowed} accounts."⟩
-  | .noSuchAccount => .refused ⟨404, "name", "No such account."⟩
+  | .rateLimited => .refused ⟨429, some "body", "Too many posts for now. Wait a minute."⟩
+  | .notYours => .refused ⟨404, some "id", "You have no post with that number."⟩
+  | .followLimit => .refused ⟨422, some "name", s!"You can follow at most {maxFollowed} accounts."⟩
+  | .noSuchAccount => .refused ⟨404, some "name", "No such account."⟩
 
 /-- Why an abort was not done. A transient one (`RookeryError.transient`) is never answered this
 way: it is a store fault (`503`), since a retry may pass. -/
 def RookeryError.refusal : RookeryError → Refusal
-  | .badToken => ⟨401, "token", "The token is missing, does not verify, or was replaced."⟩
-  | .staleSeq => ⟨409, "seq", "A change with a later seq was already made."⟩
-  | .reusedSeq => ⟨422, "seq", "This seq was already used for another change."⟩
-  | .nameTaken => ⟨409, "name", "That name is taken."⟩
-  | .accountsFull => ⟨503, "name", "No more accounts can be made."⟩
-  | .locked => ⟨429, "name", "Too many failed log-ins. Try again later."⟩
-  | .staleHash | .idCollision => ⟨503, "", "Another request got there first. Try again."⟩
+  | .badToken => ⟨401, some "token", "The token is missing, does not verify, or was replaced."⟩
+  | .staleSeq => ⟨409, some "seq", "A change with a later seq was already made."⟩
+  | .reusedSeq => ⟨422, some "seq", "This seq was already used for another change."⟩
+  | .nameTaken => ⟨409, some "name", "That name is taken."⟩
+  | .accountsFull => ⟨503, some "name", "No more accounts can be made."⟩
+  | .locked => ⟨429, some "name", "Too many failed log-ins. Try again later."⟩
+  | .staleHash | .idCollision => ⟨503, none, "Another request got there first. Try again."⟩
 
 /-- The status a browser sees of a refusal: a throttle (`429`) or a full store (`5xx`) is said as
 such, and any other refusal is of what the form asked (`422`, `docs/FORMS.md`). -/
 def Refusal.browserStatus (why : Refusal) : Nat :=
   if why.status == 429 || 500 ≤ why.status then why.status else 422
+
+/-- A refusal on the form `d`: beside its field, or, with none, as the page's notice. -/
+def Refusal.on (why : Refusal) (d : Form.Data) : Form.Data × Option String :=
+  match why.field with
+  | some field => (d.addError field why.text, none)
+  | none => (d, some why.text)
 
 /-- A refusal as a bot sees it. -/
 def Refusal.json (why : Refusal) : Http.Response :=
@@ -180,10 +187,10 @@ inductive EntryForm where
 /-- A refused sign-up or log-in: the log-in page again, with why beside the form's field. -/
 def refusedEntry (r : BrowserIn Unit Unit .optional) (form : EntryForm) (why : Refusal) :
     HandlerM RookeryDb RookeryError Cmd Http.Response :=
-  let data := (Form.Data.ofRequest r.request).addError why.field why.text
+  let (data, notice) := why.on (Form.Data.ofRequest r.request)
   return page (match form with
-    | .logIn => LoginPage (openCsrf r) (logIn := data)
-    | .signUp => LoginPage (openCsrf r) (signUp := data)) why.browserStatus
+    | .logIn => LoginPage (openCsrf r) notice (logIn := data)
+    | .signUp => LoginPage (openCsrf r) notice (signUp := data)) why.browserStatus
 
 /-- What a sign-up answers: on to the log-in page, or the form again with why. -/
 def signedUp (r : BrowserIn Unit Unit .optional) :
@@ -212,7 +219,7 @@ def loggedIn (r : BrowserIn Unit Unit .optional) (name : Name) :
       match sessionCookie r.env { session, name } at_s.toInt.toNat with
       | some c => return (Response.redirectFor r.request Routes.home ()).setCookie c
       | none => HandlerM.fail .failed
-    | .refused => refusedEntry r .logIn ⟨422, "password", "Wrong name or password."⟩
+    | .refused => refusedEntry r .logIn ⟨422, some "password", "Wrong name or password."⟩
 
 /-- The log-in once the stored hash is read: the check, then the transaction. -/
 def logInAgainst (r : BrowserIn Unit Unit .optional) (name : Name) (password : String)
@@ -267,11 +274,35 @@ def Action.next : Action → String
   | .follow whom | .unfollow whom => profileLink whom.val
   | .post _ | .delete _ => Routes.home.link ()
 
-/-- The home page again, not live, with the refused form `refused` and why beside its field. -/
-def refusedHome (r : BrowserIn Unit Unit .required) (refused : Form.Data) (status : Nat) :
-    HandlerM RookeryDb RookeryError Cmd Http.Response := do
+/-- The home page again, not live, with the refused form `refused` and why beside its field, or
+as its notice. -/
+def refusedHome (r : BrowserIn Unit Unit .required) (refused : Form.Data) (status : Nat)
+    (notice : Option String := none) : HandlerM RookeryDb RookeryError Cmd Http.Response := do
   let posts ← HandlerM.total (timelineQuery r.env.config r.me.user.name.val)
-  return page (HomePage (viewer r.me) posts none (refused := refused)) status
+  let older := (olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)
+  return page (HomePage (viewer r.me) posts none notice older refused) status
+
+/-- A refused action, answered on the page its form is on (`Action.next`): a follow or an
+unfollow on the profile, with why as its notice, and a post or a delete at home. A follow of a
+name with no account can only have come from home's form, which says why beside its field. -/
+def refusedAction (r : BrowserIn Unit Unit .required) (op : Action) (why : Refusal) :
+    HandlerM RookeryDb RookeryError Cmd Http.Response := do
+  let (data, notice) := why.on (Form.Data.ofRequest r.request)
+  match op with
+  | .follow whom | .unfollow whom =>
+    match Slug.ofString? whom.val with
+    | some slug =>
+      match ← HandlerM.total (DbM.both (profileQuery r.env.config whom.val none)
+          (followsQuery (some r.me.user.name.val) whom.val)) with
+      | ((true, posts), row) =>
+        let change : FollowChange := if row.isSome then .unfollow else .follow
+        let older := (olderCursor r.env.config posts).map
+          (Routes.profile.linkWithParams slug <| some ·)
+        return page (ProfilePage slug posts (some (viewer r.me)) change older (some why.text))
+          why.browserStatus
+      | ((false, _), _) => refusedHome r data why.browserStatus notice
+    | none => refusedHome r data why.browserStatus notice
+  | .post _ | .delete _ => refusedHome r data why.browserStatus notice
 
 /-- A browser's action on its own account, from the form `form` reads. -/
 def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
@@ -283,9 +314,7 @@ def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
       | some reply =>
         match ActReply.said reply with
         | .done _ text => return withFlash r text (Response.redirectPathFor r.request (Action.next op))
-        | .refused why =>
-          refusedHome r ((Form.Data.ofRequest r.request).addError why.field why.text)
-            why.browserStatus
+        | .refused why => refusedAction r op why
       | none => return sessionGone r.request r.env
 
 /-- A member's profile: their posts, a page at a time, and to a viewer the button that follows or
