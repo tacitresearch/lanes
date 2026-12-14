@@ -38,10 +38,11 @@ Commands (the top-level write transactions):
 ## 4. Gated theorems (statements, without proofs)
 - `Shelf.commands_isolated`: **A command changes only its own member's uploads.** Any `DbM` transaction of a command leaves every upload of a member it is not made as (`ShelfCmd.MadeAs`) as it was; the sign-in's, made as no one, leaves every upload as it was.
   ```lean
-  ∀ (config : Shelf.Config) {R : Type} (cmd : Shelf.ShelfCmd R) (m : Lanes.Moment) (ids : Nat → Int64)
-    (i : Nat) {db db' : Shelf.ShelfDb} {a : R} {i' : Nat},
+  ∀ (config : Shelf.Config) {R : Type} (cmd : Shelf.ShelfCmd R) (m : Lanes.Moment)
+    (ids : Nat → Int64) (i : Nat) {db db' : Shelf.ShelfDb} {a : R} {i' : Nat},
     Lanes.Db.DbM.run ((Shelf.cmdHandler config).run cmd) m ids i db = Except.ok (a, db', i') →
-      ∀ (k : Shelf.Member × Shelf.FileId), ¬cmd.MadeAs k.fst → db'.uploads.get k = db.uploads.get k
+      ∀ (k : Shelf.Member × Shelf.FileId),
+        ¬cmd.MadeAs k.fst → db'.uploads.get k = db.uploads.get k
   ```
 - `Shelf.Web.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.Web.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of, is the caller, never a member named by the request.
   ```lean
@@ -70,7 +71,8 @@ Commands (the top-level write transactions):
   ```lean
   ∀ {X R D OE : Type} [inst : BEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
     (signIn : Lanes.OAuth.SignIn.Config)
-    (app : Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
+    (app :
+      Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
     app.db = Shelf.ShelfDb.empty →
       (∀ (x : X),
           (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
@@ -85,7 +87,8 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
     config.maxFiles.val ≤ db.uploads.size →
-      Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
+      Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db)
+        m db
   ```
 - `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
@@ -95,7 +98,8 @@ Commands (the top-level write transactions):
         (fun a db' ↦
           ∃ id,
             a = Shelf.Begun.form id ∧
-              (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
+              (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType)
+                  (u : Shelf.ShelfDb.uploadsCodec.RowType),
                   db.uploads.get k = some u → u.id ≠ id) ∧
                 db'.uploads.get (who, id) =
                     some
@@ -135,8 +139,8 @@ Commands (the top-level write transactions):
   ∀ (who : Shelf.Member) (file : Shelf.FileId) (head : Shelf.Head) {m : Lanes.Moment}
     {db : Shelf.ShelfDb},
     db.uploads.get (who, file) = none →
-      Lanes.Db.DbM.wpTotal (Shelf.seen who file head) (fun a db' ↦ a = Shelf.Seen.notSeen ∧ db' = db)
-        m db
+      Lanes.Db.DbM.wpTotal (Shelf.seen who file head)
+        (fun a db' ↦ a = Shelf.Seen.notSeen ∧ db' = db) m db
   ```
 - `Shelf.delete_removes`: **A member's upload is taken off the shelf.** A `delete` of an upload the member has commits, answers `deleted`, and removes it, leaving every other upload and the sign-in states as they were.
   ```lean
@@ -232,7 +236,8 @@ Commands (the top-level write transactions):
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed me.user) lb.moment db = Except.ok files ∧
-        (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
+        (lb.runProgram
+              (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
           Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s names me files at_s))
   ```
 - `Shelf.prunePending_preserves`: **The prune keeps an id one member's, and the shelf at most `maxFiles` uploads**: it only takes uploads off.
