@@ -9,17 +9,16 @@ import Tests.Service
 import Tests.Expiry
 
 /-!
-`lake test`.
+`lake test`, in this order:
 
-1. The shop in `Check.Service.model` (`Tests/Service.lean`): requests through its router, two
-   charge workers and the payment service, searched exactly and simulated; and the worker's send
-   decision beside a Stripe whose keys expire (`Tests/Expiry.lean`).
-2. The proofs, built.
-3. The shop over `Http.Loopback` (no socket): orders placed under idempotency keys, and
-   signed, forged, late and other shops' webhooks.
-4. The CLI and a worker-only replica, on SQLite beside a fake Stripe.
-5. With `LANES_POSTGRES=host:port` (`scripts/with-postgres`), the shop and its worker on
-   PostgreSQL beside a fake Stripe.
+1. The proofs, built.
+2. The shop over `Http.Loopback` (no socket): orders placed under idempotency keys, and
+   signed, forged, late and other shops' webhooks; then over a server, the CLI and a worker-only
+   replica on SQLite beside a fake Stripe, and with `LANES_POSTGRES=host:port`
+   (`scripts/with-postgres`) the shop and its worker on PostgreSQL beside a fake Stripe.
+3. The model checks: the shop in `Check.Service.model` (`Tests/Service.lean`), requests through
+   its router, two charge workers and the payment service, searched exactly and simulated; and
+   the worker's send decision beside a Stripe whose keys expire (`Tests/Expiry.lean`).
 -/
 
 open Lanes Lanes.Db Lanes.Db.Jobs Shop Shop.Tests
@@ -42,6 +41,10 @@ def payment (order amount : Int64) (status : Stripe.Status) (config : Shop.Confi
 /-- Another shop that charges the same account. -/
 def otherShop : Shop.Config := { config with name := ⟨"other", by decide⟩ }
 
+/-- The orders the tests place. -/
+def one : OrderId := ⟨1, by decide⟩
+def two : OrderId := ⟨2, by decide⟩
+
 open Http.Loopback (fetch) in
 /-- The routes on a database in memory: each request on the state the ones before it left. -/
 def webTests : List (String × Bool) :=
@@ -52,8 +55,8 @@ def webTests : List (String × Bool) :=
     let again ← fetch (place "k1" 1 500)
     let mismatch ← fetch (place "k1" 1 999)
     let other ← fetch (place "k2" 1 500)
-    let keyless ← fetch (placeRequest none "{\"order\":3,\"amount\":500}")
-    let spaced ← fetch (placeRequest "k 3" "{\"order\":3,\"amount\":500}")
+    let keyless ← fetch (placeRequest none (orderBody 3 500))
+    let spaced ← fetch (placeRequest "k 3" (orderBody 3 500))
     let free ← fetch (placeRequest "k3" "{\"order\":3,\"amount\":0}")
     let negOrder ← fetch (placeRequest "kneg" "{\"order\":-1,\"amount\":500}")
     let negAmount ← fetch (placeRequest "kneg2" "{\"order\":5,\"amount\":-500}")
@@ -71,13 +74,13 @@ def webTests : List (String × Bool) :=
     let signed := hook (payment 1 500 .succeeded otherShop)
     let bare ← fetch { signed with headers := signed.headers.filter (·.1 != "content-type") }
     let theirs ← fetch (hook (payment 1 500 .succeeded otherShop))
-    let _ ← fetch (hook (payment 1 501 .succeeded))
+    let otherAmount ← fetch (hook (payment 1 501 .succeeded))
     let unpaid ← fetch (statusRequest 1)
     let noted ← fetch (hook (payment 1 500 .succeeded) 1300)
     let paid ← fetch (statusRequest 1)
-    let _ ← fetch (hook (payment 1 500 .requiresPaymentMethod))
+    let afterPaid ← fetch (hook (payment 1 500 .requiresPaymentMethod))
     let stillPaid ← fetch (statusRequest 1)
-    let _ ← fetch (hook (payment 2 700 .requiresPaymentMethod))
+    let declines ← fetch (hook (payment 2 700 .requiresPaymentMethod))
     let declined ← fetch (statusRequest 2)
     let _ ← fetch (hook (payment 2 700 .succeeded))
     let paidLater ← fetch (statusRequest 2)
@@ -87,9 +90,9 @@ def webTests : List (String × Bool) :=
     let swapped ← fetch { hook (payment 2 700 .requiresPaymentMethod) with
       body := (eventBody 0 (payment 2 700 .succeeded)).getD .empty }
     return [
-      ("payments web: an order is placed under its key", says placed (.ok .placed)),
-      ("payments web: the same order again under its key is answered placed again", says again (.ok .placed)),
-      ("payments web: the order again under another key is refused", says other (Web.Said.placed .refused) 409),
+      ("payments web: an order is placed under its key", says placed (.placed one)),
+      ("payments web: the same order again under its key is answered placed again", says again (.placed one)),
+      ("payments web: the order again under another key is refused", says other (Web.Said.place one .refused) 409),
       ("payments web: a key used again for another amount is refused",
         says mismatch (Web.Said.error (.keyPayloadMismatch ⟨"k1", by decide⟩)) 409),
       ("payments web: an order without a key is refused, saying so", says keyless (Web.Said.problem .noKey) 400),
@@ -101,8 +104,8 @@ def webTests : List (String × Bool) :=
         says negAmount (Web.Said.problem (.badBody .malformed)) 400),
       ("payments web: an order whose body is not declared JSON is refused 415",
         says plain (Web.Said.problem (.badBody .unsupportedMediaType)) 415),
-      ("payments web: an order placed reads placed", says before (.ok .placed)),
-      ("payments web: an order not placed is not found", says missing (Web.Said.status none) 404),
+      ("payments web: an order placed reads placed", says before (.read .placed)),
+      ("payments web: an order not placed is not found", says missing (Web.Said.order none) 404),
       ("payments web: a negative id matches no route: the router's 404 for an unknown path",
         negMissing.status == 404
           && negMissing.body == (Http.formatError (statusRequest (-1)) 404 "not found").body),
@@ -111,19 +114,26 @@ def webTests : List (String × Bool) :=
         says late Web.Said.unsigned 400),
       ("payments web: a webhook signed more than five minutes after it arrived is refused",
         says future Web.Said.unsigned 400),
-      ("payments web: a webhook signed five minutes after it arrived is taken", says early (.ok .ignored)),
-      ("payments web: a signed webhook without a Content-Type is read", says bare (.ok .ignored)),
+      ("payments web: a webhook signed five minutes after it arrived is taken", says early (.took .ignored)),
+      ("payments web: a signed webhook without a Content-Type is read", says bare (.took .ignored)),
       ("payments web: another shop's payment for an order of the same number is acknowledged and ignored",
-        says theirs (.ok .ignored)),
+        says theirs (.took .ignored)),
+      ("payments web: a payment of another amount for the order changes nothing, and says so",
+        says otherAmount (.took .unchanged)),
       ("payments web: no refused webhook, nor one of another shop or amount, pays the order",
-        says unpaid (.ok .placed)),
-      ("payments web: Stripe's webhook that the payment succeeded is noted", says noted (.ok .noted)),
-      ("payments web: the payment succeeded pays the order", says paid (.ok .paid)),
-      ("payments web: a payment declined after does not unpay it", says stillPaid (.ok .paid)),
-      ("payments web: a payment declined declines its order", says declined (.ok .declined)),
-      ("payments web: an order declined is paid when its payment succeeds after all", says paidLater (.ok .paid)),
+        says unpaid (.read .placed)),
+      ("payments web: Stripe's webhook that the payment succeeded says the order entered paid",
+        says noted (.took (.entered .paid))),
+      ("payments web: the payment succeeded pays the order", says paid (.read .paid)),
+      ("payments web: a payment declined after its order is paid changes nothing, and says so",
+        says afterPaid (.took .unchanged)),
+      ("payments web: a payment declined after does not unpay it", says stillPaid (.read .paid)),
+      ("payments web: Stripe's webhook that a payment was declined says its order entered declined",
+        says declines (.took (.entered .declined))),
+      ("payments web: a payment declined declines its order", says declined (.read .declined)),
+      ("payments web: an order declined is paid when its payment succeeds after all", says paidLater (.read .paid)),
       ("payments web: an event about a payment that is no order's is acknowledged and ignored",
-        says stranger (.ok .ignored)),
+        says stranger (.took .ignored)),
       ("payments web: a webhook whose signature does not cover its body is refused",
         says swapped Web.Said.unsigned 400) ]
 
@@ -140,19 +150,21 @@ def classifyTests : List (String × Bool) :=
         == .retry "429 rate_limit"),
     ("payments: a payment made is the charge done", classify (.made "pi_1" .requiresPaymentMethod) == .ok),
     ("payments: a repeat refused is tried again",
-      classify (.refused 400 "idempotency_error") == .retry "400 idempotency_error"),
+      classify (.refused 400 (some "idempotency_error")) == .retry "400 idempotency_error"),
     ("payments: an uncertain answer is tried again",
-      classify (.uncertain 500 "api_error") == .retry "500 api_error"),
+      classify (.uncertain 500 (some "api_error")) == .retry "500 api_error"),
+    ("payments: an answer that is no error of Stripe's notes its status alone",
+      classify (.uncertain 502 none) == .retry "502"),
     ("payments: of the rejections only a 429 is tried again: 400, 428, 430 and 499 fail the charge",
-      [400, 428, 429, 430, 499].map (fun status => classify (.rejected status "x"))
+      [400, 428, 429, 430, 499].map (fun status => classify (.rejected status (some "x")))
         == [.fatal "400 x", .fatal "428 x", .retry "429 x", .fatal "430 x", .fatal "499 x"]),
     ("payments: a 429 before the last attempt leaves the charge due again, one at the last fails it, each with its note",
       let job (attempts : Int64) : Job Charge :=
         { id := 1, key := chargeKey ⟨1, by decide⟩, work := ⟨⟨1, by decide⟩, ⟨500, by decide⟩, 0⟩
           due_ms := 0, status := .pending, attempts, lease := 1 }
       let after (attempts : Int64) (a : Stripe.Answer) := config.jobs.finished 0 (job attempts) (classify a)
-      (after 1 (.rejected 429 "rate_limit")).status == .pending && (after 1 (.rejected 429 "rate_limit")).note == "429 rate_limit"
-        && (after 2 (.rejected 429 "rate_limit")).status == .failed && (after 2 (.rejected 429 "rate_limit")).note == "429 rate_limit"),
+      (after 1 (.rejected 429 (some "rate_limit"))).status == .pending && (after 1 (.rejected 429 (some "rate_limit"))).note == "429 rate_limit"
+        && (after 2 (.rejected 429 (some "rate_limit"))).status == .failed && (after 2 (.rejected 429 (some "rate_limit"))).note == "429 rate_limit"),
     ("payments: a webhook about the payment the shop made for a charge names that charge, and another shop's none",
       ([(⟨1, by decide⟩, ⟨500, by decide⟩), (⟨0, by decide⟩, ⟨1, by decide⟩),
           (⟨9007199254740993, by decide⟩, ⟨99999999, by decide⟩)] : List (OrderId × Amount)).all
@@ -164,32 +176,55 @@ def classifyTests : List (String × Bool) :=
 
 /-! ## What the shop is started with (`Shop.setup`) -/
 
-/-- What `setup` reads of the two required secrets and `extra`. -/
-def setupOf (extra : Environment.Vars := []) : Except (List String) Setup :=
-  (Environment.read setup (extra ++
-    [("STRIPE_SECRET_KEY", "sk_test_key"), ("STRIPE_WEBHOOK_SECRET", "whsec_secret")])).mapError
-    (·.map (·.render))
+/-- The variables every setup test sets: the two secrets and the payment method. -/
+def required : Environment.Vars :=
+  [("STRIPE_SECRET_KEY", "sk_test_key"), ("STRIPE_WEBHOOK_SECRET", "whsec_secret"),
+    ("SHOP_PAYMENT_METHOD", "pm_card_visa")]
+
+/-- What `setup` reads of `vars`, its problems rendered. -/
+def setupOf (vars : Environment.Vars) : Except (List String) Setup :=
+  (Environment.read setup vars).mapError (·.map (·.render))
+
+/-- Whether `setup` refuses `vars` with exactly `problems`. -/
+def refuses (vars : Environment.Vars) (problems : List String) : Bool :=
+  match setupOf vars with
+  | .error ps => ps == problems
+  | .ok _ => false
 
 /-- The reader's defaults, and each rule it keeps. -/
 def setupTests : List (String × Bool) :=
-  [ ("payments setup: with only the secrets set, the shop charges in usd at Stripe's API as shop",
-      match setupOf with
+  [ ("payments setup: with only the required variables set, the shop charges in usd at Stripe's API as shop",
+      match setupOf required with
       | .ok s => s.config.currency.val == "usd" && s.config.name == appName
-          && s.stripe.host == "api.stripe.com" && s.config.webhookSecret.reveal == "whsec_secret"
+          && s.stripe.origin == .api && s.config.method == "pm_card_visa"
+          && s.config.webhookSecret.reveal == "whsec_secret"
       | .error _ => false),
-    ("payments setup: STRIPE_URL names where the client calls",
-      match setupOf [("STRIPE_URL", "http://127.0.0.1:12111")] with
-      | .ok s => s.stripe.host == "127.0.0.1" && s.stripe.port == 12111 && s.stripe.scheme == .http
+    ("payments setup: STRIPE_URL names where the client calls, http on a loopback address",
+      match setupOf (("STRIPE_URL", "http://127.0.0.1:12111") :: required) with
+      | .ok s => s.stripe.origin == { host := "127.0.0.1", port := 12111, scheme := .http }
+      | .error _ => false),
+    ("payments setup: STRIPE_URL may name localhost over http",
+      match setupOf (("STRIPE_URL", "http://localhost:12111") :: required) with
+      | .ok s => s.stripe.origin == { host := "localhost", port := 12111, scheme := .http }
       | .error _ => false),
     ("payments setup: a STRIPE_URL that is no origin is refused",
-      (setupOf [("STRIPE_URL", "https://api.stripe.com/v1")]).toOption.isNone),
+      refuses (("STRIPE_URL", "https://api.stripe.com/v1") :: required)
+        ["STRIPE_URL=\"https://api.stripe.com/v1\": not an origin, https://host[:port], or http:// to localhost or a loopback address"]),
+    ("payments setup: a STRIPE_URL of http to a host other than localhost or a loopback address is refused",
+      refuses (("STRIPE_URL", "http://api.stripe.com") :: required)
+        ["STRIPE_URL=\"http://api.stripe.com\": not an origin, https://host[:port], or http:// to localhost or a loopback address"]),
     ("payments setup: a currency not three lower-case letters is refused",
-      (setupOf [("SHOP_CURRENCY", "USD")]).toOption.isNone),
-    ("payments setup: a name with a colon is refused", (setupOf [("STRIPE_NAME", "a:b")]).toOption.isNone),
+      refuses (("SHOP_CURRENCY", "USD") :: required)
+        ["SHOP_CURRENCY=\"USD\": not a three-letter ISO currency code in lower case, as usd"]),
+    ("payments setup: a name with a colon is refused",
+      refuses (("STRIPE_NAME", "a:b") :: required)
+        ["STRIPE_NAME=\"a:b\": not a name of at most 200 characters with no colon"]),
+    ("payments setup: without a payment method the shop does not start",
+      refuses (required.filter (·.1 != "SHOP_PAYMENT_METHOD")) ["SHOP_PAYMENT_METHOD is not set"]),
     ("payments setup: a webhook secret the same as the account's key is refused without either being shown",
-      match Environment.read setup [("STRIPE_SECRET_KEY", "same"), ("STRIPE_WEBHOOK_SECRET", "same")] with
-      | .error ps => ps.map (·.render) == ["STRIPE_WEBHOOK_SECRET: the same as STRIPE_SECRET_KEY: they must differ"]
-      | .ok _ => false) ]
+      refuses [("STRIPE_SECRET_KEY", "same"), ("STRIPE_WEBHOOK_SECRET", "same"),
+          ("SHOP_PAYMENT_METHOD", "pm_card_visa")]
+        ["STRIPE_WEBHOOK_SECRET: the same as STRIPE_SECRET_KEY: they must differ"]) ]
 
 /-! ## What is not enqueued, and what each cause is answered -/
 
@@ -220,7 +255,7 @@ def parityRequests : List Request :=
     place "k1" 1 500,
     place "k1" 1 999,
     place "k2" 1 500,
-    placeRequest none "{\"order\":3,\"amount\":500}",
+    placeRequest none (orderBody 3 500),
     statusRequest 1,
     statusRequest 3,
     hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩),
@@ -235,8 +270,7 @@ def parity : IO (List (String × Bool)) := do
     let server ← (Http.serve (Http.Site.serve (Web.router config) (mem.store ShopDb ShopError)
       cmdHandler.run) { port := 0, cores := 1 })
     let lb := Http.Loopback.ofSchema (Web.router config) cmdHandler.run ShopDb.empty
-    let apart ← Lanes.Testing.parity lb server.port parityRequests
-    server.stop.block
+    let apart ← try Lanes.Testing.parity lb server.port parityRequests finally server.stop.block
     return [("payments: Loopback and the memory server answer a fixed sequence alike", apart.isEmpty)]
   finally mem.close
 
@@ -313,8 +347,6 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     let t := (← Lanes.Clock.wallMs) / 1000
     return some (← at1 (Web.Routes.stripeWebhook.request () ()
       (signed served.webhookSecret t body) body))
-  let one : OrderId := ⟨1, by decide⟩
-  let two : OrderId := ⟨2, by decide⟩
   let three : OrderId := ⟨3, by decide⟩
   let placed ← at1 (place "k1" 1 500)
   let again ← at1 (place "k1" 1 500)
@@ -366,26 +398,26 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   old.db.close
   let intents ← stripe.intents
   let keysAtEnd ← stripe.keys
-  let noted := Web.Said.ok .noted
   return [
     ("payments on postgres: an order placed twice under its key is answered placed twice",
-      says placed (.ok .placed) && says again (.ok .placed)),
+      says placed (.placed one) && says again (.placed one)),
     ("payments on postgres: a key used again for another amount is refused",
       says mismatch (Web.Said.error (.keyPayloadMismatch ⟨"k1", by decide⟩)) 409),
     ("payments on postgres: an order placed twice under its key is charged once",
       charged1 && intents.head?.bind orderOf == some one),
     ("payments on postgres: Stripe's id is saved on the order before any webhook arrives", saved),
-    ("payments on postgres: a charge answered is not an order paid", says waiting (.ok .placed)),
-    ("payments on postgres: Stripe's webhook pays it", (told.map (says · noted)) == some true && says paid (.ok .paid)),
+    ("payments on postgres: a charge answered is not an order paid", says waiting (.read .placed)),
+    ("payments on postgres: Stripe's webhook pays it",
+      (told.map (says · (.took (.entered .paid)))) == some true && says paid (.read .paid)),
     ("payments on postgres: a charge Stripe refuses for now is made again under the same key, once",
       charged2 && (keys.filter (· == keys.getD 1 "")).length == 2),
     ("payments on postgres: a charge whose answer is lost is made again under the same key, and Stripe makes one payment",
       lost && charged3 && intents.length == 3),
     ("payments on postgres: a webhook that the payment failed declines its order",
-      (declined.map (says · noted)) == some true && says order2 (.ok .declined)),
-    ("payments on postgres: after a restart the orders are as they were", says after (.ok .paid)),
+      (declined.map (says · (.took (.entered .declined)))) == some true && says order2 (.read .declined)),
+    ("payments on postgres: after a restart the orders are as they were", says after (.read .paid)),
     ("payments on postgres: after a restart nothing is charged again", restarted),
-    ("payments on postgres: an order past its key's time is placed", says late (.ok .placed)),
+    ("payments on postgres: an order past its key's time is placed", says late (.placed ⟨4, by decide⟩)),
     ("payments on postgres: a charge past its key's time is not sent",
       gaveUp && keysAtEnd.length == keys.length) ]
 
@@ -474,9 +506,9 @@ def opsTests : IO (List (String × Bool)) := do
         ("payments cli: its status is read", status == (0, ["placed"])),
         ("payments cli: an order not placed is no order", missing == (1, ["no such order"])),
         ("payments cli: a negative id is an argument it does not take, as no route takes it",
-          negative.1 == 2 && negative.2.length == 1),
+          negative == (2, ["usage: shop cli status <order>, the order not negative"])),
         ("payments cli: an order of nothing is refused as arguments it does not take",
-          free.1 == 2 && free.2.length == 1),
+          free == (2, ["usage: shop cli place <key> <order> <amount>, the order not negative and the amount above zero"])),
         ("payments cli: a command it does not have is refused", cBad == 2),
         ("payments worker-only: it exits once stopped", workerExit == 0),
         ("payments worker-only: it serves the three ops endpoints", worker.1 == [200, 200, 200]),
@@ -485,15 +517,18 @@ def opsTests : IO (List (String × Bool)) := do
     finally Lanes.block stripe.stop
   finally IO.FS.removeDirAll dir
 
+/-- `lake test` (`-- --large` searches the larger scenarios too): the proofs built, then the
+tests, then the model checks. -/
 def main (args : List String) : IO UInt32 := do
-  if args.contains "--large" then
-    Lanes.Testing.report args
-      (Shop.ServiceTests.results (Shop.ServiceTests.small ++ Shop.ServiceTests.large)
-        ++ [Shop.ServiceTests.dst 500] ++ Shop.ExpiryTests.results)
-  else Lanes.Testing.report args (Shop.ServiceTests.results ++ [Shop.ServiceTests.dst 120]
-    ++ Shop.ExpiryTests.results
-    ++ [← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms", "Proofs.Checked"]]
-    ++ Lanes.Testing.Result.tests (webTests ++ classifyTests ++ setupTests ++ enqueueErrorTests
+  let proofs ← Lanes.Testing.build "the proofs, their axiom gate, and the theorems applied to the runs checked"
+    ["Proofs.Axioms", "Proofs.Checked"]
+  let served := (← parity) ++ (← opsTests) ++ (← live)
+  let scenarios := if args.contains "--large" then Shop.ServiceTests.small ++ Shop.ServiceTests.large
+    else Shop.ServiceTests.small
+  Lanes.Testing.report args <|
+    [proofs] ++ Lanes.Testing.Result.tests (webTests ++ classifyTests ++ setupTests ++ enqueueErrorTests
       ++ [("payments: the migrations make the declared tables",
-        Lanes.Testing.migrationsDeclare migrations ShopDb.schema)]
-      ++ (← parity) ++ (← opsTests) ++ (← live)))
+        Lanes.Testing.migrationsDeclare migrations ShopDb.schema)] ++ served)
+    ++ Shop.ServiceTests.results scenarios
+    ++ [Shop.ServiceTests.dst (if args.contains "--large" then 500 else 120)]
+    ++ Shop.ExpiryTests.results

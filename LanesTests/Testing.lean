@@ -375,7 +375,13 @@ def live : Async (List (String × Bool)) := do
     | ["clear"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=; Path=/; Max-Age=0")] }
     | ["notes", "7", "edit"] => return { answer with body := ("edit " ++ text (some answer)).toUTF8 }
     | ["form"] => return Response.html ("<form method=\"post\" action=\"/show\">"
-        ++ "<input type=\"hidden\" name=\"csrf\" value=\"t&amp;1\"><input name=\"note\" value=\"n\"></form>")
+        ++ "<input type=\"hidden\" name=\"csrf\" value=\"t&amp;1\"><input name=\"note\" value=\"n\">"
+        ++ "<input type=\"checkbox\" name=\"on\" checked><input type=\"checkbox\" name=\"off\" value=\"x\">"
+        ++ "<input type=\"radio\" name=\"r\" value=\"a\"><input type=\"radio\" name=\"r\" value=\"b\" checked>"
+        ++ "<select name=\"s\"><option value=\"1\">one</option><option selected>two</option></select>"
+        ++ "<select name=\"first\"><option>f</option><option>g</option></select>"
+        ++ "<textarea name=\"t\">hi</textarea><input name=\"d\" value=\"no\" disabled>"
+        ++ "<input type=\"submit\" name=\"go\" value=\"Go\"></form>")
     | ["go"] => return { Response.redirect "/show" 302 with
         headers := [("location", "/show"), ("set-cookie", "r=1; Path=/")] }
     | ["see"] => return Response.redirect "http://site.test/show"
@@ -396,6 +402,7 @@ def live : Async (List (String × Bool)) := do
   let forgotten ← (b.at port).get ["show"]
   let form ← b.get ["form"]
   let submitted ← b.submit form (.post (.seg "show") : Route Unit) () () [("x", "y")]
+  let forged ← b.submit form (.post (.seg "show") : Route Unit) () () [("csrf", "forged")]
   let noForm ← b.submit form (.post (.seg "other") : Route Unit) () ()
   let unfollowed ← b.get ["go"]
   let now ← IO.mkRef 0
@@ -436,9 +443,11 @@ def live : Async (List (String × Bool)) := do
         && text cleared == "false none none "),
     ("kit browser: a typed route is sent as its method and path, a form only when it posts",
       text sent == "edit true none http://site.test a=b%20c" && text gotten == "false none none "),
-    ("kit browser: a cookie forgotten is not sent, a form goes with the hidden fields its page gives it, and a form the page lacks is not sent",
+    ("kit browser: a cookie forgotten is not sent; a form sends what it holds as a browser does (checked boxes and radios, selected options, text, no disabled control or button), a field the test names in place of the form's, and a form the page lacks is not sent",
       text forgotten == "false none none "
-        && text submitted == "true none http://site.test csrf=t%261&x=y" && noForm.isNone) ]
+        && text submitted == "true none http://site.test csrf=t%261&note=n&on=on&r=b&s=two&first=f&t=hi&x=y"
+        && text forged == "true none http://site.test note=n&on=on&r=b&s=two&first=f&t=hi&csrf=forged"
+        && noForm.isNone) ]
 
 
 end LanesTests.Testing

@@ -554,9 +554,9 @@ def query {β : Type} (q : QueryM S E β) : HandlerM.Of S E Cmd C A (Except E β
 /-- Run a query that cannot abort: its rows, with no abort to match. It is read at the
 application's error type, whatever that is. -/
 def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A β :=
-  mk (.query (q.mapError Empty.elim) fun
+  mk (.query q fun
     | .ok a => .done (.ok a)
-    -- No run of `q.mapError Empty.elim` aborts: `q` has no abort to map. Failing closed here
+    -- No run of `q`, lifted to `E` (`DbM.liftM_mapError`), aborts: `q` has no abort to map. Failing closed here
     -- keeps the match total without an arm a handler could reach.
     | .aborted _ => .done (.error .failed)
     | .failed _ => .done (.error .failed)
@@ -589,9 +589,9 @@ abort to match. It is `live` on the query read at the application's error type. 
 def liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
     (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
     HandlerM.Of S E Db.NoCmd C A Response :=
-  live request (q.mapError Empty.elim) fun
+  live request q fun
     | .ok (a, tok) => k a tok
-    -- No run of `q.mapError Empty.elim` aborts (`DbM.runQuery_mapError`). Failing closed here
+    -- No run of `q`, lifted to `E`, aborts (`DbM.runQuery_mapError`). Failing closed here
     -- keeps the match total without an arm a handler could reach.
     | .error _ => fail .failed
 
@@ -711,7 +711,7 @@ theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' :
     run (cmd c : HandlerM.Of S E Cmd C A _) = .txn c fun o => .done (ofOutcome o) := rfl
 
 @[simp] theorem run_total {β : Type} (q : QueryM S Empty β) :
-    run (total q : HandlerM.Of S E Cmd C A β) = .query (q.mapError Empty.elim) fun
+    run (total q : HandlerM.Of S E Cmd C A β) = .query (q.mapError nofun) fun
       | .ok a => .done (.ok a)
       | .aborted _ => .done (.error .failed)
       | .failed _ => .done (.error .failed)
@@ -729,7 +729,7 @@ theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' :
 
 @[simp] theorem run_liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
     (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
-    run (liveTotal request q k) = .watch (q.mapError Empty.elim) fun
+    run (liveTotal request q k) = .watch (q.mapError nofun) fun
       | .ok (a, v, spans) =>
         .offload (.liveToken request.target v spans) fun tok =>
           (run (k a tok)).map (Except.map tok.applyHeaders)
@@ -877,7 +877,7 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
     (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S Empty β)
     (f : β → HandlerM.Of S E Cmd' C A R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (total q) f) =
-      .query (q.mapError Empty.elim) fun
+      .query (q.mapError nofun) fun
       | .ok a => answerAfter e formatError request (f a)
       | .aborted _ => .done (.response (formatError request
           (StoreFault.failed.after e).status (StoreFault.failed.after e).message))
@@ -952,7 +952,7 @@ the answer carries; a fault is the formatter's answer, without them. -/
     (formatError : Request → Nat → String → Response) (request page : Request)
     (q : QueryM S Empty β) (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
     answerAfter (Cmd := Cmd) e formatError request (liveTotal page q k) =
-      .watch (q.mapError Empty.elim) fun
+      .watch (q.mapError nofun) fun
       | .ok (a, v, spans) =>
         .offload (.liveToken page.target v spans) fun tok =>
           bindFrom e (run (k a tok)) fun e' => fun

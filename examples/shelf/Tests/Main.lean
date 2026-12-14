@@ -193,6 +193,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let _ ← Testing.OAuth.signIn a provider "id" (googleUser "alice")
   let _ ← Testing.OAuth.signIn b provider "id" (googleUser "bob")
   let shelfPage ← a.get (Routes.home.path.print ())
+  let forged ← a.submit shelfPage Routes.begin () () [("csrf", "forged")]
   let uploadPage ← a.submit shelfPage Routes.begin () ()
   let (action, fields) := (uploadOf uploadPage).getD ("", [])
   let posted ← Testing.S3.postForm action fields "twelve bytes".toUTF8
@@ -230,6 +231,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     (s!"shelf {on}: the store holds it, so it is listed, and another member's link gets its bytes",
       status listed == 303 && lists seenByBob file && shows seenByBob "12 bytes"
         && (fetched.map (·.body) == some "twelve bytes".toUTF8)),
+    (s!"shelf {on}: the page's own form with a forged token is refused (403)", status forged == 403),
     (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
       Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
     (s!"shelf {on}: the pruner of `writes` keeps a pending upload through its form's life and the grace after it, then takes it off; the stored file stays",

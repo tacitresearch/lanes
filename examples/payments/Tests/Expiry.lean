@@ -38,7 +38,7 @@ def offer (skew : Nat) (orders : List OrderId) (s : World) : List Step :=
 
 /-- An attempt that is always sent: the worker without its guard. -/
 def unguarded (call : Lease.Call Charge) (_ : Nat) : Send :=
-  .send (Stripe.jobKey config.name call.run) (config.create call.work)
+  .send (call.run.key config.name.toKeyName) (config.create call.work)
 
 /-- Whether some order was charged twice. -/
 def twice (s : World) : Bool := s.placed.any fun c => (payments s c.order).length ≥ 2

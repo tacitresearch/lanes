@@ -44,12 +44,14 @@ structure Settings where
 /-- Whether browsers reach the site over HTTPS, so that its cookie is `Secure` and `__Host-`. -/
 def Settings.secure (s : Settings) : Bool := Http.Origin.isSecure s.origin
 
-/-- The preference cookie: `SessionPrefs`, sealed for the site's own purpose, `__Host-` over HTTPS. -/
-def Settings.prefs (s : Settings) : Http.SealedCookie SessionPrefs :=
-  { box := ⟨{ name := "site-prefs" }⟩, name := "site_prefs", secure := s.secure }
-
 /-- How long a preference is kept: thirty days. -/
 def prefsTtl_s : Nat := 30 * 24 * 3600
+
+/-- The preference cookie: `SessionPrefs`, sealed for the site's own purpose, `__Host-` over HTTPS,
+kept `prefsTtl_s` across restarts of the browser. -/
+def Settings.prefs (s : Settings) : Http.SealedCookie SessionPrefs :=
+  { box := ⟨{ name := "site-prefs" }⟩, name := "site_prefs", secure := s.secure,
+    lifetime := .maxAge prefsTtl_s }
 
 /-- The preferences the request's cookie carries, sealed under `s.keys` and not expired at
 `now_s`; the default when there is none, or it does not open. -/

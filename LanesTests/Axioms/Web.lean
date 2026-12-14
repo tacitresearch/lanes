@@ -1016,6 +1016,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.SealedCookie.make_attributes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.SealedCookie.make_attributes
 
+/-- info: 'Lanes.Http.SealedCookie.clear_attributes' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.SealedCookie.clear_attributes
+
 /-- info: 'Lanes.Http.SealedCookie.read_make' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.SealedCookie.read_make
 

@@ -179,13 +179,41 @@ def Element.submits (e : Element) (methodField : String := "_method") :
 def Element.field? (e : Element) (name : String) : Option String :=
   ((Node.elementsAll e.children).find? (·.attr? "name" == some name)).bind (·.attr? "value")
 
-/-- What a form sends that no one fills in: its hidden fields, by name and value, in its order,
-its CSRF token and its method override among them. -/
-def Element.hiddenFields (e : Element) : List (String × String) :=
-  (Node.elementsAll e.children).filterMap fun i =>
-    if i.tag.toLower == "input" && ((i.attr? "type").map (·.toLower)) == some "hidden" then
-      (i.attr? "name").map fun name => (name, (i.attr? "value").getD "")
-    else none
+/-- What an `input` of type `type` sends when it is a successful control: a button sends only when
+it is the one pressed, and a file input is no text. -/
+def inputSends (type : String) : Bool :=
+  !["submit", "button", "reset", "image", "file"].contains type
+
+/-- The options a `select` sends: those selected, or, of one that takes a single option and has
+none selected, its first. An option's value is its `value`, else its text. -/
+def Element.selected (sel : Element) : List String :=
+  let options := (Node.elementsAll sel.children).filter fun o =>
+    o.tag.toLower == "option" && (o.attr? "disabled").isNone
+  let value (o : Element) := (o.attr? "value").getD o.text
+  match options.filter (·.attr? "selected" |>.isSome), (sel.attr? "multiple").isSome with
+  | [], false => (options.head?.map value).toList
+  | chosen, _ => chosen.map value
+
+/-- What a form sends as it is, by name and value, in the order of the page: its successful
+controls (HTML, "constructing the entry list"). That is each named control that is not disabled:
+an `input`, but a button or a file, and a checkbox or radio only when checked (`on` without a
+`value`); a `textarea`'s text; and a `select`'s chosen options (`Element.selected`). Its CSRF
+token and its method override are hidden inputs among them. -/
+def Element.formData (e : Element) : List (String × String) :=
+  (Node.elementsAll e.children).flatMap fun c =>
+    match c.attr? "name", (c.attr? "disabled").isSome with
+    | some name, false =>
+      match c.tag.toLower with
+      | "input" =>
+        let type := ((c.attr? "type").getD "text").toLower
+        if type == "checkbox" || type == "radio" then
+          if (c.attr? "checked").isSome then [(name, (c.attr? "value").getD "on")] else []
+        else if inputSends type then [(name, (c.attr? "value").getD "")]
+        else []
+      | "textarea" => [(name, c.text)]
+      | "select" => c.selected.map (name, ·)
+      | _ => []
+    | _, _ => []
 
 /-- The form that submits to `route` with `a`, by its method and its path; `methodField` is the
 `Form`'s, when it is not the default. -/

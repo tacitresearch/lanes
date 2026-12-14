@@ -69,10 +69,11 @@ def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject
 so a cookie neither shows nor names a member it was not made for. -/
 def sessionBox : Auth.Box Member := ⟨{ name := "shelf-session" }⟩
 
-/-- The session's cookie: `__Host-` over HTTPS, so no subdomain sets it, and sent on the shelf's
-own navigations (`SameSite=Lax`). -/
+/-- The session's cookie: `__Host-` over HTTPS, so no subdomain sets it, sent on the shelf's own
+navigations (`SameSite=Lax`), and kept until the browser closes, so closing it on a shared
+computer signs out. -/
 def Settings.session (s : Settings) : Http.SealedCookie Member :=
-  { box := sessionBox, name := "shelf-session", secure := s.secure }
+  { box := sessionBox, name := "shelf-session", secure := s.secure, lifetime := .browserSession }
 
 /-- The member a request's session cookie seals, if it is good at `now_s`. -/
 def Settings.session? (s : Settings) (now_s : Nat) (req : Http.Request) : Option Member :=

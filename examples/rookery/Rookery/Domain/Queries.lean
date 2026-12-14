@@ -18,7 +18,7 @@ def storedHashQuery (n : Name) : QueryM RookeryDb Empty (Option PasswordHash) :=
   return (← RookeryDb.membersRef.get n).map (·.hash)
 
 /-- `n`'s row while `token` is the generation of its current API token. -/
-def bearerQuery {E : Type} (n : Name) (token : Int64) : QueryM RookeryDb E (Option Member) := do
+def bearerQuery {E : Type} (n : Name) (token : Generation) : QueryM RookeryDb E (Option Member) := do
   return (← RookeryDb.membersRef.get n).filter (·.token == some token)
 
 /-- The keyset a feed's page after `c` starts below, in `postOrder`. -/
@@ -40,11 +40,12 @@ def timelineQuery (n : Name) (cursor? : Option TimelineCursor := none) :
   RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (cursor?.map (·.keyset))
     config.timelineMax
 
-/-- Whether `n` has an account, and its posts: what a profile shows. Of the member's row it reads
-only that it is there, so nothing of its hash, token or API counter reaches a profile. -/
+/-- What `n`'s profile shows: whether `n` has an account, and its posts. Of the member's row it
+reads only that it is there, so nothing of its hash, token or API counter reaches a profile. -/
 def profileQuery (n : Name) (cursor? : Option TimelineCursor := none) :
-    QueryM RookeryDb Empty (Bool × List Post) :=
-  DbM.both (RookeryDb.membersRef.contains n) (postsOf config n cursor?)
+    QueryM RookeryDb Empty Profile :=
+  (fun (found, posts) => if found then .found posts else .noAccount) <$>
+    DbM.both (RookeryDb.membersRef.contains n) (postsOf config n cursor?)
 
 /-- `viewer`'s follow row of `n`, if they follow `n`; none when no one is logged in. -/
 def followsQuery (viewer : Option Name) (n : Name) : QueryM RookeryDb Empty (Option Follow) :=
@@ -52,14 +53,14 @@ def followsQuery (viewer : Option Name) (n : Name) : QueryM RookeryDb Empty (Opt
   | none => return none
   | some v => RookeryDb.followsRef.get (v, n)
 
-/-- The timeline of `n`, or `none` when session `sid` is not `n`'s open, live session at `at_s`.
-It reads the session with `holder`, which leaves its row as it was, so the live page that asks it
-writes nothing. -/
-def watchTimelineQuery (at_s : Int64) (n : Name) (sid : Int64)
-    (cursor? : Option TimelineCursor := none) : QueryM RookeryDb Empty (Option (List Post)) := do
-  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid at_s) == some n.val then
-    return some (← timelineQuery config n cursor?)
+/-- The timeline of `n`, while session `sid` is `n`'s open, live session at `at_s`. It reads the
+session with `holder`, which leaves its row as it was, so the live page that asks it writes
+nothing, and a page open when its session is logged out shows the timeline no more. -/
+def watchTimelineQuery (at_s : Int64) (n : Name) (sid : SessionId)
+    (cursor? : Option TimelineCursor := none) : QueryM RookeryDb Empty (Under (List Post)) := do
+  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) == some n.val then
+    return .open (← timelineQuery config n cursor?)
   else
-    return none
+    return .noSession
 
 end Rookery

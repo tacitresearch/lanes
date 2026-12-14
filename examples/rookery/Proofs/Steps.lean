@@ -11,20 +11,20 @@ variable (config : Config)
 /-! ## Atomic table-write `StepOk` lemmas -/
 
 
-private theorem members_grow_stepOk {config} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
+private theorem members_grow_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
     (ms : TableMap Name Member)
     (hgrow : ∀ a, (db.members.get a).isSome = true → (ms.get a).isSome = true)
     (hother : ∀ k, k ≠ n → ms.get k = db.members.get k)
     (hkeyed : ∀ k m, ms.get k = some m → m.name = k) :
-    StepOk config n db (RookeryDb.membersRef.setMap db ms) :=
+    StepOk config n v db (RookeryDb.membersRef.setMap db ms) :=
   ⟨⟨h.1, fun k p hp => hgrow p.author (h.2.1 k p hp),
     fun k f hf => ⟨hgrow f.follower (h.2.2.1 k f hf).1, hgrow f.followee (h.2.2.1 k f hf).2⟩,
     hkeyed, h.2.2.2.2⟩,
    hgrow, { members := hother }⟩
 
-private theorem members_replace_stepOk {config} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
-    (v : Member) (hv : v.name = n) :
-    StepOk config n db (RookeryDb.membersRef.setMap db (db.members.update v.name (fun _ => v)).2) := by
+theorem members_replace_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
+    (row : Member) (hv : row.name = n) :
+    StepOk config n v db (RookeryDb.membersRef.setMap db (db.members.update row.name (fun _ => row)).2) := by
   rw [hv]
   exact members_grow_stepOk h _
     (fun a ha => by
@@ -42,26 +42,34 @@ private theorem members_replace_stepOk {config} {n : Name} {db : RookeryDb} (h :
       · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hm
         exact h.2.2.2.1 k m hm)
 
-private theorem failures_upsert_stepOk {config} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
-    (r : Auth.Rows.AttemptsRow) (hb : Auth.Attempts.Bounded config.maxFailures.toInt.toNat r.attempts) :
-    StepOk config n db (RookeryDb.failuresRef.setMap db (db.failures.upsert n.val r)) := by
-  refine ⟨⟨⟨h.1.1, fun u row hget => ?_⟩, h.2.1, h.2.2⟩, fun _ ha => ha, { failures := ?_ }⟩
+private theorem failures_upsert_stepOk {config} {n : Name} {key : String} {db : RookeryDb}
+    (h : Valid.Get config db) (r : FailedLogIns) (hb : r.count.toInt ≤ config.maxFailures.toInt)
+    (hroom : db.failures.contains key = true ∨ db.failures.size < config.maxVisitors) :
+    StepOk config n (some key) db (RookeryDb.failuresRef.setMap db (db.failures.upsert key r)) := by
+  refine ⟨⟨⟨h.1.1, fun u row hget => ?_, ?_⟩, h.2.1, h.2.2⟩, fun _ ha => ha, { failures := ?_ }⟩
   · simp only [RookeryDb.failuresRef_setMap] at hget; rw [TableMap.get_upsert] at hget
-    by_cases heq : u = n
+    by_cases heq : u = key
     · subst heq; simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hget; subst hget; exact hb
-    · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hget; exact h.1.2 u row hget
-  · intro k hk; simp only [RookeryDb.failuresRef_setMap]; rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hk]
+    · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte] at hget
+      exact h.1.2.1 u row hget
+  · simp only [RookeryDb.failuresRef_setMap]
+    rcases hroom with hc | hlt
+    · exact Nat.le_trans (size_upsert_of_contains hc r) h.1.2.2
+    · exact Nat.le_trans (TableMap.size_upsert_le _ _ _) hlt
+  · intro k hk
+    have hne : k ≠ key := fun heq => hk (heq ▸ rfl)
+    simp only [RookeryDb.failuresRef_setMap]; rw [TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hne]
 
-private theorem apiKeys_delete_stepOk {config} {n : Name} {db : RookeryDb} (h : Valid.Get config db) (seq : Int64) :
-    StepOk config n db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.deleteReturning (keyOf n seq)).2) :=
+private theorem apiKeys_delete_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db) (seq : Seq) :
+    StepOk config n v db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.deleteReturning (keyOf n seq)).2) :=
   ⟨h, fun _ ha => ha,
    { apiKeys := fun k hk => by
        simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_deleteReturning_snd]
        simp [beq_eq_false_iff_ne.mpr (hk seq)] }⟩
 
-private theorem apiKeys_insert_stepOk {config} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
-    (seq : Int64) (e : IdempotencyKeys.Entry) (he : e.key = keyOf n seq) :
-    StepOk config n db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.insert e.key e).2) :=
+private theorem apiKeys_insert_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
+    (seq : Seq) (e : IdempotencyKeys.Entry) (he : e.key = keyOf n seq) :
+    StepOk config n v db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.insert e.key e).2) :=
   ⟨h, fun _ ha => ha,
    { apiKeys := fun k hk => by
        simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_insert_snd, he]
@@ -69,10 +77,10 @@ private theorem apiKeys_insert_stepOk {config} {n : Name} {db : RookeryDb} (h : 
 
 /-! ## Session, auth, and social transaction preservation via `db_wp` -/
 
-private theorem close_stepOk {config} (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
+private theorem close_stepOk {config} {v : Option String} (n : Name) (sid : Int64) (m : Moment) {db : RookeryDb}
     (h : Valid.Get config db) (hown : ∀ r, db.sessions.get sid = some r → r.user = n) :
     (Auth.Rows.Sessions.close (E := RookeryError) RookeryDb.sessionsRef sid).wp
-      (fun _ db' => StepOk config n db db') m db := by
+      (fun _ db' => StepOk config n v db db') m db := by
   rw [Auth.Rows.Sessions.wp_close]
   refine ⟨⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => h.2.2.2.2 k s (TableMap.get_deleteReturning_mem hs)⟩,
     fun _ ha => ha,
@@ -83,10 +91,10 @@ private theorem close_stepOk {config} (n : Name) (sid : Int64) (m : Moment) {db 
   simp [beq_eq_false_iff_ne.mpr hkne, hget]
 
 /-- A live session's row touched at `at_s` keeps the step, and the session still the member's. -/
-private theorem touch_stepOk {config} (n : Name) (sid at_s : Int64) {db : RookeryDb}
+private theorem touch_stepOk {config} {v : Option String} (n : Name) (sid at_s : Int64) {db : RookeryDb}
     (h : Valid.Get config db) (hown : ∀ r, db.sessions.get sid = some r → r.user = n)
     (r : Auth.Rows.SessionRow) (hget : (RookeryDb.sessionsRef.getMap db).get sid = some r) :
-    StepOk config n db (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).update
+    StepOk config n v db (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).update
         (RookeryDb.sessionsRef.codec.keyOf { r with used_s := max at_s r.used_s })
         (fun _ => { r with used_s := max at_s r.used_s })).2) ∧
       ∀ s', (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).update
@@ -117,51 +125,51 @@ private theorem touch_stepOk {config} (n : Name) (sid at_s : Int64) {db : Rooker
       beq_self_eq_true, ↓reduceIte, hget', Option.map_some, Option.some.injEq] at hs'
     exact hs' ▸ hrn
 
-private theorem accepts_stepOk {config} (n : Name) (sid at_s : Int64) (m : Moment) {db : RookeryDb}
+private theorem accepts_stepOk {config} {v : Option String} (n : Name) (sid at_s : Int64) (m : Moment) {db : RookeryDb}
     (h : Valid.Get config db) (hown : ∀ r, db.sessions.get sid = some r → r.user = n) :
     (Auth.Rows.Sessions.accepts (E := RookeryError) config.sessions RookeryDb.sessionsRef sid at_s).wp
-      (fun _ db₁ => StepOk config n db db₁ ∧ ∀ r, db₁.sessions.get sid = some r → r.user = n) m db := by
+      (fun _ db₁ => StepOk config n v db db₁ ∧ ∀ r, db₁.sessions.get sid = some r → r.user = n) m db := by
   refine Auth.Rows.Sessions.wp_accepts config.sessions RookeryDb.sessionsRef sid at_s _ m db
     (fun _ => ⟨stepOk_refl n h, hown⟩)
     (fun r hget _ => ⟨⟨stepOk_refl n h, hown⟩, fun _ => touch_stepOk n sid at_s h hown r hget⟩)
     (fun _ _ _ => ?_)
-  · have hclose : StepOk config n db
+  · have hclose : StepOk config n v db
         (RookeryDb.sessionsRef.setMap db ((RookeryDb.sessionsRef.getMap db).deleteReturning sid).2) := by
-      have := close_stepOk n sid m h hown
+      have := close_stepOk (v := v) n sid m h hown
       rwa [Auth.Rows.Sessions.wp_close] at this
     refine ⟨hclose, fun s' hs' => ?_⟩
     simp [RookeryDb.sessionsRef_setMap, TableMap.get_deleteReturning_snd] at hs'
 
-private theorem sessionTxn_owner_stepOk {config} (at_s : Int64) (n : Name) (sid : Int64) (m : Moment)
+private theorem sessionTxn_owner_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (sid : SessionId) (m : Moment)
     {db : RookeryDb} (h : Valid.Get config db) :
     (sessionTxn config at_s n sid).wp
-      (fun ok db₁ => StepOk config n db db₁ ∧ (ok = true → ∀ r, db₁.sessions.get sid = some r → r.user = n))
+      (fun ok db₁ => StepOk config n v db db₁ ∧ (ok = true → ∀ r, db₁.sessions.get sid.val = some r → r.user = n))
       m db := by
   unfold sessionTxn
   rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get, RookeryDb.sessionsRef_getMap]
-  cases hg : db.sessions.get sid with
+  cases hg : db.sessions.get sid.val with
   | none => exact ⟨stepOk_refl n h, fun hok => by cases hok⟩
   | some r =>
     dsimp only
     by_cases hrn : r.user = n
     · simp only [hrn, ↓reduceIte]
-      have hown : ∀ s, db.sessions.get sid = some s → s.user = n := fun s hs => by
+      have hown : ∀ s, db.sessions.get sid.val = some s → s.user = n := fun s hs => by
         rw [hg, Option.some.injEq] at hs; exact hs ▸ hrn
       rw [DbM.bind_eq, DbM.wp_bind]
-      exact DbM.wp_mono (accepts_stepOk n sid at_s m h hown) fun _ _ ⟨h₁, hown₁⟩ =>
+      exact DbM.wp_mono (accepts_stepOk n sid.val at_s m h hown) fun _ _ ⟨h₁, hown₁⟩ =>
         ⟨h₁, fun _ => hown₁⟩
     · simp only [hrn, ↓reduceIte]
       exact ⟨stepOk_refl n h, fun hok => by cases hok⟩
 
-private theorem sessionTxn_stepOk {config} (at_s : Int64) (n : Name) (sid : Int64) (m : Moment)
+private theorem sessionTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (sid : SessionId) (m : Moment)
     {db : RookeryDb} (h : Valid.Get config db) :
-    (sessionTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db :=
+    (sessionTxn config at_s n sid).wp (fun _ db' => StepOk config n v db db') m db :=
   DbM.wp_mono (sessionTxn_owner_stepOk at_s n sid m h) fun _ _ h₁ => h₁.1
 
 /-- A new session of the member's, under an id no session holds, keeps the step. -/
-private theorem insertSession_stepOk {config} (n : Name) (id at_s : Int64) {db : RookeryDb}
+private theorem insertSession_stepOk {config} {v : Option String} (n : Name) (id at_s : Int64) {db : RookeryDb}
     (h : Valid.Get config db) :
-    StepOk config n db (RookeryDb.sessionsRef.setMap db
+    StepOk config n v db (RookeryDb.sessionsRef.setMap db
       (db.sessions.insert id { id, user := n, started_s := at_s, used_s := at_s }).2) := by
   refine ⟨⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => ?_⟩, fun _ ha => ha,
     { sessionsFwd := fun sid r hget hne => ?_
@@ -179,16 +187,16 @@ private theorem insertSession_stepOk {config} (n : Name) (id at_s : Int64) {db :
     · exact absurd rfl hne
     · exact hold
 
-private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n db db') m db := by
+theorem openSessionTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold openSessionTxn
   db_wp [Auth.Rows.Sessions.ofUser]
   intro id _
   let row : Auth.Rows.SessionRow := { id, user := n, started_s := at_s, used_s := at_s }
   let db₁ := RookeryDb.sessionsRef.setMap db (db.sessions.insert id row).2
-  have h1 : StepOk config n db db₁ := insertSession_stepOk n id at_s h
+  have h1 : StepOk config n v db db₁ := insertSession_stepOk n id at_s h
   let I (d : RookeryDb) : Prop :=
-    StepOk config n db d ∧ ∀ k r, d.sessions.get k = some r → db₁.sessions.get k = some r
+    StepOk config n v db d ∧ ∀ k r, d.sessions.get k = some r → db₁.sessions.get k = some r
   refine DbM.wp_mono (DbM.wp_forM _ _ I m db₁ ⟨h1, fun _ _ hg => hg⟩ fun s hs db' ⟨hstep, hsub⟩ => ?_)
     fun _ _ hI => hI.1
   obtain ⟨⟨k, hget₁⟩, huser⟩ := TableMap.mem_scanInOrder (List.mem_mergeSort.mp (List.mem_of_mem_take hs))
@@ -200,13 +208,13 @@ private theorem openSessionTxn_stepOk {config} (at_s : Int64) (n : Name) (m : Mo
     rw [hget_sid, Option.some.injEq] at this
     exact this ▸ hsn
   rw [Auth.Rows.Sessions.wp_close]
-  have hclose : StepOk config n db' (RookeryDb.sessionsRef.setMap db' ((RookeryDb.sessionsRef.getMap db').deleteReturning s.id).2) := by
-    have := close_stepOk n s.id m hstep.1 hown
+  have hclose : StepOk config n v db' (RookeryDb.sessionsRef.setMap db' ((RookeryDb.sessionsRef.getMap db').deleteReturning s.id).2) := by
+    have := close_stepOk (v := v) n s.id m hstep.1 hown
     rwa [Auth.Rows.Sessions.wp_close] at this
   exact ⟨stepOk_trans hstep hclose, fun k' r' hr' => hsub k' r' (TableMap.get_deleteReturning_mem hr')⟩
 
-private theorem signUpTxn_stepOk {config} (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (signUpTxn config n hash kind).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem signUpTxn_stepOk {config} {v : Option String} (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (signUpTxn config n hash kind).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold signUpTxn
   db_wp
   refine ⟨fun _ => stepOk_refl n h, fun _ => ⟨fun _ => stepOk_refl n h, fun _ => ?_⟩⟩
@@ -228,40 +236,46 @@ private theorem signUpTxn_stepOk {config} (n : Name) (hash : PasswordHash) (kind
     · simp only [beq_eq_false_iff_ne.mpr heq, Bool.false_eq_true, ↓reduceIte, ite_self] at hrow
       exact h.2.2.2.1 k row hrow
 
-private theorem logInTxn_stepOk {config} (at_s : Int64) (n : Name) (checked : Checked) (m : Moment)
-    {db : RookeryDb} (h : Valid.Get config db) :
-    (logInTxn config at_s n checked).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem logInTxn_stepOk {config} (at_s : Int64) (n : Name) (visitor : Visitor)
+    (checked : Checked) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (logInTxn config at_s n visitor checked).wp
+      (fun _ db' => StepOk config n (some visitor.key) db db') m db := by
   unfold logInTxn memberWithTxn
-  db_wp; intro _
+  db_wp
+  intro _
+  refine ⟨fun _ => stepOk_refl n h, fun hnot => ⟨fun _ => stepOk_refl n h, fun hroom => ?_⟩⟩
+  have hnot' : FailedLogIns.locked config at_s (db.failures.get visitor.key) = false := by
+    simpa using hnot
+  have hroom' : db.failures.contains visitor.key = true ∨ db.failures.size < config.maxVisitors := by
+    cases hg : db.failures.get visitor.key with
+    | some r => exact .inl ((TableMap.contains_iff_exists_get _ _).mpr ⟨r, hg⟩)
+    | none =>
+      have hcount : db.failures.countWhere (WhereClause.true_ (t := RookeryDb.failuresCodec)).eval =
+          db.failures.size :=
+        TableMap.countWhere_true _
+      simp only [hg, Option.isNone_none, Bool.true_and, decide_eq_true_eq, hcount] at hroom
+      exact .inr (Nat.lt_of_not_le hroom)
+  have hwrong : (DbM.bind (RookeryDb.failuresRef.upsert_
+      (FailedLogIns.step config visitor.key at_s (db.failures.get visitor.key)))
+      fun _ => DbM.pure (LogInResult.refused .wrong) : TxnM RookeryDb RookeryError LogInResult).wp
+      (fun _ d => StepOk config n (some visitor.key) db d) m db := by
+    db_wp
+    exact failures_upsert_stepOk h _ (FailedLogIns.step_bounded hnot').2 hroom'
   cases hg : db.members.get n with
-  | none => db_wp; exact stepOk_refl n h
+  | none => exact hwrong
   | some mem =>
     have hname : mem.name = n := h.2.2.2.1 n mem hg
-    db_wp
-    refine ⟨fun _ => stepOk_refl n h, fun _ => ?_⟩
     cases checked with
-    | wrong _ =>
-      have hfail : (Auth.Rows.Failures.failed (E := RookeryError) config.failures RookeryDb.failuresRef n.val at_s).wp
-          (fun _ d => StepOk config n db d) m db := by
-        db_wp
-        exact failures_upsert_stepOk h _ (Auth.Rows.Failures.failRow_bounded config.failures n.val _ at_s)
-      exact wp_stepOk_bind hfail fun _ _ h₁ => by db_wp; exact stepOk_refl n h₁.1
+    | wrong _ => exact hwrong
     | right _ rehash =>
-      have hsuc : (Auth.Rows.Failures.succeeded (E := RookeryError) config.failures RookeryDb.failuresRef n.val at_s).wp
-          (fun _ d => StepOk config n db d) m db := by
-        db_wp
-        split
-        · exact failures_upsert_stepOk h _ (Auth.Rows.Failures.succeedRow_bounded config.failures n.val _ at_s)
-        · exact stepOk_refl n h
-      refine wp_stepOk_bind hsuc fun _ _ h₁ => ?_
       cases rehash with
-      | none => exact wp_stepOk_bind (openSessionTxn_stepOk at_s n m h₁.1) fun _ _ h₂ => by db_wp; exact stepOk_refl n h₂.1
+      | none => exact wp_stepOk_bind (openSessionTxn_stepOk at_s n m h) fun _ _ h₂ => by db_wp; exact stepOk_refl n h₂.1
       | some hash =>
-        exact wp_stepOk_bind (by db_wp; exact members_replace_stepOk h₁.1 { mem with hash } hname)
+        exact wp_stepOk_bind (by db_wp; exact members_replace_stepOk h { mem with hash } hname)
           fun _ _ h₂ => wp_stepOk_bind (openSessionTxn_stepOk at_s n m h₂.1) fun _ _ h₃ => by db_wp; exact stepOk_refl n h₃.1
 
-private theorem postTxn_stepOk {config} (at_s : Int64) (n : Name) (body : Body) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (postTxn config at_s n body).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem postTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (body : Body) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (postTxn config at_s n body).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold postTxn
   db_wp
   refine ⟨fun _ => stepOk_refl n h, fun hnotnone => ?_⟩
@@ -289,10 +303,10 @@ private theorem postTxn_stepOk {config} (at_s : Int64) (n : Name) (body : Body) 
       simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, id) from fun heq => hk (congrArg Prod.fst heq))]
     · rw [hwn, TableMap.get_upsert]; simp [beq_eq_false_iff_ne.mpr hk]
 
-private theorem deleteTxn_stepOk {config} (n : Name) (postId : Int64) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (deleteTxn n postId).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem deleteTxn_stepOk {config} {v : Option String} (n : Name) (postId : PostId) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (deleteTxn n postId).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold deleteTxn; db_wp
-  have hdel : StepOk config n db (RookeryDb.postsRef.setMap db (db.posts.deleteReturning (n, postId)).2) :=
+  have hdel : StepOk config n v db (RookeryDb.postsRef.setMap db (db.posts.deleteReturning (n, postId.val)).2) :=
     ⟨⟨h.1, fun k p hp => by
         simp only [RookeryDb.postsRef_setMap] at hp; rw [TableMap.get_deleteReturning_snd] at hp
         split at hp
@@ -301,11 +315,11 @@ private theorem deleteTxn_stepOk {config} (n : Name) (postId : Int64) (m : Momen
      fun _ ha => ha,
      { posts := fun k hk => by
          simp only [RookeryDb.postsRef_setMap]; rw [TableMap.get_deleteReturning_snd]
-         simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, postId) from fun heq => hk (congrArg Prod.fst heq))] }⟩
+         simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, postId.val) from fun heq => hk (congrArg Prod.fst heq))] }⟩
   exact ⟨fun _ => hdel, fun _ => hdel⟩
 
-private theorem followTxn_stepOk {config} (n whom : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (followTxn n whom).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem followTxn_stepOk {config} {v : Option String} (n whom : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (followTxn n whom).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold followTxn; split
   · db_wp; exact stepOk_refl n h
   · db_wp
@@ -323,8 +337,8 @@ private theorem followTxn_stepOk {config} (n whom : Name) (m : Moment) {db : Roo
     · rw [TableMap.get_insert_snd]
       simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, whom) from fun heq => hk (congrArg Prod.fst heq))]
 
-private theorem unfollowTxn_stepOk {config} (n whom : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (unfollowTxn n whom).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem unfollowTxn_stepOk {config} {v : Option String} (n whom : Name) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (unfollowTxn n whom).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold unfollowTxn; db_wp
   exact ⟨⟨h.1, h.2.1, fun k f hf => by
       rw [TableMap.get_deleteReturning_snd] at hf
@@ -336,28 +350,28 @@ private theorem unfollowTxn_stepOk {config} (n whom : Name) (m : Moment) {db : R
         rw [TableMap.get_deleteReturning_snd]
         simp [beq_eq_false_iff_ne.mpr (show k ≠ (n, whom) from fun heq => hk (congrArg Prod.fst heq))] }⟩
 
-private theorem actTxn_stepOk {config} (at_s : Int64) (n : Name) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (actTxn config at_s n op).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem actTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (actTxn config at_s n op).wp (fun _ db' => StepOk config n v db db') m db := by
   cases op with
   | post body => exact postTxn_stepOk at_s n body m h
   | delete pid => exact deleteTxn_stepOk n pid m h
   | follow whom => exact followTxn_stepOk n whom m h
   | unfollow whom => exact unfollowTxn_stepOk n whom m h
 
-private theorem apiChangeTxn_stepOk {config} (at_s : Int64) (n : Name) (mem : Member) (hname : mem.name = n)
-    (seq : Int64) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (apiChangeTxn config at_s n mem seq op).wp (fun _ db' => StepOk config n db db') m db := by
+private theorem apiChangeTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (mem : Member) (hname : mem.name = n)
+    (seq : Seq) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
+    (apiChangeTxn config at_s n mem seq op).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold apiChangeTxn
   refine apiKeysCodec.wp_once (keyOf n seq) op.text _ _ _ m db
     (fun _ _ _ _ _ => stepOk_refl n h) fun _ => ?_
   have hbody : (do
       let reply ← actTxn config at_s n op
-      if mem.lastSeq < seq then
+      if mem.lastSeq.val < seq.val then
         RookeryDb.apiKeysRef.delete_ (keyOf n mem.lastSeq)
         RookeryDb.membersRef.replace_ { mem with lastSeq := seq }
-      return reply : TxnM RookeryDb RookeryError ActReply).wp (fun _ d => StepOk config n db d) m db := by
+      return reply : TxnM RookeryDb RookeryError ActReply).wp (fun _ d => StepOk config n v db d) m db := by
     refine wp_stepOk_bind (actTxn_stepOk at_s n op m h) fun _ db₂ h₂ => ?_
-    by_cases hlt : mem.lastSeq < seq
+    by_cases hlt : mem.lastSeq.val < seq.val
     · simp only [hlt, ↓reduceIte]
       refine wp_stepOk_bind (by db_wp; exact apiKeys_delete_stepOk h₂.1 mem.lastSeq)
         fun _ db₃ h₃ => wp_stepOk_bind (by db_wp; exact members_replace_stepOk h₃.1 { mem with lastSeq := seq } hname)
@@ -371,28 +385,28 @@ private theorem apiChangeTxn_stepOk {config} (at_s : Int64) (n : Name) (mem : Me
 
 /-- A command under a session keeps `StepOk` when its body does, from a database the session
 check left, where an open session is the account's. -/
-private theorem withSession_stepOk {config} {α : Type} (at_s : Int64) (n : Name) (sid : Int64)
+private theorem withSession_stepOk {config} {v : Option String} {α : Type} (at_s : Int64) (n : Name) (sid : SessionId)
     (k : TxnM RookeryDb RookeryError α) (m : Moment) {db : RookeryDb} (h : Valid.Get config db)
-    (hk : ∀ db₁, StepOk config n db db₁ → (∀ r, db₁.sessions.get sid = some r → r.user = n.val) →
-      k.wp (fun _ db₂ => StepOk config n db₁ db₂) m db₁) :
-    (withSession config at_s n sid k).wp (fun _ db' => StepOk config n db db') m db := by
+    (hk : ∀ db₁, StepOk config n v db db₁ → (∀ r, db₁.sessions.get sid.val = some r → r.user = n.val) →
+      k.wp (fun _ db₂ => StepOk config n v db₁ db₂) m db₁) :
+    (withSession config at_s n sid k).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold withSession
   rw [DbM.bind_eq, DbM.wp_bind]
-  refine DbM.wp_mono (sessionTxn_owner_stepOk at_s n sid m h) fun ok db₁ ⟨h₁, hown⟩ => ?_
+  refine DbM.wp_mono (sessionTxn_owner_stepOk (v := v) at_s n sid m h) fun ok db₁ ⟨h₁, hown⟩ => ?_
   cases ok
   · simp only [Bool.false_eq_true, ↓reduceIte]; db_wp; exact h₁
   · simp only [↓reduceIte]
     exact DbM.wp_mono (wp_stepOk_bind (hk db₁ h₁ (hown rfl)) fun _ _ h₂ => by
       db_wp; exact stepOk_refl n h₂.1) fun _ _ h₂ => stepOk_trans h₁ h₂
 
-private theorem logOutTxn_stepOk {config} (at_s : Int64) (n : Name) (sid : Int64) (m : Moment)
+private theorem logOutTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (sid : SessionId) (m : Moment)
     {db : RookeryDb} (h : Valid.Get config db) :
-    (logOutTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db :=
-  withSession_stepOk at_s n sid _ m h fun _ h₁ hown => close_stepOk n sid m h₁.1 hown
+    (logOutTxn config at_s n sid).wp (fun _ db' => StepOk config n v db db') m db :=
+  withSession_stepOk at_s n sid _ m h fun _ h₁ hown => close_stepOk n sid.val m h₁.1 hown
 
-private theorem newTokenTxn_stepOk {config} (at_s : Int64) (n : Name) (sid : Int64) (m : Moment)
+private theorem newTokenTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (sid : SessionId) (m : Moment)
     {db : RookeryDb} (h : Valid.Get config db) :
-    (newTokenTxn config at_s n sid).wp (fun _ db' => StepOk config n db db') m db := by
+    (newTokenTxn config at_s n sid).wp (fun _ db' => StepOk config n v db db') m db := by
   refine withSession_stepOk at_s n sid _ m h fun db₁ h₁ _ => ?_
   db_wp
   cases hg : db₁.members.get n with
@@ -401,18 +415,18 @@ private theorem newTokenTxn_stepOk {config} (at_s : Int64) (n : Name) (sid : Int
     db_wp
     split
     · db_wp
-      exact members_replace_stepOk h₁.1 { mem with token := some ((mem.token.map (· + 1)).getD 1) }
+      exact members_replace_stepOk h₁.1 { mem with token := some ((mem.token.map Generation.next).getD .first) }
         (h₁.1.2.2.2.1 n mem hg)
     · db_wp; exact stepOk_refl n h₁.1
 
-private theorem webActTxn_stepOk {config} (at_s : Int64) (n : Name) (sid : Int64) (op : Action)
+private theorem webActTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (sid : SessionId) (op : Action)
     (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (webActTxn config at_s n sid op).wp (fun _ db' => StepOk config n db db') m db :=
+    (webActTxn config at_s n sid op).wp (fun _ db' => StepOk config n v db db') m db :=
   withSession_stepOk at_s n sid _ m h fun _ h₁ _ => actTxn_stepOk at_s n op m h₁.1
 
-private theorem apiTxn_stepOk {config} (at_s : Int64) (n : Name) (token seq : Int64) (op : Action)
+private theorem apiTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : Name) (token : Generation) (seq : Seq) (op : Action)
     (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    (apiTxn config at_s n token seq op).wp (fun _ db' => StepOk config n db db') m db := by
+    (apiTxn config at_s n token seq op).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold apiTxn bearerQuery
   db_wp
   cases hg : db.members.get n with
@@ -430,11 +444,11 @@ private theorem apiTxn_stepOk {config} (at_s : Int64) (n : Name) (token seq : In
 
 /-- Every command keeps `Valid`, removes no member, and changes only the rows of its account. -/
 theorem cmd_stepOk {β : Type} (c : Cmd β) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
-    ((cmdHandler config).run c).wp (fun _ db' => StepOk config c.name db db') m db := by
+    ((cmdHandler config).run c).wp (fun _ db' => StepOk config c.name c.op.visitor? db db') m db := by
   obtain ⟨n, op⟩ := c
   cases op with
   | signUp hash kind => exact signUpTxn_stepOk n hash kind m h
-  | logIn at_s checked => exact logInTxn_stepOk at_s n checked m h
+  | logIn at_s visitor checked => exact logInTxn_stepOk at_s n visitor checked m h
   | logOut at_s sid => exact logOutTxn_stepOk at_s n sid m h
   | newToken at_s sid => exact newTokenTxn_stepOk at_s n sid m h
   | web at_s sid action => exact webActTxn_stepOk at_s n sid action m h

@@ -1,8 +1,8 @@
 import Lanes.Proofs
 import Shop.Web
 
-/-! The shop's router: no two routes answer one request, and a webhook command is issued only for
-a request Stripe signed. -/
+/-! The shop's router: no two routes answer one request, a webhook command is issued only for a
+request Stripe signed, and an order's status is what is stored. -/
 
 namespace Shop.Web
 
@@ -25,12 +25,12 @@ theorem router_405_on_wrong_method (config : Config) (req : Request)
     (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
   simp [router, Cors.applyOpt]
 
-/-- Whether Stripe signed `req`: its `Stripe-Signature` names a time within `tolerance_s` of
-when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body
-with the endpoint's secret. -/
+/-- Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within
+`tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that
+time and the body with the endpoint's secret. -/
 def Signed (config : Config) (req : Request) : Prop :=
-  ∃ t signatures,
-    Stripe.signatures? ((req.header? "stripe-signature").getD "") = some (t, signatures) ∧
+  ∃ header t signatures, req.header? "stripe-signature" = some header ∧
+    Stripe.signatures? header = some (t, signatures) ∧
     req.arrived_ms / 1000 ≤ t + config.tolerance_s ∧ t ≤ req.arrived_ms / 1000 + config.tolerance_s ∧
     ∃ s ∈ signatures, s.toUTF8 = (Stripe.signature config.webhookSecret t req.body).toUTF8
 
@@ -58,10 +58,14 @@ def SignedHooks (config : Config) (req : Request) : {β : Type} → Cmd β → P
 /-- A webhook request read as an event was signed. -/
 theorem webhookEvent_signed {config : Config} {req : Request} {w : Webhook}
     (h : webhookEvent config req = .event w) : Signed config req := by
-  by_cases hv : Stripe.verified config.webhookSecret config.tolerance_s (req.arrived_ms / 1000)
-    ((req.header? "stripe-signature").getD "") req.body = true
-  · exact verified_signed hv
-  · simp [webhookEvent, hv] at h
+  unfold webhookEvent at h
+  split at h
+  · cases h
+  · next header hheader =>
+    by_cases hv : Stripe.verified config.webhookSecret config.tolerance_s (req.arrived_ms / 1000)
+      header req.body = true
+    · exact ⟨header, verified_signed hv |>.choose, _, hheader, (verified_signed hv).choose_spec.choose_spec⟩
+    · simp [hv] at h
 
 /-- **A webhook is acted on only when Stripe signed it.** Whatever the request, every webhook
 command the router issues for it is of a request whose `Stripe-Signature` verifies with the
@@ -101,5 +105,31 @@ theorem router_webhook_signed (config : Config) (req : Request) :
         fun _ => HandlerM.commandsHold_pure _
     · exact HandlerM.commandsHold_pure _
     · exact HandlerM.commandsHold_pure _
+
+/-- **An order's status is what is stored**: the router serves `GET /orders/<order>` by the
+endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in
+`Loopback` on any database, ends in a response, not a store fault, and answers the status of the
+order stored under its id (`StatusBody`), or `404` when there is none. -/
+theorem orderStatus_shows (config : Config) (db : ShopDb) (order : OrderId) :
+    (subRouter config).mountEndpoint (.read "orderStatus" Routes.orderStatus .anon
+        (policy := RoutePolicy.api) fun r => orderStatus r.captures) ∈
+      (router config).endpoints ∧
+    let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router ShopDb ShopError Db.NoCmd)
+      (fun c => nomatch c) db
+    (lb.runProgram (HandlerM.run (orderStatus order))).2 =
+      .ok (match db.orders.get order with
+        | some o => (Said.read o.status).response
+        | none => (Said.refused 404 "no such order").response) := by
+  refine ⟨?_, ?_⟩
+  · unfold router
+    refine SubRouter.mountEndpoint_mem_of _ (List.mem_singleton_self _) ?_
+    simp only [subRouter]
+    exact List.mem_cons_of_mem _ (List.mem_cons_self ..)
+  intro lb
+  have hq : ∀ m, (statusQuery order).runQuery m db = .ok ((db.orders.get order).map (·.status)) :=
+    fun m => by simp [statusQuery, Db.DbM.runQuery_map, Except.map]
+  simp only [lb, orderStatus, HandlerM.run_bind, HandlerM.run_total, Workflow.Of.bind,
+    Loopback.runProgram_query, Loopback.ofSchema]
+  cases h : db.orders.get order <;> simp [hq, h, Except.mapError, Said.order, Workflow.Of.bind]
 
 end Shop.Web

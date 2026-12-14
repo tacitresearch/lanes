@@ -29,7 +29,7 @@ def box : Auth.Box String := ⟨{ name := "lanes-flash" }⟩
 
 /-- The flash cookie, a `SealedCookie` of the notice's text. -/
 def Config.sealed (cfg : Config) : SealedCookie String :=
-  { box, name := cfg.cookie, secure := cfg.secure }
+  { box, name := cfg.cookie, secure := cfg.secure, lifetime := .maxAge cfg.ttl_s }
 
 def cookieName (cfg : Config) : String := cfg.sealed.cookieName
 

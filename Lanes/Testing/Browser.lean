@@ -254,16 +254,19 @@ def Browser.send {α β : Type} (b : Browser) (r : Route α β) (a : α) (q : β
   b.call r.method (r.path.print a) form (r.query.print q) headers
 
 /-- Submits the form of `page` that sends to `route` at `a` (`Html.Page.formFor?`), as a browser
-does: with the hidden fields the form carries, its CSRF token and its method override among them,
-then `fields`; a `GET` form in the query, any other as a `POST`. `none` when the page has no such
-form, so a test of a form the page lost fails. -/
+does: with what the form holds (`Html.Element.formData`: its CSRF token and its method override
+among it), each field of `fields` filled in over the form's fields of its name, so a test can
+type a field in or forge the token. A `GET` form sends them as the query, in place of the
+action's own, and the query `q` with it is not sent; any other form posts them to the route's
+path and query `q`. `none` when the page has no such form, so a test of a form the page lost
+fails. -/
 def Browser.submit {α β : Type} (b : Browser) (page : Option Response) (route : Route α β) (a : α)
     (q : β) (fields : List (String × String) := []) (headers : List (String × String) := []) :
     Async (Option Response) := do
   let some form := (Html.parse (text page)).bind (·.formFor? route a) | return none
-  let sent := form.hiddenFields ++ fields
+  let sent := form.formData.filter (fun (name, _) => !fields.any (·.1 == name)) ++ fields
   if route.method == .get then
-    b.call .get (route.path.print a) (query := route.query.print q ++ sent) (headers := headers)
+    b.call .get (route.path.print a) (query := sent) (headers := headers)
   else b.call .post (route.path.print a) sent (route.query.print q) headers
 
 end Lanes.Testing

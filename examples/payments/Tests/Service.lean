@@ -75,7 +75,7 @@ def witnesses (f : Scenario) : List (Check.Property St) :=
   else [])
   ++ (if f.refusals.isEmpty then [] else
     [.sometimes "a charge is failed by a rejection" fun s =>
-      (State.jobs s).any fun j => j.status == .failed && j.note == "401 "])
+      (State.jobs s).any fun j => j.status == .failed && j.note == "401"])
   ++ (if f.places.length > 1 then
     [.sometimes "an order placed twice under its key is answered placed twice, with one charge job"
       fun s => (s.results.filter (·.2 == .inl 200)).length == 2 && (State.jobs s).length == 1]
@@ -94,7 +94,7 @@ def storeLosing : Scenario :=
   { name := "with a call to the store not answered", service := { storeUnknowns := 1 } }
 
 /-- A charge Stripe rejects. -/
-def refusing : Scenario := { name := "with a rejection", refusals := [.rejected 401 ""] }
+def refusing : Scenario := { name := "with a rejection", refusals := [.rejected 401 none] }
 
 /-- The order placed twice under its key. -/
 def placedTwice : Scenario :=
@@ -108,7 +108,7 @@ def small : List Scenario := [crashing, storeLosing, refusing]
 def large : List Scenario :=
   [ { name := "with a crash, a rejection, and calls to the store and an attempt failed and not answered"
       service := { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 }
-      refusals := [.rejected 401 ""]
+      refusals := [.rejected 401 none]
       states_max := 8_000_000 },
     placedTwice ]
 
@@ -124,7 +124,7 @@ def dst (runs : Nat) : Lanes.Testing.Result :=
   let f : Scenario :=
     { name := "two orders, crashes, rejections, and calls failed and not answered"
       service := { crashes := 2, storeFails := 2, storeUnknowns := 2, callUnknowns := 2 }
-      refusals := [.rejected 401 "", .rejected 429 ""]
+      refusals := [.rejected 401 none, .rejected 429 none]
       statuses := [.succeeded, .requiresPaymentMethod]
       places := [.place "k" ⟨0, by decide⟩ ⟨5, by decide⟩, .place "l" ⟨1, by decide⟩ ⟨7, by decide⟩] }
   let report := Check.dstWithRole (Service.model (app f)) (properties ++ [.sometimes "an order is paid" (State.paid ·)])

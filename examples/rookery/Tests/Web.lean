@@ -11,24 +11,13 @@ open Lanes.Testing (text shows setCookie page)
 open Lanes.Testing.Html (Page Element)
 open Http.Loopback (fetch peek)
 
-/-- Ann's session cookie and form token, of the seeded session 7. -/
-def annCookie : Option String := some (cookieOf ann 7)
-def annCsrf : String := csrfOf ann 7
-
-/-- A form of ann's, posted under her session. -/
-def asAnn (route : Route Unit) (fields : List (String × String)) (arrived_ms : Nat := 0) :
-    Http.Request :=
-  formPost route (fields ++ [("csrf", annCsrf)]) annCookie (arrived_ms := arrived_ms)
-
 /-- The flash cookie a response sets. -/
 def flashOf (r : Http.Response) : Option String := setCookie (some r) settings.flash.cookie
 
 /-- A page of `route` as ann's browser asks it, with the flash cookie `flash` when given. -/
 def annPage {α β : Type} (route : Route α β) (a : α) (b : β) (flash : Option String := none)
     (arrived_ms : Nat := 0) : Http.Request :=
-  let cookies := (settings.session.cookieName, cookieOf ann 7) ::
-    (flash.map fun f => (settings.flash.cookie, f)).toList
-  { route.request a b [("origin", origin), ("cookie", Http.cookieHeader cookies)] with arrived_ms }
+  { route.request a b (("origin", origin) :: cookies annCookie flash) with arrived_ms }
 
 /-- The page's notice. -/
 def noticeOf (p : Page) : Option String := (p.byId noticeId).map (·.text)
@@ -41,6 +30,7 @@ def bodies (p : Page) : List String :=
   (p.elements "article").filterMap fun a =>
     ((Lanes.Testing.Html.Node.elementsAll a.children).find? (·.tag == "p")).map (·.text)
 
+/-- Each seeded database commits what it is meant to, and the hashes are Argon2id's. -/
 def fixtures : List (String × Bool) :=
   let signedUp (db : RookeryDb) (n : Name) (hash : PasswordHash) (kind : Kind) :=
     match seed? (signUpTxn config n hash kind) db with
@@ -50,13 +40,15 @@ def fixtures : List (String × Bool) :=
       signedUp RookeryDb.empty ann stored .person
         && signedUp RookeryDb.empty ann storedOther .person
         && signedUp seededDb bob stored .bot
-        && (seededDb.sessions.get 7).any (·.user == ann.val)
-        && (match seed? (newTokenTxn config 1000 bob 8) (seed (Auth.Rows.Sessions.create
-              (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000) (seed (signUpTxn config bob stored .bot) seededDb)) with
-          | .ok (.open (.made 1), db) => (db.members.get bob).any (·.token == some 1)
+        && (seededDb.sessions.get 7).any (fun r => r.user == ann.val && r.started_s == 1000)
+        && (withBob.members.get bob).any (·.kind == .bot)
+        && (withBobSession.sessions.get 8).any (·.user == bob.val)
+        && (match seed? (newTokenTxn config 1000 bob ⟨8⟩) withBobSession with
+          | .ok (.open (.made ⟨1⟩), db) => (db.members.get bob).any (·.token == some ⟨1⟩)
           | _ => false)
         && (settings.password.hash salt salt_size "longenough").isSome) ]
 
+/-- The pinned migrations make the schema the application declares. -/
 def migrations : List (String × Bool) :=
   [ ("migrations: they declare RookeryDb.schema, on PostgreSQL and SQLite",
       Lanes.Testing.migrationsDeclare Rookery.migrations RookeryDb.schema) ]
@@ -139,8 +131,7 @@ def expiry : List (String × Bool) :=
 def signUpToApi : List (String × Bool) :=
   (mkLoopback RookeryDb.empty (now_ms := 2000 * 1000)).session do
     let up ← fetch (formPost Routes.signUp [("name", "bob"), ("password", "bob password"), ("bot", "yes")])
-    let loginPage ← fetch (request Routes.login () () (headers := [("cookie",
-      Http.cookieHeader [(settings.flash.cookie, (flashOf up).getD "")])]))
+    let loginPage ← fetch (request Routes.login () () (headers := cookies none (flashOf up)))
     let short ← fetch (formPost Routes.signUp [("name", "cyd"), ("password", "short")])
     let taken ← fetch (formPost Routes.signUp [("name", "bob"), ("password", "bob password")])
     let loggedIn ← fetch (formPost Routes.logIn [("name", "bob"), ("password", "bob password")])
@@ -148,10 +139,9 @@ def signUpToApi : List (String × Bool) :=
     let home ← fetch (request Routes.home () none bobCookie)
     let csrf := (formField home Routes.token "csrf").getD ""
     let made ← fetch (formPost Routes.token [("csrf", csrf)] bobCookie)
-    let shown ← fetch { request Routes.home () none with headers := [("origin", origin), ("cookie",
-      Http.cookieHeader [(settings.session.cookieName, bobCookie.getD ""),
-        (settings.flash.cookie, (flashOf made).getD "")])] }
-    let token := ((Lanes.Testing.between (some shown) "Authorization: Bearer " "<").getD "")
+    let shown ← fetch (request Routes.home () none (headers := cookies bobCookie (flashOf made)))
+    let token := (((Lanes.Testing.Html.parse (text shown)).bind (·.byId noticeId)).bind fun n =>
+      (n.text.dropPrefix? "Authorization: Bearer ").map (·.toString)).getD ""
     let p1 ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
     let retry ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"first", rfl⟩))
     let reused ← fetch (apiCall Routes.post () () token (postBody (seqOf 1) ⟨"diff", rfl⟩))
@@ -195,11 +185,11 @@ def signUpToApi : List (String × Bool) :=
 def personToken : List (String × Bool) :=
   let (lb, made) := (mkLoopback seededDb).send (asAnn Routes.token [])
   let annHome := ((mkLoopback seededDb).send (request Routes.home () none annCookie)).2
-  let bobDb := seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000)
-    (seed (signUpTxn config bob stored .bot) seededDb)
-  let bobHome := ((mkLoopback bobDb).send (request Routes.home () none (some (cookieOf bob 8 (kind := .bot))))).2
-  [ ("loopback: a person's account is refused a token (422), and no token is stored",
-      made.status == 422 && (lb.db.members.get ann).any (·.token == none)),
+  let bobHome := ((mkLoopback withBobSession).send
+    (request Routes.home () none (some (cookieOf bob 8 (kind := .bot))))).2
+  [ ("loopback: a person's account is refused a token (422) on its home page, why its notice, and no token is stored",
+      made.status == 422 && (lb.db.members.get ann).any (·.token == none)
+        && page made fun p => noticeOf p == some "Only a bot's account takes an API token."),
     ("loopback: the home page offers a token to a bot's account and not to a person's",
       (page annHome fun p => (p.byId timelineId).isSome && (p.formFor? Routes.token ()).isNone)
         && page bobHome fun p => (p.byId timelineId).isSome && (p.formFor? Routes.token ()).isSome) ]
@@ -207,10 +197,8 @@ def personToken : List (String × Bool) :=
 /-- What is refused before the database: a forged or replaced credential, a cross-origin form, a
 form token of another session, a body that is not JSON, a wrong method. -/
 def refusals : List (String × Bool) :=
-  let lb := mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)
-  let bobSession := seed (Auth.Rows.Sessions.create (E := RookeryError) RookeryDb.sessionsRef 8 bob.val 1000)
-    (seed (signUpTxn config bob stored .bot) seededDb)
-  let lbBot := mkLoopback (seed (newTokenTxn config 1000 bob 8) bobSession)
+  let lb := mkLoopback withBob
+  let lbBot := mkLoopback (seed (newTokenTxn config 1000 bob ⟨8⟩) withBobSession)
   let forged := String.ofList ((cookieOf ann 7).toList.set 0 (if (cookieOf ann 7).front == 'a' then 'b' else 'a'))
   let (lbForged, forgedResp) := lb.send (formPost Routes.post [("body", "hello"), ("csrf", annCsrf)] (some forged))
   let (lbBadCsrf, badCsrf) := lb.send (formPost Routes.post [("body", "hello"), ("csrf", csrfOf ann 8)] annCookie)
@@ -248,7 +236,7 @@ its button is, with why as the page's notice. -/
 def followLimit : List (String × Bool) :=
   let followees := (List.range maxFollowed).filterMap fun i => (Name.parse s!"m{i}").toOption
   let full := seed (followees.forM fun n => RookeryDb.followsRef.insert_ { follower := ann, followee := n })
-    (seed (signUpTxn config bob stored .bot) seededDb)
+    withBob
   let (_, refused) := (mkLoopback full).send (asAnn Routes.follow [("name", "bob")])
   [ ("loopback: a follow past the limit is refused (422) on the profile it was asked from, why its notice",
       followees.length == maxFollowed && refused.status == 422 && page refused fun p =>
@@ -260,7 +248,7 @@ to that profile with its notice. -/
 def profiles : List (String × Bool) :=
   let zed : Name := ⟨"zed", rfl⟩
   let badPath : List String := ["u", "Not-A-Name"]
-  (mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)).session do
+  (mkLoopback withBob).session do
     let before ← fetch (annPage Routes.profile bob none)
     let followed ← fetch (asAnn Routes.follow [("name", "bob")])
     let after ← fetch (annPage Routes.profile bob none (flashOf followed))
@@ -294,7 +282,7 @@ def profiles : List (String × Bool) :=
 
 /-- A session logged out is logged out on every route, its cookie kept or not. -/
 def loggingOut : List (String × Bool) :=
-  let lb := mkLoopback (seed (signUpTxn config bob stored .bot) seededDb)
+  let lb := mkLoopback withBob
   let formToken (p : Page) (route : Route Unit) := (p.formFor? route ()).bind (·.field? "csrf")
   lb.session do
     let loginIn ← fetch (annPage Routes.login () ())
@@ -313,6 +301,9 @@ def loggingOut : List (String × Bool) :=
       ("loopback: the log-in page gives a member's forms their session's token",
         page loginIn fun p => formToken p Routes.logIn == some annCsrf),
       ("loopback: logging out closes the session (303)", out.status == 303 && db.sessions.get 7 == none),
+      ("loopback: the live timeline's query answers no session once its session is logged out",
+        (watchTimelineQuery config 1000 ann ⟨7⟩).runQuery {} seededDb matches .ok (.open _)
+          && (watchTimelineQuery config 1000 ann ⟨7⟩).runQuery {} db matches .ok .noSession),
       ("loopback: after log-out the kept cookie's profile has no Follow and no form token",
         page profileOut fun p => (p.formFor? Routes.follow ()).isNone && !shows profileOut annCsrf),
       ("loopback: after log-out the log-in page has no Log out", page loginOut fun p => (p.formFor? Routes.logOut ()).isNone),
@@ -348,8 +339,124 @@ def passwords : List (String × Bool) :=
     ("argon2id: the check hashes a right password again at the deployment's cost",
       check settings salt salt_size "longenough" (some storedOther) == .right storedOther (some stored)) ]
 
+/-- A request from the IPv4 address `10.0.0.<octet>`. -/
+def fromAddr (octet : Fin 256) (r : Http.Request) : Http.Request :=
+  { r with peerAddr := some (.v4 ⟨0x0a000000 + octet.val, by omega⟩) }
+
+/-- A log-in as `name` with `password`, from `10.0.0.<octet>` (none given: no address), at `ms`. -/
+def logInFrom (octet? : Option (Fin 256)) (password : String) (ms : Nat := 1500 * 1000)
+    (name := "ann") : Http.Request :=
+  let r := formPost Routes.logIn [("name", name), ("password", password)] (arrived_ms := ms)
+  (octet?.map (fromAddr · r)).getD r
+
+/-- Failed log-ins lock out the visitor that made them, by its address, until its window of
+`lockout_s` ends, and no one else: a visitor guessing at a member's password does not lock the
+member out, and a right password of its own resets nothing. -/
+def lockout : List (String × Bool) :=
+  let at_ms : Nat := 1500 * 1000
+  let windowEnd := at_ms + config.lockout_s * 1000
+  (mkLoopback withBob).session do
+    let wrong ← fetch (logInFrom (some 1) "not it at all")
+    let noAccount ← fetch (logInFrom (some 1) "longenough" (name := "zed"))
+    let locked ← fetch (logInFrom (some 1) "longenough")
+    let other ← fetch (logInFrom (some 2) "longenough")
+    let held ← fetch (logInFrom (some 1) "longenough" (windowEnd - 1000))
+    let lifted ← fetch (logInFrom (some 1) "longenough" windowEnd)
+    -- Between guesses at ann's password, a log-in to an account of the guesser's own.
+    let guess ← fetch (logInFrom (some 3) "not it at all")
+    let own ← fetch (logInFrom (some 3) "longenough" (name := "bob"))
+    let again ← fetch (logInFrom (some 3) "not it either")
+    let afterOwn ← fetch (logInFrom (some 3) "longenough")
+    -- With no address known, the name is counted: two failures at bob's lock out no one else.
+    let noAddr₁ ← fetch (logInFrom none "wrong" (name := "bob"))
+    let noAddr₂ ← fetch (logInFrom none "wrong" (name := "bob"))
+    let noAddrBob ← fetch (logInFrom none "longenough" (name := "bob"))
+    let noAddrAnn ← fetch (logInFrom none "longenough")
+    return [
+      ("loopback: a wrong password, and a name with no account, each count against the visitor",
+        wrong.status == 422 && noAccount.status == 422),
+      ("loopback: at maxFailures the visitor is locked out (429), its right password refused, why beside the name",
+        locked.status == 429 && page locked fun p =>
+          errorOf p Routes.logIn == some "Too many failed log-ins. Try again later."),
+      ("loopback: another visitor logs the same member in while the first is locked out (303)",
+        other.status == 303),
+      ("loopback: the lock holds one second before its window ends, and lifts at its end",
+        held.status == 429 && lifted.status == 303),
+      ("loopback: a log-in to the guesser's own account between guesses resets nothing: the next is locked out (429)",
+        guess.status == 422 && own.status == 303 && again.status == 422 && afterOwn.status == 429),
+      ("loopback: with no address known, failures count against the name logged in as, and lock out no other",
+        noAddr₁.status == 422 && noAddr₂.status == 422 && noAddrBob.status == 429
+          && noAddrAnn.status == 303) ]
+
+/-- The failures table holds at most `maxVisitors` visitors: one more with no row is refused before
+its password is used (`503`), one it holds is counted as before, and the prune of windows run out
+makes room. -/
+def visitorCap : List (String × Bool) :=
+  let two : Web.Settings := { settings with config := { config with maxVisitors := 2 } }
+  let at_ms : Nat := 1500 * 1000
+  let windowEnd := at_ms + config.lockout_s * 1000
+  let lb := mkLoopback seededDb (s := two)
+  lb.session do
+    let first ← fetch (logInFrom (some 1) "wrong")
+    let atBound ← fetch (logInFrom (some 2) "wrong")
+    let held ← peek (·.db.failures.size)
+    let pastBound ← fetch (logInFrom (some 3) "longenough")
+    let known ← fetch (logInFrom (some 1) "longenough")
+    let size ← peek (·.db.failures.size)
+    let prune (lb : Loopback RookeryDb RookeryError Cmd) :=
+      { lb with db := seed (pruneFailures (Int64.ofNat (windowEnd - config.lockout_s * 1000 + 1000))) lb.db
+                now_ms := windowEnd }
+    let pruned ← peek fun lb => (prune lb).db
+    let afterPrune ← peek fun lb => ((prune lb).send (logInFrom (some 3) "longenough" windowEnd)).2
+    return [
+      ("loopback: the failures table takes visitors up to maxVisitors", first.status == 422
+        && atBound.status == 422 && held == 2),
+      ("loopback: one visitor past maxVisitors is refused (503), its right password unused, why as the notice",
+        pastBound.status == 503 && page pastBound fun p =>
+          noticeOf p == some "Too many log-ins are failing just now. Try again later."),
+      ("loopback: a visitor the full table holds logs in, and the table holds no more",
+        known.status == 303 && size == 2),
+      ("loopback: the prune of windows run out empties the table, and the visitor past it logs in",
+        pruned.failures.size == 0 && afterPrune.status == 303) ]
+
+/-- A visitor is its IPv4 address, or its IPv6 address's `/64`; an IPv4-mapped address is its
+IPv4 address. -/
+def visitors : List (String × Bool) :=
+  let v6 (n : Nat) (h : n < 2 ^ 128 := by decide) := Visitor.ofAddr (.v6 ⟨n, h⟩)
+  [ ("visitor: two addresses of one IPv6 /64 are one visitor, and of two are two",
+      (v6 (0x20010db8000000000000000000000001)).key == (v6 0x20010db800000000ffffffffffffffff).key
+        && (v6 0x20010db8000000000000000000000001).key != (v6 0x20010db8000000010000000000000001).key
+        && (v6 0x20010db8000000000000000000000001).key == "2001:db8::/64"),
+    ("visitor: an IPv4-mapped IPv6 address is its IPv4 address",
+      (v6 0x00000000000000000000ffff0a000001).key == (Visitor.ofAddr (.v4 ⟨0x0a000001, by decide⟩)).key
+        && (v6 0x00000000000000000000ffff0a000001).key == "10.0.0.1") ]
+
+/-- No cache keeps a page, a profile to no one and one no account has included. -/
+def caching : List (String × Bool) :=
+  let lb := mkLoopback withBob
+  let anonymous := (lb.send (request Routes.profile bob none)).2
+  let missing := (lb.send (request Routes.profile ⟨"zed", rfl⟩ none)).2
+  [ ("loopback: a profile asked by no one, and one no account has (404), are kept by no cache",
+      anonymous.status == 200 && anonymous.header? "cache-control" == some "no-store"
+        && missing.status == 404 && missing.header? "cache-control" == some "no-store") ]
+
+/-- The sessions `ann` holds after three log-ins at seconds 1, 2 and 3, under ids 1, 2 and 3, with
+`maxSessions := 2`. -/
+def afterThree : TableMap Int64 Auth.Rows.SessionRow :=
+  let two : Config := { config with maxSessions := 2 }
+  ([1, 2, 3].foldl (fun db (k : Nat) =>
+    seed (openSessionTxn two (Int64.ofNat k) ann) db (firstId := k))
+    (seed (signUpTxn two ann stored .person))).sessions
+
+/-- A log-in past `maxSessions` closes the oldest session. -/
+def sessionLimit : List (String × Bool) :=
+  [ ("rookery: a log-in past maxSessions closes the oldest session and keeps the newer ones",
+      (afterThree.get 1).isNone && (afterThree.get 2).isSome && (afterThree.get 3).isSome) ]
+
+/-- The router's tests in `Loopback`, and the pure checks beside them. -/
 def tests : List (String × Bool) :=
   fixtures ++ migrations ++ posting ++ olderPages ++ expiry ++ signUpToApi ++ personToken
-    ++ refusals ++ profiles ++ loggingOut ++ passwords
+    ++ refusals ++ profiles ++ loggingOut ++ passwords ++ lockout ++ visitorCap ++ visitors
+    ++ caching ++ sessionLimit
 
 end Rookery.Check.RouterTests

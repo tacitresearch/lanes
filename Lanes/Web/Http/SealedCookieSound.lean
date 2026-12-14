@@ -55,13 +55,13 @@ theorem read_make_expired (keys keys' : Auth.Keys) {at_s ttl_s now_s : Nat}
   exact c.box.unbox?_box_expired keys keys' h ht
 
 omit [FromJson α] in
-/-- The cookie `make` builds is `HttpOnly` and `SameSite=Lax`, held by a browser for the `ttl_s`
-seconds it was made for, `Secure` exactly when `c.secure`, and, over HTTPS, `__Host-` with `Path=/` and no `Domain`, so a browser
-keeps it only from the site itself. -/
+/-- The cookie `make` builds is `HttpOnly` and `SameSite=Lax`, held for the cookie's lifetime,
+`Secure` exactly when `c.secure`, and, over HTTPS, `__Host-` with `Path=/` and no `Domain`, so a
+browser keeps it only from the site itself. -/
 theorem make_attributes {keys : Auth.Keys} {at_s ttl_s : Nat} {a : α} {scope : String} {ck : Cookie}
     (h : c.make keys at_s ttl_s a scope = some ck) :
-    ck.httpOnly = true ∧ ck.sameSite = .lax ∧ ck.maxAge_s = some ttl_s ∧ ck.secure = c.secure ∧
-      ck.path = "/" ∧ ck.domain = none ∧
+    ck.httpOnly = true ∧ ck.sameSite = .lax ∧ ck.maxAge_s = c.lifetime.maxAge_s ∧
+      ck.secure = c.secure ∧ ck.path = "/" ∧ ck.domain = none ∧
       (c.secure = true → ck.name = "__Host-" ++ c.name) := by
   simp only [make, Option.map_eq_some_iff] at h
   obtain ⟨t, -, rfl⟩ := h
@@ -69,7 +69,11 @@ theorem make_attributes {keys : Auth.Keys} {at_s ttl_s : Nat} {a : α} {scope : 
   simp [withValue, cookieName, hostCookie, hs]
 
 omit [ToJson α] [FromJson α] in
-/-- The cookie that clears it is under the cookie's own name, empty, and expired at once. -/
-theorem clear_eq : c.clear = { c.withValue "" 0 with maxAge_s := some 0 } := rfl
+/-- **The cookie that clears it is the one a browser holds, expired**: the cookie's own name, `Path=/`,
+no `Domain`, `Secure` as it is, empty, and `Max-Age=0`, so a browser drops the cookie it set. -/
+theorem clear_attributes :
+    c.clear.name = c.cookieName ∧ c.clear.path = "/" ∧ c.clear.domain = none ∧
+      c.clear.secure = c.secure ∧ c.clear.value = "" ∧ c.clear.maxAge_s = some 0 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Lanes.Http.SealedCookie
