@@ -1,4 +1,4 @@
-import Lanes
+import Site.Web.Posts
 
 /-!
 # The site on the web
@@ -56,53 +56,9 @@ def prefsTtl_s : Nat := 30 * 24 * 3600
 def readPrefs (s : Settings) (now_s : Nat) (req : Http.Request) : SessionPrefs :=
   (s.prefs.read s.keys now_s req).getD {}
 
-/-- `resp` with the cookie of `prefs`, or a refusal if their token would pass `Auth.box_max`
-bytes, which no `SessionPrefs` comes near. -/
-def writePrefsCookie (s : Settings) (now_s : Nat) (prefs : SessionPrefs) (resp : Http.Response) :
-    Http.Response :=
-  match s.prefs.make s.keys now_s prefsTtl_s prefs with
-  | some cookie => resp.setCookie cookie
-  | none => .text "preferences too large\n" 500
-
 /-- The pages' stylesheet, `assets/style.css`, served from the router. -/
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
-
-/-- A post of the blog. -/
-structure Post where
-  slug : Http.Slug
-  title : String
-  /-- The date as the page prints it. -/
-  dateText : String
-  summary : String
-  paragraphs : List String
-
-/-- Every post, newest first. -/
-def posts : List Post :=
-  [ { slug := ⟨"lorem-ipsum", by decide⟩
-      title := "Lorem ipsum dolor sit amet"
-      dateText := "12 March 2026"
-      summary := "Consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
-      paragraphs :=
-        [ "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.",
-          "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.",
-          "Curabitur pretium tincidunt lacus. Nulla gravida orci a odio. Nullam varius, turpis et commodo pharetra, est eros bibendum elit, nec luctus magna felis sollicitudin mauris." ] },
-    { slug := ⟨"sed-ut-perspiciatis", by decide⟩
-      title := "Sed ut perspiciatis unde omnis"
-      dateText := "27 February 2026"
-      summary := "Iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam."
-      paragraphs :=
-        [ "Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi architecto beatae vitae dicta sunt explicabo.",
-          "Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt.",
-          "Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius modi tempora incidunt ut labore et dolore magnam aliquam quaerat voluptatem." ] },
-    { slug := ⟨"at-vero-eos", by decide⟩
-      title := "At vero eos et accusamus"
-      dateText := "9 January 2026"
-      summary := "Et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti."
-      paragraphs :=
-        [ "At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident.",
-          "Similique sunt in culpa qui officia deserunt mollitia animi, id est laborum et dolorum fuga. Et harum quidem rerum facilis est et expedita distinctio.",
-          "Nam libero tempore, cum soluta nobis est eligendi optio cumque nihil impedit quo minus id quod maxime placeat facere possimus, omnis voluptas assumenda est, omnis dolor repellendus." ] } ]
 
 namespace Routes
 
@@ -131,12 +87,21 @@ def Here.link : Here → String
   | .about => Routes.about.link ()
   | .post slug => Routes.post.link slug
 
-/-- The page whose path `link` is, matched by the routes; none for a path no page has. -/
+/-- The path of the page as segments, printed by its route: where the export writes it. -/
+def Here.path : Here → List String
+  | .home => Routes.home.path.print ()
+  | .about => Routes.about.path.print ()
+  | .post slug => Routes.post.path.print slug
+
+/-- The page whose link `link` is, read as a request's target is (`Request.target?`) and matched by
+the routes; none for a link that is not a path or names no page. -/
 def Here.ofLink? (link : String) : Option Here :=
-  let segs := (link.splitOn "/").filter (· != "")
-  ((Routes.home.matchPath? segs).map fun () => Here.home)
-    <|> ((Routes.about.matchPath? segs).map fun () => Here.about)
-    <|> ((Routes.post.matchPath? segs).map Here.post)
+  match Http.Request.target? link.toList with
+  | .ok (segs, []) =>
+    ((Routes.home.matchPath? segs).map fun () => Here.home)
+      <|> ((Routes.about.matchPath? segs).map fun () => Here.about)
+      <|> ((Routes.post.matchPath? segs).map Here.post)
+  | _ => none
 
 /-- Send the browser to the page (`303`), by its typed route. -/
 def Here.redirect (request : Http.Request) : Here → Http.Response
@@ -255,15 +220,19 @@ def pages (host : Host) (prefsOf : Nat → Http.Request → SessionPrefs) :
   .read "post" Routes.post .anon fun r =>
     return (Here.post r.captures).response (prefsOf r.arrived_s r.request) host ]
 
-/-- The form's page to return to (`back`); a form that names no page returns home. -/
-def backForm : Form.Parser Here := Form.parseOption "back" Here.ofLink? "names no page"
+/-- The page a theme form returns to, its field `back`: home when the field names no page, since
+the form has no other field to show an error beside. -/
+def backOf (request : Http.Request) : Here :=
+  (Here.ofLink? ((Form.Data.ofRequest request).value "back")).getD .home
 
 /-- Switch the reader's cookie to the other theme and send them back to the page the form is on
-(`303`). -/
+(`303`). A cookie that would not fit is not set, so the theme stays as it was. -/
 def theme (s : Settings) (now_s : Nat) (request : Http.Request) : Http.Response :=
   let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }
-  let back := (Form.run backForm request).toOption.getD .home
-  writePrefsCookie s now_s next (back.redirect request)
+  let back := (backOf request).redirect request
+  match s.prefs.make s.keys now_s prefsTtl_s next with
+  | some cookie => back.setCookie cookie
+  | none => back
 
 /-- The pages, the theme form's route and the stylesheet, each write checked against `s.origin`. -/
 def subRouter (s : Settings) : Http.SubRouter Unit Empty Db.NoCmd where
@@ -290,7 +259,7 @@ static hosts serve for a path they do not have. -/
 def notFoundSlug : Http.Slug := ⟨"not-found", by decide⟩
 
 /-- A file the export writes: the path `exportRouter` serves it at, and the status it answers
-there. -/
+there. A static host is asked only `GET`, so the path is the request. -/
 structure ExportTarget where
   file : List String
   path : List String
@@ -299,9 +268,7 @@ structure ExportTarget where
 /-- What the export writes: each page of `Here.all` as `index.html` in its directory, which
 static hosts serve for the directory, the stylesheet, and `404.html`. -/
 def exportTargets : List ExportTarget :=
-  Here.all.map (fun here =>
-      let path := (here.link.splitOn "/").filter (· != "")
-      { file := path ++ ["index.html"], path, status := 200 })
+  Here.all.map (fun here => { file := here.path ++ ["index.html"], path := here.path, status := 200 })
     ++ [{ file := stylesheet.path, path := stylesheet.path, status := 200 },
         { file := ["404.html"], path := Routes.post.path.print notFoundSlug, status := 404 }]
 

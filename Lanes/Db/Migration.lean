@@ -369,7 +369,10 @@ for PostgreSQL SQL, SQLite SQL, and Lean proofs/in-memory runs. -/
 def ofOps (name : String) (ops : List MigrationOp) (before : Schema := []) : Migration :=
   { name, before, ops }
 
-/-- Build a Day-1 migration creating every table in `schema` (followed by any `extraOps`). -/
+/-- A migration creating every table in `schema` as it is now (followed by any `extraOps`): for
+comparing against the schema, such as a scratch database's tables. It follows `schema`, so a
+migration that is applied is never written with it: one that ran may not change, and this one
+would whenever the schema does. Pin the Day-1 tables with `ofOps` instead (`docs/SCHEMA.md`). -/
 def ofSchema (name : String) (schema : Schema) (extraOps : List MigrationOp := []) : Migration :=
   { name, ops := schema.map .createTable ++ extraOps }
 

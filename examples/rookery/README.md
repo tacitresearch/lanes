@@ -13,7 +13,7 @@ lake build --wfail                                     # library, proofs, tests,
 lake test                                              # DbM model checks, Find.Db, loopback, Memory & SQLite
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test  # plus live HTTP on PostgreSQL 16
 lake exe rookery --memory 8080                         # in-memory quick start
-cp .env.example .env    # then uncomment ROOKERY_KEY and ROOKERY_PEPPER, set each to `openssl rand -base64 32`, and keep both
+cp .env.example .env    # then uncomment ROOKERY_KEY and ROOKERY_PEPPER, set each to `openssl rand -hex 32`, and keep both
 DATABASE_URL=sqlite:rookery.db lake exe rookery 8080
 PGHOST=... PGUSER=... PGDATABASE=... lake exe rookery 8080
 ```

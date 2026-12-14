@@ -8,12 +8,14 @@ run it in memory, on SQLite and on PostgreSQL.
 ```bash
 # The proofs, the router, the server on each store, and the model check:
 lake test
-# Serve http://localhost:8080 in memory: the count ends with the process.
+# Serve http://127.0.0.1:8080 in memory: the count ends with the process.
 lake exe counter --memory 8080
 # Serve it on SQLite: the count is kept in a file.
 DATABASE_URL=sqlite:counter.db lake exe counter 8080
 ```
 
+Open it at `http://127.0.0.1:8080`, the origin it prints: it refuses a write from any other origin,
+`http://localhost:8080` among them, unless `LANES_ORIGIN` names that one.
 `lake exe lanes dev` serves it in memory and builds and serves it again when a file changes.
 `AGENTS.md` lists the rest of the commands, PostgreSQL among them.
 

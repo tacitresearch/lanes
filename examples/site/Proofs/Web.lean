@@ -2,8 +2,8 @@ import Lanes.Proofs
 import Site.Web
 
 /-! The theorems of the site's routers and pages: what any request to `Web.router` is answered,
-whatever its route, and the page that shows the preference an encrypted cookie carries
-(`Auth.Box.unbox?_box`). -/
+whatever its route, the page that shows the preference an encrypted cookie carries
+(`SealedCookie.read_make`), and the theme form that switches it. -/
 
 namespace Site.Web
 
@@ -30,7 +30,7 @@ theorem router_enforces_csrf (s : Settings) (req : Request)
   subst hsub
   rw [Router.normalizeReq_strict (router s) req] at hm ⊢
   exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
+    (by simp [subRouter, AuthScheme.checkCsrf, AuthScheme.extract, defaultCheckCsrf, hbad]))
 
 /-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
 request whose path some route serves, but by none of the request's method, is answered `405` at
@@ -47,70 +47,44 @@ theorem router_405_on_wrong_method (s : Settings) (req : Request)
 /-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
 `prefs`. -/
 theorem readPrefs_sealed (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
-    {cookie : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some cookie)
-    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some cookie.value) :
+    {c : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some c)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some c.value) :
     readPrefs s now_s req = prefs := by
   simp only [readPrefs, s.prefs.read_make hlive hmake hcookie, Option.getD_some]
 
-/-- Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200`
-and renders `HomePage` for those preferences. -/
-theorem home_renders (s : Settings) (req : Request) (prefs : SessionPrefs)
-    (hm : req.method = .get) (hp : req.path = []) (hq : req.query = []) (ha : req.arrived_ms = 0)
-    {cookie : Cookie}
-    (hmake : s.prefs.make s.keys ((Loopback.ofUnit (router s)).now_ms / 1000) prefsTtl_s prefs =
-      some cookie)
-    (hcookie :
-      let lb := Loopback.ofUnit (router s)
-      (Router.prepareRequest { req with arrived_ms := lb.now_ms }).cookie? s.prefs.cookieName =
-        some cookie.value) :
-    let lb := Loopback.ofUnit (router s)
-    (lb.send req).2.status = 200 ∧
-      (lb.send req).2.body = (HomePage prefs .server).document.toUTF8 := by
-  dsimp only at hcookie ⊢
-  let lb := Loopback.ofUnit (router s)
-  let base : Request := { req with arrived_ms := lb.now_ms }
-  have hbase :
-      { req with arrived_ms := if req.arrived_ms == 0 then lb.now_ms else req.arrived_ms } = base := by
-    simp [ha, base]
-  have hget := Router.prepareRequest_get base hm
-  unfold Loopback.send
-  rw [show lb.router.subRoutersDistinct = true from
-    Router.subRoutersDistinct_of_routesDisjoint (router_routesDisjoint s)]
-  dsimp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  rw [hbase]
-  have hrate : (Loopback.ofUnit (C := Empty) (A := Empty) (router s)).router.rateLimit = none := rfl
-  simp only [hrate, Router.prepareRequest_lowercaseHeaders]
-  generalize Router.prepareRequest base = req' at hget hcookie ⊢
-  rcases req' with ⟨m, p, q, hdrs, body, arr, peer, mp⟩
-  dsimp only [base] at hget
-  rw [hp, hq] at hget
-  rcases hget with ⟨rfl, rfl, rfl, rfl⟩
-  let req₀ : Request :=
-    { method := .get, path := [], query := [], headers := hdrs, body, arrived_ms := lb.now_ms,
-      peerAddr := peer, parsedMultipart := mp }
-  have hread : readPrefs s (lb.now_ms / 1000) req₀ = prefs :=
-    readPrefs_sealed s hmake (Nat.lt_add_of_pos_right (by decide)) hcookie
-  have heff :
-      (lb.execProgram ((lb.router.route req₀).program)).2 =
-        finalizeResponse ({ origin := some s.origin } : AuthScheme Unit Unit Empty)
-          {}
-          (({ origin := some s.origin } : AuthScheme Unit Unit Empty).context {} req₀ ())
-          (.html (HomePage prefs .server).document) := by
-    rw [← hread]
+/-- **The home page is in the theme the reader's cookie carries**: the router mounts the home
+endpoint that answers each request with its page in the preferences `readPrefs` reads from it,
+and to a request with a cookie the site sealed for `prefs`, not yet expired, that page is the home
+page rendered for `prefs`, answered `200`. -/
+theorem home_shows (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
+    {c : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some c)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some c.value) :
+    (subRouter s).mountEndpoint (.read "home" Routes.home .anon fun r =>
+        return Here.home.response (readPrefs s r.arrived_s r.request) .server) ∈
+      (router s).endpoints ∧
+    Here.home.response (readPrefs s now_s req) .server = .html (HomePage prefs .server).document := by
+  refine ⟨?_, ?_⟩
+  · unfold router
+    refine SubRouter.mountEndpoint_mem_of _ (List.mem_singleton_self _) ?_
+    simp only [subRouter, pages]
+    exact List.mem_cons_self ..
+  · rw [readPrefs_sealed s hmake hlive hcookie]
     rfl
-  change (lb.execProgram ((lb.router.route req₀).program)).2.status = 200 ∧
-    (lb.execProgram ((lb.router.route req₀).program)).2.body = (HomePage prefs .server).document.toUTF8
-  rw [heff]
-  exact finalizeResponse_status_body _ _ _ _
 
 /-- **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for
-`prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back
-to the page its form names. -/
+`prefs`, not yet expired, and a token for the other theme that fits a cookie (`hnext`), the handler
+answers the redirect back to the page its form names with a cookie of the site's name, which a
+later request carrying it, before it expires, reads as the other theme. -/
 theorem theme_toggles (s : Settings) {now_s at_s : Nat} {req : Request} {prefs : SessionPrefs}
-    {cookie : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some cookie)
-    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some cookie.value) :
-    theme s now_s req = writePrefsCookie s now_s { theme := prefs.theme.toggle }
-      (((Form.run backForm req).toOption.getD .home).redirect req) := by
-  simp only [theme, readPrefs_sealed s hmake hlive hcookie]
+    {c next : Cookie} (hmake : s.prefs.make s.keys at_s prefsTtl_s prefs = some c)
+    (hlive : now_s < at_s + prefsTtl_s) (hcookie : req.cookie? s.prefs.cookieName = some c.value)
+    (hnext : s.prefs.make s.keys now_s prefsTtl_s { theme := prefs.theme.toggle } = some next) :
+    theme s now_s req = ((backOf req).redirect req).setCookie next ∧
+      next.name = s.prefs.cookieName ∧
+      ∀ later (req' : Request), later < now_s + prefsTtl_s → req'.cookie? next.name = some next.value →
+        readPrefs s later req' = { theme := prefs.theme.toggle } := by
+  have hname := (s.prefs.make_eq_some hnext).1
+  refine ⟨by simp only [theme, readPrefs_sealed s hmake hlive hcookie, hnext], hname,
+    fun later req' hlater h => readPrefs_sealed s hnext hlater (hname ▸ h)⟩
 
 end Site.Web

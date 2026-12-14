@@ -15,13 +15,14 @@ lake exe site --env-example > .env.example
 Run `lake build --wfail && lake test && lake exe lanes lint && lake exe lanesReach --app .` before
 finishing.
 
-The site has no database: its posts are values in `Site/Web.lean` (`posts`), and it serves on
+The site has no database: its posts are values in `Site/Web/Posts.lean` (`posts`), and it serves on
 `Db.Choice.none`, with no `--memory` and no `DATABASE_URL`. Each file has one place: settings in
-`Site/Config.lean`, routes, views and handlers in `Site/Web.lean`, the `App.Config` it is served
-with and the export in `Site/Serve.lean`, theorems in `Proofs/`, and checks in `Tests/`.
+`Site/Config.lean`, the posts in `Site/Web/Posts.lean`, routes, views and handlers in
+`Site/Web.lean`, the `App.Config` it is served with and the export in `Site/Serve.lean`, theorems
+in `Proofs/`, and checks in `Tests/`.
 
 A page is added in `Site/Web.lean`: its route in `Routes`, a constructor of `Here` (its link, its
-redirect and its response), its view, and its endpoint in `pages`, which both `router` and
+path, its redirect and its response), its view, and its endpoint in `pages`, which both `router` and
 `exportRouter` mount; `Here.all` lists it so that `--export` writes it. No proof names an
 endpoint. The receipt lists the new route, so write it again.
 
