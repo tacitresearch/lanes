@@ -72,10 +72,8 @@ def LoginPage (csrf : Form.Csrf) (notice : Option String := none)
       </Form>
     </main>]
 
-/-- The profile of the member named `n`; home when `n` is no path segment, which a stored name
-always is (`Name.valid`). -/
-def profileLink (n : String) : String :=
-  ((Slug.ofString? n).map Routes.profile.link).getD (Routes.home.link ())
+/-- The profile of the member named `n`. -/
+def profileLink (n : Name) : String := Routes.profile.link n
 
 /-- A member's initial, as their picture. -/
 def Avatar (name : String) : Html :=
@@ -84,7 +82,8 @@ def Avatar (name : String) : Html :=
 /-- Who is looking at a page while logged in: their name, and their session's form token. -/
 structure Viewer where
   csrf : Form.Csrf
-  name : String
+  name : Name
+  kind : Kind
 
 /-- What a viewer can do to a post: delete it when it is theirs, else stop following its author. -/
 def PostAction (viewer : Viewer) (q : Post) : Html :=
@@ -95,7 +94,7 @@ def PostAction (viewer : Viewer) (q : Post) : Html :=
     </Form>
   else
     <Form route={Routes.unfollow} csrf={viewer.csrf}>
-      <input type="hidden" name="name" value={q.author}/>
+      <input type="hidden" name="name" value={q.author.val}/>
       <button type="submit">"Unfollow"</button>
     </Form>
 
@@ -106,10 +105,10 @@ def Feed (posts : List Post) (viewer : Option Viewer := none) : Html :=
     <div class="feed">
       {posts.map fun q =>
         <article id={postId q.id}>
-          <Avatar name={q.author}/>
+          <Avatar name={q.author.val}/>
           <div class="post">
-            <a class="author" href={profileLink q.author}>{q.author}</a>
-            <p>{q.body}</p>
+            <a class="author" href={profileLink q.author}>{q.author.val}</a>
+            <p>{q.body.val}</p>
           </div>
           {viewer.map (PostAction · q)}
         </article>}
@@ -131,8 +130,8 @@ def Sidebar (viewer : Option Viewer) : Html :=
        <>
          <a href={profileLink v.name}>"Profile"</a>
          <div class="account">
-           <Avatar name={v.name}/>
-           <span>{v.name}</span>
+           <Avatar name={v.name.val}/>
+           <span>{v.name.val}</span>
            <Form route={Routes.logOut} csrf={v.csrf}>
              <button type="submit">"Log out"</button>
            </Form>
@@ -140,6 +139,19 @@ def Sidebar (viewer : Option Viewer) : Html :=
        </>
      | none => <a href={Routes.login.link ()}>"Log in"</a>}
   </nav>
+
+/-- To a bot's account, the button that makes its API token; a person's account takes none. -/
+def BotToken (viewer : Viewer) : Html :=
+  match viewer.kind with
+  | .person => Html.empty
+  | .bot =>
+    <>
+      <h2>"API token"</h2>
+      <p>"This bot posts with a token. A new one ends every earlier one."</p>
+      <Form route={Routes.token} csrf={viewer.csrf}>
+        <button type="submit">"New token"</button>
+      </Form>
+    </>
 
 /-- The home page of `viewer`. Its timeline is a region live on the page itself when `live` is
 given, so a page of older posts (`?before_s=…&before_id=…`) stays that page when it refreshes,
@@ -171,11 +183,7 @@ def HomePage (viewer : Viewer) (posts : List Post) (live : Option LiveToken)
         <button type="submit">"Follow"</button>
         <button type="submit" formaction={Routes.unfollow.link ()}>"Unfollow"</button>
       </Form>
-      <h2>"Bots"</h2>
-      <p>"A bot posts with a token. A new one ends every earlier one."</p>
-      <Form route={Routes.token} csrf={viewer.csrf}>
-        <button type="submit">"New token"</button>
-      </Form>
+      {BotToken viewer}
     </aside>]
 
 /-- What the button on a profile does for its viewer. -/
@@ -184,41 +192,41 @@ inductive FollowChange where
   | unfollow
 
 /-- The button that follows `whom`, or unfollows them. -/
-def FollowButton (viewer : Viewer) (whom : String) (change : FollowChange) : Html :=
+def FollowButton (viewer : Viewer) (whom : Name) (change : FollowChange) : Html :=
   let (route, label) := (match change with
     | .follow => (Routes.follow, "Follow")
     | .unfollow => (Routes.unfollow, "Unfollow"))
   (<Form route={route} csrf={viewer.csrf}>
-    <input type="hidden" name="name" value={whom}/>
+    <input type="hidden" name="name" value={whom.val}/>
     <button type="submit">{label}</button>
   </Form>)
 
 /-- The profile of `whom` and a page of their posts. A viewer sees the button that changes
 whether they follow `whom` (`change`), and on their own profile a delete button on each post; a
 follow or unfollow goes here, with its notice. -/
-def ProfilePage (whom : Slug) (posts : List Post) (viewer : Option Viewer := none)
+def ProfilePage (whom : Name) (posts : List Post) (viewer : Option Viewer := none)
     (change : FollowChange := .follow) (older : Option String := none)
     (notice : Option String := none) : Html :=
-  let own := viewer.filter (·.name == whom.text)
-  Layout whom.text [
+  let own := viewer.filter (·.name == whom)
+  Layout whom.val [
     <Sidebar viewer={viewer}/>,
     <main>
       {Notice notice}
       <header class="profile">
-        <Avatar name={whom.text}/>
-        <h1>{whom.text}</h1>
-        {if own.isSome then none else viewer.map (FollowButton · whom.text change)}
+        <Avatar name={whom.val}/>
+        <h1>{whom.val}</h1>
+        {if own.isSome then none else viewer.map (FollowButton · whom change)}
       </header>
       {Feed posts own}
       {OlderLink older}
     </main>]
 
 /-- The page of a profile no account has. -/
-def NoAccountPage (whom : Slug) (viewer : Option Viewer := none) : Html :=
-  Layout whom.text [
+def NoAccountPage (whom : Name) (viewer : Option Viewer := none) : Html :=
+  Layout whom.val [
     <Sidebar viewer={viewer}/>,
     <main>
-      <h1>{whom.text}</h1>
+      <h1>{whom.val}</h1>
       <p class="empty">"No such account."</p>
     </main>]
 

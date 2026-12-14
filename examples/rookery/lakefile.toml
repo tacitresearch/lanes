@@ -1,6 +1,6 @@
 name = "rookery"
 version = "0.1.0"
-defaultTargets = ["Rookery", "Proofs", "check", "rookery"]
+defaultTargets = ["Rookery", "Proofs", "rookery"]
 testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.

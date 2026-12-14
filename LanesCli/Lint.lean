@@ -775,7 +775,6 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
       let t := text.trimAscii.toString
       let downstream := !(relative == "Lanes.lean" || relative.startsWith "Lanes/")
       if isImportLine t then
-        let tLayer ← ownLayer t
         if importsForbidden t then
           findings := ⟨relative, line, "layering",
             "Mathlib and CSLib may only be imported from proof files"⟩ :: findings
@@ -788,7 +787,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
             "a test module imported from executable code links tests into the binary"⟩
               :: findings
         else if let some src := layer then
-          if let some msg := appLayerViolation src tLayer t then
+          if let some msg := appLayerViolation src (← ownLayer t) t then
             findings := ⟨relative, line, "layering", msg⟩ :: findings
           else if let some module ← throughNoSlot.ownNoSlot? base t then
             -- The first import the module in no slot leads to that the slot may not make.
@@ -798,18 +797,17 @@ def checkFile (root file : System.FilePath) (trusted : List String) (fullLanesRe
                   s!"through `{" → ".intercalate chain}`, in no slot: {msg}"⟩ :: findings
                 break
         else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
-            && !relative.startsWith "LanesReach/"
-            && tLayer == some .model then
-          findings := ⟨relative, line, "layering",
-            "only proofs and tests may import `Model`: the binary would link it (docs/APP_LAYOUT.md)"⟩
-              :: findings
-        else if downstream && !isTestFile relative && !relative.startsWith "LanesCli/"
-            && !relative.startsWith "LanesReach/" && !relative.startsWith "bench/"
-            && (System.FilePath.mk relative).fileName != some "Main.lean"
-            && (importedModule? t).any isDbDriver then
-          findings := ⟨relative, line, "layering",
-            "only `Main.lean` and `Tests/` may import a database driver (docs/APP_LAYOUT.md)"⟩
-              :: findings
+            && !relative.startsWith "LanesReach/" then
+          if (← ownLayer t) == some .model then
+            findings := ⟨relative, line, "layering",
+              "only proofs and tests may import `Model`: the binary would link it (docs/APP_LAYOUT.md)"⟩
+                :: findings
+          else if !relative.startsWith "bench/"
+              && (System.FilePath.mk relative).fileName != some "Main.lean"
+              && (importedModule? t).any isDbDriver then
+            findings := ⟨relative, line, "layering",
+              "only `Main.lean` and `Tests/` may import a database driver (docs/APP_LAYOUT.md)"⟩
+                :: findings
   return (findings.reverse, relative, seamCatchAlls relative code)
 
 /-- Whether `root` is the Lanes repository itself (as opposed to a downstream application). -/
@@ -1702,7 +1700,9 @@ def liftMatchOf (toks : Array LiftTok) (indents : Array Nat) (k : Nat) : Option 
 
 /-- Whether the `if` or `match` at `k` is a term (its arms are terms, whose lifts leave them),
 not a statement of a `do` (whose arms are statements): what is before it is an operator, an
-opener, `return`, or a term's branch. -/
+opener, `return` on its line, the `←` of a lift (`(← if …)`, a term), or a term's branch. One at
+the start of a statement is a statement: after a line that ends one, `do`, `;`, an arm's `|`,
+the `←` of a statement (`let x ← if …`), or a statement's branch. -/
 def liftTermAt (toks : Array LiftTok) (indents : Array Nat) : Nat → Nat → Bool
   | 0, _ => false
   | fuel + 1, k =>
@@ -1717,7 +1717,9 @@ def liftTermAt (toks : Array LiftTok) (indents : Array Nat) : Nat → Nat → Bo
         match liftMatchOf toks indents (k - 1) with
         | some i => liftTermAt toks indents fuel i
         | none => false
-      else if p == "do" || p == "←" || p == "<-" || p == "|" then false
+      -- The `←` of a lift `(← if …)` takes a term; one of a statement (`let x ←`) a statement.
+      else if p == "←" || p == "<-" then k ≥ 2 && toks[k - 2]!.text == "("
+      else if p == "do" || p == "|" || p == ";" then false
       else if p == "return" then
         !toks[k]!.first || liftIndent toks indents k > liftIndent toks indents (k - 1)
       else !liftWord p && !liftCloser p
