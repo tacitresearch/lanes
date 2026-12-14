@@ -14,7 +14,7 @@ import LanesReach.Receipt
 /-!
 # `lanesReach`
 
-`proved-runs` (`AGENTS.md`, "What `lanesReach` checks"), decided on the built modules: the gate
+`proved-runs` (`AGENTS.md`, "Build & Checks"), decided on the built modules: the gate
 on an example with `--app examples/<name>`, and the library's report, which fails nothing, with
 `--library`. `--names` is the check of `LanesReach/Names.lean`.
 -/

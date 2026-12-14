@@ -80,31 +80,18 @@ def Create.fields (c : Create) : List (String × String) :=
 /-- Where PaymentIntents are made: `POST /v1/payment_intents`. -/
 def path : List String := ["v1", "payment_intents"]
 
-/-- The header Stripe reads an idempotency key from. -/
-def keyHeader : String := "idempotency-key"
-
-/-- The request that makes the payment `c`, under the idempotency key `key`. -/
+/-- The request that makes the payment `c`, under the idempotency key `key` (in the
+`Idempotency-Key` header, which Stripe reads). -/
 def call (a : Account) (key : String) (c : Create) : Client.Call :=
-  { host := a.host, port := a.port, scheme := a.scheme
-    request :=
-      { method := .post, path
-        headers := [("authorization", "Bearer " ++ a.secret.reveal), (keyHeader, key),
-          ("content-type", "application/x-www-form-urlencoded")]
-        body := (encodeForm c.fields).toUTF8 } }
+  Client.Call.keyed key
+    { host := a.origin.host, port := a.origin.port, scheme := a.origin.scheme
+      request :=
+        { method := .post, path
+          headers := [("authorization", "Bearer " ++ a.secret.reveal),
+            ("content-type", "application/x-www-form-urlencoded")]
+          body := (encodeForm c.fields).toUTF8 } }
 
-/-! ## The key of a job -/
-
-/-- A name as a key writes it: its text, read back by `Name.of?`. -/
-def namePayload : Db.Jobs.Payload Name where
-  encode name := name.val
-  decode := Name.of?
-
-/-- A name, a colon and a run's key. -/
-def keyPayload : Db.Jobs.Payload (Name × Db.Jobs.Run) :=
-  .pair namePayload Db.Jobs.Run.payload fun name => name.property.2
-
-/-- The idempotency key of `run` of a job of an outbox of the application `name`. -/
-def jobKey (name : Name) (run : Db.Jobs.Run) : String := keyPayload.encode (name, run)
+/-! ## When a key is still Stripe's -/
 
 /-- Whether a job whose work was made at `made_ms` is sent at `now_ms`: within `key_ms` of its
 making, so that its key, first sent no earlier, is one Stripe still keeps. -/
@@ -117,17 +104,23 @@ def sendable (key_ms : Fin keyLifetime_ms) (made_ms now_ms : Nat) : Bool :=
 def str? (j : Json) (name : String) : Option String := (j.getObjVal? name >>= Json.getStr?).toOption
 
 /-- What Stripe answered a request to make a payment. `refused`, `rejected` and `uncertain` carry
-the status and the error's `code`, or its `type` when it has no code, or `""` when the answer is
-not an error of Stripe's. -/
+the HTTP status and, when the answer is an error of Stripe's, its `code`, or its `type` when it
+has no code. -/
 inductive Answer where
+  /-- A PaymentIntent made, in `status`. -/
   | made (id : IntentId) (status : Status)
   /-- A repeat under a key refused, with no effect. -/
-  | refused (status : Nat) (code : String)
+  | refused (status : Nat) (code : Option String)
   /-- A `4xx` of Stripe's: this request made no payment. An earlier one under its key may have. -/
-  | rejected (status : Nat) (code : String)
+  | rejected (status : Nat) (code : Option String)
   /-- Any other answer: this request may have made the payment. -/
-  | uncertain (status : Nat) (code : String)
+  | uncertain (status : Nat) (code : Option String)
   deriving DecidableEq, Repr, Hashable
+
+/-- How a failed answer reads in a job's note: the HTTP status, then Stripe's code if any. -/
+def note (status : Nat) : Option String → String
+  | some code => s!"{status} {code}"
+  | none => toString status
 
 /-- The payment a PaymentIntent is. -/
 def intent? (j : Json) : Option Answer :=
@@ -143,7 +136,7 @@ def error? (r : Response) : Option (Json × String) :=
 /-- What an error of Stripe's says: a repeat under a key refused, in a `402` a payment made and
 declined, in any other `4xx` a rejection. -/
 def failure (status : Nat) (error : Json) (type : String) : Answer :=
-  let code := (str? error "code").getD type
+  let code := some ((str? error "code").getD type)
   if status = 409 ∨ type = "idempotency_error" then .refused status code
   else if status = 402 then
     ((error.getObjVal? "payment_intent").toOption.bind intent?).getD (.uncertain status code)
@@ -153,11 +146,11 @@ def failure (status : Nat) (error : Json) (type : String) : Answer :=
 /-- What Stripe's response says of the payment: made, in a `200` that is a PaymentIntent or a
 `402` that carries one; else what its error says; else uncertain. -/
 def interpret (r : Response) : Answer :=
-  if r.status = 200 then ((r.json? (α := Json)).bind intent?).getD (.uncertain 200 "")
+  if r.status = 200 then ((r.json? (α := Json)).bind intent?).getD (.uncertain 200 none)
   else
     match error? r with
     | some (error, type) => failure r.status error type
-    | none => .uncertain r.status ""
+    | none => .uncertain r.status none
 
 /-! ## Webhooks -/
 

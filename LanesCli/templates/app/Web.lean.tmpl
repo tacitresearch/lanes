@@ -31,8 +31,9 @@ def stylesheet : Http.Static.Asset :=
 increment's answer. -/
 def countId : Html.Id := .lit "{{name}}"
 
-/-- What a refusal says to the person who clicked. -/
-def {{Name}}Error.message : {{Name}}Error → String
+/-- What a refusal says to the person who clicked. In the error's own namespace, so that
+`e.message` finds it. -/
+def _root_.{{Name}}.{{Name}}Error.message : {{Name}}Error → String
   | .atLimit _ limit => s!"The {{name}} is at its limit ({limit})."
 
 /-- The count `value`, the form that adds one, and beside it why the last increment was refused,
@@ -40,7 +41,7 @@ if it was. -/
 def {{Name}}View (value : Int64) (refused : Option {{Name}}Error := none) : Html :=
   <>
     <p class="count">{s!"Count: {value}"}</p>
-    {refused.map fun e => <p class="error">{{{Name}}Error.message e}</p>}
+    {refused.map fun e => <p class="error">{e.message}</p>}
     <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target (.id countId)} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
     </Form>

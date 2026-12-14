@@ -36,6 +36,7 @@ def Amount.toNat (a : Amount) : Nat := a.val.toNatClampNeg
 def Amount.ofNat? (n : Nat) : Option Amount :=
   (Amount.of? (Int64.ofNat n)).filter (·.toNat == n)
 
+/-- An amount Stripe reports reads back as the amount the shop charged. -/
 theorem Amount.ofNat?_toNat (a : Amount) : Amount.ofNat? a.toNat = some a := by
   have h : Int64.ofNat a.toNat = a.val := Int64.ofNat_toNatClampNeg _ (Int64.le_of_lt a.property)
   simp [Amount.ofNat?, Amount.of?, h, a.property]
@@ -53,7 +54,7 @@ lanes_data inductive Status where
   | placed
   | paid
   | declined
-  deriving DecidableEq, Repr, Hashable, Scalar, TagName
+  deriving DecidableEq, Repr, Hashable, Scalar, TagName, ToJson, FromJson
 
 /-- An order, and the PaymentIntent Stripe made for its charge once the shop knows it. -/
 lanes_data structure Order where

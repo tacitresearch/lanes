@@ -5,7 +5,8 @@ lake build --wfail
 lake test
 LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
 lake test -- --large
-export STRIPE_SECRET_KEY=sk_test_placeholder STRIPE_WEBHOOK_SECRET=whsec_placeholder   # or fill in .env
+export STRIPE_SECRET_KEY=sk_test_placeholder STRIPE_WEBHOOK_SECRET=whsec_placeholder \
+  SHOP_PAYMENT_METHOD=pm_card_visa STRIPE_URL=http://127.0.0.1:12111   # or fill in .env
 lake exe shop --memory 8080
 DATABASE_URL=sqlite:shop.db lake exe shop 8080
 DATABASE_URL=sqlite:shop.db lake exe shop --worker-only 8081
@@ -27,9 +28,11 @@ runs in `Shop/Serve.lean`, the models in `Shop/Model/`, theorems in `Proofs/`, a
 `Tests/`. `lanes lint` checks what each imports; the tests import no proof, so `lake test` runs
 while a proof is broken.
 
-Every answer, over HTTP and on the CLI, is said by `Web.Said`: a new outcome is a new arm there,
-not a response built in a handler. A command changed or added keeps `ShopInv`
-(`Shop.writes_preserves`) and needs a theorem of what it stores; the receipt lists it.
+Every answer, over HTTP and on the CLI, is said by `Web.Said`: each endpoint has its own reply
+type, and a new outcome is a new arm there, not a response built in a handler. A command changed
+or added keeps `ShopInv` (`Shop.writes_preserves`) and needs a theorem of what it stores; the
+receipt lists it. `ShopInv` is written once, in `Shop/Domain.lean`, `deriving Decidable`: the
+proofs keep it and the model check checks it (`shopInv`).
 
 Settings are environment variables read once at start (`Shop.setup`), from the process and from
 `.env` (a filled-in copy of `.env.example`, gitignored), where the process wins. `.env.example` is

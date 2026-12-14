@@ -16,7 +16,7 @@ theorem send_eq_send (config : Config) (call : Lease.Call Charge) (now_ms : Nat)
     (create : Stripe.Create) :
     config.send call now_ms = .send key create ↔
       now_ms < call.work.placed_ms.toNatClampNeg + config.key_ms ∧
-        key = Stripe.jobKey config.name call.run ∧ create = config.create call.work := by
+        key = call.run.key config.name.toKeyName ∧ create = config.create call.work := by
   unfold Config.send Stripe.sendable
   by_cases h : now_ms < call.work.placed_ms.toNatClampNeg + config.key_ms <;> simp [h, eq_comm]
 
@@ -24,7 +24,7 @@ theorem send_eq_send (config : Config) (call : Lease.Call Charge) (now_ms : Nat)
 theorem send_within (config : Config) (call : Lease.Call Charge) {now_ms : Nat}
     (h : now_ms < call.work.placed_ms.toNatClampNeg + config.key_ms) :
     config.send call now_ms =
-      .send (Stripe.jobKey config.name call.run) (config.create call.work) :=
+      .send (call.run.key config.name.toKeyName) (config.create call.work) :=
   (send_eq_send ..).mpr ⟨h, rfl, rfl⟩
 
 /-- **Past its key's time an attempt is given up**, with an answer that fails the charge and
@@ -48,7 +48,7 @@ def Placed (skew : Nat) (s : World) : Prop :=
 /-- The key is the one the worker sends for a charge placed; Stripe took it no more than `skew`
 before the charge's stamp; and Stripe has forgotten it only after keeping it its lifetime. -/
 def Taken (config : Config) (skew : Nat) (s : World) (k : Key) : Prop :=
-  (k.work ∈ s.placed ∧ k.key = Stripe.jobKey config.name (call k.work).run) ∧
+  (k.work ∈ s.placed ∧ k.key = (call k.work).run.key config.name.toKeyName) ∧
     k.work.placed_ms.toNatClampNeg ≤ k.at_ms + skew ∧
     (k.kept = false → k.at_ms + Stripe.keyLifetime_ms ≤ s.now_ms)
 
@@ -97,7 +97,7 @@ theorem kept_of_sent {config : Config} {skew : Nat} {s : World} {c : Charge} {re
     (h : Inv config skew s) (hk : k ∈ s.keys) (hc : c ∈ s.placed) (horder : k.work.order = c.order)
     (hnear : near skew read_ms s.now_ms = true)
     (hread : read_ms < c.placed_ms.toNatClampNeg + config.key_ms) :
-    k.kept = true ∧ k.key = Stripe.jobKey config.name (call c).run := by
+    k.kept = true ∧ k.key = (call c).run.key config.name.toKeyName := by
   obtain ⟨⟨hmem, hkey⟩, hstamp, hkept⟩ := h.taken k hk
   obtain rfl := h.placed.1 _ hmem _ hc horder
   simp only [near, Bool.and_eq_true, decide_eq_true_eq] at hnear
@@ -110,9 +110,9 @@ theorem inv_attempt {config : Config} {skew : Nat} {s : World} {c : Charge} {rea
     (hskew : config.key_ms + 2 * skew ≤ Stripe.keyLifetime_ms) (h : Inv config skew s)
     (hc : c ∈ s.placed) (hnear : near skew read_ms s.now_ms = true)
     (hread : read_ms < c.placed_ms.toNatClampNeg + config.key_ms)
-    (hnone : (s.keys.any fun k => k.kept && k.key == Stripe.jobKey config.name (call c).run) = false) :
+    (hnone : (s.keys.any fun k => k.kept && k.key == (call c).run.key config.name.toKeyName) = false) :
     Inv config skew
-      { s with keys := ⟨Stripe.jobKey config.name (call c).run, c, s.now_ms, true⟩ :: s.keys } where
+      { s with keys := ⟨(call c).run.key config.name.toKeyName, c, s.now_ms, true⟩ :: s.keys } where
   placed := h.placed
   taken k hk := by
     rcases List.mem_cons.mp hk with rfl | hk
@@ -211,10 +211,10 @@ charge's stamp is a step, and after it Stripe has the charge's key, taken now an
 theorem attempt_charges (config : Config) (skew : Nat) {s : World} {c : Charge} {read_ms : Nat}
     (hc : c ∈ s.placed) (hnear : near skew read_ms s.now_ms = true)
     (hread : read_ms < c.placed_ms.toNatClampNeg + config.key_ms)
-    (hnone : ∀ k ∈ s.keys, k.key ≠ Stripe.jobKey config.name (call c).run) :
+    (hnone : ∀ k ∈ s.keys, k.key ≠ (call c).run.key config.name.toKeyName) :
     step config.send skew s (.attempt c read_ms) =
-      some { s with keys := ⟨Stripe.jobKey config.name (call c).run, c, s.now_ms, true⟩ :: s.keys } := by
-  have hany : (s.keys.any fun k => k.kept && k.key == Stripe.jobKey config.name (call c).run) = false :=
+      some { s with keys := ⟨(call c).run.key config.name.toKeyName, c, s.now_ms, true⟩ :: s.keys } := by
+  have hany : (s.keys.any fun k => k.kept && k.key == (call c).run.key config.name.toKeyName) = false :=
     List.any_eq_false.mpr fun k hk => by simp [hnone k hk]
   simp only [step, hc, hnear, and_self, ↓reduceIte, send_within config (call c) hread, hany,
     Bool.false_eq_true]

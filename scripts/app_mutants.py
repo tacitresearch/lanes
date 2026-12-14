@@ -92,11 +92,14 @@ MUTANTS = [
     ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
      "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
     ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",
-     "    return if request.isHtmx then Response.view request id SayForm",
-     "    return if false then Response.view request id SayForm"),
+     "    return if request.isHtmx then Response.view request alone SayForm",
+     "    return if false then Response.view request alone SayForm"),
     ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
-     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422",
-     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 500"),
+     "  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError \"line\" e.message)) 422",
+     "  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError \"line\" e.message)) 500"),
+    ("chat web: a room with no id left is answered without why", "examples/chat/Chat/Web.lean",
+     "  | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError \"line\" e.message)) 422",
+     "  | .error _ => refuse request (SayForm (.ofRequest request)) 422"),
     ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
      "  | .error data => refuse request (SayForm data) 422",
      "  | .error data => refuse request (SayForm data) 200"),
@@ -268,20 +271,20 @@ MUTANTS = [
      "          due_ms := now_ms + 86400000, created_at_ms := now_ms } (chargeError order) with"),
     ("payments place: an order whose charge is taken is placed without one",
      "examples/payments/Shop/Domain.lean",
-     "    | .already _ => DbM.abort (.chargeTaken order)", "    | .already _ => pure true"),
+     "    | .already _ => DbM.abort (.chargeTaken order)", "    | .already _ => pure .placed"),
     ("payments place: an order already there is answered as placed",
-     "examples/payments/Shop/Domain.lean", "  else pure false\n", "  else pure true\n"),
-    ("payments place: the answer is placed whatever was done",
+     "examples/payments/Shop/Domain.lean", "  else pure .refused\n", "  else pure .placed\n"),
+    ("payments place: an order placed is answered refused",
      "examples/payments/Shop/Domain.lean",
-     "  return if added then .placed else .refused", "  return if added || true then .placed else .refused"),
+     "    | .added _ => pure .placed", "    | .added _ => pure .refused"),
     ("payments place: a key used again for another amount is answered as before",
      "examples/payments/Shop/Domain.lean",
      "  s!\"{order.val.toInt}:{amount.val.toInt}\"", "  s!\"{order.val.toInt}:{(amount.val - amount.val).toInt}\""),
     ("payments place: the key is not recorded", "examples/payments/Shop/Domain.lean",
-     "  let added ← placed.once key.val (placeHash order amount)\n"
+     "  placed.once key.val (placeHash order amount)\n"
      "    (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)\n"
      "    (.keyPayloadMismatch key)",
-     "  let added ← (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)"),
+     "  (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)"),
     ("payments webhook: a payment of another amount settles the order",
      "examples/payments/Shop/Domain.lean",
      "  if o.amount = amount then\n    match status with", "  if o.amount = amount || true then\n    match status with"),
@@ -293,7 +296,8 @@ MUTANTS = [
      "some { o with status := .paid, stripeChargeId := some intent }",
      "some { o with status := .declined, stripeChargeId := some intent }"),
     ("payments webhook: the order settled is not stored", "examples/payments/Shop/Domain.lean",
-     "    | some o' => ShopDb.ordersRef.replace_ o'", "    | some _ => pure ()"),
+     "    | some o' => do ShopDb.ordersRef.replace_ o'; return .entered o'.status",
+     "    | some o' => return .entered o'.status"),
     ("payments webhook: the payment's id is not stored", "examples/payments/Shop/Domain.lean",
      "some { o with status := .paid, stripeChargeId := some intent }", "some { o with status := .paid }"),
     ("payments charge answered: Stripe's id is not saved on the order",
@@ -304,12 +308,12 @@ MUTANTS = [
      "examples/payments/Shop/Jobs.lean",
      "{ o with stripeChargeId := some intent }", "{ o with stripeChargeId := some intent, status := .paid }"),
     ("payments classify: a 429 fails the charge", "examples/payments/Shop/Jobs.lean",
-     "    if status = 429 then .retry s!\"{status} {code}\" else .fatal s!\"{status} {code}\"",
-     "    if status = 429 then .fatal s!\"{status} {code}\" else .fatal s!\"{status} {code}\""),
+     "    if status = 429 then .retry (Stripe.note status code) else .fatal (Stripe.note status code)",
+     "    if status = 429 then .fatal (Stripe.note status code) else .fatal (Stripe.note status code)"),
     ("payments classify: a rejection no attempt will mend is tried again",
      "examples/payments/Shop/Jobs.lean",
-     "    if status = 429 then .retry s!\"{status} {code}\" else .fatal s!\"{status} {code}\"",
-     "    if status = 429 then .retry s!\"{status} {code}\" else .retry s!\"{status} {code}\""),
+     "    if status = 429 then .retry (Stripe.note status code) else .fatal (Stripe.note status code)",
+     "    if status = 429 then .retry (Stripe.note status code) else .retry (Stripe.note status code)"),
     ("payments send: a charge is sent after Stripe may have forgotten its key",
      "examples/payments/Shop/Jobs.lean",
      "  if Stripe.sendable config.key_ms call.work.placed_ms.toNatClampNeg now_ms then",
@@ -320,19 +324,19 @@ MUTANTS = [
      "  if Stripe.sendable config.key_ms (min now_ms call.work.placed_ms.toNatClampNeg + now_ms - call.work.placed_ms.toNatClampNeg) now_ms then"),
     ("payments send: every order's charge is sent under one key",
      "examples/payments/Shop/Jobs.lean",
-     "    .send (Stripe.jobKey config.name call.run) (config.create call.work)",
-     "    .send (Stripe.jobKey config.name { call.run with job := 0 }) (config.create call.work)"),
+     "    .send (call.run.key config.name.toKeyName) (config.create call.work)",
+     "    .send (Run.key { call.run with job := 0 } config.name.toKeyName) (config.create call.work)"),
     ("payments send: the payment asked is of another amount", "examples/payments/Shop/Jobs.lean",
      "  { amount := c.amount.toNat, currency", "  { amount := c.amount.toNat + 1, currency"),
     ("payments send: an attempt given up is tried again", "examples/payments/Shop/Jobs.lean",
-     "def expired : Stripe.Answer := .rejected 400 \"idempotency_key_expired\"",
-     "def expired : Stripe.Answer := .rejected 429 \"idempotency_key_expired\""),
+     "def expired : Stripe.Answer := .rejected 400 (some \"idempotency_key_expired\")",
+     "def expired : Stripe.Answer := .rejected 429 (some \"idempotency_key_expired\")"),
     ("payments hook: another shop's payment is taken for this shop's",
      "examples/payments/Shop/Jobs.lean",
      "  if e.metadata.lookup \"shop\" = some config.name.val then",
      "  if e.metadata.lookup \"shop\" = some config.name.val || true then"),
     ("payments webhook route: an unsigned webhook is acted on", "examples/payments/Shop/Web.lean",
-     "      request.body then\n", "      request.body || true then\n"),
+     "        request.body then\n", "        request.body || true then\n"),
     ("payments verified: a header that does not parse is taken as signed",
      "examples/payments/Shop/Services/Stripe.lean",
      "      && signatures.any fun s => Bytes.same (signature secret t body).toUTF8 s.toUTF8\n"
@@ -355,10 +359,21 @@ MUTANTS = [
     ("payments answers: an order placed under another key is answered placed",
      "examples/payments/Shop/Web.lean",
      "  | .refused => .refused 409 \"this order was placed under another key\"",
-     "  | .refused => .ok .placed"),
+     "  | .refused => .placed order"),
     ("payments answers: an order that is not stored is answered placed",
      "examples/payments/Shop/Web.lean",
-     "  | none => .refused 404 \"no such order\"", "  | none => .ok .placed"),
+     "  | none => .refused 404 \"no such order\"", "  | none => .read .placed"),
+    ("payments router: the status route reads another order than its capture",
+     "examples/payments/Shop/Web.lean",
+     "      orderStatus r.captures,", "      orderStatus ⟨0, by decide⟩,"),
+    ("payments answers: an order's status read is not the one stored",
+     "examples/payments/Shop/Domain.lean",
+     "  return (← ShopDb.ordersRef.get order).map (·.status)",
+     "  return (← ShopDb.ordersRef.get order).map fun _ => .placed"),
+    ("payments answers: a webhook that settles its order says it changed nothing",
+     "examples/payments/Shop/Web.lean",
+     "  | .entered status => .entered status\n  | .unchanged => .unchanged",
+     "  | .entered _ => .unchanged\n  | .unchanged => .unchanged"),
 
     # examples/rookery: the commands `signUp`, `logIn`, `logOut`, `newToken`, `web` and `api`,
     # with the session and the token that say whose a request is.
@@ -551,11 +566,20 @@ MUTANTS = [
      "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }",
      "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme }"),
     ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
-     "  writePrefsCookie s now_s next (back.redirect request)",
-     "  (fun _ r => r) (writePrefsCookie s now_s next) (back.redirect request)"),
+     "  | some cookie => back.setCookie cookie",
+     "  | some _ => back"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  match prefsBox.box s.keys (now_s + prefsTtl_s) prefs with",
-     "  match (none : Option String) with"),
+     "  (prefsBox.box s.keys (now_s + prefsTtl_s) prefs).map fun value =>",
+     "  (none : Option String).map fun value =>"),
+    ("site theme: the cookie is set under a name the site does not read", "examples/site/Site/Web.lean",
+     "    { name := prefsCookieName s.secure, value, maxAge_s := some prefsTtl_s, secure := s.secure }",
+     "    { name := \"prefs\", value, maxAge_s := some prefsTtl_s, secure := s.secure }"),
+    ("site home: the home page is not in the reader's theme", "examples/site/Site/Web.lean",
+     "  | .home => .html (HomePage prefs host).document",
+     "  | .home => .html (HomePage {} host).document"),
+    ("site home: the server reads no reader's preferences", "examples/site/Site/Web.lean",
+     "  endpoints := pages .server (readPrefs s) ++ [",
+     "  endpoints := pages .server (fun _ _ => {}) ++ ["),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
      "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
      "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
@@ -569,6 +593,9 @@ MUTANTS = [
     ("site router: two routes answer one request", "examples/site/Site/Web.lean",
      "    .static \"assets\" [stylesheet]\n  ]",
      "    .static \"assets\" [stylesheet],\n    .read \"again\" Routes.about .anon fun _ => return .text \"\"\n  ]"),
+    ("site export: two routes answer one request", "examples/site/Site/Web.lean",
+     "pages .files (fun _ _ => {}) ++ [.static \"assets\" [stylesheet]] } :",
+     "pages .files (fun _ _ => {}) ++ [.static \"assets\" [stylesheet], .static \"again\" [stylesheet]] } :"),
 ]
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
@@ -579,13 +606,16 @@ TESTED = {
     "chat web: a room with no id left is answered as a server fault":
         "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
         "says a line in a room whose latest id is `Int64.maxValue` and asks for `422` and why",
+    "chat web: a room with no id left is answered without why":
+        "which error a form shows is a view's markup, which no theorem states: the Loopback test "
+        "asks the answer to a full room for why beside the field",
     "chat web: a refused line is answered as said":
         "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
         "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",
-    "payments answers: an order that is not stored is answered placed":
+    "payments answers: a webhook that settles its order says it changed nothing":
         "as the mutant before: an arm of the answers' table, read by the tests through the router",
     "shelf writes: pending uploads whose form has expired are never pruned":
         "that the prune runs is a fact of the pruner `App.start` runs, not of a transaction: the "
@@ -622,9 +652,6 @@ TESTED = {
     "counter increment: the page answered at the limit to a browser without htmx is not a page":
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
-    "site theme: the preferences are never sealed":
-        "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
-        "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",
 }
 
 LIMIT_S = dict(build=1800, test=600)
