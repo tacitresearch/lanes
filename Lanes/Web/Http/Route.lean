@@ -15,8 +15,8 @@ so a link to a route that does not exist does not compile.
 
 Use it for every URL an application serves or prints: declare each route once
 (`Route.get`, `Route.post` and the rest over a `Path`: `Path.root`, `Path.seg`, `Path.slug`,
-`Path.nat`, `Path.int64`, `Path.refine` for a refined id, `Path.map` to name several captures),
-add query parameters with `Route.params`, and take links from `Route.link`, forms from the `Form`
+`Path.nat`, `Path.int64`, `Path.refine` for a refined id, `Path.map` to name several captures,
+with optional `Query` parameters), and take links from `Route.link`, forms from the `Form`
 component, redirects from `Response.redirectFor`, and test requests from `Route.request` and
 `Route.formRequest` (`Lanes.Testing.Route`). Instead of: path strings, `s!"/posts/{id}"`, or
 splitting `request.path` in a handler (`docs/ROUTES.md`).
@@ -913,21 +913,25 @@ structure Route (α : Type) (β : Type := Unit) where
 
 namespace Route
 
-def get {α : Type} (p : Path α) : Route α Unit := ⟨.get, .exact p, .unit⟩
-def head {α : Type} (p : Path α) : Route α Unit := ⟨.head, .exact p, .unit⟩
-def post {α : Type} (p : Path α) : Route α Unit := ⟨.post, .exact p, .unit⟩
-def put {α : Type} (p : Path α) : Route α Unit := ⟨.put, .exact p, .unit⟩
-def patch {α : Type} (p : Path α) : Route α Unit := ⟨.patch, .exact p, .unit⟩
-def delete {α : Type} (p : Path α) : Route α Unit := ⟨.delete, .exact p, .unit⟩
-def options {α : Type} (p : Path α) : Route α Unit := ⟨.options, .exact p, .unit⟩
+def get {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.get, .exact p, query⟩
+def head {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.head, .exact p, query⟩
+def post {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.post, .exact p, query⟩
+def put {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.put, .exact p, query⟩
+def patch {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.patch, .exact p, query⟩
+def delete {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.delete, .exact p, query⟩
+def options {α β : Type} (p : Path α) (query : Query β := by exact .unit) : Route α β :=
+  ⟨.options, .exact p, query⟩
 
 /-- Terminal catch-all `GET` route (`/files/*path`). -/
-def catchAllGet {α : Type} (p : Path α) : Route (α × List Slug) Unit :=
-  ⟨.get, .catchAll p, .unit⟩
-
-/-- Attach typed query parameter extraction to a route. -/
-def params {α β : Type} (r : Route α Unit) (q : Query β) : Route α β :=
-  { method := r.method, path := r.path, query := q }
+def catchAllGet {α β : Type} (p : Path α) (query : Query β := by exact .unit) :
+    Route (α × List Slug) β :=
+  ⟨.get, .catchAll p, query⟩
 
 /-- Prefix a route under a mounted sub-router's clean path segments (preserving `link`). -/
 def under {α β : Type} (segs : List String) (r : Route α β)

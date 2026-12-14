@@ -170,7 +170,7 @@ namespace Routes
 def home : Http.Route Unit := .get .root
 def increment : Http.Route Unit := .post (.seg "increment")
 def profile : Http.Route String (Option Int64) :=
-  (Http.Route.get ("u" /> Http.Path.slug)).params (Http.Query.optInt64 "before_id")
+  .get ("u" /> Http.Path.slug) (Http.Query.optInt64 "before_id")
 end Routes
 
 /-- Declare element IDs once as `Html.Id`; literal `id="..."` does not compile. -/

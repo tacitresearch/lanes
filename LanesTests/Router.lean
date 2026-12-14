@@ -1336,6 +1336,166 @@ def tests : List (String × Bool) :=
         && resAuth.status == 200 && bodyText resAuth == "R:bot:7"
         && resAsset.status == 200 && bodyText resAsset == "body{color:#111}") ] ++ p2cTests ++ edgeTests ++ subRouterNameTests ++ handlerTests
 where
+  effScenarioOk (proxyCfg : TrustedProxyConfig) : Bool :=
+    let rSignUp : Route Unit Unit := .post (.seg "signup")
+    let rLogin : Route Unit Unit := .post (.seg "login")
+    let rFiles : Route (Unit × List Slug) Unit := .catchAllGet (.seg "files")
+    let rStream : Route Unit Unit := .get (.seg "stream")
+    let rSearch : Route Unit (Option Int64) :=
+      .get (.seg "search") (Query.optInt64 "limit")
+    let rAppProfile : Route Unit Unit := .get (.seg "profile")
+    let rAppAdmin : Route Unit Unit := .get (.seg "admin")
+    let rAppLogout : Route Unit Unit := .post (.seg "logout")
+    let rApiItems : Route Unit Unit := .post (.seg "items")
+    let checkSession : (String × Bool) → Auth.Source → QueryM MockAuthDb String (Option (String × Bool)) :=
+      fun _ src => unstoredRead (S := MockAuthDb) (E := String) fun db =>
+        match src with
+        | .header => none
+        | .cookie tok =>
+          match db.sessions.find? (fun (t, _, rev) => t == tok && !rev) with
+          | some (_, u, _) => some (u, u == "admin")
+          | none => none
+    let publicSub : SubRouter MockAuthDb String
+        (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) Unit := {
+      name := "public"
+      endpoints := [
+        .write "signup" rSignUp .anon (policy := RoutePolicy.api) fun r => do
+          let raw := (r.request.text?.getD "").splitOn ":"
+          let uname := raw.headD ""
+          let pw := raw.getD 1 ""
+          let hashed := s!"hashed:{pw}"
+          let res ← HandlerM.cmd (fun (db : MockAuthDb) =>
+            .ok ((), { db with users := (uname, hashed, uname == "admin") :: db.users }, 1))
+          match res with
+          | .ok () => return Response.text s!"created:{uname}" 201
+          | .error e => return Response.text e 400,
+        .write "login" rLogin .anon (policy := RoutePolicy.api) fun r => do
+          let raw := (r.request.text?.getD "").splitOn ":"
+          let uname := raw.headD ""
+          let pw := raw.getD 1 ""
+          let found ← HandlerM.query
+            (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.find? (·.1 == uname))
+          match found with
+          | .ok (some (_, storedHash, _)) =>
+            if storedHash != s!"hashed:{pw}" then return Response.text "bad password\n" 401
+            let tok := s!"tok-{uname}"
+            let _ ← HandlerM.cmd (fun (db : MockAuthDb) =>
+              .ok ((), { db with sessions := (tok, uname, false) :: db.sessions }, 1))
+            return (Response.text "ok\n" 200).withHeader "set-cookie" s!"sid={uname}:{tok}"
+          | _ => return Response.text "no user\n" 401,
+        .read "files" rFiles .anon (policy := RoutePolicy.api) fun r =>
+          return Response.text ("/" ++ "/".intercalate (r.captures.2.map (·.text))) 200,
+        .read "stream" rStream .anon (policy := RoutePolicy.api) fun _ =>
+          HandlerM.streamResponse 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
+        .read "search" rSearch .anon (policy := RoutePolicy.api) fun r =>
+          return Response.text s!"lim={r.params.map Path.printInt64 |>.getD "none"}" 200 ] }
+    let appSub : SubRouter MockAuthDb String
+        (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) (String × Bool) := {
+      name := "app"
+      prefixSegs := ["app"]
+      auth := {
+        verify := fun _ req =>
+          match req.cookie? "sid" with
+          | some v =>
+            match v.splitOn ":" with
+            | [u, tok] => some { cred := (u, u == "admin"), source := .cookie tok }
+            | _ => none
+          | none => none
+        resolve := .db checkSession
+        origin := some "https://app.example"
+        customCheckCsrf := some fun req auth =>
+          match auth.bind (·.sessionKey?) with
+          | some tok => req.header? "x-csrf-token" == some ("csrf-" ++ tok)
+          | none => false }
+      middleware := fun _ resp => resp.withHeader "x-sub" "app"
+      endpoints := [
+        .read "profile" rAppProfile .required (policy := some { csrf := false }) fun r =>
+          HandlerM.live r.request
+            (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.length)
+            fun
+            | .ok (n, tok) => return Response.text s!"user={r.me.user.1}:n={n}:v={tok.version}" 200
+            | .error _ => return Response.text "err" 500,
+        .read "admin" rAppAdmin (.role fun (u, isAdm) => if isAdm then some u else none)
+          (policy := some { csrf := false })
+          fun r => return Response.text s!"admin={r.me.user}" 200,
+        .write "logout" rAppLogout .required (policy := some { csrf := true })
+          fun r => do
+            let _ ← HandlerM.cmd (fun (db : MockAuthDb) =>
+              .ok ((), { db with sessions := db.sessions.map fun (t, u, rev) => (t, u, rev || r.me.sessionKey? == some t) }, 0))
+            return Response.text "bye\n" 200 ] }
+    let apiSub : SubRouter MockAuthDb String
+        (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) String := {
+      name := "api"
+      prefixSegs := ["api"]
+      auth := {
+        verify := fun _ req =>
+          if req.header? "authorization" == some "Bearer api-key" then
+            some { cred := "bot", source := .header }
+          else none
+        onUnauthenticated := fun _ => Response.json "{\"error\":\"api unauthorized\"}" 401
+        onForbidden := fun _ => Response.json "{\"error\":\"api forbidden\"}" 403 }
+      cors := some { origins := .allowList ["https://client.example"] }
+      rateLimit := some {
+        config := { bucket := { count := 1, period_ms := 1000, burst := 1 }, keys_max := 8, sweep_ms := 5000 }
+        keyOf := fun _ _ => some "api-global" }
+      endpoints := [
+        .write "api-items" rApiItems .required (policy := RoutePolicy.api)
+          fun r => return Response.json s!"\{\"bot\":\"{r.me.user}\"}" 201 ] }
+
+    let effRouter : Router MockAuthDb String
+        (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) :=
+      Router.of [publicSub.mount, appSub.mount, apiSub.mount] (proxy := proxyCfg) (trailingSlash := .redirect)
+    let lb0 : Loopback MockAuthDb String
+        (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) := {
+      router := effRouter
+      runCmd := fun _ _ db c => c db
+      db := {} }
+    let (lb1, rSu1) := lb0.send { method := .post, path := ["signup"], body := "alice:pw1".toUTF8 }
+    let (lb2, rSu2) := lb1.send { method := .post, path := ["signup"], body := "admin:pw2".toUTF8 }
+    let (lb3, rLiAlice) := lb2.send { method := .post, path := ["login"], body := "alice:pw1".toUTF8 }
+    let (lb4, rLiAdmin) := lb3.send { method := .post, path := ["login"], body := "admin:pw2".toUTF8 }
+    let aliceCookie := (rLiAlice.header? "set-cookie").getD ""
+    let adminCookie := (rLiAdmin.header? "set-cookie").getD ""
+    let (lb5, rProf) := lb4.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
+    let (lb6, rAdminDeny) := lb5.send { method := .get, path := ["app", "admin"], headers := [("cookie", aliceCookie)] }
+    let (lb7, rAdminOk) := lb6.send { method := .get, path := ["app", "admin"], headers := [("cookie", adminCookie)] }
+    -- Logout revokes session in DB -> subsequent profile fails with 401
+    let (lb8, rLogout) := lb7.send {
+      method := .post, path := ["app", "logout"]
+      headers := [("cookie", aliceCookie), ("x-csrf-token", "csrf-tok-alice")] }
+    let (lb9, rRevoked) := lb8.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
+    -- API sub-router: JSON 401, CORS, per-sub-router RateLimit 429
+    let (lb10, rApiUnauth) := lb9.send { method := .post, path := ["api", "items"] }
+    let (lb11, rApiOk) := (lb10.atTime (lb10.now_ms + 2000)).send {
+      method := .post, path := ["api", "items"]
+      headers := [("authorization", "Bearer api-key"), ("origin", "https://client.example")] }
+    let (lb12, rApi429) := lb11.send {
+      method := .post, path := ["api", "items"]
+      headers := [("authorization", "Bearer api-key"), ("accept", "application/json")] }
+    -- Stream, typed query 400, trailing slash 308, catchAll, 405 + Allow, mounted link
+    let (_, rStr) := lb12.send { method := .get, path := ["stream"] }
+    let (_, rQOk) := lb12.send { method := .get, path := ["search"], query := [("limit", "25")] }
+    let (_, rQBad) := lb12.send { method := .get, path := ["search"], query := [("limit", "abc")] }
+    let (_, r308) := lb12.send { method := .get, path := ["stream", ""], query := [("x", "1")] }
+    let (_, rFile) := lb12.send { method := .get, path := ["files", "assets", "logo.png"] }
+    let (_, rEff405) := lb12.send { method := .delete, path := ["signup"] }
+    let appProfileLink := (appSub.under rAppProfile).link ()
+    rSu1.status == 201 && rSu2.status == 201
+      && rLiAlice.status == 200 && rLiAdmin.status == 200
+      && rProf.status == 200 && bodyText rProf == "user=alice:n=2:v=5"
+      && rProf.header? "x-sub" == some "app"
+      && rAdminDeny.status == 403 && rAdminOk.status == 200 && bodyText rAdminOk == "admin=admin"
+      && rLogout.status == 200 && rRevoked.status == 401
+      && rApiUnauth.status == 401 && rApiUnauth.header? "content-type" == some "application/json"
+      && rApiOk.status == 201 && rApiOk.header? "access-control-allow-origin" == some "https://client.example"
+      && rApi429.status == 429 && rApi429.header? "content-type" == some "application/json"
+      && rStr.status == 200 && bodyText rStr == "hello world"
+      && rQOk.status == 200 && bodyText rQOk == "lim=25" && rQBad.status == 400
+      && r308.status == 308 && r308.header? "location" == some "/stream?x=1"
+      && rFile.status == 200 && bodyText rFile == "/assets/logo.png"
+      && rEff405.status == 405 && rEff405.header? "allow" == some "POST"
+      && appProfileLink == "/app/profile"
+
   p2cTests : List (String × Bool) :=
     -- 1. TrustedProxyConfig CIDR resolution & spoof resistance
     let fallbackCidr : Ip.Cidr := ⟨Ip.Addr.localhost, 32, by decide⟩
@@ -1446,165 +1606,7 @@ where
     let (_, rlRefilled) := (lbRl4.atTime 12_000).send rlReq1
 
     -- 6. Router end-to-end: checkDb revocation + mounted SubRouters + AuthZ + RateLimit
-    let effScenarioOk : Bool :=
-      let rSignUp : Route Unit Unit := .post (.seg "signup")
-      let rLogin : Route Unit Unit := .post (.seg "login")
-      let rFiles : Route (Unit × List Slug) Unit := .catchAllGet (.seg "files")
-      let rStream : Route Unit Unit := .get (.seg "stream")
-      let rSearch : Route Unit (Option Int64) :=
-        (Route.get (.seg "search")).params (Query.optInt64 "limit")
-      let rAppProfile : Route Unit Unit := .get (.seg "profile")
-      let rAppAdmin : Route Unit Unit := .get (.seg "admin")
-      let rAppLogout : Route Unit Unit := .post (.seg "logout")
-      let rApiItems : Route Unit Unit := .post (.seg "items")
-      let checkSession : (String × Bool) → Auth.Source → QueryM MockAuthDb String (Option (String × Bool)) :=
-        fun _ src => unstoredRead (S := MockAuthDb) (E := String) fun db =>
-          match src with
-          | .header => none
-          | .cookie tok =>
-            match db.sessions.find? (fun (t, _, rev) => t == tok && !rev) with
-            | some (_, u, _) => some (u, u == "admin")
-            | none => none
-      let publicSub : SubRouter MockAuthDb String
-          (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) Unit := {
-        name := "public"
-        endpoints := [
-          .write "signup" rSignUp .anon (policy := RoutePolicy.api) fun r => do
-            let raw := (r.request.text?.getD "").splitOn ":"
-            let uname := raw.headD ""
-            let pw := raw.getD 1 ""
-            let hashed := s!"hashed:{pw}"
-            let res ← HandlerM.cmd (fun (db : MockAuthDb) =>
-              .ok ((), { db with users := (uname, hashed, uname == "admin") :: db.users }, 1))
-            match res with
-            | .ok () => return Response.text s!"created:{uname}" 201
-            | .error e => return Response.text e 400,
-          .write "login" rLogin .anon (policy := RoutePolicy.api) fun r => do
-            let raw := (r.request.text?.getD "").splitOn ":"
-            let uname := raw.headD ""
-            let pw := raw.getD 1 ""
-            let found ← HandlerM.query
-              (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.find? (·.1 == uname))
-            match found with
-            | .ok (some (_, storedHash, _)) =>
-              if storedHash != s!"hashed:{pw}" then return Response.text "bad password\n" 401
-              let tok := s!"tok-{uname}"
-              let _ ← HandlerM.cmd (fun (db : MockAuthDb) =>
-                .ok ((), { db with sessions := (tok, uname, false) :: db.sessions }, 1))
-              return (Response.text "ok\n" 200).withHeader "set-cookie" s!"sid={uname}:{tok}"
-            | _ => return Response.text "no user\n" 401,
-          .read "files" rFiles .anon (policy := RoutePolicy.api) fun r =>
-            return Response.text ("/" ++ "/".intercalate (r.captures.2.map (·.text))) 200,
-          .read "stream" rStream .anon (policy := RoutePolicy.api) fun _ =>
-            HandlerM.streamResponse 200 [("content-type", "text/plain")] ["hello ".toUTF8, "world".toUTF8],
-          .read "search" rSearch .anon (policy := RoutePolicy.api) fun r =>
-            return Response.text s!"lim={r.params.map Path.printInt64 |>.getD "none"}" 200 ] }
-      let appSub : SubRouter MockAuthDb String
-          (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) (String × Bool) := {
-        name := "app"
-        prefixSegs := ["app"]
-        auth := {
-          verify := fun _ req =>
-            match req.cookie? "sid" with
-            | some v =>
-              match v.splitOn ":" with
-              | [u, tok] => some { cred := (u, u == "admin"), source := .cookie tok }
-              | _ => none
-            | none => none
-          resolve := .db checkSession
-          origin := some "https://app.example"
-          customCheckCsrf := some fun req auth =>
-            match auth.bind (·.sessionKey?) with
-            | some tok => req.header? "x-csrf-token" == some ("csrf-" ++ tok)
-            | none => false }
-        middleware := fun _ resp => resp.withHeader "x-sub" "app"
-        endpoints := [
-          .read "profile" rAppProfile .required (policy := some { csrf := false }) fun r =>
-            HandlerM.live r.request
-              (unstoredRead (S := MockAuthDb) (E := String) fun db => db.users.length)
-              fun
-              | .ok (n, tok) => return Response.text s!"user={r.me.user.1}:n={n}:v={tok.version}" 200
-              | .error _ => return Response.text "err" 500,
-          .read "admin" rAppAdmin (.role fun (u, isAdm) => if isAdm then some u else none)
-            (policy := some { csrf := false })
-            fun r => return Response.text s!"admin={r.me.user}" 200,
-          .write "logout" rAppLogout .required (policy := some { csrf := true })
-            fun r => do
-              let _ ← HandlerM.cmd (fun (db : MockAuthDb) =>
-                .ok ((), { db with sessions := db.sessions.map fun (t, u, rev) => (t, u, rev || r.me.sessionKey? == some t) }, 0))
-              return Response.text "bye\n" 200 ] }
-      let apiSub : SubRouter MockAuthDb String
-          (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) String := {
-        name := "api"
-        prefixSegs := ["api"]
-        auth := {
-          verify := fun _ req =>
-            if req.header? "authorization" == some "Bearer api-key" then
-              some { cred := "bot", source := .header }
-            else none
-          onUnauthenticated := fun _ => Response.json "{\"error\":\"api unauthorized\"}" 401
-          onForbidden := fun _ => Response.json "{\"error\":\"api forbidden\"}" 403 }
-        cors := some { origins := .allowList ["https://client.example"] }
-        rateLimit := some {
-          config := { bucket := { count := 1, period_ms := 1000, burst := 1 }, keys_max := 8, sweep_ms := 5000 }
-          keyOf := fun _ _ => some "api-global" }
-        endpoints := [
-          .write "api-items" rApiItems .required (policy := RoutePolicy.api)
-            fun r => return Response.json s!"\{\"bot\":\"{r.me.user}\"}" 201 ] }
-
-      let effRouter : Router MockAuthDb String
-          (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) :=
-        Router.of [publicSub.mount, appSub.mount, apiSub.mount] (proxy := proxyCfg) (trailingSlash := .redirect)
-      let lb0 : Loopback MockAuthDb String
-          (fun R => MockAuthDb → Db.Outcome String (R × MockAuthDb × Nat)) := {
-        router := effRouter
-        runCmd := fun _ _ db c => c db
-        db := {} }
-      let (lb1, rSu1) := lb0.send { method := .post, path := ["signup"], body := "alice:pw1".toUTF8 }
-      let (lb2, rSu2) := lb1.send { method := .post, path := ["signup"], body := "admin:pw2".toUTF8 }
-      let (lb3, rLiAlice) := lb2.send { method := .post, path := ["login"], body := "alice:pw1".toUTF8 }
-      let (lb4, rLiAdmin) := lb3.send { method := .post, path := ["login"], body := "admin:pw2".toUTF8 }
-      let aliceCookie := (rLiAlice.header? "set-cookie").getD ""
-      let adminCookie := (rLiAdmin.header? "set-cookie").getD ""
-      let (lb5, rProf) := lb4.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
-      let (lb6, rAdminDeny) := lb5.send { method := .get, path := ["app", "admin"], headers := [("cookie", aliceCookie)] }
-      let (lb7, rAdminOk) := lb6.send { method := .get, path := ["app", "admin"], headers := [("cookie", adminCookie)] }
-      -- Logout revokes session in DB -> subsequent profile fails with 401
-      let (lb8, rLogout) := lb7.send {
-        method := .post, path := ["app", "logout"]
-        headers := [("cookie", aliceCookie), ("x-csrf-token", "csrf-tok-alice")] }
-      let (lb9, rRevoked) := lb8.send { method := .get, path := ["app", "profile"], headers := [("cookie", aliceCookie)] }
-      -- API sub-router: JSON 401, CORS, per-sub-router RateLimit 429
-      let (lb10, rApiUnauth) := lb9.send { method := .post, path := ["api", "items"] }
-      let (lb11, rApiOk) := (lb10.atTime (lb10.now_ms + 2000)).send {
-        method := .post, path := ["api", "items"]
-        headers := [("authorization", "Bearer api-key"), ("origin", "https://client.example")] }
-      let (lb12, rApi429) := lb11.send {
-        method := .post, path := ["api", "items"]
-        headers := [("authorization", "Bearer api-key"), ("accept", "application/json")] }
-      -- Stream, typed query 400, trailing slash 308, catchAll, 405 + Allow, mounted link
-      let (_, rStr) := lb12.send { method := .get, path := ["stream"] }
-      let (_, rQOk) := lb12.send { method := .get, path := ["search"], query := [("limit", "25")] }
-      let (_, rQBad) := lb12.send { method := .get, path := ["search"], query := [("limit", "abc")] }
-      let (_, r308) := lb12.send { method := .get, path := ["stream", ""], query := [("x", "1")] }
-      let (_, rFile) := lb12.send { method := .get, path := ["files", "assets", "logo.png"] }
-      let (_, rEff405) := lb12.send { method := .delete, path := ["signup"] }
-      let appProfileLink := (appSub.under rAppProfile).link ()
-      rSu1.status == 201 && rSu2.status == 201
-        && rLiAlice.status == 200 && rLiAdmin.status == 200
-        && rProf.status == 200 && bodyText rProf == "user=alice:n=2:v=5"
-        && rProf.header? "x-sub" == some "app"
-        && rAdminDeny.status == 403 && rAdminOk.status == 200 && bodyText rAdminOk == "admin=admin"
-        && rLogout.status == 200 && rRevoked.status == 401
-        && rApiUnauth.status == 401 && rApiUnauth.header? "content-type" == some "application/json"
-        && rApiOk.status == 201 && rApiOk.header? "access-control-allow-origin" == some "https://client.example"
-        && rApi429.status == 429 && rApi429.header? "content-type" == some "application/json"
-        && rStr.status == 200 && bodyText rStr == "hello world"
-        && rQOk.status == 200 && bodyText rQOk == "lim=25" && rQBad.status == 400
-        && r308.status == 308 && r308.header? "location" == some "/stream?x=1"
-        && rFile.status == 200 && bodyText rFile == "/assets/logo.png"
-        && rEff405.status == 405 && rEff405.header? "allow" == some "POST"
-        && appProfileLink == "/app/profile"
+    --    (extracted to `effScenarioOk` below to keep LCNF compilation within heartbeats)
 
     -- 7. Static completeness: MIME types (.wasm/.pdf/.mp4/.avif/.webp/.woff2/.mjs), Range 206/416,
     --    Last-Modified/If-Modified-Since 304, Accept-Encoding gzip/br
@@ -1680,7 +1682,7 @@ where
           && rl3.status == 429 && rl3.header? "content-type" == some "application/json"
           && rlOther.status == 200 && rlRefilled.status == 200),
       ("router: unified Handler, mounted SubRouters, checkDb revocation, AuthZ, CORS, and RateLimit",
-        effScenarioOk),
+        effScenarioOk proxyCfg),
       ("router: modelled outside calls, O(1)-RAM StreamSource pull streaming, and terminal CORS/security headers",
         let effExOk : Bool :=
           let extSub : SubRouter Unit String (fun α => Unit → α) Unit Unit String String := {
