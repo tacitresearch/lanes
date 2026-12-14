@@ -108,7 +108,7 @@ Commands (the top-level write transactions):
 - `Rookery.logInAgainst_current`: **A stale check opens no session.** Whatever the log-in route commits once it has read the stored hash, as the endpoint runs it under any error formatter, it commits on a database where the member's hash is still the one read: the one the password was checked against.
   ```lean
   ∀ {R : Type} (config : Rookery.Config) (draws : List ByteArray)
-    (ctx : Lanes.Http.Ctx Rookery.Web.AppEnv) (csrf : Option String) (name : Rookery.Name)
+    (ctx : Lanes.Http.Ctx Rookery.Web.AppEnv) (csrf : Lanes.Form.Csrf) (name : Rookery.Name)
     (password : String) (stored : Option String) (observe : Lanes.Http.Response → R)
     (formatError : Lanes.Http.Request → Nat → String → Lanes.Http.Response),
     Lanes.Check.Service.NoCalls
@@ -124,7 +124,7 @@ Commands (the top-level write transactions):
 - `Rookery.signUp_stores_hash`: **A password is hashed before it is stored.** Whatever the sign-up handler commits, as the endpoint runs it under any error formatter, each member row it adds or changes holds the Argon2id encoding of the request's password under the drawn salt.
   ```lean
   ∀ {R : Type} (config : Rookery.Config) (draws : List ByteArray)
-    (ctx : Lanes.Http.Ctx Rookery.Web.AppEnv) (csrf : Option String)
+    (ctx : Lanes.Http.Ctx Rookery.Web.AppEnv) (csrf : Lanes.Form.Csrf)
     (observe : Lanes.Http.Response → R)
     (formatError : Lanes.Http.Request → Nat → String → Lanes.Http.Response),
     have salt := (Lanes.Check.Service.Routes.drawNext 16 draws).fst;
