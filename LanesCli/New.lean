@@ -2,6 +2,8 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import LanesCli.Lint
+import LanesCli.Toml
 
 /-!
 # `lanes new`
@@ -83,36 +85,53 @@ def ofCheckout : IO (Option (Source × List String)) := do
   return some (pinned tag? commit released, warnings commit onRemote dirty)
 
 /-- The package's name as a `lakefile.toml` gives it: its top-level key `name`, before the first
-table (`[[require]]` has a `name` too), quoted with `"` or `'`. It is also the name of the
-application's executable that `lanes new` writes. -/
+table (`[[require]]` has a `name` too). It is also the name of the application's executable that
+`lanes new` writes. -/
 def packageName (lakefile : String) : Option String :=
-  let top := (lakefile.splitOn "\n").map (·.trimAscii.toString) |>.takeWhile (!·.startsWith "[")
-  top.findSome? fun line =>
-    match line.splitOn "=" with
-    | [key, value] =>
-      let value := value.trimAscii.toString
-      let quoted := value.length ≥ 2 && (value.startsWith "\"" && value.endsWith "\""
-        || value.startsWith "'" && value.endsWith "'")
-      if key.trimAscii.toString == "name" && quoted then
-        some ((value.drop 1).dropEnd 1).toString
-      else none
-    | _ => none
+  (Toml.tables lakefile).head?.bind fun (header, keys) =>
+    if header.isEmpty then keys.lookup "name" else none
 
 /-- `my-app` becomes `MyApp`: the Lean module name of an application. -/
 def moduleName (name : String) : String :=
   String.join ((name.split fun c => c == '-' || c == '_').toList.map fun part =>
     part.toString.capitalize)
 
-/-- Module names reserved by Lean, Lake, Lanes, or the generated application layout: an
-application named after a slot (`docs/APP_LAYOUT.md`) would have every file in that slot. -/
-def reservedModuleNames : List String :=
-  ["Lanes", "Main", "Proofs", "Tests", "Test", "Testing", "Examples", "Semantics",
-    "Config", "Schema", "Migrations", "Services", "Domain", "Jobs", "Web", "Model", "Serve",
-    "Init", "Std", "Lean", "Lake",
-    "Type", "Prop", "Sort"]
+/-- The names the template's lakefile gives that are not the application's: each target's
+(`Proofs`, `Tests`, `assets`, `check`) and each module an executable starts from (`Main`,
+`Tests`). An application named so would declare a target twice, or have its module be another's. -/
+def templateNames : List String :=
+  (Toml.tables (include_str "templates/app/lakefile.toml.tmpl")).flatMap fun (header, keys) =>
+    if header == "[[require]]" then [] else
+    keys.filterMap fun (key, value) =>
+      if (value.splitOn "{{").length > 1 then none
+      else if key == "name" then some value
+      else if key == "root" then (value.splitOn ".").head?
+      else none
 
+/-- Whether the module `m` is Lanes': every module of the Lanes package is `Lanes` or starts with
+it and a capital (`LanesCli`, `LanesReach`, `LanesTests`), and an application requires Lanes. -/
+def lanesModule (m : String) : Bool :=
+  match (m.drop "Lanes".length).toString.toList with
+  | [] => m == "Lanes"
+  | c :: _ => m.startsWith "Lanes" && c.isUpper
+
+/-- Whether `lanes lint` would not check the module `m` of an application as one: `m` a slot, or
+its files not in slots (`Lint.appLayerOf`) as Lanes', a proof's or a test's. -/
+def lintSkips (m : String) : Bool :=
+  (Lint.AppLayer.named? m).isSome || Lint.appLayerOf s!"{m}/Domain.lean" != some .domain
+    || Lint.isProofFile s!"{m}.lean" || Lint.isTestFile s!"{m}.lean"
+
+/-- The packages of the toolchain, whose module names an application's would collide with, and
+the names of Lean's universes, which are no module's. -/
+def toolchainNames : List String := ["Init", "Std", "Lean", "Lake", "Type", "Prop", "Sort"]
+
+/-- Whether an application may not be named `name`: its module (`moduleName`) is the template's
+(`templateNames`), Lanes' (`lanesModule`), the toolchain's, or one lint does not check as an
+application's (`lintSkips`). -/
 def isReservedName (name : String) : Bool :=
-  reservedModuleNames.contains (moduleName name)
+  let m := moduleName name
+  (templateNames.map moduleName).contains m || lanesModule m || toolchainNames.contains m
+    || lintSkips m
 
 def validName (name : String) : Bool :=
   match name.toList with
