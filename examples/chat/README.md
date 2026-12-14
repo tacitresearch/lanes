@@ -62,8 +62,8 @@ apply. The empty start `Chat.first_keeps` has none.
   (`Chat.ServiceTests.checked`).
 - `Chat.say_above`: a line said is stored under its id, above every other line's id.
 - `Chat.say_commits`: in a `Valid` room, while an id is left, `say` commits, answers the line with
-  the next id and the text given, and stores it there; every other line keeps its row, but for
-  the oldest, deleted when the room held `config.kept`.
+  the next id and the text given, and stores it there. When the room held `config.kept` lines it
+  deletes the line of the least id; every other line keeps its row.
 - `Chat.say_refused_full`: when the latest line has the greatest `Int64`, `say` aborts with
   `full` and commits nothing, rather than wrap around.
 - `Chat.migration_0002_keeps`: migration `0002` keeps every stored line's valid text and puts it

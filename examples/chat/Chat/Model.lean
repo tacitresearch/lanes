@@ -60,14 +60,18 @@ def twoLines : String := "a\nb"
 /-- A text one byte past `line_max`, which the form refuses. -/
 def tooLong : String := String.ofList (List.replicate (line_max + 1) 'x')
 
-/-- What the model check searches for: `valid` in every state and a line answered as said stored,
-and states where each outcome of a say is reached, so that the search is seen to reach each. -/
+/-- A line answered as said is stored, or was deleted as the oldest when the room filled. -/
+def saidKept (config : Config) : Check.Property State :=
+  .always "a line answered as said is stored, or deleted as the oldest of a full room" fun s =>
+    s.results.all fun
+      | (.say text, 303) => holds s text || (stored s).length == config.kept.val
+      | _ => true
+
+/-- What the model check searches for: `valid` in every state and `saidKept`, and states where
+each outcome of a say is reached, so that the search is seen to reach each. -/
 def properties (config : Config) : List (Check.Property State) :=
   [ (valid config).always (·.db),
-    .always "a line answered as said is stored" fun s =>
-      s.results.all fun
-        | (.say text, 303) => holds s text
-        | _ => true,
+    saidKept config,
     .sometimes "two lines are said" fun s => (stored s).length == 2,
     .sometimes "a line on two lines is refused" (answered · twoLines 422),
     .sometimes "a say the store fails says nothing" fun s =>
@@ -84,11 +88,13 @@ one; both kinds are refused here, beside says that fill the room past `config.ke
 faults to multiply their steps. -/
 def refusals (config : Config) : List (Check.Property State) :=
   [ (valid config).always (·.db),
+    saidKept config,
     .sometimes "a line on two lines is refused" (answered · twoLines 422),
     .sometimes "a line past line_max is refused" (answered · tooLong 422),
     .always "a refused line is not stored" fun s => !holds s twoLines && !holds s tooLong,
-    .sometimes "a full room deletes its oldest line" fun s =>
-      settled s && answered s "hi" 303 && holds s "yo" && holds s "hey" && !holds s "hi" ]
+    .sometimes "a full room keeps its latest lines: of three said, those of the two greatest ids" fun s =>
+      settled s && ["hi", "yo", "hey"].all (answered s · 303)
+        && (stored s).length == 2 && (stored s).all (2 ≤ ·.id.val) ]
 
 /-! ## The windows' live lines -/
 

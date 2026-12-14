@@ -187,19 +187,27 @@ def KeepsOthers (config : Config) (db db' : ChatDb) (id k : LineId) : Prop :=
     (db'.lines.get k = none ∧ config.kept.val ≤ db.lines.size ∧
       ∃ l, db.lines.get k = some l ∧ ∀ k' l', db.lines.get k' = some l' → l.id.val.toInt ≤ l'.id.val.toInt)
 
+/-- A say in a room that held `config.kept` lines deletes the oldest: a line stored at `k`, whose
+id is the least of the lines stored, is not in the room it leaves. -/
+def DeletesOldest (config : Config) (db db' : ChatDb) : Prop :=
+  config.kept.val ≤ db.lines.size → ∃ k l, db.lines.get k = some l ∧
+    (∀ k' l', db.lines.get k' = some l' → l.id.val.toInt ≤ l'.id.val.toInt) ∧ db'.lines.get k = none
+
 /-- **A line is said while an id is left.** In a `Valid` room whose latest line is below the
-greatest `Int64`, or that has none, `sayLine line` commits, answers the line with the id after the latest's and
-`line`'s text, and stores it at that id. Every other line keeps its row, but for the oldest when
-the room held `config.kept` lines, which is deleted. -/
+greatest `Int64`, or that has none, `sayLine line` commits, answers the line with the id after the
+latest's and `line`'s text, and stores it at that id. When the room held `config.kept` lines, the
+oldest is deleted; every other line keeps its row. -/
 theorem say_commits (config : Config) (line : Line) {m : Moment} {db : ChatDb} {id : LineId}
     (hinv : Valid config db) (hid : nextLineId ((ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db).head?
       = some id) :
     (sayLine config line).wpTotal (fun r db' => r = { id, body := line.val } ∧
-      db'.lines.get id = some r ∧ ∀ k, KeepsOthers config db db' id k) m db := by
+      db'.lines.get id = some r ∧ (∀ k, KeepsOthers config db db' id k) ∧
+      DeletesOldest config db db') m db := by
   have hscan : (ChatDb.linesRef.scanWhereOp .true_ lines.col.id.desc 1).eval db =
       db.lines.scanInOrder WhereClause.true_.eval lines.col.id.desc.before 1 := rfl
   have hcount : db.lines.countWhere (WhereClause.true_ (t := ChatDb.linesCodec)).eval =
       db.lines.size := TableMap.countWhere_true _
+  have hpos := config.kept.property.1
   rw [hscan] at hid
   unfold sayLine
   db_wp
@@ -208,25 +216,54 @@ theorem say_commits (config : Config) (line : Line) {m : Moment} {db : ChatDb} {
   split
   · next oldest _ hasc =>
     db_wp
-    refine ⟨fun hge => ⟨by simp, fun k hk => ?_⟩, fun _ => ⟨by simp, fun k hk => .inl ?_⟩⟩
+    obtain ⟨⟨k₀, hget₀⟩, _⟩ := TableMap.mem_scanInOrder (hasc ▸ List.mem_cons_self ..)
+    have hk₀ : oldest.id = k₀ := (TableMap.everyEntry_iff_get _ _).mp hinv.2.1 k₀ oldest hget₀
+    subst hk₀
+    -- The new id is above every stored one, so it is not the oldest's.
+    have hne₀ : (oldest.id == id) = false := by
+      refine beq_eq_false_iff_ne.mpr fun heq => ?_
+      cases hs : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
+          lines.col.id.desc.before 1 with
+      | nil => exact absurd hs (TableMap.scanInOrder_ne_nil hget₀ rfl _ (by decide))
+      | cons last rest =>
+        rw [hs] at hid
+        have h1 := nextLineId_some hid
+        have h2 := latest_greatest hs hget₀
+        rw [heq] at h2
+        omega
+    have hgone : ((db.lines.deleteReturning oldest.id).snd.upsert id { id, body := line.val }).get
+        oldest.id = none := by
+      simp only [TableMap.get_upsert, hne₀, Bool.false_eq_true, ↓reduceIte]
+      exact (TableMap.get_deleteReturning_snd _ _ _).trans (by simp)
+    refine ⟨fun hge => ⟨by simp, fun k hk => ?_, fun _ => ⟨oldest.id, oldest, hget₀,
+        fun _ _ h => oldest_least hasc h, hgone⟩⟩,
+      fun hlt => ⟨by simp, fun k hk => .inl ?_, fun hge => absurd (hcount ▸ hge) hlt⟩⟩
     · have hne : (k == id) = false := beq_eq_false_iff_ne.mpr hk
       by_cases hko : k = oldest.id
       · subst hko
-        obtain ⟨⟨k₀, hget₀⟩, _⟩ := TableMap.mem_scanInOrder (hasc ▸ List.mem_cons_self ..)
-        refine .inr ⟨?_, by omega, ?_⟩
-        · simp only [TableMap.get_upsert, hne, Bool.false_eq_true, ↓reduceIte]
-          exact (TableMap.get_deleteReturning_snd _ _ _).trans (by simp)
-        · have hk₀ : oldest.id = k₀ := (TableMap.everyEntry_iff_get _ _).mp hinv.2.1 k₀ oldest hget₀
-          subst hk₀
-          exact ⟨oldest, hget₀, fun _ _ h => oldest_least hasc h⟩
+        exact .inr ⟨hgone, by omega, ⟨oldest, hget₀, fun _ _ h => oldest_least hasc h⟩⟩
       · refine .inl ?_
         have hko' : (k == oldest.id) = false := beq_eq_false_iff_ne.mpr hko
         simp only [TableMap.get_upsert, hne, Bool.false_eq_true, ↓reduceIte]
         exact (TableMap.get_deleteReturning_snd _ _ _).trans (by simp [hko'])
     · have hne : (k == id) = false := beq_eq_false_iff_ne.mpr hk
       simp only [TableMap.get_upsert, hne, Bool.false_eq_true, ↓reduceIte]
-  · db_wp
-    refine ⟨fun _ => ⟨by simp, fun k hk => .inl ?_⟩, fun _ => ⟨by simp, fun k hk => .inl ?_⟩⟩
+  · next hnone =>
+    db_wp
+    -- No oldest line: the room is empty, so it does not hold `config.kept`.
+    have hempty : ¬ config.kept.val ≤ db.lines.size := by
+      intro hge
+      have hlen := TableMap.length_scanInOrder db.lines
+        (WhereClause.true_ (t := ChatDb.linesCodec)).eval lines.col.id.asc.before 1
+      cases hs : db.lines.scanInOrder (WhereClause.true_ (t := ChatDb.linesCodec)).eval
+          lines.col.id.asc.before 1 with
+      | nil =>
+        rw [hs, hcount] at hlen
+        simp at hlen
+        omega
+      | cons o t => exact hnone o t hs
+    refine ⟨fun _ => ⟨by simp, fun k hk => .inl ?_, fun h => absurd h hempty⟩,
+      fun _ => ⟨by simp, fun k hk => .inl ?_, fun h => absurd h hempty⟩⟩
     all_goals
       have hne : (k == id) = false := beq_eq_false_iff_ne.mpr hk
       simp only [TableMap.get_upsert, hne, Bool.false_eq_true, ↓reduceIte]

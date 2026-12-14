@@ -17,20 +17,20 @@ open Lanes.Testing (text shows page)
 
 open Chat.ServiceTests (config testOrigin)
 
-/-- The tables `/_lanes/live` watches: those the schema marks `live`, as `App.Config` takes them. -/
-def liveTables : List String := ChatDb.schema.liveTables
-
 /-- What `Main` would read in the tests' environment: the room the tests check, on `testOrigin`. -/
 def testSetup : Setup :=
   { env := { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 10000
              database := none, liveKey := none, uses := .live }
     config }
 
+/-- What `Main` serves in the tests' environment. Its migrations, the tables its live route
+watches and its router are what the served tests run. -/
+def app : App.Config ChatDb ChatError Cmd := Serve.app testSetup
+
 /-- `Serve.app testSetup`, what `Main` serves, served from `store` on `server`, its live queries
 signed with `keys` and told of commits by `announcements`; ready once it returns. -/
 def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
     (announcements : Db.Announcements) (server : Http.ServerConfig) : IO Http.Running :=
-  let app := Serve.app testSetup
   App.start app.writes (app.router testOrigin) store server
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
@@ -88,7 +88,7 @@ def front : List (String × Bool) :=
     return [ ("chat: setup reads the environment Serve.app runs on (App.Config.checkEnv)",
           ((Serve.app testSetup).checkEnv testSetup.env).toBool),
         ("chat: pinned Day-1 migrations produce ChatDb.schema",
-          Testing.migrationsDeclare migrations ChatDb.schema),
+          Testing.migrationsDeclare app.migrations ChatDb.schema),
         ("chat: GET / server-renders its lines in a live region on the page itself, loads live.js, and sends default security headers",
           home0.status == 200
             && page home0 (fun p =>
@@ -171,10 +171,10 @@ def tellsAcross (a b : UInt16) (s : String) : IO (Bool × Bool) := do
   return (told, shown)
 
 def servedInMemory : IO (List (String × Bool)) := do
-  let db ← Memory.Database.new (migrations := migrations)
+  let db ← Memory.Database.new (migrations := app.migrations)
   let .ok () ← db.declareSchema ChatDb.schema
     | db.close; return [("chat: memory schema declared", false)]
-  let server ← serve (db.store ChatDb ChatError liveTables) [key]
+  let server ← serve (db.store ChatDb ChatError app.liveTables) [key]
     { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
   let port := server.port
   let home0 ← Http.Client.fetch port getHome
@@ -200,14 +200,14 @@ what it stored is there after the restart. The file's directory is removed howev
 def onSqlite : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir
   let path := (dir / "chat_sqlite.db").toString
-  let sqliteMigrations := Db.Migration.sqliteFiles migrations
+  let sqliteMigrations := Db.Migration.sqliteFiles app.migrations
   try
     let sq1 ← Sqlite.Database.open path sqliteMigrations
     let ps1 ← (sq1.prepareSchema ChatDb.schema).block
     unless ps1.isEmpty do
       sq1.close
       return [(s!"chat: sqlite prepareSchema: {ps1}", false)]
-    let srv1 ← serve (sq1.store ChatDb ChatError liveTables) [key]
+    let srv1 ← serve (sq1.store ChatDb ChatError app.liveTables) [key]
       { listen := sq1.listen } { port := 0, cores := 1, poll_ms := 20 }
     let r ← say srv1.port "hi-sqlite"
     let (told, shown) ← tellsAcross srv1.port srv1.port "live-sqlite"
@@ -215,7 +215,7 @@ def onSqlite : IO (List (String × Bool)) := do
     sq1.close
     let sq2 ← Sqlite.Database.open path sqliteMigrations
     let ps2 ← (sq2.prepareSchema ChatDb.schema).block
-    let srv2 ← serve (sq2.store ChatDb ChatError liveTables) [key]
+    let srv2 ← serve (sq2.store ChatDb ChatError app.liveTables) [key]
       { listen := sq2.listen } { port := 0, cores := 1, poll_ms := 20 }
     let kept ← Http.Client.fetch srv2.port getHome
     Lanes.block srv2.stop
@@ -229,18 +229,18 @@ def onSqlite : IO (List (String × Bool)) := do
 
 def onPostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withServer "chat on PostgreSQL" fun client => do
-    let pgMigrations := Db.Migration.postgresFiles migrations
+    let pgMigrations := Db.Migration.postgresFiles app.migrations
     let errors ← (Postgres.Database.once client (Postgres.reset ChatDb.schema (pgMigrations.map (·.1)))).block
     unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
     let startInstance : IO (Option (UInt16 × Std.Async.Async Unit)) := do
       let db ← Postgres.Database.open
         { pool := ← Postgres.Pool.new client, migrations := pgMigrations
           live := { poll_ms := 30 } }
-      let ps ← (db.prepareSchema ChatDb.schema liveTables).block
+      let ps ← (db.prepareSchema ChatDb.schema app.liveTables).block
       unless ps.isEmpty do
         Lanes.block db.close
         return none
-      let server ← serve (db.store ChatDb ChatError liveTables) [key]
+      let server ← serve (db.store ChatDb ChatError app.liveTables) [key]
         { listen := db.listen } { port := 0, cores := 1, poll_ms := 20 }
       return some (server.port, do server.stop; db.close)
     let instA ← startInstance
