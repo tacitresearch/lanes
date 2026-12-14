@@ -161,7 +161,9 @@ def tokenTests : List (String × Bool) :=
       let set (msg : String) := Flash.set keys cfg 0 msg (Response.empty 303)
       let value? (r : Response) := (((r.header? "set-cookie").getD "").splitOn "; ").headD ""
         |>.dropPrefix? s!"{Flash.cookieName cfg}="
-      ((set "Saved.").bind value? |>.bind fun v => Flash.decode keys 299 v.toString) == some "Saved."
+      ((set "Saved.").bind value? |>.bind fun v =>
+          let req : Request := { method := .get, path := [], headers := [("cookie", s!"{Flash.cookieName cfg}={v}")] }
+          Flash.read keys cfg 299 req) == some "Saved."
         && (set (String.ofList (List.replicate 1500 'x'))).isSome
         && (set (String.ofList (List.replicate 4000 'x'))).isNone
         && (set (String.ofList (List.replicate 1500 '\x01'))).isNone) ]
@@ -438,7 +440,37 @@ def rowTests : List (String × Bool) :=
       (Rows.Failures.table fcfg).table.columns.map (·.name) == ["account", "failures", "locked", "locked_at_s"]
         && (Rows.Sessions.table scfg).table.columns.map (·.name) == ["id", "account", "started_s", "used_s"]) ]
 
+/-- A cookie of a session's name, kept for a minute unless `lifetime` says otherwise. -/
+def sealedSession (secure : Bool) (lifetime : Http.CookieLifetime := .maxAge 60) :
+    Http.SealedCookie String :=
+  { box := ⟨{ name := "tests-session" }⟩, name := "session", secure, lifetime }
+
+def sealedTests : List (String × Bool) :=
+  let made := (sealedSession true).make keys 100 60 "ann"
+  let carrying (c : Option Cookie) : Request :=
+    { method := .get, path := [], headers := (c.map fun c => ("cookie", s!"{c.name}={c.value}")).toList }
+  [ ("sealed cookie: made over HTTPS it is `__Host-`, Secure, HttpOnly, Lax, kept as long as its seal",
+      made.map (fun c => (c.name, c.secure, c.httpOnly, c.sameSite, c.maxAge_s, c.path, c.domain))
+          == some ("__Host-session", true, true, .lax, some 60, "/", none)
+        && made.all (·.valid)
+        && ((sealedSession false).make keys 100 60 "ann").map (fun c => (c.name, c.secure))
+          == some ("session", false)),
+    ("sealed cookie: it reads back until it expires, and not after, nor under other keys",
+      (sealedSession true).read keys 159 (carrying made) == some "ann"
+        && (sealedSession true).read keys 160 (carrying made) == none
+        && (sealedSession true).read otherKeys 120 (carrying made) == none
+        && (sealedSession false).read keys 120 (carrying made) == none),
+    ("sealed cookie: one kept for the browser's session has no Max-Age, and its clear still expires it",
+      let c := (sealedSession true .browserSession).make keys 100 60 "ann"
+      c.map (·.maxAge_s) == some none
+        && c.all (fun c => (c.header.splitOn "Max-Age").length == 1)
+        && (sealedSession true .browserSession).clear.maxAge_s == some 0),
+    ("sealed cookie: a value whose token passes `box_max` makes none, and the clear expires it",
+      ((sealedSession true).make keys 100 60 (String.ofList (List.replicate 4000 'x'))).isNone
+        && (sealedSession true).clear.maxAge_s == some 0 && (sealedSession true).clear.value == ""
+        && (sealedSession true).clear.name == "__Host-session") ]
+
 def tests : List (String × Bool) :=
-  cookieTests ++ tokenTests ++ loginTests ++ hashTests ++ rowTests ++ holderTests
+  sealedTests ++ cookieTests ++ tokenTests ++ loginTests ++ hashTests ++ rowTests ++ holderTests
 
 end LanesTests.Auth

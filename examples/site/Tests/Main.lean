@@ -22,11 +22,11 @@ def settings : Web.Settings := { keys := .of testKey, origin := testOrigin }
 
 /-- The preference cookie `r` set, if it set one. -/
 def prefsToken (r : Http.Response) : Option String :=
-  Testing.setCookie (some r) (Web.prefsCookieName false)
+  Testing.setCookie (some r) (settings.prefs.cookieName)
 
 /-- The `cookie` header that sends `token` back as the preference cookie. -/
 def prefsHeader (token : String) : String × String :=
-  ("cookie", Http.cookieHeader [(Web.prefsCookieName false, token)])
+  ("cookie", Http.cookieHeader [(settings.prefs.cookieName, token)])
 
 /-- The `cookie` header that sends back the preference cookie `r` set, if it set one. -/
 def sendBack (r : Http.Response) : List (String × String) :=
@@ -155,7 +155,7 @@ def liveTests : IO (List (String × Bool)) := do
                 ("site live: GET / is in the light theme", home0.status == 200 && inTheme home0 .light),
                 ("site live: POST /theme answers 303", themed.status == 303),
                 ("site live: its cookie is sealed under SITE_COOKIE_KEY",
-                  ((prefsToken themed).bind (Web.prefsBox.unbox? (.of testKey) 0)) ==
+                  ((prefsToken themed).bind (settings.prefs.box.unbox? (.of testKey) 0)) ==
                     some { theme := .dark }),
                 ("site live: GET / with that cookie is in the dark theme",
                   home1.status == 200 && inTheme home1 .dark),

@@ -79,10 +79,7 @@ def secrets (s : Setup) (stores : List (App.LinkedStore RookeryDb RookeryError))
     | .ok (.kept secrets) => return some secrets
     | .ok (.lost key pepper) =>
       let key ← App.keyOrFresh "rookery" "ROOKERY_KEY" key
-      let pepper ← match pepper with
-        | some pepper => pure pepper
-        -- A fresh key's bytes are random and at least as long as a pepper must be.
-        | none => let made ← Hmac.Key.fresh; pure ⟨made.bytes, made.long⟩
+      let pepper ← pepper.getDM Secret.Bytes.fresh
       return some ⟨key, pepper⟩
 
 end Rookery.Serve

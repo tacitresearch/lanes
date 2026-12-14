@@ -84,7 +84,7 @@ def onShelf {E : Type} : QueryM ShelfDb E (List Upload) :=
   ShelfDb.uploadsRef.scanWhere .true_ .pk Sql.Scan.limit_max
 
 /-- How many uploads are on the shelf, begun or stored. -/
-def count {E : Type} : QueryM ShelfDb E Nat :=
+def count : QueryM ShelfDb Empty Nat :=
   ShelfDb.uploadsRef.countWhere .true_
 
 /-- The shelf `who` sees: every member's uploads whose file the store said it holds, and `who`'s
@@ -96,7 +96,7 @@ def listed (who : Member) : QueryM ShelfDb Empty (List Upload) := do
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
 member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : TxnM ShelfDb ShelfError Begun := do
-  if config.maxFiles.val ≤ (← DbM.liftQuery count) then return .full
+  if config.maxFiles.val ≤ (← count) then return .full
   let id := ⟨← DbM.freshId⟩
   if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken
   ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }

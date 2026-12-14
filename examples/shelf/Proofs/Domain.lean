@@ -33,19 +33,14 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
       cases head with
       | missing => unfold cmdHandler seen; db_wp
       | stored bytes =>
-        unfold cmdHandler seen TableRef.modify
+        unfold cmdHandler seen
         db_wp
         have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
         split
-        · db_wp
-        · rename_i v _
-          by_cases hk : ((v.owner, v.id) == (who, file)) = true
-          · simp only [hk, ↓reduceIte]
-            db_wp
-            rw [show (v.owner, v.id) = (who, file) from beq_iff_eq.mp hk]
-            simp [TableMap.get_update_snd, beq_eq_false_iff_ne.mpr hne]
-          · simp only [hk, Bool.false_eq_true, ↓reduceIte]
-            db_wp
+        · trivial
+        · split
+          · simp [TableMap.get_upsert, beq_eq_false_iff_ne.mpr hne]
+          · trivial
     | delete who file =>
       unfold cmdHandler delete
       db_wp
@@ -108,11 +103,9 @@ theorem seen_lists (who : Member) (file : FileId) (bytes : Bytes) {m : Moment}
   obtain ⟨owner, id, state, begun_ms⟩ := u
   simp only [Prod.mk.injEq] at hkey
   obtain ⟨rfl, rfl⟩ := hkey
-  unfold seen TableRef.modify
+  unfold seen
   db_wp
-  simp only [hget, beq_self_eq_true, ↓reduceIte]
-  db_wp
-  simp_all [TableMap.update, TableMap.updateReturning, TableMap.get_upsert]
+  simp_all [TableMap.get_upsert]
 
 /-- **A file the store does not hold is not listed.** A `seen` the store answered `missing`
 commits, answers `notSeen`, and leaves the database as it was. -/
@@ -127,7 +120,7 @@ theorem seen_unknown (who : Member) (file : FileId) (head : Head)
     {m : Moment} {db : ShelfDb} (hget : db.uploads.get (who, file) = none) :
     (seen who file head).wpTotal (fun a db' => a = .notSeen ∧ db' = db) m db := by
   cases head
-  · unfold seen TableRef.modify
+  · unfold seen
     db_wp
     simp [hget]
   · exact seen_missing who file
@@ -274,26 +267,19 @@ theorem cmd_preserves (config : Config) :
     cases head with
     | missing => unfold cmdHandler seen; db_wp; exact ⟨hone, hbound⟩
     | stored bytes =>
-      unfold cmdHandler seen TableRef.modify
+      unfold cmdHandler seen
       db_wp
       split
-      · db_wp; exact ⟨nofun, fun _ => ⟨hone, hbound⟩⟩
+      · exact ⟨nofun, fun _ => ⟨hone, hbound⟩⟩
       · rename_i v hv
-        by_cases hk : ((v.owner, v.id) == (who, file)) = true
-        · simp only [hk, ↓reduceIte]
-          db_wp
-          have hkey : (v.owner, v.id) = (who, file) := beq_iff_eq.mp hk
-          rw [hkey]
-          have hle := TableMap.countWhere_update_le db.uploads (who, file)
+        split
+        · have hle := TableMap.countWhere_update_le db.uploads (who, file)
             (fun _ => { v with state := .stored bytes }) (fun _ => true) (fun _ _ => rfl)
-          simp only [TableMap.update, TableMap.updateReturning, hv, Option.isSome_some,
-            TableMap.countWhere_true] at hle ⊢
+          simp only [TableMap.update, TableMap.updateReturning, hv, TableMap.countWhere_true] at hle ⊢
           have h := oneOwner_upsert hone (who, file) { v with state := .stored bytes } fun kv hkv hid =>
             hone ((who, file), v) ((TableMap.get_some_iff_mem _ _ _).mp hv) kv hkv hid
           exact ⟨fun _ => ⟨h, bounded_le hbound _ hle⟩, fun _ => ⟨h, bounded_le hbound _ hle⟩⟩
-        · simp only [hk, Bool.false_eq_true, ↓reduceIte]
-          db_wp
-          exact ⟨nofun, fun _ => ⟨hone, hbound⟩⟩
+        · exact ⟨nofun, fun _ => ⟨hone, hbound⟩⟩
   | delete who file =>
     unfold cmdHandler delete
     db_wp

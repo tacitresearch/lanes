@@ -87,7 +87,7 @@ def mkLoopback (db : RookeryDb := RookeryDb.empty) (now_ms : Nat := 1500 * 1000)
 /-- The session cookie's value for `name`'s session `session`, sealed at `at_s`. -/
 def cookieOf (name : Name) (session : Int64) (at_s : Nat := 1000) (s : Web.Settings := settings)
     (kind : Kind := .person) : String :=
-  ((Web.sessionCookie s { session := ⟨session⟩, name, kind } at_s).map (·.value)).getD ""
+  ((s.session.make s.keys at_s s.config.session_s { session := ⟨session⟩, name, kind }).map (·.value)).getD ""
 
 /-- The form token of `name`'s session `session`. -/
 def csrfOf (name : Name) (session : Int64) (kind : Kind := .person) : String :=
@@ -96,7 +96,7 @@ def csrfOf (name : Name) (session : Int64) (kind : Kind := .person) : String :=
 /-- The `cookie` header of the session cookie `session` and the flash cookie `flash`, each when
 given. -/
 def cookies (session : Option String) (flash : Option String := none) : List (String × String) :=
-  match (session.map (settings.sessionCookie, ·)).toList ++ (flash.map (settings.flash.cookie, ·)).toList with
+  match (session.map (settings.session.cookieName, ·)).toList ++ (flash.map (settings.flash.cookie, ·)).toList with
   | [] => []
   | pairs => [("cookie", Http.cookieHeader pairs)]
 
@@ -152,14 +152,9 @@ open Lanes.Testing.Html in
 def errorIn (form : Element) : Option String :=
   ((Node.elementsAll form.children).find? (·.attr? "class" == some "error")).map (·.text)
 
-open Lanes.Testing.Html in
-/-- The value of the field `name` of a form. -/
-def fieldIn (form : Element) (name : String) : Option String :=
-  ((Node.elementsAll form.children).find? (·.attr? "name" == some name)).bind (·.attr? "value")
-
 /-- The field `name` of the form of `r`'s page that submits to `route`. -/
 def formField (r : Http.Response) (route : Route Unit) (name : String) : Option String :=
   (Lanes.Testing.Html.parse (Lanes.Testing.text r)).bind fun p =>
-    (p.formFor? route ()).bind (fieldIn · name)
+    (p.formFor? route ()).bind (·.field? name)
 
 end Rookery.Check

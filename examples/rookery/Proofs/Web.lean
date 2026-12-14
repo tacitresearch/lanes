@@ -56,19 +56,13 @@ Rookery's browser and `/api` sub-routers share a name or match the same HTTP met
 theorem router_routesDisjoint (s : Web.Settings) :
     (Web.router s).routesDisjoint = true := rfl
 
-/-- The form token a request supplies, as the browser's scheme reads it: its header, else its
-field. -/
-def suppliedToken (s : Web.Settings) (req : Http.Request) : Option String :=
-  (req.header? (Web.browserAuth s).csrf.header.toLower).orElse fun _ =>
-    req.field? (Web.browserAuth s).csrf.field
-
-/-- A session cookie's credential is a cookie's, bound to its session's key. -/
-private theorem browserAuth_cookie (s : Web.Settings) {req : Http.Request}
-    {raw : AuthenticatedAs Web.SessionCred} (h : (Web.browserAuth s).extract req = some raw) :
-    ∃ key, raw.source = .cookie key := by
-  simp only [AuthScheme.extract, Web.browserAuth, Option.map_eq_some_iff] at h
-  obtain ⟨_, ⟨c, _, rfl⟩, rfl⟩ := h
-  exact ⟨_, rfl⟩
+/-- The browser's scheme reads its credentials only from the session cookie. -/
+private theorem browserAuth_cookie (s : Web.Settings) (now_s : Nat) (req : Http.Request)
+    (v : Auth.Verified Web.SessionCred) (h : (Web.browserAuth s).verify now_s req = some v) :
+    v.source.isCookie = true := by
+  simp only [Web.browserAuth, Option.map_eq_some_iff] at h
+  obtain ⟨_, _, rfl⟩ := h
+  rfl
 
 /-- **Every state-changing form needs its origin and its session's token
 (`Rookery.Web.router_enforces_csrf`).** A request of a mutating method to any of the browser's routes
@@ -82,22 +76,15 @@ theorem router_enforces_csrf (s : Web.Settings) (req : Http.Request)
     (hnotApi : Http.Endpoint.stripPrefix Web.Routes.apiPrefix req.path = none)
     (hbad : req.sameOrigin s.origin = false ∨
       ∃ raw key, (Web.browserAuth s).extract req = some raw ∧ raw.source = .cookie key ∧
-        ∀ tok, suppliedToken s req = some tok → Auth.checkForm s.keys key tok = false) :
+        ∀ tok, (Web.browserAuth s).csrf.supplied? req = some tok →
+          Auth.checkForm s.keys key tok = false) :
     ((Web.router s).decide req).isDone = true := by
   have hfail : (Web.browserAuth s).checkCsrf req ((Web.browserAuth s).extract req) = false := by
     rcases hbad with hbad | ⟨raw, key, hraw, hsrc, htok⟩
-    · cases hx : (Web.browserAuth s).extract req with
-      | none => simp [Web.browserAuth, AuthScheme.checkCsrf, defaultCheckCsrf, hbad]
-      | some raw =>
-        obtain ⟨key, hsrc⟩ := browserAuth_cookie s hx
-        simp [Web.browserAuth, AuthScheme.checkCsrf, defaultCheckCsrf, hbad, hsrc]
+    · exact AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad
+        (AuthScheme.extract_viaCookie _ req (browserAuth_cookie s))
     · rw [hraw]
-      simp only [Web.browserAuth, AuthScheme.checkCsrf, defaultCheckCsrf, hsrc]
-      change (req.sameOrigin s.origin && match suppliedToken s req with
-        | some tok => Auth.checkForm s.keys key tok | none => false) = false
-      cases ht : suppliedToken s req with
-      | none => simp
-      | some tok => simp [htok tok ht]
+      exact AuthScheme.checkCsrf_cookie_token _ req rfl rfl hsrc htok
   refine Router.forall_mutating_routes (Web.router s) req hmut
     (forall_endpoint s (fun e he hm => ?_) fun e _ hm => ?_) <;>
     rw [Router.normalizeReq_strict (Web.router s) req] at hm ⊢
@@ -204,7 +191,7 @@ theorem api_admits_token_member (s : Web.Settings)
   · rename_i u hok
     cases hres
     have := faults.ok hok
-    rw [DbM.runQuery_mapError] at this
+    rw [DbM.liftM_mapError, DbM.runQuery_mapError] at this
     cases hq : (Web.botUserQuery raw.user).runQuery lb.moment lb.db with
     | error e => exact e.elim
     | ok v =>
@@ -254,7 +241,7 @@ private theorem sessionUserQuery_ok (config : Config) (c : Web.SessionCred) {m :
 
 private theorem browserAuth_resolve (s : Web.Settings) :
     (Web.browserAuth s).resolve =
-      .db fun c _ => (Web.sessionUserQuery s.config c).mapError Empty.elim := rfl
+      .db fun c _ => (Web.sessionUserQuery s.config c).mapError nofun := rfl
 
 /-- Two stores that fault by one rule answer the browser's scheme alike on a request when their
 databases agree on the row of the session its cookie names. -/
@@ -477,7 +464,7 @@ private theorem api_scheme_alike (s : Web.Settings)
   simp only [Web.apiAuth, AuthResolver.db.injEq] at hq
   subst hq
   refine faults₁.runQuery_eq faults₂ _ _ ?_
-  simp only [DbM.runQuery_mapError, Web.botUserQuery, bearerQuery, DbM.runQuery_map,
+  simp only [DbM.liftM_mapError, DbM.runQuery_mapError, Web.botUserQuery, bearerQuery, DbM.runQuery_map,
     DbM.runQuery_bind, TableRef.get_runQuery, RookeryDb.membersRef_getMap, hmember raw hraw]
   rfl
 

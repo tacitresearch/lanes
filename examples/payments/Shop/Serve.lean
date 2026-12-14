@@ -64,7 +64,7 @@ def cli (out : String → IO Unit) (client : App.StoreHandle ShopDb ShopError Cm
     -- `GET /orders/<order>` with it.
     match (Http.Path.parseInt64? rawOrder).bind OrderId.of? with
     | some order =>
-      client.query ((statusQuery order).mapError nofun) >>= printOutcome out Web.Said.order
+      client.query (statusQuery order) >>= printOutcome out Web.Said.order
     | none => out "usage: shop cli status <order>, the order not negative" *> pure 2
   | ["place", rawKey, rawOrder, rawAmount] =>
     match IdempotencyKeys.Key.parse rawKey, (Http.Path.parseInt64? rawOrder).bind OrderId.of?,

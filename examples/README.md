@@ -31,7 +31,7 @@ when the committed file is not what the built binary prints.
 | Typed migrations: Day 1 pinned with `Db.Migration.ofOps` and literal tables, checked against the schema by `Testing.migrationsDeclare` | `counter`, `chat`, `shelf`, `payments`, `rookery` |
 | A Day-2 migration (`Migration.addColumn`, `Migration.Keeps`): obligation searched & proved, SQL compared on PostgreSQL (`Chat.migration_0002_keeps` speaks of the migrated rows only, not composed with its headline through `App.Writes.invariant_sql_after_migration`) | `chat` |
 | Per-command `db_wp` (`DbM.wp_sound`) proofs lifted across all SQL runs via `App.Writes.always` | `counter`, `chat`, `payments`, `rookery` |
-| Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
+| Read-only queries at `SERIALIZABLE READ ONLY` (`QueryM`, `DbM.liftQuery`, a read that cannot fail lifted by `←` (`DbM.liftTotal`), `Http.Endpoint.read`) | `counter`, `chat`, `payments`, `rookery` |
 | Per-kind store metrics on `/metrics` (`Db.Counts`) | `counter` |
 | Transactional outbox, `--worker-only`, and sealed CLI (`App.withStore`) | `payments` |
 | Idempotency keys across restarts with payload-mismatch rejection (`Lanes.Db.IdempotencyKeys.once`) | `payments`, `rookery` |

@@ -156,7 +156,7 @@ MUTANTS = [
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
-     "  if config.maxFiles.val ≤ (← DbM.liftQuery count) then return .full\n", ""),
+     "  if config.maxFiles.val ≤ (← count) then return .full\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
      "  ShelfDb.uploadsRef.upsert_ { owner := ⟨\"\", \"\"⟩, id, state := .pending, begun_ms := ← DbM.nowMs }"),
@@ -248,7 +248,7 @@ MUTANTS = [
     ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
      "  keys := some s.keys\n", "  keys := none\n"),
     ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
-     "        return (Http.Response.redirectFor r.request Routes.home ()).clearCookie (cookie s \"\"),",
+     "        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,",
      "        return Http.Response.redirectFor r.request Routes.home (),"),
     ("shelf member: two providers' members of one subject are one", "examples/shelf/Shelf/Web.lean",
      "def memberOf (who : OAuth.Identity) : Member := ⟨who.issuer, who.subject⟩",
@@ -519,7 +519,7 @@ MUTANTS = [
     ("rookery api: another action under a number used is answered as the first", "examples/rookery/Rookery/Domain/Txns.lean",
      "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
     ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
-     "    (req.cookie? s.sessionCookie >>= sessionBox.unbox? s.keys now_s).map fun c =>",
+     "    (s.session.read s.keys now_s req).map fun c =>",
      "    ((none : Option SessionClaim)).map fun c =>"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
@@ -527,7 +527,7 @@ MUTANTS = [
      "  (fun _ => some c.user) <$>"),
     ("rookery browser: a cookie is let in without its session's row",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  resolve := .db fun c _ => (sessionUserQuery s.config c).mapError Empty.elim",
+     "  resolve := .db fun c _ => sessionUserQuery s.config c",
      "  resolve := .db fun c _ => pure (some c.user)"),
     ("rookery browser: a session is read at another time than the request's",
      "examples/rookery/Rookery/Web/Auth.lean",
@@ -621,11 +621,8 @@ MUTANTS = [
      "  | some cookie => back.setCookie cookie",
      "  | some _ => back"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  (prefsBox.box s.keys (now_s + prefsTtl_s) prefs).map fun value =>",
-     "  (none : Option String).map fun value =>"),
-    ("site theme: the cookie is set under a name the site does not read", "examples/site/Site/Web.lean",
-     "    { name := prefsCookieName s.secure, value, maxAge_s := some prefsTtl_s, secure := s.secure }",
-     "    { name := \"prefs\", value, maxAge_s := some prefsTtl_s, secure := s.secure }"),
+     "  match s.prefs.make s.keys now_s prefsTtl_s next with",
+     "  match (none : Option Http.Cookie) with"),
     ("site home: the home page is not in the reader's theme", "examples/site/Site/Web.lean",
      "  | .home => .html (HomePage prefs host).document",
      "  | .home => .html (HomePage {} host).document"),
@@ -633,8 +630,8 @@ MUTANTS = [
      "  endpoints := pages .server (readPrefs s) ++ [",
      "  endpoints := pages .server (fun _ _ => {}) ++ ["),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
-     "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
-     "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+     "  (s.prefs.read s.keys now_s req).getD {}",
+     "  ((none : Option SessionPrefs)).getD {}"),
     ("site router: a post from another origin is let through", "examples/site/Site/Web.lean",
      "  auth := { origin := some s.origin }",
      "  auth := { origin := some s.origin, customCheckCsrf := some fun _ _ => true }"),
@@ -672,9 +669,6 @@ TESTED = {
     "shelf route uploaded: a store that gave no answer is said not to hold the file":
         "what a route answers each outcome with is a page and a status, checked by the Loopback "
         "tests; the theorems are of what the commands store and whom they are made as",
-    "shelf session: a form token is checked against no key":
-        "with no key every write is refused, which no safety theorem forbids: the Loopback tests' "
-        "writes that must succeed fail",
     "shelf session: signing out keeps the session's cookie":
         "a session is a sealed cookie, not a row: clearing it is a header of the answer, which the "
         "Loopback test reads",

@@ -1328,6 +1328,37 @@ theorem both_runQuery {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r :
       rcases res₂ with ⟨b, db₂, i₂⟩
       simp [hr, Except.map]
 
+
+/-- **A read that cannot abort, in a transaction, as a weakest precondition**: what the read
+gives (`DbM.liftTotal`, the `MonadLift` of a `QueryM Db Empty`). -/
+@[simp] theorem wp_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (liftTotal (E := E) q).wp post m db ↔ q.wp post m db := by
+  rw [liftTotal, wp_liftQuery, wp_mapError]
+
+/-- The lift Lean inserts for a read that cannot abort, where a transaction is expected, is
+`liftTotal`. -/
+@[simp] theorem liftM_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) :
+    (liftM q : TxnM Db E α) = liftTotal q := rfl
+
+/-- The lift Lean inserts for a read that cannot abort, where a read of another error type is
+expected, is `mapError` of the empty function. -/
+@[simp] theorem liftM_mapError {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) :
+    (liftM q : QueryM Db E α) = q.mapError nofun := rfl
+
+/-- `wp_liftTotal` for `wpTotal`. -/
+@[simp] theorem wpTotal_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (liftTotal (E := E) q).wpTotal post m db ↔ q.wpTotal post m db := by
+  rw [liftTotal, wpTotal_liftQuery, wpTotal_mapError]
+
+/-- `wp_liftTotal` for `wpResult`: the read never aborts, so no error is asked of. -/
+@[simp] theorem wpResult_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (liftTotal q).wpResult postOk postErr m db ↔ q.wpResult postOk (fun e => nomatch e) m db := by
+  rw [liftTotal, wpResult_liftQuery, wpResult_mapError]
+  exact ⟨fun h => wpResult_mono h (fun _ _ h => h) nofun, fun h => wpResult_mono h (fun _ _ h => h) nofun⟩
+
 end DbM
 
 namespace TableRef
@@ -2051,6 +2082,135 @@ theorem scanWhere_congr {E : Type} (t : TableRef Db K V) (w : WhereClause t.code
       (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₂ := by
   simp [TableMap.scanInOrder_eq_of_filter_eq _ _ h]
 
+/-- **`modify` as a weakest precondition**: with no row at `k`, `false` and the database as
+it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
+`UNIQUE` index, else `false` and the database as it was. -/
+theorem wp_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V)
+    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (t.modify (E := E) k f).wp post m db ↔
+      match (t.getMap db).get k with
+      | none => post false db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          post true (t.setMap db ((t.getMap db).upsert k (f v)))
+        else post false db := by
+  simp only [modify, DbM.bind_eq, DbM.wp_bind, wp_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wp_replace, hk', TableMap.update, TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`modifyReturning` as a weakest precondition**: as `wp_modify`, answering the row stored
+(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
+theorem wp_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (f : V → V) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
+    (t.modifyReturning (E := E) k f).wp post m db ↔
+      match (t.getMap db).get k with
+      | none => post none db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          post (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
+        else post none db := by
+  simp only [modifyReturning, DbM.bind_eq, DbM.wp_bind, wp_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wp_replaceReturning, hk', TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`modify` as a total weakest precondition (it always commits)**: with no row at `k`, `false` and the database as
+it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
+`UNIQUE` index, else `false` and the database as it was. -/
+theorem wpTotal_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V)
+    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (t.modify (E := E) k f).wpTotal post m db ↔
+      match (t.getMap db).get k with
+      | none => post false db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          post true (t.setMap db ((t.getMap db).upsert k (f v)))
+        else post false db := by
+  simp only [modify, DbM.bind_eq, DbM.wpTotal_bind, wpTotal_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wpTotal_replace, hk', TableMap.update, TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`modifyReturning` as a total weakest precondition (it always commits)**: as `wpTotal_modify`, answering the row stored
+(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
+theorem wpTotal_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (f : V → V) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
+    (t.modifyReturning (E := E) k f).wpTotal post m db ↔
+      match (t.getMap db).get k with
+      | none => post none db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          post (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
+        else post none db := by
+  simp only [modifyReturning, DbM.bind_eq, DbM.wpTotal_bind, wpTotal_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wpTotal_replaceReturning, hk', TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`modify` as a typed-outcome weakest precondition (it never aborts)**: with no row at `k`, `false` and the database as
+it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
+`UNIQUE` index, else `false` and the database as it was. -/
+theorem wpResult_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.modify (E := E) k f).wpResult postOk postErr m db ↔
+      match (t.getMap db).get k with
+      | none => postOk false db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          postOk true (t.setMap db ((t.getMap db).upsert k (f v)))
+        else postOk false db := by
+  simp only [modify, DbM.bind_eq, DbM.wpResult_bind, wpResult_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wpResult_replace, hk', TableMap.update, TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`modifyReturning` as a typed-outcome weakest precondition (it never aborts)**: as `wpResult_modify`, answering the row stored
+(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
+theorem wpResult_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (f : V → V) (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.modifyReturning (E := E) k f).wpResult postOk postErr m db ↔
+      match (t.getMap db).get k with
+      | none => postOk none db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          postOk (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
+        else postOk none db := by
+  simp only [modifyReturning, DbM.bind_eq, DbM.wpResult_bind, wpResult_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wpResult_replaceReturning, hk', TableMap.updateReturning, hg]
+    · simp [hk]
+
 end TableRef
 
 /-! ## Extensible `db_wp` and `db_frame` tactics -/
@@ -2077,6 +2237,7 @@ attribute [db_wp_simps]
   DbM.wpResult_read DbM.wpResult_write DbM.wpResult_bothK
   DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
   DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_freshId DbM.wpResult_both
+  DbM.wp_liftTotal DbM.wpTotal_liftTotal DbM.wpResult_liftTotal
   TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere
   TableRef.wp_existsWhere TableRef.wp_scanWhere TableRef.wp_scanKeyset
   TableRef.wp_sumWhere TableRef.wp_minWhere TableRef.wp_maxWhere TableRef.wp_avgWhere
@@ -2099,6 +2260,8 @@ attribute [db_wp_simps]
   TableRef.wpTotal_deleteWhere TableRef.wpTotal_deleteWhereCount
   TableRef.wpResult_get TableRef.wpResult_insert TableRef.wpResult_upsert
   TableRef.wpResult_replace TableRef.wpResult_patch TableRef.wpResult_delete
+  TableRef.wp_modify TableRef.wp_modifyReturning TableRef.wpTotal_modify
+  TableRef.wpTotal_modifyReturning TableRef.wpResult_modify TableRef.wpResult_modifyReturning
   TableMap.isSome_deleteReturning_fst
 
 attribute [db_frame_simps]

@@ -262,7 +262,13 @@ def live : IO (List (String × Bool)) := do
   let a ← Lanes.randomBytes 32
   let b ← Lanes.randomBytes 32
   let none ← Lanes.randomBytes 0
+  let pepper ← Secret.Bytes.fresh
+  let pepper' ← Secret.Bytes.fresh
+  let key ← Hmac.Key.fresh
   return [("random bytes: as many as asked, and two draws differ",
-    a.size == 32 && b.size == 32 && a != b && none.size == 0)]
+    a.size == 32 && b.size == 32 && a != b && none.size == 0),
+    ("fresh secret bytes and keys: `Hmac.Key.bytes_min` bytes each, and two draws differ",
+      pepper.val.size == Hmac.Key.bytes_min && pepper'.val.size == Hmac.Key.bytes_min
+        && pepper.val != pepper'.val && key.bytes.size == Hmac.Key.bytes_min)]
 
 end LanesTests.Crypto

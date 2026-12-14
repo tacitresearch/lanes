@@ -58,7 +58,7 @@ def session? (who : Member) : Option String := sessionBox.box keys 4_000_000_000
 /-- The headers of a request from the shelf's page by `who`, signed in: the session's cookie
 (`setupTests` asks that each member's seals) and the shelf's origin. -/
 def as (who : Member) (from_ : String := testOrigin) : List (String × String) :=
-  ((session? who).map fun token => ("cookie", Http.cookieHeader [(settings.cookieName, token)])).toList
+  ((session? who).map fun token => ("cookie", Http.cookieHeader [(settings.session.cookieName, token)])).toList
     ++ [("origin", from_)]
 
 /-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s CSRF token. -/
