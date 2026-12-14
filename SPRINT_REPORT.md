@@ -7,6 +7,7 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
 ## Merged PRs
 
 - **PR #1250 (`#1182`)** — *test: fix macOS live CI flakes in TLS 600-request loop and DNS deadline bounds.* Fixed two concrete test bugs: `Peer.until` looping `[0:256]` for 600 pipelined TLS responses (raised to `4096`), and `deadlineTest` asserting `90 ≤ lookup_ms < 2000` on a 100 ms libuv timer (now tracks `slowDone` directly with 200 ms deadline and `[100, 4000)` bounds). CI green + Codex LGTM.
+- **PR #1249 (`#1237`)** — *ci: run examples PostgreSQL tests in PR CI and include shelf in nightly services.* Enabled `scripts/with-postgres` + `LANES_REQUIRE=postgres` for `services` (`payments`, `shelf`) and `web` (`chat`, `site`) in PR CI, and added `examples/shelf` to nightly `services.yml`. CI green (including `macos-test`, `windows`, `examples (services/web)`) + Codex LGTM.
 
 ---
 
@@ -26,7 +27,7 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
 - **#1238** (*Examples: a `--dev` mode that runs `shelf` and `payments` on the test fakes*) — **Skipped (violates `lanes lint` boundary & fakes aren't browser-ready).**
   - *Why:* `lanes lint` (`importsTestModule`) explicitly forbids production app modules (`Main.lean`, `Serve.lean`) from importing `Lanes.Testing.*` or `Tests.*`. Shipping fake OAuth/S3/Stripe servers inside production `Main.lean` violates clean prod/test separation, and the existing fakes are not drop-in browser dev servers (S3 fake lacks CORS headers for `upload.js`, Stripe fake doesn't auto-dispatch webhooks, OAuth fake is designed for automated test clients). If desired later, it should be a separate `Tests/` demo executable rather than a `--dev` flag in production `Main.lean`.
 - **#1241** (*DX polish: six small library gaps found by the #1088 audit*) — **Split by item:**
-  - **C (`Route.get` optional `query` + delete `Route.params`)**: **Implementing** (clean S win).
+  - **C (`Route.get` optional `query` + remove separate params combinator)**: **Implementing** (clean S win).
   - **D (Keyset cursor decoupled from `OrderBy`)**: **Implementing with redesigned API** (`KeysetOrder t C` owning both `toOrderBy` and `after : C → KeysetCursor t`, rather than `order.after row`, because HTTP query-string handlers don't hold a full row `V` and `Sql.KeysetBound` requires a uniform `Order`).
   - **G (`lanes_data schema` support for `Queue` / `IdempotencyKeys`)**: **Implementing** (clean M win).
   - **E (Timed vendor idempotency key expiry)**: **Queued** (clean M win if kept off `Rpc.Server`).
