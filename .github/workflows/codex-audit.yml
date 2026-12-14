@@ -1,0 +1,161 @@
+name: Codex weekly audit
+
+# Weekly two-stage adversarial audit (Hunter -> Independent Disprover) using `openai/codex-action`.
+# Rotates across `native-c` (unproved C/FFI runtime), `trust-claims` (`TRUST.md` vs Lean theorems),
+# and `dx-debloat` (cross-PR API ergonomics and architectural drift), or runs a chosen scope by hand.
+#
+# Uses the same `codex-review` GitHub Environment (`OPENAI_API_KEY`) as `codex-review.yml`, and
+# skips cleanly if the secret is not yet configured.
+
+on:
+  schedule:
+    - cron: "11 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Audit scope to run
+        type: choice
+        options: [auto, native-c, trust-claims, dx-debloat]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-audit-${{ inputs.scope || 'schedule' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    environment: codex-review
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+      scope: ${{ steps.check.outputs.scope }}
+    steps:
+      - id: check
+        env:
+          HAS_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
+          INPUT_SCOPE: ${{ inputs.scope || 'auto' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::OPENAI_API_KEY is not configured in environment 'codex-review'; skipping Codex weekly audit."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "scope=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if [ "$INPUT_SCOPE" != "auto" ]; then
+            echo "scope=$INPUT_SCOPE" >> "$GITHUB_OUTPUT"
+          else
+            week=$(date -u +%V)
+            case $((10#$week % 3)) in
+              0) echo "scope=native-c" >> "$GITHUB_OUTPUT" ;;
+              1) echo "scope=trust-claims" >> "$GITHUB_OUTPUT" ;;
+              2) echo "scope=dx-debloat" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
+
+  hunt:
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    environment: codex-review
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+      - uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
+        env:
+          AUDIT_SCOPE: ${{ needs.plan.outputs.scope }}
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt-file: .github/codex/audit-hunt.md
+          output-file: /tmp/audit-candidates.md
+          sandbox: read-only
+          safety-strategy: drop-sudo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-candidates
+          path: /tmp/audit-candidates.md
+          retention-days: 14
+
+  verify:
+    needs: [plan, hunt]
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    environment: codex-review
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: audit-candidates
+          path: /tmp
+      - id: has-candidates
+        run: |
+          if grep -q "NO_CANDIDATES" /tmp/audit-candidates.md; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "NO_VERIFIED_FINDINGS" > /tmp/audit-verified.md
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.has-candidates.outputs.run == 'true'
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
+        env:
+          AUDIT_SCOPE: ${{ needs.plan.outputs.scope }}
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt-file: .github/codex/audit-verify.md
+          output-file: /tmp/audit-verified.md
+          sandbox: read-only
+          safety-strategy: drop-sudo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-verified
+          path: /tmp/audit-verified.md
+          retention-days: 30
+
+  report:
+    needs: [plan, verify]
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: audit-verified
+          path: /tmp
+      - name: File issue if verified findings survived
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SCOPE: ${{ needs.plan.outputs.scope }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          if grep -q "NO_VERIFIED_FINDINGS" /tmp/audit-verified.md; then
+            echo "No verified findings for scope ${SCOPE}."
+            exit 0
+          fi
+          date_str=$(date -u +%Y-%m-%d)
+          title="Codex weekly audit (${SCOPE}, ${date_str})"
+          {
+            echo "Automated two-stage adversarial audit (Hunter → Independent Disprover) for scope \`${SCOPE}\` on \`${SHA:0:12}\`."
+            echo "Run: ${RUN_URL}"
+            echo
+            cat /tmp/audit-verified.md
+          } > /tmp/issue-body.md
+          gh issue create -R "$REPO" --title "$title" --body-file /tmp/issue-body.md

@@ -15,6 +15,10 @@ inputs:
     description: A directory under `examples/` whose build to restore as well.
     required: false
     default: ""
+  restore-build:
+    description: Whether to restore `.lake/build` from cache (set false for jobs that only need the Lean toolchain).
+    required: false
+    default: "true"
 outputs:
   warm:
     description: Whether the machine's shared build is used; then nothing is to be saved.
@@ -48,6 +52,20 @@ runs:
       run: |
         rm -rf "$GITHUB_WORKSPACE/.lake/cache"
         echo "LAKE_CACHE_DIR=$GITHUB_WORKSPACE/.lake/cache" >> "$GITHUB_ENV"
+    - id: shared-check
+      shell: bash
+      run: |
+        if [ -n "${LANES_SHARED:-}" ]; then
+          echo "warm=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "warm=false" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Cache elan and the Lean toolchain
+      if: steps.shared-check.outputs.warm != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.elan
+        key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
     - name: Install elan and the toolchain
       shell: bash
       run: |
@@ -132,13 +150,13 @@ runs:
         fi
         flock -u 9
         echo "warm=true" >> "$GITHUB_OUTPUT"
-    - if: steps.shared.outputs.warm != 'true'
+    - if: steps.shared.outputs.warm != 'true' && inputs.restore-build == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .lake/build
         key: ${{ steps.keys.outputs.build }}
         restore-keys: ${{ steps.keys.outputs.build-prefix }}
-    - if: steps.shared.outputs.warm != 'true' && inputs.system != ''
+    - if: steps.shared.outputs.warm != 'true' && inputs.restore-build == 'true' && inputs.system != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: examples/${{ inputs.system }}/.lake/build

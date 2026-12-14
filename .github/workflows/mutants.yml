@@ -370,3 +370,20 @@ jobs:
           run-label: ${{ needs.plan.outputs.run-label }}
           runner-token: ${{ secrets.LANES_RUNNER_PAT }}
           github-token: ${{ github.token }}
+
+  notify-failure:
+    needs: [plan, start, mutants-build, shard, verdict, apps, extensions, theorems, theorems-report]
+    if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions/notify-failure
+      - uses: ./.github/actions/notify-failure
+        with:
+          workflow: Mutants
+          details: "One or more nightly mutation/extension jobs failed."

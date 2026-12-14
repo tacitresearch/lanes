@@ -1,0 +1,43 @@
+name: Notify nightly failure
+description: >
+  Opens or updates a single deduplicated GitHub issue when a scheduled workflow fails, so nightly
+  regressions (Mutants, Services, Large) are never silently missed.
+inputs:
+  workflow:
+    description: Human-readable workflow name (e.g. Mutants, Services, Large).
+    required: true
+  details:
+    description: Optional short summary of which jobs failed.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Report nightly failure to GitHub issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        WF_NAME: ${{ inputs.workflow }}
+        DETAILS: ${{ inputs.details }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        SHA: ${{ github.sha }}
+      run: |
+        title="Nightly workflow failure: ${WF_NAME}"
+        body=$(cat <<EOF
+        Scheduled run of **${WF_NAME}** failed on \`${SHA:0:12}\`.
+
+        - Run: ${RUN_URL}
+        ${DETAILS:+- Details: ${DETAILS}}
+
+        *(This issue is updated automatically on consecutive nightly failures and can be closed once fixed.)*
+        EOF
+        )
+        existing=$(gh issue list -R "$REPO" --state open --search "\"${title}\" in:title" --json number,title --jq ".[] | select(.title == \"${title}\") | .number" | head -n 1)
+        if [ -n "$existing" ]; then
+          gh issue comment "$existing" -R "$REPO" --body "$body"
+          echo "Commented on existing issue #${existing}"
+        else
+          gh issue create -R "$REPO" --title "$title" --body "$body"
+          echo "Opened new issue for ${WF_NAME} failure"
+        fi
