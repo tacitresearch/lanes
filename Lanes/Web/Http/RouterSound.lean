@@ -1143,8 +1143,7 @@ end Of
 sub-routers listed have different names, whatever their prefixes and their order. -/
 theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A}
     (h : router.subRoutersDistinct = true) : router.subRouters.Pairwise (· ≠ ·) := by
-  simp only [subRoutersDistinct, Bool.and_eq_true] at h
-  replace h := h.1
+  simp only [subRoutersDistinct] at h
   generalize router.subRouters = names at h
   induction names with
   | nil => exact .nil
@@ -1161,13 +1160,40 @@ theorem subRouter_ne_of_subRoutersDistinct {router : Router S E Cmd C A}
       ∀ ea ∈ a.endpoints, ∀ eb ∈ b.endpoints, ea.subRouter ≠ eb.subRouter := by
   have hnames : (router.subs.map (·.name)).Pairwise (· ≠ ·) := pairwise_of_subRoutersDistinct h
   rw [List.pairwise_map] at hnames
-  simp only [subRoutersDistinct, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
-  have hown := h.2
+  have hown : ∀ a ∈ router.subs, ∀ ea ∈ a.endpoints, ea.subRouter = a.name :=
+    fun a _ => a.endpoints_under
   have hmem : router.subs.Pairwise fun a b => a ∈ router.subs ∧ b ∈ router.subs ∧ a.name ≠ b.name :=
     List.pairwise_iff_forall_sublist.mpr fun {a b} hab =>
       ⟨hab.subset (by simp), hab.subset (by simp), List.pairwise_iff_forall_sublist.mp hnames hab⟩
   exact hmem.imp fun {a b} ⟨ha, hb, hne⟩ ea hea eb heb heq =>
     hne ((hown a ha ea hea).symm.trans (heq.trans (hown b hb eb heb)))
+
+private theorem exists_repeat_of_distinctNames_false :
+    ∀ {names : List String}, distinctNames names = false → ∃ n ∈ names, 1 < names.count n
+  | [], h => by simp [distinctNames] at h
+  | n :: rest, h => by
+    simp only [distinctNames, Bool.and_eq_false_iff] at h
+    rcases h with h | h
+    · simp only [List.all_eq_false, bne_iff_ne, ne_eq, Decidable.not_not] at h
+      obtain ⟨m, hm, rfl⟩ := h
+      exact ⟨m, List.mem_cons_self .., by
+        simp only [List.count_cons_self]; have := List.count_pos_iff.mpr hm; omega⟩
+    · obtain ⟨m, hm, hc⟩ := exists_repeat_of_distinctNames_false h
+      exact ⟨m, List.mem_cons_of_mem _ hm, by
+        have : rest.count m ≤ (n :: rest).count m := List.count_le_count_cons; omega⟩
+
+/-- **A router a server does not start on names a sub-router that repeats**: the refusal of
+`Http.Site.serveBackend` and `Http.Loopback.send` lists at least one name. -/
+theorem repeatedSubRouters_ne_nil {router : Router S E Cmd C A}
+    (h : router.subRoutersDistinct = false) : router.repeatedSubRouters ≠ [] := by
+  obtain ⟨n, hn, hc⟩ := exists_repeat_of_distinctNames_false h
+  have hf : n ∈ router.subRouters.filter fun name => 1 < router.subRouters.count name := by
+    simp [hn, hc]
+  unfold repeatedSubRouters
+  intro hnil
+  have := (List.mem_eraseDups (l := router.subRouters.filter _)).mpr hf
+  rw [hnil] at this
+  simp at this
 
 theorem subRoutersDistinct_of_routesDisjoint {router : Router S E Cmd C A}
     (h : router.routesDisjoint = true) : router.subRoutersDistinct = true := by
@@ -1179,11 +1205,8 @@ end Router
 /-- Every endpoint of a sub-router mounted is under its name, whatever its prefix: its rate
 limit's bucket is the sub-router's. -/
 theorem SubRouter.mount_subRouter {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred) :
-    sub.mount.name = sub.name ∧ ∀ ep ∈ sub.mount.endpoints, ep.subRouter = sub.name := by
-  refine ⟨rfl, fun ep hep => ?_⟩
-  simp only [SubRouter.mount, List.mem_map] at hep
-  obtain ⟨_, _, rfl⟩ := hep
-  rfl
+    sub.mount.name = sub.name ∧ ∀ ep ∈ sub.mount.endpoints, ep.subRouter = sub.name :=
+  ⟨rfl, sub.mount.endpoints_under⟩
 
 /-! ## An endpoint of a router, without unfolding `SubRouter.mountEndpoint`
 

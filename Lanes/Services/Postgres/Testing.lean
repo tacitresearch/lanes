@@ -15,26 +15,43 @@ function (`Postgres.runMigration`), and the server a test runs against (`Postgre
 
 namespace Lanes.Postgres.Testing
 
-/-- The server `host:port` names, as `scripts/with-postgres` starts it: the user `lanes_trust` on
-the database `lanes_test`, without TLS or a password, whatever the shell's `PG*` variables say. -/
-def ofHostPort? (spec : String) : Option Client.Config :=
-  match spec.splitOn ":" with
-  | [host, port] =>
-    (port.toNat?.filter fun p => 0 < p ∧ p < 65536).bind fun p =>
-      if host.isEmpty then none
-      else some { host, port := p.toUInt16, sslmode := .disable,
-                  conn := { user := "lanes_trust", database := "lanes_test" } }
-  | _ => none
+/-- The host and port of `host:port`, or of `[address]:port` for an IPv6 address, with the port
+in `1..65535`. -/
+def hostPort? (spec : String) : Option (String × UInt16) := do
+  let (host, port) ← match spec.toList with
+    | '[' :: rest =>
+      match (String.ofList rest).splitOn "]:" with
+      | [address, port] => if address.contains ':' then some (address, port) else none
+      | _ => none
+    | _ =>
+      match spec.splitOn ":" with
+      | [host, port] => some (host, port)
+      | _ => none
+  if host.isEmpty || host.contains '[' || host.contains ']' then none
+  let p ← port.toNat?
+  if p = 0 ∨ 65535 < p then none
+  return (host, p.toUInt16)
 
-/-- The server `spec` names: `host:port` (`ofHostPort?`), or a `postgresql://` URI or libpq
-`keyword=value` pairs, read as `Client.fromEnv` reads them, the `PG*` variables filling in what
-they leave out. -/
+/-- The server at `host` and `port` as `scripts/with-postgres` starts it: the user `lanes_trust` on
+the database `lanes_test`, without TLS or a password, whatever the shell's `PG*` variables say. -/
+def trust (host : String) (port : UInt16) : Client.Config :=
+  { host, port, sslmode := .disable, conn := { user := "lanes_trust", database := "lanes_test" } }
+
+/-- The server `host:port` (or `[address]:port`) names, as `scripts/with-postgres` starts it
+(`trust`). -/
+def ofHostPort? (spec : String) : Option Client.Config :=
+  (hostPort? spec).map fun (host, port) => trust host port
+
+/-- The server `spec` names, the one reader of `LANES_POSTGRES` for tests and benchmarks:
+`host:port` (`ofHostPort?`), or a `postgresql://` URI or libpq `keyword=value` pairs, read as
+`Client.fromEnv` reads them, the `PG*` variables filling in what they leave out. The whole
+configuration is kept: its user, password, database and TLS as well as its address. -/
 def config (spec : String) : IO (Except String Client.Config) := do
   if let some cfg := ofHostPort? spec then return .ok cfg
   if (spec.splitOn "://").length > 1 || (spec.splitOn "=").length > 1 then
     try return .ok (← Client.fromEnv spec)
     catch e => return .error (toString e)
-  return .error "LANES_POSTGRES is host:port, a postgresql:// URI, or libpq keyword=value pairs"
+  return .error "LANES_POSTGRES is host:port, [address]:port, a postgresql:// URI, or libpq keyword=value pairs"
 
 /-- `test` against the server `LANES_POSTGRES` names. With none named, the test `name` is skipped
 for want of PostgreSQL (`Testing.skip`), which `LANES_REQUIRE=postgres` makes a failure; a value

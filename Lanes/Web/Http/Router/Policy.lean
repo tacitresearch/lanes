@@ -879,6 +879,19 @@ theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} 
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
+theorem CommandsHold.bindFrom.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'} {e : Effects}
+    {p : RouteM.Of S E Cmd C A α} {k : Effects → α → RouteM.Of S E Cmd C A α'}
+    (hp : CommandsHold Allowed p) (hk : ∀ e a, CommandsHold Allowed (k e a)) :
+    CommandsHold Allowed (HandlerM.bindFrom e p k) := by
+  induction p generalizing e with
+  | done a => exact hk e a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ ih => exact fun o => ih o (hp o)
+  | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+  | call _ _ _ ih => exact fun r => ih r (hp r)
+  | offload _ _ ih => exact fun b => ih b (hp b)
+
 theorem ResultCommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w}
     {p : RouteM.Of S E Cmd C A α} {k : α → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
@@ -998,7 +1011,7 @@ theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
     (formatError : Request → Nat → String → Response) (request : Request)
     {m : HandlerM.Of S E Cmd C A R} (h : RouteM.CommandsHold Allowed (run m)) :
     RouteM.CommandsHold Allowed (answer (Cmd := Cmd) formatError request m) :=
-  RouteM.CommandsHold.map _ h
+  RouteM.CommandsHold.bindFrom h fun _ _ => trivial
 
 end HandlerM
 

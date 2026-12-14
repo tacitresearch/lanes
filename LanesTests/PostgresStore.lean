@@ -538,9 +538,9 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
 
 def live : IO (List (String × Bool)) := do
   let unsent ← unsent.block
-  let some (host, port) ← LanesTests.PostgresLive.server
+  let some base ← LanesTests.PostgresLive.server
     | return unsent ++ (← Lanes.Testing.skip "postgres store" .postgres)
-  let cfg := LanesTests.PostgresLive.config host port "lanes_trust" none
+  let cfg := base
   let errors ← (reset cfg).block
   unless errors.isEmpty do return [(s!"postgres store: the table is created: {errors}", false)]
   let pool ← Pool.new cfg

@@ -97,7 +97,8 @@ Every package in `examples/` is standalone (`lake build --wfail && lake test`, o
 
 **1. Fail-closed routes:** `Http.Endpoint.read` cannot write the database by type, `Http.Access`
 requires explicit `.anon` to expose a public route, a handler takes one record (`r.me`,
-`r.captures`, `r.params`, `r.env`), and a store fault is answered `503`/`504` by the endpoint:
+`r.captures`, `r.params`, `r.env`), and a store fault is answered `503`/`504` by the endpoint
+(`504` once an earlier step committed or made an outside call):
 
 ```lean
 def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
