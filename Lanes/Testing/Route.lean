@@ -42,7 +42,8 @@ end Lanes.Http.Route
 
 namespace Lanes.Http.Static.Asset
 
-/-- The `GET` of the asset at the path it is served at, with `headers`. -/
+/-- The `GET` of the asset at its own path, with `headers`: the path it is served at in a
+sub-router with no prefix. -/
 def request (asset : Asset) (headers : List (String × String) := []) : Request :=
   { method := .get, path := asset.path, headers }
 

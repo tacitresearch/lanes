@@ -45,8 +45,7 @@ def about : Http.ReadHandlerM {Db} {Error} Http.Response :=
 /-- A second form that adds one, answered as `increment` answers. -/
 def bump (request : Http.Request) : Http.HandlerM {Db} {Error} Cmd Http.Response := do
   let (view, status) := incrementView (← Http.HandlerM.cmd Cmd.increment)
-  return Http.Response.view request (Page ·) view status
-
+{answer}
 '''
 
 
@@ -66,11 +65,15 @@ def change(source: str) -> str:
         sys.exit("routine_change: no `abbrev Router := Http.Router <Db> <Error> Cmd`")
     if "def bump" in source:
         sys.exit("routine_change: the change is already made")
+    # `bump` answers with `increment`'s own line, so htmx finds the element it swaps into.
+    answer = re.search(r"^  return Http\.Response\.view request .*\n", source, re.MULTILINE)
+    if answer is None:
+        sys.exit("routine_change: no `return Http.Response.view request ...` in `increment`")
     for anchor, added in EDITS:
         if source.count(anchor) != 1:
             sys.exit(f"routine_change: expected the line {anchor!r} once")
         if added is None:
-            handlers = HANDLERS.format(Db=types[1], Error=types[2])
+            handlers = HANDLERS.format(Db=types[1], Error=types[2], answer=answer[0])
             source = source.replace(anchor, handlers + anchor)
         else:
             source = source.replace(anchor, anchor + added)

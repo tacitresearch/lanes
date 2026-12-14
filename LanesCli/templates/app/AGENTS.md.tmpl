@@ -30,9 +30,10 @@ and views in `{{Name}}/Web.lean`, the application as the model check runs it in
 inside its place (`{{Name}}/Domain/*.lean`). `lanes lint` checks what each imports; the tests
 import no proof, so `lake test` runs while a proof is broken.
 
-A page or a form is added in `{{Name}}/Web.lean` alone: its route in `Routes`, its view, its
-handler, and its endpoint in `subRouter`. No proof names an endpoint, so none changes; the receipt
-lists the new route, so write it again. A test makes each request from its route
+A page or a form on a new path is added in `{{Name}}/Web.lean` alone: its route in `Routes`, its
+view, its handler, and its endpoint in `subRouter`. No proof names an endpoint, so none changes
+(a new method on `/increment` does change `router_405_on_wrong_method`, which is about its
+methods); the receipt lists the new route, so write it again. A test makes each request from its route
 (`Web.Routes.home.request () ()`) in a `Http.Loopback.session`, so a request added renumbers
 nothing and a route renamed moves the requests with it.
 
